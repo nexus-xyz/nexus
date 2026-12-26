@@ -13,6 +13,13 @@ pub struct AcpProposalDecline {
     ticket: Ticket,
 }
 
+impl AcpProposalDecline {
+    /// The id of the proposal, as in [`AcpProposalSurface::waiting`].
+    pub fn proposal(&self) -> Uuid {
+        self.ticket.id()
+    }
+}
+
 impl<A: Access> AcpProposalSurface<A> {
     pub async fn pending_decline(&self) -> Option<(AcpProposalOrigin, AcpProposalDecline)> {
         self.work(Adapter::pending_decline).await.ok().flatten()

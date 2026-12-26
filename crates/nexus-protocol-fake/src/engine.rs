@@ -39,6 +39,8 @@ pub struct Session {
     pub running: Option<String>,
     /// The messages that wait, in order.
     pub(crate) queue: Vec<Message>,
+    /// The turn that each steered message joined, by the message's own turn id.
+    pub joined: BTreeMap<String, String>,
     /// A person sent a waiting message now: the queue goes on, however the turn ends.
     pub(crate) now: bool,
     /// What the agent asks the person for, and what it did that can be undone.
@@ -54,6 +56,8 @@ pub struct Session {
     pub pull_requests: Vec<String>,
     /// Remote control does not include it: it stays on its computer.
     pub not_included: bool,
+    /// The message it starts with.
+    pub first_message: Option<Value>,
     /// The session it comes from. None: a person started it.
     pub(crate) origin: Option<Origin>,
 }
@@ -68,6 +72,7 @@ impl Session {
             turns: BTreeMap::new(),
             running: None,
             queue: Vec::new(),
+            joined: BTreeMap::new(),
             now: false,
             asks: Asks::default(),
             last_text: BTreeMap::new(),
@@ -77,6 +82,7 @@ impl Session {
             tools: Vec::new(),
             pull_requests: Vec::new(),
             not_included: false,
+            first_message: None,
             origin: None,
         }
     }
@@ -101,6 +107,12 @@ impl Session {
         Value::Object(row)
     }
 
+    /// Whether its agent has no message yet, so its start can still end.
+    pub fn starts(&self) -> bool {
+        let state = self.row.get("state").and_then(Value::as_str);
+        self.events.is_empty() && matches!(state, Some("starting" | "failed"))
+    }
+
     /// Where people put the session, when its row says it.
     pub fn listing(&mut self) -> Option<&mut Map<String, Value>> {
         self.row.get_mut("listing").and_then(Value::as_object_mut)
@@ -115,6 +127,11 @@ impl Session {
 
     pub fn prompts(&self) -> Value {
         Value::Array(self.prompts.iter().map(|(_, prompt)| prompt.clone()).collect())
+    }
+
+    /// The message it starts with, until there is an event.
+    pub fn first_message(&self) -> Option<&Value> {
+        self.first_message.as_ref().filter(|_| self.events.is_empty())
     }
 
     pub fn partials(&self) -> Value {
@@ -134,8 +151,27 @@ impl Session {
 
     /// The messages that wait, as `sessionLive` and `sessionQueue` say them.
     pub fn queue(&self) -> Value {
-        let said = |message: &Message| json!({"turn": message.id, "text": message.text, "held": message.held()});
+        let said = |message: &Message| {
+            let mut said = json!({"turn": message.id, "text": message.text, "held": message.held()});
+            if let Some(by) = message.held_by() {
+                said["heldBy"] = by.as_str().into();
+            }
+            said
+        };
         Value::Array(self.queue.iter().map(said).collect())
+    }
+
+    /// Whether the agent takes a person's message in the middle of a turn. One of these does.
+    pub fn steers(&self) -> bool {
+        let agent = self.row.get("agent").and_then(Value::as_str);
+        matches!(agent, Some("claude" | "codex" | "muse"))
+    }
+
+    /// Turn `id`. A message that joined a turn has its own id, and the state of that turn.
+    pub fn turn(&self, id: &str) -> Option<Value> {
+        let mut turn = self.turns.get(self.joined.get(id).map_or(id, String::as_str))?.clone();
+        turn["id"] = id.into();
+        Some(turn)
     }
 
     /// The turn that runs now, or null.

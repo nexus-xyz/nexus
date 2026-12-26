@@ -34,6 +34,12 @@ export type SessionPush = Named<SessionPushName>;
 /** What `watchTerminal` pushes. `terminalExit` is the last item. */
 export type TerminalPush = Named<TerminalPushName>;
 
+/**
+ * What `watchPullRequests` pushes. After a reconnect the whole list comes again in `pullRequestsChanged`, and old news
+ * does not.
+ */
+export type PullRequestPush = Named<"pullRequestsChanged" | "pullRequestNews">;
+
 /** A live subscription. It goes on through reconnects until the app ends it. */
 export interface Watch {
   /** Ends it: no item comes after this, and the client tells the server. */
@@ -48,9 +54,13 @@ export type Subject =
   | { call: "watchSessions"; push: "sessionsChanged"; args: Fields; give(item: WatchItem<never>): void }
   | { call: "watchProjects"; push: "projectsChanged"; args: Fields; give(item: WatchItem<never>): void }
   | { call: "watchMachines"; push: "machinesChanged"; args: Fields; give(item: WatchItem<never>): void }
+  | { call: "watchPullRequests"; args: Fields; give(item: WatchItem<PullRequestPush>): void }
+  | { call: "watchTerminals"; push: "terminalsChanged"; args: Fields; give(item: WatchItem<never>): void }
   | { call: "watchSchedules"; push: "schedulesChanged"; args: Fields; give(item: WatchItem<never>): void }
   | { call: "watchAccount"; push: "accountChanged"; args: Fields; give(item: WatchItem<never>): void }
-  | { call: "watchAgents"; push: "agentsChanged"; args: Fields; give(item: WatchItem<never>): void };
+  | { call: "watchAgents"; push: "agentsChanged"; args: Fields; give(item: WatchItem<never>): void }
+  | { call: "watchEngineUpdate"; push: "engineUpdateChanged"; args: Fields; give(item: WatchItem<never>): void }
+  | { call: "watchSharedMemory"; push: "sharedMemoryChanged"; args: Fields; give(item: WatchItem<never>): void };
 
 interface Watched {
   subject: Subject;
@@ -60,6 +70,9 @@ interface Watched {
   tries: number;
   retryAt?: number;
 }
+
+/** The waits for the engine's sign-in grow no more after this many tries: up to 4 s with the usual limits. */
+const SIGN_IN_TRIES = 3;
 
 /** What a push means for its subscription. `new`: it brought something the app did not have. */
 interface Then {
@@ -188,6 +201,11 @@ export class Watches {
       return this.#start(watched);
     }
     if (passes(refusal)) return this.#later(watched, Math.min(retryAfter(refusal) ?? this.deps.waits().base, LONGEST_MS));
+    if (refusal.code === "engine_signed_out") {
+      // The engine does not know yet whose sessions it shows. It says nothing when it does, so ask often.
+      watched.tries = Math.min(watched.tries, SIGN_IN_TRIES);
+      return this.#later(watched, this.deps.waits().base);
+    }
     this.#end(watched, refusal);
   }
 
@@ -241,6 +259,12 @@ function push(subject: Subject, event: string, payload: unknown): Then {
   if (subject.call === "watchSession") return sessionPush(subject, event, payload);
   if (subject.call === "watchTerminal") return terminalPush(subject, event, payload);
   if (event === "lagged") return { next: "watchAgain" };
+  if (subject.call === "watchPullRequests") {
+    if (event !== "pullRequestsChanged" && event !== "pullRequestNews") return {};
+    if (!isObject(payload)) return broken(subject);
+    subject.give({ kind: "push", push: { event, payload } as unknown as PullRequestPush });
+    return { new: payload.more !== true };
+  }
   if (event !== subject.push) return {};
   if (!isObject(payload)) return broken(subject);
   subject.give({ kind: "push", push: payload as never });

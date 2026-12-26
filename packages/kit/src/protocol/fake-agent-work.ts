@@ -21,6 +21,15 @@ function rests({ running }: Works): void {
   if (running) throw refused("Wait for the turn to end.");
 }
 
+/** Whether the person went back to before the event at `at`. */
+function takenBack(events: JsonObject[], at: number): boolean {
+  return events.some(({ seq, event }) => {
+    const { kind, before, turn } = event as JsonObject;
+    const first = kind === "rewind" ? (before as number) : kind === "revert" ? (turn as number) + 1 : undefined;
+    return first !== undefined && first <= at && at < (seq as number);
+  });
+}
+
 export function readAgentWork(name: string, session: Works): JsonObject {
   runs(session);
   if (name === "readTaskOutput") throw refused("The agent has no such command.");
@@ -50,7 +59,21 @@ export function changeAgentWork(name: string, session: Works, args: JsonObject, 
         // No turn of the fake changes a file, so none comes back.
         store({ kind: "revert", turn: args.after ?? null, files: 0 });
       }
-      return { files: 0 };
+      return { files: 0, editedCount: 0 };
+    case "rewindSessionWithFiles": {
+      rests(session);
+      const kept = session.events.filter(({ seq }) => !takenBack(session.events, seq as number));
+      const kind = ({ event }: JsonObject) => (event as JsonObject).kind;
+      if (!kept.some((stored) => stored.seq === args.to && kind(stored) === "user")) {
+        throw refused("This message is no longer part of the conversation.", "to");
+      }
+      const ended = kept.findLast((stored) => (stored.seq as number) < (args.to as number) && kind(stored) === "turnEnd");
+      if (!ended || ended.seq !== args.after) {
+        throw refused("That is not the last turn that ended before this message.", "after");
+      }
+      if (!args.dryRun) store({ kind: "rewind", before: args.to ?? null, files: 0 });
+      return { files: 0, stayed: [], stayedCount: 0, edited: [], editedCount: 0 };
+    }
     case "changeSessionWorktree": {
       const { workspace, row } = session;
       const own = workspace.ownBranch !== undefined;

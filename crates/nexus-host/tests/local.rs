@@ -179,6 +179,8 @@ fn service(root: &Path, gateway: &str, idle_exit: Duration, version: Option<&str
             ("HOME".into(), root.join("home").to_string_lossy().into_owned()),
             // No login shell to ask for `PATH`: the child never starts the developer's shell (as `nexus-remote`'s probe tests).
             ("SHELL".into(), String::new()),
+            // The service asks each agent for its plan: never one of the developer's.
+            ("PATH".into(), "/usr/bin:/bin".into()),
             ("NEXUS_CLAUDE_BIN".into(), env!("CARGO_BIN_EXE_fake-claude").into()),
             ("FAKE_CLAUDE_DIR".into(), memory.to_string_lossy().into_owned()),
             ("FAKE_CLAUDE_SLOW_MS".into(), "2500".into()),
@@ -1234,12 +1236,46 @@ async fn given_the_apps_device_key_it_syncs_as_this_computer() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_agent_that_needs_the_agent_sandbox_does_not_start() {
+/// The person turned the agent sandbox on, and the app named the folder of its sign-in. The stand-in agent writes there.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_starts_in_the_agent_sandbox_or_not_at_all() {
     let root = common::root("svc-sandbox");
+    let gateway = Gateway::start().await;
+    let sign_in = root.join("sign-in");
+    std::fs::create_dir_all(&sign_in).expect("the app's folder");
+    let written = sign_in.join("launch.json");
+    let mut local = service(&root, &gateway.url, Duration::from_secs(600), None);
+    local
+        .command
+        .extend(["--close".into(), sign_in.to_string_lossy().into_owned()]);
+    local.env.extend([
+        ("FAKE_LAUNCH_RECORD".into(), written.to_string_lossy().into_owned()),
+        ("NEXUS_DESKTOP_AGENT_SANDBOX".into(), "on".into()),
+    ]);
+    let _stop = StopService(local.clone());
+    let (app, mut heard, mut view) = connected(&local).await;
+
+    started(&root, &app, &mut heard, &mut view, "hello", "turnEnd").await;
+
+    // A Linux computer may have no working bubblewrap. Then the agent does not start.
+    if !cfg!(target_os = "linux") || ends(&view) == ["completed"] {
+        assert_eq!(ends(&view), ["completed"], "{:?}", view.events);
+    } else {
+        assert_eq!(refusal(&view), "agent_sandbox_unavailable");
+    }
+    assert!(!written.exists(), "the agent reached the closed folder");
+    drop(app);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The sandbox cannot close a `.nexus` that is not a folder.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_does_not_start_when_its_sandbox_cannot() {
+    let root = common::root("svc-no-sandbox");
     let gateway = Gateway::start().await;
     let record = root.join("launch.json");
     let mut local = service(&root, &gateway.url, Duration::from_secs(600), None);
+    std::fs::write(root.join("home").join(".nexus"), "").expect("a file");
     local.env.extend([
         ("FAKE_LAUNCH_RECORD".into(), record.to_string_lossy().into_owned()),
         ("NEXUS_DESKTOP_AGENT_SANDBOX".into(), "on".into()),
@@ -1250,12 +1286,20 @@ async fn an_agent_that_needs_the_agent_sandbox_does_not_start() {
     started(&root, &app, &mut heard, &mut view, "hello", "turnEnd").await;
 
     assert_eq!(ends(&view), ["error"]);
-    let error = view.events.values().map(|e| &e["event"]).find(|e| e["kind"] == "error");
-    let error = error.unwrap_or_else(|| panic!("no reason in {:?}", view.events));
-    assert_eq!(error["code"], "agent_sandbox_unavailable", "{error}");
+    assert_eq!(refusal(&view), "agent_sandbox_unavailable");
     assert!(!record.exists(), "the agent started");
     drop(app);
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The code of the error that ended the turn.
+fn refusal(view: &View) -> String {
+    let error = view.events.values().map(|e| &e["event"]).find(|e| e["kind"] == "error");
+    let error = error.unwrap_or_else(|| panic!("no reason in {:?}", view.events));
+    error["code"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no code: {error}"))
+        .to_owned()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1297,11 +1341,12 @@ async fn agy_follows_its_switch(name: &str, named: bool) {
         ),
     ]);
     let settings = if named {
-        root.join("named.json")
+        root.join("named").join("settings.json")
     } else {
         config.join("settings.json")
     };
     if named {
+        let _ = std::fs::create_dir_all(root.join("named"));
         local
             .command
             .extend(["--settings".into(), settings.to_string_lossy().into_owned()]);
@@ -1344,4 +1389,147 @@ async fn agy_follows_its_switch(name: &str, named: bool) {
     }
     drop(app);
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Nobody but the service reads the plans: the app only names the settings. The agents take their time to answer, and a
+/// session does not wait for them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_starts_before_the_plans_are_read_and_later_ones_leave_a_login_near_its_limit() {
+    let engine = EngineWithLogins::start("svc-limit", &json!({}), "a_2").await;
+    assert_eq!(engine.session().await, ".claude");
+    std::fs::write(engine.root.join("answer"), "").unwrap_or_else(|e| panic!("{e}"));
+    let moved = tokio::time::timeout(Duration::from_secs(20), async {
+        while engine.session().await != "a_2" {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    });
+    moved.await.unwrap_or_else(|_| panic!("no session left the login"));
+    engine.stop().await;
+}
+
+/// The app signs the service in without its accounts, so they come from the settings. The agents never answer here: the
+/// service still stops.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_starts_on_the_account_that_its_organization_chose() {
+    let settings =
+        json!({ "claudeAccount": "a_1", "orgAccounts": { "acme": { "claude": "a_2" } }, "rotateAccounts": false });
+    let engine = EngineWithLogins::start("svc-org-account", &settings, "a_1").await;
+    assert_eq!(engine.session().await, "a_2");
+    engine.stop().await;
+}
+
+/// A service with Claude Code's own login and its accounts `a_1` and `a_2`. They have used 97% of a limit, and the one
+/// with room 5%. The agent tells it once the file `answer` is in `root`.
+struct EngineWithLogins {
+    local: LocalService,
+    app: Remote,
+    project: Value,
+    root: PathBuf,
+    _stop: StopService,
+    _gateway: Gateway,
+}
+
+impl EngineWithLogins {
+    async fn start(name: &str, settings: &Value, room: &str) -> EngineWithLogins {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let root = common::root(name);
+        let gateway = Gateway::start().await;
+        let claude = root.join("claude");
+        // It answers the plan's questions itself, and leaves a session to the stand-in.
+        let script = format!(
+            r#"#!/bin/sh
+case "$*" in
+*--no-session-persistence*)
+    while [ -d '{root}' ] && [ ! -e '{root}/answer' ]; do sleep 0.05; done
+    case "$CLAUDE_CONFIG_DIR" in */{room}) used=5 ;; *) used=97 ;; esac
+    answer() {{ echo '{{"type":"control_response","response":{{"subtype":"success","request_id":"'$1'","response":'$2'}}}}'; }}
+    while read -r asked; do
+        case "$asked" in
+        *get_usage*) answer usage '{{"rate_limits_available":true,"rate_limits":{{"five_hour":{{"utilization":'$used'}}}}}}' ;;
+        *) answer init '{{"account":{{"email":"ana@acme.test","subscriptionType":"max"}}}}' ;;
+        esac
+    done
+    exit ;;
+*--input-format*) echo "$CLAUDE_CONFIG_DIR" >> '{root}/accounts' ;;
+esac
+exec '{fake}' "$@"
+"#,
+            root = root.display(),
+            fake = env!("CARGO_BIN_EXE_fake-claude"),
+        );
+        std::fs::write(&claude, script).unwrap_or_else(|e| panic!("{e}"));
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap_or_else(|e| panic!("{e}"));
+        for account in ["a_1", "a_2"] {
+            std::fs::create_dir_all(root.join("data/accounts/claude").join(account)).unwrap_or_else(|e| panic!("{e}"));
+        }
+        let file = root.join("named/settings.json");
+        std::fs::create_dir_all(root.join("named")).unwrap_or_else(|e| panic!("{e}"));
+        std::fs::write(&file, settings.to_string()).unwrap_or_else(|e| panic!("{e}"));
+        let mut local = service(&root, &gateway.url, Duration::from_secs(600), None);
+        local
+            .env
+            .push(("NEXUS_CLAUDE_BIN".into(), claude.to_string_lossy().into_owned()));
+        // Never the login of the person who runs the test.
+        let own = root.join("home/.claude").to_string_lossy().into_owned();
+        local.env.push(("CLAUDE_CONFIG_DIR".into(), own));
+        local
+            .command
+            .extend(["--settings".into(), file.to_string_lossy().into_owned()]);
+        let stop = StopService(local.clone());
+        let (app, _heard, _view) = connected(&local).await;
+        let repo = root.join("repo");
+        let _ = std::fs::create_dir_all(&repo);
+        let project = call(&app, "wb_project_add", json!({ "path": repo })).await;
+        EngineWithLogins {
+            local,
+            app,
+            project,
+            root,
+            _stop: stop,
+            _gateway: gateway,
+        }
+    }
+
+    async fn stop(&self) {
+        self.app.close();
+        assert_eq!(self.local.stop().await, Ok(true));
+    }
+
+    /// Starts a session, and answers the folder of the login that it runs on. The call that creates the session waits for
+    /// its start, so the limit covers it too. An unanswered reading takes 20 seconds.
+    async fn session(&self) -> String {
+        let folders = || std::fs::read_to_string(self.root.join("accounts")).unwrap_or_default();
+        let before = folders().lines().count();
+        let started = tokio::time::timeout(Duration::from_secs(10), async {
+            call(
+                &self.app,
+                "wb_thread_create",
+                json!({
+                    "projectId": self.project["id"], "agent": "claude", "model": null, "permissionMode": "default",
+                    "effort": null, "via": "subscription", "text": "hello", "images": [], "worktree": null,
+                }),
+            )
+            .await;
+            loop {
+                if let Some(folder) = folders().lines().nth(before) {
+                    return folder.rsplit('/').next().unwrap_or_default().to_string();
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        });
+        started
+            .await
+            .unwrap_or_else(|_| panic!("the session did not start in time"))
+    }
+}
+
+impl Drop for EngineWithLogins {
+    fn drop(&mut self) {
+        // No agent waits on after the test. A test that failed keeps the service's log for [`StopService`].
+        let _ = std::fs::write(self.root.join("answer"), "");
+        if !std::thread::panicking() {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
 }

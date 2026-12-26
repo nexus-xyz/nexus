@@ -220,7 +220,7 @@
     },
     {
       "name": "getProjectSettings",
-      "summary": "A project's name, whether it is pinned or archived, and its setup script.",
+      "summary": "A project's name, whether it is pinned or archived, its setup script, and what its agents share.",
       "level": "internal",
       "scope": null,
       "servers": [
@@ -238,7 +238,7 @@
     },
     {
       "name": "updateProject",
-      "summary": "Renames a project, pins it, archives it, links it to a project of the organization, or changes its setup script.",
+      "summary": "Renames a project, pins it, archives it, links it to a project of the organization, or changes its setup script or what its agents share.",
       "level": "internal",
       "scope": null,
       "servers": [
@@ -270,6 +270,24 @@
       },
       "answer": {
         "$ref": "#/$defs/Empty"
+      }
+    },
+    {
+      "name": "ownSessionWorktrees",
+      "summary": "Makes folders that an older app made the sessions' own, after an update replaced that app. It deletes nothing.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "ownWorktrees",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/OwnSessionWorktreesArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/OwnSessionWorktreesAnswer"
       }
     },
     {
@@ -306,6 +324,28 @@
       },
       "answer": {
         "$ref": "#/$defs/EngineSettings"
+      }
+    },
+    {
+      "name": "watchEngineUpdate",
+      "summary": "What an update of this engine waits for, then each change.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "engineUpdate",
+      "idempotencyKey": false,
+      "pushes": [
+        "engineUpdateChanged",
+        "lagged",
+        "subscriptionEnded"
+      ],
+      "args": {
+        "$ref": "#/$defs/Empty"
+      },
+      "answer": {
+        "$ref": "#/$defs/WatchAnswer"
       }
     },
     {
@@ -493,6 +533,244 @@
       }
     },
     {
+      "name": "watchSharedMemory",
+      "summary": "Whether shared memory is on, and the notes that the person's agents share on this computer, then each change.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "sharedMemory",
+      "idempotencyKey": false,
+      "pushes": [
+        "sharedMemoryChanged",
+        "lagged",
+        "subscriptionEnded"
+      ],
+      "args": {
+        "$ref": "#/$defs/Empty"
+      },
+      "answer": {
+        "$ref": "#/$defs/WatchAnswer"
+      }
+    },
+    {
+      "name": "setSharedMemory",
+      "summary": "Turns shared memory on or off. The notes stay.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "sharedMemory",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/SetSharedMemoryArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/Empty"
+      }
+    },
+    {
+      "name": "listNotes",
+      "summary": "The notes of a place, or the ones that match a search, in pages.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "sharedMemory",
+      "idempotencyKey": false,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/ListNotesArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/ListNotesAnswer"
+      }
+    },
+    {
+      "name": "getNote",
+      "summary": "A note and its whole text.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "sharedMemory",
+      "idempotencyKey": false,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/GetNoteArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/NoteAnswer"
+      }
+    },
+    {
+      "name": "listNoteRepositories",
+      "summary": "The repositories that have notes or a project.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "sharedMemory",
+      "idempotencyKey": false,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/Empty"
+      },
+      "answer": {
+        "$ref": "#/$defs/ListNoteRepositoriesAnswer"
+      }
+    },
+    {
+      "name": "readNotesForCloud",
+      "summary": "The notes that a new cloud session may read, for `createSession`. The person's own notes never are among them.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "sharedMemory",
+      "idempotencyKey": false,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/ReadNotesForCloudArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/CloudNotes"
+      }
+    },
+    {
+      "name": "addNote",
+      "summary": "Adds a note of the person's.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "sharedMemory",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/AddNoteArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/NoteSaved"
+      }
+    },
+    {
+      "name": "changeNote",
+      "summary": "Puts another text in a note, moves it to another place, or copies it there.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "sharedMemory",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/ChangeNoteArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/NoteSaved"
+      }
+    },
+    {
+      "name": "deleteNotes",
+      "summary": "Deletes notes, all of them or none. There is no undo.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "sharedMemory",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/DeleteNotesArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/Empty"
+      }
+    },
+    {
+      "name": "clearNotes",
+      "summary": "Deletes every note of a place, or every note. There is no undo.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "sharedMemory",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/ClearNotesArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/Empty"
+      }
+    },
+    {
+      "name": "moveNotes",
+      "summary": "Gives the notes of a repository to the repository that a folder is in.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "sharedMemory",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/MoveNotesArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/NoteCount"
+      }
+    },
+    {
+      "name": "importNotes",
+      "summary": "Copies the notes of an agent's own memory. A note from an earlier import gets its new text.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "sharedMemory",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/ImportNotesArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/NoteCount"
+      }
+    },
+    {
+      "name": "exportNotes",
+      "summary": "Copies notes to an agent's own memory, or to a Markdown file.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "sharedMemory",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/ExportNotesArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/NoteCount"
+      }
+    },
+    {
       "name": "watchAccount",
       "summary": "Organizations and projects, then each change.",
       "level": "beta",
@@ -648,6 +926,150 @@
       "pushes": [],
       "args": {
         "$ref": "#/$defs/ChangeAgentArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/Empty"
+      }
+    },
+    {
+      "name": "listCustomAgents",
+      "summary": "The approved agents of the person's own.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "customAgents",
+      "idempotencyKey": false,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/Empty"
+      },
+      "answer": {
+        "$ref": "#/$defs/ListCustomAgentsAnswer"
+      }
+    },
+    {
+      "name": "reviewCustomAgent",
+      "summary": "All of an agent that a session's agent proposes, for the person to decide on.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "customAgents",
+      "idempotencyKey": false,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/ReviewCustomAgentArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/ReviewCustomAgentAnswer"
+      }
+    },
+    {
+      "name": "approveCustomAgent",
+      "summary": "Approves an agent of the person's own, exactly as a review showed it.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "customAgents",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/ApproveCustomAgentArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/ApproveCustomAgentAnswer"
+      }
+    },
+    {
+      "name": "declineCustomAgent",
+      "summary": "Declines a proposed agent.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "customAgents",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/DeclineCustomAgentArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/Empty"
+      }
+    },
+    {
+      "name": "revokeCustomAgent",
+      "summary": "Takes an approval back. The agent's sessions stop, and no new one starts.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "customAgents",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/RevokeCustomAgentArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/Empty"
+      }
+    },
+    {
+      "name": "startCustomAgent",
+      "summary": "Starts a session on an approved agent.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "customAgents",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/StartCustomAgentArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/StartCustomAgentAnswer"
+      }
+    },
+    {
+      "name": "installAgent",
+      "summary": "Installs a missing agent, or updates one, on the engine's computer. It answers when the installer starts.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "agentInstalls",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/InstallAgentArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/InstallAgentAnswer"
+      }
+    },
+    {
+      "name": "cancelAgentInstall",
+      "summary": "Stops an install or an update that runs.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "agentInstalls",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/CancelAgentInstallArgs"
       },
       "answer": {
         "$ref": "#/$defs/Empty"
@@ -818,7 +1240,7 @@
     },
     {
       "name": "sendSessionMessage",
-      "summary": "Sends a message. It starts a turn, or waits in the queue.",
+      "summary": "Sends a message. It starts a turn, joins the running one, or waits in the queue.",
       "level": "stable",
       "scope": "sessions.steer",
       "servers": [
@@ -1064,6 +1486,24 @@
       }
     },
     {
+      "name": "cancelSessionStart",
+      "summary": "Ends the start of a cloud session before its agent has the first message. Nothing of the session stays.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway"
+      ],
+      "feature": "cancelStart",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/CancelSessionStartArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/Empty"
+      }
+    },
+    {
       "name": "startFromSession",
       "summary": "Starts a fork, a side chat or a subsession of a session.",
       "level": "internal",
@@ -1254,6 +1694,25 @@
       }
     },
     {
+      "name": "rewindSessionWithFiles",
+      "summary": "Goes back to an earlier message and puts the files back too: both, or neither.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "rewindFiles",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/RewindSessionWithFilesArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/RewindSessionWithFilesAnswer"
+      }
+    },
+    {
       "name": "changeSessionWorktree",
       "summary": "Moves the session to a worktree of its own, or removes its worktree.",
       "level": "internal",
@@ -1363,7 +1822,25 @@
         "$ref": "#/$defs/SignInEngineArgs"
       },
       "answer": {
+        "$ref": "#/$defs/SignInAnswer"
+      }
+    },
+    {
+      "name": "signOutEngine",
+      "summary": "Signs the local engine out, and forgets the sign-in that it kept. The agents that run on the account stop first.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "keepSignIn",
+      "idempotencyKey": false,
+      "pushes": [],
+      "args": {
         "$ref": "#/$defs/Empty"
+      },
+      "answer": {
+        "$ref": "#/$defs/SignInAnswer"
       }
     },
     {
@@ -1732,6 +2209,104 @@
       }
     },
     {
+      "name": "watchPullRequests",
+      "summary": "The pull requests of every session as the server last read them, then each change, and what is new.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "pullRequestWatch",
+      "idempotencyKey": false,
+      "pushes": [
+        "pullRequestsChanged",
+        "pullRequestNews",
+        "lagged",
+        "subscriptionEnded"
+      ],
+      "args": {
+        "$ref": "#/$defs/Empty"
+      },
+      "answer": {
+        "$ref": "#/$defs/WatchAnswer"
+      }
+    },
+    {
+      "name": "changePullRequestWatch",
+      "summary": "Turns the watch of one session on or off, for the person or for its agent, or marks it as seen.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "pullRequestWatch",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/ChangePullRequestWatchArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/WatchedPullRequests"
+      }
+    },
+    {
+      "name": "getGitIdentity",
+      "summary": "The name and email that a commit in the session's folder has.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "gitSetup",
+      "idempotencyKey": false,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/GetSessionGitArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/GitIdentity"
+      }
+    },
+    {
+      "name": "setGitIdentity",
+      "summary": "Saves the person's name and email for git on that computer.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "gitSetup",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/SetGitIdentityArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/Empty"
+      }
+    },
+    {
+      "name": "draftSessionText",
+      "summary": "A model writes the message of a commit, or the title and text of a pull request, from the changes.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "gitSetup",
+      "idempotencyKey": false,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/DraftSessionTextArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/DraftSessionTextAnswer"
+      }
+    },
+    {
       "name": "getProjectCommands",
       "summary": "The shell commands that the person keeps for a project.",
       "level": "internal",
@@ -1805,6 +2380,29 @@
       },
       "answer": {
         "$ref": "#/$defs/TerminalAnswer"
+      }
+    },
+    {
+      "name": "watchTerminals",
+      "summary": "The session's terminals, then each that opens, changes, ends or goes.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "terminalList",
+      "idempotencyKey": false,
+      "pushes": [
+        "terminalsChanged",
+        "lagged",
+        "subscriptionEnded"
+      ],
+      "args": {
+        "$ref": "#/$defs/SessionArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/WatchAnswer"
       }
     },
     {
@@ -1984,6 +2582,24 @@
       }
     },
     {
+      "name": "terminalsChanged",
+      "payload": {
+        "$ref": "#/$defs/TerminalsChanged"
+      }
+    },
+    {
+      "name": "pullRequestsChanged",
+      "payload": {
+        "$ref": "#/$defs/PullRequestsChanged"
+      }
+    },
+    {
+      "name": "pullRequestNews",
+      "payload": {
+        "$ref": "#/$defs/PullRequestNews"
+      }
+    },
+    {
       "name": "schedulesChanged",
       "payload": {
         "$ref": "#/$defs/SchedulesChanged"
@@ -2002,9 +2618,21 @@
       }
     },
     {
+      "name": "engineUpdateChanged",
+      "payload": {
+        "$ref": "#/$defs/EngineUpdateChanged"
+      }
+    },
+    {
       "name": "agentsChanged",
       "payload": {
         "$ref": "#/$defs/AgentsChanged"
+      }
+    },
+    {
+      "name": "sharedMemoryChanged",
+      "payload": {
+        "$ref": "#/$defs/SharedMemoryChanged"
       }
     },
     {
@@ -2089,6 +2717,31 @@
       "meaning": "The agent's sign-in is over."
     },
     {
+      "code": "install_running",
+      "type": "invalid_request_error",
+      "meaning": "An agent is being installed or updated already. One goes at a time."
+    },
+    {
+      "code": "install_not_running",
+      "type": "invalid_request_error",
+      "meaning": "The install or update is over."
+    },
+    {
+      "code": "install_failed",
+      "type": "server_error",
+      "meaning": "The agent's installer failed. The message has its reason."
+    },
+    {
+      "code": "agent_in_use",
+      "type": "invalid_request_error",
+      "meaning": "A session runs a turn on the agent, so it is not replaced now."
+    },
+    {
+      "code": "password_needed",
+      "type": "permission_error",
+      "meaning": "The installer needs an administrator's password. The person runs its command themself."
+    },
+    {
       "code": "no_reset_left",
       "type": "invalid_request_error",
       "meaning": "The account has no reset to use."
@@ -2102,6 +2755,11 @@
       "code": "engine_signed_out",
       "type": "authentication_error",
       "meaning": "The local engine has no sign-in."
+    },
+    {
+      "code": "other_gateway",
+      "type": "invalid_request_error",
+      "meaning": "The local engine was started for another Gateway. Nothing changed."
     },
     {
       "code": "access_revoked",
@@ -2174,6 +2832,21 @@
       "meaning": "The code host did not do this. `nexus.reason` is `notInstalled`, `signedOut`, `timeout`, `unsupported`, `refused` or `failed`."
     },
     {
+      "code": "draft_failed",
+      "type": "server_error",
+      "meaning": "The model wrote no text. The message says why, for the person."
+    },
+    {
+      "code": "other_app_running",
+      "type": "invalid_request_error",
+      "meaning": "The other app, or its background service, still runs. Nothing changed. Close it, then call again."
+    },
+    {
+      "code": "watch_elsewhere",
+      "type": "invalid_request_error",
+      "meaning": "Another app on that computer runs the watch of the pull requests. Change it there."
+    },
+    {
       "code": "terminal_not_found",
       "type": "not_found",
       "meaning": "No such terminal in the session."
@@ -2224,6 +2897,11 @@
       "meaning": "The session stopped or failed. It takes no more commands."
     },
     {
+      "code": "session_started",
+      "type": "invalid_request_error",
+      "meaning": "The session's agent has its first message, so there is no start left to end. Nothing changed."
+    },
+    {
       "code": "host_offline",
       "type": "server_error",
       "meaning": "Gateway cannot reach the session's machine now."
@@ -2249,9 +2927,44 @@
       "meaning": "The action needs the person to confirm."
     },
     {
+      "code": "shared_memory_off",
+      "type": "invalid_request_error",
+      "meaning": "Shared memory is off on this computer. Turn it on first."
+    },
+    {
+      "code": "note_not_found",
+      "type": "not_found",
+      "meaning": "No such note in shared memory."
+    },
+    {
+      "code": "note_changed",
+      "type": "invalid_request_error",
+      "meaning": "The note changed after the person saw it. What is there now follows under `nexus`."
+    },
+    {
       "code": "action_not_found",
       "type": "not_found",
       "meaning": "This server offers no such app action."
+    },
+    {
+      "code": "custom_agent_not_found",
+      "type": "not_found",
+      "meaning": "The person has no such approved agent of their own."
+    },
+    {
+      "code": "custom_agent_exists",
+      "type": "invalid_request_error",
+      "meaning": "An approved agent has this name or this command already."
+    },
+    {
+      "code": "custom_agents_unavailable",
+      "type": "invalid_request_error",
+      "meaning": "The engine cannot run the person's own agents now. The message says why."
+    },
+    {
+      "code": "review_changed",
+      "type": "invalid_request_error",
+      "meaning": "This is not the last review of the proposal, or the proposal changed after it. Review it again."
     },
     {
       "code": "policy_locked",
@@ -2330,6 +3043,25 @@
         "confirm"
       ],
       "x-nexus-open": true
+    },
+    "AddNoteArgs": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "place": {
+          "$ref": "#/$defs/NotePlace"
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "place",
+        "idempotencyKey"
+      ]
     },
     "AddProjectArgs": {
       "type": "object",
@@ -2580,7 +3312,9 @@
         "startOn",
         "switchAccounts",
         "useReset",
-        "moveSession"
+        "moveSession",
+        "install",
+        "update"
       ],
       "x-nexus-open": true
     },
@@ -2799,11 +3533,71 @@
             "null"
           ],
           "description": "Why it does not answer, for people."
+        },
+        "update": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentUpdate"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A newer version. The maker's own list of versions has it. Only with the `agentInstalls` feature."
+        },
+        "run": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentInstallRun"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The install or update that runs, or the last one. Only with the `agentInstalls` feature."
         }
       },
       "required": [
         "state"
       ]
+    },
+    "AgentInstallRun": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/InstallKind"
+        },
+        "state": {
+          "$ref": "#/$defs/InstallRunState"
+        },
+        "stage": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "What the installer said last, for people. Only while it runs."
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ErrorObject"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why it failed."
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "state"
+      ],
+      "description": "An install or an update of an agent: the one that runs, or the last one."
     },
     "AgentModels": {
       "type": "object",
@@ -2951,7 +3745,7 @@
           "items": {
             "$ref": "#/$defs/AgentAbility"
           },
-          "description": "What this server can do for the agent now. Without the `agentAccounts` feature it has `moveSession` at most."
+          "description": "What this server can do for the agent now. Without the `agentAccounts` and\n`agentInstalls` features it has `moveSession` at most."
         },
         "signIn": {
           "anyOf": [
@@ -2963,6 +3757,13 @@
             }
           ],
           "description": "The sign-in that runs, or the last one that ended."
+        },
+        "signInCommand": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The shell command that signs it in, on the server's computer. Absent when `can` has `signIn`, and when the agent\nis not installed."
         }
       },
       "required": [
@@ -2971,6 +3772,36 @@
         "install"
       ],
       "description": "An agent as the server has it."
+    },
+    "AgentUpdate": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "string"
+        },
+        "command": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The shell command that updates it the way it was installed, for the person to copy."
+        },
+        "byHand": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ByHand"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why the person runs `command` themself. Absent: `installAgent` can do it."
+        }
+      },
+      "required": [
+        "version"
+      ],
+      "description": "A newer version of an installed agent."
     },
     "AgentsChanged": {
       "type": "object",
@@ -3104,6 +3935,34 @@
         "tier"
       ],
       "description": "One action of the shared catalog."
+    },
+    "ApproveCustomAgentAnswer": {
+      "type": "object",
+      "properties": {
+        "agent": {
+          "type": "string",
+          "description": "The approved agent's `id`."
+        }
+      },
+      "required": [
+        "agent"
+      ]
+    },
+    "ApproveCustomAgentArgs": {
+      "type": "object",
+      "properties": {
+        "review": {
+          "type": "string",
+          "description": "The `review` that the person saw."
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "review",
+        "idempotencyKey"
+      ]
     },
     "AskedAction": {
       "type": "object",
@@ -3513,6 +4372,14 @@
       ],
       "description": "The sha256 the app read, or null for a new file. If the file differs, the answer is file_changed."
     },
+    "ByHand": {
+      "type": "string",
+      "enum": [
+        "needsPassword",
+        "otherInstaller"
+      ],
+      "x-nexus-open": true
+    },
     "Bytes": {
       "type": "integer",
       "minimum": 0,
@@ -3543,6 +4410,38 @@
         "call"
       ],
       "description": "One call. Missing `args` means `{}`."
+    },
+    "CancelAgentInstallArgs": {
+      "type": "object",
+      "properties": {
+        "run": {
+          "type": "string",
+          "description": "The `id` of the run."
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "run",
+        "idempotencyKey"
+      ]
+    },
+    "CancelSessionStartArgs": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string",
+          "description": "As in the row that `createSession` answered."
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "idempotencyKey"
+      ]
     },
     "ChangeAgentArgs": {
       "type": "object",
@@ -3604,6 +4503,30 @@
         "idempotencyKey"
       ]
     },
+    "ChangeNoteArgs": {
+      "type": "object",
+      "properties": {
+        "note": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string",
+          "description": "The version that the person saw."
+        },
+        "change": {
+          "$ref": "#/$defs/NoteChange"
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "note",
+        "version",
+        "change",
+        "idempotencyKey"
+      ]
+    },
     "ChangePullRequestArgs": {
       "type": "object",
       "properties": {
@@ -3623,6 +4546,25 @@
       "required": [
         "session",
         "url",
+        "change",
+        "idempotencyKey"
+      ]
+    },
+    "ChangePullRequestWatchArgs": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "change": {
+          "$ref": "#/$defs/WatchChange"
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
         "change",
         "idempotencyKey"
       ]
@@ -3865,6 +4807,35 @@
       },
       "description": "As in [`WorktreeCleanup`]."
     },
+    "ClearNotesArgs": {
+      "type": "object",
+      "properties": {
+        "place": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NotePlace"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Absent: every note, and the files that do not read."
+        },
+        "count": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "How many notes the person agreed to delete. Another number than there are gets `confirmation_required`, with\n`nexus.notes`: how many there are."
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "count",
+        "idempotencyKey"
+      ]
+    },
     "ClientFrame": {
       "anyOf": [
         {
@@ -4027,6 +4998,82 @@
         "terminal",
         "idempotencyKey"
       ]
+    },
+    "CloudNote": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string",
+          "description": "Differs after each change of the note, as in `listNotes`."
+        },
+        "text": {
+          "type": "string"
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "What the note is about."
+        },
+        "place": {
+          "$ref": "#/$defs/NotePlace",
+          "description": "Never a folder."
+        },
+        "savedBy": {
+          "$ref": "#/$defs/NoteAuthor"
+        },
+        "agent": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "savedAt": {
+          "$ref": "#/$defs/Time"
+        }
+      },
+      "required": [
+        "id",
+        "version",
+        "text",
+        "place",
+        "savedBy",
+        "savedAt"
+      ],
+      "description": "A note as a cloud session gets it. Nothing in it names a folder of the person's computer."
+    },
+    "CloudNotes": {
+      "type": "object",
+      "properties": {
+        "notes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CloudNote"
+          },
+          "description": "At most 100, with at most 32 KiB of text together."
+        },
+        "leftOut": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "How many more notes the session would read on the person's computer. They did not fit.",
+          "default": 0
+        }
+      },
+      "required": [
+        "notes"
+      ],
+      "description": "The notes of the person's computer that a cloud session may read."
     },
     "CodeHost": {
       "type": "string",
@@ -4263,6 +5310,13 @@
           ],
           "description": "The account or service that runs the model."
         },
+        "planAccount": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The plan account that pays: an `id` from the agent's `accounts`, or as Gateway names it. It needs `agent`. Empty:\nthe agent's own sign-in. The session stays on it: the server refuses the start, or lets a turn fail, before it\ntakes another account or payer. What new sessions start on does not change. Only for a server with the\n`planAccount` feature: another one ignores it."
+        },
         "worktree": {
           "type": [
             "boolean",
@@ -4312,6 +5366,17 @@
           ],
           "description": "The `account` of the start that the person saw. When another account is signed in now, the server starts\nnothing and answers `start_refused`, with `account` as its `param`. Absent: any account."
         },
+        "notes": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CloudNotes"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What `readNotesForCloud` of the person's own engine answered, for a cloud session. Only for a server with the\n`startNotes` feature: another one ignores it. Notes over the limits get `invalid_request`, with `notes` as its\n`param`, and nothing starts. They are no part of what makes a key the same start: other notes with the key of a\nsession that started get that session, which keeps its first notes."
+        },
         "idempotencyKey": {
           "type": "string"
         }
@@ -4322,6 +5387,41 @@
       ],
       "description": "What the caller asks for. Leave a field out to get the default. A value that `choices` does not allow gets\n`start_refused`, with `param` naming the field."
     },
+    "CustomAgent": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "command": {
+          "type": "string",
+          "description": "The program's file name and its arguments, on one line."
+        },
+        "problem": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Why it cannot start now, for people. Absent: it can."
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "command"
+      ],
+      "description": "An agent that the person approved."
+    },
+    "CustomAgentFolder": {
+      "type": "string",
+      "enum": [
+        "project"
+      ],
+      "x-nexus-open": true
+    },
     "Decision": {
       "type": "string",
       "enum": [
@@ -4331,6 +5431,41 @@
         "deny"
       ],
       "x-nexus-open": true
+    },
+    "DeclineCustomAgentArgs": {
+      "type": "object",
+      "properties": {
+        "request": {
+          "type": "string",
+          "description": "The request's `id`."
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "request",
+        "idempotencyKey"
+      ]
+    },
+    "DeleteNotesArgs": {
+      "type": "object",
+      "properties": {
+        "notes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NoteVersion"
+          },
+          "description": "All of them go, or none. When any changed, `note_changed` has those under `nexus.changed`, as [`Note`]s, at most\n200 of them. A note that is gone already counts as deleted."
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "notes",
+        "idempotencyKey"
+      ]
     },
     "DeleteSessionAnswer": {
       "type": "object",
@@ -4460,6 +5595,64 @@
       ],
       "description": "Files changed, with the lines added and removed in them. It counts only what the caller may read."
     },
+    "DraftKind": {
+      "type": "string",
+      "enum": [
+        "commit",
+        "pullRequest"
+      ],
+      "x-nexus-open": true
+    },
+    "DraftSessionTextAnswer": {
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "description": "The whole message of a commit, or the title of a pull request."
+        },
+        "body": {
+          "type": "string",
+          "description": "The description of a pull request, in Markdown."
+        }
+      },
+      "required": [
+        "title"
+      ],
+      "description": "Words for the person to read and change. Nothing is committed or opened."
+    },
+    "DraftSessionTextArgs": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/DraftKind",
+          "description": "`commit` is a commit of every change, or of `files`. `pullRequest` is the pull request of the session's own\nbranch, with what is not committed yet, or only `files` of it."
+        },
+        "repo": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "For a commit: a repository inside the session's folder, by its path in `repositories` of `getSessionGit`."
+        },
+        "files": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "description": "For a commit of only these files, as in the `commit` action, or a pull request that commits only them. Only for\na server with the `commitFiles` feature."
+        }
+      },
+      "required": [
+        "session",
+        "kind"
+      ]
+    },
     "Empty": {
       "type": "object",
       "description": "No fields: `{}`."
@@ -4496,6 +5689,21 @@
         "localHistory"
       ],
       "description": "The settings as they apply now: a setting that the person never changed has its default."
+    },
+    "EngineUpdateChanged": {
+      "type": "object",
+      "properties": {
+        "waitsFor": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/UpdateHold"
+          }
+        }
+      },
+      "required": [
+        "waitsFor"
+      ],
+      "description": "`engineUpdateChanged`: all that an update waits for now. Replace what you have. Empty: nothing holds an update."
     },
     "EntryKind": {
       "type": "string",
@@ -4570,6 +5778,21 @@
       },
       "additionalProperties": true
     },
+    "ExportNotesArgs": {
+      "type": "object",
+      "properties": {
+        "to": {
+          "$ref": "#/$defs/NoteExport"
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "to",
+        "idempotencyKey"
+      ]
+    },
     "Feature": {
       "type": "string",
       "enum": [
@@ -4602,13 +5825,31 @@
         "projects",
         "noProject",
         "pullRequests",
+        "pullRequestWatch",
         "deleteFile",
         "machines",
+        "gitSetup",
+        "terminalList",
+        "commitFiles",
         "engineSettings",
         "mcpServers",
         "mergeBack",
+        "cancelStart",
         "agents",
-        "agentAccounts"
+        "agentAccounts",
+        "customAgents",
+        "agentInstalls",
+        "planAccount",
+        "rewindFiles",
+        "messageDelivery",
+        "sharedMemory",
+        "startNotes",
+        "keepSignIn",
+        "fixedGateway",
+        "ownWorktrees",
+        "queueHeldBy",
+        "signOutStopsAgents",
+        "engineUpdate"
       ],
       "x-nexus-open": true
     },
@@ -4770,6 +6011,53 @@
         "idempotencyKey"
       ]
     },
+    "FirstMessage": {
+      "type": "object",
+      "properties": {
+        "turn": {
+          "type": "string",
+          "description": "The id its turn has, or will have."
+        },
+        "text": {
+          "type": "string"
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FirstMessageFile"
+          },
+          "description": "The files that go with it, in the person's order."
+        }
+      },
+      "required": [
+        "turn",
+        "text"
+      ],
+      "description": "The message that a session starts with, until the session has its first event. Whoever may read the session may read\nit. Its files come by name only."
+    },
+    "FirstMessageFile": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/FirstMessageFileKind"
+        }
+      },
+      "required": [
+        "name",
+        "kind"
+      ]
+    },
+    "FirstMessageFileKind": {
+      "type": "string",
+      "enum": [
+        "image",
+        "file"
+      ],
+      "x-nexus-open": true
+    },
     "Folder": {
       "type": "object",
       "properties": {
@@ -4792,6 +6080,17 @@
       },
       "required": [
         "name"
+      ]
+    },
+    "GetNoteArgs": {
+      "type": "object",
+      "properties": {
+        "note": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "note"
       ]
     },
     "GetProjectCommandsArgs": {
@@ -4908,6 +6207,17 @@
             "$ref": "#/$defs/SessionAction"
           },
           "description": "What the agent changed in the app that can still be undone, as in `sessionLive`."
+        },
+        "firstMessage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FirstMessage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The message that the session starts with, while it has no event, as in `sessionLive`."
         }
       },
       "required": [
@@ -5108,13 +6418,23 @@
             },
             "message": {
               "type": "string"
+            },
+            "files": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": {
+                "type": "string"
+              },
+              "description": "Paths in the folder that the action runs in, as `getSessionChanges` gives them, at least one. Each goes in\nwhole, also a new, deleted or renamed one (either path names it), and what is staged of other files stays\nstaged. A path outside the folder or with no change gets `git_failed`, which names it in `nexus.output`.\n\nOnly for a server with the `commitFiles` feature. Another one ignores it and commits every change."
             }
           },
           "required": [
             "kind",
             "message"
           ],
-          "description": "Commits every change, new files included."
+          "description": "Commits every change, new files included. With `files`, only these."
         },
         {
           "type": "object",
@@ -5163,6 +6483,19 @@
           "properties": {
             "kind": {
               "type": "string",
+              "const": "init"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "Makes a repository of a folder that is in none, with no commit yet. Only for a server with the `gitSetup`\nfeature."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
               "const": "createBranch"
             },
             "name": {
@@ -5194,6 +6527,49 @@
       ],
       "description": "What git should do."
     },
+    "GitIdentity": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "email": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "description": "Whose name a commit in the session's folder has. Both absent: git knows no name, and refuses to commit."
+    },
+    "GitRemote": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "host": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Absent, as `repository`, for a remote that is a folder or has another kind of URL."
+        },
+        "repository": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "description": "A remote of a repository, such as `origin` at `owner/name` on `github.com`. It never has the URL, which can hold a\npassword."
+    },
     "HandoffFrom": {
       "type": "object",
       "properties": {
@@ -5213,6 +6589,14 @@
         "agent"
       ],
       "description": "The session that handed its work to another one, as it was then."
+    },
+    "HeldBy": {
+      "type": "string",
+      "enum": [
+        "person",
+        "engine"
+      ],
+      "x-nexus-open": true
     },
     "Hook": {
       "type": "object",
@@ -5404,6 +6788,74 @@
       ],
       "description": "One run of changed lines, with the lines around it. Line numbers start at 1."
     },
+    "ImportNotesArgs": {
+      "type": "object",
+      "properties": {
+        "agent": {
+          "type": "string",
+          "description": "`claude` or `codex`."
+        },
+        "folder": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Its memory of the repository that this folder is in. Absent: its memory for all projects."
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "agent",
+        "idempotencyKey"
+      ]
+    },
+    "InstallAgentAnswer": {
+      "type": "object",
+      "properties": {
+        "run": {
+          "$ref": "#/$defs/AgentInstallRun"
+        }
+      },
+      "required": [
+        "run"
+      ]
+    },
+    "InstallAgentArgs": {
+      "type": "object",
+      "properties": {
+        "agent": {
+          "type": "string",
+          "description": "As in a session's `agent`."
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "agent",
+        "idempotencyKey"
+      ]
+    },
+    "InstallKind": {
+      "type": "string",
+      "enum": [
+        "install",
+        "update"
+      ],
+      "x-nexus-open": true
+    },
+    "InstallRunState": {
+      "type": "string",
+      "enum": [
+        "running",
+        "done",
+        "failed",
+        "cancelled"
+      ],
+      "x-nexus-open": true
+    },
     "InstallState": {
       "type": "string",
       "enum": [
@@ -5463,6 +6915,26 @@
         "state"
       ],
       "description": "How a session's latest turn ended."
+    },
+    "LeftToTheOther": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "what": {
+          "$ref": "#/$defs/OtherAppsPart"
+        },
+        "reason": {
+          "type": "string",
+          "description": "Why, in words for a log."
+        }
+      },
+      "required": [
+        "session",
+        "what",
+        "reason"
+      ]
     },
     "Limited": {
       "type": "object",
@@ -5717,6 +7189,21 @@
         "actions"
       ]
     },
+    "ListCustomAgentsAnswer": {
+      "type": "object",
+      "properties": {
+        "agents": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CustomAgent"
+          }
+        }
+      },
+      "required": [
+        "agents"
+      ],
+      "description": "The approved agents of the person who is signed in."
+    },
     "ListFoldersAnswer": {
       "type": "object",
       "properties": {
@@ -5780,6 +7267,87 @@
       "required": [
         "agents"
       ]
+    },
+    "ListNoteRepositoriesAnswer": {
+      "type": "object",
+      "properties": {
+        "repositories": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NoteRepository"
+          }
+        }
+      },
+      "required": [
+        "repositories"
+      ]
+    },
+    "ListNotesAnswer": {
+      "type": "object",
+      "properties": {
+        "notes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Note"
+          },
+          "description": "The newest come first."
+        },
+        "total": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "How many notes there are on all pages."
+        },
+        "next": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "notes",
+        "total"
+      ]
+    },
+    "ListNotesArgs": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Only the notes that have each of these words in their text, name or description, whatever the case."
+        },
+        "place": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NotePlace"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Absent: every place."
+        },
+        "cursor": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The `next` of the page before."
+        },
+        "limit": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "The most notes in the page. The server can send fewer."
+        }
+      }
     },
     "ListOrgsAnswer": {
       "type": "object",
@@ -6222,6 +7790,16 @@
         "online": {
           "type": "boolean",
           "description": "Nexus on the machine is connected to the server now."
+        },
+        "features": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/Feature"
+          },
+          "description": "The features of the server's hello that work for the sessions on it. A machine with an older Nexus can lack some.\nAbsent: not known, so go by the hello."
         },
         "session": {
           "type": [
@@ -6913,6 +8491,14 @@
       ],
       "description": "A merge, as the person saw and confirmed it. Any difference by now refuses it."
     },
+    "MessageDelivery": {
+      "type": "string",
+      "enum": [
+        "steer",
+        "wait"
+      ],
+      "x-nexus-open": true
+    },
     "Model": {
       "type": "object",
       "properties": {
@@ -6934,6 +8520,26 @@
       ],
       "description": "One model of an agent."
     },
+    "MoveNotesArgs": {
+      "type": "object",
+      "properties": {
+        "repository": {
+          "type": "string"
+        },
+        "folder": {
+          "type": "string"
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "repository",
+        "folder",
+        "idempotencyKey"
+      ],
+      "description": "Gives every note of a repository to the one that `folder` is in, such as after the person moved the repository."
+    },
     "NewScheduleWebhook": {
       "type": "object",
       "properties": {
@@ -6949,6 +8555,458 @@
         "token"
       ],
       "description": "A webhook with its token. Only this answer has the token, so show it to the person now."
+    },
+    "NewsItem": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "checkFailed"
+            },
+            "name": {
+              "type": "string"
+            },
+            "url": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "name"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "checksPassed"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "Every check is done and none failed, after some had not passed."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "reviewed"
+            },
+            "author": {
+              "type": "string"
+            },
+            "state": {
+              "$ref": "#/$defs/ReviewState"
+            },
+            "body": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "author",
+            "state",
+            "body"
+          ],
+          "description": "`state` is `approved`, `changesRequested` or `commented`."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "commented"
+            },
+            "author": {
+              "type": "string"
+            },
+            "body": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "author",
+            "body"
+          ],
+          "description": "A comment on the whole pull request."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "conflicts"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "It has conflicts with its base branch now."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "merged"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "closed"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "Closed without a merge."
+        }
+      ],
+      "description": "One new thing on a pull request."
+    },
+    "Note": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string",
+          "description": "Differs after each change of the note. Send it with yours."
+        },
+        "preview": {
+          "type": "string",
+          "description": "The start of its first line."
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Absent: it has no name of its own."
+        },
+        "place": {
+          "$ref": "#/$defs/NotePlace"
+        },
+        "placeName": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The name of a repository's place, for people, such as `owner/repo`."
+        },
+        "savedBy": {
+          "$ref": "#/$defs/NoteAuthor"
+        },
+        "agent": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The agent that saved it, or that it was imported from."
+        },
+        "savedAt": {
+          "$ref": "#/$defs/Time",
+          "description": "An edit does not change it."
+        }
+      },
+      "required": [
+        "id",
+        "version",
+        "preview",
+        "place",
+        "savedBy",
+        "savedAt"
+      ],
+      "description": "A note, without its whole text: `getNote` has that."
+    },
+    "NoteAnswer": {
+      "type": "object",
+      "properties": {
+        "note": {
+          "$ref": "#/$defs/Note"
+        },
+        "text": {
+          "type": "string"
+        },
+        "cut": {
+          "type": "boolean",
+          "description": "The text is too long for one answer, and this is its start. The server takes no edit of this note."
+        }
+      },
+      "required": [
+        "note",
+        "text"
+      ],
+      "description": "A note and its text. The error `note_changed` has it too, under `nexus.current`."
+    },
+    "NoteAuthor": {
+      "type": "string",
+      "enum": [
+        "person",
+        "agent",
+        "import"
+      ],
+      "x-nexus-open": true
+    },
+    "NoteChange": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "edit"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "text"
+          ],
+          "description": "Puts another text in it."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "move"
+            },
+            "place": {
+              "$ref": "#/$defs/NotePlace"
+            }
+          },
+          "required": [
+            "kind",
+            "place"
+          ],
+          "description": "Keeps the note's id."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "copy"
+            },
+            "place": {
+              "$ref": "#/$defs/NotePlace"
+            }
+          },
+          "required": [
+            "kind",
+            "place"
+          ],
+          "description": "The answer has the id of the copy."
+        }
+      ]
+    },
+    "NoteCount": {
+      "type": "object",
+      "properties": {
+        "notes": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "notes"
+      ],
+      "description": "How many notes the call moved, imported or exported."
+    },
+    "NoteExport": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "agent"
+            },
+            "agent": {
+              "type": "string"
+            },
+            "folder": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "agent"
+          ],
+          "description": "Into an agent's own memory, as in [`ImportNotesArgs`]."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "file"
+            },
+            "path": {
+              "type": "string"
+            },
+            "place": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/NotePlace"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Absent: every place."
+            }
+          },
+          "required": [
+            "kind",
+            "path"
+          ],
+          "description": "Into a Markdown file, by its full path. A file that is there is replaced."
+        }
+      ]
+    },
+    "NotePlace": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "everywhere"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "In every project."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "repository"
+            },
+            "repository": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "repository"
+          ],
+          "description": "In one repository: every checkout of it on the computer. The value is the server's own. Do not read or make it."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "folder"
+            },
+            "folder": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "folder"
+          ],
+          "description": "In the repository that this folder is in, by its full path. An app can send it, and no server does."
+        }
+      ],
+      "description": "Where a note counts."
+    },
+    "NoteRepository": {
+      "type": "object",
+      "properties": {
+        "repository": {
+          "type": "string",
+          "description": "As in [`NotePlace::Repository`]."
+        },
+        "name": {
+          "type": "string",
+          "description": "For people, such as `owner/repo`."
+        },
+        "notes": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "gone": {
+          "type": "boolean",
+          "description": "The repository is not on the computer any more, so no agent reads its notes. `moveNotes` gives them to another."
+        },
+        "folders": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The folders of the projects in it."
+        }
+      },
+      "required": [
+        "repository",
+        "name",
+        "notes"
+      ],
+      "description": "A repository that has notes, or that a project of the computer is in."
+    },
+    "NoteSaved": {
+      "type": "object",
+      "properties": {
+        "note": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "note",
+        "version"
+      ],
+      "description": "The note that a change made, and its version now."
+    },
+    "NoteVersion": {
+      "type": "object",
+      "properties": {
+        "note": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "note",
+        "version"
+      ],
+      "description": "A note as the person saw it."
     },
     "OpenPrompt": {
       "type": "object",
@@ -7041,6 +9099,16 @@
           ],
           "description": "A line the person chose to put below every description."
         },
+        "files": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "description": "Commit only these, as in the `commit` action, before the push. An empty list commits nothing: only what is\ncommitted already goes out. Only for a server with the `commitFiles` feature."
+        },
         "idempotencyKey": {
           "type": "string"
         }
@@ -7050,7 +9118,7 @@
         "title",
         "idempotencyKey"
       ],
-      "description": "Commits every change with `title`, pushes the branch, and opens its pull request. One that is open already gets the\nnew commits, and keeps its title and text."
+      "description": "Commits every change, or `files`, with `title`, pushes the branch, and opens its pull request. One that is open already gets the\nnew commits, and keeps its title and text."
     },
     "OpenTerminalArgs": {
       "type": "object",
@@ -7114,6 +9182,60 @@
         "name"
       ],
       "description": "An organization."
+    },
+    "OtherAppsPart": {
+      "type": "string",
+      "enum": [
+        "folder",
+        "savedPoints"
+      ],
+      "x-nexus-open": true
+    },
+    "OwnSessionWorktreesAnswer": {
+      "type": "object",
+      "properties": {
+        "owned": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The sessions whose worktree is their own now, also the ones where it was before."
+        },
+        "left": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LeftToTheOther"
+          },
+          "description": "What stays the other app's. A session can be here for its saved points, and in `owned` for its folder."
+        }
+      },
+      "required": [
+        "owned",
+        "left"
+      ]
+    },
+    "OwnSessionWorktreesArgs": {
+      "type": "object",
+      "properties": {
+        "otherData": {
+          "type": "string",
+          "description": "The whole path of the data folder of the app that made the folders. That app must not run, nor its background\nservice."
+        },
+        "sessions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SessionToOwn"
+          }
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "otherData",
+        "sessions",
+        "idempotencyKey"
+      ]
     },
     "Person": {
       "type": "object",
@@ -7456,6 +9578,15 @@
       ],
       "description": "The commands as the server keeps them, with the space around each name and command taken off."
     },
+    "ProjectMemory": {
+      "type": "string",
+      "enum": [
+        "shared",
+        "repository",
+        "off"
+      ],
+      "x-nexus-open": true
+    },
     "ProjectSettings": {
       "type": "object",
       "properties": {
@@ -7485,6 +9616,17 @@
             "type": "string"
           },
           "description": "The names of the secrets that [`Project::cloud`] has. A cloud session gets them, and a session here does not.\nEmpty: that project has none of its own. Absent: the folder has no `cloud`, or the engine could not ask."
+        },
+        "sharedMemory": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectMemory"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Only from a server with the `sharedMemory` feature."
         }
       },
       "required": [
@@ -7604,6 +9746,66 @@
         "secret"
       ],
       "description": "One question of a prompt whose kind is `question`."
+    },
+    "ProposedAgent": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "command": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The command as the proposal has it. Absent with a `problem`: `profile` still has it."
+        },
+        "program": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The file that runs, with every link followed."
+        },
+        "args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Each argument, as the program gets it. No shell reads them."
+        },
+        "folder": {
+          "$ref": "#/$defs/CustomAgentFolder",
+          "description": "Where it runs."
+        },
+        "environment": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The names of the environment variables that it asks for. Never a value."
+        },
+        "tools": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The groups of Nexus tools that it gets, such as `memory`."
+        },
+        "profile": {
+          "type": "string",
+          "description": "The whole proposal, as the agent wrote it."
+        }
+      },
+      "required": [
+        "name",
+        "args",
+        "folder",
+        "environment",
+        "tools",
+        "profile"
+      ],
+      "description": "The agent that a session's agent proposes."
     },
     "PullRequest": {
       "type": "object",
@@ -7877,6 +10079,35 @@
         "text"
       ]
     },
+    "PullRequestNews": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        },
+        "news": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NewsItem"
+          },
+          "description": "One for each thing that is new, in no order."
+        },
+        "agentTold": {
+          "type": "boolean",
+          "description": "The agent got it as a message, so the person has nothing to do."
+        }
+      },
+      "required": [
+        "session",
+        "url",
+        "news",
+        "agentTold"
+      ],
+      "description": "`pullRequestNews`: what changed for the better or the worse, once, for a notification. The first read is no news."
+    },
     "PullRequestPage": {
       "type": "object",
       "properties": {
@@ -8043,6 +10274,34 @@
         }
       ],
       "description": "What happens to a session's pull requests. None of it is activity of the session."
+    },
+    "PullRequestsChanged": {
+      "type": "object",
+      "properties": {
+        "reset": {
+          "type": "boolean",
+          "default": false
+        },
+        "more": {
+          "type": "boolean",
+          "default": false
+        },
+        "sessions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/WatchedPullRequests"
+          },
+          "default": []
+        },
+        "removed": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        }
+      },
+      "description": "`pullRequestsChanged`: the first pushes carry `reset` and every session with a pull request, in pages, with `more`\nuntil the last page. Later pushes carry `sessions` to add or replace, and `removed` ids."
     },
     "Push": {
       "type": "object",
@@ -8211,6 +10470,17 @@
           "type": "boolean",
           "description": "It waits until a person lets it go: a person held it, or the turn before it was stopped or failed."
         },
+        "heldBy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HeldBy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Who holds it, only while it is `held`, from a server with the `queueHeldBy` feature. A person's hold counts first.\nResume lets go what the engine keeps. It leaves what a person holds, or a holder that the app does not know."
+        },
         "error": {
           "anyOf": [
             {
@@ -8229,6 +10499,18 @@
         "held"
       ],
       "description": "A message that waits for its turn. Whoever may read the session may read it."
+    },
+    "ReadNotesForCloudArgs": {
+      "type": "object",
+      "properties": {
+        "repository": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The hosted URL of the repository that the session works on, such as `https://github.com/acme/web`. Absent: the\nsession has no repository."
+        }
+      }
     },
     "ReadSessionFileAnswer": {
       "type": "object",
@@ -8643,6 +10925,22 @@
           "format": "uint32",
           "minimum": 0,
           "description": "How many stay."
+        },
+        "edited": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The files that changed after the agent's last turn, and lose that change because an older one comes back. Nothing\nshows who changed them. At most 200 paths."
+        },
+        "editedCount": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "How many files lose such a change. Absent: this server does not say, so there can be some."
         }
       },
       "required": [
@@ -8661,7 +10959,7 @@
         },
         "dryRun": {
           "type": "boolean",
-          "description": "Only counts the files, and names those that would stay."
+          "description": "Only counts the files, and names those that would stay and those that would lose a change."
         },
         "idempotencyKey": {
           "type": "string"
@@ -8671,6 +10969,48 @@
         "session",
         "after",
         "idempotencyKey"
+      ]
+    },
+    "ReviewCustomAgentAnswer": {
+      "type": "object",
+      "properties": {
+        "review": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "`approveCustomAgent` takes it, and approves exactly what this answer shows. A later review replaces it. Absent:\nthe person can only decline, and `problem` says why."
+        },
+        "problem": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "proposed": {
+          "$ref": "#/$defs/ProposedAgent"
+        },
+        "warning": {
+          "type": "string",
+          "description": "What the person must know of an agent of their own. Show it with the review."
+        }
+      },
+      "required": [
+        "proposed",
+        "warning"
+      ],
+      "description": "A proposal as it is now. Show all of it before the person decides."
+    },
+    "ReviewCustomAgentArgs": {
+      "type": "object",
+      "properties": {
+        "request": {
+          "type": "string",
+          "description": "The `id` of a session's request with the kind `customAgent`."
+        }
+      },
+      "required": [
+        "request"
       ]
     },
     "ReviewDecision": {
@@ -8765,6 +11105,22 @@
       ],
       "description": "A pull request that a session reviews."
     },
+    "RevokeCustomAgentArgs": {
+      "type": "object",
+      "properties": {
+        "agent": {
+          "type": "string",
+          "description": "The agent's `id`."
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "agent",
+        "idempotencyKey"
+      ]
+    },
     "RewindSessionArgs": {
       "type": "object",
       "properties": {
@@ -8782,6 +11138,79 @@
       "required": [
         "session",
         "to",
+        "idempotencyKey"
+      ]
+    },
+    "RewindSessionWithFilesAnswer": {
+      "type": "object",
+      "properties": {
+        "files": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "How many files changed, or would change."
+        },
+        "stayed": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The files that stay as they are, for nothing shows that the agent made them so. At most 200 paths."
+        },
+        "stayedCount": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "How many files stay."
+        },
+        "edited": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The files that changed after the agent's last turn, and lose that change because an older one comes back. Nothing\nshows who changed them. At most 200 paths."
+        },
+        "editedCount": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "How many files lose such a change."
+        }
+      },
+      "required": [
+        "files",
+        "stayed",
+        "stayedCount",
+        "edited",
+        "editedCount"
+      ]
+    },
+    "RewindSessionWithFilesArgs": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "to": {
+          "$ref": "#/$defs/Seq",
+          "description": "The `user` event to go back to: its `seq`, as in `rewindSession`."
+        },
+        "after": {
+          "$ref": "#/$defs/Seq",
+          "description": "The `turnEnd` event whose files come back: its `seq`, as in `restoreSessionFiles`. It must be the last turn that\nended before `to`."
+        },
+        "dryRun": {
+          "type": "boolean",
+          "description": "Only says what would happen to the files."
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "to",
+        "after",
         "idempotencyKey"
       ]
     },
@@ -9299,7 +11728,7 @@
         },
         "queued": {
           "type": "boolean",
-          "description": "The message waits in the queue."
+          "description": "The message waits in the queue. `false`: it started a turn, or joined the one that runs."
         },
         "position": {
           "type": [
@@ -9352,6 +11781,17 @@
             "null"
           ],
           "description": "A chat: whether the model may search the web, from this message's turn on. Absent: as it is.\nOnly for a server with the `chatSettings` feature."
+        },
+        "delivery": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MessageDelivery"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When the message reaches the agent while a turn runs. Absent: `wait`.\nOnly for a server with the `messageDelivery` feature."
         },
         "idempotencyKey": {
           "type": "string"
@@ -9601,6 +12041,26 @@
         "idempotencyKey"
       ],
       "description": "A command on one session, with no other argument."
+    },
+    "SessionCustomAgent": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "As in `listCustomAgents`. An agent that is not there any more was revoked: its sessions stay readable, and take\nno message."
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Absent: the server cannot read it."
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "description": "The agent of the person's own that a session runs on."
     },
     "SessionDelta": {
       "type": "object",
@@ -9923,6 +12383,16 @@
           },
           "description": "The repositories right inside the folder, when the folder itself has none. The ones with changes come first."
         },
+        "remotes": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/GitRemote"
+          },
+          "description": "The repository's remotes, `origin` first. Empty: there is nowhere to push. Absent: there is no repository,\nthe server has no `gitSetup` feature, or the caller is not the owner."
+        },
         "folder": {
           "type": [
             "string",
@@ -10006,6 +12476,17 @@
             "$ref": "#/$defs/SessionAction"
           },
           "description": "What the agent changed in the app that can still be undone. It comes with `requests`."
+        },
+        "firstMessage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FirstMessage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The message that the session starts with. Only while the session has no event, also after a start that failed.\nNo push says that it is gone: drop it at the session's first event. Absent: there is none, or the server does\nnot say."
         }
       },
       "required": [
@@ -10243,7 +12724,8 @@
       "type": "string",
       "enum": [
         "startSession",
-        "runAction"
+        "runAction",
+        "customAgent"
       ],
       "x-nexus-open": true
     },
@@ -10475,6 +12957,17 @@
           ],
           "description": "The session that handed its work to this one, as it was then."
         },
+        "customAgent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionCustomAgent"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The agent of the person's own that it runs on. `agent` is then `acp`. Only an app that lists the `customAgents`\nfeature gets such a session."
+        },
         "details": {
           "anyOf": [
             {
@@ -10525,6 +13018,17 @@
         "provider": {
           "$ref": "#/$defs/StartText",
           "description": "`null`: the agent's own sign-in."
+        },
+        "planAccount": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StartText"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The plan account that pays, as in the intent. In a preview without one: where new sessions start now. `null`: no\nplan pays, or the server picks the account only as the agent starts. Absent: no `planAccount` feature."
         },
         "worktree": {
           "$ref": "#/$defs/StartFlag"
@@ -10578,6 +13082,24 @@
       ],
       "x-nexus-open": true
     },
+    "SessionToOwn": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "was": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The id that the same session has in the other app, when it is not the same one. A later delete of the session then\nalso deletes the saved points under that id."
+        }
+      },
+      "required": [
+        "session"
+      ]
+    },
     "SessionTool": {
       "type": "object",
       "properties": {
@@ -10629,7 +13151,11 @@
         },
         "removed": {
           "type": "boolean",
-          "description": "It is off the disk. The session can be read, and runs no more."
+          "description": "It is off the disk. The session can be read, and runs no more. A `borrowed` one can come back, and then the session\nruns again."
+        },
+        "borrowed": {
+          "type": "boolean",
+          "description": "Another app made the folder and its branch, so they stay when the session goes. `changeSessionWorktree` does not\nremove it."
         },
         "changes": {
           "anyOf": [
@@ -10647,7 +13173,7 @@
         "branch",
         "base"
       ],
-      "description": "A session's own git worktree."
+      "description": "The git worktree that a session works in."
     },
     "SessionsChanged": {
       "type": "object",
@@ -10676,6 +13202,26 @@
         }
       },
       "description": "`sessionsChanged`: the first pushes carry `reset` and the whole list, in pages, with `more` until the last page.\nLater pushes carry `rows` to add or replace and `removed` ids."
+    },
+    "SetGitIdentityArgs": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "email": {
+          "type": "string"
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "email",
+        "idempotencyKey"
+      ],
+      "description": "The name and email for every repository on the computer that has none of its own."
     },
     "SetProjectCommandsArgs": {
       "type": "object",
@@ -10740,6 +13286,71 @@
         "schedule",
         "on"
       ]
+    },
+    "SetSharedMemoryArgs": {
+      "type": "object",
+      "properties": {
+        "on": {
+          "type": "boolean"
+        },
+        "confirmed": {
+          "type": "boolean",
+          "description": "The person knows that agents stop using their notes. Without it, turning off with notes in the store gets\n`confirmation_required`, with `nexus.notes`: how many."
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "on",
+        "idempotencyKey"
+      ]
+    },
+    "SharedMemoryChanged": {
+      "type": "object",
+      "properties": {
+        "reset": {
+          "type": "boolean",
+          "description": "Forget the notes of the earlier pushes: these are all of them."
+        },
+        "more": {
+          "type": "boolean",
+          "description": "The next push has more of the same change."
+        },
+        "on": {
+          "type": "boolean",
+          "description": "Whether shared memory is on. Off: agents neither read nor save notes, and `notes` is empty. The notes stay on\nthe computer."
+        },
+        "unreadable": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "How many note files on the computer do not read. No note here stands for them."
+        },
+        "notes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Note"
+          },
+          "description": "Notes to add, or to put in the place of the ones with the same `id`. The newest come first."
+        },
+        "removed": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The ids of the notes that are gone."
+        }
+      },
+      "required": [
+        "reset",
+        "more",
+        "on",
+        "unreadable",
+        "notes",
+        "removed"
+      ],
+      "description": "`sharedMemoryChanged`: what changed since the last push, whoever changed it."
     },
     "SideChat": {
       "type": "object",
@@ -10845,6 +13456,26 @@
         "idempotencyKey"
       ]
     },
+    "SignInAnswer": {
+      "type": "object",
+      "properties": {
+        "storeError": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "What the store did not do, for the person. Absent: everything was done. The call itself had its effect."
+        },
+        "stillRunning": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The sessions whose agent, or something it left running, did not end in time. The call still had its\neffect, and the engine goes on trying."
+        }
+      },
+      "description": "What a sign-in or a sign-out left undone."
+    },
     "SignInEngineArgs": {
       "type": "object",
       "properties": {
@@ -10854,11 +13485,22 @@
         },
         "token": {
           "type": "string",
-          "description": "The person's Gateway token. The engine keeps it in memory only."
+          "description": "The person's Gateway token. The engine keeps it in memory only, unless `keep` is true."
         },
         "org": {
           "type": "string",
           "description": "The organization's slug, or its id when it has no slug. New sessions belong to it."
+        },
+        "keep": {
+          "type": "boolean",
+          "description": "The engine also saves the sign-in in the computer's credential store, and signs in with it when it starts.\nIt then forgets an earlier one, as it does with every sign-in. Only for a server with the `keepSignIn` feature."
+        },
+        "person": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Who the person is, in a word that stays the same in each of their organizations, such as Gateway's id of the user.\nWhen the engine worked for someone else, or does not know for whom, every agent of a session that belongs to an\naccount stops first. Absent: no agent stops. It is only a hint for whom to stop, and gives no right. Only for a server with the `signOutStopsAgents` feature."
         }
       },
       "required": [
@@ -11037,6 +13679,42 @@
       ],
       "description": "The values this caller may pick for each field, for the start beside it: `model` lists the models of its agent.\nAn empty list: leave the field out. `branch` and `review` take any text, so they have no list."
     },
+    "StartCustomAgentAnswer": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session"
+      ]
+    },
+    "StartCustomAgentArgs": {
+      "type": "object",
+      "properties": {
+        "agent": {
+          "type": "string",
+          "description": "The agent's `id`."
+        },
+        "project": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string",
+          "description": "The first message."
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "agent",
+        "project",
+        "text",
+        "idempotencyKey"
+      ]
+    },
     "StartFlag": {
       "type": "object",
       "properties": {
@@ -11131,6 +13809,13 @@
             "null"
           ],
           "description": "The account or service that runs the model."
+        },
+        "planAccount": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The plan account that pays: an `id` from the agent's `accounts`, or as Gateway names it. It needs `agent`. Empty:\nthe agent's own sign-in. The session stays on it: the server refuses the start, or lets a turn fail, before it\ntakes another account or payer. What new sessions start on does not change. Only for a server with the\n`planAccount` feature: another one ignores it."
         },
         "worktree": {
           "type": [
@@ -11608,6 +14293,13 @@
           "minimum": 0,
           "description": "How many times the agent typed in it. `listAgentInputs` has the text. Only from a server with the\n`commandHistory` feature."
         },
+        "idle": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Whether the person's own shell waits at its prompt, with no program running in it. Only for a shell that runs, from\na server with the `terminalList` feature.\n\nMissing when the server cannot tell, as on Windows. Then never close the shell as an idle one: it can run\nsomething, so ask the person first. On macOS, `true` can miss a job in the background, and everywhere it can miss\na loop of the shell's own commands."
+        },
         "startedAt": {
           "anyOf": [
             {
@@ -11921,6 +14613,42 @@
       ],
       "x-nexus-open": true
     },
+    "TerminalsChanged": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "reset": {
+          "type": "boolean",
+          "default": false
+        },
+        "more": {
+          "type": "boolean",
+          "description": "More pushes of the same change follow at once.",
+          "default": false
+        },
+        "terminals": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Terminal"
+          },
+          "default": []
+        },
+        "removed": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Closed, or a command that ended and is no longer among the last ones of the first page.",
+          "default": []
+        }
+      },
+      "required": [
+        "session"
+      ],
+      "description": "`terminalsChanged`: the first push carries `reset` and the first page of `listTerminals`. Later pushes carry the\nterminals to add or replace, and `removed` ids. Output alone moves `head` and sends nothing."
+    },
     "TextKind": {
       "type": "string",
       "enum": [
@@ -12218,6 +14946,72 @@
       ],
       "description": "Each absent field keeps what it has. The engine refuses the whole change or makes all of it."
     },
+    "UpdateHold": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/UpdateHoldKind"
+        },
+        "session": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The session it belongs to. Absent: it belongs to none, or this app cannot see that session."
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "A command's text, what a subagent does, or the name of the agent that is installed. Absent: the session's own name says enough."
+        },
+        "task": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The agent's task that this is: `changeTask` with `stop` ends it."
+        },
+        "terminal": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The terminal it runs in: `closeTerminal` ends it. For a `question`, the command that waits: `changeTerminal` runs\nor declines it."
+        },
+        "since": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Absent: nobody saw it start."
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "description": "Work that ends with the engine."
+    },
+    "UpdateHoldKind": {
+      "type": "string",
+      "enum": [
+        "turn",
+        "question",
+        "command",
+        "terminal",
+        "subagent",
+        "wakeUp",
+        "tool",
+        "setup",
+        "agentInstall"
+      ],
+      "x-nexus-open": true
+    },
     "UpdateProjectArgs": {
       "type": "object",
       "properties": {
@@ -12256,6 +15050,17 @@
             "null"
           ],
           "description": "Makes the folder the person's own copy of this project of their organization, under the `cloudProjects` feature.\nA blank one takes the folder out of its project."
+        },
+        "sharedMemory": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectMemory"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Only for a server with the `sharedMemory` feature. The notes there are stay where they are."
         },
         "idempotencyKey": {
           "type": "string"
@@ -12600,6 +15405,93 @@
       ],
       "description": "The answer to every `watch…` call: the new subscription's number."
     },
+    "WatchAsked": {
+      "type": "object",
+      "properties": {
+        "byAgent": {
+          "type": "boolean",
+          "description": "The agent asked to be told of every change."
+        },
+        "byPerson": {
+          "type": "boolean",
+          "description": "The person asked for this session, whatever the setting is."
+        },
+        "tellsAgent": {
+          "type": "boolean",
+          "description": "The agent is told by itself when there is something to fix."
+        }
+      },
+      "required": [
+        "byAgent",
+        "byPerson",
+        "tellsAgent"
+      ],
+      "description": "Who asked for what, beside the setting for every session."
+    },
+    "WatchChange": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "person"
+            },
+            "on": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "on"
+          ],
+          "description": "The person wants this session watched, whatever the setting is, or no more."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "stopAgent"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "The watch that the agent asked for ends."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "tellAgent"
+            },
+            "on": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "on"
+          ],
+          "description": "Whether the agent is told by itself when there is something to fix."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "seen"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "The person looked: `needsYou` goes."
+        }
+      ]
+    },
     "WatchSessionAnswer": {
       "type": "object",
       "properties": {
@@ -12730,6 +15622,65 @@
         "session",
         "terminal"
       ]
+    },
+    "WatchedPullRequests": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "pullRequests": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PullRequestFacts"
+          },
+          "description": "The latest first."
+        },
+        "shown": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The URL of the one to show: the one that most needs the person."
+        },
+        "readAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Absent: not read yet."
+        },
+        "problem": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Why the last read failed, for the person. The facts are from the read before."
+        },
+        "watching": {
+          "type": "boolean",
+          "description": "The server reads them again and again, and pushes what changes."
+        },
+        "needsYou": {
+          "type": "boolean",
+          "description": "Something is there to fix, and nobody took it: neither the agent, nor the person with `seen`."
+        },
+        "asked": {
+          "$ref": "#/$defs/WatchAsked"
+        }
+      },
+      "required": [
+        "session",
+        "pullRequests",
+        "watching",
+        "needsYou",
+        "asked"
+      ],
+      "description": "A session's pull requests, as the server read them last."
     },
     "WhoamiAnswer": {
       "type": "object",

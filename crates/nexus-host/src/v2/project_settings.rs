@@ -10,11 +10,29 @@ use nexus_protocol::project_settings::{GetProjectSettingsArgs, ProjectSettings, 
 use nexus_workbench::project_links::CloudChange;
 
 use super::calls::{Answer, Client, args, ok};
+use super::shared_memory;
 use super::workspace::refused;
 
 pub(super) const COMMANDS: &[&str] = &[ops::UpdateProject::INFO.name, ops::RemoveProject::INFO.name];
 
 impl Client {
+    /// The settings as this client gets them: the project's link, and what the agents share only where it can see that.
+    async fn shown(&self, settings: ProjectSettings) -> Answer<ProjectSettings> {
+        let project = self.linked(settings.project).await?;
+        let signed = self.server.local.as_ref().and_then(|host| host.signed());
+        let missing_secrets = match (&project.cloud, signed) {
+            (Some(cloud), Some(signed)) => crate::cloud_projects::secret_names(signed, cloud).await,
+            _ => None,
+        };
+        let shared_memory = settings.shared_memory;
+        Ok(ProjectSettings {
+            project,
+            missing_secrets,
+            shared_memory: shared_memory.filter(|_| shared_memory::offered(&self.server, self.peer)),
+            ..settings
+        })
+    }
+
     pub(super) async fn folders(&self, call: Call) -> Answer {
         let ListFoldersArgs { path } = args::<ops::ListFolders>(call.args)?;
         let listed = self.server.api.list_folders(path).await;
@@ -24,21 +42,7 @@ impl Client {
     pub(super) async fn project_settings(&self, call: Call) -> Answer {
         let GetProjectSettingsArgs { project } = args::<ops::GetProjectSettings>(call.args)?;
         let settings = self.workbench().project_settings(project).await;
-        ok::<ops::GetProjectSettings>(&self.settings(settings.map_err(refused)?).await?)
-    }
-
-    async fn settings(&self, settings: ProjectSettings) -> Answer<ProjectSettings> {
-        let project = self.linked(settings.project).await?;
-        let signed = self.server.local.as_ref().and_then(|host| host.signed());
-        let missing_secrets = match (&project.cloud, signed) {
-            (Some(cloud), Some(signed)) => crate::cloud_projects::secret_names(signed, cloud).await,
-            _ => None,
-        };
-        Ok(ProjectSettings {
-            project,
-            missing_secrets,
-            ..settings
-        })
+        ok::<ops::GetProjectSettings>(&self.shown(settings.map_err(refused)?).await?)
     }
 
     async fn cloud_change(&self, cloud: &str) -> Answer<CloudChange> {
@@ -56,12 +60,16 @@ impl Client {
     pub(super) async fn change_project(&self, call: Call) -> Answer {
         if call.call == ops::UpdateProject::INFO.name {
             let args = args::<ops::UpdateProject>(call.args)?;
+            if args.shared_memory.is_some() && !shared_memory::offered(&self.server, self.peer) {
+                let error = ErrorObject::new("invalid_request", "This Nexus host has no shared memory here.");
+                return Err(error.with_param("sharedMemory"));
+            }
             let cloud = match &args.cloud {
                 Some(cloud) => Some(self.cloud_change(cloud).await?),
                 None => None,
             };
             let settings = self.workbench().change_project(args, cloud).await;
-            return ok::<ops::UpdateProject>(&self.settings(settings.map_err(refused)?).await?);
+            return ok::<ops::UpdateProject>(&self.shown(settings.map_err(refused)?).await?);
         }
         let RemoveProjectArgs { project, .. } = args::<ops::RemoveProject>(call.args)?;
         self.workbench().take_project_off(project).await.map_err(refused)?;

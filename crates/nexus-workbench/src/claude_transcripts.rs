@@ -6,12 +6,15 @@
 //! cleanup removed it (`cleanupPeriodDays`, 30 days by default).
 //!
 //! So Nexus keeps a copy of each transcript at the end of each turn, under its own data folder, where Claude Code's
-//! cleanup never looks: `<copies>/<session>/<id>.jsonl`. Before a resume, a transcript missing where Claude Code will
-//! look is put back from the fullest one found: the other `~/.claude*` profiles, the app's account folders, the other
-//! project folders, or Nexus's copy. The copy put back is new, so Claude Code's cleanup does not take it at once.
+//! cleanup never looks: `<copies>/<session>/<id>.jsonl`. Before a resume, the newest state of the conversation
+//! ([`goes_on_from`]) is put where Claude Code will look, unless it is there: from the other `~/.claude*` profiles, the
+//! app's account folders, the other project folders, or Nexus's copy. So a session that returns to an account it had
+//! before does not go on from what that account had last. The copy put back is new, so Claude Code's cleanup does not
+//! take it at once.
 //! When nothing is found, the resume fails and [`crate::resume_recovery`] starts over from Nexus's log.
 
 use nexus_task::SpawnBoxed;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -136,6 +139,13 @@ pub fn profiles(first: &Path, home: Option<&Path>, accounts: Option<&Path>) -> V
         found.sort();
         found.into_iter().for_each(&mut add);
     }
+    // A profile that the person linked can be in any folder.
+    if let Some(root) = accounts {
+        crate::accounts::list(root, crate::event::SessionAgent::Claude)
+            .iter()
+            .filter_map(|id| crate::accounts::linked(root, crate::event::SessionAgent::Claude, id))
+            .for_each(&mut add);
+    }
     all
 }
 
@@ -183,33 +193,65 @@ fn private_mode(_file: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Before a resume: puts conversation `id` where Claude Code will look, from the fullest transcript found, when it is
-/// not there. Returns where it came from, or None when nothing was needed or found, or the id is not [`plain_id`].
+/// How much of two transcripts [`same_start`] reads.
+const END: u64 = 64 * 1024;
+
+/// Whether the first `len` bytes of both transcripts are the same, by the last [`END`] of those bytes. Each line has an
+/// id and a time of its own, so two transcripts with the same lines at the same place have the same lines before them.
+/// A long conversation is not read whole after each turn: 100 MB took 60 ms.
+fn same_start(a: &Path, b: &Path, len: u64) -> std::io::Result<bool> {
+    let from = len.saturating_sub(END);
+    let end = |path: &Path| -> std::io::Result<Vec<u8>> {
+        let mut file = std::fs::File::open(path)?;
+        file.seek(SeekFrom::Start(from))?;
+        let mut bytes = Vec::new();
+        file.take(len - from).read_to_end(&mut bytes)?;
+        Ok(bytes)
+    };
+    Ok(end(a)? == end(b)?)
+}
+
+/// Whether transcript `a` is a later state of the conversation than `b`. Claude Code appends to a transcript, so the
+/// later one starts with all of the earlier one. Two that went on apart: the one written last. A file that cannot be
+/// read is never the later one.
+fn goes_on_from(a: &Path, b: &Path) -> bool {
+    let Some((a_len, a_time)) = size_and_time(a).filter(|(len, _)| *len > 0) else {
+        return false;
+    };
+    let Some((b_len, b_time)) = size_and_time(b).filter(|(len, _)| *len > 0) else {
+        return true;
+    };
+    match same_start(a, b, a_len.min(b_len)) {
+        Ok(true) => a_len > b_len,
+        Ok(false) => a_time > b_time,
+        Err(_) => false,
+    }
+}
+
+/// Before a resume: puts the newest state of conversation `id` where Claude Code will look, when it is not there.
+/// Returns where it came from, or None when nothing was needed or found, or the id is not [`plain_id`].
 pub fn restore(
     expected: &Path,
     profiles: &[PathBuf],
     copies: Option<&Path>,
     id: &str,
 ) -> std::io::Result<Option<PathBuf>> {
-    if !plain_id(id) || size_and_time(expected).is_some_and(|(len, _)| len > 0) {
+    if !plain_id(id) {
         return Ok(None);
     }
-    // The longest is the most of the conversation: Claude Code only appends to it. The newest breaks a tie.
-    let Some(source) = found(profiles, copies, id)
+    let newest = found(profiles, copies, id)
         .into_iter()
-        .filter(|path| path != expected)
-        .filter_map(|path| size_and_time(&path).map(|meta| (meta, path)))
-        .filter(|((len, _), _)| *len > 0)
-        .max_by_key(|(meta, _)| *meta)
-        .map(|(_, path)| path)
-    else {
+        .fold(expected.to_path_buf(), |newest, path| {
+            if goes_on_from(&path, &newest) { path } else { newest }
+        });
+    if newest == expected {
         return Ok(None);
-    };
-    copy_whole(&source, expected)?;
-    Ok(Some(source))
+    }
+    copy_whole(&newest, expected)?;
+    Ok(Some(newest))
 }
 
-/// After a turn: copies Claude Code's transcript of `id` to `copy`, when it changed since the last copy. The copies of
+/// After a turn: copies Claude Code's transcript of `id` to `copy`, when it went on since the last copy. The copies of
 /// the session's earlier conversations go: a rewind or a switch left them. Returns whether it copied.
 pub fn keep(profiles: &[PathBuf], expected: Option<&Path>, id: &str, copy: &Path) -> std::io::Result<bool> {
     if !plain_id(id) {
@@ -223,11 +265,11 @@ pub fn keep(profiles: &[PathBuf], expected: Option<&Path>, id: &str, copy: &Path
                 .into_iter()
                 .max_by_key(|path| size_and_time(path))
         });
-    let Some((source, (len, modified))) = source.and_then(|path| size_and_time(&path).map(|meta| (path, meta))) else {
+    let Some(source) = source else {
         return Ok(false);
     };
-    let unchanged = size_and_time(copy).is_some_and(|(kept, copied)| kept == len && copied >= modified);
-    if !unchanged {
+    let changed = goes_on_from(&source, copy);
+    if changed {
         copy_whole(&source, copy)?;
     }
     if let Some(dir) = copy.parent()
@@ -240,7 +282,7 @@ pub fn keep(profiles: &[PathBuf], expected: Option<&Path>, id: &str, copy: &Path
             }
         }
     }
-    Ok(!unchanged)
+    Ok(changed)
 }
 
 /// Drops Nexus's copies of a session's conversations, with the session or its archiving.

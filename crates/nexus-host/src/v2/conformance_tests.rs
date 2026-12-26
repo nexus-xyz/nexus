@@ -35,6 +35,11 @@ use crate::server::{HostInfo, Hub, PROTOCOL, Peer, Server, serve_socket};
 
 /// The scenarios this host does not play, by name, and why.
 const SKIPPED: &[(&str, &str)] = &[
+    #[cfg(not(unix))]
+    (
+        "terminal-idle",
+        "nothing says here whether a shell runs something, so `idle` is missing (`terminals_tests.rs`)",
+    ),
     (
         "lagged",
         "a slow app's events wait in the store, so no subscription ends",
@@ -51,22 +56,38 @@ const SKIPPED: &[(&str, &str)] = &[
     ("workspace-extras-owner-only", GUEST),
     ("delete-file-owner-only", GUEST),
     ("agent-work-owner-only", GUEST),
+    ("rewind-with-files-owner-only", GUEST),
     (
         "agents",
         "the host reads the agents of its own computer (agents_tests.rs plays them)",
     ),
     ("agent-accounts", "agent_accounts_tests.rs plays the sign-ins"),
+    ("agent-installs", "agent_installs_tests.rs plays the installers"),
     (
         "cloud-projects",
         "Gateway says which projects the person is in (cloud_projects_tests.rs has a stand-in)",
     ),
     ("cloud-clone", "the same"),
     (
+        "custom-agents",
+        "a real agent proposes them (custom_agents_tests.rs plays them)",
+    ),
+    (
         "pull-request",
         "the code host is behind this computer's `gh` (`pull_requests_tests.rs` has a stand-in)",
     ),
+    (
+        "pull-request-watch",
+        "the watch asks this computer's `gh` (`pull_request_watch_tests.rs` tells it what it read)",
+    ),
+    (
+        "git-identity",
+        "it asks a model for the drafts (`git_setup_tests.rs` plays the name)",
+    ),
     ("pull-request-owner-only", GUEST),
     ("pull-request-third-party", GUEST),
+    ("pull-request-watch-owner-only", GUEST),
+    ("pull-request-watch-third-party", GUEST),
     (
         "account",
         "this host has no list of the person's organizations and projects",
@@ -76,6 +97,7 @@ const SKIPPED: &[(&str, &str)] = &[
         "sign-in-engine",
         "a cloud machine signs itself in, and `sign_in_tests.rs` plays the service of a computer",
     ),
+    ("keep-sign-in", "as `sign-in-engine`"),
     (
         "terminal-lagged",
         "a slow app's output waits with the terminal, so no subscription ends",
@@ -299,6 +321,9 @@ pub(super) struct Host {
     /// Who the next client is.
     pub(super) peer: Peer,
     paused: bool,
+    /// How often a watch looks by itself, for a scenario whose steps say nothing of it. The clock moves this far when
+    /// nothing came. Zero: it stands still.
+    looks: std::time::Duration,
     stop: watch::Sender<bool>,
     root: tempfile::TempDir,
     folder: std::path::PathBuf,
@@ -307,11 +332,25 @@ pub(super) struct Host {
 
 /// The folder that a scenario adds as a project. No session works there: the sessions here have no project.
 const NEW_PROJECT: &str = "website";
+/// The person's git settings here, so that no test reads or writes those of who runs it.
+const GIT_SETTINGS: &str = "gitconfig";
 
 impl Host {
+    /// Sends `frame`, and does not touch the clock, so a test on real time can send any call.
+    pub(super) async fn writes(&mut self, frame: &Value) {
+        let app = self.app.as_mut().expect("a connection");
+        // A refused client can still write: what it reads next is the close.
+        let _ = app.sink.send(Message::text(frame.to_string())).await;
+    }
+
     /// Where every session's agent works.
     pub(super) fn folder(&self) -> &std::path::Path {
         &self.folder
+    }
+
+    /// The person's git settings, as far as a test wrote them.
+    pub(super) fn git_settings(&self) -> String {
+        std::fs::read_to_string(self.root.path().join(GIT_SETTINGS)).unwrap_or_default()
     }
 
     /// The computer has Claude Code from here on. A schedule needs an agent that is installed.
@@ -340,9 +379,12 @@ impl Host {
         let config = Config {
             scope: SCOPE.into(),
             terminal: true,
+            git_settings: Some(root.path().join(GIT_SETTINGS)),
             // A free port, so a schedule can have a webhook.
             trigger_port: Some(0),
             accounts: Some(root.path().join("accounts")),
+            // Never the notes of the person who runs the tests.
+            memory: Some(nexus_agent_memory::Store::new(root.path().join("memory"))),
             ..Config::default()
         };
         let workbench = Workbench::new(Store::in_memory().expect("store"), host.clone(), config).expect("workbench");
@@ -356,6 +398,8 @@ impl Host {
             host: host.clone(),
         });
         let claude = machine.claude();
+        let shells = Shells::played(shell_pty::Limits::default());
+        shells.claim_in(&workbench);
         let server = Server {
             api: Api::new(workbench, Arc::new(machine)),
             hub,
@@ -369,7 +413,7 @@ impl Host {
             },
             local: None,
             provision: Some(Places::new(home.clone(), home)),
-            shells: Some(Shells::played(shell_pty::Limits::default())),
+            shells: Some(shells),
             runners: None,
             tools_host: Some(host),
         };
@@ -381,6 +425,7 @@ impl Host {
             app: None,
             peer: Peer::Local,
             paused: false,
+            looks: std::time::Duration::ZERO,
             stop: watch::channel(false).0,
             folder,
             root,
@@ -388,11 +433,16 @@ impl Host {
         }
     }
 
+    /// The settings that the person's apps share.
+    pub(super) fn settings_file(&self) -> SettingsFile {
+        SettingsFile {
+            path: self.root.path().join("settings.json"),
+        }
+    }
+
     /// Gives the service the settings that the person's apps share. Answers their file.
     pub(super) fn keeps_settings(&self, policy: fn() -> nexus_desktop_core::policy::Policy) -> SettingsFile {
-        let file = SettingsFile {
-            path: self.root.path().join("settings.json"),
-        };
+        let file = self.settings_file();
         let settings = EngineSettings::new(file.clone(), self.root.path().to_path_buf()).with_policy(policy);
         self.server.local.as_ref().expect("the service").set_settings(settings);
         file
@@ -401,9 +451,7 @@ impl Host {
     /// Gives the service the list of MCP servers in the shared settings. Answers their file, and the store of the
     /// values.
     pub(super) fn keeps_servers(&self) -> (SettingsFile, nexus_desktop_core::secrets::Vault) {
-        let file = SettingsFile {
-            path: self.root.path().join("settings.json"),
-        };
+        let file = self.settings_file();
         let vault = nexus_desktop_core::secrets::Vault::Memory(Default::default());
         let own = crate::own_mcp::OwnServers::new(file.clone(), vault.clone());
         self.server.local.as_ref().expect("the service").set_own_servers(own);
@@ -466,6 +514,11 @@ impl AsyncTarget for Host {
                 buffer: kept.as_u64().expect("a number") as usize,
                 ..shell_pty::Limits::default()
             }));
+        }
+        if let Some(notes) = &setup.notes {
+            // A cloud machine keeps no notes that an app can change.
+            self.signs_out();
+            super::shared_memory_tests::saves(self, notes);
         }
         for session in &setup.sessions {
             let row = &session.row;
@@ -539,9 +592,7 @@ impl AsyncTarget for Host {
     }
 
     async fn send(&mut self, frame: Value) {
-        let app = self.app.as_mut().expect("a connection");
-        // A refused client can still write: what it reads next is the close.
-        let _ = app.sink.send(Message::text(frame.to_string())).await;
+        self.writes(&frame).await;
         if frame["call"] == "writeTerminal" {
             // The output of two writes can come in one push. A scenario expects one for each.
             self.settle().await;
@@ -557,7 +608,20 @@ impl AsyncTarget for Host {
         if self.paused {
             return Received::Quiet;
         }
-        self.next().await.unwrap_or(Received::Quiet)
+        if let Some(read) = self.next().await {
+            return read;
+        }
+        // The first look can end the pause after a push, and the second one is the watch's own.
+        for _ in 0..2 {
+            if self.looks.is_zero() {
+                break;
+            }
+            tokio::time::advance(self.looks).await;
+            if let Some(read) = self.next().await {
+                return read;
+            }
+        }
+        Received::Quiet
     }
 
     async fn advance(&mut self, mut ms: u64) {
@@ -592,6 +656,12 @@ impl AsyncTarget for Host {
             }
             // A watch finds it when it looks.
             tokio::time::advance(super::workspace::LOOK_EVERY).await;
+            return;
+        }
+        if let Some(note) = emit.get("note") {
+            super::shared_memory_tests::agent_writes(self, note);
+            // A watch finds it when it looks.
+            tokio::time::advance(super::shared_memory::LOOK_EVERY).await;
             return;
         }
         if let Some(print) = emit.get("print") {
@@ -707,9 +777,16 @@ fn the_host_plays_every_scenario_it_offers() {
                 host.signs_out();
                 host.keeps_settings(nexus_desktop_core::policy::Policy::default);
             }
+            if scenario.name == "engine-update" {
+                host.signs_out();
+                host.looks = super::engine_update::EVERY;
+            }
             if scenario.name == "mcp-servers" {
                 host.signs_out();
                 host.keeps_servers();
+            }
+            if scenario.name == "own-worktrees" {
+                host.signs_out();
             }
             if scenario.name == "schedules" {
                 host.install_claude();

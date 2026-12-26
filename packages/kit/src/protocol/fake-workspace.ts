@@ -356,6 +356,8 @@ export class FakeWorkspace {
       uncommitted: total(this.changes({ against: HEAD, repo }, false)),
       commits: commits.map(({ view }) => view),
       pullRequests: [],
+      // The fake's git has no remote.
+      ...(!guest && { remotes: [] }),
     };
   }
 
@@ -393,15 +395,27 @@ export class FakeWorkspace {
   runGit(action: JsonObject, name: string | undefined, at: string): void {
     const failed = (output: string) => new Refusal("git_failed", "Git refused the action.", undefined, { output });
     const found = this.repo(name, false);
+    if (action.kind === "init") {
+      if (found) throw failed("The folder is in a git repository already.");
+      // As `git init` makes one.
+      this.repos.set("", { branch: "main", branches: [], commits: [] });
+      return;
+    }
     if (!found) throw failed("fatal: not a git repository (or any of the parent directories): .git");
     const [folder, repo] = found;
     const branch = String(action.name);
     switch (action.kind) {
       case "commit": {
-        const changed = this.compared({ against: HEAD, repo: name }, false);
-        if (changed.length === 0) throw failed("nothing to commit, working tree clean");
+        const all = this.compared({ against: HEAD, repo: name }, false);
+        if (all.length === 0) throw failed("nothing to commit, working tree clean");
+        const files = action.files as string[] | undefined;
+        const same = files?.find((path) => !all.some(({ file }) => file.path === path));
+        if (same !== undefined) throw failed(`No change to commit in ${same}.`);
+        if (files?.length === 0) throw failed("Pick at least one file to commit.");
+        const changed = all.filter(({ file }) => files?.includes(String(file.path)) ?? true);
         for (const [path, file] of [...this.files]) {
-          if (within(path, folder) === undefined) continue;
+          const inside = within(path, folder);
+          if (inside === undefined || !(files?.includes(inside) ?? true)) continue;
           if (!file.now) this.files.delete(path);
           else if (!file.ignored) this.files.set(path, { ...file, was: file.now });
         }

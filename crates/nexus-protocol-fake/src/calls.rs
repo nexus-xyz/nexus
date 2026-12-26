@@ -3,9 +3,10 @@
 
 use nexus_protocol::args::{
     AddSessionCardArgs, AnswerSessionPromptArgs, ConfigureSessionArgs, DeleteSessionArgs, GetTurnArgs,
-    ListSessionEventsArgs, ListSessionsArgs, SendSessionMessageArgs, SessionArgs, UnwatchArgs, UpdateSessionArgs,
-    WatchSessionArgs, WatchSessionsArgs,
+    ListSessionEventsArgs, ListSessionsArgs, MessageDelivery, SendSessionMessageArgs, SessionArgs, UnwatchArgs,
+    UpdateSessionArgs, WatchSessionArgs, WatchSessionsArgs,
 };
+use nexus_protocol::cancel_start::CancelSessionStartArgs;
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::ops::{self, Level};
 use nexus_protocol::prompt_events::unfit_answers;
@@ -32,6 +33,27 @@ const OFFERED: &[&str] = &[
     "signInAgent",
     "continueAgentSignIn",
     "changeAgent",
+    "listCustomAgents",
+    "reviewCustomAgent",
+    "approveCustomAgent",
+    "declineCustomAgent",
+    "revokeCustomAgent",
+    "startCustomAgent",
+    "installAgent",
+    "cancelAgentInstall",
+    "watchSharedMemory",
+    "listNotes",
+    "getNote",
+    "listNoteRepositories",
+    "readNotesForCloud",
+    "setSharedMemory",
+    "addNote",
+    "changeNote",
+    "deleteNotes",
+    "clearNotes",
+    "moveNotes",
+    "importNotes",
+    "exportNotes",
     "listProjects",
     "watchProjects",
     "cloneProject",
@@ -41,8 +63,10 @@ const OFFERED: &[&str] = &[
     "getProjectSettings",
     "updateProject",
     "removeProject",
+    "ownSessionWorktrees",
     "getEngineSettings",
     "updateEngineSettings",
+    "watchEngineUpdate",
     "listMcpServers",
     "changeMcpServer",
     "listSchedules",
@@ -54,6 +78,7 @@ const OFFERED: &[&str] = &[
     "runSchedule",
     "setScheduleWebhook",
     "signInEngine",
+    "signOutEngine",
     "listSessions",
     "watchSessions",
     "getSession",
@@ -67,6 +92,7 @@ const OFFERED: &[&str] = &[
     "configureSession",
     "updateSession",
     "deleteSession",
+    "cancelSessionStart",
     "startFromSession",
     "finishSession",
     "addSessionCard",
@@ -96,6 +122,12 @@ const OFFERED: &[&str] = &[
     "getPullRequest",
     "changePullRequest",
     "mergePullRequest",
+    "watchPullRequests",
+    "watchTerminals",
+    "changePullRequestWatch",
+    "getGitIdentity",
+    "setGitIdentity",
+    "draftSessionText",
     "getProjectCommands",
     "setProjectCommands",
     "changeTask",
@@ -104,6 +136,7 @@ const OFFERED: &[&str] = &[
     "getSessionConnection",
     "stopSessionSetup",
     "restoreSessionFiles",
+    "rewindSessionWithFiles",
     "changeSessionWorktree",
     "listTerminals",
     "openTerminal",
@@ -114,6 +147,9 @@ const OFFERED: &[&str] = &[
     "changeTerminal",
     "listAgentInputs",
 ];
+
+/// The refusals that are no first answer: the same call can go well later.
+const AGAIN: &[&str] = &["invalid_request", "note_changed", "shared_memory_off"];
 
 /// The most events in one `sessionEvents` page, and the default page of `listSessionEvents`.
 const PAGE: usize = 100;
@@ -136,10 +172,18 @@ pub(crate) enum Effect {
     Schedules { sub: u32 },
     /// The first push of a new watch on the agents.
     WatchAgents { sub: u32 },
+    /// The first push of a new watch on what an update waits for.
+    EngineUpdate { sub: u32 },
+    /// The first push of a new watch on the notes.
+    Notes { sub: u32 },
     /// The agents changed.
     Agents,
     /// The first pushes of a new watch on the list.
     List { sub: u32, filter: WatchSessionsArgs },
+    /// The first push of a watch on a session's list of terminals.
+    Terminals { sub: u32, session: String },
+    /// The first push of a watch on every session's pull requests.
+    PullRequests { sub: u32 },
     /// The session's turn stops.
     Interrupt(String),
     /// The next message that waits starts, when no turn runs.
@@ -191,7 +235,12 @@ impl FakeServer {
             ));
         }
         if let Some(session) = args.get("session").and_then(Value::as_str) {
-            self.shown(session)?;
+            // A call that took the session away, sent again, still gets its first answer.
+            let again = args.get("idempotencyKey").and_then(Value::as_str);
+            let again = again.is_some_and(|key| self.remembered.contains_key(&(self.guest, key.to_owned())));
+            if !again || self.session(session).is_ok() {
+                self.shown(session)?;
+            }
         }
         if !entry.info.changes_state {
             self.needs_computer(name, args)?;
@@ -204,6 +253,10 @@ impl FakeServer {
         let mut rest = args.clone();
         if let Some(fields) = rest.as_object_mut() {
             fields.remove("idempotencyKey");
+            // The notes can change between two tries of one start.
+            if name == "createSession" {
+                fields.remove("notes");
+            }
         }
         let key = (self.guest, key);
         if let Some(seen) = self.remembered.get(&key) {
@@ -217,7 +270,7 @@ impl FakeServer {
         self.needs_computer(name, args)?;
         let answer = self.change(name, args, after);
         // An answer that names a missing argument is not a first answer: the app fixes the call and sends it again.
-        if !matches!(&answer, Err(error) if error.code == "invalid_request") {
+        if !matches!(&answer, Err(error) if AGAIN.contains(&error.code.as_str())) {
             let remembered = Remembered {
                 call: name.to_owned(),
                 args: rest,
@@ -253,6 +306,10 @@ impl FakeServer {
             }
             "watchAgents" => self.watch_agents(args, after),
             "checkAgents" => self.check_agents(args, after),
+            "listCustomAgents" => self.list_custom_agents(),
+            "reviewCustomAgent" => self.review_custom_agent(args),
+            "watchSharedMemory" => self.watch_notes(args, after),
+            "listNotes" | "getNote" | "listNoteRepositories" | "readNotesForCloud" => self.read_notes(name, args),
             "listSessions" => {
                 let args: ListSessionsArgs = parse(args)?;
                 self.has_within(&args.filter)?;
@@ -268,10 +325,14 @@ impl FakeServer {
             "getSession" => {
                 let args: SessionArgs = parse(args)?;
                 let session = self.session(&args.session)?;
-                Ok(json!({
+                let mut answer = json!({
                     "row": session.row(), "prompts": session.prompts(), "turn": session.current(),
                     "requests": session.asks.requests(), "actions": session.asks.actions(),
-                }))
+                });
+                if let Some(first) = session.first_message() {
+                    answer["firstMessage"] = first.clone();
+                }
+                Ok(answer)
             }
             "listSessionEvents" => {
                 let args: ListSessionEventsArgs = parse(args)?;
@@ -299,11 +360,29 @@ impl FakeServer {
             }
             "listProjects" => self.list_projects(args),
             "signInEngine" => sign_in(args),
+            "signOutEngine" => Ok(json!({})),
             "listSessionTools" => self.list_tools(args),
             "resolveSessionStart" => self.resolve_start(args),
             "answerUiRequest" => self.answer_request(args, after),
             "getSessionPullRequests" => self.pull_requests(args),
             "getPullRequest" => self.pull_request(args),
+            "getGitIdentity" => self.git_identity(args),
+            "draftSessionText" => self.draft_text(args),
+            "watchTerminals" => {
+                let args: SessionArgs = parse(args)?;
+                self.session(&args.session)?;
+                let sub = self.new_sub()?;
+                after.push(Effect::Terminals {
+                    sub,
+                    session: args.session,
+                });
+                Ok(json!({"sub": sub}))
+            }
+            "watchPullRequests" => {
+                let sub = self.new_sub()?;
+                after.push(Effect::PullRequests { sub });
+                Ok(json!({"sub": sub}))
+            }
             "getProjectCommands" => self.commands(args),
             "readTaskOutput" => self.task_output(args),
             "getSessionConnection" => self.session_connection(args),
@@ -314,6 +393,11 @@ impl FakeServer {
             "listSchedules" => self.list_schedules(args),
             "getSchedule" => self.get_schedule(args),
             "setScheduleWebhook" => self.set_webhook(args),
+            "watchEngineUpdate" => {
+                let sub = self.new_sub()?;
+                after.push(Effect::EngineUpdate { sub });
+                Ok(json!({"sub": sub}))
+            }
             "watchSchedules" => {
                 let sub = self.new_sub()?;
                 after.push(Effect::Schedules { sub });
@@ -334,6 +418,10 @@ impl FakeServer {
                         return Err(error.with_param(param));
                     }
                 }
+                if matches!(args.delivery, Some(MessageDelivery::Other(_))) {
+                    let error = ErrorObject::new("invalid_request", "A message steers the running turn, or waits.");
+                    return Err(error.with_param("delivery"));
+                }
                 let given = self.given_turn(args.turn)?;
                 let id = given.unwrap_or_else(|| format!("tu_{}", self.turn_counter));
                 let now = self.now();
@@ -343,6 +431,20 @@ impl FakeServer {
                 session.unsettle();
                 session.go_on();
                 let busy = session.running.is_some() || session.offline();
+                if args.delivery == Some(MessageDelivery::Steer)
+                    && !session.offline()
+                    && session.steers()
+                    && let Some(turn) = session.running.clone()
+                {
+                    session.joined.insert(id.clone(), turn.clone());
+                    self.turn_counter += 1;
+                    after.push(Effect::Store {
+                        session: args.session,
+                        event: json!({"kind": "user", "text": args.text}),
+                        turn: Some(turn),
+                    });
+                    return Ok(json!({"turn": id, "queued": false}));
+                }
                 session.turns.insert(id.clone(), json!({"id": id, "state": "queued"}));
                 self.turn_counter += 1;
                 if busy {
@@ -367,10 +469,13 @@ impl FakeServer {
                 });
                 Ok(json!({"turn": id, "queued": false}))
             }
+            "setSharedMemory" | "addNote" | "changeNote" | "deleteNotes" | "clearNotes" | "moveNotes"
+            | "importNotes" | "exportNotes" => self.change_notes(name, args),
             "changeTask" => self.change_task(args),
             "compactSession" => self.compact(args),
             "stopSessionSetup" => self.stop_setup(args),
             "restoreSessionFiles" => self.restore_files(args, after),
+            "rewindSessionWithFiles" => self.rewind_with_files(args, after),
             "changeSessionWorktree" => self.change_worktree(args),
             "changeQueuedMessage" => self.change_queued(args, after),
             "interruptSession" => self.stop_turn(args, after),
@@ -535,6 +640,14 @@ impl FakeServer {
                 after.push(Effect::Delete { session: args.session });
                 Ok(json!({}))
             }
+            "cancelSessionStart" => {
+                let CancelSessionStartArgs { session, .. } = parse(args)?;
+                if !self.session(&session)?.starts() {
+                    return Err(ErrorObject::new("session_started", "This session has started."));
+                }
+                after.push(Effect::Delete { session });
+                Ok(json!({}))
+            }
             "startFromSession" => self.start_from(args, after),
             "finishSession" => self.finish(args, after),
             "cloneProject" => self.clone_project(args, after),
@@ -543,11 +656,18 @@ impl FakeServer {
             "changeMachine" => self.change_machine(args, after),
             "signInAgent" => self.sign_in_agent(args, after),
             "continueAgentSignIn" => self.continue_sign_in(args, after),
+            "installAgent" => self.install_agent(args, after),
+            "cancelAgentInstall" => self.cancel_install(args, after),
             "changeAgent" => self.change_agent(args, after),
+            "approveCustomAgent" => self.approve_custom_agent(args),
+            "declineCustomAgent" => self.decline_custom_agent(args),
+            "revokeCustomAgent" => self.revoke_custom_agent(args),
+            "startCustomAgent" => self.start_custom_agent(args, after),
             "updateProject" => self.update_project(args),
             "updateEngineSettings" => self.update_engine_settings(args),
             "changeMcpServer" => self.change_mcp_server(args),
             "removeProject" => self.remove_project(args),
+            "ownSessionWorktrees" => self.own_session_worktrees(args),
             "addSchedule" => self.add_schedule(args),
             "updateSchedule" => self.update_schedule(args),
             "deleteSchedule" => self.delete_schedule(args),
@@ -558,6 +678,8 @@ impl FakeServer {
             "changeSessionPullRequests" => self.change_pull_requests(args),
             "changePullRequest" => self.change_pull_request(args),
             "mergePullRequest" => self.merge_pull_request(args),
+            "setGitIdentity" => self.set_git_identity(args),
+            "changePullRequestWatch" => self.change_pull_request_watch(args),
             "setProjectCommands" => self.set_commands(args),
             _ => self.change_workspace(name, args, after),
         }
@@ -611,7 +733,7 @@ impl FakeServer {
 
     /// A turn as `getTurn` answers it, with one page of its result's text from `offset`, in UTF-16 units.
     pub(crate) fn turn_page(&self, session: &str, turn: &str, offset: u32) -> Answer {
-        let mut turn = self.session(session)?.turns.get(turn).cloned().ok_or_else(|| {
+        let mut turn = self.session(session)?.turn(turn).ok_or_else(|| {
             ErrorObject::new("turn_not_found", format!("No turn {turn} in this session.")).with_param("turn")
         })?;
         if let Some(text) = turn.pointer("/result/text").and_then(Value::as_str) {
@@ -646,7 +768,7 @@ impl FakeServer {
         let running = self
             .session(&args.session)
             .ok()
-            .and_then(|session| session.turns.get(&args.turn))
+            .and_then(|session| session.turn(&args.turn))
             .is_some_and(|turn| turn["state"] == "queued" || turn["state"] == "running");
         if wait == 0 || !running {
             return false;
@@ -688,7 +810,7 @@ impl FakeServer {
                     .chunks(PAGE)
                     .map(<[Value]>::to_vec)
                     .collect();
-                let live = json!({
+                let mut live = json!({
                     "session": session,
                     "head": state.head(),
                     "partials": state.partials(),
@@ -698,6 +820,9 @@ impl FakeServer {
                     "requests": asks.0,
                     "actions": asks.1,
                 });
+                if let Some(first) = state.first_message() {
+                    live["firstMessage"] = first.clone();
+                }
                 for page in pages {
                     let seq = page.last().and_then(|event| event.get("seq")).and_then(Value::as_u64);
                     let frame =
@@ -717,8 +842,12 @@ impl FakeServer {
             Effect::MachineChanged(machine) => self.tell_machine(&machine),
             Effect::Schedules { sub } => self.start_schedules(sub),
             Effect::WatchAgents { sub } => self.start_agents(sub),
+            Effect::EngineUpdate { sub } => self.start_engine_update(sub),
+            Effect::Notes { sub } => self.start_notes(sub),
             Effect::Agents => self.tell_agents(),
             Effect::List { sub, filter } => self.start_list(sub, filter),
+            Effect::Terminals { sub, session } => self.start_terminals(sub, session),
+            Effect::PullRequests { sub } => self.start_pull_requests(sub),
             Effect::Interrupt(session) => self.interrupt(&session),
             Effect::RunQueue(session) => self.run_queue(&session),
             Effect::Delete { session } => {

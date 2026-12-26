@@ -94,7 +94,7 @@ fn fixture(phase: TurnPhase) -> (Workbench, Arc<Live>, mpsc::UnboundedReceiver<I
 }
 
 fn line_up_prompt(live: &Live) {
-    live.state().line_up(
+    let _ = live.state().line_up(
         Some(2),
         Say::User {
             text: "prompt".into(),
@@ -126,14 +126,15 @@ fn lined_up_input_keeps_its_sequence_through_title_decoration() {
         let (wb, live, _input) = fixture(TurnPhase::Waiting);
         let (tx, mut received) = mpsc::unbounded_channel();
         *live.protocol() = crate::title::wrap(Box::new(RecordInput(tx)), "test");
-        live.state().line_up(
+        let _ = live.state().line_up(
             Some(2),
             Say::User {
                 text: prompt.into(),
                 images: vec![],
             },
         );
-        wb.send_lined_up("child", &live).expect("send lined-up prompt");
+        wb.send_lined_up("child", &live, live.line_owner())
+            .expect("send lined-up prompt");
         let (Say::User { text, .. }, seq) = received.try_recv().expect("adapter received the prompt") else {
             panic!("expected the user prompt");
         };
@@ -190,7 +191,7 @@ fn a_result_after_capture_prevents_the_interrupt() {
 
 #[test]
 fn a_person_stop_does_not_cancel_a_replacement_turn() {
-    let (_, live, mut input) = fixture(TurnPhase::Active);
+    let (wb, live, mut input) = fixture(TurnPhase::Active);
     let stopped = live.state().turns.front().expect("current turn").id.clone();
     {
         let mut state = live.state();
@@ -201,9 +202,9 @@ fn a_person_stop_does_not_cancel_a_replacement_turn() {
         state.turns.push_back(replacement);
     }
 
-    InterruptSource::Person.interrupt(&live, &stopped);
+    InterruptSource::Person.interrupt(&wb, "child", &live, &stopped);
     assert!(matches!(input.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
-    InterruptSource::Person.interrupt(&live, "turn_after");
+    InterruptSource::Person.interrupt(&wb, "child", &live, "turn_after");
     assert!(matches!(input.try_recv(), Ok(Input::Line(line)) if line == "interrupt"));
 }
 
@@ -229,7 +230,8 @@ async fn a_checkpoint_held_prompt_goes_out_before_its_interrupt() {
         assert!(deferred.applies_to(state.turns.front().expect("front turn")));
         assert!(state.blocks_linked_steer());
     }
-    wb.send_lined_up("child", &live).expect("wait for checkpoint");
+    wb.send_lined_up("child", &live, live.line_owner())
+        .expect("wait for checkpoint");
     assert!(matches!(input.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
     written.send(true).expect("finish checkpoint");
     for expected in ["prompt", "interrupt"] {
@@ -317,7 +319,7 @@ async fn a_deferred_interrupt_waits_for_its_prompt_after_an_older_steer() {
         for source in [InterruptSource::Child, InterruptSource::Person] {
             let (wb, live, mut input) = fixture(TurnPhase::Waiting);
             live.state().turns.front_mut().expect("front turn").seq = seq;
-            live.state().line_up(
+            let _ = live.state().line_up(
                 Some(1),
                 Say::Steer {
                     text: "older steer".into(),
@@ -327,7 +329,7 @@ async fn a_deferred_interrupt_waits_for_its_prompt_after_an_older_steer() {
                 },
             );
             let prompt = if seq.is_none() {
-                live.state().line_up(
+                let _ = live.state().line_up(
                     None,
                     Say::Compact {
                         request: "compact".into(),
@@ -346,7 +348,8 @@ async fn a_deferred_interrupt_waits_for_its_prompt_after_an_older_steer() {
                 wb.stop_turn("child", source).expect("stop turn");
             }
 
-            wb.send_lined_up("child", &live).expect("send lined-up messages");
+            wb.send_lined_up("child", &live, live.line_owner())
+                .expect("send lined-up messages");
             for expected in ["older steer", prompt, "interrupt"] {
                 assert!(matches!(input.try_recv(), Ok(Input::Line(line)) if line == expected));
             }
@@ -364,7 +367,8 @@ fn a_run_that_stops_before_release_gets_neither_prompt_nor_child_interrupt() {
     assert!(target.interrupt(&wb, "child"));
     live.state().stop = Some(crate::StopReason::Stop);
 
-    wb.send_lined_up("child", &live).expect("skip release");
+    wb.send_lined_up("child", &live, live.line_owner())
+        .expect("skip release");
     assert!(matches!(input.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
     let state = live.state();
     assert_eq!(state.unsent.len(), 1, "the unread prompt remains for finish");
@@ -377,7 +381,7 @@ fn a_spend_notice_waits_for_a_deferred_steer_and_prefixes_only_one_prompt() {
     {
         let mut state = live.state();
         state.spend_notice_pending = true;
-        state.line_up(
+        let _ = state.line_up(
             Some(3),
             Say::Steer {
                 text: "first prompt".into(),
@@ -388,7 +392,8 @@ fn a_spend_notice_waits_for_a_deferred_steer_and_prefixes_only_one_prompt() {
         );
         state.turns.front_mut().expect("current turn").phase = TurnPhase::ResultReady;
     }
-    wb.send_lined_up("child", &live).expect("defer the late steer");
+    wb.send_lined_up("child", &live, live.line_owner())
+        .expect("defer the late steer");
     assert!(matches!(input.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
     {
         let mut state = live.state();
@@ -401,9 +406,10 @@ fn a_spend_notice_waits_for_a_deferred_steer_and_prefixes_only_one_prompt() {
         );
         let seq = next.seq;
         let prompt = next.held.take().expect("deferred prompt");
-        state.line_up(seq, prompt);
+        let _ = state.line_up(seq, prompt);
     }
-    wb.send_lined_up("child", &live).expect("release the deferred prompt");
+    wb.send_lined_up("child", &live, live.line_owner())
+        .expect("release the deferred prompt");
     assert!(matches!(input.try_recv(), Ok(Input::Line(line))
         if line == format!("{}\n\nfirst prompt", crate::linked::spend::STOP_NOTICE)));
 
@@ -413,7 +419,7 @@ fn a_spend_notice_waits_for_a_deferred_steer_and_prefixes_only_one_prompt() {
         let mut next = turn(TurnPhase::Waiting);
         next.seq = Some(4);
         state.turns.push_back(next);
-        state.line_up(
+        let _ = state.line_up(
             Some(4),
             Say::User {
                 text: "second prompt".into(),
@@ -421,7 +427,8 @@ fn a_spend_notice_waits_for_a_deferred_steer_and_prefixes_only_one_prompt() {
             },
         );
     }
-    wb.send_lined_up("child", &live).expect("send the next ordinary prompt");
+    wb.send_lined_up("child", &live, live.line_owner())
+        .expect("send the next ordinary prompt");
     assert!(matches!(input.try_recv(), Ok(Input::Line(line)) if line == "second prompt"));
     assert!(!live.state().spend_notice_pending);
 }
@@ -440,4 +447,60 @@ fn a_late_steer_receipt_cannot_restore_a_known_turn_order() {
     steers.taken(&[], &[(4, false)]);
     steers.ended_turn();
     assert!(steers.crossed_result);
+}
+
+/// An agent of any kind that has yet to open its session: the message waits in its driver. A stop ends the turn at
+/// once, whoever asks for it, and the agent never gets the message.
+#[tokio::test]
+async fn a_stop_before_the_agent_opens_its_session_ends_the_turn() {
+    use crate::event::{TurnStatus, WbEvent};
+
+    for source in [
+        InterruptSource::Person,
+        InterruptSource::Halt,
+        InterruptSource::Spend("turn_before".into()),
+    ] {
+        let (wb, live, mut input) = fixture(TurnPhase::Waiting);
+        let mut record = crate::store::test_record("child", "scope-a");
+        record.summary.status = crate::event::ThreadStatus::Running;
+        wb.store().insert_thread(&record).expect("a session");
+        let start = crate::driver::Start {
+            on_subscription: false,
+            mode: crate::event::PermissionMode::Default,
+            model: None,
+            effort: None,
+            fast: false,
+            native_id: "",
+            resume: false,
+            fork: false,
+            cwd: "/",
+            rewind: None,
+            rewind_required: false,
+            instructions: None,
+            prompt: None,
+            name: None,
+        };
+        let mut agent = crate::acp::Driver::new(&start, crate::acp::Profile::generic("Sample".into()));
+        agent.open();
+        *live.protocol() = Box::new(agent);
+        line_up_prompt(&live);
+        wb.send_lined_up("child", &live, live.line_owner())
+            .expect("give the driver the prompt");
+        assert!(live.state().turns[0].phase == TurnPhase::Active);
+
+        wb.stop_turn("child", source).expect("stop");
+        let events = wb.events("child", 0).expect("events");
+        let ends: Vec<_> = events
+            .iter()
+            .filter_map(|stored| match &stored.event {
+                WbEvent::TurnEnd { status, .. } => Some(*status),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ends, [TurnStatus::Interrupted]);
+        assert!(live.state().turns.is_empty());
+        while let Ok(sent) = input.try_recv() {
+            assert!(!matches!(sent, Input::Line(line) if line.contains("session/prompt")));
+        }
+    }
 }

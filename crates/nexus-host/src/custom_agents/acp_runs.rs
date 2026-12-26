@@ -12,7 +12,10 @@ use nexus_workbench::{
     acp_profile::{LocalScope, ProfileId, Profiles},
     api::StartAuthority,
     event::WbEvent,
-    local_acp::{History, LocalEvent, LocalProcess, SessionIdentity, StartLocal, UNAVAILABLE, check_launch_policy},
+    local_acp::{
+        Admitted, History, LocalEvent, LocalProcess, SessionIdentity, StartLocal, UNAVAILABLE, check_launch_policy,
+    },
+    session_rows::Names,
     store::custom::{CustomEvent, CustomThread, CustomThreadStatus},
 };
 use tokio::{runtime::Handle, sync::broadcast::error::RecvError};
@@ -28,7 +31,7 @@ pub type Runs = HashMap<String, LocalProcess>;
 /// What a caller gets when what allowed it to start or stop an agent ended meanwhile.
 pub const EXPIRED: &str = "This command's original source authority expired.";
 
-const NO_PROCESS: &str = "This custom session has no live process.";
+pub const NO_PROCESS: &str = "This custom session has no live process.";
 const ENV_UNAVAILABLE: &str = "Desktop cannot supply this profile's environment variables.";
 
 #[derive(Debug)]
@@ -84,6 +87,14 @@ impl<A: Access> Adapter<A> {
     /// The approved agents, without their icons.
     pub fn approved(&self) -> Result<Vec<AcpProfileStatus>, String> {
         self.with_profile_read(|owner, profiles| profile_status(owner, profiles, false))
+    }
+
+    /// The name of each agent that the person approved, also when they revoked it since.
+    pub fn names(&self) -> Result<Names, String> {
+        self.with_profile_read(|owner, profiles| {
+            let names = profiles.names(owner);
+            names.map(|(id, name)| (id.to_string(), name.to_owned())).collect()
+        })
     }
 }
 
@@ -208,7 +219,7 @@ impl<A: Access> AcpRunner<A> {
                         .wb
                         .custom_acp_history()
                         .select(SessionIdentity::Acp(profile), profiles)?;
-                    let id = runner.launch(
+                    let (id, _) = runner.launch(
                         epoch,
                         StartLocal::Fresh {
                             selection,
@@ -227,6 +238,11 @@ impl<A: Access> AcpRunner<A> {
     }
 
     pub async fn prompt(&self, id: String, text: String) -> Result<(), String> {
+        self.send(id, text).await.map(drop)
+    }
+
+    /// Sends the message, and starts the agent again when it does not run. Answers the turn that the message gets.
+    pub async fn send(&self, id: String, text: String) -> Result<Admitted, String> {
         let runner = self.clone();
         let at = nexus_workbench::now_ms();
         self.adapter
@@ -236,29 +252,30 @@ impl<A: Access> AcpRunner<A> {
                 if let CustomThreadStatus::Unsupported(_) = thread.status {
                     return Err("This version of Nexus cannot continue this session.".into());
                 }
-                let pending = adapter.with_runs(epoch, |runs| match runs.get(&id) {
-                    Some(process) => {
-                        process.prompt(text)?;
-                        Ok(None)
-                    }
-                    None => Ok(Some(text)),
+                let sent = adapter.with_runs(epoch, |runs| match runs.get(&id) {
+                    Some(process) => process.prompt(text).map(Ok),
+                    None => Ok(Err(text)),
                 })?;
-                if let Some(text) = pending {
-                    let project = runner.wb.project(&thread.project_id)?;
-                    let (_, mut profiles) = adapter.open_profiles(epoch, installation, |_, _| BTreeMap::new())?;
-                    runner.launch(
-                        epoch,
-                        StartLocal::Resume { id: &id },
-                        &mut profiles,
-                        Path::new(&project.path),
-                        text,
-                        None,
-                    )?;
-                }
+                let admitted = match sent {
+                    Ok(admitted) => admitted,
+                    Err(text) => {
+                        let project = runner.wb.project(&thread.project_id)?;
+                        let (_, mut profiles) = adapter.open_profiles(epoch, installation, |_, _| BTreeMap::new())?;
+                        let (_, admitted) = runner.launch(
+                            epoch,
+                            StartLocal::Resume { id: &id },
+                            &mut profiles,
+                            Path::new(&project.path),
+                            text,
+                            None,
+                        )?;
+                        admitted
+                    }
+                };
                 if let Err(error) = history.record_send(&id, at) {
                     log::warn!("Could not record the send time for local ACP session {id}: {error}");
                 }
-                Ok(())
+                Ok(admitted)
             })
             .await
     }
@@ -473,7 +490,7 @@ impl<A: Access> AcpRunner<A> {
         cwd: &Path,
         prompt: String,
         current: Option<&Guard>,
-    ) -> Result<String, String> {
+    ) -> Result<(String, Admitted), String> {
         self.runtime.block_on(async {
             let mut process = self.wb.start_local_acp(request, profiles, cwd).await?;
             if let Err(error) = wait_ready(&mut process).await {
@@ -485,9 +502,9 @@ impl<A: Access> AcpRunner<A> {
             let result = self.adapter.with_runs(epoch, |runs| {
                 require_current(current)?;
                 let process = pending.as_ref().expect("pending launch");
-                process.prompt(prompt)?;
+                let admitted = process.prompt(prompt)?;
                 runs.insert(id.clone(), pending.take().expect("admitted launch"));
-                Ok(id)
+                Ok((id, admitted))
             });
             if let Some(process) = pending {
                 stop_unadmitted(&process).await;

@@ -130,6 +130,10 @@ impl ServeHost {
 }
 
 impl Host for ServeHost {
+    fn own_sandbox_starts(&self, inside: bool) -> Option<bool> {
+        nexus_host::agent_sandbox::own_sandbox_starts(inside)
+    }
+
     fn tool_path(&self) -> String {
         self.env.get("PATH").cloned().unwrap_or_default()
     }

@@ -36,6 +36,7 @@ const PARTS: Record<string, (store: SessionStore) => unknown> = {
   queue: (store) => store.queue?.map(({ text }) => text) ?? null,
   requests: (store) => store.requests?.map(({ id }) => id) ?? null,
   actions: (store) => store.actions.map(({ run }) => run),
+  firstMessage: (store) => store.firstMessage?.text ?? null,
   turns: (store) => store.turns.map(({ id, state }) => [id, state]),
 };
 

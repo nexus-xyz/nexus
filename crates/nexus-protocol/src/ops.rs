@@ -5,21 +5,30 @@ use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use crate::agent_installs::*;
 use crate::agent_work::*;
 use crate::agents::*;
 use crate::args::*;
+use crate::cancel_start::*;
+use crate::cloud_notes::*;
+use crate::custom_agents::*;
 use crate::delete_file::*;
 use crate::engine_settings::*;
+use crate::engine_update::EngineUpdateChanged;
 use crate::extras::*;
 use crate::folders::*;
+use crate::git_setup::{DraftSessionTextAnswer, DraftSessionTextArgs, GitIdentity, SetGitIdentityArgs};
 use crate::machines::*;
 use crate::mcp_servers::*;
+use crate::own_worktrees::*;
 use crate::project_settings::*;
 use crate::projects::*;
 use crate::pull_requests::*;
 use crate::related::*;
 use crate::requests::*;
+use crate::rewind::*;
 use crate::schedules::*;
+use crate::shared_memory::*;
 use crate::start::*;
 use crate::terminals::*;
 use crate::workspace::*;
@@ -148,18 +157,29 @@ const WORKSPACE: Option<&str> = Some("workspace");
 const FULL_WORKSPACE: Option<&str> = Some("fullWorkspace");
 const WORKSPACE_EXTRAS: Option<&str> = Some("workspaceExtras");
 const AGENT_WORK: Option<&str> = Some("agentWork");
+const REWIND_FILES: Option<&str> = Some("rewindFiles");
 const PULL_REQUESTS: Option<&str> = Some("pullRequests");
+const PULL_REQUEST_WATCH: Option<&str> = Some("pullRequestWatch");
+const GIT_SETUP: Option<&str> = Some("gitSetup");
+const TERMINAL_LIST: Option<&str> = Some("terminalList");
 const DELETE_FILE: Option<&str> = Some("deleteFile");
+const CANCEL_START: Option<&str> = Some("cancelStart");
 const PROJECT_SETTINGS: Option<&str> = Some("projectSettings");
 const FOLDERS: Option<&str> = Some("folders");
 const PROJECTS: Option<&str> = Some("projects");
 const CLOUD_CLONES: Option<&str> = Some("cloudClones");
 const MACHINES: Option<&str> = Some("machines");
 const ENGINE_SETTINGS: Option<&str> = Some("engineSettings");
+const ENGINE_UPDATE: Option<&str> = Some("engineUpdate");
 const MCP_SERVERS: Option<&str> = Some("mcpServers");
+const KEEP_SIGN_IN: Option<&str> = Some("keepSignIn");
+const OWN_WORKTREES: Option<&str> = Some("ownWorktrees");
 const SCHEDULES: Option<&str> = Some("schedules");
 const AGENTS: Option<&str> = Some("agents");
+const SHARED_MEMORY: Option<&str> = Some("sharedMemory");
 const AGENT_ACCOUNTS: Option<&str> = Some("agentAccounts");
+const CUSTOM_AGENTS: Option<&str> = Some("customAgents");
+const AGENT_INSTALLS: Option<&str> = Some("agentInstalls");
 const TERMINALS: Option<&str> = Some("terminals");
 const SESSION_CARDS: Option<&str> = Some("sessionCards");
 const COMMAND_HISTORY: Option<&str> = Some("commandHistory");
@@ -210,17 +230,22 @@ operations! {
     ListFolders = "listFolders" (ListFoldersArgs => ListFoldersAnswer) {
         scope: None, level: Internal, servers: Engine, feature: FOLDERS, changes_state: false, pushes: []
     }
-    /// A project's name, whether it is pinned or archived, and its setup script.
+    /// A project's name, whether it is pinned or archived, its setup script, and what its agents share.
     GetProjectSettings = "getProjectSettings" (GetProjectSettingsArgs => ProjectSettings) {
         scope: None, level: Internal, servers: Engine, feature: PROJECT_SETTINGS, changes_state: false, pushes: []
     }
-    /// Renames a project, pins it, archives it, links it to a project of the organization, or changes its setup script.
+    /// Renames a project, pins it, archives it, links it to a project of the organization, or changes its setup script
+    /// or what its agents share.
     UpdateProject = "updateProject" (UpdateProjectArgs => ProjectSettings) {
         scope: None, level: Internal, servers: Engine, feature: PROJECT_SETTINGS, changes_state: true, pushes: []
     }
     /// Takes a project off the list and archives its sessions. Its folder stays.
     RemoveProject = "removeProject" (RemoveProjectArgs => Empty) {
         scope: None, level: Internal, servers: Engine, feature: PROJECT_SETTINGS, changes_state: true, pushes: []
+    }
+    /// Makes folders that an older app made the sessions' own, after an update replaced that app. It deletes nothing.
+    OwnSessionWorktrees = "ownSessionWorktrees" (OwnSessionWorktreesArgs => OwnSessionWorktreesAnswer) {
+        scope: None, level: Internal, servers: Engine, feature: OWN_WORKTREES, changes_state: true, pushes: []
     }
     /// What the person set for the engine: subsessions, worktrees, hooks and conversations from other tools.
     GetEngineSettings = "getEngineSettings" (Empty => EngineSettings) {
@@ -229,6 +254,11 @@ operations! {
     /// Changes some of these settings. It keeps every setting that the call leaves out.
     UpdateEngineSettings = "updateEngineSettings" (UpdateEngineSettingsArgs => EngineSettings) {
         scope: None, level: Internal, servers: Engine, feature: ENGINE_SETTINGS, changes_state: true, pushes: []
+    }
+    /// What an update of this engine waits for, then each change.
+    WatchEngineUpdate = "watchEngineUpdate" (Empty => WatchAnswer) {
+        scope: None, level: Internal, servers: Engine, feature: ENGINE_UPDATE, changes_state: false,
+        pushes: ["engineUpdateChanged", "lagged", "subscriptionEnded"]
     }
     /// The person's own MCP servers on this computer.
     ListMcpServers = "listMcpServers" (Empty => McpServers) {
@@ -273,6 +303,59 @@ operations! {
     SetScheduleWebhook = "setScheduleWebhook" (SetScheduleWebhookArgs => SetScheduleWebhookAnswer) {
         scope: None, level: Internal, servers: Engine, feature: SCHEDULES, changes_state: false, pushes: []
     }
+    /// Whether shared memory is on, and the notes that the person's agents share on this computer, then each change.
+    WatchSharedMemory = "watchSharedMemory" (Empty => WatchAnswer) {
+        scope: None, level: Internal, servers: Engine, feature: SHARED_MEMORY, changes_state: false,
+        pushes: ["sharedMemoryChanged", "lagged", "subscriptionEnded"]
+    }
+    /// Turns shared memory on or off. The notes stay.
+    SetSharedMemory = "setSharedMemory" (SetSharedMemoryArgs => Empty) {
+        scope: None, level: Internal, servers: Engine, feature: SHARED_MEMORY, changes_state: true, pushes: []
+    }
+    /// The notes of a place, or the ones that match a search, in pages.
+    ListNotes = "listNotes" (ListNotesArgs => ListNotesAnswer) {
+        scope: None, level: Internal, servers: Engine, feature: SHARED_MEMORY, changes_state: false, pushes: []
+    }
+    /// A note and its whole text.
+    GetNote = "getNote" (GetNoteArgs => NoteAnswer) {
+        scope: None, level: Internal, servers: Engine, feature: SHARED_MEMORY, changes_state: false, pushes: []
+    }
+    /// The repositories that have notes or a project.
+    ListNoteRepositories = "listNoteRepositories" (Empty => ListNoteRepositoriesAnswer) {
+        scope: None, level: Internal, servers: Engine, feature: SHARED_MEMORY, changes_state: false, pushes: []
+    }
+    /// The notes that a new cloud session may read, for `createSession`. The person's own notes never are among them.
+    ReadNotesForCloud = "readNotesForCloud" (ReadNotesForCloudArgs => CloudNotes) {
+        scope: None, level: Internal, servers: Engine, feature: SHARED_MEMORY, changes_state: false, pushes: []
+    }
+    /// Adds a note of the person's.
+    AddNote = "addNote" (AddNoteArgs => NoteSaved) {
+        scope: None, level: Internal, servers: Engine, feature: SHARED_MEMORY, changes_state: true, pushes: []
+    }
+    /// Puts another text in a note, moves it to another place, or copies it there.
+    ChangeNote = "changeNote" (ChangeNoteArgs => NoteSaved) {
+        scope: None, level: Internal, servers: Engine, feature: SHARED_MEMORY, changes_state: true, pushes: []
+    }
+    /// Deletes notes, all of them or none. There is no undo.
+    DeleteNotes = "deleteNotes" (DeleteNotesArgs => Empty) {
+        scope: None, level: Internal, servers: Engine, feature: SHARED_MEMORY, changes_state: true, pushes: []
+    }
+    /// Deletes every note of a place, or every note. There is no undo.
+    ClearNotes = "clearNotes" (ClearNotesArgs => Empty) {
+        scope: None, level: Internal, servers: Engine, feature: SHARED_MEMORY, changes_state: true, pushes: []
+    }
+    /// Gives the notes of a repository to the repository that a folder is in.
+    MoveNotes = "moveNotes" (MoveNotesArgs => NoteCount) {
+        scope: None, level: Internal, servers: Engine, feature: SHARED_MEMORY, changes_state: true, pushes: []
+    }
+    /// Copies the notes of an agent's own memory. A note from an earlier import gets its new text.
+    ImportNotes = "importNotes" (ImportNotesArgs => NoteCount) {
+        scope: None, level: Internal, servers: Engine, feature: SHARED_MEMORY, changes_state: true, pushes: []
+    }
+    /// Copies notes to an agent's own memory, or to a Markdown file.
+    ExportNotes = "exportNotes" (ExportNotesArgs => NoteCount) {
+        scope: None, level: Internal, servers: Engine, feature: SHARED_MEMORY, changes_state: true, pushes: []
+    }
     /// Organizations and projects, then each change.
     WatchAccount = "watchAccount" (Empty => WatchAnswer) {
         scope: Some("org.read"), level: Beta, servers: Gateway, feature: ACCOUNT, changes_state: false,
@@ -309,6 +392,38 @@ operations! {
     ChangeAgent = "changeAgent" (ChangeAgentArgs => Empty) {
         scope: None, level: Internal, servers: Both, feature: AGENT_ACCOUNTS, changes_state: true, pushes: []
     }
+    /// The approved agents of the person's own.
+    ListCustomAgents = "listCustomAgents" (Empty => ListCustomAgentsAnswer) {
+        scope: None, level: Internal, servers: Engine, feature: CUSTOM_AGENTS, changes_state: false, pushes: []
+    }
+    /// All of an agent that a session's agent proposes, for the person to decide on.
+    ReviewCustomAgent = "reviewCustomAgent" (ReviewCustomAgentArgs => ReviewCustomAgentAnswer) {
+        scope: None, level: Internal, servers: Engine, feature: CUSTOM_AGENTS, changes_state: false, pushes: []
+    }
+    /// Approves an agent of the person's own, exactly as a review showed it.
+    ApproveCustomAgent = "approveCustomAgent" (ApproveCustomAgentArgs => ApproveCustomAgentAnswer) {
+        scope: None, level: Internal, servers: Engine, feature: CUSTOM_AGENTS, changes_state: true, pushes: []
+    }
+    /// Declines a proposed agent.
+    DeclineCustomAgent = "declineCustomAgent" (DeclineCustomAgentArgs => Empty) {
+        scope: None, level: Internal, servers: Engine, feature: CUSTOM_AGENTS, changes_state: true, pushes: []
+    }
+    /// Takes an approval back. The agent's sessions stop, and no new one starts.
+    RevokeCustomAgent = "revokeCustomAgent" (RevokeCustomAgentArgs => Empty) {
+        scope: None, level: Internal, servers: Engine, feature: CUSTOM_AGENTS, changes_state: true, pushes: []
+    }
+    /// Starts a session on an approved agent.
+    StartCustomAgent = "startCustomAgent" (StartCustomAgentArgs => StartCustomAgentAnswer) {
+        scope: None, level: Internal, servers: Engine, feature: CUSTOM_AGENTS, changes_state: true, pushes: []
+    }
+    /// Installs a missing agent, or updates one, on the engine's computer. It answers when the installer starts.
+    InstallAgent = "installAgent" (InstallAgentArgs => InstallAgentAnswer) {
+        scope: None, level: Internal, servers: Engine, feature: AGENT_INSTALLS, changes_state: true, pushes: []
+    }
+    /// Stops an install or an update that runs.
+    CancelAgentInstall = "cancelAgentInstall" (CancelAgentInstallArgs => Empty) {
+        scope: None, level: Internal, servers: Engine, feature: AGENT_INSTALLS, changes_state: true, pushes: []
+    }
     /// A page of session rows.
     ListSessions = "listSessions" (ListSessionsArgs => ListSessionsAnswer) {
         scope: Some("sessions.read"), level: Stable, servers: Both, feature: SESSIONS, changes_state: false, pushes: []
@@ -343,7 +458,7 @@ operations! {
     ListModels = "listModels" (Empty => ListModelsAnswer) {
         scope: Some("models.use"), level: Stable, servers: Both, feature: SESSIONS, changes_state: false, pushes: []
     }
-    /// Sends a message. It starts a turn, or waits in the queue.
+    /// Sends a message. It starts a turn, joins the running one, or waits in the queue.
     SendSessionMessage = "sendSessionMessage" (SendSessionMessageArgs => SendSessionMessageAnswer) {
         scope: Some("sessions.steer"), level: Stable, servers: Both, feature: SESSIONS, changes_state: true, pushes: []
     }
@@ -395,6 +510,10 @@ operations! {
     DeleteSession = "deleteSession" (DeleteSessionArgs => DeleteSessionAnswer) {
         scope: None, level: Internal, servers: Both, feature: SESSIONS, changes_state: true, pushes: []
     }
+    /// Ends the start of a cloud session before its agent has the first message. Nothing of the session stays.
+    CancelSessionStart = "cancelSessionStart" (CancelSessionStartArgs => Empty) {
+        scope: None, level: Internal, servers: Gateway, feature: CANCEL_START, changes_state: true, pushes: []
+    }
     /// Starts a fork, a side chat or a subsession of a session.
     StartFromSession = "startFromSession" (StartFromSessionArgs => RowAnswer) {
         scope: None, level: Internal, servers: Both, feature: RELATED_SESSIONS, changes_state: true, pushes: []
@@ -441,6 +560,11 @@ operations! {
         scope: None, level: Internal, servers: Both, feature: AGENT_WORK, changes_state: true,
         pushes: []
     }
+    /// Goes back to an earlier message and puts the files back too: both, or neither.
+    RewindSessionWithFiles = "rewindSessionWithFiles" (RewindSessionWithFilesArgs => RewindSessionWithFilesAnswer) {
+        scope: None, level: Internal, servers: Both, feature: REWIND_FILES, changes_state: true,
+        pushes: []
+    }
     /// Moves the session to a worktree of its own, or removes its worktree.
     ChangeSessionWorktree = "changeSessionWorktree" (ChangeSessionWorktreeArgs => RowAnswer) {
         scope: None, level: Internal, servers: Both, feature: AGENT_WORK, changes_state: true,
@@ -464,8 +588,12 @@ operations! {
     }
     /// Signs the local engine in to an account.
     // No idempotency key, as `refreshAuth`: signing in twice changes nothing more, and no token goes in the store.
-    SignInEngine = "signInEngine" (SignInEngineArgs => Empty) {
+    SignInEngine = "signInEngine" (SignInEngineArgs => SignInAnswer) {
         scope: None, level: Internal, servers: Engine, feature: None, changes_state: false, pushes: []
+    }
+    /// Signs the local engine out, and forgets the sign-in that it kept. The agents that run on the account stop first.
+    SignOutEngine = "signOutEngine" (Empty => SignInAnswer) {
+        scope: None, level: Internal, servers: Engine, feature: KEEP_SIGN_IN, changes_state: false, pushes: []
     }
     /// A page of the entries in a folder.
     ListSessionFiles = "listSessionFiles" (ListSessionFilesArgs => ListSessionFilesAnswer) {
@@ -562,6 +690,31 @@ operations! {
         scope: None, level: Internal, servers: Both, feature: PULL_REQUESTS, changes_state: true,
         pushes: []
     }
+    /// The pull requests of every session as the server last read them, then each change, and what is new.
+    WatchPullRequests = "watchPullRequests" (Empty => WatchAnswer) {
+        scope: None, level: Internal, servers: Engine, feature: PULL_REQUEST_WATCH, changes_state: false,
+        pushes: ["pullRequestsChanged", "pullRequestNews", "lagged", "subscriptionEnded"]
+    }
+    /// Turns the watch of one session on or off, for the person or for its agent, or marks it as seen.
+    ChangePullRequestWatch = "changePullRequestWatch" (ChangePullRequestWatchArgs => WatchedPullRequests) {
+        scope: None, level: Internal, servers: Engine, feature: PULL_REQUEST_WATCH, changes_state: true,
+        pushes: []
+    }
+    /// The name and email that a commit in the session's folder has.
+    GetGitIdentity = "getGitIdentity" (GetSessionGitArgs => GitIdentity) {
+        scope: None, level: Internal, servers: Both, feature: GIT_SETUP, changes_state: false,
+        pushes: []
+    }
+    /// Saves the person's name and email for git on that computer.
+    SetGitIdentity = "setGitIdentity" (SetGitIdentityArgs => Empty) {
+        scope: None, level: Internal, servers: Both, feature: GIT_SETUP, changes_state: true,
+        pushes: []
+    }
+    /// A model writes the message of a commit, or the title and text of a pull request, from the changes.
+    DraftSessionText = "draftSessionText" (DraftSessionTextArgs => DraftSessionTextAnswer) {
+        scope: None, level: Internal, servers: Both, feature: GIT_SETUP, changes_state: false,
+        pushes: []
+    }
     /// The shell commands that the person keeps for a project.
     GetProjectCommands = "getProjectCommands" (GetProjectCommandsArgs => ProjectCommands) {
         scope: None, level: Internal, servers: Both, feature: WORKSPACE_EXTRAS, changes_state: false,
@@ -581,6 +734,11 @@ operations! {
     OpenTerminal = "openTerminal" (OpenTerminalArgs => TerminalAnswer) {
         scope: None, level: Internal, servers: Both, feature: TERMINALS, changes_state: true,
         pushes: []
+    }
+    /// The session's terminals, then each that opens, changes, ends or goes.
+    WatchTerminals = "watchTerminals" (SessionArgs => WatchAnswer) {
+        scope: None, level: Internal, servers: Both, feature: TERMINAL_LIST, changes_state: false,
+        pushes: ["terminalsChanged", "lagged", "subscriptionEnded"]
     }
     /// Output after a byte cursor, then live output.
     WatchTerminal = "watchTerminal" (WatchTerminalArgs => WatchTerminalAnswer) {
@@ -652,12 +810,23 @@ pub const PUSHES: &[(&str, SchemaFn)] = &[
         g.subschema_for::<crate::session::SessionsChanged>()
     }),
     ("projectsChanged", |g| g.subschema_for::<ProjectsChanged>()),
+    ("terminalsChanged", |g| {
+        g.subschema_for::<crate::terminals::TerminalsChanged>()
+    }),
+    ("pullRequestsChanged", |g| {
+        g.subschema_for::<crate::pull_requests::PullRequestsChanged>()
+    }),
+    ("pullRequestNews", |g| {
+        g.subschema_for::<crate::pull_requests::PullRequestNews>()
+    }),
     ("schedulesChanged", |g| g.subschema_for::<SchedulesChanged>()),
     ("accountChanged", |g| {
         g.subschema_for::<crate::session::AccountChanged>()
     }),
     ("machinesChanged", |g| g.subschema_for::<MachinesChanged>()),
+    ("engineUpdateChanged", |g| g.subschema_for::<EngineUpdateChanged>()),
     ("agentsChanged", |g| g.subschema_for::<AgentsChanged>()),
+    ("sharedMemoryChanged", |g| g.subschema_for::<SharedMemoryChanged>()),
     ("sessionChanges", |g| g.subschema_for::<SessionChanges>()),
     ("terminalOutput", |g| g.subschema_for::<TerminalOutput>()),
     ("terminalExit", |g| g.subschema_for::<TerminalExit>()),

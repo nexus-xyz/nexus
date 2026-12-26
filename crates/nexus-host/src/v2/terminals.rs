@@ -1,18 +1,19 @@
 //! A session's terminals: the person's own shells there ([`nexus_workbench::shell_pty`]), and the commands that the
 //! agent and the person share ([`nexus_workbench::terminal`]). An agent sees only what is shared.
 
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use nexus_protocol::args::Empty;
+use nexus_protocol::args::{Empty, SessionArgs, WatchAnswer};
 use nexus_protocol::envelope::Call;
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::ops::{self, Operation};
 use nexus_protocol::terminals::{
     ChangeTerminalArgs, CloseTerminalArgs, ListAgentInputsArgs, ListTerminalsAnswer, ListTerminalsArgs,
     OpenTerminalArgs, ResizeTerminalArgs, Terminal, TerminalAnswer, TerminalChange, TerminalExit, TerminalOutput,
-    WatchTerminalAnswer, WatchTerminalArgs, WriteTerminalArgs,
+    TerminalsChanged, WatchTerminalAnswer, WatchTerminalArgs, WriteTerminalArgs,
 };
 use nexus_protocol::wire::{Bytes, Time};
 use nexus_workbench::session_feed::Moved;
@@ -27,6 +28,8 @@ use super::workspace::{most, still_there};
 
 /// A program that reads no keys keeps `writeTerminal` waiting. Its output then goes on after this long.
 const HOLD: Duration = Duration::from_millis(250);
+/// A watch on the list looks at least this often.
+const LOOK_EVERY: Duration = Duration::from_secs(1);
 
 /// When `time` was. As text, `05Z` sorts after `05.001Z`: a time on a whole second has no fraction.
 pub(super) fn moment(time: &Time) -> Option<chrono::DateTime<chrono::FixedOffset>> {
@@ -81,6 +84,27 @@ impl Follow {
     }
 }
 
+/// A session's terminals of both kinds, the oldest first.
+fn in_order(mut shells: Vec<Terminal>, commands: Vec<Terminal>) -> Vec<Terminal> {
+    shells.extend(commands);
+    shells.sort_by_cached_key(|terminal| moment(&terminal.created_at));
+    shells
+}
+
+/// The session whose list of terminals the call changes. Its watches look again once the call has its answer.
+pub(super) fn relists(call: &Call) -> Option<String> {
+    let names = [
+        ops::OpenTerminal::INFO.name,
+        ops::ChangeTerminal::INFO.name,
+        ops::CloseTerminal::INFO.name,
+    ];
+    let session = call
+        .args
+        .get("session")
+        .filter(|_| names.contains(&call.call.as_str()))?;
+    session.as_str().map(str::to_owned)
+}
+
 impl Client {
     /// Whether this host has any terminals.
     fn has_terminals(&self, call: &str) -> Answer<()> {
@@ -93,6 +117,25 @@ impl Client {
         }
     }
 
+    /// Whether the app may use the session's terminals. The shells that an update closed are open from here on.
+    async fn held_here(&self, session: &str) -> Answer<()> {
+        self.held(session).await?;
+        self.bring_back(session).await
+    }
+
+    async fn bring_back(&self, session: &str) -> Answer<()> {
+        let shells = self.server.shells.clone();
+        let Some(shells) = shells.filter(|shells| shells.may_come_back(session)) else {
+            return Ok(());
+        };
+        let session = session.to_owned();
+        self.on(move |workbench| {
+            shells.come_back(&session, || workbench.is_the_signed_ins(&session));
+            Ok(())
+        })
+        .await
+    }
+
     /// Runs `work` off the async threads: the store, a shell or a program can keep it waiting.
     async fn on<T: Send + 'static>(
         &self,
@@ -103,7 +146,7 @@ impl Client {
 
     fn place(&self, session: &str, terminal: &str) -> Place {
         let shells = self.server.shells.clone();
-        match shells.filter(|shells| shells.terminal(session, terminal).is_ok()) {
+        match shells.filter(|shells| shells.has_terminal(session, terminal)) {
             Some(shells) => Place::Shell(shells),
             None => Place::Command,
         }
@@ -112,7 +155,7 @@ impl Client {
     pub(super) async fn terminals(&self, call: Call) -> Answer {
         self.has_terminals(&call.call)?;
         let ListTerminalsArgs { session, cursor, limit } = args::<ops::ListTerminals>(call.args)?;
-        self.held(&session).await?;
+        self.held_here(&session).await?;
         let shells = self.server.shells.clone();
         let page = read(self.workbench(), move |workbench| {
             let commands = workbench.session_commands(&session, cursor.as_deref(), limit);
@@ -123,10 +166,11 @@ impl Client {
                 refusal => refused(refusal),
             })?;
             let shells = shells.filter(|_| cursor.is_none());
-            let mut terminals = shells.map_or_else(Vec::new, |shells| shells.terminals(&session));
-            terminals.extend(commands);
-            terminals.sort_by_cached_key(|terminal| moment(&terminal.created_at));
-            Ok(ListTerminalsAnswer { terminals, next })
+            let shells = shells.map_or_else(Vec::new, |shells| shells.terminals(&session));
+            Ok(ListTerminalsAnswer {
+                terminals: in_order(shells, commands),
+                next,
+            })
         });
         ok::<ops::ListTerminals>(&page.await?)
     }
@@ -134,7 +178,7 @@ impl Client {
     pub(super) async fn agent_inputs(&self, call: Call) -> Answer {
         self.has_terminals(&call.call)?;
         let ListAgentInputsArgs { session, terminal } = args::<ops::ListAgentInputs>(call.args)?;
-        self.held(&session).await?;
+        self.held_here(&session).await?;
         let place = self.place(&session, &terminal);
         let inputs = self.on(move |workbench| match place {
             Place::Shell(_) => Err(Refusal::State(
@@ -179,6 +223,21 @@ impl Client {
         .await
     }
 
+    /// The first page of the session's terminals, and nothing about the ones on other pages.
+    async fn listed(&self, session: &str) -> Answer<Vec<Terminal>> {
+        // A watch on the list goes on while the person signs in.
+        self.bring_back(session).await?;
+        let (session, shells) = (session.to_owned(), self.server.shells.clone());
+        read(self.workbench(), move |workbench| {
+            let (commands, _) = workbench.session_commands(&session, None, None).map_err(refused)?;
+            Ok(in_order(
+                shells.map_or_else(Vec::new, |shells| shells.terminals(&session)),
+                commands,
+            ))
+        })
+        .await
+    }
+
     async fn change(&self, args: ChangeTerminalArgs) -> Answer<Terminal> {
         let ChangeTerminalArgs {
             session,
@@ -208,7 +267,7 @@ impl Client {
         match call.call.as_str() {
             name if name == ops::OpenTerminal::INFO.name => {
                 let args = args::<ops::OpenTerminal>(call.args)?;
-                self.held(&args.session).await?;
+                self.held_here(&args.session).await?;
                 let terminal = self.open(args).await?;
                 ok::<ops::OpenTerminal>(&TerminalAnswer { terminal })
             }
@@ -219,7 +278,7 @@ impl Client {
                     data,
                     ..
                 } = args::<ops::WriteTerminal>(call.args)?;
-                self.held(&session).await?;
+                self.held_here(&session).await?;
                 let wrong = |message: String| ErrorObject::new("invalid_request", message).with_param("data");
                 let keys = STANDARD
                     .decode(data)
@@ -244,7 +303,7 @@ impl Client {
                     rows,
                     ..
                 } = args::<ops::ResizeTerminal>(call.args)?;
-                self.held(&session).await?;
+                self.held_here(&session).await?;
                 let place = self.place(&session, &terminal);
                 self.on(move |workbench| match place {
                     Place::Shell(shells) => shells.resize_terminal(&session, &terminal, cols, rows),
@@ -255,13 +314,13 @@ impl Client {
             }
             name if name == ops::ChangeTerminal::INFO.name => {
                 let args = args::<ops::ChangeTerminal>(call.args)?;
-                self.held(&args.session).await?;
+                self.held_here(&args.session).await?;
                 let terminal = self.change(args).await?;
                 ok::<ops::ChangeTerminal>(&TerminalAnswer { terminal })
             }
             _ => {
                 let CloseTerminalArgs { session, terminal, .. } = args::<ops::CloseTerminal>(call.args)?;
-                self.held(&session).await?;
+                self.held_here(&session).await?;
                 match self.place(&session, &terminal) {
                     Place::Shell(shells) => {
                         self.on(move |_| shells.close_terminal(&session, &terminal)).await?;
@@ -290,6 +349,86 @@ impl Client {
     }
 }
 
+/// The subscription of `watchTerminals`. Nothing says when a shell starts or ends a job, so it also looks by itself.
+pub(super) async fn watch_list(
+    client: &Client,
+    call: Call,
+    pushes: &Pushes,
+    mut moves: broadcast::Receiver<Moved>,
+) -> Result<(), Over> {
+    let Call { id, args: given, call } = call;
+    let opened = async {
+        client.reachable()?;
+        client.has_terminals(&call)?;
+        let SessionArgs { session } = args::<ops::WatchTerminals>(given)?;
+        client.held_here(&session).await?;
+        let now = client.listed(&session).await?;
+        Ok::<_, ErrorObject>((session, now))
+    };
+    let (session, mut now) = match opened.await {
+        Ok(opened) => opened,
+        Err(error) => return pushes.answer(id, Err(error)).await,
+    };
+    let answer = ok::<ops::WatchTerminals>(&WatchAnswer { sub: pushes.sub });
+    pushes.answer(id, answer).await?;
+    let mut shown: HashMap<String, Terminal> = HashMap::new();
+    let mut reset = true;
+    loop {
+        let here: HashSet<&str> = now.iter().map(|terminal| terminal.id.as_str()).collect();
+        let gone = shown.keys().filter(|id| !here.contains(id.as_str()));
+        let mut removed: Vec<String> = gone.cloned().collect();
+        removed.sort();
+        shown.retain(|id, _| !removed.contains(id));
+        let changed: Vec<Terminal> = now.into_iter().filter(|now| differs(shown.get(&now.id), now)).collect();
+        shown.extend(changed.iter().map(|terminal| (terminal.id.clone(), terminal.clone())));
+        if reset || !changed.is_empty() || !removed.is_empty() {
+            let push = TerminalsChanged {
+                session: session.clone(),
+                reset,
+                more: false,
+                terminals: changed,
+                removed,
+            };
+            pushes.send("terminalsChanged", &push).await?;
+            reset = false;
+        }
+        looks_again(&mut moves, &session).await?;
+        if let Err(error) = still_there(client, &session).await {
+            return Err(pushes.end(error).await);
+        }
+        now = match client.listed(&session).await {
+            Ok(now) => now,
+            Err(error) => return Err(pushes.end(error).await),
+        };
+    }
+}
+
+/// Whether the app must hear of it. A shell that prints is the news of `watchTerminal`.
+fn differs(shown: Option<&Terminal>, now: &Terminal) -> bool {
+    shown.is_none_or(|shown| {
+        let shown = Terminal {
+            head: now.head,
+            ..shown.clone()
+        };
+        shown != *now
+    })
+}
+
+/// Waits until the session moved, or for a moment.
+async fn looks_again(moves: &mut broadcast::Receiver<Moved>, session: &str) -> Result<(), Over> {
+    let moved = async {
+        loop {
+            match moves.recv().await {
+                Ok(Moved::Session(id)) if id == session => return Ok(()),
+                Ok(Moved::Every) | Err(RecvError::Lagged(_)) => return Ok(()),
+                Ok(_) => {}
+                Err(RecvError::Closed) => return Err(Over),
+            }
+        }
+    };
+    tokio::time::timeout(LOOK_EVERY, moved).await.unwrap_or(Ok(()))
+}
+
 /// The subscription of `watchTerminal`. The output waits with the terminal, so a slow app gets it in larger pieces.
 pub(super) async fn watch(
     client: &Client,
@@ -306,7 +445,7 @@ pub(super) async fn watch(
             terminal,
             after,
         } = args::<ops::WatchTerminal>(given)?;
-        client.held(&session).await?;
+        client.held_here(&session).await?;
         let follow = match client.place(&session, &terminal) {
             Place::Shell(shells) => shells.follow(&session, &terminal).map(Follow::Shell),
             Place::Command => client

@@ -2,6 +2,7 @@
 // (crates/nexus-protocol-fake/src/agents.rs). A sign-in waits for the person at once, and any code but `wrong` ends it
 // well.
 import type { JsonObject } from "./conformance";
+import { FakeAgentInstalls } from "./fake-agent-installs";
 import { Refusal } from "./fake-refusal";
 
 const LINK = "https://sign-in.example.com/";
@@ -32,13 +33,20 @@ export function ownComputer({ machine }: JsonObject): void {
 export class FakeAgents {
   private all: JsonObject[];
   private signIns = 0;
+  readonly installs: FakeAgentInstalls;
 
   constructor(agents: JsonObject[]) {
     this.all = structuredClone(agents);
+    this.installs = new FakeAgentInstalls(this.all);
   }
 
   list(): JsonObject {
     return { agents: structuredClone(this.all) };
+  }
+
+  /** The accounts of an agent. None for one that the server does not know. */
+  accounts(id: unknown): JsonObject[] {
+    return this.all.filter((agent) => agent.agent === id).flatMap(accountsOf);
   }
 
   private agent(id: unknown): JsonObject {
@@ -55,6 +63,7 @@ export class FakeAgents {
 
   check({ agent }: JsonObject): JsonObject {
     if (agent !== undefined) this.agent(agent);
+    this.installs.finish();
     return {};
   }
 

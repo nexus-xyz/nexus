@@ -102,12 +102,43 @@ impl SessionPrompt {
 }
 
 /// What Nexus keeps for the organization's project that the session's folder is the person's own copy of, where the
-/// agent takes it: in the launch's inline prompt, or in the session's own ([`with_cloud`]). A review keeps to its
-/// repository.
-#[derive(Default)]
+/// agent takes it: in the launch's inline prompt ([`Cloud::after`]), or in the session's own
+/// ([`Cloud::session_prompt`]). A review keeps to its repository.
 pub(crate) struct Cloud {
-    pub(crate) inline: Option<String>,
-    pub(crate) session: Option<String>,
+    instructions: Instructions,
+    inline: Option<String>,
+    session: Option<String>,
+}
+
+impl Cloud {
+    /// What the inline prompt says after the shared memory: `before`, the project's instructions, then `footer`.
+    pub(crate) fn after(&self, before: [Option<&str>; 2], footer: Option<&str>) -> Option<String> {
+        let parts = before.into_iter().chain([self.inline.as_deref(), footer]);
+        let parts: Vec<&str> = parts.flatten().collect();
+        (!parts.is_empty()).then(|| parts.join("\n\n"))
+    }
+
+    /// The session's own prompt: the shared memory, then the project's instructions. Each can be there alone.
+    pub(crate) fn session_prompt(self, memory: Option<&LaunchMemory<'_>>, mcp: &SessionMcp) -> Option<SessionPrompt> {
+        let memory = memory.and_then(|memory| memory.after_launch(mcp));
+        let Some(cloud) = self.session else {
+            return memory;
+        };
+        let channel = match self.instructions {
+            Instructions::SessionFile(_) => Channel::File,
+            _ => Channel::Metadata,
+        };
+        let mut prompt = memory.unwrap_or(SessionPrompt {
+            channel,
+            text: String::new(),
+        });
+        if prompt.text.is_empty() {
+            prompt.text = cloud;
+        } else {
+            append(&mut prompt.text, Some(&cloud));
+        }
+        Some(prompt)
+    }
 }
 
 pub(crate) async fn cloud(
@@ -126,7 +157,11 @@ pub(crate) async fn cloud(
         }
     };
     let Some(project) = project else {
-        return Cloud::default();
+        return Cloud {
+            instructions,
+            inline: None,
+            session: None,
+        };
     };
     let kept = workbench.inner.host.cloud_instructions(&record.scope, &project);
     let CloudInstructions { text, mut notice } = kept.await;
@@ -148,6 +183,7 @@ pub(crate) async fn cloud(
         eprintln!("nexus-workbench: {}: {error}", session.id);
     }
     Cloud {
+        instructions,
         inline,
         session: session_text,
     }
@@ -155,30 +191,6 @@ pub(crate) async fn cloud(
 
 const CLOUD_INTRO: &str = "This folder is a copy of a project of the person's organization on Nexus. These are the \
                            project's instructions for every agent in it.";
-
-/// The session's own prompt with the project's instructions after it. An agent with no shared memory gets them alone.
-pub(crate) fn with_cloud(
-    memory: Option<SessionPrompt>,
-    instructions: Instructions,
-    cloud: Option<String>,
-) -> Option<SessionPrompt> {
-    let Some(cloud) = cloud else {
-        return memory;
-    };
-    Some(match memory {
-        Some(mut prompt) => {
-            append(&mut prompt.text, Some(&cloud));
-            prompt
-        }
-        None => SessionPrompt {
-            channel: match instructions {
-                Instructions::SessionFile(_) => Channel::File,
-                _ => Channel::Metadata,
-            },
-            text: cloud,
-        },
-    })
-}
 
 pub(crate) fn inline_prompt(
     instructions: Instructions,

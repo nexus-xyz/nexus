@@ -106,7 +106,11 @@ impl FakeServer {
         self.send_asks();
         self.send_lists();
         self.send_projects();
+        self.send_pull_requests();
+        self.send_terminals();
         self.send_schedules();
+        self.send_notes();
+        self.send_engine_update();
     }
 
     fn send_lists(&mut self) {

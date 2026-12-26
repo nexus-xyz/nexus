@@ -1,5 +1,5 @@
 //! A person's own agent programs (local ACP): the proposals waiting for their review, the approved list, and the
-//! processes that run them. The desktop app uses it today.
+//! processes that run them. The desktop app uses it, and so does the engine on the person's own computer ([`service`]).
 //!
 //! A person approves the whole command before anything runs. Only a program on the person's own computer builds an
 //! [`Adapter`]: a server's engine and a cloud machine's have none, so they keep refusing these agents.
@@ -9,6 +9,7 @@
 
 mod acp_proposals;
 mod acp_runs;
+pub(crate) mod service;
 
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
@@ -19,7 +20,7 @@ pub use acp_proposals::{
     AccountBinding, AcpProposalDecline, AcpProposalOrigin, AcpProposalReview, AcpProposalSave, AcpProposalSaveError,
     AcpProposalSavePreview, AcpProposalSurface, Adapter, startup_blocker,
 };
-pub use acp_runs::{AcpProfileStatus, AcpRunner, CustomSession, EXPIRED, NewSession, Runs};
+pub use acp_runs::{AcpProfileStatus, AcpRunner, CustomSession, EXPIRED, NO_PROCESS, NewSession, Runs};
 
 /// Whether what a caller was allowed to do still stands.
 pub type Guard = Arc<dyn Fn() -> bool + Send + Sync>;

@@ -9,6 +9,7 @@
     reason = "a refusal is the protocol's own error, built once for a start"
 )]
 
+mod account;
 mod create;
 mod facts;
 mod gather;
@@ -19,7 +20,7 @@ mod scheduled;
 mod workspace;
 
 pub use create::{NotStarted, Started, request_id};
-pub use facts::{AgentFacts, ProjectFacts, SavedProvider, StartFacts};
+pub use facts::{AgentFacts, PlanAccount, ProjectFacts, SavedProvider, StartFacts};
 pub use model::DEFAULT;
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::rows::{Place, PlaceKind};
@@ -38,8 +39,7 @@ use crate::harness::{EVERY_MODE, harness};
 pub fn resolve(intent: &StartIntent, facts: &StartFacts) -> Result<ResolveSessionStartAnswer, ErrorObject> {
     let places = places(facts);
     let place = place(intent, facts, &places)?;
-    // A cloud start from this computer makes its machine; one on a cloud machine is already there.
-    let elsewhere = place.value.kind == PlaceKind::Cloud && !facts.on_cloud_machine;
+    let elsewhere = runs_elsewhere(&place, facts);
 
     let offered = agents(intent, facts, elsewhere);
     let (agent, agent_from) = agent(intent, facts, elsewhere, &offered)?;
@@ -49,7 +49,10 @@ pub fn resolve(intent: &StartIntent, facts: &StartFacts) -> Result<ResolveSessio
         && defaults.agent.is_none()
         && intent.agent.is_none()
         && intent.model.is_none();
-    let payer = payer::resolve(facts, intent.provider.as_deref(), agent, any_agent, elsewhere)?;
+    account::check(intent, facts, agent, elsewhere)?;
+    let asked = account::payer(intent, agent);
+    let payer = payer::resolve(facts, asked.as_deref(), agent, any_agent, elsewhere)?;
+    let plan_account = account::resolve(intent, facts, agent, &payer, elsewhere)?;
     let catalog = model::Catalog::of(facts, agent, &payer);
     let (model, effort) = model::resolve(intent, facts, agent, any_agent, &catalog)?;
     let works = workspace::resolve(facts, intent, elsewhere, payer.saved.is_some())?;
@@ -86,12 +89,26 @@ pub fn resolve(intent: &StartIntent, facts: &StartFacts) -> Result<ResolveSessio
             effort,
             mode,
             provider: text(Some(payer.id(agent).as_str()), payer.from.clone()),
+            plan_account: Some(plan_account),
             worktree: works.worktree,
             base: works.base,
             branch: works.branch,
             review: works.review,
         },
     })
+}
+
+/// The agent that [`resolve`] starts. None: it refuses the place or the agent.
+fn starting_agent(intent: &StartIntent, facts: &StartFacts) -> Option<SessionAgent> {
+    let place = place(intent, facts, &places(facts)).ok()?;
+    let elsewhere = runs_elsewhere(&place, facts);
+    let (agent, _) = agent(intent, facts, elsewhere, &agents(intent, facts, elsewhere)).ok()?;
+    Some(agent)
+}
+
+/// A cloud start from this computer makes its machine; one on a cloud machine is already there.
+fn runs_elsewhere(place: &StartPlace, facts: &StartFacts) -> bool {
+    place.value.kind == PlaceKind::Cloud && !facts.on_cloud_machine
 }
 
 fn refused(param: &str, why: impl Into<String>) -> ErrorObject {

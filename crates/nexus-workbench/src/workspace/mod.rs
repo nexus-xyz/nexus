@@ -16,12 +16,15 @@ mod folders;
 mod git_moves;
 mod git_panel;
 mod listing;
+mod own_worktrees;
 mod path;
 mod project_settings;
 
 pub use changes::{ChangesFeed, total};
 pub(crate) use clones::Clones;
 pub use cloud_clone::CloudCopy;
+pub(crate) use own_worktrees::borrower;
+pub use own_worktrees::own_session_worktrees;
 
 use std::path::{Path, PathBuf};
 
