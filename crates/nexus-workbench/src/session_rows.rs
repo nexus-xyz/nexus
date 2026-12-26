@@ -414,9 +414,11 @@ impl Workbench {
     fn rows_by_time(&self, filter: &WatchSessionsArgs, place: &Place) -> Result<Vec<(i64, SessionRow)>> {
         let scope = self.config().scope;
         let mut records = self.reader().threads(&scope)?;
-        if !SessionScope::decode(&scope).is_local() && self.emits_scope(SessionScope::local_text()) {
+        if !SessionScope::decode(&scope).is_local() && self.emits_scope(&SessionScope::local_text().into()) {
             records.extend(self.reader().threads(SessionScope::local_text())?);
         }
+        let viewer = self.viewer();
+        records.retain(|record| self.sees(&viewer, &record.scope));
         self.rows_of(records, filter, place)
     }
 

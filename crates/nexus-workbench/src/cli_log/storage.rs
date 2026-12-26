@@ -54,7 +54,7 @@ impl Store {
             "insert into cli_transcripts (thread_id, scope, agent, native_id) values (?1, ?2, ?3, ?4)",
             params![
                 record.summary.id,
-                record.scope,
+                record.scope.scope(),
                 record.summary.agent.as_str(),
                 record.native_id
             ],

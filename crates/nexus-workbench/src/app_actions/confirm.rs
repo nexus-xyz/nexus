@@ -257,7 +257,7 @@ impl Workbench {
             let at = requests
                 .waiting
                 .iter()
-                .position(|w| w.caller == thread_id && w.request.id == request && self.in_scope(&w.scope))
+                .position(|w| w.caller == thread_id && w.request.id == request && self.in_org(&w.scope))
                 .ok_or(NOT_WAITING)?;
             requests.waiting.remove(at)
         };

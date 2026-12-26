@@ -75,7 +75,7 @@ impl Api {
             .control_by_sync(backend.identity(), thread)?
             .ok_or("This session does not belong to this computer and account.")?;
         if !self.workbench().sync_current(backend)
-            || self.workbench().record(&target.local)?.scope != backend.identity().scope
+            || self.workbench().record(&target.local)?.scope.scope() != backend.identity().scope
         {
             return Err("Account changed.".into());
         }

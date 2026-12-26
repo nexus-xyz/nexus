@@ -209,6 +209,7 @@ pub mod session_feed;
 mod session_log;
 mod session_marks;
 pub mod session_notices;
+pub mod session_owner;
 pub mod session_pulls;
 pub mod session_results;
 pub mod session_rows;
@@ -292,6 +293,7 @@ pub use crate::linked::{Halt, Limits, Link, OrchCode, OrchError, StartChild, Sub
 use crate::plans::PlanUsage;
 use crate::process::Spawn;
 use crate::rotate::Accounts;
+use crate::session_owner::{Maker, SessionOwner, Viewer};
 use crate::store::{Reader, Store, ThreadRecord};
 pub use crate::terminal::WatchNoticeLimit;
 
@@ -1589,9 +1591,9 @@ struct Live {
     started_mode: PermissionMode,
     antigravity_launch: Option<harness::antigravity::LaunchSettings>,
     recovery_identity: String,
-    /// The session's scope (`ThreadRecord::scope`), which never changes: read once at the start, so showing each event
+    /// Whose the session is (`ThreadRecord::scope`), which never changes: read once at the start, so showing each event
     /// and delta needs no store query.
-    scope: String,
+    scope: SessionOwner,
     tx: mpsc::UnboundedSender<Input>,
     state: Mutex<LiveState>,
     exited: watch::Receiver<bool>,
@@ -1731,7 +1733,7 @@ struct Inner {
     session_sync_wake: tokio::sync::Notify,
     /// Wakes the pass that learns whose the sign-in is and deletes Gateway's copies of deleted sessions
     /// (`deleted_copies`).
-    deleted_copies: tokio::sync::Notify,
+    deleted_copies: deleted_copies::SignIns,
     /// A CLI run logged a notice or an approval: the next upload pass waits for no thread's `UPLOAD_GAP`.
     session_sync_urgent: std::sync::atomic::AtomicBool,
     /// Forwarding's queue, apart from the upload pass's lock (`session_sync::forwarding`).
@@ -2620,7 +2622,7 @@ impl Workbench {
                 session_sync_threads: Mutex::new(HashMap::new()),
                 session_sync_stop: watch::channel(false).0,
                 session_sync_wake: tokio::sync::Notify::new(),
-                deleted_copies: tokio::sync::Notify::new(),
+                deleted_copies: Default::default(),
                 session_sync_urgent: std::sync::atomic::AtomicBool::new(false),
                 session_forwarding: tokio::sync::Mutex::new(session_sync::Forwarding::default()),
                 control_policy: Mutex::new(None),
@@ -2813,7 +2815,7 @@ impl Workbench {
             self.inner.host.moved(session_feed::Moved::Every);
         }
         // A new sign-in: whose it is, and whose deletions may go now.
-        self.inner.deleted_copies.notify_one();
+        self.inner.deleted_copies.changed.notify_one();
         if !SessionScope::decode(scope).is_local() {
             for (_, live) in self.all_live().into_iter().filter(|(_, live)| live.saved_provider) {
                 self.stop_live(&live, StopReason::Stop, None);
@@ -3067,19 +3069,68 @@ impl Workbench {
             return self.emits_scope(&live.scope);
         }
         self.reader()
-            .scope_of(thread_id)
+            .owner_of(thread_id)
             .ok()
             .flatten()
-            .is_some_and(|scope| self.emits_scope(&scope))
+            .is_some_and(|owner| self.emits_scope(&owner))
     }
 
-    fn emits_scope(&self, scope: &str) -> bool {
-        self.in_scope(scope)
-            || (SessionScope::decode(scope).is_local() && self.inner.host.shows_account_free_sessions())
+    /// [`Self::in_scope`], or a session without an account that this host shows.
+    fn emits_scope(&self, owner: &SessionOwner) -> bool {
+        self.in_scope(owner)
+            || (SessionScope::decode(owner).is_local() && self.inner.host.shows_account_free_sessions())
     }
 
-    /// Whether `scope` is the current one, without copying the config.
-    fn in_scope(&self, scope: &str) -> bool {
+    /// The one rule for whose a session is ([`session_owner`]): of the current organization, and of the person signed
+    /// in or of nobody in particular.
+    fn in_scope(&self, owner: &SessionOwner) -> bool {
+        self.in_org(owner) && (*owner.maker() == Maker::Anyone || self.sees(&self.viewer(), owner))
+    }
+
+    fn sees(&self, viewer: &Viewer, owner: &SessionOwner) -> bool {
+        self.reader().sees(viewer, owner)
+    }
+
+    /// Who is signed in now.
+    fn viewer(&self) -> Viewer {
+        let host = &self.inner.host;
+        if !host.signs_in_a_person() {
+            return Viewer::Whoever;
+        }
+        let Some(sign_in) = host.session_choice_identity() else {
+            return Viewer::Nobody;
+        };
+        // Gateway's answer for a sign-in never changes, and each event asks.
+        let mut kept = self
+            .inner
+            .deleted_copies
+            .viewer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some((_, viewer)) = kept.as_ref().filter(|(of, _)| *of == sign_in) {
+            return viewer.clone();
+        }
+        let viewer = self.reader().viewer(Some(&sign_in));
+        if viewer.unnamed().is_none() {
+            *kept = Some((sign_in, viewer.clone()));
+        }
+        viewer
+    }
+
+    /// Whether this host shows each person of an organization their own sessions.
+    pub fn sessions_by_person(&self) -> bool {
+        self.inner.host.signs_in_a_person()
+    }
+
+    /// Whether an organization is signed in here, and Gateway has not said yet as whom. The person's sessions are then
+    /// not all shown.
+    pub fn person_unknown(&self) -> bool {
+        !SessionScope::decode(&self.config().scope).is_local() && self.viewer().unnamed().is_some()
+    }
+
+    /// Whether `scope` is the current organization's, without copying the config. For what is not a session: see
+    /// [`Self::in_scope`].
+    fn in_org(&self, scope: &str) -> bool {
         self.inner
             .config
             .lock()
@@ -3879,8 +3930,10 @@ impl Workbench {
     pub fn threads(&self) -> Result<Vec<ThreadSummary>> {
         let scope = self.config().scope;
         let records = self.store().threads(&scope)?;
+        let viewer = self.viewer();
         Ok(records
             .into_iter()
+            .filter(|record| self.sees(&viewer, &record.scope))
             .map(|record| {
                 let mut summary = ThreadSummary {
                     pending: self.pending(&record.summary.id),
@@ -3920,7 +3973,8 @@ impl Workbench {
 
     /// The current scope's sessions whose messages match `query` (`Reader::search`). Reads without taking the store.
     pub fn search(&self, query: &str, limit: usize) -> Result<Vec<store::SearchHit>> {
-        self.reader().search(&self.config().scope, query, limit)
+        self.reader()
+            .search_scopes(&self.config().scope, None, &self.viewer(), query, limit)
     }
 
     /// Creates a session and starts its agent with the first message.
@@ -4173,7 +4227,7 @@ impl Workbench {
     }
 
     pub fn check_start_scope(&self, source: &api::StartAuthority) -> Result<()> {
-        if self.in_scope(&source.scope) && self.inner.host.session_choice_identity() == source.identity {
+        if self.in_org(&source.scope) && self.inner.host.session_choice_identity() == source.identity {
             Ok(())
         } else {
             Err("The account changed before the session could start.".into())
@@ -4235,6 +4289,12 @@ impl Workbench {
             .ok_or_else(|| "That project is no longer open.".to_string())?;
         let id = id.unwrap_or_else(|| format!("t_{}", short_id()));
         start_timing::name(&id);
+        // A subsession is its parent's person's. One without an account names nobody.
+        let maker = match &new.parent {
+            _ if SessionScope::decode(&scope).is_local() => Maker::Anyone,
+            Some(link) => self.record(&link.thread_id)?.scope.maker().clone(),
+            None => self.viewer().maker(),
+        };
         // A crew's lead starting it: one level below the lead.
         let depth = match &new.parent {
             Some(link) => self.record(&link.thread_id)?.summary.depth + 1,
@@ -4306,7 +4366,7 @@ impl Workbench {
             },
             native_id: uuid::Uuid::new_v4().to_string(),
             native_started: false,
-            scope,
+            scope: SessionOwner::new(scope, maker),
             fork_from: None,
             seed: None,
             automatic_title: true,
@@ -4671,7 +4731,7 @@ impl Workbench {
         self.inner
             .host
             .moved(session_feed::Moved::Session(thread_id.to_owned()));
-        self.inner.deleted_copies.notify_one();
+        self.inner.deleted_copies.changed.notify_one();
         self.forget_transcripts(thread_id);
         self.forget_links(thread_id);
         self.forget_words(thread_id);
@@ -4960,7 +5020,7 @@ impl Workbench {
         let source = self
             .reader()
             .thread(&source_id)?
-            .filter(|source| self.in_scope(&source.scope))
+            .filter(|source| self.in_org(&source.scope))
             .ok_or_else(|| "The session this was forked from is gone.".to_string())?;
         let events = self.reader().events_after(fork_id, 0)?;
         // An answer from a reverted turn was taken back.
@@ -6759,7 +6819,7 @@ impl Workbench {
             provider: record.summary.provider.clone(),
             account_dir: None,
             args,
-            scope: record.scope.clone().into(),
+            scope: record.scope.scope().into(),
             prompt_counts,
             memory_sharing,
         };
@@ -10080,7 +10140,7 @@ impl Workbench {
     pub fn live_scopes(&self) -> BTreeSet<String> {
         self.all_live()
             .into_iter()
-            .map(|(_, live)| live.scope.clone())
+            .map(|(_, live)| live.scope.scope().to_owned())
             .collect()
     }
 

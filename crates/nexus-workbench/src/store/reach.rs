@@ -5,6 +5,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{Reader, Store, sql};
 use crate::Result;
+use crate::session_owner::{SessionOwner, Viewer};
 
 /// The person behind each sign-in this computer has used (`deleted_copies.rs` asks Gateway once for each). `identity`
 /// is a sign-in's fingerprint, never its token, and a new sign-in makes a new one. An empty `person`: the credential
@@ -47,13 +48,14 @@ pub(super) fn keep_earlier_sign_ins(db: &Connection) -> Result<()> {
 impl Store {
     /// The sign-in `identity` is `person`'s, by their id in Gateway. None: no person's.
     pub(crate) fn set_sign_in_person(&self, identity: &str, person: Option<&str>) -> Result<()> {
-        self.db
-            .execute(
-                "insert or replace into sign_in_people (identity, person) values (?1, ?2)",
-                params![identity, person.unwrap_or_default()],
-            )
-            .map(drop)
-            .map_err(sql)
+        let tx = self.db.unchecked_transaction().map_err(sql)?;
+        tx.execute(
+            "insert or replace into sign_in_people (identity, person) values (?1, ?2)",
+            params![identity, person.unwrap_or_default()],
+        )
+        .map_err(sql)?;
+        super::person::named(&tx, identity, person)?;
+        tx.commit().map_err(sql)
     }
 
     /// Session `id`'s run started under `identity`: it keeps that account once the run ends.
@@ -80,6 +82,25 @@ impl Reader {
             .optional()
             .map_err(sql)
         })
+    }
+
+    /// Who is signed in with the credential of this fingerprint ([`crate::session_choice::sign_in_identity`]). None:
+    /// nobody is.
+    pub fn viewer(&self, sign_in: Option<&str>) -> Viewer {
+        let Some(sign_in) = sign_in else {
+            return Viewer::Nobody;
+        };
+        match self.sign_in_person(sign_in) {
+            Ok(Some(Some(person))) => Viewer::Person(person),
+            Ok(Some(None)) => Viewer::Nobody,
+            Ok(None) | Err(_) => Viewer::Unnamed(sign_in.to_owned()),
+        }
+    }
+
+    /// Whether `viewer` sees a session of `owner`, in the viewer's own organization.
+    pub fn sees(&self, viewer: &Viewer, owner: &SessionOwner) -> bool {
+        let named = |sign_in: &str| self.sign_in_person(sign_in).ok().flatten().flatten();
+        viewer.sees(owner.maker(), named)
     }
 
     /// Whether sign-ins of more than one person were named on this computer.

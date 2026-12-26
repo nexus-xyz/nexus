@@ -163,6 +163,8 @@ The server answers:
   same app.
 - An engine that an app runs as its service lists `engineUpdate` when it offers `watchEngineUpdate`, to an app on the
   same computer.
+- An engine lists `sessionsByPerson` when it shows each person of an organization their own sessions. See
+  [Whose sessions](#whose-sessions).
 - An engine lists `schedules` when it offers the operations on scheduled sessions.
 - A server lists `agents` when it offers `watchAgents` and `checkAgents`.
 - A server lists `agentAccounts` when it offers `signInAgent`, `continueAgentSignIn` and `changeAgent`.
@@ -209,7 +211,7 @@ Local engine:
   Only an app on the same computer can call it. It has no `idempotencyKey`, so no token goes in the engine's store.
   An engine with no sign-in answers `engine_signed_out` to calls that need the account.
 - After a start, an engine can need some time to learn whose sessions it shows. It can also have no sign-in at all.
-  Until it knows, it shows only the sessions that were made without an account.
+  Until it knows, it shows only the sessions that name nobody. See [Whose sessions](#whose-sessions).
   Any other session that a call names gets `engine_signed_out`, also one that does not exist.
   Keep what you have of that session, and do not say that it was deleted.
 - Send a `watch…` call that got `engine_signed_out` again until it works. Nexus's client libraries do.
@@ -518,10 +520,29 @@ The list of a session's terminals as it changes, under the `terminalList` featur
 
 - A server that does not offer an operation answers `unknown_call`.
 - A server asked about a session it does not show answers `session_not_found`. That is no proof that it was deleted:
-  it can belong to another organization. An engine with no sign-in answers `engine_signed_out`.
+  it can belong to another organization, or to another person. An engine with no sign-in answers `engine_signed_out`,
+  and so does one that does not know yet whose its sign-in is.
 - Gateway answers `session_local` for a session on a person's computer that remote control does not include.
   When Gateway does not know the session at all, it answers `session_not_found`.
 - The argument and answer schemas of every operation are in `protocol.json`.
+
+## Whose sessions
+
+Two people of one organization can use one computer login, one after the other. An engine with the `sessionsByPerson`
+feature shows each of them their own sessions.
+
+- A session belongs to the person who made it, for as long as it exists. A subsession, a fork, a side chat and a handoff
+  belong to the person of the session that they came from.
+- A session that names nobody shows to everyone in its organization: one that was made without an account, or before the
+  engine kept whose it was.
+- Another person's session is `session_not_found` in every call. It is in no list, no watch and no search. It comes back
+  when its person signs in again.
+- Gateway says whose a sign-in is. Until it has, `listSessions` and each `sessionsChanged` say `personUnknown: true`, and
+  only the sessions that name nobody are there, with those that this sign-in made. Do not show an empty list as "no
+  sessions" then. A call for any other session gets `engine_signed_out`. The engine asks again by itself.
+- An app that keeps things for each session must not delete them because a session is not in a list. Delete them only
+  after `session_deleted`, or when the person's own full list, without `personUnknown`, does not have the session.
+- This sorts sessions for people who share a computer login. It is not a protection between them.
 
 ## Session rows
 
@@ -760,7 +781,8 @@ Rules:
 `watchSessions` sends `sessionsChanged` pushes, and `watchAccount` sends `accountChanged` pushes.
 `watchSchedules` sends `schedulesChanged` pushes. Each one is whole, with no `more`, and has `schedules` for `rows`.
 The first pushes carry `reset: true` and the whole list in pages, with `more: true` until the last page.
-Later pushes carry `rows`, to add or replace, and `removed`, a list of ids.
+Later pushes carry `rows`, to add or replace, and `removed`, a list of ids. A session in `removed` is not in this list
+now. That is no proof that it was deleted.
 After a reconnect, watch again and replace your list.
 `watchProjects` sends `projectsChanged` pushes in the same way, with `projects` in place of `rows`. It has archived projects
 too, so an app filters them itself.

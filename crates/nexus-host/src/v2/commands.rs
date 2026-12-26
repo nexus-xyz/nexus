@@ -508,9 +508,9 @@ impl Client {
             args.remove("notes");
         }
         let run = async {
-            let signed_out = self.signed_out();
+            let began_so = self.cannot_tell();
             let answer = boxed(|| self.run(call)).await;
-            let answer = self.as_known(signed_out, answer);
+            let answer = self.as_known(began_so, answer);
             let keep = answer.as_ref().err().is_none_or(is_first_answer);
             (kept(answer), keep)
         };

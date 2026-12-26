@@ -131,6 +131,7 @@ open_enum! {
         QueueHeldBy = "queueHeldBy",
         SignOutStopsAgents = "signOutStopsAgents",
         EngineUpdate = "engineUpdate",
+        SessionsByPerson = "sessionsByPerson",
     }
 }
 

@@ -16,6 +16,7 @@ use serde::Serialize;
 use super::results::{FORGED, RESULTS_HEADER, SessionResult};
 use super::{Halt, MAX_PROMPT, OrchCode, OrchError, refuse};
 use crate::event::{InboxStatus, Sender, SessionAgent, StoredEvent, ThreadStatus, WbEvent};
+use crate::session_owner::Maker;
 use crate::store::{InboxKind, InboxRow, ThreadRecord};
 use crate::{SendContext, Workbench};
 
@@ -536,7 +537,18 @@ impl Workbench {
         }
     }
 
+    /// Whether an agent of the person signed in now may reach session `id`: it is one that they see, and it names them.
+    /// One that names nobody goes by who ran it last.
     pub(crate) fn peer_owned(&self, id: &str) -> crate::Result<bool> {
+        let Some(owner) = self.reader().owner_of(id)? else {
+            return Ok(false);
+        };
+        if !self.in_scope(&owner) {
+            return Ok(false);
+        }
+        if self.inner.host.signs_in_a_person() && *owner.maker() != Maker::Anyone {
+            return Ok(true);
+        }
         if let Some(mine) = self.synced_for_me(id)? {
             return Ok(mine);
         }
@@ -560,13 +572,13 @@ impl Workbench {
         let target = self.reader().thread(target_id)?;
         if target
             .as_ref()
-            .is_some_and(|record| record.summary.side_chat && record.scope == caller.scope)
+            .is_some_and(|record| record.summary.side_chat && record.scope.scope() == caller.scope.scope())
         {
             return refuse(OrchCode::BadInput, super::inbox::SIDE_CHAT_TARGET);
         }
         let archived = target.as_ref().is_some_and(|record| record.summary.archived);
         let target = target.filter(|record| {
-            record.scope == caller.scope
+            record.scope.scope() == caller.scope.scope()
                 && self.in_scope(&record.scope)
                 && record.summary.orchestration
                 && !record.summary.side_chat

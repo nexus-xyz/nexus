@@ -110,7 +110,8 @@ impl Workspace {
                 .detach();
         }
         match CodeStore::open(scope) {
-            Ok(mut store) => {
+            Ok(store) => {
+                let mut store = store.map(|store| store.seen_by(self.gateway.signed_in_as()));
                 if self.byo_entry()
                     && matches!(self.auth, Auth::SignedIn)
                     && let Some(store) = &mut store

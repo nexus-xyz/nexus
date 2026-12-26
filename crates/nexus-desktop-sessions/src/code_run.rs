@@ -4724,7 +4724,7 @@ pub mod tests {
             summary,
             native_id: format!("native-{id}"),
             native_started: false,
-            scope: scope.to_string(),
+            scope: scope.to_string().into(),
             fork_from: None,
             seed: None,
             automatic_title: false,

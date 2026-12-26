@@ -11,6 +11,7 @@ use super::Targets;
 use crate::Workbench;
 use crate::event::Project;
 use crate::linked::{OrchCode, OrchError};
+use crate::session_owner::Maker;
 use crate::store::ThreadRecord;
 
 /// The person's sessions and projects, as [`Targets`].
@@ -78,6 +79,9 @@ impl<'a> Owned<'a> {
         if !self.workbench.in_scope(&record.scope) || record.summary.side_chat {
             return Ok(false);
         }
+        if self.workbench.inner.host.signs_in_a_person() && *record.scope.maker() != Maker::Anyone {
+            return Ok(true);
+        }
         let id = &record.summary.id;
         if let Some(mine) = self.workbench.synced_for_me(id)? {
             return Ok(mine);
@@ -95,7 +99,10 @@ impl<'a> Owned<'a> {
 
 impl Targets for Owned<'_> {
     fn session(&self, id: &str) -> Result<ThreadRecord, OrchError> {
-        let Some(record) = self.workbench.reader().thread(id)? else {
+        // Another person's session is answered as one that never was.
+        let shown =
+            |record: &ThreadRecord| !self.workbench.in_org(&record.scope) || self.workbench.in_scope(&record.scope);
+        let Some(record) = self.workbench.reader().thread(id)?.filter(shown) else {
             return Err(OrchError::new(
                 OrchCode::BadInput,
                 format!("No session has the id {id}."),

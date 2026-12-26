@@ -1489,6 +1489,11 @@ export type ListSessionsAnswer = {
   rows: SessionRow[];
   /** The cursor of the next page. Absent on the last page. */
   next?: string | null;
+  /**
+   * The server has a sign-in and does not know yet whose it is, so sessions of that person can be missing. Only from a
+   * server with the `sessionsByPerson` feature.
+   */
+  personUnknown?: boolean;
 };
 
 /** Which rows a list or a watch covers. Every filter is optional. */
@@ -3202,13 +3207,19 @@ export type SessionWorktree = {
 
 /**
  * `sessionsChanged`: the first pushes carry `reset` and the whole list, in pages, with `more` until the last page.
- * Later pushes carry `rows` to add or replace and `removed` ids.
+ * Later pushes carry `rows` to add or replace and `removed` ids. A removed session is not in this list now. That is no
+ * proof that it was deleted.
  */
 export type SessionsChanged = {
   reset?: boolean;
   more?: boolean;
   rows?: SessionRow[];
   removed?: string[];
+  /**
+   * The server has a sign-in and does not know yet whose it is, so sessions of that person can be missing.
+   * Each push says it anew. Only from a server with the `sessionsByPerson` feature.
+   */
+  personUnknown?: boolean;
 };
 
 /** The name and email for every repository on the computer that has none of its own. */
