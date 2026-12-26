@@ -69,8 +69,14 @@ pub fn close_folders(plan: &Plan) -> io::Result<()> {
 pub(super) fn close_folders_with(plan: &Plan, icacls: &Path) -> io::Result<()> {
     use WindowsAccess::*;
 
-    // A file's folder comes first, so nobody puts another file in its place.
-    let held: std::collections::BTreeSet<&Path> = plan.files.iter().filter_map(|file| file.parent()).collect();
+    // A file's folder comes first, so nobody puts another file in its place. A closed folder already refuses that, and
+    // its own entries reach what is in it.
+    let held: std::collections::BTreeSet<&Path> = plan
+        .files
+        .iter()
+        .filter_map(|file| file.parent())
+        .filter(|dir| !plan.closed.iter().any(|closed| closed == dir))
+        .collect();
     let paths = plan
         .closed
         .iter()
