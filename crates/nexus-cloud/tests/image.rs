@@ -93,12 +93,12 @@ esac"#
 }
 
 /// A stand-in for the running host on a machine started from the image: the socket a push asks, open in `home`.
-fn host_answers(home: &Path) -> tokio::task::JoinHandle<()> {
+fn host_answers(home: &Path) {
     let run = home.join(".nexus/host/run");
     std::fs::create_dir_all(&run).unwrap_or_else(|e| panic!("{e}"));
     let _ = std::fs::remove_file(run.join("git.sock"));
-    let listener = tokio::net::UnixListener::bind(run.join("git.sock")).unwrap_or_else(|e| panic!("{e}"));
-    tokio::spawn(async move { while listener.accept().await.is_ok() {} })
+    let listener = std::os::unix::net::UnixListener::bind(run.join("git.sock")).unwrap_or_else(|e| panic!("{e}"));
+    std::thread::spawn(move || while listener.accept().is_ok() {});
 }
 
 /// The nexus-host the build installs: a script that says its version, gzipped as the release file is.
