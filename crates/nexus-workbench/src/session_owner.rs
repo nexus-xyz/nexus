@@ -71,15 +71,19 @@ pub enum Viewer {
 }
 
 impl Viewer {
-    /// Whether a session by `maker`, in the viewer's own organization, is one of theirs. `named` says whom Gateway
-    /// named for a sign-in.
-    pub fn sees(&self, maker: &Maker, named: impl Fn(&str) -> Option<String>) -> bool {
-        match (self, maker) {
-            (Viewer::Whoever, _) | (_, Maker::Anyone) => true,
-            (Viewer::Nobody, _) | (Viewer::Unnamed(_), Maker::Person(_)) => false,
-            (Viewer::Person(me), Maker::Person(person)) => me == person,
-            (Viewer::Person(me), Maker::SignIn(sign_in)) => named(sign_in).is_some_and(|person| person == *me),
-            (Viewer::Unnamed(mine), Maker::SignIn(sign_in)) => mine == sign_in,
+    /// Whether a session by `maker`, in the viewer's own organization, is one of theirs. `named` is what Gateway said of
+    /// a sign-in: None while it has not, Some(None) when it is no person's.
+    pub fn sees(&self, maker: &Maker, named: impl Fn(&str) -> Option<Option<String>>) -> bool {
+        // A running session keeps the owner it started with, so Gateway's answer can be newer.
+        let named = match (self, maker) {
+            (Viewer::Whoever, _) | (_, Maker::Anyone) => return true,
+            (_, Maker::Person(person)) => return self.person() == Some(person),
+            (_, Maker::SignIn(sign_in)) => (sign_in, named(sign_in)),
+        };
+        match named {
+            (_, Some(None)) => true,
+            (_, Some(Some(person))) => self.person() == Some(&person),
+            (sign_in, None) => self.unnamed() == Some(sign_in),
         }
     }
 

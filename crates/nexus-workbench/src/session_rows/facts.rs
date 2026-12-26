@@ -88,8 +88,8 @@ impl Workbench {
                 records
             }
             None => {
-                let viewer = self.viewer();
                 let mut records = self.reader().threads(&self.config().scope)?;
+                let viewer = self.viewer();
                 records.retain(|record| self.sees(&viewer, &record.scope));
                 records
             }

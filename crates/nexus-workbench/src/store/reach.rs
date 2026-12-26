@@ -99,7 +99,7 @@ impl Reader {
 
     /// Whether `viewer` sees a session of `owner`, in the viewer's own organization.
     pub fn sees(&self, viewer: &Viewer, owner: &SessionOwner) -> bool {
-        let named = |sign_in: &str| self.sign_in_person(sign_in).ok().flatten().flatten();
+        let named = |sign_in: &str| self.sign_in_person(sign_in).ok().flatten();
         viewer.sees(owner.maker(), named)
     }
 
