@@ -1,6 +1,8 @@
 //! The WebSocket. One connection per client, on the private Unix socket
 //! (or a loopback port), reached through `ssh -L`:
 //!
+//! A client whose hello names a later protocol than 1 goes to [`crate::v2`]. The rest of this page is version 1.
+//!
 //! 1. The client sends `{ "hello": { "token": "…", "protocol": 1 } }` first, within ten seconds. The host answers
 //!    `{ "hello": { "version", "protocol", "machine", "org" } }`, or `{ "error": "…" }` and closes: a wrong token, or a
 //!    protocol it does not speak (the hello still carries its own, so the app can offer "Update now").
@@ -29,7 +31,8 @@
 //!
 //! The desktop app's own service ([`crate::local`]) also takes the app's Gateway sign-in: in the hello
 //! (`{ "hello": { "token", "protocol", "signIn": { "gateway", "token", "scope" } } }`), so nothing starts before it,
-//! and again with `host_sign_in` when the person signs in to another organization. With the app's session sync on, the
+//! and again with `host_sign_in` when the person signs in to another organization. With no app, the service signs in
+//! with what the app saved ([`crate::own_account`]). With the app's session sync on, the
 //! sign-in also carries this computer's device key (`deviceKey`), so the service syncs as the app would. A server refuses both: it signs in
 //! with its own device token. The service also says where a session's folder
 //! is (`host_folder`), for the app's "Open in" on this computer. It passes its agents' calls of the app's tools to the
@@ -48,10 +51,12 @@ use futures::{SinkExt, StreamExt};
 use nexus_workbench::Emit;
 use nexus_workbench::api::{Answer, Api, Push, Reply, Request};
 pub use nexus_workbench::api::{HostInfo, PROTOCOL};
-use nexus_workbench::event::{ThreadStatus, ThreadSummary};
+use nexus_workbench::event::{Delta, DeltaUpdate, ThreadStatus, ThreadSummary};
 use nexus_workbench::lease::{Lease, Reserve};
 use nexus_workbench::machine_awake::HeldBy;
 use nexus_workbench::machine_awake::running::{self, Running};
+use nexus_workbench::reply_stream::RAW_FEATURE;
+use nexus_workbench::session_feed::Moved;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -65,6 +70,10 @@ use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request a
 use tokio_tungstenite::tungstenite::http::StatusCode;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+
+/// The older calls' answer about a session that this host does not show while it has no sign-in. Apps show it as it is.
+const SIGNED_OUT: &str =
+    "Nexus is signed out on this computer, so it cannot look for this session. Sign in and try again.";
 
 /// How long a new connection has to say hello.
 pub const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
@@ -82,9 +91,59 @@ pub struct Hub {
     tx: broadcast::Sender<Arc<str>>,
     // Each client subscribes to one queue. Keep requests ordered with later run-end events.
     desktop: broadcast::Sender<Arc<str>>,
+    // As `tx`, with streamed text before the "Show replies" filter in place of the filtered text.
+    raw: broadcast::Sender<Arc<str>>,
     activity: Arc<Mutex<Activity>>,
     /// A turn started after an idle heartbeat ([`Hub::beat_now`]).
     beat: Arc<tokio::sync::Notify>,
+    /// The clients that speak version 2 of the protocol.
+    pub(crate) v2: crate::v2::ui::Clients,
+    /// What those clients know of the agents of this computer.
+    pub(crate) agents: crate::v2::agents::Agents,
+    /// What changed, for the watches of those clients ([`Hub::moves`]).
+    moves: broadcast::Sender<Moved>,
+    /// How many apps are connected ([`Hub::app_joined`]).
+    apps: watch::Sender<usize>,
+    /// The app asked its own service to stop ([`Hub::ask_stop`]).
+    stop: Arc<tokio::sync::Notify>,
+    /// The commands of the app in this program that carry what the person typed.
+    pub(crate) typed: crate::typed_input::TypedInputs,
+    /// Which app holds each session ([`crate::session_apps`]).
+    pub session_apps: crate::session_apps::SessionApps,
+    /// The apps that named themselves in their hello, with how many connections each has now ([`Hub::named_app`]).
+    named: Arc<Mutex<HashMap<String, usize>>>,
+    /// Pushes for one named app: its id, and the push ([`Hub::push_to`]).
+    targeted: broadcast::Sender<(Arc<str>, Arc<str>)>,
+}
+
+/// The pushes for one named app: each with the id of the app it is for ([`Hub::push_to`]).
+pub(crate) type AppPushes = broadcast::Receiver<(Arc<str>, Arc<str>)>;
+
+/// A connection of a named app, counted until it is dropped ([`Hub::named_app`]).
+pub(crate) struct NamedApp {
+    named: Arc<Mutex<HashMap<String, usize>>>,
+    app: String,
+}
+
+impl Drop for NamedApp {
+    fn drop(&mut self) {
+        let mut named = self.named.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(count) = named.get_mut(&self.app) {
+            *count -= 1;
+            if *count == 0 {
+                named.remove(&self.app);
+            }
+        }
+    }
+}
+
+/// An app's connection, counted until it is dropped ([`Hub::app_joined`]).
+pub(crate) struct AppHere(watch::Sender<usize>);
+
+impl Drop for AppHere {
+    fn drop(&mut self) {
+        self.0.send_modify(|apps| *apps -= 1);
+    }
 }
 
 /// Whether a session's agent is working, or waiting for the person: a turn is in progress. A turn that waits for the
@@ -206,10 +265,13 @@ impl Activity {
             self.working.insert(thread.to_string());
             return !self.reported_busy;
         }
-        if self.busy.remove(thread) {
+        let ended = self.busy.remove(thread);
+        if ended {
             self.since = now;
         }
-        if self.working.remove(thread) {
+        // A heartbeat while the turn waited for the person forgot it as work, and a short turn can end after the
+        // answer with no update that it ran again: its end is still when the work ended.
+        if self.working.remove(thread) || ended {
             self.agent_since = now;
         }
         false
@@ -272,9 +334,80 @@ impl Hub {
         Hub {
             tx: broadcast::channel(PUSH_QUEUE).0,
             desktop: broadcast::channel(PUSH_QUEUE).0,
+            raw: broadcast::channel(PUSH_QUEUE).0,
             activity: Arc::new(Mutex::new(Activity::new(now_ms()))),
             beat: Arc::new(tokio::sync::Notify::new()),
+            v2: crate::v2::ui::Clients::default(),
+            agents: crate::v2::agents::Agents::default(),
+            moves: broadcast::channel(PUSH_QUEUE).0,
+            apps: watch::Sender::new(0),
+            stop: Arc::new(tokio::sync::Notify::new()),
+            typed: crate::typed_input::TypedInputs::default(),
+            session_apps: crate::session_apps::SessionApps::default(),
+            named: Arc::default(),
+            targeted: broadcast::channel(PUSH_QUEUE).0,
         }
+    }
+
+    /// A connection of app `app`, which named itself in its hello. It gets the pushes for that app until the returned
+    /// guard is dropped.
+    pub(crate) fn named_app(&self, app: &str) -> (NamedApp, AppPushes) {
+        let pushes = self.targeted.subscribe();
+        let mut named = self.named.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        *named.entry(app.to_string()).or_default() += 1;
+        let guard = NamedApp {
+            named: self.named.clone(),
+            app: app.to_string(),
+        };
+        (guard, pushes)
+    }
+
+    /// Whether app `app` is connected now.
+    pub(crate) fn has_app(&self, app: &str) -> bool {
+        let named = self.named.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        named.contains_key(app)
+    }
+
+    /// Sends the host's own event `event` to the connections of app `app` only; with none, it is dropped.
+    pub(crate) fn push_to(&self, app: &str, event: &str, payload: &Value) {
+        let push = json!({ "event": event, "payload": payload }).to_string();
+        let _ = self.targeted.send((app.into(), push.into()));
+    }
+
+    /// Tells every version 2 watch. With none, it is dropped.
+    pub(crate) fn moved(&self, moved: Moved) {
+        let _ = self.moves.send(moved);
+    }
+
+    pub(crate) fn moves(&self) -> broadcast::Receiver<Moved> {
+        self.moves.subscribe()
+    }
+
+    /// An app connected to its own service: a client whose hello says how the person is signed in. The `nexus` CLI
+    /// says nothing of it and is not one. An app watches pull requests and shows the browser itself, so the service
+    /// does neither meanwhile ([`crate::alone`]).
+    pub(crate) fn app_joined(&self) -> AppHere {
+        self.apps.send_modify(|apps| *apps += 1);
+        AppHere(self.apps.clone())
+    }
+
+    /// How many apps are connected, now and as they come and go.
+    pub(crate) fn apps(&self) -> watch::Receiver<usize> {
+        self.apps.subscribe()
+    }
+
+    pub(crate) fn app_here(&self) -> bool {
+        *self.apps.borrow() > 0
+    }
+
+    /// The app asked its own service to stop (`host_stop`). Kept until [`Hub::stop_asked`] hears it.
+    pub fn ask_stop(&self) {
+        self.stop.notify_one();
+    }
+
+    /// Until the app asks its own service to stop ([`Hub::ask_stop`]).
+    pub async fn stop_asked(&self) {
+        self.stop.notified().await;
     }
 
     /// Until a turn starts while the last heartbeat said idle. Gateway sleeps an idle machine by the last report, so
@@ -291,6 +424,13 @@ impl Hub {
 
     /// Sends `emit` to every client connected now; with none, it is dropped (the event log keeps what matters).
     pub fn publish(&self, emit: &Emit) {
+        // Version 2 clients are not counted below.
+        match emit {
+            Emit::Event(event) => self.moved(Moved::Session(event.thread_id.clone())),
+            Emit::Thread(thread) => self.moved(Moved::Session(thread.id.clone())),
+            Emit::Projects(_) => self.moved(Moved::Projects),
+            _ => {}
+        }
         // Before the early return: with no client connected, turns still start and end.
         if let Emit::Thread(thread) = emit
             && let Ok(mut activity) = self.activity.lock()
@@ -301,8 +441,26 @@ impl Hub {
         if self.clients() == 0 {
             return;
         }
-        if let Ok(text) = serde_json::to_string(&Push::new(emit)) {
-            self.broadcast(text.into());
+        let Ok(text) = serde_json::to_string(&Push::new(emit)) else {
+            return;
+        };
+        match emit {
+            // Text the filter let through. A withdrawal is for every client: raw text can show the draft too.
+            Emit::Delta(delta) if !matches!(delta.update(), DeltaUpdate::Withdraw) => {
+                self.broadcast_filtered(text.into())
+            }
+            _ => self.broadcast(text.into()),
+        }
+    }
+
+    pub fn wants_raw_deltas(&self) -> bool {
+        self.raw.receiver_count() > 0
+    }
+
+    /// Sends streamed text before the filter to the clients that asked for it.
+    pub fn publish_raw_delta(&self, delta: Delta) {
+        if let Ok(text) = serde_json::to_string(&Push::new(&Emit::Delta(delta))) {
+            let _ = self.raw.send(text.into());
         }
     }
 
@@ -327,6 +485,11 @@ impl Hub {
     }
 
     fn broadcast(&self, push: Arc<str>) {
+        let _ = self.raw.send(push.clone());
+        self.broadcast_filtered(push);
+    }
+
+    fn broadcast_filtered(&self, push: Arc<str>) {
         let _ = self.tx.send(push.clone());
         let _ = self.desktop.send(push);
     }
@@ -343,7 +506,12 @@ impl Hub {
 
     /// How many clients are connected now (each one is subscribed from its hello until it leaves).
     pub fn clients(&self) -> usize {
-        self.tx.receiver_count() + self.desktop.receiver_count()
+        self.tx.receiver_count() + self.desktop.receiver_count() + self.raw.receiver_count()
+    }
+
+    /// Whether a version 1 app is connected that asks the person for a secret this service keeps.
+    pub(crate) fn takes_secrets(&self) -> bool {
+        self.desktop.receiver_count() > 0
     }
 }
 
@@ -360,6 +528,9 @@ struct HelloBody {
     protocol: u32,
     #[serde(default, rename = "signIn")]
     sign_in: Option<DesktopHello>,
+    /// The app's own id ([`crate::session_apps`]). Absent: an older app, or a client that is no app.
+    #[serde(default)]
+    app: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -406,6 +577,10 @@ pub struct SignInBody {
     /// service keeps what it had. Settings' later saves come as `host_accounts` (`nexus_workbench::accounts::SERVICE_CALL`).
     #[serde(default)]
     pub accounts: Option<Vec<nexus_workbench::accounts::Choice>>,
+    /// Settings' prefix for the branches of new worktrees. Absent (an older app): the service keeps what it had.
+    /// Settings' later saves come with the worktree folders ([`WorktreeRoots`]).
+    #[serde(default, rename = "branchPrefix")]
+    pub branch_prefix: Option<String>,
 }
 
 /// Everything a connection needs.
@@ -419,8 +594,9 @@ pub struct Server {
     /// Where `host_provision` puts a cloud machine's setup ([`crate::provision`]). None: it is refused (the app's own
     /// service).
     pub provision: Option<crate::provision::Places>,
-    /// The person's own shells (`wb_shell_*`, [`nexus_workbench::shell_pty`]) on a server or a cloud machine. None:
-    /// refused (the app's own service: the app runs its shells itself).
+    /// The person's own shells ([`nexus_workbench::shell_pty`]), which version 2 has as a session's terminals. The
+    /// `wb_shell_*` calls of version 1 reach them on a server or a cloud machine only: on the app's own service, an app
+    /// of that version runs its shells itself. None: an app that runs the workbench itself ([`crate::in_app`]).
     pub shells: Option<nexus_workbench::shell_pty::Shells>,
     /// The native sessions this server runs ([`crate::session_runner`]). None: the app's own service.
     pub runners: Option<Arc<crate::session_runner::SessionRunners>>,
@@ -437,7 +613,7 @@ impl Server {
     }
 
     /// Whether this host is a cloud machine Nexus made (`cloud.json`): not a paired server, not the app's own service.
-    fn on_cloud(&self) -> bool {
+    pub(crate) fn on_cloud(&self) -> bool {
         self.provision
             .as_ref()
             .is_some_and(|places| places.root.join(crate::files::CLOUD).exists())
@@ -449,9 +625,23 @@ impl Server {
 struct WorktreeRoots {
     worktrees: PathBuf,
     reviews: PathBuf,
+    /// The prefix of new worktrees' branches. An older app says none.
+    #[serde(default, rename = "branchPrefix")]
+    branch_prefix: Option<String>,
 }
 
 impl Server {
+    /// `host_stop`: the app stops its own service, as SIGTERM does on Unix (Windows has no signals). The service
+    /// then stops its agents as on any stop. Only the app's own service takes it, and only from a client that passed
+    /// the token.
+    fn stop_service(&self, peer: Peer) -> Result<(), String> {
+        if self.local.is_none() || peer != Peer::Local {
+            return Err("Only the desktop app stops its own background service.".into());
+        }
+        self.hub.ask_stop();
+        Ok(())
+    }
+
     /// `host_worktree_roots`: only from the app whose service this is.
     fn worktree_roots(&self, args: Value) -> Result<(), String> {
         if self.local.is_none() {
@@ -462,7 +652,10 @@ impl Server {
         self.api
             .workbench()
             .set_worktree_roots(Some(roots.worktrees), Some(roots.reviews));
-        Ok(())
+        match roots.branch_prefix {
+            Some(prefix) => self.api.workbench().set_branch_prefix(&prefix),
+            None => Ok(()),
+        }
     }
 }
 
@@ -485,6 +678,12 @@ impl Server {
         if let Some(runners) = &self.runners {
             runners.note(&request.call, &mut request.args);
         }
+        if let Err(reason) = self.shows_session(&request.args).await {
+            return Reply {
+                id: request.id,
+                answer: Answer::Error(reason),
+            };
+        }
         if !nexus_remote::activity::background(&request.call) {
             self.hub.interacted(now_ms());
         }
@@ -506,6 +705,13 @@ impl Server {
                         Err(error) => Answer::Error(error),
                     },
                     None => Answer::Error(crate::secrets::UNAVAILABLE.into()),
+                },
+            },
+            nexus_remote::local::STOP_CALL => Reply {
+                id: request.id,
+                answer: match self.stop_service(peer) {
+                    Ok(()) => Answer::Ok(Value::Null),
+                    Err(error) => Answer::Error(error),
                 },
             },
             "host_status" => Reply {
@@ -644,6 +850,37 @@ impl Server {
         }
     }
 
+    /// Whether this is the service on a person's computer, with no organization now. A new sign-in reaches the host
+    /// first and the sessions a moment later.
+    pub(crate) fn signed_out(&self) -> bool {
+        let local = self.local.as_ref();
+        local.is_some_and(|host| host.session_scope().is_local() || self.api.workbench().scope().is_local())
+    }
+
+    /// A call names its session as `threadId`. For one that this host does not show now, the answer is the same as for
+    /// one it does not have, as in version 2: with no sign-in, that it cannot tell. A session of another store, such as
+    /// another computer's, is not decided here.
+    async fn shows_session(&self, args: &Value) -> Result<(), String> {
+        let Some(named) = args.get("threadId").and_then(Value::as_str) else {
+            return Ok(());
+        };
+        let id = named.to_owned();
+        let workbench = self.api.workbench().clone();
+        let began_signed_out = self.signed_out();
+        let shown = nexus_task::spawn_blocking(move || {
+            Ok::<_, String>(workbench.holds_session(&id)? || !workbench.has_session(&id)?)
+        })
+        .await
+        .map_err(|error| error.to_string())??;
+        if shown {
+            Ok(())
+        } else if began_signed_out || self.signed_out() {
+            Err(SIGNED_OUT.into())
+        } else {
+            Err(format!("No session {named}."))
+        }
+    }
+
     /// `host_browser_frame`: a frame of the machine's own browser for the person's app (`crate::cloud_browser`). Only the
     /// person's own app sees it, as with a shell.
     async fn browser_frame(&self, args: Value, peer: Peer) -> Result<Value, String> {
@@ -666,6 +903,7 @@ impl Server {
         let shells = self
             .shells
             .as_ref()
+            .filter(|_| self.local.is_none())
             .ok_or("This Nexus host opens no shells: the app runs its own.")?;
         let workbench = self.api.workbench();
         shells
@@ -751,18 +989,120 @@ impl Server {
         }
         let choices = parse_choices(args)?;
         self.api.workbench().apply_account_choices(&choices);
+        self.hub.agents.moved();
         Ok(())
     }
 
     /// The desktop app's sign-in, for its own service: agents start on it from now on, its organization's sessions
     /// are the ones shown, and the Nexus sessions a crash left open are ended with it.
     pub fn sign_in(&self, body: &SignInBody) -> Result<(), String> {
-        let Some(host) = &self.local else {
-            return Err("This Nexus host signs in with `nexus-host login`.".into());
+        let host = self.own_service()?;
+        host.own_account().apply_from_app(|| {
+            self.apply_sign_in(host, body)?;
+            self.begin_work();
+            Ok(())
+        })
+    }
+
+    /// An app's sign-in that brings no settings (`signInEngine`): the settings an app or this service handed over
+    /// before stay. A new account ends the session sync, which goes on once an app hands its device key over again.
+    pub(crate) fn sign_in_account(&self, gateway: &str, token: &str, org: &str) -> Result<(), String> {
+        let host = self.own_service()?;
+        let body = SignInBody {
+            gateway: gateway.into(),
+            token: token.into(),
+            scope: format!("{gateway}|{org}"),
+            device_key: None,
+            mcp: None,
+            accounts: None,
+            branch_prefix: None,
         };
+        host.own_account().apply_from_app(|| {
+            let changed = self.apply_account(host, &body)?;
+            if changed {
+                host.local_sync().set_device(None);
+            }
+            self.api.workbench().set_scope(&body.scope);
+            self.begin_work();
+            Ok(())
+        })
+    }
+
+    /// An app signs the service out (`signOutEngine`), and the service keeps running.
+    pub(crate) fn sign_out_account(&self) -> Result<(), String> {
+        let host = self.own_service()?;
+        host.own_account().sign_out(|| self.end_sign_in(host));
+        Ok(())
+    }
+
+    /// The service's own sign-in ([`crate::own_account`]). It does nothing once an app has signed the service in.
+    pub(crate) fn sign_in_own(&self, body: &SignInBody) -> Result<(), String> {
+        let host = self.own_service()?;
+        host.own_account().own(|| {
+            self.apply_sign_in(host, body)?;
+            self.begin_work();
+            Ok(())
+        })
+    }
+
+    /// As [`Server::sign_in_own`], for the organization Gateway named the last time. The person sees and uses their
+    /// sessions. What starts by itself waits for Gateway's answer.
+    pub(crate) fn sign_in_remembered(&self, body: &SignInBody) -> Result<(), String> {
+        let host = self.own_service()?;
+        host.own_account().remembered(|| {
+            self.apply_sign_in(host, body)?;
+            self.api.workbench().hold_cut_turns();
+            Ok(())
+        })
+    }
+
+    /// Whether the service runs on a sign-in that Gateway has not answered for yet ([`crate::own_account`]).
+    pub(crate) fn runs_on_remembered(&self) -> bool {
+        self.local
+            .as_ref()
+            .is_some_and(|host| host.own_account().is_remembered())
+    }
+
+    /// Gateway answered that the remembered sign-in is still good, for the same organization.
+    pub(crate) fn remembered_is_good(&self) -> Result<(), String> {
+        self.own_service()?.own_account().own(|| {
+            self.begin_work();
+            Ok(())
+        })
+    }
+
+    /// Gateway answered that the remembered sign-in is not good.
+    pub(crate) fn remembered_is_refused(&self) {
+        if let Some(host) = &self.local {
+            host.own_account().refused(|| self.end_sign_in(host));
+        }
+    }
+
+    fn end_sign_in(&self, host: &crate::gateway::HeadlessHost) {
+        host.sign_out();
+        host.local_sync().set_device(None);
+        self.api.workbench().set_scope(&host.scope());
+    }
+
+    /// Until the service has tried to sign itself in ([`crate::own_account`]); at once on any other host.
+    pub(crate) async fn own_first_try(&self) {
+        if let Some(host) = &self.local {
+            host.own_account().first_try().await;
+        }
+    }
+
+    fn own_service(&self) -> Result<&Arc<crate::gateway::HeadlessHost>, String> {
+        self.local
+            .as_ref()
+            .ok_or_else(|| "This Nexus host signs in with `nexus-host login`.".into())
+    }
+
+    /// Puts the account of `body` in place. True: it is another one than before.
+    fn apply_account(&self, host: &crate::gateway::HeadlessHost, body: &SignInBody) -> Result<bool, String> {
         if nexus_workbench::session_scope::SessionScope::decode(&body.scope).is_local() {
             return Err("Choose a Nexus organization to sign in to.".into());
         }
+        host.own_account().check_gateway(&body.gateway)?;
         if host.app_tools().is_some_and(|tools| tools.relay.is_none()) {
             return Err(
                 "The background service could not open its tools socket. Restart the service before signing in.".into(),
@@ -770,20 +1110,45 @@ impl Server {
         }
         let changed = host.signed_in() != owner(body);
         host.sign_in(&body.gateway, &body.token, &body.scope);
+        // An app that hands over no accounts has them in the settings that it named.
+        if body.accounts.is_none()
+            && let (Some(settings), Some((_, org))) = (host.settings(), body.scope.rsplit_once('|'))
+        {
+            settings.enter_org(org, self.api.workbench());
+            self.hub.agents.moved();
+        }
         if changed {
             self.hub.push(nexus_workbench::secret_files::CHANGED, &Value::Null);
         }
+        Ok(changed)
+    }
+
+    /// Goes on with the turns of the shown sessions that a stop cut, and ends the sessions a crash left open.
+    fn begin_work(&self) {
+        let workbench = self.api.workbench().clone();
+        // The service started before it knew whose sessions to look at: the turns its last stop cut go on now.
+        workbench.resume_cut_turns();
+        // Once per run: the list of lost sessions is taken by the first call.
+        nexus_task::spawn(async move { workbench.end_lost_sessions().await });
+    }
+
+    fn apply_sign_in(&self, host: &crate::gateway::HeadlessHost, body: &SignInBody) -> Result<(), String> {
+        self.apply_account(host, body)?;
         host.local_sync().set_device(body.device_key.as_deref());
         if let Some(tools) = host.app_tools() {
             tools.set_servers(body.mcp.clone().unwrap_or_default());
         }
-        let workbench = self.api.workbench().clone();
+        let workbench = self.api.workbench();
         if let Some(choices) = &body.accounts {
             workbench.apply_account_choices(choices);
+            self.hub.agents.moved();
+        }
+        if let Some(prefix) = &body.branch_prefix
+            && let Err(error) = workbench.set_branch_prefix(prefix)
+        {
+            eprintln!("nexus-host: the branch prefix of the app's settings: {error}");
         }
         workbench.set_scope(&body.scope);
-        // Once per run: the list of lost sessions is taken by the first call.
-        nexus_task::spawn(async move { workbench.end_lost_sessions().await });
         Ok(())
     }
 
@@ -985,7 +1350,7 @@ impl Server {
 }
 
 /// Until `stop` turns true (or its sender is gone).
-async fn stopped(stop: &mut watch::Receiver<bool>) {
+pub(crate) async fn stopped(stop: &mut watch::Receiver<bool>) {
     let _ = stop.wait_for(|stopped| *stopped).await;
 }
 
@@ -1112,6 +1477,10 @@ struct Subscription {
     pushes: broadcast::Receiver<Arc<str>>,
     active: bool,
     authority: Option<(String, String)>,
+    /// Set for an app on its own service, until it leaves.
+    app: Option<AppHere>,
+    /// An app that named itself: its id, its place in the count until it leaves, and the pushes for it alone.
+    named: Option<(String, NamedApp, AppPushes)>,
 }
 
 fn owner(body: &SignInBody) -> (String, String) {
@@ -1150,6 +1519,7 @@ where
                 .iter()
                 .any(|f| f == nexus_workbench::secret_files::SERVICE_FEATURE)
         });
+    let is_app = peer == Peer::Local && server.local.is_some() && hello.hello.sign_in.is_some();
     let mut authority = None;
     match hello.hello.sign_in.map(|desktop| desktop.session) {
         Some(HelloSession::SignedIn(sign_in)) => {
@@ -1167,29 +1537,45 @@ where
                 HelloSession::LocalAccountPending { mcp, accounts } => (mcp, accounts, true),
                 HelloSession::SignedIn(_) => unreachable!("only local hello variants reach this branch"),
             };
-            if host.set_local_account_pending(pending).is_err() {
-                return Err("This Nexus host cannot start a session without a sign-in.".into());
+            if pending && host.own_account().is_own() {
+                // The app still reads its organization, and hands its sign-in over next: the service keeps its own.
+            } else {
+                host.own_account().app_signed_out(|| server.end_sign_in(host));
+                if host.set_local_account_pending(pending).is_err() {
+                    return Err("This Nexus host cannot start a session without a sign-in.".into());
+                }
             }
             if let Some(tools) = host.app_tools() {
                 tools.set_servers(mcp);
             }
             server.api.workbench().apply_account_choices(&accounts);
+            server.hub.agents.moved();
         }
-        None => {}
+        // A client that is not an app works on the service's own sign-in.
+        None => server.own_first_try().await,
     }
     let active = hello
         .hello
         .features
         .iter()
         .any(|f| f == nexus_workbench::secret_files::ACTIVE_FEATURE);
+    let raw = hello.hello.features.iter().any(|f| f == RAW_FEATURE);
     Ok(Subscription {
         pushes: if accepts_secrets {
+            // The consent cards come on this queue only, so it wins over raw text.
             server.hub.desktop.subscribe()
+        } else if raw {
+            server.hub.raw.subscribe()
         } else {
             server.hub.subscribe()
         },
         active,
         authority,
+        app: is_app.then(|| server.hub.app_joined()),
+        named: hello.hello.app.filter(|app| !app.is_empty()).map(|app| {
+            let (guard, pushes) = server.hub.named_app(&app);
+            (app, guard, pushes)
+        }),
     })
 }
 
@@ -1288,13 +1674,24 @@ pub async fn serve_socket<S>(
 ) where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    let (mut sink, mut source) = ws.split();
+    let (mut sink, source) = ws.split();
+    let mut source = source.peekable();
+    let hello = match crate::v2::speaks(&mut source).await {
+        Ok(true) => {
+            let limits = crate::v2::limits(&server);
+            return crate::v2::serve(sink, source, server, stop, peer, limits).await;
+        }
+        Ok(false) => hello(&mut source, &server, peer).await,
+        Err(_) => Err("No hello in time.".into()),
+    };
     // Subscribe before answering the hello so the client gets every update during catch-up.
     let Subscription {
         mut pushes,
         active,
         mut authority,
-    } = match hello(&mut source, &server, peer).await {
+        app: _app,
+        named,
+    } = match hello {
         Ok(pushes) => pushes,
         Err(error) => {
             let mut refusal = json!({ "error": error });
@@ -1306,6 +1703,10 @@ pub async fn serve_socket<S>(
             let _ = sink.send(close(CloseCode::Policy, "refused")).await;
             return;
         }
+    };
+    let (app_id, _named, mut for_app) = match named {
+        Some((app, guard, pushes)) => (Some(app), Some(guard), Some(pushes)),
+        None => (None, None, None),
     };
     let controls = active
         && relayed_refusal(
@@ -1386,10 +1787,18 @@ pub async fn serve_socket<S>(
                         });
                     }
                     // Each call runs on its own: a long one (starting a session) does not hold up the others.
-                    Ok(request) => {
-                        let (server, replies) = (server.clone(), replies.clone());
+                    Ok(mut request) => {
+                        let (server, replies, app) = (server.clone(), replies.clone(), app_id.clone());
+                        named_by(&mut request, app.as_deref());
+                        let (call, named) = (request.call.clone(), request.args["threadId"].clone());
                         nexus_task::spawn(async move {
-                            let _ = replies.send(server.answer(request, peer).await);
+                            let reply = server.answer(request, peer).await;
+                            if let (Some(app), Answer::Ok(answer)) = (&app, &reply.answer)
+                                && let Some(session) = crate::session_apps::held_session(&call, &named, answer)
+                            {
+                                server.hub.session_apps.held(&session, app);
+                            }
+                            let _ = replies.send(reply);
                         });
                     }
                     Err(error) => {
@@ -1420,7 +1829,45 @@ pub async fn serve_socket<S>(
                 }
                 Err(broadcast::error::RecvError::Closed) => return,
             },
+            push = for_this_app(&mut for_app) => match push {
+                Ok((to, push)) if Some(&*to) == app_id.as_deref() => {
+                    if sink.send(Message::text(push.to_string())).await.is_err() {
+                        return;
+                    }
+                }
+                Ok(_) => {}
+                Err(broadcast::error::RecvError::Lagged(_)) => {
+                    let _ = sink.send(close(CloseCode::Again, "Too far behind: reconnect and catch up.")).await;
+                    return;
+                }
+                Err(broadcast::error::RecvError::Closed) => return,
+            },
         }
+    }
+}
+
+/// The next push for one app, for a connection of an app that named itself. Never, for any other.
+async fn for_this_app(pushes: &mut Option<AppPushes>) -> Result<(Arc<str>, Arc<str>), broadcast::error::RecvError> {
+    match pushes {
+        Some(pushes) => pushes.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Sets `host_memory_changes`' `app` to the app that named itself on this connection, so it takes only the changes of
+/// the sessions it holds ([`crate::session_apps`]). A client never names another app there.
+fn named_by(request: &mut Request, app: Option<&str>) {
+    if request.call != nexus_workbench::provision::MEMORY_CHANGES_CALL {
+        return;
+    }
+    if request.args.is_null() {
+        request.args = json!({});
+    }
+    if let Some(args) = request.args.as_object_mut() {
+        match app {
+            Some(app) => args.insert("app".into(), json!(app)),
+            None => args.remove("app"),
+        };
     }
 }
 
@@ -1430,11 +1877,11 @@ fn parse_choices(args: Value) -> Result<Vec<nexus_workbench::accounts::Choice>, 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    fn local_service(enabled: bool) -> Server {
+    pub(crate) fn local_service(enabled: bool) -> Server {
         use crate::gateway::{HeadlessHost, HeadlessMachine};
         use nexus_workbench::{Config, Workbench, process::Shell, store::Store};
 
@@ -1481,6 +1928,111 @@ mod tests {
             runners: None,
             tools_host: Some(host),
         }
+    }
+
+    /// The app's own service stops on `host_stop` from a client that passed the token; a server's host, or a client
+    /// Gateway relays, cannot stop it this way.
+    #[tokio::test]
+    async fn only_the_app_stops_its_own_service() {
+        let stop = |id| Request {
+            id,
+            call: nexus_remote::local::STOP_CALL.into(),
+            args: Value::Null,
+        };
+        let mut server = local_service(false);
+        let refused = server.answer(stop(1), Peer::Relayed).await;
+        assert!(matches!(refused.answer, Answer::Error(_)));
+        let asked = server.hub.clone();
+        let heard = nexus_task::spawn(async move { asked.stop_asked().await });
+        assert_eq!(
+            server.answer(stop(2), Peer::Local).await.answer,
+            Answer::Ok(Value::Null)
+        );
+        tokio::time::timeout(Duration::from_secs(5), heard)
+            .await
+            .expect("the stop is heard")
+            .expect("the listener ran");
+        server.local = None;
+        assert!(matches!(
+            server.answer(stop(3), Peer::Local).await.answer,
+            Answer::Error(_)
+        ));
+    }
+
+    /// The organization decides for every call that names a session, a read and a change alike.
+    #[tokio::test]
+    async fn a_call_reaches_only_a_session_that_this_host_shows() {
+        use nexus_workbench::store::{Store, ThreadRecord};
+        let dir = tempfile::tempdir().expect("folder");
+        let store = Store::in_memory().expect("store");
+        let project = store.add_project(dir.path(), 1).expect("project");
+        let summary = serde_json::from_value(json!({
+            "id": "t_acme", "projectId": project.id, "title": "Docs", "agent": "claude", "model": null,
+            "permissionMode": "default", "via": "nexus", "status": "idle", "costUsd": 0.0, "nexusSessions": [],
+            "contextTokens": null, "contextWindow": null, "createdAt": 1, "updatedAt": 1, "archived": false,
+        }));
+        let record = ThreadRecord {
+            summary: summary.expect("a session"),
+            native_id: "native".into(),
+            native_started: false,
+            scope: "gw|acme".into(),
+            fork_from: None,
+            seed: None,
+            automatic_title: false,
+            delivered_seq: 0,
+            halt: None,
+        };
+        store.insert_thread(&record).expect("saved");
+        let mut server = local_service(false);
+        let host = server.local.clone().expect("the app's service");
+        let workbench = nexus_workbench::Workbench::new(store, host.clone(), Default::default()).expect("workbench");
+        let machine = crate::gateway::HeadlessMachine {
+            home: dir.path().into(),
+            host: host.clone(),
+        };
+        server.api = Api::new(workbench.clone(), Arc::new(machine));
+        let ask = async |call: &str, more: Value| {
+            let mut args = json!({"threadId": "t_acme"});
+            args.as_object_mut()
+                .expect("fields")
+                .extend(more.as_object().cloned().unwrap_or_default());
+            let request = Request {
+                id: 1,
+                call: call.into(),
+                args,
+            };
+            server.answer(request, Peer::Local).await.answer
+        };
+
+        let calls = [
+            ("wb_thread_events", json!({"afterSeq": 0})),
+            ("wb_files", json!({})),
+            ("host_folder", json!({})),
+            ("wb_thread_update", json!({"title": "Mine"})),
+            ("wb_send", json!({"text": "Go on"})),
+            ("wb_thread_delete", json!({})),
+        ];
+        // With no organization it cannot tell. In another one it has no such session.
+        workbench.set_scope("|");
+        for (call, more) in calls.clone() {
+            assert_eq!(ask(call, more).await, Answer::Error(SIGNED_OUT.into()), "{call}");
+        }
+        host.sign_in("http://127.0.0.1:9", "nxs_t", "gw|other");
+        workbench.set_scope("gw|other");
+        for (call, more) in calls {
+            assert_eq!(
+                ask(call, more).await,
+                Answer::Error("No session t_acme.".into()),
+                "{call}"
+            );
+        }
+
+        workbench.set_scope("gw|acme");
+        assert_eq!(
+            ask("wb_thread_events", json!({"afterSeq": 0})).await,
+            Answer::Ok(json!([]))
+        );
+        assert_eq!(workbench.threads().expect("the sessions")[0].title, "Docs");
     }
 
     #[tokio::test]
@@ -1530,7 +2082,7 @@ mod tests {
         assert_eq!(server.api.workbench().watch_notice_limit().cap(), Some(27));
     }
 
-    async fn local_hello(server: &Server, peer: Peer, pending: bool) -> Result<(), String> {
+    pub(crate) async fn local_hello(server: &Server, peer: Peer, pending: bool) -> Result<(), String> {
         let mcp_field = if pending { "localAccountPendingMcp" } else { "localMcp" };
         let packet = json!({"hello":{
             "token": server.token,
@@ -1539,6 +2091,33 @@ mod tests {
         }});
         let mut input = futures::stream::iter([Ok(Message::text(packet.to_string()))]);
         hello(&mut input, server, peer).await.map(drop)
+    }
+
+    /// Only a client that says how the person is signed in is an app: the `nexus` CLI is not.
+    #[tokio::test]
+    async fn an_app_counts_as_connected_until_it_leaves() {
+        let server = local_service(true);
+        let greet = async |sign_in: Option<Value>| {
+            let mut body = json!({"token": server.token, "protocol": PROTOCOL});
+            if let Some(sign_in) = sign_in {
+                body["signIn"] = sign_in;
+            }
+            let packet = json!({ "hello": body }).to_string();
+            let mut input = futures::stream::iter([Ok(Message::text(packet))]);
+            hello(&mut input, &server, Peer::Local).await.expect("hello")
+        };
+        let cli = greet(None).await;
+        assert!(!server.hub.app_here());
+        // An older app's hello, with none of the later fields.
+        let older = greet(Some(
+            json!({"gateway": "https://gw.test", "token": "nxc_a", "scope": "https://gw.test|acme"}),
+        ));
+        let older = older.await;
+        assert!(server.hub.app_here());
+        drop(cli);
+        assert!(server.hub.app_here());
+        drop(older);
+        assert!(!server.hub.app_here());
     }
 
     #[tokio::test]
@@ -1856,6 +2435,7 @@ mod tests {
         let older: SignInBody = serde_json::from_value(json!({ "gateway": "https://gw", "token": "t", "scope": "s" }))
             .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(older.accounts, None);
+        assert_eq!(older.branch_prefix, None);
         assert!(parse_choices(json!({ "agent": "claude" })).is_err());
     }
 
@@ -1954,6 +2534,17 @@ mod tests {
         assert_eq!(activity.agent_idle_since(0, true, 900), None);
         assert_eq!(activity.agent_idle_since(0, false, 1_000), Some(1_000));
         assert_eq!(activity.agent_idle_since(0, false, 1_100), Some(1_000));
+    }
+
+    /// A question past its answer wait reads as idle. A turn that ends right after the answer, with no update that it
+    /// ran again, still starts the idle time at its end.
+    #[test]
+    fn a_turn_that_ends_right_after_a_late_answer_starts_the_idle_time() {
+        let mut activity = Activity::new(100);
+        activity.seen("a", ThreadStatus::Approval, 200);
+        assert_eq!(activity.agent_idle_since(0, false, 300), Some(300));
+        activity.seen("a", ThreadStatus::Idle, 900);
+        assert_eq!(activity.agent_idle_since(0, false, 1_000), Some(900));
     }
 
     /// Only the person's calls move `interactedAt`; the app's own background reads do not.

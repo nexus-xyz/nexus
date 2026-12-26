@@ -56,6 +56,7 @@ impl Workspace {
         if machine.is_none() && folder.is_none() {
             return;
         }
+        let workspace = self.runner.as_ref().map(|runner| runner.workspace(&thread));
         for turn in &turns {
             view.answer_files.reading(*turn);
         }
@@ -74,7 +75,12 @@ impl Workspace {
                             }
                         }
                         (None, Some(dir)) => {
-                            nexus_workbench::turn_files::turn_files(dir, &thread, turn).unwrap_or_default()
+                            let told = match &workspace {
+                                Some(workspace) => workspace.turn_files(turn).await,
+                                None => None,
+                            };
+                            told.or_else(|| nexus_workbench::turn_files::turn_files(dir, &thread, turn).ok())
+                                .unwrap_or_default()
                         }
                         (None, None) => Vec::new(),
                     };

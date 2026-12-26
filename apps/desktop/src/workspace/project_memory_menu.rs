@@ -9,12 +9,9 @@
 use std::collections::{HashMap, HashSet};
 
 use futures::channel::oneshot;
-use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_agent_memory::Sharing;
 use serde_json::Value;
-
-use crate::palette::Palette;
 
 /// Each project's Memory choice as the menu last read it, the reads under way, the saves, and whether the menu shows
 /// the choices.
@@ -74,21 +71,7 @@ pub(super) fn value_label(choices: &[Sharing]) -> Option<&'static str> {
     })
 }
 
-/// A choice's radio: a ring, filled with a dot when chosen.
-pub(super) fn radio(on: bool, palette: Palette) -> Div {
-    div()
-        .flex_none()
-        .size(px(14.))
-        .rounded_full()
-        .border(px(1.5))
-        .border_color(if on { palette.foreground } else { palette.icon })
-        .flex()
-        .items_center()
-        .justify_center()
-        .when(on, |ring| {
-            ring.child(div().size(px(6.)).rounded_full().bg(palette.foreground))
-        })
-}
+pub(super) use crate::pages::ui::radio;
 
 #[cfg(test)]
 mod tests {

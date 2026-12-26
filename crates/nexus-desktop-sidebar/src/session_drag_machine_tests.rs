@@ -2,7 +2,7 @@ use core::prelude::v1::test;
 
 use super::*;
 use crate::session_drop::{Place, Put};
-use nexus_desktop_sessions::code::Aside;
+use nexus_session_types::code_sessions::Aside;
 
 fn drag() -> Facts {
     Facts {

@@ -6,8 +6,10 @@ use nexus_protocol::Push;
 use nexus_protocol::args::{WatchAnswer, WatchSessionAnswer};
 use nexus_protocol::envelope::{CallId, SubId};
 use nexus_protocol::error::{ErrorObject, ErrorType};
+use nexus_protocol::pull_requests::PullRequestPush;
 use nexus_protocol::session::{SessionEvents, SessionPush, SubscriptionEnded};
-use nexus_protocol::wire::Seq;
+use nexus_protocol::terminals::{TerminalPush, WatchTerminalAnswer};
+use nexus_protocol::wire::{Bytes, Seq};
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
@@ -28,6 +30,9 @@ pub(super) struct Watched {
     tries: u32,
     pub(super) retry_at: Option<Duration>,
 }
+
+/// The waits for the engine's sign-in grow no more after this many tries: up to 4 s with the usual limits.
+const SIGN_IN_TRIES: u32 = 3;
 
 /// What a push means for its subscription.
 enum Then {
@@ -166,6 +171,7 @@ impl Connection {
         };
         let started = match &watched.subject {
             Subject::Session { .. } => read::<WatchSessionAnswer>(ok).map(|answer| (answer.sub, answer.head)),
+            Subject::Terminal { .. } => read::<WatchTerminalAnswer>(ok).map(|answer| (answer.sub, Seq(answer.head.0))),
             _ => read::<WatchAnswer>(ok).map(|answer| (answer.sub, Seq(0))),
         };
         match started {
@@ -184,12 +190,17 @@ impl Connection {
         let Some(watched) = self.watches.get_mut(&key) else {
             return;
         };
-        if error.code == "seq_ahead" && watched.subject.restart(&error) {
+        if watched.subject.restart(&error) {
             return self.start_watch(key, now);
         }
         if matches!(error.kind, ErrorType::RateLimit | ErrorType::ServerError) || error.code == "host_offline" {
             let wait = retry_after(&error).unwrap_or(self.waits().base).min(LONGEST);
             return self.watch_later(key, Some(wait), now);
+        }
+        if error.code == "engine_signed_out" {
+            // The engine does not know yet whose sessions it shows. It says nothing when it does, so ask often.
+            watched.tries = watched.tries.min(SIGN_IN_TRIES);
+            return self.watch_later(key, Some(self.waits().base), now);
         }
         self.remove_watch(key, error);
     }
@@ -246,6 +257,24 @@ impl Subject {
             }
             Subject::Sessions { filter, .. } => ("watchSessions", object(json!(filter))),
             Subject::Account { .. } => ("watchAccount", Map::new()),
+            Subject::Projects { .. } => ("watchProjects", Map::new()),
+            Subject::Machines { .. } => ("watchMachines", Map::new()),
+            Subject::PullRequests { .. } => ("watchPullRequests", Map::new()),
+            Subject::Schedules { .. } => ("watchSchedules", Map::new()),
+            Subject::Agents { args, .. } => ("watchAgents", object(json!(args))),
+            Subject::SharedMemory { .. } => ("watchSharedMemory", Map::new()),
+            Subject::EngineUpdate { .. } => ("watchEngineUpdate", Map::new()),
+            Subject::Changes { args, .. } => ("watchSessionChanges", object(json!(args))),
+            Subject::Terminals { session, .. } => ("watchTerminals", object(json!({"session": session}))),
+            Subject::Terminal {
+                session,
+                terminal,
+                after,
+                ..
+            } => (
+                "watchTerminal",
+                object(json!({"session": session, "terminal": terminal, "after": after})),
+            ),
         }
     }
 
@@ -254,6 +283,19 @@ impl Subject {
             Subject::Session { after, items, .. } => items.send(WatchItem::Started { after: *after, head }),
             Subject::Sessions { items, .. } => items.send(WatchItem::Started { after: Seq(0), head }),
             Subject::Account { items } => items.send(WatchItem::Started { after: Seq(0), head }),
+            Subject::Projects { items } => items.send(WatchItem::Started { after: Seq(0), head }),
+            Subject::Machines { items } => items.send(WatchItem::Started { after: Seq(0), head }),
+            Subject::PullRequests { items } => items.send(WatchItem::Started { after: Seq(0), head }),
+            Subject::Schedules { items } => items.send(WatchItem::Started { after: Seq(0), head }),
+            Subject::Agents { items, .. } => items.send(WatchItem::Started { after: Seq(0), head }),
+            Subject::SharedMemory { items } => items.send(WatchItem::Started { after: Seq(0), head }),
+            Subject::EngineUpdate { items } => items.send(WatchItem::Started { after: Seq(0), head }),
+            Subject::Changes { items, .. } => items.send(WatchItem::Started { after: Seq(0), head }),
+            Subject::Terminals { items, .. } => items.send(WatchItem::Started { after: Seq(0), head }),
+            Subject::Terminal { after, items, .. } => items.send(WatchItem::Started {
+                after: Seq(after.0),
+                head,
+            }),
         }
     }
 
@@ -262,14 +304,30 @@ impl Subject {
             Subject::Session { items, .. } => items.send(WatchItem::Ended(error)),
             Subject::Sessions { items, .. } => items.send(WatchItem::Ended(error)),
             Subject::Account { items } => items.send(WatchItem::Ended(error)),
+            Subject::Projects { items } => items.send(WatchItem::Ended(error)),
+            Subject::Machines { items } => items.send(WatchItem::Ended(error)),
+            Subject::PullRequests { items } => items.send(WatchItem::Ended(error)),
+            Subject::Schedules { items } => items.send(WatchItem::Ended(error)),
+            Subject::Agents { items, .. } => items.send(WatchItem::Ended(error)),
+            Subject::SharedMemory { items } => items.send(WatchItem::Ended(error)),
+            Subject::EngineUpdate { items } => items.send(WatchItem::Ended(error)),
+            Subject::Changes { items, .. } => items.send(WatchItem::Ended(error)),
+            Subject::Terminals { items, .. } => items.send(WatchItem::Ended(error)),
+            Subject::Terminal { items, .. } => items.send(WatchItem::Ended(error)),
         }
     }
 
-    /// `seq_ahead`: start from 0. False when it already did, so the error stands.
+    /// The app has more than the server: start from 0. False for another error, or when it already did, so the error
+    /// stands.
     fn restart(&mut self, error: &ErrorObject) -> bool {
         match self {
-            Subject::Session { after, items, .. } if after.0 > 0 => {
+            Subject::Session { after, items, .. } if error.code == "seq_ahead" && after.0 > 0 => {
                 *after = Seq(0);
+                items.send(WatchItem::Restarted(Box::new(error.clone())));
+                true
+            }
+            Subject::Terminal { after, items, .. } if error.param.as_deref() == Some("after") && after.0 > 0 => {
+                *after = Bytes(0);
                 items.send(WatchItem::Restarted(Box::new(error.clone())));
                 true
             }
@@ -283,6 +341,19 @@ impl Subject {
             Subject::Session { after, items, .. } => session_push(after, items, push, bytes),
             Subject::Sessions { items, .. } => list_push(items, "sessionsChanged", push, bytes),
             Subject::Account { items } => list_push(items, "accountChanged", push, bytes),
+            Subject::Projects { items } => list_push(items, "projectsChanged", push, bytes),
+            Subject::Machines { items } => list_push(items, "machinesChanged", push, bytes),
+            Subject::PullRequests { items } => match push.event.as_str() {
+                "pullRequestNews" => pass(items, push.payload, bytes, PullRequestPush::News),
+                _ => list_push_as(items, "pullRequestsChanged", push, bytes, PullRequestPush::Changed),
+            },
+            Subject::Schedules { items } => list_push(items, "schedulesChanged", push, bytes),
+            Subject::Agents { items, .. } => list_push(items, "agentsChanged", push, bytes),
+            Subject::SharedMemory { items } => list_push(items, "sharedMemoryChanged", push, bytes),
+            Subject::EngineUpdate { items } => list_push(items, "engineUpdateChanged", push, bytes),
+            Subject::Changes { items, .. } => list_push(items, "sessionChanges", push, bytes),
+            Subject::Terminals { items, .. } => list_push(items, "terminalsChanged", push, bytes),
+            Subject::Terminal { after, items, .. } => terminal_push(after, items, push, bytes),
         }
     }
 
@@ -292,6 +363,16 @@ impl Subject {
             Subject::Session { items, .. } => items.behind(),
             Subject::Sessions { items, .. } => items.behind(),
             Subject::Account { items } => items.behind(),
+            Subject::Projects { items } => items.behind(),
+            Subject::Machines { items } => items.behind(),
+            Subject::PullRequests { items } => items.behind(),
+            Subject::Schedules { items } => items.behind(),
+            Subject::Agents { items, .. } => items.behind(),
+            Subject::SharedMemory { items } => items.behind(),
+            Subject::EngineUpdate { items } => items.behind(),
+            Subject::Changes { items, .. } => items.behind(),
+            Subject::Terminals { items, .. } => items.behind(),
+            Subject::Terminal { items, .. } => items.behind(),
         }
     }
 }
@@ -329,9 +410,43 @@ fn session_push(after: &mut Seq, items: &Items<SessionPush>, push: Push, bytes: 
             items.send(WatchItem::Ended(Box::new(error)));
             (false, Then::Remove { unwatch: false })
         }
-        SessionPush::Live(_) | SessionPush::Delta(_) => {
+        SessionPush::Live(_) | SessionPush::Delta(_) | SessionPush::Queue(_) | SessionPush::Requests(_) => {
             items.push(push, bytes);
             (false, Then::GoOn)
+        }
+    }
+}
+
+/// Passes output on only when it goes on from `after`, or from a later byte that the server says is its first.
+fn terminal_push(after: &mut Bytes, items: &Items<TerminalPush>, push: Push, bytes: usize) -> (bool, Then) {
+    let push = match TerminalPush::read(push) {
+        Ok(Some(push)) => push,
+        Ok(None) => return (false, Then::GoOn),
+        Err(error) => {
+            items.send(WatchItem::Ended(unreadable(&error)));
+            return (false, Then::Remove { unwatch: true });
+        }
+    };
+    match push {
+        TerminalPush::Output(output) => {
+            if output.at != *after && !(output.truncated && output.at > *after) {
+                return (false, Then::WatchAgain { unwatch: true });
+            }
+            *after = output.end();
+            items.push(TerminalPush::Output(output), bytes);
+            (true, Then::GoOn)
+        }
+        TerminalPush::Exit(_) => {
+            items.push(push, bytes);
+            (true, Then::Remove { unwatch: false })
+        }
+        TerminalPush::Lagged(_) => {
+            items.push(push, bytes);
+            (false, Then::WatchAgain { unwatch: false })
+        }
+        TerminalPush::Ended(SubscriptionEnded { error }) => {
+            items.send(WatchItem::Ended(Box::new(error)));
+            (false, Then::Remove { unwatch: false })
         }
     }
 }
@@ -351,20 +466,23 @@ fn keep_next(after: &mut Seq, page: &mut SessionEvents) -> bool {
 }
 
 fn list_push<P: DeserializeOwned>(items: &Items<P>, name: &str, push: Push, bytes: usize) -> (bool, Then) {
+    list_push_as(items, name, push, bytes, |push| push)
+}
+
+/// Passes a list's push on as one of the kinds that its subscription has.
+fn list_push_as<Q: DeserializeOwned, P>(
+    items: &Items<P>,
+    name: &str,
+    push: Push,
+    bytes: usize,
+    kind: impl Fn(Q) -> P,
+) -> (bool, Then) {
     match push.event.as_str() {
         event if event == name => {
             // Each watch starts from the first page, so a list that never gets to its last page got nowhere.
             let whole = push.payload.get("more") != Some(&Value::Bool(true));
-            match serde_json::from_value(push.payload) {
-                Ok(push) => {
-                    items.push(push, bytes);
-                    (whole, Then::GoOn)
-                }
-                Err(error) => {
-                    items.send(WatchItem::Ended(unreadable(&error)));
-                    (false, Then::Remove { unwatch: true })
-                }
-            }
+            let (read, then) = pass(items, push.payload, bytes, kind);
+            (read && whole, then)
         }
         "lagged" => (false, Then::WatchAgain { unwatch: false }),
         "subscriptionEnded" => {
@@ -376,6 +494,20 @@ fn list_push<P: DeserializeOwned>(items: &Items<P>, name: &str, push: Push, byte
             (false, Then::Remove { unwatch: false })
         }
         _ => (false, Then::GoOn),
+    }
+}
+
+/// Gives the app a push. Returns whether it could be read.
+fn pass<Q: DeserializeOwned, P>(items: &Items<P>, payload: Value, bytes: usize, kind: impl Fn(Q) -> P) -> (bool, Then) {
+    match serde_json::from_value(payload) {
+        Ok(push) => {
+            items.push(kind(push), bytes);
+            (true, Then::GoOn)
+        }
+        Err(error) => {
+            items.send(WatchItem::Ended(unreadable(&error)));
+            (false, Then::Remove { unwatch: true })
+        }
     }
 }
 

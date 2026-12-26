@@ -13,6 +13,27 @@ pub const EVENT: &str = "cloud:codex";
 /// The page OpenAI's device sign-in names, when Codex printed none.
 const DEFAULT_LINK: &str = "https://auth.openai.com/codex/device";
 
+/// Why the sign-in ended, in Nexus's own words: the screens show these as they are ([`told`]).
+const EXPIRED: &str = "The ChatGPT code expired before it was entered. Start the session again for a new code.";
+const DECLINED: &str =
+    "ChatGPT wasn't connected: the sign-in was declined in the browser. Start the session again for a new code.";
+const NO_CODEX: &str = "Codex is not installed on this cloud machine.";
+/// It ended some other way. Codex's own line can follow, for the log only.
+const UNFINISHED: &str = "The ChatGPT sign-in did not finish.";
+
+/// What a person reads when a start failed with `error`, when the sign-in ended it: never Codex's raw line. None: the
+/// start failed on something else.
+pub fn told(error: &str) -> Option<&'static str> {
+    [EXPIRED, DECLINED, NO_CODEX]
+        .into_iter()
+        .find(|line| *line == error)
+        .or_else(|| {
+            error
+                .starts_with(UNFINISHED.trim_end_matches('.'))
+                .then_some(UNFINISHED)
+        })
+}
+
 /// How long a code lasts when Codex does not say.
 const CODE_MINUTES: u64 = 15;
 
@@ -152,11 +173,7 @@ pub(super) async fn follow(
             let left = limit.saturating_sub(started.elapsed());
             if left.is_zero() {
                 let _ = child.kill().await;
-                return Err(fail(
-                    emit,
-                    machine,
-                    "The ChatGPT code expired. Start the session again.",
-                ));
+                return Err(fail(emit, machine, EXPIRED));
             }
             // Short reads, so an end of the session is seen within a second.
             let line = match tokio::time::timeout(left.min(Duration::from_secs(1)), lines.next_line()).await {
@@ -167,7 +184,7 @@ pub(super) async fn follow(
             match reader.feed(&line) {
                 Some(Said::SignedIn) => signed_in = true,
                 Some(Said::Missing) => {
-                    return Err(fail(emit, machine, "Codex is not installed on this cloud machine."));
+                    return Err(fail(emit, machine, NO_CODEX));
                 }
                 Some(Said::Code { code, link, minutes }) => {
                     let expires_at = now_ms() + (minutes * 60_000) as i64;
@@ -182,15 +199,29 @@ pub(super) async fn follow(
     }
     let ok = child.wait().await.is_ok_and(|status| status.success());
     if !ok {
-        let error = if last.is_empty() {
-            "The ChatGPT sign-in did not finish.".to_string()
-        } else {
-            format!("The ChatGPT sign-in did not finish: {last}")
-        };
-        return Err(fail(emit, machine, &error));
+        return Err(fail(emit, machine, &unfinished(&last)));
     }
     emit(json!({ "machine": machine, "state": "done", "already": signed_in }));
     Ok(())
+}
+
+/// What the screens say when Codex's sign-in ended without signing in, from its `last` line: a denial and an expired
+/// code in Nexus's own words, each with what to do next, and any other failure with Codex's line.
+fn unfinished(last: &str) -> String {
+    let lower = last.to_lowercase();
+    // Not a bare "denied": "permission denied" is a failure of the machine, not the person's answer.
+    if ["access_denied", "access denied", "declined", "denied by the user"]
+        .iter()
+        .any(|word| lower.contains(word))
+    {
+        DECLINED.into()
+    } else if lower.contains("expired") {
+        EXPIRED.into()
+    } else if last.is_empty() {
+        UNFINISHED.into()
+    } else {
+        format!("The ChatGPT sign-in did not finish: {last}")
+    }
 }
 
 /// Says the sign-in failed, and answers why.
@@ -229,6 +260,7 @@ impl Cloud {
     }
 }
 
-#[cfg(test)]
+// The tests run a fake `codex` shell script.
+#[cfg(all(test, unix))]
 #[path = "codex_sign_in_tests.rs"]
 mod tests;

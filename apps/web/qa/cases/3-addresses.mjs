@@ -6,7 +6,7 @@ export default {
     await app.back();
     t.check(app.url.endsWith("cs_1") && (await app.until((x) => x.title === "Release plan")).title === "Release plan", `Back opens cs_1, got ${app.url}`);
     await app.back();
-    t.check(app.url === "/acme" && (await app.until((x) => x.title === "New chat")).title === "New chat", `Back again is the new chat, got ${app.url}`);
+    t.check(app.url === "/acme" && (await app.until((x) => x.title === "New session")).title === "New session", `Back again is the new chat, got ${app.url}`);
     await app.forward(); await app.forward();
     t.check((await app.until((x) => x.title === "Wasm size")).title === "Wasm size", "Forward twice opens cs_2");
     await app.page.reload(); await app.ready();
@@ -26,6 +26,23 @@ export default {
     const app = await t.open("/acme/sessions/cs_3");
     const text = await app.until((x) => x.messages.length > 0);
     t.check(text.title === "Trip to Lisbon", `the chat in the link, got ${text.title}`);
+  },
+
+  async "a page that is not here keeps its address"(t) {
+    const app = await t.open("/acme/artifacts");
+    const text = await app.until((x) => /not available/i.test(x.title));
+    t.check(/not available/i.test(text.title) && app.url === "/acme/artifacts", `says so at the same address, got ${text.title} at ${app.url}`);
+    await app.openChat("cs_1");
+    const chat = await app.until((x) => x.title === "Release plan" && x.messages.length === 12);
+    t.check(chat.title === "Release plan" && app.url === "/acme/sessions/cs_1", `a chat opens from there, got ${chat.title} at ${app.url}`);
+    await app.back();
+    t.check(/not available/i.test((await app.until((x) => /not available/i.test(x.title))).title) && app.url === "/acme/artifacts", `Back returns to it, got ${app.url}`);
+  },
+
+  async "a preview link keeps its chat"(t) {
+    const app = await t.open("/preview/sessions/preview-1");
+    const text = await app.until((x) => x.title === "Plan the launch week");
+    t.check(text.title === "Plan the launch week" && app.url === "/preview/sessions/preview-1", `got ${text.title} at ${app.url}`);
   },
 
   async "a chat that is not there"(t) {
@@ -55,7 +72,8 @@ export default {
     const app = await t.open("/acme", { ctx });
     const rows = await app.lines({ x: 20, y: 130, width: 190, height: 500 });
     const y = (rows.at(-1)[0] + rows.at(-1)[1]) / 2;
-    for (const [name, act] of [["Ctrl-click", async () => { await app.page.keyboard.down("Control"); await app.click(90, y); await app.page.keyboard.up("Control"); }], ["middle click", () => app.click(90, y, { button: "middle" })]]) {
+    const key = (await app.mac()) ? "Meta" : "Control";
+    for (const [name, act] of [["Ctrl-click", async () => { await app.page.keyboard.down(key); await app.click(90, y); await app.page.keyboard.up(key); }], ["middle click", () => app.click(90, y, { button: "middle" })]]) {
       const opened = ctx.waitForEvent("page", { timeout: 4000 }).catch(() => null);
       await act();
       const page = await opened;
@@ -76,7 +94,7 @@ export default {
     const { x } = app.composer;
     const seen = [];
     for (const [top, bottom] of lines) {
-      const opened = ctx.waitForEvent("page", { timeout: 1500 }).catch(() => null);
+      const opened = ctx.waitForEvent("page", { timeout: 5000 }).catch(() => null);
       await app.click(x - 300, (top + bottom) / 2);
       const page = await opened;
       if (page) { await page.waitForLoadState().catch(() => {}); seen.push({ url: page.url(), opener: await page.evaluate(() => window.opener !== null).catch(() => "?") }); await page.close(); } else seen.push(null);

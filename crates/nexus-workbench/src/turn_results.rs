@@ -22,8 +22,10 @@ use nexus_protocol::turn_events;
 use nexus_protocol::turns::{Turn, TurnState};
 use nexus_protocol::wire::Time;
 use sha2::{Digest, Sha256};
+use tokio::sync::watch;
 
 use crate::event::WbEvent;
+use crate::session_log::{Kept, Log};
 use crate::store::Reader;
 use crate::{Result, Workbench};
 
@@ -69,7 +71,7 @@ pub fn message_turn_id(thread_id: &str, seq: i64) -> String {
 /// A stored time (milliseconds since 1970) as the protocol writes it.
 pub(crate) fn wire_time(at: i64) -> Time {
     let at = chrono::DateTime::from_timestamp_millis(at).unwrap_or_default();
-    Time(at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+    Time(at.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true))
 }
 
 fn is_final(turn: &Turn) -> bool {
@@ -103,6 +105,23 @@ pub(crate) fn read(
     offset: u32,
     units: u32,
 ) -> std::result::Result<Turn, TurnError> {
+    match begin(reader, thread_id, id)? {
+        Begin::At(start) => started(&Kept(reader, thread_id), id, start, offset, units),
+        Begin::Not(turn) => Ok(*turn),
+    }
+}
+
+mod own;
+
+/// Where a turn is in the log.
+enum Begin {
+    /// Its `TurnStart`.
+    At(i64),
+    /// It has none: what there is to say about it.
+    Not(Box<Turn>),
+}
+
+fn begin(reader: &Reader, thread_id: &str, id: &str) -> std::result::Result<Begin, TurnError> {
     // Whether the message waits is read before its `TurnStart`: the start is logged before the message is settled, so
     // a turn that starts between the two reads is still found.
     let message = reader
@@ -113,33 +132,58 @@ pub(crate) fn read(
         Some(seq) => reader.is_owed(thread_id, seq)?,
         None => false,
     };
-    let start = match (reader.turn_start(thread_id, id, 0)?, message) {
-        (Some(start), _) => start,
+    Ok(match (reader.turn_start(thread_id, id, 0)?, message) {
+        (Some(start), _) => Begin::At(start),
         (None, None) => return Err(TurnError::NotFound),
         (None, Some(seq)) => match fate(reader, thread_id, seq, waits)?.ok_or(TurnError::NotFound)? {
-            Fate::Waits => return Ok(bare(id, TurnState::Queued)),
-            Fate::Joined(None) => return Ok(bare(id, TurnState::Running)),
-            Fate::Joined(Some(start)) => start,
+            Fate::Waits => Begin::Not(Box::new(bare(id, TurnState::Queued))),
+            Fate::Joined(None) => Begin::Not(Box::new(bare(id, TurnState::Running))),
+            Fate::Joined(Some(start)) => Begin::At(start),
             Fate::Gone(at) => {
                 let mut turn = bare(id, TurnState::Interrupted);
                 turn.ended_at = Some(wire_time(at));
-                return Ok(turn);
+                Begin::Not(Box::new(turn))
             }
         },
+    })
+}
+
+/// Where a turn stands, for the folder's changes in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Span {
+    /// The agent did not start on it, or never will.
+    Nothing,
+    Running,
+    /// The event that ended it, and whether no turn started since.
+    Ended {
+        end: i64,
+        last: bool,
+    },
+}
+
+pub(crate) fn span(reader: &Reader, thread_id: &str, id: &str) -> std::result::Result<Span, TurnError> {
+    let Begin::At(start) = begin(reader, thread_id, id)? else {
+        return Ok(Span::Nothing);
     };
-    started(reader, thread_id, id, start, offset, units)
+    let marks = reader.events_of_kinds(thread_id, &["turnStart", "turnEnd"], start - 1, i64::MAX)?;
+    let Some(WbEvent::TurnStart { turn_id: own }) = marks.first().map(|mark| &mark.event) else {
+        return Err(TurnError::NotFound);
+    };
+    let rest = marks[1..].iter().map(|mark| (mark.seq, mark.at, &mark.event));
+    Ok(match turn_events::ended(own, rest) {
+        None => Span::Running,
+        Some(end) => Span::Ended {
+            end: end.seq,
+            last: !marks
+                .iter()
+                .any(|mark| mark.seq > end.seq && matches!(mark.event, WbEvent::TurnStart { .. })),
+        },
+    })
 }
 
 /// The turn that starts at event `start`, answered as turn `id`.
-fn started(
-    reader: &Reader,
-    thread_id: &str,
-    id: &str,
-    start: i64,
-    offset: u32,
-    units: u32,
-) -> std::result::Result<Turn, TurnError> {
-    let marks = reader.events_of_kinds(thread_id, &["turnStart", "turnEnd"], start - 1, i64::MAX)?;
+fn started(log: &impl Log, id: &str, start: i64, offset: u32, units: u32) -> std::result::Result<Turn, TurnError> {
+    let marks = log.of_kinds(&["turnStart", "turnEnd"], start - 1, i64::MAX)?;
     let (Some(first), rest) = (marks.first(), marks.get(1..).unwrap_or_default()) else {
         return Err(TurnError::NotFound);
     };
@@ -153,7 +197,7 @@ fn started(
     };
     turn.state = end.state;
     turn.ended_at = Some(wire_time(end.at));
-    let said = reader.events_of_kinds(thread_id, &["text", "usage"], start, end.seq)?;
+    let said = log.of_kinds(&["text", "usage"], start, end.seq)?;
     let whole = turn_events::result(said.iter().map(|stored| &stored.event), end.cost_usd);
     turn.result = Some(turn_events::paged(whole, offset, units).ok_or(TurnError::Offset)?);
     Ok(turn)
@@ -203,6 +247,30 @@ fn turn_at(reader: &Reader, thread_id: &str, at: i64) -> Result<Option<i64>> {
     Ok(open)
 }
 
+/// Reads the turn until it ended or the wait passed. `moved` wakes it, and was taken before the first read: a turn that
+/// ends after that read still wakes the wait. `read` takes the most units of text to answer with.
+async fn until_final(
+    args: &GetTurnArgs,
+    limits: &Limits,
+    mut moved: watch::Receiver<u64>,
+    read: impl Fn(u32) -> std::result::Result<Turn, TurnError> + Clone + Send + 'static,
+) -> std::result::Result<Turn, TurnError> {
+    let wait = args.wait_ms.unwrap_or(0).min(limits.turn_wait_ms.unwrap_or(0));
+    let until = tokio::time::Instant::now() + Duration::from_millis(wait.into());
+    let units = limits.turn_text_units.unwrap_or(u32::MAX);
+    loop {
+        let read = read.clone();
+        let turn = nexus_task::spawn_blocking(move || read(units))
+            .await
+            .map_err(|error| TurnError::Store(error.to_string()))??;
+        let now = tokio::time::Instant::now();
+        if is_final(&turn) || now >= until {
+            return Ok(turn);
+        }
+        let _ = tokio::time::timeout_at(until.min(now + RECHECK), moved.changed()).await;
+    }
+}
+
 impl Workbench {
     /// The turn id the person's message `seq` starts with, unless a turn has it already: a message that is sent again
     /// after its turn started gets a new one, so an id never names two turns.
@@ -214,26 +282,13 @@ impl Workbench {
     /// `getTurn`: where the turn is and, once it ended, one page of its answer, its tokens and its cost. With
     /// `wait_ms`, answers when the turn ends or the wait passes. The caller checks that its client may read the session.
     pub async fn turn(&self, args: &GetTurnArgs, limits: &Limits) -> std::result::Result<Turn, TurnError> {
-        let wait = args.wait_ms.unwrap_or(0).min(limits.turn_wait_ms.unwrap_or(0));
-        let until = tokio::time::Instant::now() + Duration::from_millis(wait.into());
-        let units = limits.turn_text_units.unwrap_or(u32::MAX);
-        // Taken before the first read, so a turn that ends after that read still wakes the wait.
-        let mut moved = self.inner.turns_moved.subscribe();
-        loop {
-            let turn = self.read_turn(args, units).await?;
-            let now = tokio::time::Instant::now();
-            if is_final(&turn) || now >= until {
-                return Ok(turn);
-            }
-            let _ = tokio::time::timeout_at(until.min(now + RECHECK), moved.changed()).await;
-        }
-    }
-
-    async fn read_turn(&self, args: &GetTurnArgs, units: u32) -> std::result::Result<Turn, TurnError> {
-        let (reader, args) = (self.reader().clone(), args.clone());
-        nexus_task::spawn_blocking(move || read(&reader, &args.session, &args.turn, args.offset.unwrap_or(0), units))
-            .await
-            .map_err(|error| TurnError::Store(error.to_string()))?
+        let moved = self.inner.turns_moved.subscribe();
+        let (reader, asked) = (self.reader().clone(), args.clone());
+        let at = args.offset.unwrap_or(0);
+        until_final(args, limits, moved, move |units| {
+            read(&reader, &asked.session, &asked.turn, at, units)
+        })
+        .await
     }
 
     /// Wakes the waits of [`Workbench::turn`] when `event` can end a turn. The event is stored already.

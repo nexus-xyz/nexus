@@ -39,6 +39,25 @@ impl KeySource for OsProviderKeys {
     }
 }
 
+/// Provider keys in the engine's sealed file (`crate::engine_vault`).
+pub struct EngineProviderKeys(pub std::sync::Arc<crate::engine_vault::EngineVault>);
+
+impl KeySource for EngineProviderKeys {
+    fn read(&self, key: &KeyRef) -> Result<Option<Secret>, ProviderError> {
+        let saved = self.0.try_get(check_ref(key)?).map_err(ProviderError::KeychainUnread)?;
+        Ok(saved.map(Secret::new))
+    }
+
+    fn write(&self, key: &KeyRef, secret: Secret) -> Result<(), ProviderError> {
+        let saved = self.0.set(check_ref(key)?, secret.expose());
+        saved.map_err(ProviderError::KeychainUnread)
+    }
+
+    fn delete(&self, key: &KeyRef) -> Result<(), ProviderError> {
+        self.0.delete(check_ref(key)?).map_err(ProviderError::KeychainUnread)
+    }
+}
+
 #[cfg(not(target_os = "linux"))]
 mod os {
     use super::*;
@@ -68,6 +87,12 @@ mod os {
 #[cfg(target_os = "linux")]
 #[path = "provider_keys_linux.rs"]
 mod os;
+
+/// A secret of any kind in the Linux Secret Service, read only when that needs no unlock prompt.
+#[cfg(target_os = "linux")]
+pub(crate) fn read_unasked(service: &str, account: &str) -> Result<Option<String>, ()> {
+    Ok(os::read(service, account)?.map(|secret| secret.expose().to_string()))
+}
 
 #[cfg(test)]
 mod tests {

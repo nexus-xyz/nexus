@@ -47,6 +47,12 @@ _version: 2
 "This theme opens {host} in the browser.":
   es: "Este tema abre {host} en el navegador."
   pt-BR: "Este tema abre {host} no navegador."
+"Picture from {host}":
+  es: "Imagen de {host}"
+  pt-BR: "Imagem de {host}"
+"{alt} (picture from {host})":
+  es: "{alt} (imagen de {host})"
+  pt-BR: "{alt} (imagem de {host})"
 "{theme} wants to open {host}.":
   es: "{theme} quiere abrir {host}."
   pt-BR: "{theme} quer abrir {host}."
@@ -260,12 +266,6 @@ _version: 2
 "Couldn't load your sessions. Try again":
   es: "No se pudieron cargar tus sesiones. Reintentar"
   pt-BR: "Não foi possível carregar suas sessões. Tentar de novo"
-"No sessions yet. Point at this folder and click + to start one.":
-  es: "Todavía no hay sesiones. Apunta a esta carpeta y pulsa + para abrir una."
-  pt-BR: "Ainda não há sessões. Aponte para esta pasta e clique em + para iniciar uma."
-"No sessions yet. Use New session at the top to start one.":
-  es: "Todavía no hay sesiones. Usa Nueva sesión, arriba, para abrir una."
-  pt-BR: "Ainda não há sessões. Use Nova sessão, no topo, para iniciar uma."
 "Move sessions here from their ⋯ menu, or drag them.":
   es: "Mueve sesiones aquí desde su menú ⋯, o arrástralas."
   pt-BR: "Mova sessões para cá pelo menu ⋯ delas, ou arraste-as."
@@ -374,6 +374,12 @@ _version: 2
 "New session in {project}, on this computer":
   es: "Nueva sesión en {project}, en esta computadora"
   pt-BR: "Nova sessão em {project}, neste computador"
+"No project":
+  es: "Sin proyecto"
+  pt-BR: "Sem projeto"
+"A session, in General":
+  es: "Una sesión, en General"
+  pt-BR: "Uma sessão, em Geral"
 "New session in {project}, in the cloud":
   es: "Nueva sesión en {project}, en la nube"
   pt-BR: "Nova sessão em {project}, na nuvem"
@@ -431,6 +437,12 @@ _version: 2
 "This Mac":
   es: "Esta Mac"
   pt-BR: "Este Mac"
+"Preferences":
+  es: "Preferencias"
+  pt-BR: "Preferências"
+"Kept in this browser.":
+  es: "Se guarda en este navegador."
+  pt-BR: "Fica salvo neste navegador."
 "Settings":
   es: "Configuración"
   pt-BR: "Configurações"
@@ -596,15 +608,9 @@ _version: 2
 "A folder on this computer":
   es: "Una carpeta en esta computadora"
   pt-BR: "Uma pasta neste computador"
-"Remove project (its chats go to Recent)":
-  es: "Quitar proyecto (sus chats pasan a Recientes)"
-  pt-BR: "Remover projeto (os chats vão para Recentes)"
 "Remove project":
   es: "Quitar proyecto"
   pt-BR: "Remover projeto"
-"Its chats go to Recent.":
-  es: "Sus chats pasan a Recientes."
-  pt-BR: "Os chats vão para Recentes."
 "Move to":
   es: "Mover a"
   pt-BR: "Mover para"
@@ -733,6 +739,9 @@ _version: 2
 "Waking the machine":
   es: "Activando la máquina"
   pt-BR: "Despertando a máquina"
+"Waiting for it to finish going to sleep":
+  es: "Esperando a que termine de dormirse"
+  pt-BR: "Esperando ela terminar de adormecer"
 "Retry {n} of {max}":
   es: "Reintento {n} de {max}"
   pt-BR: "Nova tentativa {n} de {max}"
@@ -975,12 +984,15 @@ _version: 2
 "Drop files to attach them":
   es: "Suelta archivos para adjuntarlos"
   pt-BR: "Solte arquivos para anexá-los"
-"Enter queues for after this turn · {now} sends now":
-  es: "Enter lo pone en cola para después de este turno · {now} lo envía ahora"
-  pt-BR: "Enter coloca na fila para depois deste turno · {now} envia agora"
+"Enter queues · {now} sends now":
+  es: "Enter: en cola · {now}: enviar ya"
+  pt-BR: "Enter: fila · {now}: enviar já"
 "Send now":
   es: "Enviar ahora"
   pt-BR: "Enviar agora"
+"Resume":
+  es: "Reanudar"
+  pt-BR: "Retomar"
 "Reply to the agent":
   es: "Responde al agente"
   pt-BR: "Responda ao agente"
@@ -1386,6 +1398,30 @@ _version: 2
 "The update's answer was lost.":
   es: "Se perdió la respuesta de la actualización."
   pt-BR: "A resposta da atualização foi perdida."
+"The agent gets the subsession tools when it restarts.":
+  es: "El agente recibe las herramientas de subsesiones cuando se reinicia."
+  pt-BR: "O agente recebe as ferramentas de subsessões quando reinicia."
+"A turn runs now. When it ends, type /restart.":
+  es: "Hay un turno en curso. Cuando termine, escribe /restart."
+  pt-BR: "Há um turno em andamento. Quando ele terminar, digite /restart."
+"Restart the agent to add the subsession tools?":
+  es: "¿Reiniciar el agente para agregar las herramientas de subsesiones?"
+  pt-BR: "Reiniciar o agente para adicionar as ferramentas de subsessões?"
+"Your next message resumes the conversation in the new process.":
+  es: "Tu próximo mensaje reanuda la conversación en el nuevo proceso."
+  pt-BR: "Sua próxima mensagem retoma a conversa no novo processo."
+"The commands it left running stop.":
+  es: "Los comandos que dejó en ejecución se detienen."
+  pt-BR: "Os comandos que ele deixou em execução param."
+"Restart agent":
+  es: "Reiniciar el agente"
+  pt-BR: "Reiniciar o agente"
+"Later":
+  es: "Más tarde"
+  pt-BR: "Mais tarde"
+"OK":
+  es: "Aceptar"
+  pt-BR: "OK"
 "Couldn't turn subsessions on or off: {error}":
   es: "No se pudieron activar o desactivar las subsesiones: {error}"
   pt-BR: "Não foi possível ativar ou desativar as subsessões: {error}"
@@ -1498,6 +1534,15 @@ _version: 2
 "Asleep · a message wakes it":
   es: "Dormida · un mensaje la despierta"
   pt-BR: "Dormindo · uma mensagem a acorda"
+"Going to sleep · a message wakes it":
+  es: "Durmiéndose · un mensaje la despierta"
+  pt-BR: "Adormecendo · uma mensagem a acorda"
+"The machine is going to sleep. This shows once it wakes.":
+  es: "La máquina se está durmiendo. Esto se muestra cuando despierte."
+  pt-BR: "A máquina está adormecendo. Isto aparece quando ela acordar."
+"The machine is going to sleep. Wake it to open a terminal.":
+  es: "La máquina se está durmiendo. Despiértala para abrir una terminal."
+  pt-BR: "A máquina está adormecendo. Acorde-a para abrir um terminal."
 "The machine is asleep. Changes show once it wakes.":
   es: "La máquina está dormida. Los cambios se muestran cuando despierte."
   pt-BR: "A máquina está dormindo. As mudanças aparecem quando ela acordar."
@@ -1513,6 +1558,9 @@ _version: 2
 "The machine is asleep. Wake it to open a terminal.":
   es: "La máquina está dormida. Despiértala para abrir una terminal."
   pt-BR: "A máquina está dormindo. Acorde-a para abrir um terminal."
+"This session runs on a cloud machine. Its shell opens here once the session starts.":
+  es: "Esta sesión se ejecuta en una máquina en la nube. Su terminal se abre aquí cuando la sesión empiece."
+  pt-BR: "Esta sessão roda numa máquina na nuvem. O terminal dela abre aqui quando a sessão começar."
 "The machine slept at {at} while {label} ran":
   es: "La máquina se durmió a las {at} mientras corría {label}"
   pt-BR: "A máquina dormiu às {at} enquanto {label} rodava"
@@ -1534,6 +1582,9 @@ _version: 2
 "Waking starts the machine again. The command does not resume.":
   es: "Despertarla inicia la máquina de nuevo. El comando no se reanuda."
   pt-BR: "Acordá-la inicia a máquina de novo. O comando não é retomado."
+"Sending your answer…":
+  es: "Enviando tu respuesta…"
+  pt-BR: "Enviando sua resposta…"
 "Reply to the agent. Sending wakes the machine.":
   es: "Responde al agente. Enviar despierta la máquina."
   pt-BR: "Responda ao agente. Enviar acorda a máquina."
@@ -1558,15 +1609,15 @@ _version: 2
 "Chat":
   es: "Chat"
   pt-BR: "Chat"
-"No chats yet.":
-  es: "Aún no hay chats."
-  pt-BR: "Ainda não há chats."
-"Sign in to chat.":
-  es: "Inicia sesión para chatear."
-  pt-BR: "Entre para conversar."
-"Chats with Nexus":
-  es: "Chats con Nexus"
-  pt-BR: "Chats com o Nexus"
+"No sessions yet.":
+  es: "Aún no hay sesiones."
+  pt-BR: "Ainda não há sessões."
+"Sign in to see your sessions.":
+  es: "Inicia sesión para ver tus sesiones."
+  pt-BR: "Entre para ver suas sessões."
+"Sessions with Nexus":
+  es: "Sesiones con Nexus"
+  pt-BR: "Sessões com o Nexus"
 "Loading channels…":
   es: "Cargando canales…"
   pt-BR: "Carregando canais…"
@@ -1579,12 +1630,12 @@ _version: 2
 "No direct messages yet.":
   es: "Aún no hay mensajes directos."
   pt-BR: "Ainda não há mensagens diretas."
-"Loading chats…":
-  es: "Cargando chats…"
-  pt-BR: "Carregando chats…"
-"Couldn't load chats.":
-  es: "No se pudieron cargar los chats."
-  pt-BR: "Não foi possível carregar os chats."
+"Loading sessions…":
+  es: "Cargando sesiones…"
+  pt-BR: "Carregando sessões…"
+"Couldn't load sessions.":
+  es: "No se pudieron cargar las sesiones."
+  pt-BR: "Não foi possível carregar as sessões."
 "Loading organizations…":
   es: "Cargando organizaciones…"
   pt-BR: "Carregando organizações…"

@@ -7,7 +7,7 @@
 //! - Plan: Settings › Agents and plans, embedded, so linking a Claude, ChatGPT or Google AI plan runs the same sign-in.
 //! - Project: the projects on this computer, or a new folder.
 //!
-//! Every step can be skipped; "Set up later" skips the rest. A skipped step stays on the sidebar's checklist ("Finish
+//! Every step can be skipped; "Set up later" skips the rest. A skipped step stays on the sidebar's checklist ("Desktop
 //! setup"), which opens that step again. The person menu's "Set up Nexus" runs the whole flow again.
 //!
 //! Motion: the progress bar's current step fills (SLOW), and each step's blocks rise in 60 ms apart (`motion::rise`). The
@@ -34,6 +34,8 @@ use crate::side::terminal::Terminal;
 pub(super) const MARK: f32 = 56.;
 /// How far apart a step's blocks rise in.
 const STAGGER: Duration = Duration::from_millis(60);
+/// The sidebar checklist's title: it names this computer's Desktop setup, not the CLI's.
+const SETUP_TITLE: &str = "Desktop setup";
 /// The text sizes Look offers, as zooms: Small, Default, Large.
 const SIZES: [(&str, f32); 3] = [("Small", 0.9), ("Default", 1.), ("Large", 1.1)];
 /// The widths Look offers. Custom stays in Settings › Appearance, with its sliders.
@@ -73,6 +75,9 @@ pub(super) struct Onboarding {
     pub(super) welcome: motion::Arrival,
     pub(super) mark: Entity<motion::SpinningMark>,
     preview: Entity<Preview>,
+    /// The next action that moves the flow forward, and the optional skip beside it.
+    next_focus: FocusHandle,
+    skip_focus: FocusHandle,
 }
 
 impl Onboarding {
@@ -119,6 +124,8 @@ impl Onboarding {
             welcome,
             mark: cx.new(|_| motion::SpinningMark::new(MARK, arrival)),
             preview: cx.new(|_| Preview),
+            next_focus: cx.focus_handle(),
+            skip_focus: cx.focus_handle(),
         }
     }
 
@@ -467,7 +474,7 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The foot: Back on the left; Skip and the primary on the right.
+    /// The foot: Back on the left; one next action on the right, with Skip only when it differs from that action.
     fn render_onboarding_foot(
         &self,
         step: Step,
@@ -479,29 +486,27 @@ impl Workspace {
             ghost("onboarding-back", "Back", palette)
                 .on_click(cx.listener(move |this, _, window, cx| this.go_to(prev, window, cx)))
         });
-        let skip_label = match step {
-            Step::Look => "Skip",
-            Step::Plan => "Use credits for now",
-            Step::Project => "Start without a project",
-        };
-        let skip = ghost("onboarding-skip", skip_label, palette)
-            .on_click(cx.listener(|this, _, window, cx| this.onboarding_next(true, window, cx)));
         let pick_name = (step == Step::Project)
             .then(|| self.project_pick())
             .flatten()
             .and_then(|id| self.projects.iter().find(|project| project.id == id))
             .map(|project| project.name.clone());
-        let last = revisit || step.next().is_none();
-        let primary_label: SharedString = match (&pick_name, last) {
-            (Some(name), _) => format!("Open {name}").into(),
-            (None, true) if step == Step::Project => "Finish".into(),
-            (None, true) => "Done".into(),
-            (None, false) => "Continue".into(),
-        };
-        // Project without a pick finishes as skipped: nothing was opened.
-        let skipped = step == Step::Project && pick_name.is_none();
-        let primary = pill("onboarding-continue", primary_label, true, palette)
-            .on_click(cx.listener(move |this, _, window, cx| this.onboarding_next(skipped, window, cx)));
+        let FootActions { next, skip } = foot_actions(step, revisit, self.setup_done().plan, pick_name.as_deref());
+        let (next_label, next_skips) = next;
+        let next_focus = &self.onboarding.next_focus;
+        let primary = pill("onboarding-continue", next_label, true, palette)
+            .track_focus(next_focus)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.onboarding_next(next_skips, window, cx);
+            }));
+        let skip_focus = &self.onboarding.skip_focus;
+        let skip = skip.map(|(label, skipped)| {
+            ghost("onboarding-skip", label, palette)
+                .track_focus(skip_focus)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.onboarding_next(skipped, window, cx);
+                }))
+        });
         h_flex()
             .w_full()
             .h(px(46.))
@@ -509,7 +514,7 @@ impl Workspace {
             .gap(px(12.))
             .children(back)
             .child(div().flex_1())
-            .child(skip)
+            .children(skip)
             .child(primary)
             .into_any_element()
     }
@@ -817,8 +822,9 @@ impl Workspace {
                 let on = picked.as_deref() == Some(project.id.as_str());
                 let id = project.id.clone();
                 let (top, bottom) = outer_corners(ix, count);
-                h_flex()
+                let row = h_flex()
                     .id(("onboarding-project", ix))
+                    .debug_selector(move || format!("onboarding-project-{ix}"))
                     .h(px(52.))
                     .px(px(16.))
                     .gap(px(12.))
@@ -849,7 +855,10 @@ impl Workspace {
                                     .child(Icon::new(Lucide::GitBranch).size(px(11.)))
                                     .child(branch)
                             })),
-                    )
+                    );
+                crate::pages::ui::focusable(row, palette)
+                    .role(Role::Button)
+                    .aria_selected(on)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(flow) = &mut this.onboarding.flow {
                             flow.pick = Some(id.clone());
@@ -917,7 +926,7 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The sidebar's checklist row: "Finish setup", how many are left, and ✕.
+    /// The sidebar's checklist row: "Desktop setup", how many are left, and ✕.
     pub(super) fn render_setup_checklist(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
         let state = self.onboarding.state.as_ref()?;
         let done = self.setup_done();
@@ -927,52 +936,66 @@ impl Workspace {
         let listed = state.listed(done);
         let left = listed.len();
         let first = listed.first()?.task();
+        let dismiss = crate::pages::ui::focusable(
+            div()
+                .id("finish-setup-dismiss")
+                .debug_selector(|| "finish-setup-dismiss".into())
+                .p(px(4.))
+                .rounded(px(6.))
+                .hover(|style| style.bg(palette.selected))
+                .child(Icon::new(Lucide::X).size(px(12.)).text_color(palette.faint)),
+            palette,
+        )
+        .role(Role::Button)
+        .aria_label("Dismiss Desktop setup")
+        .on_click(cx.listener(|this, _, _, cx| {
+            cx.stop_propagation();
+            this.dismiss_checklist(cx);
+        }));
+        let row = h_flex()
+            .id("finish-setup")
+            .debug_selector(|| "finish-setup".into())
+            .mx(px(8.))
+            .mb(px(4.))
+            .h(px(44.))
+            .px(px(10.))
+            .gap(px(10.))
+            .rounded(px(10.))
+            .bg(palette.raised)
+            .cursor_pointer()
+            .hover(|style| style.bg(palette.hover))
+            .child(Icon::new(Lucide::Sparkles).size(px(15.)).text_color(palette.icon))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .child(
+                        div()
+                            .debug_selector(|| "finish-setup-title".into())
+                            .truncate()
+                            .text_size(px(13.))
+                            .child(SETUP_TITLE),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(palette.faint)
+                            .truncate()
+                            .child(first),
+                    ),
+            )
+            .child(
+                div()
+                    .font_family(crate::pages::ui::MONO)
+                    .text_size(px(11.5))
+                    .text_color(palette.faint)
+                    .child(format!("{left} left")),
+            )
+            .child(dismiss)
+            .on_click(cx.listener(|this, _, window, cx| this.revisit_onboarding(window, cx)));
         Some(
-            h_flex()
-                .id("finish-setup")
-                .mx(px(8.))
-                .mb(px(4.))
-                .h(px(44.))
-                .px(px(10.))
-                .gap(px(10.))
-                .rounded(px(10.))
-                .bg(palette.raised)
-                .cursor_pointer()
-                .hover(|style| style.bg(palette.hover))
-                .child(Icon::new(Lucide::Sparkles).size(px(15.)).text_color(palette.icon))
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .child(div().text_size(px(13.)).child("Finish setup"))
-                        .child(
-                            div()
-                                .text_size(px(11.5))
-                                .text_color(palette.faint)
-                                .truncate()
-                                .child(first),
-                        ),
-                )
-                .child(
-                    div()
-                        .font_family(crate::pages::ui::MONO)
-                        .text_size(px(11.5))
-                        .text_color(palette.faint)
-                        .child(format!("{left} left")),
-                )
-                .child(
-                    div()
-                        .id("finish-setup-dismiss")
-                        .p(px(4.))
-                        .rounded(px(6.))
-                        .hover(|style| style.bg(palette.selected))
-                        .child(Icon::new(Lucide::X).size(px(12.)).text_color(palette.faint))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.dismiss_checklist(cx);
-                        })),
-                )
-                .on_click(cx.listener(|this, _, window, cx| this.revisit_onboarding(window, cx)))
+            crate::pages::ui::focusable(row, palette)
+                .role(Role::Button)
                 .into_any_element(),
         )
     }
@@ -1187,7 +1210,7 @@ const PLAN_LEDE: &str = "Nexus runs a coding agent on this computer: Claude Code
     Nexus never sees your password.";
 /// Beside the two ways on: what each does for the first answer's cost.
 const PLAN_FOOT: &str = "No plan? Your first answer uses Nexus credits, paid per call. \u{201c}Use credits for now\u{201d} also adds \
-    this step to your Finish setup list. You can link a plan later from the composer.";
+    this step to your Desktop setup list. You can link a plan later from the composer.";
 
 fn heading(text: &'static str, palette: Palette) -> AnyElement {
     div()
@@ -1207,11 +1230,47 @@ fn lede(text: &'static str, palette: Palette) -> AnyElement {
         .into_any_element()
 }
 
+/// The foot's actions: one next action, and Skip only when it leaves a different saved state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FootActions {
+    next: (SharedString, bool),
+    skip: Option<(&'static str, bool)>,
+}
+
+fn foot_actions(step: Step, revisit: bool, plan_done: bool, pick: Option<&str>) -> FootActions {
+    match step {
+        Step::Look => FootActions {
+            next: ((if revisit { "Done" } else { "Continue" }).into(), false),
+            skip: Some(("Skip", true)),
+        },
+        Step::Plan if plan_done => FootActions {
+            next: ((if revisit { "Done" } else { "Continue" }).into(), false),
+            skip: None,
+        },
+        Step::Plan => FootActions {
+            next: ((if revisit { "Done" } else { "Use credits for now" }).into(), true),
+            skip: None,
+        },
+        Step::Project => match pick {
+            Some(name) => FootActions {
+                next: (format!("Open {name}").into(), false),
+                skip: Some(("Start without a project", true)),
+            },
+            None => FootActions {
+                next: ((if revisit { "Done" } else { "Start without a project" }).into(), true),
+                skip: None,
+            },
+        },
+    }
+}
+
 /// A pill: the white primary, or a `selected` secondary.
-fn pill(id: impl Into<ElementId>, label: impl Into<SharedString>, primary: bool, palette: Palette) -> Stateful<Div> {
+fn pill(id: &'static str, label: impl Into<SharedString>, primary: bool, palette: Palette) -> Stateful<Div> {
     let label: SharedString = label.into();
-    h_flex()
+    let button = h_flex()
         .id(id)
+        .debug_selector(move || id.into())
+        .min_w(px(0.))
         .h(px(38.))
         .px(px(20.))
         .justify_center()
@@ -1230,13 +1289,21 @@ fn pill(id: impl Into<ElementId>, label: impl Into<SharedString>, primary: bool,
                 .hover(|style| style.bg(palette.hover))
         })
         .active(|style| style.opacity(0.85))
-        .child(label)
+        .child(div().truncate().child(label));
+    let button = if primary {
+        crate::pages::ui::focusable_filled(button, palette)
+    } else {
+        crate::pages::ui::focusable(button, palette)
+    };
+    button.role(Role::Button)
 }
 
 /// Quiet text that acts.
 fn ghost(id: &'static str, label: &'static str, palette: Palette) -> Stateful<Div> {
-    h_flex()
+    let button = h_flex()
         .id(id)
+        .debug_selector(move || id.into())
+        .min_w(px(0.))
         .h(px(32.))
         .px(px(12.))
         .rounded(px(8.))
@@ -1244,7 +1311,8 @@ fn ghost(id: &'static str, label: &'static str, palette: Palette) -> Stateful<Di
         .text_size(px(13.))
         .text_color(palette.muted)
         .hover(|style| style.bg(palette.hover).text_color(palette.foreground))
-        .child(label)
+        .child(div().truncate().child(label));
+    crate::pages::ui::focusable(button, palette).role(Role::Button)
 }
 
 fn segmented(items: impl Iterator<Item = Stateful<Div>>, palette: Palette) -> Div {
@@ -1258,7 +1326,7 @@ fn segmented(items: impl Iterator<Item = Stateful<Div>>, palette: Palette) -> Di
 }
 
 fn segment(id: impl Into<ElementId>, label: &'static str, on: bool, palette: Palette) -> Stateful<Div> {
-    div()
+    let button = div()
         .id(id)
         .h(px(26.))
         .px(px(12.))
@@ -1275,12 +1343,16 @@ fn segment(id: impl Into<ElementId>, label: &'static str, on: bool, palette: Pal
                 .text_color(palette.muted)
                 .hover(|style| style.text_color(palette.foreground))
         })
-        .child(label)
+        .child(label);
+    crate::pages::ui::focusable(button, palette)
+        .role(Role::Button)
+        .aria_selected(on)
 }
 
 fn switch(id: &'static str, on: bool, palette: Palette) -> Stateful<Div> {
-    div()
+    let track = div()
         .id(id)
+        .debug_selector(move || id.into())
         .w(px(32.))
         .h(px(20.))
         .flex_none()
@@ -1303,7 +1375,13 @@ fn switch(id: &'static str, on: bool, palette: Palette) -> Stateful<Div> {
                         knob.left(px(from + (to - from) * t))
                     },
                 ),
-        )
+        );
+    let track = if on {
+        crate::pages::ui::focusable_filled(track, palette)
+    } else {
+        crate::pages::ui::focusable(track, palette)
+    };
+    track.role(Role::Button)
 }
 
 fn label_pair(label: &'static str, note: &'static str, palette: Palette) -> Div {
@@ -1365,6 +1443,10 @@ mod project_tests;
 #[cfg(test)]
 #[path = "onboarding_first_run_tests.rs"]
 mod first_run_tests;
+
+#[cfg(test)]
+#[path = "onboarding_actions_tests.rs"]
+mod action_tests;
 
 #[cfg(test)]
 mod corner_tests {

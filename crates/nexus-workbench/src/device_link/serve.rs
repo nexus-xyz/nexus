@@ -24,7 +24,9 @@ mod carry;
 mod plan;
 mod session;
 
-pub(crate) use session::{account, carried};
+pub(crate) use session::account;
+#[cfg(unix)]
+pub(crate) use session::carried;
 
 /// Where the `serve` socket stands, in `link_settings`: `up`, `connecting`, `store_full`, `refused:<code>` or
 /// `down:<reason>`, for the account it dialled as ([`tagged`]). Empty while the socket is not wanted.

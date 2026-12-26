@@ -22,6 +22,12 @@ use std::task::{Context, Poll, Waker};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::agents::AgentStatus;
+use crate::machines::Machine;
+use crate::rows::{Org, Project};
+use crate::schedules::Schedule;
+use crate::shared_memory::NotePlace;
+
 /// One scenario file.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -46,7 +52,8 @@ pub struct Scenario {
 pub enum Need {
     /// `advance`: move the server's clock.
     Clock,
-    /// `emit`, `emitDelta`: make the engine act, such as store an event or stream text.
+    /// `emit`, `emitDelta`: make the engine act, such as store an event or stream text. An `emit` with `runs` makes the
+    /// session's agent run an app action, and one with `request` makes it ask the person for something.
     Engine,
     /// `pause`, `resume`: hold the app's reading, so the server's queue fills.
     Backpressure,
@@ -69,6 +76,9 @@ pub enum Need {
     ConnectsOut,
     /// Gateway's side of a person's computer: a session whose `where` has `online`, and an `emit` with `computer`.
     Computer,
+    /// The server is the engine of a person's computer: an app signs it in, and adds its folders as projects.
+    /// `$var:folder` is a folder on it.
+    OwnComputer,
 }
 
 /// The fake server's state at the start.
@@ -89,12 +99,44 @@ pub struct Setup {
     pub limits: Map<String, Value>,
     #[serde(default)]
     pub sessions: Vec<SetupSession>,
+    /// The person's organizations.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub orgs: Vec<Org>,
+    /// The projects the person can see.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub projects: Vec<Project>,
+    /// The person's cloud machines.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub machines: Vec<Machine>,
+    /// The schedules of the engine's computer, for a fake: a real engine makes its own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub schedules: Vec<SetupSchedule>,
+    /// The agents of the server.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agents: Vec<AgentStatus>,
+    /// The notes that agents saved on the person's computer, oldest first. Absent: shared memory was never on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes: Option<Vec<SetupNote>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start: Option<SetupStart>,
     /// The server is a computer's engine, with remote control on, and it opened the connection itself. The scenario is
     /// Gateway. `token` stays the one that apps on the computer use.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub connects_out: bool,
+}
+
+/// A schedule and its prompt.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SetupSchedule {
+    pub schedule: Schedule,
+    pub prompt: String,
+}
+
+/// A note that Claude Code saved.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SetupNote {
+    pub text: String,
+    pub place: NotePlace,
 }
 
 /// What new sessions follow. A start's field comes from the intent, then the project, then the person. Fields have
@@ -140,6 +182,9 @@ pub struct SetupSession {
     /// Remote control does not include it, such as one from before the switch: it stays on its computer.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub not_included: bool,
+    /// The message it starts with. A server tells it until the session has an event.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_message: Option<Value>,
 }
 
 /// A tool the session's agent has.
@@ -159,20 +204,28 @@ pub struct SetupWorkspace {
     /// The folder has a git repository.
     #[serde(default = "yes")]
     pub repository: bool,
+    /// The folders right inside that have a repository of their own, each like the folder's. Only with no `repository`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repositories: Vec<String>,
     /// By path.
     #[serde(default)]
     pub files: BTreeMap<String, SetupFile>,
     /// Symbolic links: each path and its target, as the link holds it.
     #[serde(default)]
     pub links: BTreeMap<String, String>,
+    /// Text files outside the folder, by their path from it, such as `../report.md`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub outside: BTreeMap<String, String>,
 }
 
 impl Default for SetupWorkspace {
     fn default() -> Self {
         SetupWorkspace {
             repository: true,
+            repositories: Vec::new(),
             files: BTreeMap::new(),
             links: BTreeMap::new(),
+            outside: BTreeMap::new(),
         }
     }
 }
@@ -214,12 +267,18 @@ pub struct SetupTerminal {
     pub id: String,
     /// `shell` or `command`.
     pub kind: String,
+    /// The whole command, of a shared one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
     /// Its `state`, when it is not `running`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<String>,
     /// What it wrote so far.
     #[serde(default)]
     pub output: String,
+    /// What the agent typed in it so far.
+    #[serde(default, rename = "agentInputs", skip_serializing_if = "Vec::is_empty")]
+    pub agent_inputs: Vec<String>,
 }
 
 /// One step. Each runs on the current connection.
@@ -243,6 +302,7 @@ pub enum Step {
     /// `base64`), and `{session, exit: {terminal, exitCode}}` ends a terminal. `{session, ui: {id, feature, command,
     /// args, summary, waitMs}}` is a tool that asks an app, and waits that long. `{computer: {machine, online}}`
     /// connects or drops a person's computer, and `{computer: {machine, off: true}}` turns its remote control off.
+    /// `{note: {text, was?}}` is an agent that saves a note for every project, or puts `text` in the one that has `was`.
     Emit(Value),
     /// The engine streams text: `{session, delta}`.
     EmitDelta(Value),
@@ -500,7 +560,12 @@ pub async fn play(scenario: &Scenario, target: &mut impl AsyncTarget) -> Result<
         match step {
             Step::Send(frame) => target.send(substitute(frame, &vars)).await,
             Step::Expect(expected) => match target.receive().await {
-                Received::Frame(frame) => matches(&substitute(expected, &vars), &frame, &mut vars).map_err(fail)?,
+                Received::Frame(frame) => {
+                    // A refusal says why, which the place of the mismatch does not.
+                    let refused = frame.get("error").map(|error| format!(". The server said {error}"));
+                    matches(&substitute(expected, &vars), &frame, &mut vars)
+                        .map_err(|at| fail(at + &refused.unwrap_or_default()))?;
+                }
                 other => return Err(fail(format!("expected {expected}, got {other:?}"))),
             },
             Step::ExpectClose(code) => loop {
@@ -552,25 +617,102 @@ const BUNDLED: &[(&str, &str)] = bundle![
     "15-token-expiry",
     "16-subscription-ended",
     "17-commands-order",
+    "18-acted-at",
+    "19-attention-at",
+    "20-listing",
+    "21-agent-settings",
+    "22-rest-facts",
+    "23-continue-after-limit",
+    "24-fast-mode",
+    "25-session-name",
+    "26-session-list",
+    "27-queue",
+    "28-interrupt",
+    "29-queue-words",
+    "30-stop-holds-queue",
+    "31-question-answers",
+    "32-account",
+    "33-chat-settings",
+    "34-session-lifecycle",
+    "35-queue-attachments",
+    "36-side-chat",
+    "37-subsession",
+    "38-session-card",
+    "39-session-request",
+    "40-session-details",
+    "41-agent-work",
+    "42-agent-work-owner-only",
+    "43-nested-sessions",
+    "44-pull-request",
+    "45-pull-request-owner-only",
+    "46-pull-request-third-party",
+    "47-pull-request-watch",
+    "48-agent-asks",
+    "49-start-request",
+    "50-machines",
+    "51-agents",
+    "52-agent-accounts",
+    "53-agent-installs",
+    "58-last-turn",
+    "59-fork",
+    "60-merge-back",
+    "61-merge-back-owner-only",
+    "62-merge-back-third-party",
+    "63-rewind-with-files",
+    "64-rewind-with-files-owner-only",
+    "66-steer",
+    "67-queue-held-by",
+    "68-pull-request-watch-owner-only",
+    "69-pull-request-watch-third-party",
     "computer/01-connects-out",
     "computer/02-offline",
     "computer/03-waiting-message",
     "computer/04-switched-off",
     "computer/05-owner-only",
+    "engine/01-sign-in",
+    "engine/02-add-project",
+    "engine/03-project-commands",
+    "engine/04-project-settings",
+    "engine/05-list-folders",
+    "engine/06-watch-projects",
+    "engine/07-clone-project",
+    "engine/08-engine-settings",
+    "engine/09-schedules",
+    "engine/10-mcp-servers",
+    "engine/11-shared-memory",
+    "engine/12-custom-agents",
+    "engine/13-notes-for-cloud",
+    "engine/14-keep-sign-in",
+    "engine/15-engine-update",
+    "engine/16-own-worktrees",
     "start/01-resolve",
     "start/02-refused",
     "start/03-narrowed",
     "start/04-create",
+    "start/05-no-project",
+    "start/06-plan-account",
+    "start/07-cancel-start",
+    "start/08-cancel-start-owner-only",
+    "start/09-notes",
+    "start/10-first-message",
     "terminals/01-shell",
     "terminals/02-resume",
     "terminals/03-kept-bytes",
     "terminals/04-lagged",
     "terminals/05-exit",
     "terminals/06-shared-command",
+    "terminals/07-share-a-result",
+    "terminals/08-one-command",
+    "terminals/09-ask-again",
+    "terminals/10-agent-inputs",
+    "terminals/11-history-pages",
+    "terminals/12-list",
+    "terminals/13-idle",
     "tools/01-list",
     "tools/02-ui-prompt",
     "tools/03-ui-ends",
     "tools/04-ui-who-answers",
+    "tools/05-browser-request",
     "turns/01-pages",
     "turns/02-wait",
     "workspace/01-files",
@@ -584,6 +726,23 @@ const BUNDLED: &[(&str, &str)] = bundle![
     "workspace/09-shared-repository",
     "workspace/10-shared-no-repository",
     "workspace/11-owner-only",
+    "workspace/12-every-file",
+    "workspace/13-search-marks",
+    "workspace/14-whole-patch",
+    "workspace/15-one-commit",
+    "workspace/16-repositories",
+    "workspace/17-push",
+    "workspace/18-outputs",
+    "workspace/19-shared-extras",
+    "workspace/20-write-upload",
+    "workspace/21-pull-requests",
+    "workspace/22-extras-owner-only",
+    "workspace/23-git-init",
+    "workspace/24-git-identity",
+    "workspace/25-commit-files",
+    "workspace/26-watch-git",
+    "workspace/27-delete-file",
+    "workspace/28-delete-file-owner-only",
 ];
 
 /// Every scenario, from the crate itself. For a server in another repository, whose tests have no checkout of this one.

@@ -5,14 +5,13 @@
 //! cards and helpers it holds (`start_card.rs`, `action_card.rs`, `agent_switch.rs`, `auto_browser.rs`, `cite.rs`),
 //! find's state, rules and query (`find.rs`, `find_query.rs`), the subsession cards (`subsession_card`), and the dock
 //! (`dock.rs`) with its tool requests and their keys, a request for a secret and a queued message being rewritten
-//! (`permission_queue.rs`, `approval_keys.rs`, `secret_card.rs`, `queued_edit.rs`). The view itself is `view.rs`, with
+//! (both in `nexus_desktop_transcript::prompts`, shared with the browser app; `secret_card.rs`, `queued_edit.rs`). The view itself is `view.rs`, with
 //! find's count (`find_count.rs`) and what find opens to show a match (`find_reveal.rs`). The app's
 //! `workspace/code_view.rs` makes the view, draws it and drives it; its files re-export what moved here at the old paths.
 
 pub mod action_card;
 pub mod agent_switch;
 pub mod answer_files;
-pub mod approval_keys;
 pub mod auto_browser;
 pub mod auto_page;
 pub mod cite;
@@ -25,12 +24,12 @@ pub mod find_reveal;
 pub mod implement;
 pub mod jump;
 pub mod nav;
-pub mod permission_queue;
 pub mod prompt_stops;
 pub mod queued_edit;
 pub mod result_bodies;
 pub mod result_source;
-pub mod rows;
+pub use nexus_desktop_transcript::prompts::{keys as approval_keys, queue as permission_queue};
+pub use nexus_desktop_transcript::rows;
 pub mod scrollback;
 pub mod secret_card;
 pub mod sent_images;

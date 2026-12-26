@@ -100,6 +100,7 @@ impl Workspace {
         // Gateway's rows may name the open cloud session's own id (`session_key.rs`), or an ending machine's rows.
         self.cloud_event(crate::session_model::Event::GatewayRows, cx);
         self.roll_up_pulls();
+        self.read_told_session();
         self.probe_controlled_from(cx);
         cx.notify();
     }
@@ -163,6 +164,32 @@ impl Workspace {
         }
     }
 
+    /// Something changed in the store. The engine says a changed session in the list itself a moment later
+    /// (`CodeEvent::SessionList`), so one read answers both. A change of anything else, such as a project, is read when
+    /// the engine says nothing.
+    pub(super) fn refresh_after_engine(&mut self, cx: &mut Context<Self>) {
+        const ENGINE_SAYS_WITHIN: std::time::Duration = std::time::Duration::from_millis(150);
+        let tells = self
+            .runner
+            .as_ref()
+            .is_some_and(|runner| runner.session_logs().tells_sessions());
+        if !tells {
+            self.refresh_code_overview(cx);
+            return;
+        }
+        // The first change sets the time, so a busy session does not put the read off.
+        if self.code_list.waits_for_engine() {
+            return;
+        }
+        let wait = cx.background_executor().timer(ENGINE_SAYS_WITHIN);
+        self.code_list.wait_for_engine(cx.spawn(async move |this, cx| {
+            wait.await;
+            if let Err(error) = this.update(cx, |this, cx| this.refresh_code_overview(cx)) {
+                log::debug!("the window closed before its list was read again: {error}");
+            }
+        }));
+    }
+
     /// All refresh triggers share this worker: open, Stop, agent events, focus and archive navigation.
     pub(super) fn refresh_code_overview(&mut self, cx: &mut Context<Self>) {
         let local_sessions = self.sidebar_session_source();
@@ -193,8 +220,9 @@ impl Workspace {
         // Gateway's sessions are read beside the servers' rows, at most once per READ_EVERY and only with an account:
         // a signed-out window keeps the window for the read it can make. The list never waits for them.
         let tree_gateway = (!only_local).then(|| self.account_gateway()).flatten();
+        let version = self.machine_source.rows_version();
         let tree_read = tree_gateway
-            .filter(|_| self.code_state.gateway_tree.due(std::time::Instant::now()))
+            .filter(|_| self.code_state.gateway_tree.due(std::time::Instant::now(), version))
             .map(|gateway| {
                 let answer = gateway.query(nexus_client::agent_routes::CLOUD_SESSIONS.into());
                 let deadline = cx.background_executor().timer(crate::code::cloud_children::READ_WITHIN);
@@ -206,6 +234,7 @@ impl Workspace {
                 }
             });
         let local_sessions = local_sessions.filter(|_| epoch.is_some());
+        let engine = self.runner.as_ref().map(|runner| runner.session_logs());
         let read = cx.background_executor().spawn(async move {
             let mut opening_error = opening_error;
             let mut reopened = None;
@@ -224,7 +253,7 @@ impl Workspace {
             let local = local.or_else(|| reopened.as_ref().map(CodeStore::reader));
             let (projects, archived, archived_projects, children) = match local {
                 Some(reader) => {
-                    let (projects, archived) = reader.sidebar_overview(local_sessions.as_ref()).await;
+                    let (projects, archived) = reader.sidebar_overview(engine.as_ref(), local_sessions.as_ref()).await;
                     (projects, archived, reader.archived_projects(), reader.cloud_children())
                 }
                 None => match opening_error {
@@ -278,6 +307,7 @@ impl Workspace {
                 // The tree Gateway last answered files the new list too, so a refresh between two reads keeps it.
                 this.code_state.gateway_tree.nest(&mut projects);
                 this.projects = projects;
+                this.just_started_listed();
                 // A subsession that came or went changes its parent's pull requests (`pull_rollup.rs`).
                 this.roll_up_pulls();
                 // A session started from a section's "+" shows there from its first listing (`sidebar_sections.rs`).
@@ -302,6 +332,7 @@ impl Workspace {
                 }
                 // The open session's `updated_at` may have moved (`controlled_from.rs`), and its turn ended
                 // (`plan_probe.rs`).
+                this.read_told_session();
                 this.probe_controlled_from(cx);
                 this.probe_plans_in_view(cx);
                 // A turn that ended with Nexus commands queued runs the first (`slash.rs`).
@@ -406,6 +437,8 @@ impl Workspace {
             .as_deref()
             .is_none_or(|machine| machines.forwards_previews(machine));
         let local = self.code.as_ref().map(CodeStore::reader);
+        // This computer's engine tells what comes next in the session (`session_logs.rs`).
+        let logs = self.runner.as_ref().map(|runner| runner.session_logs());
         let last_seq = view.last_seq;
         let loaded = view.loaded;
         let start = view.start;
@@ -427,6 +460,12 @@ impl Workspace {
                     .transcript(&machine, &id, older)
                     .map(|answer| answer.map(|read| (Some(read), machines.commands(&machine, &id)))),
                 None => local.map(|reader| {
+                    if let Some(logs) = logs {
+                        let seen = (loaded && last_seq > 0).then_some(last_seq);
+                        let read = logs.transcript(&reader, &id, start, older, seen)?;
+                        let commands = read.is_some().then(|| reader.commands(&id)).flatten();
+                        return Ok((read, commands));
+                    }
                     if !older && loaded && last_seq > 0 && !reader.has_events_after(&id, last_seq) {
                         Ok((None, None))
                     } else {
@@ -478,7 +517,10 @@ impl Workspace {
         let mut preview = None;
         match result {
             Some(Ok((Some(read), commands)))
-                if !view.loaded || (read.last, read.start) != (view.last_seq, view.start) =>
+                if !view.loaded
+                    || (read.last, read.start) != (view.last_seq, view.start)
+                    // What waits on Gateway changes with no event (`machines/core_queue.rs`).
+                    || !crate::code::queued(&read.blocks).eq(crate::code::queued(&view.blocks)) =>
             {
                 if local_preview {
                     preview = view

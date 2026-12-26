@@ -8,7 +8,7 @@
 //!   some (the host stopped after a push, or the queue did not read) is marked stale, and the next `recall` puts them
 //!   back on top ([`MemoryQueue::repair`]). No file but the copy holds note text.
 //! - The person's app takes them at its next connect, oldest first (`host_memory_changes`). A change goes only once the
-//!   app said it is done with it.
+//!   app said it is done with it. A change of a session that an app holds waits for that app ([`crate::session_apps`]).
 //! - A change to a note that has a change waiting waits behind it, also while an app is connected: the app does not have
 //!   that note yet, or has an older version of it.
 //! - A retry names its change by the `operationId` its first call carried (D102). While that change waits, the retry
@@ -55,8 +55,18 @@ enum Stale {
     Pending(Vec<nexus_agent_memory::Uuid>),
     /// The copy is the app's alone, or a copy from the app did not finish: every waiting change goes on top.
     All,
-    /// The app sent an empty copy (sharing turned off): every waiting change goes on no notes at all.
-    Withdrawn,
+    /// The app sent an empty copy (sharing turned off): every waiting change goes on no notes at all. It covers the
+    /// copies up to generation `upto` ([`nexus_agent_memory::CopyMark::generation`]), never one the app sent after it
+    /// (#2353). None: every copy, as a mark that does not read or that an older host wrote.
+    Withdrawn {
+        #[serde(default)]
+        upto: Option<u64>,
+    },
+}
+
+impl Stale {
+    /// The strictest mark: a withdrawal of every copy.
+    const WITHDRAWN: Stale = Stale::Withdrawn { upto: None };
 }
 
 pub(crate) const UNKNOWN_RETRY: &str = "The outcome of that change is unknown. Recall to check whether it was saved, then make it again without operationId if needed.";
@@ -241,7 +251,7 @@ impl MemoryQueue {
         let session = tools::Session::on_copy(self.copy.clone(), &folder, agent, thread.to_string());
         let _held = self.hold();
         self.repair();
-        if self.stale() == Some(Stale::Withdrawn) && self.copy.copy_mark().is_some() {
+        if matches!(self.stale(), Some(Stale::Withdrawn { .. })) && self.copy.copy_mark().is_some() {
             return nexus_workbench::memory::recalled(message, Err(WITHDRAWING.to_string()));
         }
         nexus_workbench::memory::recalled(message, session.call("recall", &message["params"]["arguments"]))
@@ -355,21 +365,36 @@ impl MemoryQueue {
     /// waiting changes show again at the next `recall` ([`Self::repair`]).
     pub(crate) fn install(&self, notes: CloudNotes) -> std::io::Result<()> {
         let _held = self.hold();
+        // Read once: the generation and the rebinding below must agree about the mark.
+        let stale = self.stale();
+        // Each copy from the app gets a newer generation than any copy or withdrawal before it.
+        let newest = self.newest_generation(stale.as_ref());
         // A withdrawal is marked before the copy changes: it is repaired from no notes at all, never from what the
-        // machine showed before.
+        // machine showed before. It covers the copies up to `newest` only.
         let withdrawal = notes.notes.is_empty();
-        if withdrawal && let Err(error) = self.mark(&Stale::Withdrawn) {
-            eprintln!("nexus-host: the notes' copy has no stale mark: {error}");
+        // A withdrawal of every copy (an older host's mark, or one that does not read) is first bound to the copies so
+        // far, so it never covers this one. A copy that cannot be published so is not published: the mark would
+        // withdraw it at the next repair.
+        let unbound = matches!(stale, Some(Stale::Withdrawn { upto: None }));
+        if withdrawal || unbound {
+            match self.mark(&Stale::Withdrawn { upto: Some(newest) }) {
+                Err(error) if !withdrawal => return Err(error),
+                Err(error) => eprintln!("nexus-host: the notes' copy has no stale mark: {error}"),
+                Ok(()) => {}
+            }
         }
         match self.queue.changes() {
             Ok(changes) => {
-                self.show(notes, &changes)?;
+                self.copy
+                    .install_copy_as(&notes.with_queued(&changes), newest + 1, false)?;
                 self.clear_stale();
                 Ok(())
             }
             Err(error) => {
                 eprintln!("nexus-host: could not read the note changes that wait for the app: {error}");
-                self.copy.install_copy(&notes)?;
+                // The copy says it is the app's alone: a host that stops before the mark below repairs it all the
+                // same ([`Self::stale`]).
+                self.copy.install_copy_as(&notes, newest + 1, true)?;
                 // Marked only once the copy is the app's alone: a repair puts the waiting changes on top of it, never
                 // on top of a copy that already shows them (#2341).
                 if !withdrawal && let Err(error) = self.mark(&Stale::All) {
@@ -389,8 +414,8 @@ impl MemoryQueue {
         };
         let changes = self.queue.changes();
         let repaired = match (stale, changes) {
-            (Stale::Withdrawn, Ok(changes)) => self.show(CloudNotes::default(), &changes),
-            (Stale::Withdrawn, Err(error)) => self.copy.remove_copy().and(Err(error)),
+            (Stale::Withdrawn { .. }, Ok(changes)) => self.show(CloudNotes::default(), &changes),
+            (Stale::Withdrawn { .. }, Err(error)) => self.copy.remove_copy().and(Err(error)),
             (Stale::All, Ok(changes)) => self.copy.copied_notes().and_then(|notes| self.show(notes, &changes)),
             (Stale::Pending(ids), Ok(changes)) => {
                 let pending: Vec<_> = changes.into_iter().filter(|change| ids.contains(&change.id)).collect();
@@ -404,12 +429,40 @@ impl MemoryQueue {
         }
     }
 
-    /// The copy's stale mark, if any. One that does not read is taken as a withdrawal: the safe side.
+    /// Why the copy may miss waiting changes, if it may: its stale mark, or a copy that is the app's alone
+    /// ([`nexus_agent_memory::CopyMark::app_only`]), which then gets them all. A mark that does not read is taken as a
+    /// withdrawal: the safe side. A withdrawal is not about a copy the app sent after it (#2353).
     fn stale(&self) -> Option<Stale> {
-        match self.disk.read(&self.stale) {
-            Ok(bytes) => Some(serde_json::from_slice(&bytes).unwrap_or(Stale::Withdrawn)),
+        let marked = match self.disk.read(&self.stale) {
+            Ok(bytes) => Some(serde_json::from_slice(&bytes).unwrap_or(Stale::WITHDRAWN)),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(_) => Some(Stale::Withdrawn),
+            Err(_) => Some(Stale::WITHDRAWN),
+        };
+        let app_only = self.copy.copy_mark().is_some_and(|mark| mark.app_only);
+        match marked {
+            Some(Stale::Withdrawn { upto }) if self.withdrawn(upto) => Some(Stale::Withdrawn { upto }),
+            // A copy of the app's alone misses every waiting change, whatever an older mark names.
+            _ if app_only => Some(Stale::All),
+            Some(Stale::Withdrawn { .. }) => None,
+            marked => marked,
+        }
+    }
+
+    /// Whether a withdrawal of the copies up to `upto` covers the copy as it is: no copy, one no newer, or a
+    /// withdrawal of every copy.
+    fn withdrawn(&self, upto: Option<u64>) -> bool {
+        match (upto, self.copy.copy_mark()) {
+            (None, _) | (_, None) => true,
+            (Some(upto), Some(mark)) => mark.generation <= upto,
+        }
+    }
+
+    /// The newest generation a copy or a withdrawal has had on this machine, with the copy's mark `stale`.
+    fn newest_generation(&self, stale: Option<&Stale>) -> u64 {
+        let copy = self.copy.copy_mark().map_or(0, |mark| mark.generation);
+        match stale {
+            Some(Stale::Withdrawn { upto: Some(upto) }) => copy.max(*upto),
+            _ => copy,
         }
     }
 
@@ -428,16 +481,28 @@ impl MemoryQueue {
         }
     }
 
-    /// Removes the change the app is done with, if any, and answers the oldest one left.
-    fn next(&self, done: Option<nexus_agent_memory::Uuid>) -> std::io::Result<Option<QueuedChange>> {
+    /// Removes the change the app is done with, if any, and answers the oldest one left that is the app's: one whose
+    /// session `takes` says it takes. An app is never done with another app's change.
+    fn next(
+        &self,
+        done: Option<nexus_agent_memory::Uuid>,
+        takes: impl Fn(&str) -> bool,
+    ) -> std::io::Result<Option<QueuedChange>> {
         let _held = self.hold();
+        let done = done.filter(|done| {
+            self.queue.changes().is_ok_and(|changes| {
+                changes
+                    .iter()
+                    .any(|change| change.id == *done && takes(&change.session))
+            })
+        });
         if let Some(done) = done {
             self.queue.done(done)?;
             if let Err(error) = self.prune() {
                 eprintln!("nexus-host: the record of a change the app took stays until the next write: {error}");
             }
         }
-        Ok(self.queue.changes()?.into_iter().next())
+        Ok(self.queue.changes()?.into_iter().find(|change| takes(&change.session)))
     }
 }
 
@@ -481,6 +546,9 @@ fn digest(arguments: &Value) -> String {
 struct Taken {
     #[serde(default)]
     done: Option<nexus_agent_memory::Uuid>,
+    /// The app that asks, as its connection named it ([`crate::server`]). None: an app that named none.
+    #[serde(default)]
+    app: Option<String>,
 }
 
 impl Server {
@@ -501,7 +569,9 @@ impl Server {
             .and_then(|relay| relay.memory_queue().map(|queue| (relay, queue)))
             .ok_or("This Nexus host keeps no note changes.")?;
         let taken: Taken = serde_json::from_value(args).map_err(|error| format!("Not a note change: {error}."))?;
-        let next = nexus_task::spawn_blocking(move || queue.next(taken.done))
+        let apps = self.hub.session_apps.clone();
+        let takes = move |session: &str| apps.takes(taken.app.as_deref(), session);
+        let next = nexus_task::spawn_blocking(move || queue.next(taken.done, takes))
             .await
             .map_err(|error| format!("Reading the note changes stopped: {error}"))?
             .map_err(|error| format!("Could not read the note changes: {error}"))?;

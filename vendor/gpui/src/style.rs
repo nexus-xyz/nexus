@@ -510,7 +510,12 @@ impl TextStyle {
     pub fn highlight(mut self, style: impl Into<HighlightStyle>) -> Self {
         let style = style.into();
         if let Some(weight) = style.font_weight {
-            self.font_weight = weight;
+            // Nexus: a bold range draws at 600. GPUI Kit's Markdown asks for 700 and has no setting for it.
+            self.font_weight = if weight == FontWeight::BOLD {
+                FontWeight::SEMIBOLD
+            } else {
+                weight
+            };
         }
         if let Some(style) = style.font_style {
             self.font_style = style;

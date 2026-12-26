@@ -1,0 +1,26 @@
+{
+  "name": "list-folders",
+  "about": "The person looks through the folders of the engine's computer for one to add as a project. A folder that is a project says which one. The home folder is ~ or an empty path. A path that is not a full path, or is no folder, gets invalid_request with path in param.",
+  "covers": ["projects", "errors"],
+  "needs": ["ownComputer"],
+  "steps": [
+    {"send": {"hello": {"protocol": 2, "token": "$var:token", "client": {"name": "conformance", "version": "1"}}}},
+    {"expect": {"hello": {"protocol": 2}}},
+    {"send": {"id": 1, "call": "listFolders", "args": {"path": "$var:folder"}}},
+    {"expect": {"id": 1, "ok": {"path": "$var:folder", "branch": "$absent", "project": "$absent", "folders": [], "truncated": "$absent"}}},
+    {"send": {"id": 2, "call": "addProject", "args": {"folder": "$var:folder", "picked": true, "idempotencyKey": "k-1"}}},
+    {"expect": {"id": 2, "ok": {"project": {"id": "$save:project"}}}},
+    {"send": {"id": 3, "call": "listFolders", "args": {"path": "$var:folder"}}},
+    {"expect": {"id": 3, "ok": {"path": "$var:folder", "project": "$var:project", "folders": []}}},
+    {"send": {"id": 4, "call": "listFolders", "args": {"path": "~"}}},
+    {"expect": {"id": 4, "ok": {"path": "$save:home", "truncated": "$absent"}}},
+    {"send": {"id": 5, "call": "listFolders", "args": {"path": ""}}},
+    {"expect": {"id": 5, "ok": {"path": "$var:home"}}},
+    {"send": {"id": 6, "call": "listFolders", "args": {"path": "/no/such/folder"}}},
+    {"expect": {"id": 6, "error": {"type": "invalid_request_error", "code": "invalid_request", "param": "path"}}},
+    {"send": {"id": 7, "call": "listFolders", "args": {"path": "website"}}},
+    {"expect": {"id": 7, "error": {"type": "invalid_request_error", "code": "invalid_request", "param": "path"}}},
+    {"send": {"id": 8, "call": "listFolders", "args": {}}},
+    {"expect": {"id": 8, "error": {"type": "invalid_request_error", "code": "invalid_request", "param": "path"}}}
+  ]
+}

@@ -11,6 +11,7 @@ mod save;
 pub use save::SaveReview;
 
 /// An untrusted portable profile that passed validation. Keep it out of agent responses and logs.
+#[derive(Clone)]
 pub struct Proposal {
     profile: Profile,
     digest: [u8; 32],
@@ -64,6 +65,8 @@ impl OwnerEpoch {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SubmitError {
     Unavailable,
+    /// Someone else reads or changes the queue at this moment. The proposal is not refused.
+    Busy,
     Conflict,
     Duplicate,
     Declined,
@@ -76,7 +79,7 @@ use queue::Generation;
 pub(super) use queue::Reservation;
 pub use queue::{Proposals, ReviewReservation, SaveError, Ticket};
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 use queue::MAX_DECISIONS_PER_EPOCH;
 
 fn resolve(profile: &Profile) -> Result<Declaration, &'static str> {

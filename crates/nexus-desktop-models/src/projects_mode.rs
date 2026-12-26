@@ -143,6 +143,12 @@ impl ProjectsMode {
         }
     }
 
+    /// Read the list again now: something it shows changed elsewhere, such as a setup step. A read on its way may have
+    /// started before the change, so this one replaces it.
+    pub fn reread(&mut self, gateway: Option<Rc<dyn ProjectsGateway>>, cx: &mut Context<Self>) {
+        self.start_probe(gateway, cx);
+    }
+
     /// One read of `GET /v1/projects`: it decides the mode and, in Gateway mode, is the list.
     fn start_probe(&mut self, gateway: Option<Rc<dyn ProjectsGateway>>, cx: &mut Context<Self>) {
         self.gateway = gateway;

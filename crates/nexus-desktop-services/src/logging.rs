@@ -1,5 +1,6 @@
 //! The app's log lines on stderr, at the level `NEXUS_LOG` sets, as the Gateway's. GPUI and most of the
 //! crates under it log through `log`, so a small `log` logger here shows their lines too, with no new dependency.
+//! The app's own process also keeps them in a file ([`to_file`], `log_file.rs`): a GUI build's stderr goes nowhere.
 //!
 //! `NEXUS_LOG` takes the Gateway's filter: a default level and `target=level` directives, comma-separated, such as
 //! `info,nexus_desktop_gpui=debug`. A target matches every target that starts with it, and the longest match wins.
@@ -7,8 +8,13 @@
 //! warning. Each line is the time, the level, the target and the message, as the Gateway's text lines.
 
 use std::io::Write as _;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
+
+use crate::log_file::LogFile;
+
+/// The app's own process keeps its lines on disk too ([`to_file`]); helper processes log to stderr only.
+static FILE: OnceLock<Mutex<LogFile>> = OnceLock::new();
 
 use log::{LevelFilter, Log, Metadata, Record};
 
@@ -124,10 +130,32 @@ impl Log for Logger {
         );
         // One write per line, so threads' lines do not mix. A closed stderr (a Windows GUI build) drops it.
         let _ = std::io::stderr().lock().write_all(line.as_bytes());
+        if let Some(file) = FILE.get() {
+            file.lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .write(&line);
+        }
     }
 
     fn flush(&self) {
         let _ = std::io::stderr().flush();
+        if let Some(file) = FILE.get() {
+            file.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).flush();
+        }
+    }
+}
+
+/// In the app's own process, after the helper processes stop in `main`: its log lines also go to `desktop.log` in
+/// `dir`. A folder that cannot be written keeps the lines on stderr only, and the app runs on.
+pub fn to_file(dir: &std::path::Path) {
+    match LogFile::open(dir, crate::log_file::MAX_BYTES) {
+        Ok(file) => {
+            let shown = crate::paths::shown(file.path());
+            if FILE.set(Mutex::new(file)).is_ok() {
+                log::info!("log file: {shown}");
+            }
+        }
+        Err(error) => log::warn!("no log file in {}: {error}", crate::paths::shown(dir)),
     }
 }
 

@@ -76,11 +76,13 @@ fn thread_refused(what: &str, error: String) -> WbEvent {
                    send your message again. Or fork this session to keep working in Nexus."
                 .into(),
             detail: Some(error),
+            code: None,
         }
     } else {
         WbEvent::Error {
             text: format!("Codex could not {what}: {error}"),
             detail: None,
+            code: None,
         }
     }
 }
@@ -938,12 +940,9 @@ impl Driver {
                 // The files are back either way; the conversation going on with more than the files is said, not fatal.
                 let mut out: Vec<Out> = error
                     .map(|error| {
-                        Out::Event(WbEvent::Notice {
-                            kind: None,
-                            text: format!(
-                                "Codex could not forget the reverted turns ({error}), so it may still refer to them."
-                            ),
-                        })
+                        Out::Event(WbEvent::notice(format!(
+                            "Codex could not forget the reverted turns ({error}), so it may still refer to them."
+                        )))
                     })
                     .into_iter()
                     .collect();
@@ -1234,6 +1233,15 @@ impl Driver {
         {
             return vec![Out::Observe(json!({"mcpUpdate": params}))];
         }
+        // The warning has no code. The same method also says that Codex uses its own copy of bubblewrap, which works.
+        if method == "configWarning"
+            && params
+                .get("summary")
+                .and_then(Value::as_str)
+                .is_some_and(|summary| summary.contains("user namespaces"))
+        {
+            return vec![Out::OwnSandboxOff];
+        }
         if method == "skills/changed" {
             return vec![Out::Observe(json!({"skills":Value::Null}))];
         }
@@ -1385,13 +1393,23 @@ impl Driver {
             }
         };
         let command = matches!(&kind, ApprovalKind::Command(_));
-        let (tool, input) = self.tools.get(&item).cloned().unwrap_or_else(|| {
+        let (tool, mut input) = self.tools.get(&item).cloned().unwrap_or_else(|| {
             if command {
                 ("Bash".into(), json!({"command": text(params.get("command"))}))
             } else {
                 ("Edit".into(), json!({}))
             }
         });
+        if command {
+            if let Some(cwd) = params["cwd"].as_str().filter(|cwd| !cwd.is_empty()) {
+                input["cwd"] = json!(cwd);
+            }
+            for key in ["environmentId", "additionalPermissions"] {
+                if let Some(value) = params.get(key).filter(|value| !value.is_null()) {
+                    input[key] = value.clone();
+                }
+            }
+        }
         // An edit whose files Codex never named (no `item/started` seen for it, as for a sub-agent whose start was
         // missed): the card can show no path or diff, so it is allowed once at most, never for the whole session.
         let blind = !command && input.get("file_path").and_then(Value::as_str).is_none_or(str::is_empty);
@@ -1417,6 +1435,7 @@ impl Driver {
                 suggestions(command, params)
             },
             parent,
+            feature: None,
         })]
     }
 
@@ -1438,6 +1457,7 @@ impl Driver {
             description: Some(ask.message).filter(|message| !message.is_empty()),
             suggestions: ask.suggestions,
             parent,
+            feature: None,
         })]
     }
 
@@ -1468,6 +1488,7 @@ impl Driver {
             description: None,
             suggestions: vec![],
             parent,
+            feature: None,
         })]
     }
 }
@@ -2099,6 +2120,17 @@ mod tests {
         lines.iter().flat_map(|line| codex.read(&line.to_string())).collect()
     }
 
+    #[test]
+    fn only_the_warning_that_its_sandbox_cannot_start_says_so() {
+        let warning =
+            |summary: &str| json!({"method": "configWarning", "params": {"summary": summary, "details": null}});
+        let mut c = codex(false);
+        let blocked = "Codex's Linux sandbox uses bubblewrap and needs access to create user namespaces.";
+        assert_eq!(lines(&mut c, &[warning(blocked)]), [Out::OwnSandboxOff]);
+        let own_copy = "Codex could not find bubblewrap on PATH and uses its own copy.";
+        assert!(!lines(&mut c, &[warning(own_copy)]).contains(&Out::OwnSandboxOff));
+    }
+
     /// The lines an `Out::Reply` list writes, parsed.
     fn written(out: &[Out]) -> Vec<Value> {
         out.iter()
@@ -2375,7 +2407,7 @@ mod tests {
                 json!({"method":"turn/started","params":{"threadId":"thr_1","turn":{"id":"turn_1","status":"inProgress"}}}),
                 json!({"method":"item/started","params":{"item":{"type":"userMessage","id":"u1","content":[]},"threadId":"thr_1","turnId":"turn_1"}}),
                 json!({"method":"item/started","params":{"item":{"type":"commandExecution","id":"exec-1","command":"/bin/zsh -lc 'echo hi > hi.txt'","cwd":"/r","status":"inProgress","commandActions":[{"type":"unknown","command":"echo hi > hi.txt"}],"aggregatedOutput":null,"exitCode":null},"threadId":"thr_1","turnId":"turn_1"}}),
-                json!({"method":"item/commandExecution/requestApproval","id":0,"params":{"kind":"command","threadId":"thr_1","turnId":"turn_1","itemId":"exec-1","command":"/bin/zsh -lc 'echo hi > hi.txt'","cwd":"/r","proposedExecpolicyAmendment":["/bin/zsh","-lc","echo hi > hi.txt"],"availableDecisions":["accept",{"acceptWithExecpolicyAmendment":{"execpolicy_amendment":["/bin/zsh","-lc","echo hi > hi.txt"]}},"cancel"]}}),
+                json!({"method":"item/commandExecution/requestApproval","id":0,"params":{"kind":"command","threadId":"thr_1","turnId":"turn_1","itemId":"exec-1","command":"/bin/zsh -lc 'echo hi > hi.txt'","cwd":"/other/repo","proposedExecpolicyAmendment":["/bin/zsh","-lc","echo hi > hi.txt"],"availableDecisions":["accept",{"acceptWithExecpolicyAmendment":{"execpolicy_amendment":["/bin/zsh","-lc","echo hi > hi.txt"]}},"cancel"]}}),
             ],
         );
         assert_eq!(out[0], Out::Cursor("turn_1".into()));
@@ -2385,7 +2417,7 @@ mod tests {
             Out::Event(WbEvent::Tool {
                 id: "exec-1".into(),
                 name: "Bash".into(),
-                input: json!({"command": "echo hi > hi.txt"}),
+                input: json!({"command": "echo hi > hi.txt", "cwd": "/r"}),
                 parent: None
             })
         );
@@ -2405,7 +2437,7 @@ mod tests {
         // The session's own thread asks: no sub-agent.
         assert_eq!(parent, &None);
         assert_eq!(tool_use_id.as_deref(), Some("exec-1"));
-        assert_eq!(input, &json!({"command": "echo hi > hi.txt"}));
+        assert_eq!(input, &json!({"command": "echo hi > hi.txt", "cwd": "/other/repo"}));
         let labels: Vec<&str> = suggestions.iter().map(|s| s.label.as_str()).collect();
         assert_eq!(labels, ["Always allow echo hi > hi.txt from now on"]);
 
@@ -3021,7 +3053,7 @@ mod tests {
             &[json!({"id":2,"error":{"code":-32600,"message":"thread thr_1 already has an active writer"}})],
         );
         assert!(
-            matches!(out.as_slice(), [Out::Event(WbEvent::Error { text, detail: Some(detail) }), Out::Close]
+            matches!(out.as_slice(), [Out::Event(WbEvent::Error { text, detail: Some(detail), .. }), Out::Close]
                 if text.contains("open in another Codex app") && text.contains("fork") && detail.contains("active writer")),
             "{out:?}"
         );
@@ -3145,6 +3177,39 @@ mod tests {
             [json!({"id":7,"result":{"answers":{"usage":{"answers":["Every turn"]}}}})]
         );
         assert!(c.approvals.is_empty());
+    }
+
+    /// Codex reads each answer by the question's id, as a list. An answer under the question's text is lost on it.
+    #[test]
+    fn a_question_card_answers_each_question_by_its_id() {
+        let told = |given: Option<Value>| {
+            let mut c = codex(false);
+            running(&mut c);
+            let mut request = question_request(true);
+            let more = json!({"id": "colours", "header": "Colours", "question": "Which colours?", "options": []});
+            request["params"]["questions"]
+                .as_array_mut()
+                .expect("questions")
+                .push(more);
+            let out = lines(&mut c, &[request]);
+            let [Out::Event(WbEvent::Approval { request_id, input, .. })] = out.as_slice() else {
+                panic!("a question: {out:?}");
+            };
+            let given = given.map(|given| serde_json::from_value(given).expect("answers"));
+            let answers = crate::session_commands::answers(input, given.as_ref(), "Every turn");
+            let say = Say::Allow {
+                request_id: request_id.clone(),
+                input: input.clone(),
+                answers: Some(answers),
+                remember: None,
+            };
+            written(&c.say(say))[0]["result"]["answers"].clone()
+        };
+        let all = json!({"usage": {"answers": ["Every turn"]}, "colours": {"answers": ["Every turn"]}});
+        assert_eq!(told(None), all, "one text for all");
+        let given = json!({"usage": ["Every turn"], "colours": ["Red", "Blue"]});
+        let each = json!({"usage": {"answers": ["Every turn"]}, "colours": {"answers": ["Red", "Blue"]}});
+        assert_eq!(told(Some(given)), each);
     }
 
     #[test]

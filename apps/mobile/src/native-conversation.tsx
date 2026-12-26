@@ -38,6 +38,7 @@ import { hiddenBy } from "@/hidden-authors";
 import { HiddenNotice } from "@/hidden-notice";
 import { sessionReportTarget, threadHideTarget, threadKeys, type SessionAuthor } from "@/team-sessions";
 import { useHiddenAuthors } from "@/use-hidden-authors";
+import { usePushAsk } from "@/use-push";
 import { EdgeFade } from "@/top-bar";
 import { useKeysMove } from "@/end-to-end-org";
 
@@ -55,6 +56,8 @@ export function NativeConversation({ threadId }: { threadId: string }) {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
   const navigation = useNavigation();
+  // A computer's session keeps going while the phone is locked: the place to ask, once, for push.
+  usePushAsk();
   const [details, setDetails] = useState<SessionSettingsPage | null>(null);
   const savedView = useStored<TranscriptView>("choice", `transcript-view:${threadId}`);
   const [transcriptView, setTranscriptView] = useState<TranscriptView>(() => TRANSCRIPT_VIEWS.find(({ id }) => id === savedView.load())?.id ?? "normal");
@@ -263,7 +266,7 @@ export function NativeConversation({ threadId }: { threadId: string }) {
         <View style={styles.dock} pointerEvents="box-none" onLayout={(e) => setDock(e.nativeEvent.layout.height)}>
           {/* The activity and receipt lines sit over the transcript too: the screen fades in behind the whole dock. */}
           <EdgeFade color={theme.screen} edge="bottom" style={[StyleSheet.absoluteFill, { top: -20 }]} />
-          <CodeControls key={threadId} core={core} threadId={threadId} computerId={computerId || undefined} linkNote={linkNote} reader={steerReader} events={timeline.events} running={running}
+          <CodeControls key={threadId} core={core} threadId={threadId} agent={view.thread?.agent ?? undefined} computerId={computerId || undefined} linkNote={linkNote} reader={steerReader} events={timeline.events} running={running}
             unlocked={steerable} checkingKey={view.keyHeld === undefined && !view.linked} unconfirmed={unconfirmed} bottom={insets.bottom} settings={composerSettings} startedAt={startedAt} />
         </View>
       ) : null}

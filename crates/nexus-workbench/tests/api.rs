@@ -166,14 +166,18 @@ async fn concurrent_catalog_refreshes_share_discovery_and_leave_sessions_alone()
     assert_eq!(a.expect("first catalog"), b.expect("shared catalog"));
     let overview = s.api.overview().await.expect("overview");
     assert!(overview.projects.is_empty() && overview.threads.is_empty());
-    // All three reads refresh agent status and share the successful model discovery.
+    // All three reads refresh status for agents with discovery and share the successful model reads.
+    let readable = SessionAgent::ALL
+        .into_iter()
+        .filter(|agent| nexus_workbench::harness::harness(*agent).reads_model_catalog())
+        .collect::<Vec<_>>();
     assert_eq!(
         s.machine.calls.load(std::sync::atomic::Ordering::SeqCst),
-        3 * SessionAgent::ALL.len()
+        3 * readable.len()
     );
     assert_eq!(
         s.machine.discoveries.load(std::sync::atomic::Ordering::SeqCst),
-        SessionAgent::ALL.len() - 1
+        readable.into_iter().filter(|agent| agent.coding().is_some()).count()
     );
 }
 
@@ -233,6 +237,12 @@ impl Machine for SlowDiscovery {
                 SessionAgent::Opencode => Some(one_model("opencode-model")),
                 #[cfg(feature = "grok")]
                 SessionAgent::Grok => Some(one_model("grok-model")),
+                #[cfg(feature = "copilot")]
+                SessionAgent::Copilot => Some(one_model("copilot-model")),
+                #[cfg(feature = "vibe")]
+                SessionAgent::Vibe => Some(one_model("vibe-model")),
+                #[cfg(feature = "muse")]
+                SessionAgent::Muse => panic!("unavailable agent reached model discovery"),
                 SessionAgent::Claude => Some(one_model("claude-model")),
                 SessionAgent::Nexus | SessionAgent::Acp => None,
             })
@@ -284,6 +294,21 @@ async fn slow_discovery_does_not_hold_back_fast_agents_models() {
         Some(vec!["gemini-9-pro".to_string()])
     );
     assert_eq!(models_of(&all, SessionAgent::Codex), Some(vec!["gpt-9".to_string()]));
+    #[cfg(feature = "copilot")]
+    assert_eq!(
+        models_of(&all, SessionAgent::Copilot),
+        Some(vec!["copilot-model".to_string()])
+    );
+    for agent in SessionAgent::ALL.into_iter().filter(|agent| agent.as_str() == "muse") {
+        let row = all
+            .iter()
+            .find(|info| info.agent == agent)
+            .expect("unavailable agent row");
+        assert!(
+            row.path.is_none() && row.models.is_none() && row.problem.is_none(),
+            "{row:?}"
+        );
+    }
     // The cache answers the next read with one list, and `agent_models` with the same catalog.
     let mut cached = 0;
     let again = api.agent_models_each(|_| cached += 1).await.expect("cached");
@@ -683,6 +708,45 @@ async fn a_message_sent_again_with_its_id_reaches_the_agent_once() {
     let _ = std::fs::remove_dir_all(s.root);
 }
 
+/// Nexus and an app that tell the agent the same news use one key, and the agent hears it once.
+#[tokio::test]
+async fn a_queued_message_and_an_apps_message_with_one_key_are_one() {
+    let s = setup("queue-once");
+    let project = call(&s.api, "wb_project_add", json!({ "path": s.repo })).await;
+    let created = call(
+        &s.api,
+        "wb_thread_create",
+        json!({
+            "projectId": project["id"], "agent": "claude", "model": null, "permissionMode": "default",
+            "effort": null, "via": "nexus", "text": "Hello", "images": [], "worktree": null
+        }),
+    )
+    .await;
+    let id = created["id"].as_str().unwrap_or_default().to_string();
+    wait_for(&s.api, &id, |events| turn_ends(events).len() == 1).await;
+    let wb = s.api.workbench();
+    let since = nexus_workbench::now_ms();
+    let app = |text: &str, key: &str| {
+        serde_json::from_value(json!({ "session": id, "text": text, "idempotencyKey": key })).expect("args")
+    };
+
+    wb.queue_once(&id, "From Nexus", "one\nkey").await.expect("queued");
+    s.api
+        .send_session_message(&app("From the app", "one\nkey"))
+        .await
+        .expect("answered");
+    s.api
+        .send_session_message(&app("The app first", "another"))
+        .await
+        .expect("sent");
+    wb.queue_once(&id, "Nexus second", "another").await.expect("answered");
+
+    let wrote = wb.person_wrote_since(&id, since).expect("read");
+    assert_eq!(wrote, ["From Nexus", "The app first"]);
+    wb.shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
+}
+
 /// Create, approve, send, interrupt and the session's events, all through `Api::call`.
 #[tokio::test]
 async fn drives_a_session_through_the_shared_commands() {
@@ -862,6 +926,12 @@ async fn overview_answers_as_the_code_page_reads_it() {
         json!({ "agent": "opencode", "path": null, "version": null }),
         #[cfg(feature = "grok")]
         json!({ "agent": "grok", "path": null, "version": null }),
+        #[cfg(feature = "copilot")]
+        json!({ "agent": "copilot", "path": null, "version": null }),
+        #[cfg(feature = "vibe")]
+        json!({ "agent": "vibe", "path": null, "version": null }),
+        #[cfg(feature = "muse")]
+        json!({ "agent": "muse", "path": null, "version": null }),
     ];
     assert_eq!(
         overview,
@@ -872,7 +942,7 @@ async fn overview_answers_as_the_code_page_reads_it() {
             "persistent": true,
             "agentSubscriptions": true,
             "executionIdentities": [],
-            "features": ["orchestration", "session-commands", "session-connection", "code-skills", "code-skills-mcp", "orchestration-controls", "session-start-choice", "session-start-place", "project-clone", "project-dirs", "folder-setup-run", "diff-sources", "project-files", "file-previews", "file-preview-pieces", "file-write", "inline-media", "project-pin-archive", "side-chats", "side-chats-read-only", "move-to-worktree", "send-once"],
+            "features": ["orchestration", "session-commands", "session-connection", "code-skills", "code-skills-mcp", "orchestration-controls", "session-start-choice", "session-start-place", "project-clone", "project-dirs", "folder-setup-run", "diff-sources", "commit-files", "project-files", "file-previews", "file-preview-pieces", "file-write", "inline-media", "project-pin-archive", "side-chats", "side-chats-read-only", "move-to-worktree", "send-once"],
             // The fixture's Sandbox switch is off, and no agy has run.
             "runFacts": { "sandbox": false, "autoOffered": null },
         })
@@ -881,6 +951,24 @@ async fn overview_answers_as_the_code_page_reads_it() {
     let default = call(&s.api, "wb_project_default", Value::Null).await;
     assert_eq!(default["name"], "nexus");
     assert!(s.root.join("home/nexus").is_dir());
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// The outside tools list the sessions often, so the short answer starts no agent. It says the same as the whole one.
+#[tokio::test]
+async fn the_overview_of_the_sessions_only_starts_no_agent() {
+    let s = setup("overview-sessions");
+    call(&s.api, "wb_project_add", json!({ "path": s.repo })).await;
+    let short = call(&s.api, "wb_overview", json!({ "sessionsOnly": true })).await;
+    assert_eq!(s.machine.calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+    let whole = call(&s.api, "wb_overview", json!({})).await;
+    let mut said = keys(&short);
+    said.sort_unstable();
+    assert_eq!(said, ["projects", "runFacts", "threads"]);
+    assert_eq!(short["projects"].as_array().map(Vec::len), Some(1));
+    for key in keys(&short) {
+        assert_eq!(short[key], whole[key], "{key}");
+    }
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
@@ -1219,6 +1307,7 @@ fn every_agent_tree_field_is_in_the_contract() {
             description: None,
             suggestions: vec![],
             parent: parent.clone(),
+            feature: Some("secret-vault".into()),
         },
         WbEvent::Usage {
             model: "m".into(),
@@ -1337,6 +1426,7 @@ async fn every_shared_command_takes_the_contracts_arguments() {
             "wb_controller_answer",
             json!({ "deviceId": "device", "answer": "decline" }),
         ),
+        ("wb_remote_control_ask_dismiss", json!({ "deviceId": "device" })),
         ("wb_remote_control_sign_out", json!({})),
         ("wb_control_recent", json!({ "threadId": t })),
         ("wb_overview", json!({})),
@@ -1364,6 +1454,7 @@ async fn every_shared_command_takes_the_contracts_arguments() {
             json!({ "gateway": "g", "links": [{ "gatewayProjectId": "gp", "repoKey": "github.com/acme/web",
                     "localProjectId": p, "manual": false, "linkedAt": 1 }] }),
         ),
+        ("wb_project_links_revoke", json!({ "token": "t1" })),
         ("wb_session_start_preference", json!({ "projectId": p })),
         ("wb_session_start_overrides", json!({ "clear": false })),
         ("wb_project_orchestration_set", json!({ "projectId": p, "on": true })),
@@ -1422,6 +1513,7 @@ async fn every_shared_command_takes_the_contracts_arguments() {
                     "maxRunsPerDay": 4, "catchUp": false } }),
         ),
         ("wb_schedule_delete", json!({ "scheduleId": "s_none" })),
+        ("wb_schedule_pause", json!({ "scheduleId": "s_none" })),
         ("wb_schedule_run", json!({ "scheduleId": "s_none" })),
         ("wb_schedule_webhook", json!({ "scheduleId": "s_none", "on": false })),
         (
@@ -1432,6 +1524,10 @@ async fn every_shared_command_takes_the_contracts_arguments() {
         ),
         ("wb_pull_requests", json!({ "projectId": p })),
         ("wb_worktree_bases", json!({ "projectId": p })),
+        (
+            "wb_start_resolve",
+            json!({ "intent": { "project": p, "text": "" }, "person": { "picks": { "agent": "claude" } } }),
+        ),
         ("wb_files", json!({ "threadId": t })),
         ("wb_files", json!({ "projectId": p })),
         ("wb_file_preview", json!({ "threadId": t, "path": "src/main.rs" })),
@@ -1740,18 +1836,21 @@ async fn schedules_are_kept_over_the_wire() {
             "maxRunsPerDay",
             "model",
             "nextRunAt",
+            "overlap",
             "permissionMode",
             "projectId",
             "prompt",
             "runs",
             "runsOnDay",
             "title",
+            "turnedOn",
             "via",
             "webhook",
             "when",
             "worktree"
         ]
     );
+    assert_eq!(saved["turnedOn"]["from"], "settings");
     let changed = call(
         &s.api,
         "wb_schedule_save",
@@ -2079,6 +2178,182 @@ async fn a_cloned_repository_opens_as_a_project() {
     let again = s.api.call("wb_project_clone", args).await.err().unwrap_or_default();
     assert!(again.contains("already exists"), "{again}");
     assert!(dest.join(".git").is_dir());
+    s.api.workbench().shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// `wb_start_resolve` reads the machine, the project's folder and its settings, and starts nothing.
+#[tokio::test]
+async fn a_start_resolves_from_the_project_and_names_what_it_refuses() {
+    let s = setup("start-resolve");
+    let git = |args: &[&str]| {
+        let out = nexus_workbench::process::command("git")
+            .arg("-C")
+            .arg(&s.repo)
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .output()
+            .expect("git runs");
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    };
+    git(&["init", "--quiet", "--initial-branch", "main"]);
+    git(&["commit", "--quiet", "--allow-empty", "-m", "one"]);
+    let project = call(&s.api, "wb_project_add", json!({ "path": s.repo })).await;
+    let id = &project["id"];
+    let defaults = json!({ "projectId": id, "defaults": { "mode": "plan" } });
+    call(&s.api, "wb_project_defaults_set", defaults).await;
+
+    let args = json!({
+        "intent": { "project": id, "text": "hi", "worktree": true },
+        "person": { "picks": { "mode": "acceptEdits", "models": { "claude": { "model": "opus" } } } },
+    });
+    let start = call(&s.api, "wb_start_resolve", args).await["start"].take();
+    assert_eq!(
+        start["where"],
+        json!({ "value": { "kind": "local" }, "from": "default" })
+    );
+    assert_eq!(start["mode"], json!({ "value": "plan", "from": "project" }));
+    assert_eq!(start["model"], json!({ "value": "opus", "from": "person" }));
+    assert_eq!(start["worktree"], json!({ "value": true, "from": "asked" }));
+    assert_eq!(start["base"]["value"], "main");
+
+    // This machine has no Codex.
+    let args = json!({ "intent": { "project": id, "text": "hi", "agent": "codex" } });
+    let refused = call(&s.api, "wb_start_resolve", args).await["refused"].take();
+    assert_eq!(refused["code"], "start_refused");
+    assert_eq!(refused["param"], "agent");
+    assert!(s.api.workbench().threads().expect("sessions").is_empty());
+    s.api.workbench().shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// A session with no project works in a folder that the engine makes, and no app sees that folder as a project. A
+/// person's own repository with the folder's name is left alone.
+#[tokio::test]
+async fn a_session_starts_with_no_project() {
+    use nexus_protocol::args::WatchSessionsArgs;
+    use nexus_protocol::start::{CreateSessionArgs, StartIntent};
+    use nexus_workbench::start_resolver::NotStarted;
+
+    let s = setup("start-no-project");
+    let intent = |asks: Value| {
+        let mut intent = json!({ "text": "Plan the trip" });
+        for (name, ask) in asks.as_object().expect("fields") {
+            intent[name] = ask.clone();
+        }
+        intent
+    };
+    let resolve = async |asks: Value| {
+        let intent: StartIntent = serde_json::from_value(intent(asks)).expect("an intent");
+        s.api.resolve_session_start(&intent).await
+    };
+    let shown = resolve(json!({})).await.expect("resolved");
+    assert_eq!((shown.start.worktree.value, shown.choices.base.len()), (false, 0));
+    assert!(!s.root.join("home/nexus").exists(), "a preview makes nothing");
+    let refused = resolve(json!({ "worktree": true })).await.expect_err("no repository");
+    let NotStarted::Refused(refused) = refused else {
+        panic!("{refused:?}");
+    };
+    assert_eq!(refused.param.as_deref(), Some("worktree"));
+
+    let create = async |key: &str| {
+        let args = intent(json!({ "idempotencyKey": key }));
+        let args: CreateSessionArgs = serde_json::from_value(args).expect("arguments");
+        s.api.create_session(args).await.expect("started").session
+    };
+    let first = create("k-1").await;
+    assert!(s.root.join("home/nexus").is_dir());
+    let place = serde_json::from_value(json!({ "kind": "local" })).expect("a place");
+    let project_of = |session: &str| {
+        let row = s
+            .api
+            .workbench()
+            .session_now(session, &place)
+            .expect("read")
+            .expect("a session")
+            .row;
+        row.project
+    };
+    assert_eq!(project_of(&first), None);
+    let rows = s
+        .api
+        .workbench()
+        .every_session_row(&WatchSessionsArgs::default(), &place, Vec::new())
+        .expect("rows");
+    assert_eq!(rows.iter().map(|row| &row.project).collect::<Vec<_>>(), [&None]);
+    assert!(s.api.workbench().listed_projects().expect("projects").is_empty());
+
+    // The person's own repository is there now.
+    let config = s.root.join("home/nexus/.git/config");
+    std::fs::create_dir_all(config.parent().expect("a folder")).expect("a folder");
+    std::fs::write(config.with_file_name("HEAD"), "ref: refs/heads/main\n").expect("a file");
+    std::fs::write(config, "[remote \"origin\"]\n\turl = git@github.com:acme/nexus.git\n").expect("a file");
+    let listed = s.api.workbench().listed_projects().expect("projects");
+    assert_eq!(listed[0].repositories, ["github.com/acme/nexus"]);
+    let second = create("k-2").await;
+    assert_eq!(project_of(&second), None);
+    assert!(s.root.join("home/nexus-sessions").is_dir());
+    assert_eq!(project_of(&first).as_ref(), Some(&listed[0].id));
+    s.api.workbench().shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// The protocol's `createSession` starts what `resolveSessionStart` shows, with a file sent before the session existed.
+#[tokio::test]
+async fn a_session_starts_as_its_preview_says_and_once_for_its_key() {
+    use nexus_protocol::args::UploadAttachmentArgs;
+    use nexus_protocol::start::{CreateSessionArgs, StartIntent};
+    use nexus_workbench::start_resolver::NotStarted;
+
+    let s = setup("start-create");
+    let project = call(&s.api, "wb_project_add", json!({ "path": s.repo })).await;
+    let upload: UploadAttachmentArgs = serde_json::from_value(json!({
+        "upload": "u-1", "name": "notes.txt", "mediaType": "text/plain", "data": "bm90ZXM=", "done": true,
+        "idempotencyKey": "u-1-1",
+    }))
+    .expect("an upload");
+    let notes = s.api.upload_attachment(upload).await.expect("sent").expect("its id");
+    let intent = json!({ "project": project["id"], "text": "Read it", "mode": "plan", "attachments": [notes] });
+    let shown: StartIntent = serde_json::from_value(intent.clone()).expect("an intent");
+    let preview = s.api.resolve_session_start(&shown).await.expect("resolved");
+    let (shown, account) = (preview.start, preview.account.expect("an account"));
+
+    // The person saw the start of one organization, and another one is signed in when they send.
+    s.api.workbench().set_scope("gw|other");
+    let mut args = intent.clone();
+    args["account"] = account.clone().into();
+    args["idempotencyKey"] = "k-0".into();
+    let args: CreateSessionArgs = serde_json::from_value(args).expect("arguments");
+    let refused = s.api.create_session(args).await.expect_err("another account");
+    let NotStarted::Refused(refused) = refused else {
+        panic!("{refused:?}");
+    };
+    assert_eq!(refused.param.as_deref(), Some("account"));
+    s.api.workbench().set_scope("gw|org");
+    assert!(s.api.workbench().threads().expect("sessions").is_empty());
+
+    let create = async || {
+        let mut args = intent.clone();
+        args["account"] = account.clone().into();
+        args["idempotencyKey"] = "k-1".into();
+        let args: CreateSessionArgs = serde_json::from_value(args).expect("arguments");
+        s.api.create_session(args).await.expect("started")
+    };
+    let started = create().await;
+    assert_eq!(started.start, shown);
+    let events = wait_for(&s.api, &started.session, |events| {
+        events.iter().any(|event| event["event"]["kind"] == "user")
+    })
+    .await;
+    let user = events
+        .iter()
+        .find(|event| event["event"]["kind"] == "user")
+        .expect("the message");
+    let text = user["event"]["text"].as_str().expect("a text");
+    assert!(text.starts_with("Read it") && text.contains("notes.txt"), "{text}");
+    let again = create().await;
+    assert_eq!((again.session, again.turn), (started.session, started.turn));
+    assert_eq!(s.api.workbench().threads().expect("sessions").len(), 1);
     s.api.workbench().shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }

@@ -4,6 +4,7 @@
 //! Every process the app starts is built by [`command`] or [`async_command`], which open no console window on
 //! Windows. clippy.toml refuses `Command::new` elsewhere; a process that should have a console allows it and says why.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -69,6 +70,20 @@ pub struct Spawn {
     pub args: Vec<String>,
     pub env: HashMap<String, String>,
     pub cwd: PathBuf,
+}
+
+impl Spawn {
+    pub(crate) fn with_working_directory(&self, directory: Option<&Path>) -> Cow<'_, Self> {
+        let Some(directory) = directory else {
+            return Cow::Borrowed(self);
+        };
+        let mut spawn = self.clone();
+        if spawn.program.is_relative() && spawn.program.parent().is_some_and(|path| !path.as_os_str().is_empty()) {
+            spawn.program = spawn.cwd.join(&spawn.program);
+        }
+        spawn.cwd = directory.into();
+        Cow::Owned(spawn)
+    }
 }
 
 /// The environment carries the Nexus token: debug output shows its names, never its values.

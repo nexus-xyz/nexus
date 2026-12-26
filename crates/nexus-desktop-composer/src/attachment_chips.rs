@@ -103,20 +103,9 @@ pub fn artifact_chips(
                     .map(|on_remove| ("remove-attachment", tr("Remove"), on_remove)),
             };
             let button = action.map(|(button, label, action)| {
-                div()
-                    .id(ElementId::NamedInteger(button.into(), attachment_id))
-                    .size(px(20.))
-                    .flex_none()
-                    .rounded_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_color(palette.muted)
-                    .cursor_pointer()
-                    .hover(|style| style.bg(palette.hover).text_color(palette.foreground))
-                    .aria_label(label)
+                let id = ElementId::NamedInteger(button.into(), attachment_id);
+                crate::file_card::close_button(id, label, palette)
                     .on_click(move |_, window, cx| action(attachment_id, window, cx))
-                    .child(Icon::new(Lucide::X).size(px(12.)))
                     .into_any_element()
             });
             let kind = nexus_desktop_models::attached_files::kind(&attachment.name);
@@ -147,12 +136,7 @@ pub fn artifact_chips(
             });
             // A card dropped in the composer slides in as an artifact's chip does; a sent message's loads still.
             if arriving {
-                card.with_animation(
-                    ElementId::NamedInteger("file-arrive".into(), attachment_id),
-                    Animation::new(motion::UI_LONG).with_easing(motion::ease_out),
-                    |card, t| card.opacity(t).left(px(8. * (1. - t))),
-                )
-                .into_any_element()
+                crate::file_card::arriving(card, attachment_id).into_any_element()
             } else {
                 card.into_any_element()
             }

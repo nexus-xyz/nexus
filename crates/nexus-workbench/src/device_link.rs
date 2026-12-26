@@ -35,6 +35,7 @@ mod peer;
 mod run;
 pub(crate) mod serve;
 mod state;
+pub mod turn_on;
 mod watch;
 
 pub use state::{LinkState, read as read_state, reason_text as link_reason_text};

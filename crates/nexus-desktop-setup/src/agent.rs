@@ -226,6 +226,24 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "muse")]
+    fn muse_setup_offers_the_install_and_sign_in_commands() {
+        let agent = SessionAgent::Muse;
+        let said = not_installed(agent);
+        assert!(said.starts_with("Muse Code is not installed on this computer."));
+        assert!(said.contains(copy_command(agent, true).expect("Muse install command")));
+        assert_eq!(gap(&said), Some(Gap::Missing { here: true }));
+        assert_eq!(
+            gap(&nexus_workbench::muse::Account::SignedOut.to_string()),
+            Some(Gap::SignedOut)
+        );
+        let Some(Fix::RunInTerminal(step)) = sign_in_fix(agent) else {
+            panic!("Muse signs in in the terminal");
+        };
+        assert_eq!(step.command, "muse login");
+    }
+
+    #[test]
     fn claude_and_codex_sign_in_here_and_the_others_in_the_terminal() {
         assert!(matches!(
             sign_in_fix(SessionAgent::Codex),

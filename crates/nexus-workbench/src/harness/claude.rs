@@ -5,10 +5,11 @@ use nexus_local_agents::{ClaudeAuth, ClaudeLogin, LocalAgentT, Login, claude_log
 use serde_json::{Map, Value, json};
 
 use super::{
-    AccountFolders, AppTools, EVERY_MODE, Harness, Instructions, LEGACY_TASK_CONTROL_HINTS, LauncherDelivery,
-    LinkedPolicy, McpDelivery, McpStatus, ModeSettings, NativeCommands, PlanDepth, PlanFuture, PlanProbe, PlanSeen,
-    RevertCursor, RunFacts, SessionFeatures, TaskControlHints, effort_under,
+    AccountFolders, AppTools, EVERY_MODE, Harness, Instructions, LauncherDelivery, LinkedPolicy, McpDelivery,
+    McpStatus, ModeSettings, NativeCommands, PlanDepth, PlanFuture, PlanProbe, PlanSeen, RevertCursor, RunFacts,
+    SessionFeatures, effort_under,
 };
+use crate::agent_login::Way;
 use crate::driver::{Protocol, Start, semver};
 use crate::event::{AgentCapabilities, Effort, PermissionMode, SessionAgent, Via};
 use crate::mcp_servers::{self, McpServer, Values};
@@ -89,7 +90,7 @@ async fn read_tier(probe: PlanProbe) -> PlanUsage {
     } = probe;
     let cwd = cwd.unwrap_or_else(std::env::temp_dir);
     if let Some(dir) = dir {
-        env.insert("CLAUDE_CONFIG_DIR".into(), dir.to_string_lossy().into_owned());
+        crate::accounts::set_account_dir_env(&mut env, SessionAgent::Claude, &dir);
     }
     let result = nexus_task::spawn_blocking(move || claude_login_with(&program, &env, &cwd))
         .await
@@ -221,10 +222,6 @@ impl Harness for Claude {
             deny_reason_as_message: false,
             steers_mid_turn: true,
         }
-    }
-
-    fn task_control_hints(&self) -> TaskControlHints {
-        LEGACY_TASK_CONTROL_HINTS
     }
 
     fn linked_policy(&self) -> LinkedPolicy {
@@ -418,6 +415,21 @@ impl Harness for Claude {
             own_login: "Claude Code's own login",
             auto_rotate_by_default: true,
             moves_running_session: true,
+            sign_in: Way {
+                // `--claudeai` signs in to the plan, not Console.
+                args: |email, _| {
+                    let mut args: Vec<String> = ["auth", "login", "--claudeai"].map(String::from).into();
+                    if let Some(email) = email.filter(|email| !email.is_empty()) {
+                        args.extend(["--email".into(), email.into()]);
+                    }
+                    args
+                },
+                sign_out: &["auth", "logout"],
+                device_code: false,
+                pastes_code: true,
+                needs_tier: false,
+                banks_resets: false,
+            },
         })
     }
 

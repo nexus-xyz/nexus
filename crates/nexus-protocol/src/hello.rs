@@ -87,6 +87,57 @@ open_enum! {
         Consent = "consent",
         Workspace = "workspace",
         Terminals = "terminals",
+        ChatSettings = "chatSettings",
+        FullWorkspace = "fullWorkspace",
+        SharedCommands = "sharedCommands",
+        CommandHistory = "commandHistory",
+        SessionLifecycle = "sessionLifecycle",
+        RelatedSessions = "relatedSessions",
+        SessionCards = "sessionCards",
+        WorkspaceExtras = "workspaceExtras",
+        SessionRequests = "sessionRequests",
+        AgentWork = "agentWork",
+        SessionDetails = "sessionDetails",
+        ProjectSettings = "projectSettings",
+        Folders = "folders",
+        Schedules = "schedules",
+        NestedSessions = "nestedSessions",
+        Projects = "projects",
+        NoProject = "noProject",
+        PullRequests = "pullRequests",
+        PullRequestWatch = "pullRequestWatch",
+        DeleteFile = "deleteFile",
+        Machines = "machines",
+        GitSetup = "gitSetup",
+        TerminalList = "terminalList",
+        CommitFiles = "commitFiles",
+        EngineSettings = "engineSettings",
+        McpServers = "mcpServers",
+        MergeBack = "mergeBack",
+        CancelStart = "cancelStart",
+        Agents = "agents",
+        AgentAccounts = "agentAccounts",
+        CustomAgents = "customAgents",
+        AgentInstalls = "agentInstalls",
+        PlanAccount = "planAccount",
+        RewindFiles = "rewindFiles",
+        MessageDelivery = "messageDelivery",
+        SharedMemory = "sharedMemory",
+        StartNotes = "startNotes",
+        KeepSignIn = "keepSignIn",
+        FixedGateway = "fixedGateway",
+        OwnWorktrees = "ownWorktrees",
+        QueueHeldBy = "queueHeldBy",
+        SignOutStopsAgents = "signOutStopsAgents",
+        EngineUpdate = "engineUpdate",
+    }
+}
+
+impl Feature {
+    /// Whether a request for this feature waits for a person, so it is also an open prompt of its session. The app does
+    /// the work of the others by itself.
+    pub fn opens_prompt(&self) -> bool {
+        !matches!(self, Feature::Browser | Feature::Window)
     }
 }
 

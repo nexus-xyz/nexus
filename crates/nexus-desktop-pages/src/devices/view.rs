@@ -1063,7 +1063,9 @@ impl DevicesPage {
                             this.answer_controller(decline.clone(), ControllerAnswer::Decline, cx)
                         })),
                     )
-                    .child(
+                    .child(nexus_desktop_ui::aimed::aimed(
+                        "devices-ask-allow",
+                        &ask.device_id,
                         ui::primary_button(
                             SharedString::from(format!("devices-ask-allow-{}", ask.device_id)),
                             "Allow",
@@ -1072,7 +1074,7 @@ impl DevicesPage {
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.answer_controller(allow.clone(), ControllerAnswer::Allow, cx)
                         })),
-                    ),
+                    )),
             );
         }
         Some(
@@ -1161,7 +1163,7 @@ impl DevicesPage {
 }
 
 /// A row's text starts here in a card: the row's 16px padding, the 28px icon tile and the 16px gap.
-const ROW_TEXT_INSET: f32 = 60.;
+pub(super) const ROW_TEXT_INSET: f32 = 60.;
 
 /// The hairline between two rows that start with an icon tile: it starts at their text, as on This computer.
 fn deep_rule(palette: Palette) -> Div {

@@ -287,3 +287,66 @@ async fn in_flight_steer_blocks_edits_and_newer_steers_from_the_same_parent() {
     wb.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn archiving_a_child_bounces_its_unanswered_steer_after_the_archive() {
+    use nexus_workbench::event::{InboxRelation, InboxStatus};
+
+    let s = setup("archive-held-steer", bounded());
+    s.host
+        .extra
+        .lock()
+        .expect("fixture environment")
+        .insert("FAKE_ACP_STEER_REPLY".into(), "hold".into());
+    let wb = &s.workbench;
+    let lead = root(&s, new_root(&s.project, "Lead")).await;
+    let child = wb
+        .start_child(
+            &lead.id,
+            start_named(SessionAgent::Opencode, "Fixer", "run steer-probe"),
+        )
+        .await
+        .expect("start the child");
+    approval(wb, &child.id).await;
+
+    let send = {
+        let (wb, lead, child) = (wb.clone(), lead.id.clone(), child.id.clone());
+        nexus_task::spawn(async move { wb.message_session(&lead, &child, "Redirect").await })
+    };
+    until("the child receives the steer", || s.host.memory.join("steers").exists()).await;
+    assert!(!send.is_finished(), "the steer still awaits a reply");
+
+    // The send can settle only after this synchronous archive returns.
+    let archive = wb
+        .archive_session(&lead.id, Some(&child.id))
+        .expect("archive the child");
+    assert!(archive.expired_message_ids.is_empty(), "{archive:?}");
+
+    let sent = send.await.expect("join send").expect("settle the declined steer");
+    let id = sent.message_id.expect("inbox id");
+    let status = wb.inbox_status(&lead.id, &child.id, id).expect("inbox status");
+    assert_eq!(status.state, InboxStatus::Expired);
+    assert_eq!(status.reason.as_deref(), Some("target_archived"));
+    let notices: Vec<_> = wb
+        .events(&lead.id, 0)
+        .expect("parent log")
+        .into_iter()
+        .filter_map(|row| match row.event {
+            WbEvent::InboxSent {
+                relation: InboxRelation::Notice,
+                text,
+                ..
+            } => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        notices,
+        [format!(
+            "Your message i_{id} to \"{}\" expired: that session was archived.",
+            child.title
+        )]
+    );
+    wb.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}

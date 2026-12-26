@@ -170,7 +170,15 @@ impl Render for Pane {
                     workspace.prepare_cards();
                     let center = workspace.render_center(palette, window, cx);
                     workspace.finish_cards(window, cx);
-                    div().flex().size_full().child(center).into_any_element()
+                    // A session's voice call while another view shows (`session_voice_away.rs`).
+                    let away = super::session_voice::away::strip(workspace, palette, cx);
+                    div()
+                        .relative()
+                        .flex()
+                        .size_full()
+                        .child(center)
+                        .children(away)
+                        .into_any_element()
                 }
                 // Views of their own (`transcript/view.rs`, `code_view/transcript_view.rs`): no pane draws them.
                 Region::ChatTranscript | Region::CodeTranscript => unreachable!("a transcript is not a pane"),

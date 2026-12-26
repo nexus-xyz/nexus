@@ -126,6 +126,12 @@ impl ScopeStore {
         slot.attempted = true;
         Some((key, slot.revision))
     }
+    /// Whether nothing is still to come from the disk for `key`: a change now replaces no words saved there.
+    pub fn settled(&self, key: &str) -> bool {
+        self.slots
+            .get(&self.key(key))
+            .is_some_and(|slot| slot.loaded || slot.touched || (slot.attempted && !slot.reading))
+    }
     pub fn can_restore(&self, key: &str, revision: u64) -> bool {
         self.persistent
             && self

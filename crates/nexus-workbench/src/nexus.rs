@@ -425,6 +425,7 @@ impl Driver {
                 raw: json!("acceptForSession"),
             }],
             parent: None,
+            feature: None,
         }));
         out
     }
@@ -608,6 +609,7 @@ impl Protocol for Driver {
             "error" => vec![Out::Event(WbEvent::Error {
                 text: text("message"),
                 detail: None,
+                code: None,
             })],
             _ => Vec::new(),
         }

@@ -16,7 +16,7 @@ use nexus_workbench::{Limits, SubsessionAgents, Subsessions, WatchNoticeLimit};
 use serde::{Deserialize, Serialize};
 
 /// Where a fresh install points before anyone changes it: production Nexus Gateway.
-pub const DEFAULT_GATEWAY: &str = "https://api.nexus.inc";
+pub use nexus_client_core::DEFAULT_GATEWAY;
 /// The global shortcut that opens the panel: ⌥Space (Alt+Space on Windows and Linux). Kept over the Swift app's ⌥⌘N:
 /// one key chord people already use for the desktop app and for other assistants' panels, and easy to reach with one
 /// hand; changeable in the panel's settings, and turned off by `GlobalShortcutEnabled`.
@@ -118,6 +118,10 @@ pub struct Settings {
     /// ([`Settings::settles_merged`]): the person settles it by hand. `archive_merged` applies only while this is on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settle_merged: Option<bool>,
+    /// Whether a voice call in a Code session reads its cards back and takes spoken answers (Settings › Desktop app,
+    /// "Answer cards by voice"). Default false ([`Settings::answers_cards_by_voice`]): not approved for everyone yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer_cards_by_voice: Option<bool>,
     /// Whether scripts, the `nexus` CLI and other agents may ask for access to Code sessions (src/outside/). Default
     /// false: no socket listens.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -125,7 +129,7 @@ pub struct Settings {
     /// Read conversations created outside Nexus for Computer > History. Default false.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_session_history: Option<bool>,
-    /// Where new Code sessions' worktrees go; None: `~/nexus-worktrees` (`workbench::worktree_roots`).
+    /// Where new Code sessions' worktrees go; None: `~/nexus-worktrees` (`Settings::worktree_roots`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktrees_dir: Option<String>,
     /// Where Code sessions that review a pull request check it out; None: `~/nexus-reviews`.
@@ -194,6 +198,10 @@ pub struct Settings {
     /// On unless the person turned it off (Settings › App, `opens_chat_bar`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat_bar: Option<bool>,
+    /// "Spoken progress notes" (GPUI app, Settings › App): in a voice call on a Code session, Nexus says a short note
+    /// when the agent reaches a milestone. Off unless the person turned it on (`speaks_progress_notes`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice_progress_notes: Option<bool>,
     /// The limits on subsessions ([`OrchestrationLimits`]): off unless the block says `limitsOn`. A block that does not
     /// read is no block, so no limit ([`lenient_limits`]).
     #[serde(
@@ -375,6 +383,36 @@ impl Settings {
         }
     }
 
+    /// Where new plan sessions of each agent start, and whether they switch accounts near a limit, for the workbench
+    /// that runs them ([`nexus_workbench::Workbench::apply_account_choices`]).
+    pub fn account_choices(&self) -> Vec<nexus_workbench::accounts::Choice> {
+        use nexus_workbench::event::SessionAgent;
+        [
+            (SessionAgent::Claude, &self.claude_account, self.rotate_accounts),
+            (SessionAgent::Codex, &self.codex_account, self.rotate_codex_accounts),
+        ]
+        .into_iter()
+        .map(|(agent, account, rotation)| nexus_workbench::accounts::Choice {
+            agent,
+            account: account.clone(),
+            rotate: rotation.unwrap_or_else(|| nexus_workbench::rotate::auto_rotate_by_default(agent)),
+            skip: self.rotation_skips_of(agent.as_str()),
+        })
+        .collect()
+    }
+
+    /// [`Settings::account_choices`] for the sessions of `org`. An account that `org` chose comes before the last one
+    /// chosen anywhere, so a personal organization does not start on a work login.
+    pub fn account_choices_in(&self, org: &str) -> Vec<nexus_workbench::accounts::Choice> {
+        let mut choices = self.account_choices();
+        for choice in &mut choices {
+            if let Some(account) = self.org_account(org, choice.agent.as_str()) {
+                choice.account = account;
+            }
+        }
+        choices
+    }
+
     /// The account `org` chose for `agent`: `Some(None)` for its own login, `None` when it chose none yet.
     pub fn org_account(&self, org: &str, agent: &str) -> Option<Option<String>> {
         let pick = self.org_accounts.get(org)?.get(agent)?;
@@ -444,6 +482,11 @@ impl Settings {
         self.chat_bar.unwrap_or(true)
     }
 
+    /// "Spoken progress notes" (Settings › App): off unless the person turned it on.
+    pub fn speaks_progress_notes(&self) -> bool {
+        self.voice_progress_notes.unwrap_or(false)
+    }
+
     /// "Archive merged sessions" (Settings › Code): off unless the person turned it on.
     pub fn archives_merged(&self) -> bool {
         self.archive_merged.unwrap_or(false)
@@ -457,6 +500,11 @@ impl Settings {
     /// "Settle merged sessions" (Settings › Desktop app): off unless the person turned it on.
     pub fn settles_merged(&self) -> bool {
         self.settle_merged.unwrap_or(false)
+    }
+
+    /// "Answer cards by voice": off unless the person turned it on.
+    pub fn answers_cards_by_voice(&self) -> bool {
+        self.answer_cards_by_voice.unwrap_or(false)
     }
 
     /// Antigravity's Sandbox switch: off unless the person turned it on.
@@ -537,6 +585,19 @@ impl Settings {
             WorktreeRoot::Reviews => self.reviews_dir = path,
         }
         Ok(())
+    }
+
+    /// The worktrees and reviews folders in effect: the person's, else `nexus-worktrees` and `nexus-reviews` in `home`.
+    pub fn worktree_roots(&self, home: &Path) -> (PathBuf, PathBuf) {
+        let chosen = |dir: &Option<String>, default: &str| {
+            dir.as_deref()
+                .filter(|dir| !dir.trim().is_empty())
+                .map_or_else(|| home.join(default), PathBuf::from)
+        };
+        (
+            chosen(&self.worktrees_dir, "nexus-worktrees"),
+            chosen(&self.reviews_dir, "nexus-reviews"),
+        )
     }
 
     /// The rules that remove worktrees by themselves. 0 idle days is off; none on keeps no rules at all.
@@ -1072,19 +1133,19 @@ pub fn path(config_dir: &Path) -> PathBuf {
 pub fn load(path: &Path) -> Settings {
     let mut settings = read_settings(path).unwrap_or_default();
     if migrate_gateway(&mut settings) {
-        let _ = save(path, &settings);
+        crate::settings_file::save_moved_gateway(path);
     }
     settings
 }
 
-/// Read settings under the caller's write lock. Only the final save persists migrations.
+/// The settings, or why they do not read. It writes nothing: the next change saves a moved Gateway.
 pub fn read_for_update(path: &Path) -> Result<Settings, &'static str> {
     let mut settings = read_settings(path)?;
     migrate_gateway(&mut settings);
     Ok(settings)
 }
 
-fn read_settings(path: &Path) -> Result<Settings, &'static str> {
+pub(crate) fn read_settings(path: &Path) -> Result<Settings, &'static str> {
     match std::fs::read_to_string(path) {
         Ok(text) => {
             serde_json::from_str(&text).map_err(|_| "The settings file is invalid. Repair it before saving changes.")
@@ -1094,7 +1155,7 @@ fn read_settings(path: &Path) -> Result<Settings, &'static str> {
     }
 }
 
-fn migrate_gateway(settings: &mut Settings) -> bool {
+pub(crate) fn migrate_gateway(settings: &mut Settings) -> bool {
     if let Some(moved) = settings
         .gateway_url
         .as_deref()
@@ -1107,7 +1168,8 @@ fn migrate_gateway(settings: &mut Settings) -> bool {
     }
 }
 
-/// Saves `settings` to `path`, only its owner may read it (0600). The new text replaces the file in one rename, so a
+/// Saves `settings` to `path` whole, over what another writer saved meanwhile: a change goes through
+/// [`crate::settings_file`]. Only its owner may read it (0600). The new text replaces the file in one rename, so a
 /// reader that takes no lock (the app's own loads, the cloud sign-ins, the CLI) never reads it empty or half written,
 /// and a crash mid-write leaves the old file.
 pub fn save(path: &Path, settings: &Settings) -> std::io::Result<()> {
@@ -1770,6 +1832,14 @@ mod tests {
         assert!(settings.opens_chat_bar(), "on by default");
         let off: Settings = serde_json::from_str(r#"{"chatBar":false}"#).expect("the setting reads");
         assert!(!off.opens_chat_bar());
+    }
+
+    #[test]
+    fn spoken_progress_notes_are_off_unless_turned_on() {
+        let settings: Settings = serde_json::from_str("{}").expect("empty settings read");
+        assert!(!settings.speaks_progress_notes(), "off by default");
+        let on: Settings = serde_json::from_str(r#"{"voiceProgressNotes":true}"#).expect("the setting reads");
+        assert!(on.speaks_progress_notes());
     }
 
     #[test]

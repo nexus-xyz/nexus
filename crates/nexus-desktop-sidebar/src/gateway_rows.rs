@@ -11,12 +11,12 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use nexus_desktop_models::projects_mode::ProjectsMode;
-use nexus_desktop_sessions::code::CodeProject;
 use nexus_desktop_ui::buttons::glyph;
 use nexus_desktop_ui::i18n::tr;
 use nexus_desktop_ui::menu::{menu_box, menu_divider, menu_item_hover};
 use nexus_desktop_ui::palette::Palette;
 use nexus_desktop_ui::tooltip::Tip as _;
+use nexus_session_types::code_sessions::CodeProject;
 
 use crate::rows::{ROW, ROW_TEXT, menu_row, menu_row_still, small_button};
 

@@ -30,7 +30,8 @@
 //!   result, the sub-agent ends twice (`task_updated`, then `task_notification` with its usage), one late progress
 //!   report follows, and last an end of a task `last1`.
 //! - `lateagent`: as Claude Code 2.1.292 does with sub-agents that outlive the turn. In the turn, a background sub-agent
-//!   `agent2` asks for two approvals (`sub-ask-1`, `sub-ask-2`) and a foreground one, `agent3`, for one (`sub-ask-3`).
+//!   `agent2` asks for a permission (`sub-ask-1`) and a question (`sub-ask-2`). Foreground `agent3` asks for permission
+//!   (`sub-ask-3`).
 //!   After the result, `agent2` writes text and runs a tool. The answer to `sub-ask-1` runs its command; then `agent2`
 //!   ends, the main agent answers it in a turn of its own, and a result with no turn open follows, then an end of a
 //!   task `last2`. With `thenexit`, it exits with code 3 right after `agent2`'s late frames.
@@ -57,7 +58,8 @@
 //! - `nearlimit`: reports the plan's five-hour limit 95% used (a `rate_limit_event`), as a call near the limit does.
 //! - `hitlimit`: the plan refuses the call at its five-hour limit, as Claude Code 2.1 reports it: a rejected
 //!   `rate_limit_event` that resets at `FAKE_CLAUDE_RESETS_AT` (epoch seconds), and a failed result.
-//! - `write`: writes the message to `msg-<n>.txt` in its folder as soon as it reads it.
+//! - `write`: writes the message to `msg-<n>.txt` in its folder as soon as it reads it, as a command would: no call names
+//!   the file. With `write-call`, a `Write` call does.
 //! - `autoturn`: starts a streamed continuation when `automatic-<session>` appears in the fake's memory folder.
 //!   It finishes after receiving an interrupt or `finish-automatic-<session>`.
 //! - `pause`: takes 300 ms longer to end the turn.
@@ -65,18 +67,22 @@
 //!   `FAKE_CLAUDE_BACKGROUND_MS` later (default 1000; `task_notification`).
 //! - `recall`: repeats the whole message it was given, after `Heard:`.
 //! - `wakeup`: sets a wake-up ten minutes on (`FAKE_CLAUDE_WAKE_SECONDS` when set; `ScheduleWakeup`, reason "watching
-//!   CI run") and reports it scheduled; with `wakeup-refused`, the call fails, as a denied tool does. It never wakes
+//!   CI run", prompt "check CI" or `FAKE_CLAUDE_WAKE_PROMPT`) and reports it scheduled; with `wakeup-refused`, the call fails, as a denied tool does. It never wakes
 //!   by itself: `autoturn` begins the turn a wake-up would.
+//! - `repeating-timer`: sets a timer that repeats (`CronCreate`), with Claude Code 2.1.354's answer. It never comes.
 //! - `manycalls`: reports 500 more model calls' usage before the answer's own, as a long turn of many steps does.
 //! - `relay`: the turn runs until told to end, as a lead waiting on the app's tools does. Each time a file `relay`
 //!   appears in `$FAKE_CLAUDE_DIR`, it is taken, and its text comes back as a `wait_sessions` call's result (an error
 //!   result when it starts with `ERROR `); `NEARLIMIT` reports the plan as `nearlimit` does, within the turn; `END`
 //!   ends the turn. An interrupt ends it too.
+//! - `relay-usage-only`: report model calls only when a relay file contains `USAGE`.
 //! - `bgagent`: leaves a background sub-agent running past the turn. Once a file `bgagent-end` appears in
 //!   `$FAKE_CLAUDE_DIR` the sub-agent ends (a `stop_task` on it ends it as stopped); once `bgagent-turn` does, the agent
 //!   answers it in a turn of its own, as Claude Code 2.1.292 does (`nested-agents`). With `FAKE_CLAUDE_OWN_TURN_MS`,
 //!   that turn works that long before it ends, and an interrupt ends it then as interrupted.
-//! - `deaf`: with `slow`, the turn ignores an interrupt, as an agent that does not answer one in time.
+//! - `stubborn`: with `slow`, the turn ignores an interrupt, as an agent that does not answer one in time.
+//!   Not `deaf`, as it was: the ids Nexus writes into a message are hex, and one of them can spell that
+//!   (tests/stand_in_words.rs).
 //!   With `hold-after-eof`, it also keeps working after stdin closes.
 //! - `orchestrate`: as a lead given the app's `nexus_app` server (its `--mcp-config` and `NEXUS_APP_MCP_TOKEN`), calls
 //!   it over HTTP within the turn: `initialize`, `tools/list`, `start_session` (a `claude` child; `orchestrate codex 2`
@@ -85,7 +91,8 @@
 //! - `handoff` or `hand off`: as `orchestrate`, but calls `handoff_session` to the other agent the message names
 //!   (`codex` by default).
 //!
-//! `FAKE_LAUNCH_RECORD`: a file it writes its arguments and its environment to as it starts, as JSON.
+//! `FAKE_LAUNCH_RECORD`: a file it writes its arguments and its environment to as it starts, as JSON. Not when it is only
+//! asked for the plan or the models (`--no-session-persistence`): that is no session.
 //!
 //! `CLAUDE_CONFIG_DIR`: it also keeps each conversation as Claude Code does, a line per message in
 //! `$CLAUDE_CONFIG_DIR/projects/<working folder as a name>/<session id>.jsonl`, and `--resume` needs that file.
@@ -177,6 +184,9 @@ fn recorded_env() -> serde_json::Map<String, Value> {
 
 /// `FAKE_LAUNCH_RECORD`: what this process was started with, for the tests that check what the app gave it.
 fn record_launch(args: &[String]) {
+    if args.iter().any(|arg| arg == "--no-session-persistence") {
+        return;
+    }
     if let Ok(path) = std::env::var("FAKE_LAUNCH_RECORD") {
         let env: serde_json::Map<String, Value> = recorded_env();
         let staged = format!("{path}.tmp");
@@ -552,6 +562,17 @@ fn main() {
                     );
                     continue;
                 }
+                // `FAKE_CLAUDE_SETTINGS`: the settings in force. Its runs report a sandbox that is off.
+                if message.pointer("/request/subtype").and_then(Value::as_str) == Some("get_settings")
+                    && let Ok(settings) = std::env::var("FAKE_CLAUDE_SETTINGS")
+                {
+                    let settings: Value = serde_json::from_str(&settings).expect("Claude settings fixture");
+                    out(
+                        json!({"type": "control_response", "response": {"subtype": "success", "request_id": id,
+                        "response": {"effective": settings}}}),
+                    );
+                    continue;
+                }
                 let initialize = message.pointer("/request/subtype").and_then(Value::as_str) == Some("initialize");
                 if initialize && std::env::var_os("FAKE_CLAUDE_FAIL_INIT").is_some() {
                     out(json!({"type": "control_response", "response": {
@@ -580,7 +601,7 @@ fn main() {
                 if !initialized {
                     initialized = true;
                     out(
-                        json!({"type": "system", "subtype": "init", "session_id": session, "model": model, "cwd": std::env::current_dir().ok(), "slash_commands": ["compact", "review"], "skills":["fixture-check"], "plugins":[{"name":"fixture-plugin","path":"/private/fixture"}], "permissionMode":"default", "claude_code_version": version}),
+                        json!({"type": "system", "subtype": "init", "session_id": session, "model": model, "cwd": std::env::current_dir().ok(), "slash_commands": ["compact", "review"], "skills":["fixture-check"], "plugins":[{"name":"fixture-plugin","path":"/private/fixture"}], "permissionMode":"default", "claude_code_version": version, "sandbox_enabled": std::env::var_os("FAKE_CLAUDE_SETTINGS").map(|_| false)}),
                     );
                 }
             }
@@ -776,6 +797,22 @@ fn main() {
                         set("CLAUDE_CODE_OAUTH_TOKEN"),
                         set("GH_TOKEN")
                     ));
+                }
+                if text.contains("write-call") {
+                    let call = format!("toolu_write_{count}");
+                    let path = std::env::current_dir()
+                        .expect("a folder")
+                        .join(format!("msg-{count}.txt"));
+                    out(
+                        json!({"type": "assistant", "parent_tool_use_id": null, "session_id": session,
+                        "message": {"id": format!("write-{count}"), "content": [{"type": "tool_use", "id": call,
+                        "name": "Write", "input": {"file_path": path, "content": format!("{text}\n")}}]}}),
+                    );
+                    out(
+                        json!({"type": "user", "parent_tool_use_id": null, "session_id": session,
+                        "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": call,
+                        "content": "File created successfully"}]}}),
+                    );
                 }
                 if text.contains("openpr") {
                     // The agent opens a pull request from its shell: `gh pr create` prints its URL (created_pulls.rs).
@@ -987,14 +1024,32 @@ fn main() {
                         "description": "Work now", "subagent_type": "general-purpose", "is_backgrounded": false, "spawn_depth": 1,
                         "task_type": "local_agent"}),
                     );
-                    for (ask, agent, tool) in [
-                        ("sub-ask-1", "agent2", "toolu_la_cmd"),
-                        ("sub-ask-2", "agent2", "toolu_la_cmd2"),
-                        ("sub-ask-3", "agent3", "toolu_la_cmd3"),
+                    for (ask, agent, tool_id, tool, input) in [
+                        (
+                            "sub-ask-1",
+                            "agent2",
+                            "toolu_la_cmd",
+                            "Bash",
+                            json!({"command": "make"}),
+                        ),
+                        (
+                            "sub-ask-2",
+                            "agent2",
+                            "toolu_la_cmd2",
+                            "AskUserQuestion",
+                            json!({"questions": [{"question": "Where?"}]}),
+                        ),
+                        (
+                            "sub-ask-3",
+                            "agent3",
+                            "toolu_la_cmd3",
+                            "Bash",
+                            json!({"command": "make"}),
+                        ),
                     ] {
                         out(
-                            json!({"type": "control_request", "request_id": ask, "request": {"subtype": "can_use_tool", "tool_name": "Bash",
-                            "input": {"command": "make"}, "tool_use_id": tool, "agent_id": agent}}),
+                            json!({"type": "control_request", "request_id": ask, "request": {"subtype": "can_use_tool",
+                            "tool_name": tool, "input": input, "tool_use_id": tool_id, "agent_id": agent}}),
                         );
                     }
                     late_asks = vec!["sub-ask-1".into(), "sub-ask-2".into()];
@@ -1029,18 +1084,30 @@ fn main() {
                 if text.contains("wakeup") {
                     let call = format!("toolu_wake_{count}");
                     let refused = text.contains("wakeup-refused");
+                    let prompt = std::env::var("FAKE_CLAUDE_WAKE_PROMPT").unwrap_or("check CI".into());
                     let delay: f64 = std::env::var("FAKE_CLAUDE_WAKE_SECONDS")
                         .ok()
                         .and_then(|seconds| seconds.parse().ok())
                         .unwrap_or(600.);
                     out(
                         json!({"type": "assistant", "parent_tool_use_id": null, "message": {"id": format!("wake-{count}"), "content": [{"type": "tool_use",
-                        "id": call, "name": "ScheduleWakeup", "input": {"delaySeconds": delay, "reason": "watching CI run", "prompt": "check CI"}}]}}),
+                        "id": call, "name": "ScheduleWakeup", "input": {"delaySeconds": delay, "reason": "watching CI run", "prompt": prompt}}]}}),
                     );
                     let result = if refused { "denied" } else { "Wake-up scheduled." };
                     out(
                         json!({"type": "user", "parent_tool_use_id": null, "message": {"role": "user", "content": [{"type": "tool_result",
                         "tool_use_id": call, "content": result, "is_error": refused}]}}),
+                    );
+                }
+                if text.contains("repeating-timer") {
+                    let call = format!("toolu_cron_{count}");
+                    out(
+                        json!({"type": "assistant", "parent_tool_use_id": null, "message": {"id": format!("cron-{count}"), "content": [{"type": "tool_use",
+                        "id": call, "name": "CronCreate", "input": {"cron": "* * * * *", "prompt": "tick", "recurring": true}}]}}),
+                    );
+                    out(
+                        json!({"type": "user", "parent_tool_use_id": null, "message": {"role": "user", "content": [{"type": "tool_result",
+                        "tool_use_id": call, "content": "Scheduled recurring job 86268602 (Every minute). Next run: Dec 25 3:14pm. Session-only (not written to disk, dies when Claude exits). Auto-expires after 30 days. Use CronDelete to cancel sooner."}]}}),
                     );
                 }
                 // Title tests provide the model's metadata response, without making a model call. A gate lets a
@@ -1077,9 +1144,12 @@ fn main() {
                         );
                     }
                 }
-                out(
-                    json!({"type": "stream_event", "parent_tool_use_id": null, "event": {"type": "message_delta", "usage": {"input_tokens": 100, "output_tokens": 50, "cache_read_input_tokens": 1000, "cache_creation_input_tokens": 0}}}),
-                );
+                // A relay can wait for an explicit USAGE command before it reports a call.
+                if !text.contains("relay-usage-only") {
+                    out(
+                        json!({"type": "stream_event", "parent_tool_use_id": null, "event": {"type": "message_delta", "usage": {"input_tokens": 100, "output_tokens": 50, "cache_read_input_tokens": 1000, "cache_creation_input_tokens": 0}}}),
+                    );
+                }
                 let mut interrupted = false;
                 if text.contains("queue-probe") {
                     interrupted = queue_probe(&rx, &session, replays);
@@ -1280,7 +1350,7 @@ fn main() {
                         match rx.recv_timeout(Duration::from_millis(50)) {
                             Ok(answer)
                                 if answer.pointer("/request/subtype").and_then(Value::as_str) == Some("interrupt")
-                                    && !text.contains("deaf") =>
+                                    && !text.contains("stubborn") =>
                             {
                                 let id = answer.get("request_id").cloned().unwrap_or(Value::Null);
                                 out(

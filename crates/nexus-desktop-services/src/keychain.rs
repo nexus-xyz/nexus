@@ -31,10 +31,10 @@ pub fn vault() -> Vault {
     VAULT.get_or_init(open).clone()
 }
 
-/// Whether this process selected the Linux Secret Service.
-#[cfg(target_os = "linux")]
-pub(crate) fn uses_linux_keyring(vault: &Vault) -> bool {
-    matches!(vault, Vault::Keyring(_) | Vault::Own(_) | Vault::Os)
+/// For the background service, before its first read: this process never shows the Linux keyring's unlock dialog, which
+/// nobody may be there to answer, and leaves the saved entries where they are.
+pub fn never_ask() {
+    VAULT.get_or_init(|| open().unasked());
 }
 
 fn open() -> Vault {
@@ -74,7 +74,7 @@ fn sealed(own: Vault) -> Vault {
             );
             return own;
         }
-        if let Err(error) = crate::agent_sandbox::close_folders(&nexus_desktop_core::agent_sandbox::Plan {
+        if let Err(error) = nexus_host::agent_sandbox::close_folders(&nexus_desktop_core::agent_sandbox::Plan {
             closed: vec![dir.clone()],
             ..Default::default()
         }) {

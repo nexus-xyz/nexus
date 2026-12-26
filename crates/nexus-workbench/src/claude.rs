@@ -26,6 +26,7 @@ use crate::event::{
 };
 use crate::harness::Harness;
 use crate::harness::claude::permission_mode;
+use crate::own_sandbox;
 use crate::provider_retry::Busy;
 
 /// A tool result longer than this is cut (the agent itself keeps the whole).
@@ -136,7 +137,12 @@ pub struct Translator {
     terminal_tools: bool,
     /// Check for the Artifact tool on the first init of a subscription run.
     check_artifact: bool,
+    /// The person's settings turn Claude Code's own sandbox on, and it did not start: said once ([`crate::own_sandbox`]).
+    sandbox_off: bool,
 }
+
+/// Our `get_settings` request after an `init` without a sandbox.
+const SANDBOX_CHECK: &str = "sandbox-check";
 
 /// Declares `perTaskStopAffordance` in `initialize`: the session's Interrupt then ends only the lead's turn, and
 /// sub-agents and background commands run on (recorded from 2.1.292 in `claude-2.1.292-interrupt-per-task-stop`). The
@@ -325,6 +331,15 @@ impl Translator {
                 if request_id.starts_with("status-") {
                     return vec![];
                 }
+                if request_id == SANDBOX_CHECK {
+                    // An older Claude Code refuses the question: then nothing is known, and nothing is said.
+                    let settings = response.pointer("/response/effective").unwrap_or(&Value::Null);
+                    if self.sandbox_off || !own_sandbox::asked(settings, own_sandbox::platform()) {
+                        return vec![];
+                    }
+                    self.sandbox_off = true;
+                    return vec![Out::OwnSandboxOff];
+                }
                 // `initialize`'s answer names the plan the login is on: the host keeps its tier (`plan_tier`).
                 let plan = (request_id == "init")
                     .then(|| {
@@ -410,6 +425,16 @@ impl Translator {
                 if self.commands.as_ref() != Some(&commands) {
                     self.commands = Some(commands.clone());
                     out.push(Out::Event(WbEvent::Commands { commands }));
+                }
+                // False also when nobody asked for a sandbox: the settings tell the two apart.
+                match message.get("sandbox_enabled").and_then(Value::as_bool) {
+                    Some(true) => self.sandbox_off = false,
+                    Some(false) if !self.sandbox_off => out.push(Out::Reply(
+                        json!({"type": "control_request", "request_id": SANDBOX_CHECK,
+                            "request": {"subtype": "get_settings"}})
+                        .to_string(),
+                    )),
+                    _ => {}
                 }
                 out
             }
@@ -759,6 +784,7 @@ impl Translator {
             description,
             suggestions,
             parent,
+            feature: None,
         })]
     }
 }
@@ -1131,14 +1157,7 @@ pub fn set_fast(request_id: &str, on: bool) -> String {
     .to_string()
 }
 
-/// Whether `model` has fast mode: the models that have a fast speed. Others
-/// do not take `speed: "fast"`. Either spelling: `anthropic/claude-opus-5.5` (Gateway) or `claude-opus-5-5`
-/// (Claude Code).
-pub fn supports_fast(model: &str) -> bool {
-    // Later: a copy of the list of fast models; read it from Gateway's model list once that reports fast mode.
-    let key = model.rsplit('/').next().unwrap_or(model).replace('.', "-");
-    ["claude-opus-5-5", "claude-fable-5-2", "claude-opus-5"].contains(&key.as_str())
-}
+pub use nexus_session_types::fast_mode::supports_fast;
 
 /// Why fast mode is not serving, from an `init`: Claude Code's `fast_mode_disabled_reason` ("preference" when the
 /// Claude organization turned it off), else its state ("cooldown" after a rate limit). `null` when it is on; None
@@ -1256,6 +1275,43 @@ mod tests {
             .iter()
             .flat_map(|line| translator.line(&line.to_string()))
             .collect()
+    }
+
+    #[test]
+    fn says_once_that_its_own_sandbox_did_not_start_and_again_after_it_did() {
+        let init = |on: bool| json!({"type": "system", "subtype": "init", "session_id": "s", "sandbox_enabled": on});
+        let settings = |on: bool| {
+            json!({"type": "control_response", "response": {"subtype": "success", "request_id": SANDBOX_CHECK,
+                "response": {"effective": {"sandbox": {"enabled": on}}}}})
+        };
+        let asks = |out: &[Out]| {
+            out.iter()
+                .any(|out| matches!(out, Out::Reply(line) if line.contains("get_settings")))
+        };
+        let mut t = Translator::default();
+        assert!(asks(&lines(&mut t, &[init(false)])));
+        assert!(
+            lines(&mut t, &[settings(false)]).is_empty(),
+            "nobody asked for a sandbox"
+        );
+        assert!(
+            asks(&lines(&mut t, &[init(false)])),
+            "the settings can change between turns"
+        );
+        assert_eq!(lines(&mut t, &[settings(true)]), [Out::OwnSandboxOff]);
+        assert!(!asks(&lines(&mut t, &[init(false)])));
+        assert!(!asks(&lines(&mut t, &[init(true)])));
+        assert!(asks(&lines(&mut t, &[init(false)])));
+        assert_eq!(lines(&mut t, &[settings(true)]), [Out::OwnSandboxOff]);
+
+        let mut older = Translator::default();
+        assert!(!asks(&lines(
+            &mut older,
+            &[json!({"type": "system", "subtype": "init"})]
+        )));
+        let refusal = json!({"type": "control_response", "response": {"subtype": "error",
+            "request_id": SANDBOX_CHECK, "error": "unknown request"}});
+        assert!(lines(&mut older, &[refusal]).is_empty());
     }
 
     #[test]
@@ -1420,27 +1476,6 @@ mod tests {
             serde_json::from_str::<Value>(FAST_SETTINGS).ok(),
             Some(json!({"fastMode": true}))
         );
-    }
-
-    #[test]
-    fn fast_mode_is_on_the_models_gateway_prices_it_for() {
-        for model in [
-            "anthropic/claude-opus-5.5",
-            "claude-opus-5-5",
-            "anthropic/claude-fable-5.2",
-            "claude-opus-5",
-        ] {
-            assert!(supports_fast(model), "{model}");
-        }
-        for model in [
-            "anthropic/claude-sonnet-5.5",
-            "claude-haiku-5-5",
-            "claude-opus-4-8",
-            "claude-opus-5-55",
-            "",
-        ] {
-            assert!(!supports_fast(model), "{model}");
-        }
     }
 
     /// Recorded from claude 2.1.328 through Gateway: off before the opt-in
@@ -1908,6 +1943,29 @@ mod tests {
         assert!(
             matches!(out.as_slice(), [Out::Event(WbEvent::Approval { tool, input: actual, .. })]
             if tool == "AskUserQuestion" && actual == &input)
+        );
+    }
+
+    /// Claude Code has no ids: it reads each answer by the question's text, as one string.
+    #[test]
+    fn a_question_card_answers_each_question_by_its_text() {
+        let input =
+            json!({"questions": [{"question": "Which one?"}, {"question": "Which colours?", "multiSelect": true}]});
+        let told = |given: Option<Value>| -> Value {
+            let given = given.map(|given| serde_json::from_value(given).expect("answers"));
+            let answers = crate::session_commands::answers(&input, given.as_ref(), "The first");
+            let line: Value = serde_json::from_str(&allow("r1", &input, Some(&answers), None)).expect("a line");
+            line["response"]["response"]["updatedInput"]["answers"].clone()
+        };
+        assert_eq!(
+            told(None),
+            json!({"Which one?": "The first", "Which colours?": "The first"}),
+            "one text for all"
+        );
+        let given = json!({"Which one?": ["The second"], "Which colours?": ["Red", "Blue"]});
+        assert_eq!(
+            told(Some(given)),
+            json!({"Which one?": "The second", "Which colours?": "Red, Blue"})
         );
     }
 

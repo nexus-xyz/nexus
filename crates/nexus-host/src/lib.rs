@@ -15,11 +15,16 @@
 //!   [`provision`]: the app's setup of the machine on each connection (`host_provision`).
 //! - [`session_sync`]: the server as a trusted device, and its sessions synced, encrypted, through Gateway.
 //!   [`local_sync`]: the desktop app's service syncs as the app's computer.
+//! - [`in_app`]: the core protocol for an app that runs the workbench itself, with no socket.
+//! - [`custom_agents`]: a person's own agent programs, which run on their own computer only.
 //! - [`local`]: the same host as the desktop app's own background service on this computer, so its agents keep
 //!   running when the app quits. [`app_relay`]: its agents' built-in Nexus server and the app's socket.
 
 pub mod agent_context;
 pub mod agent_files;
+mod agent_releases;
+pub mod agent_sandbox;
+mod alone;
 pub mod app_relay;
 mod child_gateway;
 pub mod client;
@@ -27,10 +32,16 @@ pub mod cloud;
 pub mod cloud_browser;
 pub mod cloud_history;
 pub mod cloud_tools;
+pub mod custom_agents;
+mod engine_settings;
 pub mod files;
 pub mod gateway;
 pub mod git_push;
+pub mod in_app;
 pub mod keep_awake;
+pub mod keeps_nothing;
+mod kept_sign_in;
+pub mod lifetime;
 pub mod local;
 pub mod local_sync;
 pub mod mcp;
@@ -38,26 +49,36 @@ pub mod memory_queue;
 #[cfg(target_os = "linux")]
 pub mod one_host;
 pub mod outputs;
+pub mod own_account;
+mod own_mcp;
+mod own_plans;
 mod owner_key;
+mod person_sandbox;
 pub mod personal_files;
 mod plan_accounts;
 mod project_memory;
 pub mod project_secrets;
 pub mod provision;
+pub mod pull_watch;
 pub mod relay;
 pub mod remote_control;
 mod saved_mcp;
 mod secrets;
 pub mod server;
+mod server_agents;
 /// The boot service: a systemd unit or a launchd agent.
 #[cfg(unix)]
 pub mod service;
+pub mod session_apps;
 pub mod session_runner;
 pub mod session_sync;
 pub mod setup_check;
 mod subsession_settings;
 #[cfg(test)]
 mod test_http;
+pub mod typed_input;
+mod v2;
+mod worktree_sweep;
 
 use nexus_task::SpawnBoxed;
 use std::path::PathBuf;
@@ -124,7 +145,7 @@ pub enum Mode {
     #[default]
     Server,
     /// The desktop app's own service on this computer ([`local`]).
-    Local(local::Options),
+    Local(Box<local::Options>),
 }
 
 /// Runs the host until `stop` turns true: one per person (the lock), the sessions of the organization it is signed in
@@ -153,6 +174,7 @@ fn subsession_config(mode: &Mode, from_app: Option<nexus_workbench::Subsessions>
         Mode::Local(_) => from_app.unwrap_or_default(),
         Mode::Server => nexus_workbench::Subsessions {
             limits: SERVER_LIMITS,
+            agents: server_agents::subsessions(Default::default()),
             ..Default::default()
         },
     };
@@ -170,8 +192,8 @@ fn subsession_config(mode: &Mode, from_app: Option<nexus_workbench::Subsessions>
 }
 
 /// The host `serve_as` runs. A server follows its credentials file: a cloud wake writes a fresh token there, and
-/// this process keeps its memory across a wake. The app's own service has no sign-in of its own to follow (the app
-/// hands it one in each hello).
+/// this process keeps its memory across a wake. The app's own service follows no file: the app hands it a sign-in in
+/// each hello, and with no app it reads the app's ([`own_account`]).
 fn build_host(
     mode: &Mode,
     credentials: Option<&Credentials>,
@@ -195,11 +217,36 @@ fn build_host(
     host
 }
 
+/// How long the service waits for the agents of the person's own to end, before it kills them.
+const CUSTOM_AGENTS_END: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The agents of the person's own, on the computers where they run today. A server and a cloud machine have none.
+fn own_agents(
+    host: &Arc<HeadlessHost>,
+    hub: &Hub,
+    paths: &Paths,
+    home: &std::path::Path,
+) -> Option<Arc<custom_agents::service::ServiceAgents>> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    #[cfg(target_os = "linux")]
+    custom_agents::service::install_launch(&paths.dir);
+    let allowed = Arc::new(nexus_desktop_core::local_acp::allowed_policy);
+    let agents =
+        custom_agents::service::ServiceAgents::new(host, hub.clone(), paths.dir.clone(), home.to_path_buf(), allowed);
+    host.set_custom_agents(agents.clone());
+    Some(agents)
+}
+
 /// One heartbeat: a wake's fresh token first, so the next launch and upload use it, then the beat itself.
 async fn beat_once(host: &HeadlessHost, server: &Server, sources: &cloud::Sources) {
     host.reload_credentials();
     cloud::beat(server, sources).await;
 }
+
+/// Where a local engine keeps requested secrets in its data folder, when the agent sandbox is off.
+pub(crate) const SERVICE_SECRETS: &str = "service-secret-files";
 
 // Select the locked store before workbench recovery can launch an agent, even without an app socket.
 fn secret_file_location(
@@ -210,12 +257,32 @@ fn secret_file_location(
     match mode {
         Mode::Local(_) => {
             let folder = desktop(data);
-            let base = folder.unwrap_or_else(|| data.join("service-secret-files"));
+            let base = folder.unwrap_or_else(|| data.join(SERVICE_SECRETS));
             nexus_workbench::secret_files::clear_files(&base);
             app_relay::FileLocation::Desktop(base)
         }
         Mode::Server => app_relay::FileLocation::Server(data.join("secret-files")),
     }
+}
+
+/// Select Desktop's protected listener and token when the app supplies them.
+#[cfg(unix)]
+async fn service_auth(
+    mode: &Mode,
+    paths: &mut Paths,
+    desktop: impl FnOnce(&std::path::Path) -> Result<Option<nexus_workbench::desktop_service::Prepared>> + Send + 'static,
+) -> Result<(String, Option<nexus_workbench::desktop_service::Prepared>)> {
+    if let Mode::Local(_) = mode {
+        let data = paths.dir.clone();
+        let protected = nexus_task::spawn_blocking(move || desktop(&data))
+            .await
+            .map_err(|error| error.to_string())??;
+        if let Some(protected) = protected {
+            paths.socket_at = Some(protected.socket.clone());
+            return Ok((protected.token.clone(), Some(protected)));
+        }
+    }
+    Ok((files::token(&paths.token())?, None))
 }
 
 /// On a cloud machine made for a project, its agents' memory calls go to the project's memory at Gateway when it is on
@@ -297,8 +364,8 @@ async fn listen_on_port(
     Ok((Listening::Port(port), accept))
 }
 
-/// [`serve`] as a server or as the desktop app's service. The service has no sign-in of its own: the app hands it
-/// its own in each hello, and the lost sessions are ended once it has one. It also stops by itself once no app has
+/// [`serve`] as a server or as the desktop app's service. The app hands the service its sign-in in each hello; with no
+/// app, the service reads the one the app saved ([`own_account`]). The lost sessions are ended once it has one. It also stops by itself once no app has
 /// been connected and no session has been busy for its `idle_exit`.
 pub async fn serve_as(
     mode: Mode,
@@ -327,13 +394,22 @@ pub async fn serve_locked(
     paths.create()?;
     let _lock = Lock::take(&paths.lock())?;
     locked();
+    // The port of a host that was killed. The held lock says that this one runs, and an app would take that port for ours.
+    let _ = std::fs::remove_file(paths.port());
     let _ownership = nexus_workbench::owner::StoreOwner::take(&paths.dir)?;
     let secret_location = secret_file_location(&mode, &paths.dir, local::desktop_secrets);
     // End what the agent runs of a host that crashed, or was killed, left running. Runs of a host that still runs stay.
     nexus_workbench::run_mark::end_orphaned_runs_in_background();
+    #[cfg(unix)]
+    let (paths, token, _protected) = {
+        let mut paths = paths;
+        let (token, protected) = service_auth(&mode, &mut paths, local::desktop_credentials).await?;
+        (paths, token, protected)
+    };
+    #[cfg(not(unix))]
     let token = files::token(&paths.token())?;
     let local = match &mode {
-        Mode::Local(options) => Some(options.clone()),
+        Mode::Local(options) => Some(options.as_ref().clone()),
         Mode::Server => None,
     };
     let credentials = match local {
@@ -342,7 +418,11 @@ pub async fn serve_locked(
     };
     let local_providers_opt_in = match &mode {
         Mode::Local(_) => nexus_workbench::provider::LocalProvidersOptIn::from_env(|| {
-            Arc::new(nexus_desktop_core::provider_keys::OsProviderKeys)
+            use nexus_desktop_core::provider_keys::{EngineProviderKeys, OsProviderKeys};
+            match local::secrets() {
+                Some(nexus_desktop_core::secrets::Vault::Engine(vault)) => Arc::new(EngineProviderKeys(vault.clone())),
+                _ => Arc::new(OsProviderKeys),
+            }
         }),
         Mode::Server => nexus_workbench::provider::LocalProvidersOptIn::Disabled,
     };
@@ -396,8 +476,9 @@ pub async fn serve_locked(
         shell: shell.clone(),
         // Every host offers its sessions the shared terminal, as the app does when it runs them: the app's window shows
         // the commands and sends the person's actions (`host_terminal`). On a cloud machine they come through Gateway's
-        // relay, which joins only the machine owner's app.
-        terminal: true,
+        // relay, which joins only the machine owner's app. An engine on this computer with no app (`nexus sessions`) has
+        // nobody to press Run: its agents keep their own shell, and ask as for any other tool.
+        terminal: local.as_ref().is_none_or(|local| local.app_program.is_some()),
         // The app's service counts the phone's commands to `nexus claude` runs and `nexus devices serve` on this
         // computer in Settings › Devices' "Last used", as the app does, from the CLI's own files. A server has none.
         control_records: local
@@ -407,6 +488,9 @@ pub async fn serve_locked(
         // Every host resumes a turn its restart cut, within `restart_resume`'s limits: a cloud machine's reboot, and the
         // app's service after a quit, a crash or an update. A turn the person stopped never resumes.
         resume_cut_turns: true,
+        // The app's service keeps the path on which a phone asks to turn Remote control on: the app's window asks the
+        // person. A cloud machine or a server has no window.
+        remote_control_asks: local.is_some(),
         ..subsession_config(&mode, subsessions)
     };
     if let Some(cloud) = cloud_file {
@@ -427,28 +511,51 @@ pub async fn serve_locked(
     });
     let api = Api::open(store, host.clone(), config, machine.clone())?;
     let workbench = api.workbench().clone();
+    let custom_agents = local.as_ref().and_then(|_| own_agents(&host, &hub, &paths, &home));
+    let follows_sign_in = custom_agents
+        .as_ref()
+        .map(|agents| nexus_task::spawn(agents.clone().follow_sign_in(workbench.clone())));
     // The app's service runs the app's hooks, which only the app's binary hands it. A server runs none: the
     // app that is connected to it runs them, on the person's computer.
     if let Some(source) = local.as_ref().and_then(|_| local::hooks()) {
         workbench.set_hooks(source);
     }
-    // The person's own shells, on a server or a cloud machine. The app's own service opens none: the app runs its own.
-    let shells = local.is_none().then(|| {
+    if let Some(gateway) = local.as_ref().and_then(|options| options.gateway.clone()) {
+        host.own_account().set_gateway(gateway);
+    }
+    // The settings the person's apps share. The folders of the command line win until one of the apps changes them.
+    if let (Some(options), Some(file)) = (local.as_ref(), local::settings()) {
+        let settings = engine_settings::EngineSettings::new(file.clone(), home.clone());
+        settings.start(&workbench, options);
+        host.set_settings(settings);
+        if let Some(vault) = local::secrets() {
+            host.set_own_servers(own_mcp::OwnServers::new(file.clone(), vault.clone()));
+        }
+        if let Some(kept) = kept_sign_in::served() {
+            host.own_account().set_kept(kept.clone());
+        }
+    }
+    let plans = local.as_ref().and_then(|_| own_plans::follow(workbench.clone()));
+    // The person's own shells, which no agent sees.
+    let shells = {
         let machine = machine.clone();
         nexus_workbench::shell_pty::Shells::new(
             shell.clone(),
             Arc::new(move || nexus_workbench::api::Machine::tool_path(machine.as_ref())),
             nexus_workbench::shell_pty::Limits::default(),
         )
-    });
+    };
     let mut features = workbench.features();
     // Every host reserves its machine for a stop (`host_reserve`): the app asks before it replaces the host.
     features.push(nexus_workbench::lease::RESERVE_FEATURE.into());
+    features.push(nexus_workbench::reply_stream::RAW_FEATURE.into());
+    features.push(nexus_remote::machine::CORE_FEATURE.into());
     if subsessions.is_some() {
         features.push(nexus_workbench::orchestra::LIMITS_FEATURE.into());
         features.push(nexus_workbench::orchestra::WATCH_NOTICE_LIMIT_FEATURE.into());
     }
-    if shells.is_some() {
+    // Not on the app's own service: an app that speaks version 1 runs its shells itself.
+    if local.is_none() {
         features.push(nexus_workbench::shell_pty::FEATURE.into());
     }
     // A cloud machine's agents drive a browser of its own, whose tabs the app shows (`cloud_browser`).
@@ -494,6 +601,10 @@ pub async fn serve_locked(
     // On a cloud machine (`cloud.json`), clones are shallow and blobless. The app's own service clones whole.
     if local.is_none() {
         nexus_workbench::clone::blobless_when(Some(paths.cloud()));
+        // Before the resumed fetches below: with a push grant they sign in through it.
+        if let Some(file) = cloud::CloudFile::load(&paths.cloud()) {
+            git_push::offer_to_history(&file);
+        }
         // A host that closed mid-deepen left its projects shallow: each known one picks its history up again now.
         let tool_path = nexus_workbench::api::Machine::tool_path(machine.as_ref());
         for project in workbench.projects().unwrap_or_default() {
@@ -532,8 +643,24 @@ pub async fn serve_locked(
                 }));
                 relay.browse_here(browsers);
             }
+            // The app's service runs what needs no app itself while none is connected.
+            if local.is_some()
+                && let Some(relay) = &relay
+            {
+                if let Some(settings) = local::settings().cloned() {
+                    let path = {
+                        let machine = machine.clone();
+                        move || nexus_workbench::api::Machine::tool_path(machine.as_ref())
+                    };
+                    let watch = pull_watch::PullRequests::start(workbench.clone(), hub.clone(), settings, path);
+                    host.set_pull_watch(watch);
+                }
+                let browsers = cloud_browser::Browsers::on_this_computer(hub.clone(), paths.dir.join("run/headless"));
+                relay.work_alone(alone::Alone::new(host.pull_watch().cloned(), browsers));
+            }
             // A cloud machine keeps its agents' note changes while no app is connected.
             if let Some(relay) = relay.as_ref().filter(|_| on_cloud) {
+                hub.session_apps.keep_in(paths.session_apps());
                 relay.keep_memory(Arc::new(memory_queue::MemoryQueue::of_machine(&paths, sessions)));
                 keep_project_memory(relay, &paths);
             }
@@ -543,7 +670,8 @@ pub async fn serve_locked(
                         .with_local_memory(local.is_some())
                         .with_memory_copy(on_cloud.then(|| paths.memory_copy()))
                         // A server or a cloud machine keeps Settings' MCP servers across a restart or a wake.
-                        .with_saved_servers(local.is_none().then(|| paths.mcp_servers())),
+                        .with_saved_servers(local.is_none().then(|| paths.mcp_servers()))
+                        .with_own_servers(host.own_servers().cloned()),
                 );
             }
             relay
@@ -559,9 +687,7 @@ pub async fn serve_locked(
             )));
     }
     // A job in the person's own shells holds the machine: a build, a server, a job in the background.
-    if let Some(shells) = &shells {
-        shells.claim_in(api.workbench());
-    }
+    shells.claim_in(api.workbench());
     let server = Arc::new(Server {
         api,
         hub: hub.clone(),
@@ -573,7 +699,7 @@ pub async fn serve_locked(
             org,
             features,
         },
-        shells: shells.clone(),
+        shells: Some(shells.clone()),
         local: local.as_ref().map(|_| host.clone()),
         provision: local
             .is_none()
@@ -581,6 +707,9 @@ pub async fn serve_locked(
         runners,
         tools_host: Some(host.clone()),
     });
+    if let Some(relay) = host.app_tools().and_then(|tools| tools.relay.clone()) {
+        relay.serves(&server);
+    }
     // A cloud machine's Gateway tools alone (`cloud_tools`), when its app's socket could not open. They also mark the
     // host as a cloud machine for its launches.
     if local.is_none()
@@ -591,6 +720,15 @@ pub async fn serve_locked(
             program,
             memory_copy: paths.memory_copy(),
         });
+    }
+
+    // The person's shells before an update. Not on a server or a cloud machine: a copy of its disk would have their text.
+    let keeps_shells = local.is_some().then(|| (home.clone(), paths.dir.clone()));
+    if let Some((home, data)) = keeps_shells.clone() {
+        let shells = shells.clone();
+        if let Err(error) = nexus_task::spawn_blocking(move || shells.take_over(&home, &data)).await {
+            eprintln!("nexus-host: the shells before this start: {error}");
+        }
     }
 
     // The service's own stop, when it has been idle long enough, joins the caller's.
@@ -604,6 +742,12 @@ pub async fn serve_locked(
         });
         (quit, stop)
     };
+
+    // With no app to sign it in, the app's service signs in with what the app saved.
+    let own_source = local.as_ref().and_then(|_| local::own_account());
+    if let (Some(host), Some(_)) = (&server.local, &own_source) {
+        host.own_account().begins();
+    }
 
     let (listening, accept) = match listen {
         Listen::Socket => listen_on_socket(&paths, server.clone(), stop.clone()).await?,
@@ -622,10 +766,26 @@ pub async fn serve_locked(
         });
     ready(&listening);
 
+    let own_account = own_source.map(|source| {
+        let (server, host) = (server.clone(), host.clone());
+        let memory = own_account::Memory::at(paths.own_org());
+        nexus_task::spawn(async move {
+            own_account::sign_in(server, source, memory).await;
+            // The organization's sessions show from now on.
+            if let Some(watch) = host.pull_watch() {
+                watch.look();
+            }
+        })
+    });
+
     let upkeep = nexus_task::spawn({
         let workbench = workbench.clone();
+        let server = server.clone();
         let signed_in = local.is_none();
         let shells = shells.clone();
+        // A server and a cloud machine sweep when the app asks.
+        let settings = local.as_ref().and_then(|_| local::settings().cloned());
+        let sweeps = worktree_sweep::run(server.api.clone(), hub.clone(), settings);
         async move {
             // The app's service ends them once the app has signed it in (`Server::sign_in`).
             if signed_in {
@@ -636,11 +796,14 @@ pub async fn serve_locked(
                     tokio::time::sleep(Duration::from_secs(60)).await;
                     workbench.reap_idle();
                     // Shells an app left open and stopped reading.
-                    if let Some(shells) = shells.clone() {
-                        let reaped = nexus_task::spawn_blocking(move || shells.reap()).await;
-                        if let Err(error) = reaped {
-                            eprintln!("nexus-host: reaping shells: {error}");
-                        }
+                    let shells = shells.clone();
+                    let reaped = nexus_task::spawn_blocking(move || shells.reap()).await;
+                    if let Err(error) = reaped {
+                        eprintln!("nexus-host: reaping shells: {error}");
+                    }
+                    // Nothing starts by itself on a sign-in that Gateway has not answered for yet.
+                    if server.runs_on_remembered() {
+                        continue;
                     }
                     // The host owns its sessions, so it continues them when their plan's limit resets, and starts its
                     // schedules' runs. The app's service also binds its webhooks' listener here.
@@ -649,7 +812,7 @@ pub async fn serve_locked(
                     workbench.run_schedules(now).await;
                 }
             };
-            tokio::join!(ticks, workbench.delete_copies_until_shutdown());
+            tokio::join!(ticks, workbench.delete_copies_until_shutdown(), sweeps);
         }
     });
 
@@ -788,7 +951,30 @@ pub async fn serve_locked(
 
     let _ = stop.wait_for(|stopped| *stopped).await;
     let _ = accept.await;
+    // Only for an update: the person's quit, a sign-out and an idle stop keep none. First, as what ends the service can
+    // lose patience with the rest.
+    if let Some((home, data)) = keeps_shells.filter(|_| workbench.stops_for_update()) {
+        let (shells, workbench) = (shells.clone(), workbench.clone());
+        let kept = move || shells.keep(&home, &data, |session| workbench.is_the_signed_ins(session));
+        match nexus_task::spawn_blocking(kept).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => eprintln!("nexus-host: the shells do not come back after this update: {error}"),
+            Err(error) => eprintln!("nexus-host: keeping the shells: {error}"),
+        }
+    }
     upkeep.abort();
+    if let Some(plans) = plans {
+        plans.abort();
+    }
+    if let Some(own_account) = own_account {
+        own_account.abort();
+    }
+    if let Some(watch) = host.pull_watch() {
+        watch.stop();
+    }
+    if let Some(alone) = host.app_tools().and_then(|tools| tools.relay.clone()?.alone().cloned()) {
+        alone.close().await;
+    }
     if let Some(heartbeat) = heartbeat {
         heartbeat.abort();
     }
@@ -811,6 +997,12 @@ pub async fn serve_locked(
     if let Some(idle) = idle {
         idle.abort();
     }
+    if let Some(follows_sign_in) = follows_sign_in {
+        follows_sign_in.abort();
+    }
+    if let Some(agents) = custom_agents {
+        agents.shutdown(&workbench, CUSTOM_AGENTS_END).await;
+    }
     // The sessions it cuts say what happened: on a cloud machine the machine stopped (it sleeps or restarts), not Nexus.
     if on_cloud {
         workbench.shutdown_machine().await;
@@ -820,11 +1012,9 @@ pub async fn serve_locked(
     // Windows has no recorder to close (`git_push`'s stand-in).
     #[cfg_attr(not(unix), allow(clippy::drop_non_drop))]
     drop(credential_recorder);
-    if let Some(shells) = shells {
-        // Nothing an app left open outlives the host.
-        if let Err(error) = nexus_task::spawn_blocking(move || shells.close_all()).await {
-            eprintln!("nexus-host: closing shells: {error}");
-        }
+    // Nothing an app left open outlives the host.
+    if let Err(error) = nexus_task::spawn_blocking(move || shells.close_all()).await {
+        eprintln!("nexus-host: closing shells: {error}");
     }
     if let Some(relay) = relay {
         relay.close();
@@ -924,14 +1114,18 @@ mod tests {
         assert!(host.client().is_some());
         assert_eq!(host.token().as_deref(), Some("nx_newer_machine_token"));
 
-        let local = Mode::Local(local::Options {
+        let local = Mode::Local(Box::new(local::Options {
             data: "data".into(),
             socket: "socket".into(),
             worktrees: None,
             reviews: None,
             idle_exit: local::IDLE_EXIT,
             app_program: None,
-        });
+            settings: None,
+            closed: Vec::new(),
+            secret_service: false,
+            gateway: None,
+        }));
         let app = build_host(
             &local,
             None,
@@ -942,6 +1136,71 @@ mod tests {
         );
         assert!(!app.reload_credentials(), "the app's own service follows no file");
         assert_eq!(app.token(), None);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn only_desktop_service_uses_its_protected_token() {
+        let root = tempfile::tempdir().expect("host fixture");
+        let mut paths = Paths::at(root.path().join("data"));
+        paths.create().expect("data");
+        let legacy = "legacy-token".repeat(3);
+        std::fs::write(paths.token(), &legacy).expect("legacy token");
+        let mode = Mode::Local(Box::new(local::Options {
+            data: paths.dir.clone(),
+            socket: root.path().join("service.sock"),
+            worktrees: None,
+            reviews: None,
+            idle_exit: local::IDLE_EXIT,
+            app_program: None,
+            settings: None,
+            closed: Vec::new(),
+            secret_service: false,
+            gateway: None,
+        }));
+        let (plain, lock) = service_auth(&mode, &mut paths, |_| Ok(None))
+            .await
+            .expect("standalone local token");
+        assert_eq!(plain, legacy);
+        assert!(lock.is_none());
+        let (server, lock) = service_auth(&Mode::Server, &mut paths, |_| panic!("Desktop only"))
+            .await
+            .expect("host token");
+        assert_eq!(server, legacy);
+        assert!(lock.is_none());
+
+        let protected_paths = nexus_workbench::desktop_service::ProtectedPaths::new(root.path(), &paths.dir)
+            .expect("Desktop's protected paths");
+        let prepared_paths = protected_paths.clone();
+        let (protected, lock) = service_auth(&mode, &mut paths, move |_| prepared_paths.prepare().map(Some))
+            .await
+            .expect("protected token");
+        assert_ne!(protected, legacy);
+        assert_eq!(protected_paths.token().expect("stored token"), protected);
+        assert_eq!(paths.socket(), protected_paths.socket().expect("protected socket"));
+        assert_eq!(
+            std::fs::read_to_string(paths.token()).expect("legacy token stays"),
+            legacy
+        );
+        assert!(lock.is_some());
+        let host = build_host(
+            &mode,
+            None,
+            &paths,
+            Hub::new(),
+            Shell::sh(),
+            nexus_workbench::provider::LocalProvidersOptIn::Disabled,
+        );
+        let mut server = test_server(host, root.path());
+        server.token = protected.clone();
+        let server = Arc::new(server);
+        for (token, accepted) in [(&legacy, false), (&protected, true)] {
+            let (client, service) = tokio::io::duplex(8192);
+            let (_stop, stopped) = watch::channel(false);
+            let connection = nexus_task::spawn(server::connection(service, server.clone(), stopped));
+            assert_eq!(client::connect(client, token).await.is_ok(), accepted);
+            connection.await.expect("service connection ended");
+        }
     }
 
     /// The heartbeat notices a wake's fresh token, so the next launch and upload use it without waiting for a start.
@@ -982,14 +1241,18 @@ mod tests {
     #[test]
     fn a_server_host_keeps_a_ceiling_and_the_app_service_follows_the_app() {
         use nexus_workbench::event::SessionAgent;
-        let local = Mode::Local(local::Options {
+        let local = Mode::Local(Box::new(local::Options {
             data: "data".into(),
             socket: "socket".into(),
             worktrees: None,
             reviews: None,
             idle_exit: local::IDLE_EXIT,
             app_program: None,
-        });
+            settings: None,
+            closed: Vec::new(),
+            secret_service: false,
+            gateway: None,
+        }));
         assert_eq!(
             subsession_config(&local, None).orchestration,
             nexus_workbench::Limits::loop_guard()
@@ -1016,6 +1279,6 @@ mod tests {
         assert!(server.subsessions);
         assert_eq!(server.orchestration, SERVER_LIMITS);
         assert_eq!(server.watch_notice_limit, nexus_workbench::WatchNoticeLimit::UNLIMITED);
-        assert_eq!(server.subsession_agents, nexus_workbench::SubsessionAgents::default());
+        assert_eq!(server.subsession_agents, server_agents::subsessions(Default::default()));
     }
 }

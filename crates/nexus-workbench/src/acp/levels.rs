@@ -1,4 +1,4 @@
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::{Asked, Driver};
 use crate::driver::Out;
@@ -112,12 +112,13 @@ fn has_config(snapshot: &Value) -> bool {
 
 impl Driver {
     /// Apply a complete config snapshot. An omitted snapshot leaves the last known settings in place.
-    pub(super) fn refresh_levels(&mut self, snapshot: &Value, source: DefaultSource) {
-        let Some(profile) = &self.profile.levels else {
-            return;
-        };
-        if !has_config(snapshot) {
-            return;
+    pub(super) fn refresh_levels(&mut self, snapshot: &Value, source: DefaultSource) -> Option<Out> {
+        let profile = self.profile.levels.as_ref()?;
+        if !has_config(snapshot)
+            || (profile.observed.is_some()
+                && reported_model(snapshot).is_some_and(|model| Some(model) != self.model.as_deref()))
+        {
+            return None;
         }
         let previous_default = self.levels.availability.default_value();
         self.levels.availability = match option(snapshot, profile.option) {
@@ -132,10 +133,24 @@ impl Driver {
             None => Availability::Unavailable,
         };
         self.levels.awaiting_model = None;
+        let parse = profile.observed?;
+        let model = self.model.as_deref()?;
+        let levels = match &self.levels.availability {
+            Availability::Reported(options) => options
+                .values
+                .iter()
+                .flatten()
+                .filter_map(|value| parse(value))
+                .collect::<Vec<_>>(),
+            Availability::Unknown | Availability::Unavailable => Vec::new(),
+        };
+        Some(Out::Observe(
+            json!({"modelEfforts": {"model": model, "levels": levels}}),
+        ))
     }
 
     /// Hold a model's first snapshot until its request succeeds. Unnamed updates cannot establish a model's default.
-    pub(super) fn config_updated(&mut self, update: &Value) {
+    pub(super) fn config_updated(&mut self, update: &Value) -> Option<Out> {
         let model = reported_model(update);
         if let Some(model) = model {
             let pending = self
@@ -152,24 +167,24 @@ impl Driver {
                 .max_by_key(|(id, _)| *id);
             if let Some((_, config_update)) = pending {
                 config_update.get_or_insert_with(|| update.clone());
-                return;
+                return None;
             }
         }
         match model {
             Some(model) if Some(model) == self.model.as_deref() => {
                 let source = self.levels.awaiting_model.unwrap_or(DefaultSource::Preserve);
-                self.refresh_levels(update, source);
+                self.refresh_levels(update, source)
             }
             None if self.levels.awaiting_model.is_none() && self.pending_model().is_none() => {
-                self.refresh_levels(update, DefaultSource::Preserve);
+                self.refresh_levels(update, DefaultSource::Preserve)
             }
-            _ => {}
+            _ => None,
         }
     }
 
-    pub(super) fn model_taken(&mut self, id: u64, model: String, reply: &Value, update: Option<Value>) {
+    pub(super) fn model_taken(&mut self, id: u64, model: String, reply: &Value, update: Option<Value>) -> Option<Out> {
         if id <= self.last_model_reply {
-            return;
+            return None;
         }
         self.last_model_reply = id;
         if self.model.as_ref() != Some(&model) {
@@ -178,17 +193,19 @@ impl Driver {
         self.model = Some(model);
         let source = self.levels.awaiting_model.unwrap_or(DefaultSource::Preserve);
         if has_config(reply) {
-            self.refresh_levels(reply, source);
-        } else if let Some(update) = update {
-            self.refresh_levels(&update, source);
+            self.refresh_levels(reply, source)
+        } else {
+            self.refresh_levels(update.as_ref()?, source)
         }
     }
 
-    pub(super) fn level_taken(&mut self, model_revision: u64, reply: &Value) {
+    pub(super) fn level_taken(&mut self, model_revision: u64, reply: &Value) -> Option<Out> {
         if self.last_model_reply == model_revision
             && reported_model(reply).is_none_or(|model| Some(model) == self.model.as_deref())
         {
-            self.refresh_levels(reply, DefaultSource::Preserve);
+            self.refresh_levels(reply, DefaultSource::Preserve)
+        } else {
+            None
         }
     }
 
@@ -219,12 +236,26 @@ impl Driver {
         let Some(profile) = &self.profile.levels else {
             return self.level_answered(request, Ok(()));
         };
+        if profile.listed_only && self.levels.awaiting_model.is_some() {
+            return self.level_answered(
+                request,
+                Err("The current model did not list its thinking levels.".into()),
+            );
+        }
         let value = match pick {
             LevelPick::Default => match self.levels.availability.default_value() {
                 Some(value) => value,
                 None => return self.level_answered(request, Ok(())),
             },
             LevelPick::Explicit(value) => {
+                if profile.listed_only
+                    && !matches!(&self.levels.availability, Availability::Reported(levels) if levels.values.is_some())
+                {
+                    return self.level_answered(
+                        request,
+                        Err("The current model did not list its thinking levels.".into()),
+                    );
+                }
                 // Settings from a previous model can supply a fallback default. They cannot rule out a new level.
                 if self.levels.awaiting_model.is_none() {
                     match &self.levels.availability {

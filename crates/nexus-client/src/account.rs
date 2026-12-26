@@ -5,10 +5,10 @@
 //! did. A segment is encoded as the call site always encoded it: [`segment`] for the pages, [`enc`] for the gateway
 //! worker.
 
+pub use nexus_client_core::account::{TENANT, person_name};
+
 use crate::url::{enc, segment};
 
-/// `GET`: who this is, their role and permissions, and the organization they are in.
-pub const TENANT: &str = "/v1/tenants/me";
 /// `GET`: the organizations this person belongs to.
 pub const ORGS: &str = "/v1/orgs";
 /// `GET`, no credential: where old handle `handle` went (`{ "handle" }`, the organization's current one), for 90 days

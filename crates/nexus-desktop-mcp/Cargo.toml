@@ -27,6 +27,8 @@ tokio = { version = "=1.53.3", features = ["sync", "time"] }
 uuid = { version = "=1.28.0", features = ["v4"] }
 # Outside access's caller: a process's parent and the environment it started with.
 nexus-process-tree = { path = "../nexus-process-tree" }
+# `list_schedules` names the time zone a schedule's times are local to (nexus-workbench's version).
+iana-time-zone = "=0.1.65"
 
 [target.'cfg(unix)'.dependencies]
 # Outside access's caller: the process id at the other end of the socket (SO_PEERCRED, LOCAL_PEERPID).

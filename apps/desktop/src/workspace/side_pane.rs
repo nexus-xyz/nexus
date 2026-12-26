@@ -28,6 +28,7 @@ use crate::shortcut_label;
 use crate::side::browser::{Browser, BrowserEvent, RetainedBrowser};
 use crate::side::changes::{Changes, ChangesEvent};
 use crate::side::files::Files;
+use crate::side::folder::Folder;
 use crate::side::shared_terminals::SharedTerminals;
 use crate::side::terminals::{RetainedTerminalSet, TerminalSet, TerminalSetEvent};
 use crate::ui::tooltip::Tip as _;
@@ -1088,7 +1089,12 @@ impl Workspace {
                 project,
             });
         }
-        crate::side::Place::Here(self.scope_folder(scope))
+        let workspace = match (scope, &self.runner) {
+            (Scope::Session(id), Some(runner)) => Some(runner.workspace(id)),
+            _ => None,
+        };
+        let folder = self.scope_folder(scope);
+        crate::side::Place::Here(folder.map(|folder| Folder::of_session(folder, workspace)))
     }
 
     /// The scope's folder: a session's or a project's, else (or when it is not known) the home folder.
@@ -1677,7 +1683,8 @@ impl Workspace {
             _ => None,
         };
         // A server's session commits there; this computer's need this build to run the sessions.
-        let can_commit = thread.as_deref().is_some_and(|thread| self.runs(thread).is_some());
+        let runs = thread.as_deref().and_then(|thread| self.runs(thread));
+        let can_commit = runs.is_some();
         // The place reads the store and the folder's git files: only for a tool made now, never on every frame. Where it
         // is (here or a server) was settled with the scope (`self.side.server`).
         if self.side.open && self.side.changes.is_none() {
@@ -1691,6 +1698,7 @@ impl Workspace {
             let reason = self.account_control_reason();
             changes.update(cx, |changes, cx| {
                 changes.set_can_commit(can_commit, cx);
+                changes.set_picks_files(runs.is_some_and(|runs| runs.picks_files()), cx);
                 changes.set_write_refusal(reason, cx);
             });
         }
@@ -1813,16 +1821,16 @@ impl Workspace {
         };
         match event {
             ChangesEvent::Fix(key, fix) => self.run_setup_fix(key.clone(), fix.clone(), window, cx),
-            ChangesEvent::Commit { message, repo } => {
+            ChangesEvent::Commit { message, repo, files } => {
                 let Some((thread, runs)) = thread.and_then(|thread| Some((thread.clone(), self.runs(&thread)?))) else {
                     return;
                 };
-                let answer = runs.commit(thread, repo.clone(), message.clone());
+                let answer = runs.commit(thread, repo.clone(), message.clone(), files.clone());
                 changes.update(cx, |changes, cx| changes.committed(answer, window, cx));
             }
-            ChangesEvent::WriteIt { repo } => {
-                let work = thread
-                    .and_then(|thread| self.write_draft(&thread, repo.clone(), nexus_workbench::draft::Kind::Commit));
+            ChangesEvent::WriteIt { repo, files } => {
+                let kind = nexus_workbench::draft::Kind::Commit;
+                let work = thread.and_then(|thread| self.write_draft(&thread, repo.clone(), kind, files.clone()));
                 changes.update(cx, |changes, cx| changes.drafted(work, window, cx));
             }
             ChangesEvent::Comment(comment) => {
@@ -2013,6 +2021,10 @@ impl Workspace {
         }
         if self.side.server.is_some() {
             return self.ensure_server_terminal(window, cx);
+        }
+        // A cloud session not made yet: its project's shell would run on this computer, not on the machine.
+        if super::cloud_unmade::open(self) {
+            return None;
         }
         Some(self.ensure_local_terminal(window, cx))
     }
@@ -2363,8 +2375,8 @@ impl Workspace {
             return false;
         }
         if self.ide_active() {
-            let asleep = super::cloud_asleep::NO_SHELL;
-            self.show_notice(crate::i18n::tr(asleep), None, nexus_desktop_core::notice::NOTICE, cx);
+            let asleep = super::cloud_asleep::no_shell(self);
+            self.show_notice(asleep, None, nexus_desktop_core::notice::NOTICE, cx);
         } else {
             self.manual_workbench();
             self.side.open = true;
@@ -2396,6 +2408,13 @@ impl Workspace {
         self.side.server.as_deref()
     }
 
+    /// A cloud session not made yet has no shell: its Commands tab says why ([`super::cloud_unmade`]).
+    fn show_cloud_unmade_note(&mut self, cx: &mut Context<Self>) {
+        self.side.open = true;
+        self.side.tool = Tool::Terminal;
+        cx.notify();
+    }
+
     /// Run `command` in a new terminal of the folder's set, named `name` or after the command, shown and focused: Run on
     /// a shell block (`code_block.rs`) and a project command, as the Nexus app's `runInTerminal`. The first terminal of
     /// a folder runs it itself.
@@ -2424,6 +2443,10 @@ impl Workspace {
         if self.route_commands_action(window, cx, move |commands, cx| {
             commands.run(detached_command, detached_name, cx)
         }) {
+            return;
+        }
+        if super::cloud_unmade::open(self) {
+            self.show_cloud_unmade_note(cx);
             return;
         }
         if self.side.bottom_beta && !self.side.shows_commands() {
@@ -2862,6 +2885,7 @@ impl Workspace {
         } else {
             self.side_width(window).min(full)
         };
+        let covers = drawer_layout && width >= full;
         let side_chat = self.side.side_chat_visible.then(|| self.open_side_chat()).flatten();
         let in_side_chat = side_chat.is_some() || self.side.side_chat_visible && self.waiting_side_chat().is_some();
         let tools = if self.side.home.home {
@@ -2945,6 +2969,7 @@ impl Workspace {
         } else {
             0.
         };
+        let end = if in_title { crate::ui::window_head::TRAIL } else { 6. };
         // The page's header has its own Full view, the same state as maximizing on Artifacts: one control, not two.
         let maximize = !empty
             && match self.side.tool {
@@ -2981,17 +3006,19 @@ impl Workspace {
             + buttons as f32 * 32.
             + follow_width
             + window_controls
-            + 10.
+            + 4.
+            + end
             + 16.
             > pane_width;
-        // The first tab's icon sits 12px in (`side::INSET`), as the tools' content below it.
+        // The first tab's icon sits 12px in (`side::INSET`), as the tools' content below it. In the title bar the close
+        // button takes the place of the one that opened the Workbench.
         let header = h_flex()
             .flex_none()
             .w_full()
             .when(in_title, |header| header.h_full())
             .when(!in_title, |header| header.h(px(36.)))
             .pl(px(crate::side::INSET - 8.))
-            .pr(px(6.))
+            .pr(px(end))
             .gap(px(6.))
             // A narrow pane scrolls its tabs rather than push the buttons on the right out of it.
             .child(
@@ -3073,6 +3100,7 @@ impl Workspace {
                 Tool::Changes => self.side.changes.clone().map(|view| view.into_any_element()),
                 Tool::Files => Some(self.render_files_body(palette, cx)),
                 // A server's session shows its Commands when its host shares them, else its own shell or a note.
+                Tool::Terminal if super::cloud_unmade::open(self) => super::cloud_unmade::tab(self, palette),
                 Tool::Terminal if self.side.has_commands() => Some(self.render_commands_body(palette, cx)),
                 Tool::Terminal if self.side.server.is_some() && self.side.terminal().is_none() => {
                     Some(crate::side::note(crate::side::server::NO_TERMINAL, palette).into_any_element())
@@ -3208,8 +3236,22 @@ impl Workspace {
                     .capture_key_down(cx.listener(|this, _, _, _| this.manual_workbench()))
                     .child(self.side_body_switch(connection_body.unwrap_or(body), in_side_chat, frame.moving)),
             )
-            // One hairline on its left edge, except where it fills the whole area at rest.
-            .when(!settled_full, |pane| pane.child(super::hairline(palette).left_0()))
+            // One hairline on its left edge, except where it fills the whole area. A drawer starts under the window's head,
+            // so where it lies over part of the session its top edge has one too: the left one would end in nothing.
+            .when(!settled_full && !covers, |pane| {
+                pane.child(super::hairline(palette).left_0())
+                    .when(drawer_layout, |pane| {
+                        pane.child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .right_0()
+                                .h(px(crate::tokens::HAIRLINE))
+                                .bg(palette.border),
+                        )
+                    })
+            })
             .when(frame.kind == Kind::Docked && !growing, |pane| pane.child(edge))
             .into_any_element();
         // The head in the title bar keeps the pane's width and moves with it: it slides in and out, and grows and
@@ -3653,7 +3695,7 @@ impl Workspace {
         }
         Some(
             bar_button("toggle-side-pane", Lucide::PanelRightOpen, palette)
-                .mr(px(8.))
+                .mr(px(crate::ui::window_head::TRAIL))
                 .debug_selector(|| "toggle-side-pane".into())
                 .tip_icon_with("Show the Workbench", |window, cx| {
                     crate::key_bindings::tooltip("Show the Workbench", "toggle-side-pane").build(window, cx)
@@ -3672,6 +3714,8 @@ mod command_key_tests;
 
 #[cfg(test)]
 mod bottom_panel_tests;
+#[cfg(test)]
+mod cloud_unmade_tests;
 #[cfg(test)]
 mod home_tests;
 #[cfg(test)]

@@ -6,17 +6,17 @@
 //! send. The token goes in the `Authorization` header only: never in a URL, an error or [`fmt::Debug`].
 
 use std::fmt;
-use std::time::Duration;
 
-use futures::Stream;
+use futures::{Stream, StreamExt as _};
 use reqwest::header::{CONTENT_TYPE, HeaderValue};
-use reqwest::{Method, RequestBuilder, Response, Url};
+use reqwest::{Method, RequestBuilder, Response, StatusCode, Url};
 use serde::Serialize;
 use serde::de::{DeserializeOwned, IgnoredAny};
 
 mod conversations;
 mod error;
 mod events;
+mod platform;
 mod slack;
 mod slack_link;
 mod sse;
@@ -25,6 +25,7 @@ mod types;
 
 pub use conversations::{DirectMessage, SearchResults, SlackMatch, SlackResults};
 pub use error::{ApiError, Error};
+pub use platform::{Ask, BoxFuture, Shared, sleep};
 pub use slack::{SlackChannel, SlackChannels};
 pub use slack_link::{SlackAttempt, SlackLink};
 pub use thread_sessions::{ThreadSession, ThreadTarget};
@@ -37,20 +38,22 @@ use error::transport;
 
 pub type Result<T> = std::result::Result<T, Error>;
 
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-
 /// The Desktop attachment limit for uploads and downloads.
 pub const MAX_ATTACHMENT_BYTES: u64 = 4 * 1024 * 1024;
-/// The longest wait for the next bytes of an answer. The event feed pings every 15 s, so this also ends a feed whose
-/// connection died without closing.
-const READ_TIMEOUT: Duration = Duration::from_secs(45);
 
 /// One board, signed in with one token. Cheap to clone: clones share the connection pool.
 #[derive(Clone)]
 pub struct Board {
     http: reqwest::Client,
     base: Url,
-    token: String,
+    token: Token,
+}
+
+#[derive(Clone)]
+enum Token {
+    Fixed(String),
+    /// A sign-in that hands out short tokens (a browser's).
+    Asked(Shared<Ask>),
 }
 
 impl fmt::Debug for Board {
@@ -61,13 +64,15 @@ impl fmt::Debug for Board {
     }
 }
 
-async fn bounded_body(mut response: Response, limit: u64) -> Result<Vec<u8>> {
+async fn bounded_body(response: Response, limit: u64) -> Result<Vec<u8>> {
     let too_large = || transport("Board response exceeds the expected size");
     if response.content_length().is_some_and(|length| length > limit) {
         return Err(too_large());
     }
     let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(transport)? {
+    let mut chunks = platform::chunks(response);
+    while let Some(chunk) = chunks.next().await {
+        let chunk = chunk?;
         if chunk.len() as u64 > limit.saturating_sub(bytes.len() as u64) {
             return Err(too_large());
         }
@@ -78,20 +83,23 @@ async fn bounded_body(mut response: Response, limit: u64) -> Result<Vec<u8>> {
 
 impl Board {
     pub fn new(base_url: &str, token: impl Into<String>) -> Result<Board> {
-        install_tls();
+        Self::with(base_url, Token::Fixed(token.into()))
+    }
+
+    /// A board signed in with whatever `ask` answers. A refused token is asked for again, once per request.
+    pub fn asking(base_url: &str, ask: Shared<Ask>) -> Result<Board> {
+        Self::with(base_url, Token::Asked(ask))
+    }
+
+    fn with(base_url: &str, token: Token) -> Result<Board> {
         let base = Url::parse(base_url).map_err(|error| Error::Transport(format!("{base_url} is no URL: {error}")))?;
         if base.cannot_be_a_base() {
             return Err(Error::Transport(format!("{base_url} is no board URL")));
         }
-        let http = reqwest::Client::builder()
-            .connect_timeout(CONNECT_TIMEOUT)
-            .read_timeout(READ_TIMEOUT)
-            .build()
-            .map_err(transport)?;
         Ok(Board {
-            http,
+            http: platform::client()?,
             base,
-            token: token.into(),
+            token,
         })
     }
 
@@ -220,11 +228,7 @@ impl Board {
     /// Board events as they happen, in `channel` (`www/` for it and the channels under it) or everywhere, from
     /// `cursor` (an event's) or from now. It never ends on its own: an error the board would repeat (most 4xx, or 501)
     /// is its last item, and any other error is an item after which it reconnects.
-    pub fn events(
-        &self,
-        channel: Option<&str>,
-        cursor: Option<String>,
-    ) -> impl Stream<Item = Result<Event>> + Send + use<> {
+    pub fn events(&self, channel: Option<&str>, cursor: Option<String>) -> impl Stream<Item = Result<Event>> + use<> {
         events::Feed::new(self.clone(), self.url(&["events"], &[("channel", channel)]), cursor).into_stream()
     }
 
@@ -245,12 +249,30 @@ impl Board {
     }
 
     fn request(&self, method: Method, url: Url) -> RequestBuilder {
-        self.http.request(method, url).bearer_auth(&self.token)
+        self.http.request(method, url)
     }
 
-    /// The answer to `request`, or the error it is.
+    async fn token(&self, fresh: bool) -> Result<String> {
+        match &self.token {
+            Token::Fixed(token) => Ok(token.clone()),
+            Token::Asked(ask) => ask(fresh).await.map_err(Error::Transport),
+        }
+    }
+
+    /// The answer to `request`, sent with the person's token, or the error it is.
     async fn answer(&self, request: RequestBuilder) -> Result<Response> {
-        let response = request.send().await.map_err(transport)?;
+        let again = match self.token {
+            Token::Fixed(_) => None,
+            Token::Asked(_) => request.try_clone(),
+        };
+        let token = self.token(false).await?;
+        let mut response = request.bearer_auth(token).send().await.map_err(transport)?;
+        if response.status() == StatusCode::UNAUTHORIZED
+            && let Some(request) = again
+        {
+            let token = self.token(true).await?;
+            response = request.bearer_auth(token).send().await.map_err(transport)?;
+        }
         if response.status().is_success() {
             return Ok(response);
         }
@@ -283,16 +305,6 @@ fn encode_uri_component(text: &str) -> HeaderValue {
     }
     // Only ASCII letters, digits, `%` and marks: always a valid header value.
     HeaderValue::from_str(&encoded).unwrap_or(HeaderValue::from_static("file"))
-}
-
-/// rustls' aws-lc-rs provider for the process, once, before the first client: reqwest is built with
-/// `rustls-no-provider`, which has none of its own. The same call as nexus-client's `install_tls`; whichever runs
-/// first wins and the other is a no-op.
-fn install_tls() {
-    static INSTALL: std::sync::Once = std::sync::Once::new();
-    INSTALL.call_once(|| {
-        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-    });
 }
 
 #[cfg(test)]

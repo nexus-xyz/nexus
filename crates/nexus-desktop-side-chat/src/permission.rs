@@ -3,6 +3,7 @@
 use super::*;
 use crate::models::permission_rules::{self as rules, tool_request};
 use crate::palette::Palette;
+use crate::ui::aimed::aimed;
 use crate::ui::buttons as ui;
 use crate::ui::permission_cards as cards;
 use gpui_kit::component::{h_flex, v_flex};
@@ -64,14 +65,26 @@ impl SideChat {
         let row = v_flex()
             .w_full()
             .gap(px(6.))
-            .child(cards::request_head(request_id, tool, summary, None, true, busy, p))
+            .child(cards::request_head(
+                request_id,
+                tool,
+                summary,
+                None,
+                cards::RequestHeading::Open,
+                busy,
+                p,
+            ))
             .children(rules::directory(input).map(|cwd| cards::request_folder(request_id, cwd.to_string(), p)))
             .children(
                 description
                     .clone()
                     .map(|reason| cards::request_reason(request_id, reason, p)),
             )
-            .child(cards::exact_request(request_id, rules::payload(tool, input), p))
+            .child(cards::exact_request(
+                request_id,
+                rules::payload(Some(self.summary.agent), tool, input),
+                p,
+            ))
             .child(crate::ui::card_buttons::reason_field(&self.permission_reason, p));
         let mut remembered = None;
         if self.remember_open {
@@ -86,20 +99,24 @@ impl SideChat {
                 list = list.child(cards::remember_rule(
                     title,
                     rule.scope,
-                    crate::ui::card_buttons::answer_button(
-                        SharedString::from(format!("side-rule-{index}")),
-                        "Allow and remember",
-                        false,
-                        enabled,
-                        p,
-                    )
-                    .rounded_full()
-                    .debug_selector(move || format!("side-rule-{index}"))
-                    .when(enabled, |button| {
-                        button.on_click(cx.listener(move |this, _, window, cx| {
-                            this.decide_permission(request.clone(), Decision::AllowSession, Some(index), window, cx)
-                        }))
-                    }),
+                    aimed(
+                        &format!("side-rule-{index}"),
+                        request_id,
+                        crate::ui::card_buttons::answer_button(
+                            SharedString::from(format!("side-rule-{index}")),
+                            "Allow and remember",
+                            false,
+                            enabled,
+                            p,
+                        )
+                        .rounded_full()
+                        .debug_selector(move || format!("side-rule-{index}"))
+                        .when(enabled, |button| {
+                            button.on_click(cx.listener(move |this, _, window, cx| {
+                                this.decide_permission(request.clone(), Decision::AllowSession, Some(index), window, cx)
+                            }))
+                        }),
+                    ),
                     p,
                 ));
             }
@@ -132,7 +149,9 @@ impl SideChat {
                         }),
                 )
             })
-            .child(
+            .child(aimed(
+                "side-allow",
+                request_id,
                 ui::permission_button("side-allow", "Allow once", true, enabled, p)
                     .debug_selector(|| "side-allow".into())
                     .when(enabled, |button| {
@@ -140,7 +159,7 @@ impl SideChat {
                             this.decide_permission(allow.clone(), Decision::Allow, None, window, cx)
                         }))
                     }),
-            );
+            ));
         let body = v_flex()
             .id("side-permission-body")
             .track_scroll(&self.permission_scroll)

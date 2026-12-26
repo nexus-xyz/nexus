@@ -46,8 +46,7 @@ pub struct McpServer {
     /// keychain.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub secrets: Vec<String>,
-    /// How long Codex waits for one of a local server's tools, in seconds (its `tool_timeout_sec`, 60 by default).
-    /// Not in Settings: only the built-in server sets it, for `request_secret`, which waits for the person.
+    /// How long an agent waits for a tool call, in seconds. App servers can set it for tools that wait for the person.
     #[serde(skip)]
     pub tool_timeout_sec: Option<u64>,
     /// A plugin's folder (plugin API v0, [`crate::plugins`]). A local plugin runs there, and only through the launcher
@@ -141,11 +140,32 @@ pub enum InheritedEnv {
 pub struct SessionServers {
     pub launchable: crate::app_socket::Launchables,
     pub remote: Vec<String>,
+    pub(crate) http: BTreeMap<String, HttpEntry>,
+    pub(crate) tool_timeouts: BTreeMap<String, u64>,
     pub invalid_names: Vec<String>,
     pub strip_inherited_fence: bool,
 }
 
+#[derive(Clone, PartialEq)]
+pub(crate) struct HttpEntry {
+    pub url: String,
+    pub headers: BTreeMap<String, String>,
+}
+
+impl std::fmt::Debug for HttpEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HttpEntry").finish_non_exhaustive()
+    }
+}
+
 impl SessionServers {
+    fn with_tool_timeout(&self, mut entry: serde_json::Value) -> serde_json::Value {
+        if let Some(seconds) = entry["name"].as_str().and_then(|name| self.tool_timeouts.get(name)) {
+            entry["toolTimeoutSec"] = serde_json::json!((*seconds).min(86_400));
+        }
+        entry
+    }
+
     /// Adds `key=value` to the built-in server's environment ([`builtin`]: named nexus, started with [`SERVE_ARG`]
     /// alone), if it is one of them. Custom servers cannot use this name.
     pub(crate) fn builtin_env(&mut self, key: &str, value: &str) {
@@ -219,6 +239,15 @@ pub struct AppServers {
     pub tool_access: crate::orchestra::AppToolAccess,
 }
 
+/// Why an agent runs without the tools that need Nexus.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NexusOff {
+    /// Nexus could not be reached when the agent started.
+    Unreachable,
+    /// Nexus refused a key for the tools.
+    Refused,
+}
+
 /// What a session-protocol agent gets for its MCP servers at launch ([`crate::Launch::session_mcp`]).
 #[derive(Clone, Default, PartialEq)]
 pub struct SessionMcp {
@@ -232,6 +261,8 @@ pub struct SessionMcp {
     pub left_out: Vec<String>,
     pub app_servers: AppServers,
     pub cloud_without_tools: bool,
+    /// Why the tools that need Nexus are off for this run. None: they are on.
+    pub nexus_off: Option<NexusOff>,
 }
 
 impl SessionMcp {
@@ -252,6 +283,9 @@ impl SessionMcp {
             remote: servers.remote.clone(),
             invalid_names: servers.invalid_names.clone(),
             left_out: servers.launchable.keys().cloned().collect(),
+            servers: http_entries(servers)
+                .map(|entry| servers.with_tool_timeout(entry))
+                .collect(),
             ..Self::default()
         }
     }
@@ -296,11 +330,22 @@ pub fn session_entries(program: &str, address: &str, token: &str, servers: &Sess
             .launchable
             .keys()
             .map(|name| serde_json::json!({"name": name, "command": program, "args": [launch_arg(name)], "env": env}))
+            .chain(http_entries(servers))
+            .map(|entry| servers.with_tool_timeout(entry))
             .collect(),
         remote: servers.remote.clone(),
         invalid_names: servers.invalid_names.clone(),
         ..SessionMcp::default()
     }
+}
+
+fn http_entries(servers: &SessionServers) -> impl Iterator<Item = serde_json::Value> + '_ {
+    servers.http.iter().map(|(name, entry)| {
+        serde_json::json!({
+            "type": "http", "name": name, "url": entry.url,
+            "headers": entry.headers.iter().map(|(name, value)| serde_json::json!({"name": name, "value": value})).collect::<Vec<_>>(),
+        })
+    })
 }
 
 /// What an agent that starts its local servers through the launcher gets ([`Harness::mcp_launcher`]): its arguments
@@ -488,6 +533,28 @@ pub fn left_out_notice(left_out: &[String]) -> Option<String> {
     })
 }
 
+/// What the person reads about the servers of an agent that starts. An agent that takes its servers in its session says
+/// which it skipped itself. For the others, the host lists the servers it could not start
+/// ([`through_launcher_or_builtin`]).
+pub(crate) fn launch_notices(agent: SessionAgent, session: &SessionMcp) -> Vec<String> {
+    let off = session.nexus_off.map(|why| nexus_off_notice(agent, why));
+    let left_out = (!in_session(agent))
+        .then(|| left_out_notice(&session.left_out))
+        .flatten();
+    off.into_iter().chain(left_out).collect()
+}
+
+/// What the person reads when an agent started without the tools that need Nexus ([`SessionMcp::nexus_off`]).
+fn nexus_off_notice(agent: SessionAgent, why: NexusOff) -> String {
+    let agent = crate::driver::label(agent);
+    match why {
+        NexusOff::Unreachable => format!("Nexus can't be reached, so its tools are off for now. {agent} works."),
+        NexusOff::Refused => {
+            format!("Nexus did not give its tools a key, so they are off for this session. {agent} works.")
+        }
+    }
+}
+
 pub(crate) fn enabled(servers: &[McpServer]) -> impl Iterator<Item = (usize, &McpServer)> {
     servers.iter().filter(|server| server.enabled).enumerate()
 }
@@ -532,6 +599,8 @@ fn env_of(servers: &[McpServer], values: &Values, local: bool) -> Vec<(String, S
 /// `nexus-desktop --mcp`: the built-in Nexus server (`nexus_client::mcp`).
 pub const SERVE_ARG: &str = "--mcp";
 pub const URL_VAR: &str = "NEXUS_MCP_URL";
+/// Set in place of [`URL_VAR`] and [`TOKEN_VAR`] for a run without Nexus ([`builtin_without_nexus`]).
+pub const NEXUS_OFF_VAR: &str = "NEXUS_MCP_NEXUS_OFF";
 pub const TOKEN_VAR: &str = nexus_credentials::machine_key::CLOUD_TOOLS_ENV;
 /// The app's loopback socket and the run's credential for it ([`crate::app_socket`]), for the pull request tools and
 /// `request_secret`.
@@ -560,6 +629,20 @@ pub const REPLY_WAIT: Duration = Duration::from_secs(15);
 /// and the token reach it as its secrets do, through the agent's environment, which already holds the token on both
 /// routes. A machine configuration can already supply the server.
 pub fn builtin(servers: &[McpServer], program: &str, gateway: &str, token: &str) -> Option<(McpServer, Values)> {
+    builtin_with(servers, program, [(URL_VAR, gateway), (TOKEN_VAR, token)])
+}
+
+/// [`builtin`] for a run that started while Nexus could not be reached: the server gets no key and says so
+/// ([`NEXUS_OFF_VAR`]). It serves only the tools that work on this computer.
+pub fn builtin_without_nexus(servers: &[McpServer], program: &str) -> Option<(McpServer, Values)> {
+    builtin_with(servers, program, [(NEXUS_OFF_VAR, "1")])
+}
+
+fn builtin_with<const N: usize>(
+    servers: &[McpServer],
+    program: &str,
+    env: [(&str, &str); N],
+) -> Option<(McpServer, Values)> {
     if named(servers, BUILTIN) {
         return None;
     }
@@ -569,22 +652,27 @@ pub fn builtin(servers: &[McpServer], program: &str, gateway: &str, token: &str)
         command: Some(program.into()),
         args: vec![SERVE_ARG.into()],
         url: None,
-        secrets: vec![URL_VAR.into(), TOKEN_VAR.into()],
+        secrets: env.iter().map(|(name, _)| (*name).into()).collect(),
         tool_timeout_sec: None,
         plugin: None,
     };
-    let values = BTreeMap::from([(URL_VAR.into(), gateway.into()), (TOKEN_VAR.into(), token.into())]);
+    let values = env
+        .into_iter()
+        .map(|(name, value)| (name.into(), value.into()))
+        .collect();
     Some((server, Values::from([(BUILTIN.into(), values)])))
 }
 
-#[cfg(any(feature = "opencode", feature = "memory-mcp"))]
+#[cfg(any(feature = "opencode", feature = "memory-mcp", feature = "vibe"))]
 mod antigravity_grants;
-#[cfg(any(feature = "opencode", feature = "memory-mcp"))]
+#[cfg(any(feature = "copilot", feature = "vibe"))]
+pub(crate) use antigravity_grants::nexus_read_only_tools;
+#[cfg(any(feature = "opencode", feature = "memory-mcp", feature = "vibe"))]
 pub use antigravity_grants::{ANTIGRAVITY_GRANT_SERVERS, antigravity_allow_rules};
 
 /// Built-in Nexus tools that can run without approval: the contract's reads, memory's reads and the docs tools. Ask
 /// can spend model budget.
-#[cfg(any(feature = "opencode", feature = "memory-mcp"))]
+#[cfg(any(feature = "opencode", feature = "memory-mcp", feature = "vibe"))]
 pub fn nexus_tools_safe_without_approval() -> std::collections::BTreeSet<String> {
     nexus_client::mcp::tools()
         .into_iter()

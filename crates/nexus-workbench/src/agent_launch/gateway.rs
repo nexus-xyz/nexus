@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::path::Path;
 use std::sync::RwLock;
+use std::time::Duration;
 
 use nexus_agents::Agent;
 use nexus_client::Client;
@@ -11,9 +12,12 @@ use nexus_client::agent_routes::AgentKey;
 use nexus_client::agent_setup::codex_web_search;
 use nexus_client::agents::{LaunchOptions, Route};
 
-use super::{AutoContext, Catalog, OpenedSession, SessionKeyPolicy, launch, load_catalog, open_session};
+use super::{
+    AutoContext, Catalog, OpenedSession, SessionKeyPolicy, StartError, ToolsKey, launch, load_catalog, open_session,
+};
 use crate::event::{SessionAttribution, Via};
-use crate::mcp_servers::SessionMcp;
+use crate::mcp_servers::{NexusOff, SessionMcp};
+use crate::plan_rule::PlanRule;
 use crate::process::Spawn;
 use crate::provider::SessionFacts;
 use crate::{Launch, LaunchRequest};
@@ -46,6 +50,10 @@ pub struct Start<'a> {
     pub launch_home: Option<&'a str>,
     pub auto: Option<AutoContext<'a>>,
     pub prices: &'a RwLock<Catalog>,
+    /// How long each Gateway call may take before the agent runs ([`super::reach::wait_for`]).
+    pub limit: Option<Duration>,
+    /// What the agent's Nexus tools run on. After a refusal, the agent does not run on the launch's own key either.
+    pub tools: &'a ToolsKey,
 }
 
 impl Start<'_> {
@@ -53,7 +61,7 @@ impl Start<'_> {
         self,
         placement: Placement<F>,
         before_refresh: impl FnOnce(&AgentKey, &HashMap<String, String>),
-    ) -> Result<Launch, String>
+    ) -> Result<Launch, StartError>
     where
         F: FnOnce(String, Vec<String>) -> Setup,
         Setup: Future<Output = Result<HostSetup, String>>,
@@ -70,6 +78,7 @@ impl Start<'_> {
             Route::Gateway
         };
         let session_key_policy = match &placement {
+            _ if self.tools.is_refused() => SessionKeyPolicy::WithoutSignIn,
             Placement::Cloud { .. } => SessionKeyPolicy::CloudMachine,
             Placement::Desktop { .. } | Placement::Headless { .. } | Placement::CliServe { .. } => {
                 SessionKeyPolicy::Local
@@ -82,14 +91,7 @@ impl Start<'_> {
             Placement::Headless { configure } => (configure, false, false, true),
             Placement::CliServe { configure } => (configure, false, false, false),
         };
-        let OpenedSession {
-            session_id,
-            model,
-            team,
-            access,
-            args,
-            agent_token,
-        } = open_session(
+        let opened = open_session(
             self.client,
             request,
             self.program,
@@ -99,15 +101,36 @@ impl Start<'_> {
             &SessionFacts {
                 usage_data,
                 session_key_policy,
+                limit: self.limit,
             },
         )
-        .await?;
+        .await;
+        // A later start without Nexus follows the organization's last answer.
+        if request.via == Via::Subscription {
+            let rule = PlanRule::of(self.data, request.scope.as_str(), self.client);
+            match &opened {
+                Ok(_) => rule.remember(true),
+                Err(StartError::PlansOff(_)) => rule.remember(false),
+                Err(_) => {}
+            }
+        }
+        let OpenedSession {
+            session_id,
+            model,
+            team,
+            access,
+            args,
+            agent_token,
+        } = opened?;
         let HostSetup {
             args,
             env,
             configured_mcp,
-            session_mcp,
+            mut session_mcp,
         } = configure(session_id.clone(), args).await?;
+        if self.tools.is_refused() {
+            session_mcp.nexus_off = Some(NexusOff::Refused);
+        }
 
         let web_search = check_web_search && codex_web_search(self.client, agent, route).await;
         let catalog = if opencode_catalog && agent == Agent::Opencode && route == Route::Gateway {

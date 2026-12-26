@@ -27,8 +27,10 @@ pub mod antigravity_permissions;
 pub mod claude_models;
 pub mod codex_models;
 mod codex_rollouts;
+mod environment;
 pub mod grok;
 mod grok_models;
+pub mod install;
 pub mod install_method;
 pub mod launch;
 pub mod model_alias;
@@ -38,9 +40,12 @@ pub mod opencode_models;
 mod output;
 pub mod probe;
 mod status_group;
+pub use environment::remove_env_var;
 pub use output::{stdout_before, stdout_within};
 mod shell;
 pub mod update;
+#[cfg(feature = "copilot")]
+pub use agents::copilot::{prepare_copilot_probe, prepare_copilot_run};
 pub use agents::{
     CLAUDE_NO_USAGE_ENV, CODEX_KEY_ENV, ClaudeAuth, ClaudeLogin, LocalAgentT, antigravity_config, antigravity_login,
     antigravity_settings, claude_auth, claude_login_with, claude_plan, read_claude_account, read_claude_status,
@@ -309,6 +314,12 @@ fn agent_command(bin: &Path, args: &[&str], path: &str, env: &dyn Fn(&str) -> Op
     for name in agent.entry().billing.plan_overrides {
         command.env_remove(name);
     }
+    #[cfg(feature = "copilot")]
+    if agent == Agent::Copilot {
+        for name in agents::copilot::APPROVAL_ENV {
+            command.env_remove(name);
+        }
+    }
     // HOME decides where the agent keeps its login; pass the caller's.
     if let Some(home) = env("HOME") {
         command.env("HOME", home);
@@ -363,6 +374,10 @@ fn settled_login(agent: Agent, home: Option<&str>) -> Option<Login> {
 /// [`settled_login`] for a caller that knows the environment. Grok reads its sign-in from `GROK_HOME` when that is
 /// set, so its folder comes from the environment, not from `home` alone.
 fn settled_login_in(agent: Agent, home: Option<&str>, env: &dyn Fn(&str) -> Option<String>) -> Option<Login> {
+    #[cfg(feature = "copilot")]
+    if agent == Agent::Copilot {
+        return agents::copilot::login_in(home, env);
+    }
     if agent != Agent::Grok {
         return settled_login(agent, home);
     }
@@ -492,6 +507,19 @@ pub fn model_match_name(text: &str) -> String {
 /// runs whenever a page opens must never do that. In the person's cache folder, not the temporary folder, which a
 /// sandboxed agent may not see. `None` where they can't be put in place: on Windows, or with no home folder.
 fn no_browser_dir(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    const SCRIPT: &str =
+        "#!/bin/sh\n# Nexus's sign-in checks run with this first on PATH, so a check never opens a browser.\nexit 0\n";
+    stand_ins(env, "no-browser", &["xdg-open", "open"], SCRIPT)
+}
+
+/// A folder `folder` of Nexus's own in the person's cache folder, with `script` under each of `names`. `None` where
+/// they can't be put in place: on Windows, or with no home folder.
+pub(crate) fn stand_ins(
+    env: &dyn Fn(&str) -> Option<String>,
+    folder: &str,
+    names: &[&str],
+    script: &str,
+) -> Option<PathBuf> {
     if cfg!(windows) {
         return None;
     }
@@ -503,13 +531,11 @@ fn no_browser_dir(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
                 .filter(|home| !home.is_empty())
                 .map(|home| Path::new(&home).join(".cache"))
         })?;
-    let dir = cache.join("nexus").join("no-browser");
+    let dir = cache.join("nexus").join(folder);
     std::fs::create_dir_all(&dir).ok()?;
-    const SCRIPT: &str =
-        "#!/bin/sh\n# Nexus's sign-in checks run with this first on PATH, so a check never opens a browser.\nexit 0\n";
     let in_place =
-        |launcher: &Path| std::fs::read_to_string(launcher).is_ok_and(|text| text == SCRIPT) && is_executable(launcher);
-    for name in ["xdg-open", "open"] {
+        |launcher: &Path| std::fs::read_to_string(launcher).is_ok_and(|text| text == script) && is_executable(launcher);
+    for name in names {
         let launcher = dir.join(name);
         if in_place(&launcher) {
             continue;
@@ -524,7 +550,7 @@ fn no_browser_dir(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
         };
         #[cfg(not(unix))]
         let executable = |_: &Path| true;
-        let placed = std::fs::write(&staged, SCRIPT).is_ok()
+        let placed = std::fs::write(&staged, script).is_ok()
             && executable(&staged)
             && std::fs::rename(&staged, &launcher).is_ok();
         let _ = std::fs::remove_file(&staged);
@@ -836,7 +862,7 @@ fn status_output_with_skip(
     entry.sign_in.status_args.ok_or(StatusSkip::NoCheck)?;
     let mut clean = env.clone();
     for name in entry.billing.plan_overrides {
-        clean.remove(*name);
+        remove_env_var(&mut clean, name);
     }
     if browser == BrowserPolicy::NoLookup {
         block_browser_lookup(bin, &mut clean)?;
@@ -972,7 +998,7 @@ fn try_antigravity_models(
     let entry = Agent::Antigravity.entry();
     let mut clean = env.clone();
     for name in entry.billing.plan_overrides {
-        clean.remove(*name);
+        remove_env_var(&mut clean, name);
     }
     let path = clean
         .get("PATH")
@@ -1085,11 +1111,13 @@ pub fn detect_all(env: &dyn Fn(&str) -> Option<String>) -> Vec<LocalAgent> {
 
 /// Read status and installation methods for agents that Settings can set up locally.
 pub fn detect_setup_agents(env: &dyn Fn(&str) -> Option<String>) -> Vec<LocalAgent> {
-    let platform = Platform::current();
-    detect_agents(env, true, |agent| {
-        let entry = agent.entry();
-        sets_up_locally(entry) && entry.session.supports_platform(platform)
-    })
+    detect_agents(env, true, |agent| sets_up_here(*agent))
+}
+
+/// Whether a person can set `agent` up on this computer.
+pub fn sets_up_here(agent: Agent) -> bool {
+    let entry = agent.entry();
+    sets_up_locally(entry) && entry.session.supports_platform(Platform::current())
 }
 
 fn detect_agents(
@@ -1354,8 +1382,10 @@ mod tests {
         let ran = dir.join("ran");
         let bin = dir.join("agy");
         crate::output::write_fake_script(&bin, &format!("#!/bin/sh\ntouch '{}'\n", ran.display()));
-        assert_eq!(status_output(Agent::Grok, &bin, &HashMap::new(), &dir), None);
-        assert!(!ran.exists(), "the agent ran for a sign-in check");
+        for agent in [Agent::Grok, Agent::Copilot, Agent::Vibe] {
+            assert_eq!(status_output(agent, &bin, &HashMap::new(), &dir), None, "{agent}");
+            assert!(!ran.exists(), "{agent} ran for a sign-in check");
+        }
         // The same program behind an entry with a check does run.
         assert!(status_output(Agent::Claude, &bin, &HashMap::new(), &dir).is_some());
         assert!(ran.exists());

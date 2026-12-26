@@ -16,10 +16,13 @@ use crate::harness::Nexus;
 mod antigravity;
 mod claude;
 mod codex;
+mod copilot;
 mod grok;
 mod local_acp;
+mod muse;
 mod nexus;
 mod opencode;
+mod vibe;
 
 /// Settings › Cloud's steps: the sign-ins a new machine gets from this computer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -224,6 +227,17 @@ mod tests {
         }
         assert_eq!(Claude.name(), "Claude");
         assert_eq!(Github.name(), "GitHub");
+    }
+
+    #[test]
+    fn catalog_only_agents_refuse_both_cloud_routes() {
+        for agent in [Agent::Copilot, Agent::Vibe, Agent::Muse] {
+            let rules = coding_cloud_agent(agent);
+            let reason = format!("{} runs on this computer only.", agent.entry().identity.name);
+            for via in [Via::Nexus, Via::Subscription] {
+                assert_eq!(rules.refused(via), Some(reason.as_str()));
+            }
+        }
     }
 
     /// The session agents reach the same rules as their coding agents.

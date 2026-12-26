@@ -12,6 +12,7 @@ use crate::linked::{OrchCode, OrchError};
 pub(crate) use cache::Cache;
 use nexus_local_agents::model_alias::{self, UnknownModel};
 pub use nexus_local_agents::models::Model;
+pub use nexus_session_types::model_levels as levels;
 
 pub async fn discover(agent: &AgentInfo, path: &str) -> Result<Option<Vec<Model>>, String> {
     let Some((program, coding)) = agent.path.as_deref().zip(agent.agent.coding()) else {

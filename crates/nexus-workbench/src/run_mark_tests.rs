@@ -29,6 +29,18 @@ fn reads_a_marks_owner_and_never_guesses_one() {
     assert!(!owner_ended("junk"));
 }
 
+/// A Nexus in a container: its agents are in sight here, their owner's pid is not, and it runs.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_mark_from_another_pid_namespace_is_never_taken_for_ended() {
+    let here = nexus_process_tree::pid_namespace().expect("a pid namespace");
+    // No process has this pid here.
+    let gone = u32::MAX;
+    assert!(owner_ended(&format!("i{gone}-1-{here}.abc")));
+    assert!(!owner_ended(&format!("i{gone}-1-{}.abc", here + 1)));
+    assert!(instance().ends_with(&format!("-{here}")));
+}
+
 /// Starts `script` in a session of its own, with `mark` as its run's mark.
 #[cfg(target_os = "linux")]
 fn marked(mark: &str, script: &str) -> std::process::Child {
@@ -69,6 +81,52 @@ fn ends_marked_processes_in_any_group_and_spares_other_runs() {
     assert!(stubborn_ended, "a process that ignores SIGTERM outlived the grace");
     assert!(polite_ended);
     assert!(spared_runs, "another run's process was ended");
+}
+
+/// A marked process that starts another when it is told to end: the new one was not there at the first look.
+#[cfg(target_os = "linux")]
+#[test]
+fn ends_a_process_that_starts_after_the_first_look() {
+    let mine = RunMark::new();
+    let mut child = crate::process::command("sh")
+        .args([
+            "-c",
+            "trap 'sleep 30 >&- & echo $!; exit' TERM; echo ready; while :; do sleep 0.02; done",
+        ])
+        .env(RUN_VAR, mine.as_str())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap_or_else(|e| panic!("sh: {e}"));
+    let out = child.stdout.take().expect("its output");
+    let mut lines = std::io::BufRead::lines(std::io::BufReader::new(out)).map(|line| line.expect("a line"));
+    assert_eq!(lines.next().as_deref(), Some("ready"));
+    end_marked(RUN_VAR, mine.as_str(), Some(LEFTOVER_GRACE));
+    let late: u32 = lines.next().expect("the late process").parse().expect("its pid");
+    let _ = child.wait();
+    let left = nexus_process_tree::has_env(late, RUN_VAR, mine.as_str());
+    if left {
+        let _ = nix::sys::signal::kill(
+            nix::unistd::Pid::from_raw(late as i32),
+            nix::sys::signal::Signal::SIGKILL,
+        );
+    }
+    assert!(!left, "a process that started after the first look still runs");
+}
+
+/// A process that no signal ends, or that always starts another, does not hold the sweep for good.
+#[cfg(unix)]
+#[test]
+fn the_sweep_ends_when_a_process_never_does() {
+    for grace in [None, Some(Duration::from_millis(100))] {
+        let (done, ends) = std::sync::mpsc::channel();
+        std::thread::spawn(move || done.send(sweep(|| vec![7], |_| true, |_, _| {}, grace)));
+        let ended = ends.recv_timeout(Duration::from_secs(30));
+        assert_eq!(
+            ended.expect("the sweep ends"),
+            1,
+            "one process, however often it was found"
+        );
+    }
 }
 
 /// The launch sweep: a run whose owner ended is ended. A run of another owner that still runs (a release build beside

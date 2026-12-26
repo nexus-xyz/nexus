@@ -1,3 +1,5 @@
+// Most of these tests run on Unix only: their helpers and imports are unused on Windows.
+#![cfg_attr(not(unix), allow(dead_code, unused_imports))]
 use super::*;
 use crate::event::Via;
 use crate::harness::Harness;
@@ -288,6 +290,7 @@ mod unix {
             description: None,
             suggestions: Vec::new(),
             parent: None,
+            feature: None,
         };
         history.append(&approval, 2, &ask, ThreadStatus::Approval)?;
         let idle = history.record_start(&start, "project", "Idle at restart")?;

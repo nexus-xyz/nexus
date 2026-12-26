@@ -230,13 +230,19 @@ pub(super) fn start(
     if state.info.restored {
         return Err("terminal_execution_expired: Recovered commands cannot be replayed; submit a new request.".into());
     }
+    #[cfg(feature = "core-test-support")]
+    if entry.played {
+        return super::played::start(entry, &mut state, human);
+    }
     state.info.status = "starting".into();
     if let Err(error) = entry.persist(&state, "starting") {
         state.info.status = "unknown".into();
         return Err(error);
     }
     let launched = (|| -> Result<_, String> {
-        let pair = native_pty_system().openpty(size(100, 30)).map_err(|e| e.to_string())?;
+        let pair = native_pty_system()
+            .openpty(size(state.size.0, state.size.1))
+            .map_err(|e| e.to_string())?;
         if let Err(error) = crate::pty::utf8_line_editing(&*pair.master) {
             eprintln!(
                 "nexus-workbench: terminal {}: UTF-8 line editing: {error}",
@@ -349,6 +355,7 @@ pub(super) fn start(
                     let mut state = output.state();
                     state.output.push(&bytes[..n]);
                     state.last_output = Some(std::time::Instant::now());
+                    output.moves();
                     // A screen answers a cursor query only for a person's command (GPUI's `accepts_input`), so
                     // answer the agent's. Unanswered, ConPTY holds the command's output, and a tool that probes the
                     // terminal (`gh` asks for its colours, then the cursor) waits seconds for each query. The
@@ -369,6 +376,8 @@ pub(super) fn start(
     std::thread::spawn(move || {
         let pid = child.process_id();
         let mut stopped = false;
+        #[cfg(unix)]
+        let shell = entry.info().interactive;
         loop {
             while let Ok(command) = commands.try_recv() {
                 match command {
@@ -430,7 +439,16 @@ pub(super) fn start(
                     entry.changed();
                     break;
                 }
-                Ok(None) => std::thread::sleep(Duration::from_millis(15)),
+                Ok(None) => {
+                    #[cfg(unix)]
+                    if shell {
+                        let leader = master
+                            .process_group_leader()
+                            .and_then(|group| u32::try_from(group).ok());
+                        entry.state().foreground = leader.is_some() && leader != pid;
+                    }
+                    std::thread::sleep(Duration::from_millis(15));
+                }
             }
         }
     });

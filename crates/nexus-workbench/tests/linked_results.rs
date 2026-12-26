@@ -98,6 +98,12 @@ async fn happy_wait(name: &str, agent: SessionAgent) {
         SessionAgent::Acp => unreachable!("custom sessions cannot be linked"),
         #[cfg(feature = "grok")]
         SessionAgent::Grok => unreachable!("not among the agents this test runs"),
+        #[cfg(feature = "copilot")]
+        SessionAgent::Copilot => unreachable!("not among the agents this test runs"),
+        #[cfg(feature = "vibe")]
+        SessionAgent::Vibe => unreachable!("not among the agents this test runs"),
+        #[cfg(feature = "muse")]
+        SessionAgent::Muse => unreachable!("not among the agents this test runs"),
         #[cfg(feature = "opencode")]
         SessionAgent::Opencode => unreachable!("not among the agents this test runs"),
         SessionAgent::Nexus | SessionAgent::Antigravity => "You said:",
@@ -1285,6 +1291,8 @@ async fn recover_ends_a_child_that_never_started_or_never_read_its_message() {
             branch: "nexus/unsent".into(),
             base: "main".into(),
             removed: false,
+            borrowed: false,
+            was: None,
             pull_request: None,
             pull_requests: Vec::new(),
             created_pull_requests: Vec::new(),

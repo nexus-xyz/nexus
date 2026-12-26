@@ -1,5 +1,6 @@
 //! The Desktop session interface. The shared Engine sees built-in sessions only.
 
+use nexus_host::custom_agents::NewSession;
 use nexus_remote::engine::Engine;
 use nexus_workbench::{
     api::{CreateArgs, StartAuthority, UpdateArgs},
@@ -10,10 +11,13 @@ use nexus_workbench::{
 use serde_json::{Map, Value};
 use std::sync::Arc;
 
+use super::session_logs::SessionLogs;
 use super::{AcpRunner, CodeRunner, local_session_projection as project, upload};
-use crate::{attachments::Draft, services::browser_calls::Guard};
+use crate::{
+    attachments::Draft,
+    services::{browser_calls::Guard, model::title_from},
+};
 
-pub(super) const EXPIRED: &str = "This command's original source authority expired.";
 const LOCAL_SETTINGS: &str = "This setting is unavailable for custom ACP sessions.";
 
 #[derive(Clone, Debug)]
@@ -41,6 +45,8 @@ pub struct LocalSessions {
     engine: Engine,
     acp: Option<AcpRunner>,
     keep_running: Arc<dyn Fn() -> bool + Send + Sync>,
+    /// The engine over the core protocol, for what the person does. None: the older way only.
+    core: Option<Arc<SessionLogs>>,
 }
 
 impl CodeRunner {
@@ -49,7 +55,11 @@ impl CodeRunner {
     }
 
     pub fn local_sessions(&self) -> LocalSessions {
-        LocalSessions::new(self.api.clone(), self.acp_runner(), self.keep_running.clone())
+        let sessions = LocalSessions::new(self.api.clone(), self.acp_runner(), self.keep_running.clone());
+        LocalSessions {
+            core: Some(self.session_logs()),
+            ..sessions
+        }
     }
 }
 
@@ -64,6 +74,7 @@ impl LocalSessions {
             engine,
             acp,
             keep_running,
+            core: None,
         }
     }
 
@@ -125,7 +136,13 @@ impl LocalSessions {
             return Vec::new();
         };
         match acp.session_rows(sidebar_epoch).await {
-            Ok(rows) if self.custom_enabled().is_some() => return rows,
+            Ok(rows) if self.custom_enabled().is_some() => {
+                let sidebar = sidebar_epoch.is_some();
+                return rows
+                    .into_iter()
+                    .map(|row| super::acp_sessions::session_row(row, sidebar))
+                    .collect();
+            }
             Err(error) if error != LOCAL_ONLY => log::warn!("Could not list local ACP sessions: {error}"),
             _ => {}
         }
@@ -195,6 +212,11 @@ impl LocalSessions {
             self.custom_enabled().ok_or(LOCAL_ONLY)?;
             return Ok(project::events(&id, after, events));
         }
+        if let Some(core) = &self.core
+            && let Some(events) = core.log_after(&id, after).await
+        {
+            return Ok(events);
+        }
         self.engine.thread_events(id, after).await
     }
 
@@ -249,9 +271,13 @@ impl LocalSessions {
                 if args.text.trim().is_empty() {
                     return Err("Write a first message for the agent.".into());
                 }
-                let thread = acp
-                    .start_thread(profile, args.project_id, args.text, source.cloned(), Some(valid))
-                    .await?;
+                let new = NewSession {
+                    profile,
+                    project: args.project_id,
+                    title: title_from(&args.text),
+                    prompt: args.text,
+                };
+                let thread = acp.start(new, source.cloned(), Some(valid)).await?;
                 self.custom_enabled().ok_or(LOCAL_ONLY)?;
                 Ok(project::session(thread))
             }
@@ -274,6 +300,11 @@ impl LocalSessions {
             }
             return acp.prompt(id.to_owned(), text.trim_end().to_owned()).await;
         }
+        if let Some(core) = &self.core
+            && let Some(sent) = core.send(id, text, attachments, queued, authority.clone()).await
+        {
+            return sent;
+        }
         let files = upload(&self.engine, id, attachments).await?;
         let images = crate::attachments::session_images(attachments);
         let send = self.engine.send_files_as(id, text, images, files, queued);
@@ -284,12 +315,22 @@ impl LocalSessions {
         if let Some(acp) = self.custom_for(&id)? {
             return acp.interrupt(id).await;
         }
+        if let Some(core) = &self.core
+            && let Some(stopped) = core.interrupt(&id, || true).await
+        {
+            return stopped;
+        }
         self.engine.interrupt(&id).await
     }
 
     pub async fn stop(&self, id: String) -> Result<(), String> {
         if let Some(acp) = self.custom_for(&id)? {
             return acp.stop(id).await;
+        }
+        if let Some(core) = &self.core
+            && let Some(stopped) = core.stop(&id, false).await
+        {
+            return stopped;
         }
         self.engine.stop(&id).await
     }
@@ -300,6 +341,11 @@ impl LocalSessions {
             return acp
                 .interrupt_guarded(id, Arc::new(move || !keep_running() && valid()))
                 .await;
+        }
+        if let Some(core) = &self.core
+            && let Some(stopped) = core.interrupt(&id, || valid()).await
+        {
+            return stopped;
         }
         self.engine.interrupt_guarded(&id, valid.as_ref()).await
     }
@@ -330,9 +376,28 @@ impl LocalSessions {
             }
             return acp.decide(id, request, decision == Decision::Allow).await;
         }
+        if let Some(core) = &self.core
+            && let Some(answered) = core
+                .answer(&id, &request, decision, message.clone(), suggestion, answers.as_ref())
+                .await
+        {
+            return answered;
+        }
         self.engine
             .approve(id, request, decision, message, suggestion, answers)
             .await
+    }
+
+    /// What the person changes about a session, as [`LocalSessions::update`] and over the core protocol where it has
+    /// the words.
+    pub(super) async fn change(&self, args: UpdateArgs) -> Result<(), String> {
+        if !is_custom_thread_id(&args.thread_id)
+            && let Some(core) = &self.core
+            && let Some(changed) = core.change_session(&args).await
+        {
+            return changed;
+        }
+        self.update(args).await.map(drop)
     }
 
     pub async fn update(&self, args: UpdateArgs) -> Result<LocalSession, String> {

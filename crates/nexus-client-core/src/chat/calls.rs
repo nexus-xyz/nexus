@@ -6,8 +6,8 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::{RECENT, SESSIONS, messages, session};
-use crate::error::{Result, Transport, failed_answer};
-use crate::http::{Bytes, Http, Method, call, is_event_stream, retry_after};
+use crate::error::{Result, failed_answer};
+use crate::http::{Bytes, Http, Method, call, is_event_stream, retry_after, typed};
 use crate::sse::{ChatOutcome, ChatStream, Decoder};
 
 /// One chat as a list shows it. Fields Gateway leaves out read as empty.
@@ -44,11 +44,6 @@ pub struct ChatDetail {
     pub messages: Vec<ChatMessage>,
 }
 
-fn typed<T: serde::de::DeserializeOwned>(value: Value) -> Result<T> {
-    serde_json::from_value(value)
-        .map_err(|error| Transport::Other(format!("Nexus Gateway sent an unreadable answer ({error})")).into())
-}
-
 /// The first 50 chats, newest first, without the archived ones.
 pub async fn chats<H: Http>(http: &H) -> Result<Vec<ChatSummary>> {
     let list: ChatList = typed(call(http, Method::GET, RECENT, None).await?)?;
@@ -60,9 +55,13 @@ pub async fn open<H: Http>(http: &H, id: &str) -> Result<ChatDetail> {
     typed(call(http, Method::GET, &session(id), None).await?)
 }
 
-/// A new, empty chat.
-pub async fn start<H: Http>(http: &H) -> Result<ChatSummary> {
-    typed(call(http, Method::POST, SESSIONS, Some(Value::Object(Default::default()))).await?)
+/// A new, empty chat. No `model`: Nexus picks one for each message.
+pub async fn start<H: Http>(http: &H, model: Option<&str>) -> Result<ChatSummary> {
+    let mut chat = serde_json::Map::new();
+    if let Some(model) = model {
+        chat.insert("model".into(), model.into());
+    }
+    typed(call(http, Method::POST, SESSIONS, Some(Value::Object(chat))).await?)
 }
 
 /// Post a chat message and read the answer as it streams. `on_chunk` gets every event as it arrives (the first carries

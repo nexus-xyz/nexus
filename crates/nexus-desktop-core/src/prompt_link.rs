@@ -3,6 +3,7 @@
 
 pub use crate::links::{MAX_LINK, SCHEME, accepted};
 use nexus_workbench::event::SessionAgent;
+use nexus_workbench::hidden_chars::marked;
 
 /// The most characters a link's prompt keeps.
 pub const MAX_PROMPT: usize = 8_000;
@@ -25,41 +26,14 @@ pub struct PromptLink {
     pub notes: Vec<String>,
 }
 
-/// Characters that show nothing and can hide instructions from the person reading,
-/// and control characters other than the tab and the line break. Emoji joiners stay between two pictures.
-fn invisible(c: char) -> bool {
-    let code = c as u32;
-    matches!(code,
-        0x00..=0x08 | 0x0B..=0x1F | 0x7F..=0x9F
-        | 0xAD | 0x034F | 0x061C | 0x115F | 0x1160 | 0x17B4 | 0x17B5 | 0x180B..=0x180F
-        | 0x200B..=0x200F | 0x202A..=0x202E | 0x2060..=0x2064 | 0x2066..=0x206F
-        | 0x3164 | 0xFE00..=0xFE0F | 0xFEFF | 0xFFA0 | 0xFFF9..=0xFFFB
-        | 0xE000..=0xF8FF | 0xE0000..=0xE007F | 0xE0100..=0xE01EF | 0xF0000..=0x10FFFF)
-}
-
-/// Roughly `\p{Extended_Pictographic}`: enough to keep a joined emoji whole.
-fn pictograph(c: char) -> bool {
-    matches!(c as u32, 0x2190..=0x2BFF | 0x1F000..=0x1FAFF | 0xA9 | 0xAE | 0x203C | 0x2049)
-}
-
 /// The prompt as the draft gets it: line breaks made `\n`, invisible characters out (`hidden`), trimmed, at most
 /// MAX_PROMPT characters (`cut`).
 pub fn clean_prompt(raw: &str) -> (String, bool, bool) {
     let text = raw.replace("\r\n", "\n").replace(['\r', '\u{2028}', '\u{2029}'], "\n");
-    let chars: Vec<char> = text.chars().collect();
     let mut hidden = false;
     let mut kept = String::with_capacity(text.len());
-    for (at, &c) in chars.iter().enumerate() {
-        let before = at.checked_sub(1).map(|i| chars[i]);
-        let emoji = match c {
-            '\u{FE0F}' => before.is_some_and(pictograph),
-            '\u{200D}' => {
-                before.is_some_and(|b| pictograph(b) || b == '\u{FE0F}')
-                    && chars.get(at + 1).is_some_and(|&a| pictograph(a))
-            }
-            _ => false,
-        };
-        if invisible(c) && c != '\t' && c != '\n' && !emoji {
+    for (c, shows_nothing) in marked(&text) {
+        if shows_nothing {
             hidden = true;
         } else {
             kept.push(c);

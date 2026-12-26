@@ -189,6 +189,7 @@ async fn spend_at_former_default(explicit: bool) {
     let s = setup(&format!("cap-default-{explicit}"), limits);
     *s.host.call_price.lock().expect("fixture call price") = Some(0.0);
     let lead = root_at_work(&s, new_root(&s.project, "relay Lead")).await;
+    relay(&s, &lead.id, "Lead call processed").await;
     *s.host.call_price.lock().expect("fixture call price") = Some(20.40);
     let worker = finished_child(&s, &lead.id, child(SessionAgent::Claude, "Build it")).await;
     let summary = thread(&s.workbench, &worker.id);
