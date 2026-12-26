@@ -424,6 +424,11 @@ impl AppRelay {
             }
             return relayed(message, Err("no Nexus app is connected to this machine".into()));
         }
+        // The agent starts only after its browser server answered. So the host answers what needs no browser, and an
+        // app that is connected but silent holds up a browser call alone, never the agent's start.
+        if input["tools"].is_null() && !browser_routing::server::is_call(message) {
+            return browser_routing::server::about(message, crate::VERSION);
+        }
         let wait = if memory {
             MEMORY_WAIT
         } else if input["tools"] == SECRET_TOOLS {
@@ -1236,6 +1241,35 @@ mod tests {
         assert!(text.contains("no Nexus app is connected"), "{text}");
     }
 
+    /// An agent asks its browser server these before it calls its model, and waits 30 s for a silent one. An app that
+    /// is connected and never answers must not cost the agent that time.
+    #[test]
+    fn a_silent_app_does_not_hold_up_an_agents_start() {
+        let hub = Hub::new();
+        let mut pushes = hub.subscribe();
+        let relay = AppRelay::bind(hub, signed_in("gw|acme", "me")).expect("bind");
+        let token = relay.grant("t1", "gw|acme", "ns_1", "me");
+        let ask = |message: Value| {
+            let request = json!({"token": token, "message": message});
+            let reply =
+                app_socket::relay(&relay.address(), &request, Duration::from_secs(5)).expect("an answer at once");
+            serde_json::from_str::<Value>(reply.trim()).expect("json")
+        };
+        let hello = ask(json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                               "params": {"protocolVersion": "2025-06-18"}}));
+        assert_eq!(hello["result"]["protocolVersion"], "2025-06-18");
+        // The bridge reads the next message only after this one's answer.
+        ask(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+        let tools = ask(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}));
+        assert!(
+            tools["result"]["tools"]
+                .as_array()
+                .is_some_and(|tools| !tools.is_empty()),
+            "{tools}"
+        );
+        assert!(pushes.try_recv().is_err(), "the app is asked only for browser calls");
+    }
+
     /// A cloud session's note write with no app connected says at once that the note was not saved, and why.
     #[test]
     fn a_memory_write_with_no_app_connected_is_not_saved() {
@@ -1868,7 +1902,8 @@ mod tests {
         // A browser call names no tools: it goes to the app as one, and the app's answer comes back.
         let address = relay.address();
         let caller = std::thread::spawn(move || {
-            let request = json!({"token": credential, "message": {"jsonrpc": "2.0", "id": 9, "method": "tools/list"}});
+            let request = json!({"token": credential, "message": {"jsonrpc": "2.0", "id": 9, "method": "tools/call",
+                "params": {"name": "browser_tabs", "arguments": {}}}});
             let reply = app_socket::relay(&address, &request, REPLY_WAIT).expect("a reply");
             serde_json::from_str::<Value>(reply.trim()).expect("json")
         });
@@ -1888,9 +1923,9 @@ mod tests {
         assert!(call.input["tools"].is_null(), "{}", call.input);
         assert_eq!((call.grant.thread.as_str(), call.grant.run.as_str()), ("t1", "ns_1"));
         relay
-            .answered(&call.reply(json!({"jsonrpc": "2.0", "id": 9, "result": {"tools": []}})))
+            .answered(&call.reply(json!({"jsonrpc": "2.0", "id": 9, "result": {"content": []}})))
             .expect("answered");
-        assert_eq!(caller.join().expect("caller")["result"]["tools"], json!([]));
+        assert_eq!(caller.join().expect("caller")["result"]["content"], json!([]));
 
         // An older app cannot replace the browser server.
         tools.set_servers(handed(
