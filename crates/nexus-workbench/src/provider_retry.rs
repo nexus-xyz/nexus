@@ -139,6 +139,28 @@ pub(crate) fn gave_up(error: &str) -> bool {
 }
 
 impl Workbench {
+    /// A plan session's turn error, with the agent's "Not logged in" ([`crate::rotate::reads_signed_out`]) said as what to
+    /// do: which account is signed out and where to sign it in again. Other errors, and other sessions, keep theirs.
+    pub(crate) fn signed_out_error(&self, thread_id: &str, error: Option<String>) -> Option<String> {
+        let text = error?;
+        if let Some(ended) = self.inner.host.plan_login_refused(thread_id, &text) {
+            return Some(ended);
+        }
+        if !crate::rotate::reads_signed_out(&text) {
+            return Some(text);
+        }
+        let Ok(record) = self.record(thread_id) else {
+            return Some(text);
+        };
+        if Self::plan_accounts(&record.summary).is_none() {
+            return Some(text);
+        }
+        Some(
+            self.rotation_of(record.summary.agent)
+                .map_or(text, |rotation| rotation.signed_out(&record.summary.account)),
+        )
+    }
+
     /// After a turn that a passing fault ended at log row `ended`: waits, then sends Continue. Not when the session
     /// moved on meanwhile: the person wrote or stopped it, or archived or settled it.
     pub(crate) fn retry_busy_turn(&self, thread_id: &str, ended: i64, wait: Duration) {
