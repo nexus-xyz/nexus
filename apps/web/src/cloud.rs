@@ -245,7 +245,7 @@ impl Cloud {
         cx.notify();
     }
 
-    /// This Gateway has no core protocol. The client keeps trying, so the app opens once it has.
+    /// This Gateway has no core protocol. The client asks again after an hour (`hold.rs`), so the app opens once it has.
     pub fn unsupported(&mut self, cx: &mut Context<Self>) {
         self.health.unsupported();
         cx.notify();
