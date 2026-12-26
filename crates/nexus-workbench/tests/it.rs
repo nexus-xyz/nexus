@@ -104,6 +104,7 @@ mod terminal_watch_restart;
 #[cfg(unix)]
 mod terminal_watch_silence;
 mod turn_control;
+mod turn_token;
 mod work_owner;
 #[cfg(unix)]
 mod worktree_cleanup;

@@ -87,6 +87,88 @@ async fn a_session_gateway_creates_is_owned_from_its_first_input() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
+fn send(id: &str, message_id: &str, text: &str) -> Request {
+    request(
+        "wb_send",
+        json!({"threadId": id, "text": text, "images": [], "messageId": message_id}),
+    )
+}
+
+/// A halt since the last input cancels the next one: it never runs, its receipt says why, and it has its last end. The
+/// input after it runs.
+#[tokio::test]
+async fn a_halt_cancels_the_next_input_with_its_receipt() {
+    let (s, workbench) = Setup::new("gateway-halt");
+    let api = api_for(workbench.clone(), s.root.clone());
+    let created = answer(&api, create(&s.project, BOT_REQUEST, "Hello"), Origin::Gateway)
+        .await
+        .expect("created");
+    let id = created["id"].as_str().unwrap_or_default().to_string();
+    wait_for(&s, &id, |rows| ends(rows).len() == 1).await;
+    // An Interrupt that names no input halts the session.
+    let _ = answer(&api, request("wb_interrupt", json!({"threadId": id})), Origin::Gateway).await;
+
+    let refused = answer(&api, send(&id, "m_1", "Go on"), Origin::Gateway).await;
+    assert!(refused.is_err_and(|error| error.starts_with("cancelled:")));
+    let status = json!({"threadId": id, "messageId": "m_1"});
+    let status = answer(&api, request("wb_message_status", status), Origin::Gateway)
+        .await
+        .expect("status");
+    assert_eq!(
+        (&status["state"], &status["reason"]),
+        (&json!("cancelled"), &json!("halted"))
+    );
+
+    answer(&api, send(&id, "m_2", "Again"), Origin::Gateway)
+        .await
+        .expect("sent");
+    let rows = wait_for(&s, &id, |rows| ends(rows).len() == 3).await;
+    let inputs: Vec<_> = marks(&rows)
+        .into_iter()
+        .filter(|(_, input, ..)| *input != "m_0")
+        .collect();
+    assert_eq!(
+        inputs,
+        [
+            mark("turnEnd", "m_1", Some(false), Some("halted")),
+            mark("user", "m_2", None, None),
+            mark("turnStart", "m_2", None, None),
+            mark("turnEnd", "m_2", Some(false), None),
+        ]
+    );
+    workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// A held notice goes with the next input that is logged: a send that logs nothing leaves it held.
+#[tokio::test]
+async fn a_held_notice_waits_for_an_input_that_is_logged() {
+    let (s, workbench) = Setup::new("gateway-notice");
+    let api = api_for(workbench.clone(), s.root.clone());
+    let created = answer(&api, create(&s.project, BOT_REQUEST, "Hello"), Origin::Gateway)
+        .await
+        .expect("created");
+    let id = created["id"].as_str().unwrap_or_default().to_string();
+    wait_for(&s, &id, |rows| ends(rows).len() == 1).await;
+    // The fake agent says which model it runs when its input names one: this notice's text, once it reaches it.
+    workbench.steer_notice(&id, "Say the model.").expect("notice");
+
+    answer(&api, send(&id, "m_1", ""), Origin::Gateway)
+        .await
+        .expect("an empty input logs nothing");
+    answer(&api, send(&id, "m_2", "Go on"), Origin::Gateway)
+        .await
+        .expect("sent");
+    let rows = wait_for(&s, &id, |rows| ends(rows).len() == 2).await;
+    let said = serde_json::to_string(&rows).unwrap_or_default();
+    assert!(
+        said.contains("Running"),
+        "the notice did not reach the agent: {rows:#?}"
+    );
+    workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
 /// An input Gateway sends while a turn runs waits for it instead of joining it: two inputs, two turns.
 #[tokio::test]
 async fn each_gateway_input_is_its_own_turn() {

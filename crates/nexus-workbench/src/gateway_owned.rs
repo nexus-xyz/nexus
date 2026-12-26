@@ -99,6 +99,8 @@ pub(crate) struct Owned {
     threads: Mutex<HashSet<String>>,
     /// The fenced ones among them (`turn_control`): no send reaches them.
     pub(crate) fenced: Mutex<HashSet<String>>,
+    /// Their turns' tokens, in memory only (`turn_token`).
+    pub(crate) tokens: crate::turn_token::Tokens,
     first_inputs: Mutex<HashMap<String, String>>,
     /// Nexus's notices to a session since its last input, for the next one ([`Workbench::hold_notice`]).
     notices: Mutex<HashMap<String, Vec<String>>>,
@@ -164,6 +166,7 @@ impl Workbench {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .remove(thread_id);
+        self.forget_turn_tokens(thread_id);
         self.take_first_input(thread_id);
         self.take_held_notices(thread_id);
     }
@@ -236,6 +239,18 @@ impl Workbench {
             .push(text.to_string());
     }
 
+    /// The notices held for session `thread_id`'s next input, as one text: back where they were unless that input's
+    /// row is logged ([`TakenNotices::logged`]). A repeat of an input that is already in the log, or a send that ends
+    /// before its row, takes none of them.
+    pub(crate) fn take_notices_for_input<'a>(&'a self, thread_id: &'a str) -> TakenNotices<'a> {
+        TakenNotices {
+            workbench: self,
+            thread_id,
+            text: self.take_held_notices(thread_id),
+            logged: std::cell::Cell::new(false),
+        }
+    }
+
     /// The notices held for session `thread_id`'s next input, once, as one text.
     pub(crate) fn take_held_notices(&self, thread_id: &str) -> Option<String> {
         self.inner
@@ -246,7 +261,43 @@ impl Workbench {
             .remove(thread_id)
             .map(|notices| notices.join("\n\n"))
     }
+}
 
+/// Notices taken for one input ([`Workbench::take_notices_for_input`]).
+pub(crate) struct TakenNotices<'a> {
+    workbench: &'a Workbench,
+    thread_id: &'a str,
+    pub(crate) text: Option<String>,
+    logged: std::cell::Cell<bool>,
+}
+
+impl TakenNotices<'_> {
+    /// The input's row is in the log: the notices went with it.
+    pub(crate) fn logged(&self) {
+        self.logged.set(true);
+    }
+}
+
+impl Drop for TakenNotices<'_> {
+    fn drop(&mut self) {
+        if self.logged.get() {
+            return;
+        }
+        if let Some(text) = self.text.take() {
+            self.workbench
+                .inner
+                .gateway
+                .notices
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .entry(self.thread_id.to_string())
+                .or_default()
+                .insert(0, text);
+        }
+    }
+}
+
+impl Workbench {
     /// The first input's id of Gateway-owned session `thread_id`, once.
     pub(crate) fn take_first_input(&self, thread_id: &str) -> Option<String> {
         self.inner
@@ -345,6 +396,7 @@ impl Workbench {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .insert(thread_id.to_string());
+        self.forget_turn_tokens(thread_id);
         let queued = self.store().queued_receipts(thread_id)?;
         for receipt in queued {
             self.take_out(thread_id, &receipt, FENCED)?;
@@ -394,5 +446,112 @@ impl Workbench {
             self.resume_queue(thread_id, &live, false)?;
         }
         Ok(None)
+    }
+}
+
+// A turn's token, lent to one tool call (`turn_token`).
+
+use std::time::Instant;
+
+use crate::turn_token::{NO_TOKEN, POLL, TOKEN_WAIT, TOOL_WAIT, arguments, lock, matching_call};
+
+impl Workbench {
+    /// Keeps `token` for input `message_id` of Gateway-owned session `thread_id`, in place of any it had: Gateway's
+    /// own stream only. Tokens of inputs that ended are dropped.
+    pub fn set_turn_token(&self, thread_id: &str, message_id: &str, token: &str) -> Result<()> {
+        if origin() == Some(Origin::Client) {
+            return Err(GATEWAY_OWNED_REFUSAL.into());
+        }
+        if !self.gateway_owned(thread_id) {
+            return Err(crate::bot_turns::NOT_OWNED_REFUSAL.into());
+        }
+        if self.fenced(thread_id) {
+            return Err(crate::turn_control::FENCED_REFUSAL.into());
+        }
+        let store = self.store();
+        let mut tokens = lock(&self.inner.gateway.tokens.tokens);
+        let held = tokens.entry(thread_id.to_string()).or_default();
+        held.retain(|input, _| {
+            store
+                .receipt(thread_id, input)
+                .ok()
+                .flatten()
+                .is_none_or(|receipt| matches!(receipt.state, ReceiptState::Queued | ReceiptState::Started))
+        });
+        held.insert(message_id.to_string(), token.to_string());
+        Ok(())
+    }
+
+    /// The session is gone, or fenced: its tokens go.
+    pub(crate) fn forget_turn_tokens(&self, thread_id: &str) {
+        lock(&self.inner.gateway.tokens.tokens).remove(thread_id);
+        lock(&self.inner.gateway.tokens.lent).retain(|(thread, _)| thread != thread_id);
+    }
+
+    /// The token for a Gateway call that the host's tool `tool` of MCP server `server` makes for session `thread_id`
+    /// with `args` (module doc). None: no token goes. An error when the call is the turn's but Gateway did not give
+    /// its token in time.
+    pub async fn turn_token_for(
+        &self,
+        thread_id: &str,
+        server: &str,
+        tool: &str,
+        args: Option<&Value>,
+    ) -> Result<Option<String>> {
+        if !self.gateway_owned(thread_id) || self.fenced(thread_id) {
+            return Ok(None);
+        }
+        let name = format!("mcp__{server}__{tool}");
+        let args = arguments(args);
+        let began = Instant::now();
+        let input = loop {
+            if let Some(input) = self.lend_call(thread_id, &name, &args)? {
+                break input;
+            }
+            if began.elapsed() >= TOOL_WAIT {
+                return Ok(None);
+            }
+            tokio::time::sleep(POLL).await;
+        };
+        let began = Instant::now();
+        loop {
+            let token = lock(&self.inner.gateway.tokens.tokens)
+                .get(thread_id)
+                .and_then(|held| held.get(&input).cloned());
+            if token.is_some() {
+                return Ok(token);
+            }
+            if began.elapsed() >= TOKEN_WAIT {
+                return Err(NO_TOKEN.into());
+            }
+            tokio::time::sleep(POLL).await;
+        }
+    }
+
+    /// Lends the token of the turn under way to call `name` with `args` when it is one of that turn's open tool
+    /// calls: the turn's input id, once per `Tool`.
+    fn lend_call(&self, thread_id: &str, name: &str, args: &Value) -> Result<Option<String>> {
+        let Some(live) = self.live(thread_id) else {
+            return Ok(None);
+        };
+        let Some(turn_id) = live.state().turns.front().map(|turn| turn.id.clone()) else {
+            return Ok(None);
+        };
+        let Some(receipt) = self.store().receipt_of_turn(thread_id, &turn_id)?.filter(|r| !r.cut) else {
+            return Ok(None);
+        };
+        let after = receipt.turn_seq.unwrap_or_default().saturating_sub(1);
+        let events = self.reader().events_after(thread_id, after)?;
+        let mut lent = lock(&self.inner.gateway.tokens.lent);
+        let lent_here: HashSet<String> = lent
+            .iter()
+            .filter(|(thread, _)| thread == thread_id)
+            .map(|(_, id)| id.clone())
+            .collect();
+        let Some(tool_id) = matching_call(&events, &turn_id, name, args, &lent_here) else {
+            return Ok(None);
+        };
+        lent.insert((thread_id.to_string(), tool_id));
+        Ok(Some(receipt.message_id))
     }
 }
