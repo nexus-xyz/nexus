@@ -16,8 +16,9 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::run_failure;
 use super::to_bots::agent_id;
-use crate::event::{Effort, PermissionMode, SessionAgent, TurnStatus, Via, WbEvent};
+use crate::event::{Effort, LimitStop, PermissionMode, SessionAgent, ThreadSummary, TurnStatus, Via, WbEvent};
 use crate::project_links::ProjectLink;
 use crate::{NewThread, NewWorktree, Workbench};
 
@@ -92,12 +93,22 @@ pub const NEVER_STARTED: &str = "the app stopped as the run's session was starti
 
 /// The step for `run` at `now`: `turn` is its session's first turn's end ([`first_turn`]) and `live` whether its agent
 /// still runs in this app.
-pub fn next_step(run: &HeldRun, turn: Option<(bool, Option<String>)>, live: bool, now: i64) -> Step {
+pub fn next_step(run: &HeldRun, turn: Option<TurnEnded>, live: bool, now: i64) -> Step {
     match (&run.thread_id, turn) {
-        (Some(_), Some((done, last))) => Step::Finish {
-            done,
+        (Some(_), Some(TurnEnded { done: true, last, .. })) => Step::Finish {
+            done: true,
             outcome: last.as_deref().and_then(outcome_of),
             reply: last.map(|last| clip(&last, MAX_REPLY)),
+        },
+        // A failed turn says why in a fixed line, unless the agent wrote its own outcome line. Its last message is
+        // often the error itself, so it is not posted as the bot's reply.
+        (Some(_), Some(TurnEnded { last, failure, .. })) => Step::Finish {
+            done: false,
+            outcome: last
+                .as_deref()
+                .and_then(marked_outcome)
+                .or_else(|| failure.map(str::to_string)),
+            reply: None,
         },
         (Some(_), None) if live => Step::Renew,
         (Some(_), None) => Step::Finish {
@@ -223,32 +234,91 @@ pub fn new_thread(claim: &Value, orchestration: bool, links: &[ProjectLink]) -> 
     })
 }
 
-/// The first turn's end in `events`: whether it completed, and the agent's last message before it.
-pub fn first_turn(events: &[WbEvent]) -> Option<(bool, Option<String>)> {
-    let mut last_text = None;
-    for event in events {
+/// How a run's session's first turn ended ([`first_turn`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TurnEnded {
+    /// It completed.
+    pub done: bool,
+    /// The agent's last message before the end (its own, not a sub-agent's).
+    pub last: Option<String>,
+    /// Why a turn that did not complete ended, as a fixed line ([`run_failure::failure_line`]). None for a completed
+    /// turn.
+    pub failure: Option<&'static str>,
+}
+
+/// What the app knows of a run's session's plan limit, for [`first_turn`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PlanLimit {
+    /// The session runs on the person's plan: Nexus moves a turn the plan refused to another account with room, else
+    /// records a stop.
+    pub plan: bool,
+    /// The stop the app recorded (`ThreadSummary::limited`).
+    pub stop: Option<LimitStop>,
+}
+
+impl PlanLimit {
+    /// What `summary` says of its session's plan limit.
+    pub fn of(summary: &ThreadSummary) -> Self {
+        PlanLimit {
+            plan: summary.via == Via::Subscription && summary.provider.is_none(),
+            stop: summary.limited,
+        }
+    }
+}
+
+/// The first turn's end in `events`, skipping each turn Nexus continues by itself ([`continues`]).
+pub fn first_turn(events: &[WbEvent], limit: PlanLimit) -> Option<TurnEnded> {
+    let mut last = None;
+    for (at, event) in events.iter().enumerate() {
         match event {
-            WbEvent::Text { text, .. } if !text.trim().is_empty() => last_text = Some(text.clone()),
-            WbEvent::TurnEnd { status, .. } => return Some((*status == TurnStatus::Completed, last_text)),
+            WbEvent::Text { text, parent: None, .. } if !text.trim().is_empty() => last = Some(text.clone()),
+            WbEvent::TurnEnd { error: Some(error), .. } if continues(error, &events[at + 1..], limit) => {}
+            WbEvent::TurnEnd { status, .. } => {
+                let done = *status == TurnStatus::Completed;
+                let failure = (!done).then(|| run_failure::failure_line(&events[..=at], limit.stop));
+                return Some(TurnEnded { done, last, failure });
+            }
             _ => {}
         }
     }
     None
 }
 
+/// A turn that ended with `error` and that Nexus continues by itself has not ended; `after` are the events since.
+/// Nexus retries a passing provider fault ([`crate::provider_retry`]). On the plan, a turn refused at its limit with no
+/// stop recorded moves to another account (`Workbench::continue_elsewhere`), unless the move failed; or the
+/// stop is still being recorded, and the next tick reads it. Every wait ends: the retry or the move writes a later
+/// turn's end, a cancelled retry ends the agent ([`AGENT_GONE`]), and a failed move says so.
+pub(super) fn continues(error: &str, after: &[WbEvent], limit: PlanLimit) -> bool {
+    let moved_failed = || {
+        after
+            .iter()
+            .any(|event| matches!(event, WbEvent::Notice { text, .. } if text.starts_with(crate::COULD_NOT_MOVE)))
+    };
+    crate::provider_retry::retrying(error)
+        || (limit.plan && limit.stop.is_none() && run_failure::plan_refused(error) && !moved_failed())
+}
+
 fn clip(text: &str, max: usize) -> String {
     text.chars().take(max).collect()
 }
 
-/// The outcome line in the agent's last message: its last `OUTCOME:` line, else its last non-empty line.
+/// The outcome line in the agent's last message: its own `OUTCOME:` line ([`marked_outcome`]), else its last
+/// non-empty line.
 pub fn outcome_of(text: &str) -> Option<String> {
-    let lines: Vec<&str> = text.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
-    let line = lines
-        .iter()
+    marked_outcome(text).or_else(|| {
+        let line = text.lines().map(str::trim).rfind(|line| !line.is_empty())?;
+        (line.strip_prefix(OUTCOME).is_none()).then(|| clip(line, MAX_OUTCOME))
+    })
+}
+
+/// The agent's own outcome line in `text`: the last `OUTCOME:` line with words after the marker, without it.
+fn marked_outcome(text: &str) -> Option<String> {
+    text.lines()
         .rev()
-        .find_map(|line| line.strip_prefix(OUTCOME).map(str::trim))
-        .or_else(|| lines.last().copied())?;
-    (!line.is_empty()).then(|| clip(line, MAX_OUTCOME))
+        .filter_map(|line| line.trim().strip_prefix(OUTCOME).map(str::trim))
+        .find(|line| !line.is_empty())
+        .map(|line| clip(line, MAX_OUTCOME))
 }
 
 impl Workbench {
@@ -318,12 +388,20 @@ impl Workbench {
                         .events_after(thread_id, 0)
                         .map(|events| events.into_iter().map(|stored| stored.event).collect())
                         .unwrap_or_default();
-                    (first_turn(&events), self.live(thread_id).is_some())
+                    let limit = self
+                        .record(thread_id)
+                        .map_or_else(|_| PlanLimit::default(), |record| PlanLimit::of(&record.summary));
+                    (first_turn(&events, limit), self.live(thread_id).is_some())
                 }
                 None => (None, false),
             };
             match next_step(&run, turn, live, now) {
                 Step::Finish { done, outcome, reply } => {
+                    // The line is a fixed one, or the agent's own outcome line: never its raw error.
+                    if !done {
+                        let why = outcome.as_deref().unwrap_or_default();
+                        eprintln!("nexus-workbench: local bot run {}: ended failed: {why}", run.run_id);
+                    }
                     let mut body = json!({ "token": run.token, "done": done });
                     if let Some(outcome) = outcome {
                         body["outcome"] = json!(outcome);
