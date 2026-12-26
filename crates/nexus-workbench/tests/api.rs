@@ -1881,6 +1881,12 @@ async fn a_session_works_while_the_setup_runs_and_hears_how_it_ended() {
     let project = call(&s.api, "wb_project_add", json!({ "path": s.repo })).await;
     let file = s.root.join("host/setup.json");
     std::fs::create_dir_all(s.root.join("host")).unwrap_or_else(|e| panic!("{e}"));
+    let init = nexus_workbench::process::command("git")
+        .args(["init", "--quiet"])
+        .current_dir(&s.repo)
+        .status()
+        .is_ok_and(|status| status.success());
+    assert!(init, "git init");
     // As a host that restarted finds it.
     let saved =
         json!({ "repo": "acme/web", "state": "setup", "path": s.repo, "projectId": project["id"], "cloned": true });
@@ -1927,7 +1933,7 @@ async fn a_session_works_while_the_setup_runs_and_hears_how_it_ended() {
         let events = call(&s.api, "wb_thread_events", json!({ "threadId": id, "afterSeq": 0 })).await;
         let all = events.as_array().cloned().unwrap_or_default();
         all.iter()
-            .filter(|stored| stored["event"]["type"] == "setup")
+            .filter(|stored| stored["event"]["kind"] == "setup")
             .map(|stored| stored["event"]["status"].as_str().unwrap_or_default().to_string())
             .collect::<Vec<_>>()
     };

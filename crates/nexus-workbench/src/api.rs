@@ -9,6 +9,7 @@
 //! settings (plan accounts, rotation, worktree folders) stay in the app: [`COMMANDS`] lists what this module answers.
 //! The app's background service still takes the plan accounts and rotation from the app ([`crate::accounts::Choice`]).
 
+use nexus_task::SpawnBoxed;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -2333,7 +2334,7 @@ impl Api {
             Arc::new(move || {
                 once.call_once(|| {
                     let (source, siblings) = (source.clone(), siblings.clone());
-                    runtime.spawn(async move {
+                    runtime.spawn_boxed(async move {
                         clone::tokens_asked(clone::ASKS_WAIT).await;
                         source.done().await;
                         for sibling in &siblings {
@@ -2344,6 +2345,7 @@ impl Api {
             })
         };
         let grants = end_grants.clone();
+        let source = self.setup.token_source();
         let done = blocking(move || {
             let home = home?;
             let known = |theirs: &Path| {
@@ -2379,6 +2381,9 @@ impl Api {
             wb.add_project(&setup.project_path(&home, &dest))
         })
         .await;
+        if let Some(source) = source.filter(|_| done.is_ok()) {
+            nexus_task::spawn(source.setup_ended());
+        }
         if self.setup.runs_behind() {
             self.setup_ended_behind(done.err());
             self.resume_cloud();

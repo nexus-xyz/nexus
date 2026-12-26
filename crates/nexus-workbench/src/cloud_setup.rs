@@ -103,6 +103,11 @@ pub trait TokenSource: Send + Sync {
     fn clone_done(&self) -> BoxFuture<'static, ()> {
         Box::pin(async {})
     }
+
+    /// The setup script ended well, maybe long after [`TokenSource::done`] ([`behind`]). As [`TokenSource::clone_done`].
+    fn setup_ended(&self) -> BoxFuture<'static, ()> {
+        Box::pin(async {})
+    }
 }
 
 /// Another repository of the machine's project, cloned beside the primary with its own token, in its folder at its
