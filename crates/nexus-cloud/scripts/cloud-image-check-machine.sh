@@ -31,6 +31,18 @@ say() { echo "up $(cut -d ' ' -f 1 /proc/uptime)s disk=$(df -kP "$HOME" 2>/dev/n
 mark="nexus-image-check"
 mkdir -p "$dir"
 exec 3> "$dir/$mark.open"
+# A small folder, as a clone would be.
+mkdir -p "$HOME/$mark.folder/a/b" && echo x > "$HOME/$mark.folder/one" && echo x > "$HOME/$mark.folder/a/b/two"
+# Everything written from here on, or by nexus-host since the boot, is newer than this moment.
+booted="$(sed -n 's/^btime //p' /proc/stat 2>/dev/null)"
+# written ROOT WHERE: the files under ROOT's .nexus and small folder that were written since the boot, one per line:
+# path, WHERE, size, time. Names only.
+written() {
+  for top in .nexus "$mark.folder"; do
+    sudo -n find "$1/$top" -xdev -path "$1/.nexus/browsers" -prune -o ! -type d -newermt "@${booted:-0}" \
+      -printf "$top/%P\t$2\t%s bytes\t%TT\n" 2>/dev/null
+  done
+}
 marks="0 5 20 40"
 began="$(date +%s)"
 write_marks() {
@@ -83,7 +95,10 @@ under="${dir#"$HOME"/}"
 for n in 0 5 20 40; do where "$mark.$n"; where "$under/$mark.$n"; done
 where "$under/$mark.created"
 echo "  the file kept open: $(cat "$dir/$mark.open" 2>/dev/null | wc -l) of $looks lines at its path"
-rm -f "$HOME/$mark".* "$dir/$mark".*
+if sudo -n ls "$retired" >/dev/null 2>&1; then echo "the retired folder is there and readable"; else echo "no readable retired folder at the end"; fi
+echo "written since the boot (path, folder, size, time):"
+{ written "$HOME" home; written "$retired" retired; } | sort | head -n 200 | sed 's/^/  /'
+rm -rf "$HOME/$mark".* "$dir/$mark".*
 echo "the home watch's log:"
 journalctl --user -b -u nexus-host-home.service -o short-monotonic --no-pager 2>/dev/null | tail -n 40
 if [ "$good" -ge 5 ]; then verdict=0; else verdict=1; fi
