@@ -16,6 +16,7 @@ use nexus_client::bots::{BotRunPage, BotRunStatus, RUNS_MAX};
 use crate::bot_run_stops::not_started;
 use nexus_desktop_services::model::epoch_ms;
 use nexus_desktop_ui::format::usd_flat;
+use nexus_desktop_ui::i18n::tr;
 
 /// Runs on one page.
 pub const PAGE: usize = 20;
@@ -368,6 +369,18 @@ pub enum WokeIcon {
 /// source. It names no trigger and carries the message or its chat (`botSessionId`), and reads as that message. A run
 /// from a Gateway that sends no `source` otherwise reads as its trigger's, or Run now.
 pub fn woke_by(card: &RunCard, trigger: Option<&str>) -> WokeBy {
+    // A conversation's turn for the end of a session the bot started: it names that session.
+    if let Some(worker) = crate::bot_run_workers::ended(card) {
+        let short = match &worker.title {
+            Some(title) => format!("{} · {title}", tr("A worker finished")),
+            None => tr("A worker finished").to_string(),
+        };
+        return WokeBy {
+            icon: WokeIcon::Event,
+            full: short.clone(),
+            short,
+        };
+    }
     let message = card.message.as_deref().map(str::trim).filter(|text| !text.is_empty());
     let quoted = message.map(|text| format!("“{text}”"));
     let chat = card.run.trigger_id.is_none()
@@ -486,6 +499,8 @@ fn reason_words(reason: &RunReason) -> Option<String> {
             RunReasonCode::BudgetLimit => "You've reached your monthly limit",
             RunReasonCode::CloudUnavailable => "Cloud machines aren't available right now",
             RunReasonCode::StartFailed => "It did not start",
+            RunReasonCode::DeliveryUncertain => crate::bots_run_state::DELIVERY_UNCERTAIN,
+            RunReasonCode::HistoryOff => crate::bots_run_state::HISTORY_OFF,
             RunReasonCode::Unknown => return None,
         }
         .into(),

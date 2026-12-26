@@ -3,8 +3,9 @@
 //! from the bot's one-time sign-in, never through Gateway.
 //!
 //! So this app never connects to one in the ordinary way. A sync that finds one saves it and leaves it alone, a start
-//! does not resume it, a wake does not connect it, its link refuses to open, and a connect that learns it mid-way
-//! stops before it installs a host. Every call that would send the person's setup (`host_provision`) through Gateway
+//! does not resume it, a wake does not connect it, and its link refuses to open. A connect reads Gateway's own view of
+//! the machine before it asks for SSH access, and stops there on a bot's machine; one that learns it later stops
+//! before it installs a host. Only Gateway replaces a bot's host: an update refuses. Every call that would send the person's setup (`host_provision`) through Gateway
 //! asks [`Inner::may_send_credentials`] first.
 
 use super::*;
@@ -21,6 +22,11 @@ impl Inner {
                 .setting(id)
                 .and_then(|setting| setting.cloud)
                 .is_some_and(|cloud| cloud.managed_by.is_some())
+    }
+
+    /// Saves machine `id` as a bot's (`by`: Gateway's `managedBy`), as a sync that lists it does.
+    pub(super) fn mark_managed(&self, id: &str, by: &str) {
+        self.update_cloud(id, |cloud| cloud.managed_by = Some(by.to_string()));
     }
 
     /// The person's setup may go to machine `id` through Gateway: never to a bot's machine.

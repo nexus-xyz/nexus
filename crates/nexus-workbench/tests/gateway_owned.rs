@@ -1,0 +1,132 @@
+//! A session Gateway owns, created and driven through `Api::answer_as` as Gateway's own stream: owned from its first
+//! input, each input its own turn, and closed to every other writer.
+
+use std::time::Duration;
+
+use nexus_workbench::api::{Answer, Api, Request};
+use nexus_workbench::gateway_owned::Origin;
+use serde_json::{Value, json};
+
+use crate::api::api_for;
+use crate::bot_turns::{Setup, ends, mark, marks, of_kind, wait_for};
+
+/// Creation ids (UUIDs, as Gateway and the app send them): one the app's stream tries, one Gateway's.
+const APP_REQUEST: &str = "6f1c2d3e-4a5b-4c6d-8e7f-000000000001";
+const BOT_REQUEST: &str = "6f1c2d3e-4a5b-4c6d-8e7f-000000000002";
+
+fn request(call: &str, args: Value) -> Request {
+    Request {
+        id: 1,
+        call: call.into(),
+        args,
+    }
+}
+
+fn create(project: &str, request_id: &str, text: &str) -> Request {
+    request(
+        "wb_thread_create",
+        json!({
+            "projectId": project, "agent": "codex", "model": null, "permissionMode": "default", "effort": null,
+            "via": "nexus", "text": text, "images": [], "worktree": null, "requestId": request_id,
+            "owner": "gateway", "messageId": "m_0"
+        }),
+    )
+}
+
+async fn answer(api: &Api, call: Request, origin: Origin) -> Result<Value, String> {
+    match api.answer_as(call, origin, false).await.answer {
+        Answer::Ok(value) => Ok(value),
+        Answer::Error(error) => Err(error),
+    }
+}
+
+fn gateway_owned(answer: Result<Value, String>) -> bool {
+    answer.is_err_and(|error| error.starts_with("gateway_owned:"))
+}
+
+/// Only Gateway's own stream creates it; its first message is its first input, marked; nothing else writes to it.
+#[tokio::test]
+async fn a_session_gateway_creates_is_owned_from_its_first_input() {
+    let (s, workbench) = Setup::new("gateway-create");
+    let api = api_for(workbench.clone(), s.root.clone());
+    assert!(gateway_owned(
+        answer(&api, create(&s.project, APP_REQUEST, "Hello"), Origin::Client).await
+    ));
+
+    let created = answer(&api, create(&s.project, BOT_REQUEST, "Hello"), Origin::Gateway)
+        .await
+        .expect("created");
+    let id = created["id"].as_str().unwrap_or_default().to_string();
+    // The summary names `orchestration` only when it is on; this host's switch is on by default.
+    assert_ne!(
+        created["orchestration"], true,
+        "a bot's conversation starts no subsessions"
+    );
+    let rows = wait_for(&s, &id, |rows| ends(rows).len() == 1).await;
+    assert_eq!(
+        marks(&rows),
+        [
+            mark("user", "m_0", None, None),
+            mark("turnStart", "m_0", None, None),
+            mark("turnEnd", "m_0", Some(false), None),
+        ]
+    );
+
+    let send = request("wb_send", json!({"threadId": id, "text": "Hi", "images": []}));
+    assert!(gateway_owned(answer(&api, send, Origin::Client).await));
+    // In-host work, as a linked session's message: refused too.
+    let in_host = workbench.send_message(&id, "Hi", vec![]).await;
+    assert!(gateway_owned(in_host.map(|()| Value::Null)));
+    // A client's create that names its creation id does not reach it either.
+    let mut again = create(&s.project, BOT_REQUEST, "Hello");
+    again.args.as_object_mut().map(|args| args.remove("owner"));
+    assert!(gateway_owned(answer(&api, again, Origin::Client).await));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(of_kind(&s.rows(&id), "user").len(), 1);
+    workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// An input Gateway sends while a turn runs waits for it instead of joining it: two inputs, two turns.
+#[tokio::test]
+async fn each_gateway_input_is_its_own_turn() {
+    let (s, workbench) = Setup::new("gateway-turns");
+    let api = api_for(workbench.clone(), s.root.clone());
+    let created = answer(&api, create(&s.project, BOT_REQUEST, "slow"), Origin::Gateway)
+        .await
+        .expect("created");
+    let id = created["id"].as_str().unwrap_or_default().to_string();
+    wait_for(&s, &id, |rows| of_kind(rows, "turnStart").len() == 1).await;
+
+    let send = json!({"threadId": id, "text": "Go on", "images": [], "messageId": "m_1"});
+    answer(&api, request("wb_send", send), Origin::Gateway)
+        .await
+        .expect("sent");
+    // Nexus's notice neither joins the turn nor ends it: it waits for the next input.
+    workbench.steer_notice(&id, "Heads up").expect("notice");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let rows = s.rows(&id);
+    assert_eq!(of_kind(&rows, "turnStart").len(), 1, "the input waits for the turn");
+    assert_eq!(ends(&rows).len(), 0, "the notice ended no turn");
+    assert!(
+        of_kind(&rows, "notice").iter().any(|row| row["text"] == "Heads up"),
+        "{rows:#?}"
+    );
+
+    answer(&api, request("wb_interrupt", json!({"threadId": id})), Origin::Gateway)
+        .await
+        .expect("interrupted");
+    let rows = wait_for(&s, &id, |rows| ends(rows).len() == 2).await;
+    let turns: Vec<_> = marks(&rows).into_iter().filter(|(kind, ..)| kind != "user").collect();
+    assert_eq!(
+        turns,
+        [
+            mark("turnStart", "m_0", None, None),
+            mark("turnEnd", "m_0", Some(false), None),
+            mark("turnStart", "m_1", None, None),
+            mark("turnEnd", "m_1", Some(false), None),
+        ]
+    );
+    workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}

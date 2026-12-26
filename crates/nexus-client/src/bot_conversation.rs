@@ -65,6 +65,9 @@ pub fn skip_run(bot_id: &str, run_id: &str) -> String {
     format!("{}/runs/{}/skip", one(bot_id), segment(run_id))
 }
 
+/// The 409 code [`skip_run`] answers while another write holds the bot for a moment: try again.
+pub const BOT_BUSY: &str = "bot_busy";
+
 /// The body of [`sign_in`]: `{accountId}` only, and Gateway refuses any other field. `account_id` is the cloud account
 /// the bot runs on here (`c_0` for the main one). The computer is not part of it: a sign-in is the owner's, whichever of
 /// their apps sends it. The computer reports itself only through [`sign_ins`]' heartbeat.
@@ -172,6 +175,22 @@ pub struct Conversation {
     pub enrolled: bool,
 }
 
+/// Why a run of a conversation bot ran on its own session instead of as a turn (`turn.legacyReason` on a card whose
+/// turn is `per_run`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LegacyReason {
+    /// It carried an image, which a conversation turn does not take.
+    Image,
+    /// The conversation could not start.
+    StartFailed,
+    /// The bot's machine kept failing, so Gateway stopped making new ones for a while.
+    GenerationChurn,
+    /// A reason this app does not know yet.
+    #[serde(other)]
+    Other,
+}
+
 /// What started a turn.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -216,6 +235,8 @@ pub enum TurnState {
     StoppedUncertain,
     Cancelled,
     FailedBeforeAccept,
+    /// Not a turn: the run runs on its own session ([`Turn::legacy_reason`] says why).
+    PerRun,
     #[default]
     #[serde(other)]
     Unknown,
@@ -298,6 +319,9 @@ pub struct Turn {
     pub group: Option<String>,
     #[serde(deserialize_with = "optional_object")]
     pub worker: Option<TurnWorker>,
+    /// On a `per_run` card: why the run runs on its own session.
+    #[serde(deserialize_with = "lenient")]
+    pub legacy_reason: Option<LegacyReason>,
 }
 
 #[cfg(test)]

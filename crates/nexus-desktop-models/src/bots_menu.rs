@@ -18,6 +18,8 @@ pub enum Row {
     Rename,
     Pause,
     Resume,
+    /// Opens its confirm page: the bot begins a new conversation with the next input.
+    StartFresh,
     /// Opens the confirm page.
     Delete,
 }
@@ -48,7 +50,10 @@ pub fn can_change(bot: &Bot, admin: bool) -> bool {
 ///
 /// `in_head`: the menu in the bot page's head, where Pause stays a button of its own, so the menu leaves it out. A bot
 /// the person can't change gets Open in its row, and nothing in the head, since its page is open already.
-pub fn offer(bot: &Bot, admin: bool, in_head: bool) -> Vec<Vec<Item>> {
+///
+/// `fresh`: the bot talks as one conversation that has begun ([`crate::bots::Bots::can_start_fresh`]), so it offers
+/// Start fresh among the changes.
+pub fn offer(bot: &Bot, admin: bool, in_head: bool, fresh: bool) -> Vec<Vec<Item>> {
     if !can_change(bot, admin) {
         return if in_head {
             Vec::new()
@@ -62,6 +67,9 @@ pub fn offer(bot: &Bot, admin: bool, in_head: bool) -> Vec<Vec<Item>> {
     }
     if !in_head {
         change.push(pause_item(bot));
+    }
+    if fresh {
+        change.push(Item::on(Row::StartFresh));
     }
     let mut groups = Vec::new();
     if !change.is_empty() {

@@ -21,6 +21,7 @@ use serde_json::{Map, Value};
 use crate::attachments::{self, FileInput};
 use crate::draft;
 use crate::event::{Decision, Effort, Image, PermissionMode, Project, SessionAgent, StoredEvent, ThreadSummary, Via};
+use crate::gateway_owned::Origin;
 use crate::git::{self, PullRequestInfo};
 use crate::schedules::{ScheduleInput, ScheduleView, WebhookSecret};
 use crate::scripts::ProjectScript;
@@ -168,6 +169,13 @@ pub struct CreateArgs {
     /// The session's unique name (session_name.rs); absent: none. Refused when invalid or taken.
     #[serde(default)]
     pub name: Option<String>,
+    /// `"gateway"`: a bot's conversation, which only Gateway's own stream creates and changes
+    /// ([`crate::gateway_owned`]). Needs `requestId`. Absent: the person's session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    /// The first message's id, as `wb_send`'s `messageId`, for a session Gateway owns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<String>,
 }
 
 /// Refuse custom starts before a host reserves resources for a legacy request.
@@ -354,6 +362,7 @@ pub const COMMANDS: &[&str] = &[
     crate::session_results::snapshot::CALL,
     "wb_search",
     "wb_send",
+    "wb_message_status",
     "wb_attachment_chunk",
     "wb_attachment_cancel",
     "wb_approve",
@@ -363,6 +372,7 @@ pub const COMMANDS: &[&str] = &[
     "wb_queue_hold",
     "wb_queue_steer",
     "wb_interrupt",
+    "wb_thread_fence",
     "wb_task_stop",
     "wb_task_background",
     "wb_task_output",
@@ -450,7 +460,7 @@ impl<'a> Push<'a> {
 #[derive(Clone)]
 pub struct Api {
     pub(crate) wb: Workbench,
-    machine: Arc<dyn Machine>,
+    pub(crate) machine: Arc<dyn Machine>,
     models: Arc<crate::agent_models::Cache>,
     /// Where each running clone stands, by its request id ([`Api::project_clone`]).
     clones: Arc<Mutex<HashMap<String, clone::Progress>>>,
@@ -1546,6 +1556,21 @@ impl Api {
                 json(self.search(a.query).await)
             }
             "wb_send" | "wb_send_files" => json(self.send_once(args_of(name, args)?).await),
+            "wb_message_status" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Args {
+                    thread_id: String,
+                    message_id: String,
+                    #[serde(default)]
+                    cancel_if_unknown: bool,
+                }
+                let a: Args = args_of(name, args)?;
+                json(
+                    self.wb
+                        .input_status(&a.thread_id, a.message_id.trim(), a.cancel_if_unknown),
+                )
+            }
             "wb_send_as_session" => json(self.send_as_session(args_of(name, args)?).await),
             "wb_session_reach" => json(Ok(self.session_reach(args_of(name, args)?))),
             "wb_attachment_chunk" => json(self.attachment_chunk(args_of(name, args)?).await),
@@ -1719,8 +1744,27 @@ impl Api {
                 json(self.queue_steer(a.thread_id, a.seq).await)
             }
             "wb_interrupt" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Args {
+                    thread_id: String,
+                    /// Gateway's Stop for this input's turn only (`turn_control`).
+                    #[serde(default)]
+                    message_id: Option<String>,
+                }
+                let a: Args = args_of(name, args)?;
+                match a.message_id {
+                    Some(id) => json(
+                        self.wb
+                            .interrupt_input(&a.thread_id, id.trim())
+                            .map(|result| serde_json::json!({ "result": result })),
+                    ),
+                    None => json(self.interrupt(&a.thread_id)),
+                }
+            }
+            "wb_thread_fence" => {
                 let a: ThreadArg = args_of(name, args)?;
-                json(self.interrupt(&a.thread_id))
+                json(self.wb.fence_thread(&a.thread_id))
             }
             "wb_task_stop" => {
                 let a: TaskArgs = args_of(name, args)?;
@@ -1896,6 +1940,19 @@ impl Api {
             }
             _ => Err(format!("Unknown command {name}.")),
         }
+    }
+
+    /// [`Api::answer`] for a call from `origin`: refused when it changes a session Gateway owns and is not Gateway's
+    /// ([`crate::gateway_owned`]). The host checks a call itself with [`Workbench::admit_call`] before its own calls,
+    /// then answers the rest here with `admitted`.
+    pub async fn answer_as(&self, request: Request, origin: Origin, admitted: bool) -> Reply {
+        if !admitted && let Err(error) = self.wb.admit_call(origin, &request.call, &request.args) {
+            return Reply {
+                id: request.id,
+                answer: Answer::Error(error),
+            };
+        }
+        crate::gateway_owned::scoped(origin, self.answer(request)).await
     }
 
     /// [`Api::call`] for one [`Request`].
@@ -2617,7 +2674,9 @@ impl Api {
         account: Option<&crate::accounts::NamedAccount>,
     ) -> Result<ThreadSummary> {
         let project = self.wb.project(&args.project_id)?;
-        let orchestration = args.orchestration.unwrap_or(self.wb.config().subsessions);
+        let gateway = self.gateway_start(&args)?;
+        // A bot's conversation starts no subsessions; its bot tools do not need them (`orchestra::bots`).
+        let orchestration = !gateway && args.orchestration.unwrap_or(self.wb.config().subsessions);
         // Mentions come from the text as typed, not the file references prepare_files adds to `text`.
         let local_provider = args.provider.is_some();
         if local_provider {
@@ -2691,6 +2750,24 @@ impl Api {
                 .await
             }
             None => nexus_task::boxed(|| self.wb.create_thread_in_scope(new, context, expected_scope, account)).await,
+        }
+    }
+
+    /// Whether `args` start a session Gateway owns, readied before it starts ([`Workbench::prepare_gateway_session`]).
+    /// A client's create that names a Gateway-owned session's creation id is refused.
+    fn gateway_start(&self, args: &CreateArgs) -> Result<bool> {
+        let id = args.request_id.as_deref().map(crate::creation_thread_id).transpose()?;
+        match (args.owner.as_deref(), id) {
+            (None, Some(id)) if self.wb.gateway_owned(&id) => Err(crate::gateway_owned::GATEWAY_OWNED_REFUSAL.into()),
+            (None, _) => Ok(false),
+            (Some(crate::bot_turns::OWNER_GATEWAY), Some(id)) => {
+                self.wb.prepare_gateway_session(&id, args.message_id.as_deref())?;
+                Ok(true)
+            }
+            (Some(crate::bot_turns::OWNER_GATEWAY), None) => {
+                Err("A session Gateway owns needs a requestId, so its id is known before it starts.".into())
+            }
+            (Some(other), _) => Err(format!("{other} cannot own a session; only gateway can.")),
         }
     }
 
@@ -3219,7 +3296,9 @@ impl Api {
         }
         let answer = serde_json::json!({ "messageId": id });
         // Checked first, so a repeat neither takes the uploaded files nor waits for the session; the transaction that
-        // logs the message checks again, for a repeat that comes while the first is under way.
+        // logs the message checks again, for a repeat that comes while the first is under way. A cancelled input is
+        // refused, not answered as sent (bot_turns.rs).
+        self.wb.refuse_cancelled(&a.thread_id, id)?;
         if self.wb.sent_before(&a.thread_id, id)? {
             return Ok(answer);
         }
