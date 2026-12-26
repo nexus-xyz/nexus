@@ -1,5 +1,6 @@
-//! GPUI's HTTP client, so `img(url)` loads a remote image (the organization's logo, and images in Markdown). GPUI
-//! starts with a client that fails every request. This one sends through reqwest on a tokio runtime of its own, as
+//! GPUI's HTTP client, so `img(url)` loads a remote image: the organization's logo and its channels' emoji. An address
+//! from Markdown never comes here (`remote_picture.rs` in `nexus-desktop-ui`). GPUI starts with a client that fails
+//! every request. This one sends through reqwest on a tokio runtime of its own, as
 //! `gateway.rs` does: GPUI runs its own executor, and reqwest needs tokio.
 
 use nexus_task::SpawnBoxed;

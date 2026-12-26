@@ -8,6 +8,7 @@ use gpui_kit::component::h_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::app_actions::ActionRequest;
+use nexus_workbench::hidden_chars::show_hidden;
 use nexus_workbench::schedules::approval::{ACTION as SCHEDULE_ON, ScheduleCard};
 use nexus_workbench::session_choice::Preference;
 
@@ -16,6 +17,12 @@ use super::code_dock::{answer_button, card, card_head};
 use crate::palette::Palette;
 
 pub(super) use nexus_desktop_code_view::action_card::{ActionCard, ActionTarget};
+
+/// What the card says of `request`: its question and its detail, hidden characters written out.
+fn words(request: &ActionRequest) -> (String, String) {
+    let shown = |text: &str| show_hidden(text).into_owned();
+    (shown(&request.question), shown(&request.detail))
+}
 
 /// The shared card over the composer. The caller supplies the decision handlers.
 pub(super) fn render_action_card(
@@ -35,7 +42,7 @@ pub(super) fn render_action_card(
         "action-request-{}-{}-{sending}",
         target.session, target.request
     ));
-    let title = request.question.clone();
+    let (title, detail) = words(request);
     let head = match mark {
         Some(mark) => nexus_desktop_ui::card_buttons::marked_card_head(mark, title).into_any_element(),
         None => card_head(Lucide::TriangleAlert, title, palette).into_any_element(),
@@ -49,13 +56,12 @@ pub(super) fn render_action_card(
                 .child(div().flex_1().child(head))
                 .when(count > 1, |row| row.child(format!("{count} requests"))),
         )
-        .child(div().text_color(palette.muted).child(request.detail.clone()))
+        .child(div().text_color(palette.muted).child(detail))
         .when(show_action, |card| {
-            card.child(
-                div()
-                    .text_color(palette.muted)
-                    .child(format!("This session's agent asks to run {}.", request.action)),
-            )
+            card.child(div().text_color(palette.muted).child(format!(
+                "This session's agent asks to run {}.",
+                show_hidden(&request.action)
+            )))
         })
         .when(action.missed(), |card| {
             card.child(super::session_start::missed_line(palette))
@@ -111,7 +117,8 @@ pub(super) fn render_app_action_card(
                     }),
                 ))
                 .child(
-                    action.bind(
+                    action.bind_aimed(
+                        "action-approve",
                         answer_button(
                             "action-approve",
                             if sending {

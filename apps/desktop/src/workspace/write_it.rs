@@ -35,18 +35,19 @@ where
 
 impl Workspace {
     /// Draft `kind` for session `id` (its folder, or `repo` inside it): None when its commands are out of reach (the
-    /// Nexus app holds this computer's sessions).
+    /// Nexus app holds this computer's sessions). `files`: only what changed in these.
     pub(super) fn write_draft(
         &self,
         id: &str,
         repo: Option<String>,
         kind: draft::Kind,
+        files: Option<Vec<String>>,
     ) -> Option<LocalBoxFuture<'static, Result<Draft, String>>> {
         let gateway = self.account_gateway()?;
         let runs = self.runs(id)?;
         let session = self.session_by_id(id)?;
         let asked = draft_write::asked(session.via, session.model.as_deref()).map(str::to_string);
-        let context = runs.draft_context(id.to_string(), repo, kind);
+        let context = runs.draft_context(id.to_string(), repo, kind, files);
         Some(
             async move {
                 let context = context.await.unwrap_or_else(|_| Err("It was cancelled.".into()));

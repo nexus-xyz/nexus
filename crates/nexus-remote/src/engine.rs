@@ -16,6 +16,7 @@ use nexus_workbench::api::{AgentInfo, Api, CreateArgs, UpdateArgs};
 use nexus_workbench::attachments::{Chunk, FileInput, Progress};
 use nexus_workbench::cleanup::{Report, Rules};
 use nexus_workbench::event::{Decision, Image, Project, StoredEvent, ThreadSummary};
+use nexus_workbench::files_back::FilesBack;
 use nexus_workbench::harness::RunFacts;
 use nexus_workbench::project_defaults::ProjectDefaults;
 use nexus_workbench::schedules::{ScheduleInput, ScheduleView, WebhookSecret};
@@ -570,20 +571,34 @@ impl Engine {
         }
     }
 
+    /// `files`: only these. An older service would take every change ([`Engine::picks_files`]).
     pub async fn commit(
         &self,
         thread_id: &str,
         repo: Option<&str>,
         message: &str,
         push: bool,
+        files: Option<Vec<String>>,
     ) -> Result<GitState, String> {
         match &self.service {
             Some(remote) => {
-                let args = json!({ "threadId": thread_id, "repo": repo, "message": message, "push": push });
+                let args =
+                    json!({ "threadId": thread_id, "repo": repo, "message": message, "push": push, "files": files });
                 Self::relay(remote, "wb_commit", args).await
             }
-            None => self.api.commit(thread_id, repo, message, push).await,
+            None => {
+                let wb = self.api.workbench();
+                wb.commit_files(thread_id, repo, message, push, files).await
+            }
         }
+    }
+
+    /// Whether a commit and its drafted message take only some files.
+    pub fn picks_files(&self) -> bool {
+        self.service.as_ref().is_none_or(|remote| {
+            matches!(remote.status(), Status::Connected { host, .. }
+                if host.features.iter().any(|named| named == nexus_workbench::commit_files::FEATURE))
+        })
     }
 
     /// What "Write it" drafts from: the change in the session's folder (or `repo` inside it), read where it is.
@@ -592,13 +607,17 @@ impl Engine {
         thread_id: &str,
         repo: Option<&str>,
         kind: draft::Kind,
+        files: Option<Vec<String>>,
     ) -> Result<draft::Context, String> {
         match &self.service {
             Some(remote) => {
-                let args = json!({ "threadId": thread_id, "repo": repo, "kind": kind });
+                let args = json!({ "threadId": thread_id, "repo": repo, "kind": kind, "files": files });
                 Self::relay(remote, "wb_draft_context", args).await
             }
-            None => self.api.draft_context(thread_id, repo, kind).await,
+            None => {
+                let wb = self.api.workbench();
+                wb.draft_context_of(thread_id, repo, kind, files).await
+            }
         }
     }
 
@@ -656,20 +675,23 @@ impl Engine {
         }
     }
 
-    /// Opens a pull request from the session's branch with `title` and `body`.
+    /// Opens a pull request from the session's branch with `title` and `body`. `files`: commits only these
+    /// ([`Engine::picks_files`]).
     pub async fn pull_request(
         &self,
         thread_id: &str,
         title: &str,
         body: &str,
         footer: Option<&nexus_workbench::attribution::PrFooter>,
+        files: Option<Vec<String>>,
     ) -> Result<ThreadSummary, String> {
         match &self.service {
             Some(remote) => {
-                let args = json!({ "threadId": thread_id, "title": title, "body": body, "footer": footer });
+                let args =
+                    json!({ "threadId": thread_id, "title": title, "body": body, "footer": footer, "files": files });
                 Self::relay(remote, "wb_pull_request", args).await
             }
-            None => self.api.pull_request(thread_id, title, body, footer).await,
+            None => self.api.pull_request(thread_id, title, body, footer, files).await,
         }
     }
 
@@ -981,31 +1003,31 @@ impl Engine {
     }
 
     /// How many files going back to the turn ending at event `turn` would change (`wb_revert_preview`).
-    pub async fn revert_preview(&self, thread_id: &str, turn: i64) -> Result<u32, String> {
+    /// A service says only the number, and names no file.
+    pub async fn revert_preview(&self, thread_id: &str, turn: i64) -> Result<FilesBack, String> {
         match &self.service {
-            Some(remote) => {
-                Self::relay(
-                    remote,
-                    "wb_revert_preview",
-                    json!({ "threadId": thread_id, "turn": turn }),
-                )
-                .await
-            }
+            Some(remote) => Self::relay(
+                remote,
+                "wb_revert_preview",
+                json!({ "threadId": thread_id, "turn": turn }),
+            )
+            .await
+            .map(counted),
             None => self.api.revert_preview(thread_id, turn).await,
         }
     }
 
     /// Puts the session's files back as they were when the turn ending at event `turn` ended (`wb_revert_to_turn`).
-    pub async fn revert_to_turn(&self, thread_id: &str, turn: i64) -> Result<u32, String> {
+    /// A service says only how many files changed.
+    pub async fn revert_to_turn(&self, thread_id: &str, turn: i64) -> Result<FilesBack, String> {
         match &self.service {
-            Some(remote) => {
-                Self::relay(
-                    remote,
-                    "wb_revert_to_turn",
-                    json!({ "threadId": thread_id, "turn": turn }),
-                )
-                .await
-            }
+            Some(remote) => Self::relay(
+                remote,
+                "wb_revert_to_turn",
+                json!({ "threadId": thread_id, "turn": turn }),
+            )
+            .await
+            .map(counted),
             None => self.api.revert_to_turn(thread_id, turn).await,
         }
     }
@@ -1394,6 +1416,14 @@ impl Engine {
             }
             None => self.api.schedule_webhook(schedule_id, on).await,
         }
+    }
+}
+
+fn counted(files: u32) -> FilesBack {
+    FilesBack {
+        files,
+        stayed: vec![],
+        edited: vec![],
     }
 }
 

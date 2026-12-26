@@ -8,6 +8,7 @@ fn approval(tool: &str, input: serde_json::Value, summary: &str) -> Card {
         tool: tool.into(),
         summary: summary.into(),
         input,
+        review: ApprovalReview::Standard,
     }
 }
 
@@ -86,6 +87,45 @@ fn a_card_that_is_not_proved_low_risk_needs_the_screen_to_approve() {
     ] {
         assert_eq!(tier(&card), Tier::Confirm, "{card:?}");
     }
+}
+
+/// The summary is the first line, cut to fit a row: it may leave out what makes the command matter.
+#[test]
+fn a_request_voice_cannot_say_whole_waits_for_the_screen() {
+    let long = format!("cargo test {}", "parser ".repeat(20));
+    let summary = "cargo test";
+    for input in [
+        json!({ "command": summary, "dangerouslyDisableSandbox": true }),
+        json!({ "command": summary, "sandbox_permissions": "require_escalated" }),
+        json!({ "command": "cargo test \u{202E}resrap" }),
+        json!({ "command": "cargo test\rls" }),
+        json!({ "command": long }),
+        json!({ "command": summary, "cwd": "/work", "workdir": "/other" }),
+        json!({ "command": summary, "cwd": "/wo\u{200B}rk" }),
+    ] {
+        let card = approval("Bash", input, summary);
+        assert_eq!(tier(&card), Tier::Screen, "{card:?}");
+    }
+    let edit = approval("Edit", json!({ "file_path": "src/a\u{200B}.rs" }), "src/a.rs");
+    assert_eq!(tier(&edit), Tier::Screen);
+    let full = Card {
+        review: ApprovalReview::Full,
+        ..bash(summary)
+    };
+    assert_eq!(tier(&full), Tier::Screen);
+}
+
+#[test]
+fn voice_says_the_command_that_runs_and_its_folder() {
+    let card = approval(
+        "Bash",
+        json!({ "command": "git push origin main\ngit tag v1", "cwd": "/work" }),
+        "git push origin main",
+    );
+    assert_eq!(
+        read_back(&card),
+        "The agent wants to run: git push origin main\ngit tag v1, in /work. It needs Touch ID to go ahead."
+    );
 }
 
 #[test]

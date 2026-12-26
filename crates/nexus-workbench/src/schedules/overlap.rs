@@ -3,21 +3,25 @@
 //!
 //! A schedule keeps the runs it started that still work in [`Schedule::active`], apart from its history. A run is
 //! active only for the turn the schedule started: it leaves at its session's first turn end, so the person's own later
-//! turns in that session are never stopped, and never hold a run back. A run whose session stopped without that turn
-//! ending (the app quit under it) leaves too.
+//! turns in that session are never stopped, and never hold a run back. A turn that a restart cut and Nexus resumes is
+//! still that turn: the run ends where the resumed turn does, and its time limit counts from the resume. A run whose
+//! session stopped without that turn ending leaves too.
 //!
 //! The person hears about a run only when it did not run as expected: it did not start, it timed out, or it was
 //! skipped because the last run still worked. The app's notifier shows it ([`crate::hooks::Source::schedule_alert`]),
 //! at most once an hour for each schedule, except a time-out, which is said once for its run. A run that needs the
 //! person (an approval, a question) already notifies as any session does.
 
+use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
-use super::{RunStatus, Schedule};
+use super::local_bots::{self, PlanLimit};
+use super::{CUT_RUN_WAITS, RunStatus, Schedule};
 use crate::Workbench;
-use crate::event::WbEvent;
+use crate::event::{NoticeKind, StoredEvent, TurnStatus, WbEvent};
+use crate::restart_resume::{MayGoOn, is_resume};
 
 /// The longest time limit a run may have: a day.
 pub const MAX_TIMEOUT_MINUTES: u32 = 24 * 60;
@@ -122,9 +126,49 @@ pub fn timed_out(minutes: u32) -> String {
     format!("timed out after {minutes} minutes")
 }
 
-/// Whether `events` hold a first turn end, and whether it completed.
-fn first_turn(events: &[WbEvent]) -> Option<bool> {
-    super::local_bots::first_turn(events).map(|(completed, _)| completed)
+/// What a session's log says of the first turn, the run's own.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct FirstTurn {
+    /// Whether it completed, once it ended.
+    completed: Option<bool>,
+    /// A restart cut it, and nothing resumed it so far.
+    cut: bool,
+    /// When Nexus last resumed it.
+    resumed_at: Option<i64>,
+}
+
+impl FirstTurn {
+    /// A resume opens the ended turn again. Any other message or turn after its end is not the run's. A turn Nexus
+    /// continues by itself (a busy retry, a move to another plan account) has not ended ([`local_bots::continues`]).
+    fn of(events: &[StoredEvent], limit: PlanLimit) -> FirstTurn {
+        let plain: Vec<WbEvent> = events.iter().map(|stored| stored.event.clone()).collect();
+        let mut turn = FirstTurn::default();
+        for (at, stored) in events.iter().enumerate() {
+            match &stored.event {
+                WbEvent::TurnEnd { error: Some(error), .. }
+                    if turn.completed.is_none() && local_bots::continues(error, &plain[at + 1..], limit) => {}
+                WbEvent::TurnEnd { status, .. } if turn.completed.is_none() => {
+                    turn.completed = Some(*status == TurnStatus::Completed);
+                }
+                event if is_resume(event) => {
+                    turn = FirstTurn {
+                        resumed_at: Some(stored.at),
+                        ..FirstTurn::default()
+                    };
+                }
+                WbEvent::User { .. } | WbEvent::TurnStart { .. } if turn.completed.is_some() => {
+                    // Somebody went on by hand: nothing resumes the run's turn.
+                    turn.cut = false;
+                    break;
+                }
+                event if matches!(event.notice_kind(), Some(NoticeKind::Cut { .. })) => {
+                    turn.cut = turn.completed == Some(false);
+                }
+                _ => {}
+            }
+        }
+        turn
+    }
 }
 
 impl Schedule {
@@ -136,6 +180,19 @@ impl Schedule {
                 run.note = Some(note.to_string());
             }
         }
+    }
+
+    /// Whether the run of session `thread_id` waits for its person, said on the run. Whether that is new.
+    fn says_cut_run_waits(&mut self, thread_id: &str, waits: bool) -> bool {
+        let mut changed = false;
+        for run in &mut self.runs {
+            let said = run.note.as_deref() == Some(CUT_RUN_WAITS);
+            if run.thread_id.as_deref() == Some(thread_id) && run.status == RunStatus::Started && said != waits {
+                run.note = waits.then(|| CUT_RUN_WAITS.into());
+                changed = true;
+            }
+        }
+        changed
     }
 
     /// A run it started began: active until its first turn ends.
@@ -154,6 +211,16 @@ impl Workbench {
     /// stopped the way the person's Stop does, marked failed and said.
     pub(super) fn settle_active_runs(&self, now: i64) {
         let scope = self.config().scope;
+        // Before the store's lock and the logs ([`Workbench::cut_turn_may_go_on`]).
+        let active = self.store().schedules(&scope).unwrap_or_default();
+        let may_go_on: HashMap<String, MayGoOn> = active
+            .into_iter()
+            .flat_map(|schedule| schedule.active)
+            .map(|run| {
+                let may = self.cut_turn_may_go_on(&run.thread_id);
+                (run.thread_id, may)
+            })
+            .collect();
         let stopped = {
             let store = self.store();
             let schedules = match store.schedules(&scope) {
@@ -166,18 +233,27 @@ impl Workbench {
             let mut stopped = Vec::new();
             for mut schedule in schedules.into_iter().filter(|schedule| !schedule.active.is_empty()) {
                 let mut changed = false;
-                for run in std::mem::take(&mut schedule.active) {
-                    let events: Vec<WbEvent> = self
-                        .reader()
-                        .events_after(&run.thread_id, 0)
-                        .map(|events| events.into_iter().map(|stored| stored.event).collect())
+                for mut run in std::mem::take(&mut schedule.active) {
+                    let events = self.reader().events_after(&run.thread_id, 0).unwrap_or_default();
+                    let record = store.thread(&run.thread_id).ok().flatten();
+                    let limit = record
+                        .as_ref()
+                        .map(|record| PlanLimit::of(&record.summary))
                         .unwrap_or_default();
-                    let busy = store
-                        .thread(&run.thread_id)
-                        .ok()
-                        .flatten()
-                        .is_some_and(|record| record.summary.status.busy());
-                    match settle(&run, first_turn(&events), busy, now, schedule.timeout_minutes) {
+                    let turn = FirstTurn::of(&events, limit);
+                    let may = may_go_on.get(&run.thread_id).copied().unwrap_or(MayGoOn::Soon);
+                    // Cut and not resumed yet, or resumed and its agent has no Continue yet.
+                    let between = turn.cut || (turn.resumed_at.is_some() && turn.completed.is_none());
+                    let going_on = between && may != MayGoOn::No;
+                    changed |=
+                        schedule.says_cut_run_waits(&run.thread_id, turn.cut && may == MayGoOn::WhenItsPersonIsBack);
+                    if going_on && turn.cut {
+                        schedule.active.push(run);
+                        continue;
+                    }
+                    run.at = run.at.max(turn.resumed_at.unwrap_or(run.at));
+                    let busy = record.as_ref().is_some_and(|record| record.summary.status.busy());
+                    match settle(&run, turn.completed, busy || going_on, now, schedule.timeout_minutes) {
                         Settled::Working => schedule.active.push(run),
                         Settled::Ended { completed } => {
                             if !completed {

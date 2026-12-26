@@ -48,6 +48,10 @@ pub struct TestHost {
     pub refuse_next_launch: AtomicBool,
     pub launch_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
     pub choice_identity: Mutex<Option<String>>,
+    /// The host signs in people, as on their own computer (`tests/work_owner.rs`).
+    pub person: AtomicBool,
+    /// Gateway with the person's sign-in.
+    pub gateway: Mutex<Option<nexus_client::Client>>,
     pub memory: PathBuf,
     /// More switches for the stand-ins, set before a launch.
     pub extra: Mutex<HashMap<String, String>>,
@@ -74,6 +78,9 @@ pub struct TestHost {
     pub session_mcp: Mutex<nexus_workbench::mcp_servers::SessionMcp>,
     /// What the host answers when the workbench brings the person's agent context before a launch.
     pub agent_context_notice: Mutex<Option<String>>,
+    /// What the host answers as an organization's project's instructions, and the (scope, project) of each ask.
+    pub cloud_instructions: Mutex<nexus_workbench::project_links::CloudInstructions>,
+    pub cloud_instructions_asks: Mutex<Vec<(String, String)>>,
     /// The agents the workbench brought agent context for, in order.
     pub agent_context_calls: Mutex<Vec<SessionAgent>>,
     /// The host reads its agents' choices for a phone: none to offer, and no error (`tests/device_link/away.rs`).
@@ -154,6 +161,12 @@ impl Host for TestHost {
     fn local_children(&self) -> Option<Arc<dyn nexus_workbench::linked::local_child::LocalChildren>> {
         self.local_children.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
+    fn signs_in_a_person(&self) -> bool {
+        self.person.load(Ordering::SeqCst)
+    }
+    fn bots_gateway(&self) -> Option<nexus_client::Client> {
+        self.gateway.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
     fn session_choice_identity(&self) -> Option<String> {
         self.choice_identity.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
@@ -177,6 +190,20 @@ impl Host for TestHost {
             .unwrap_or_else(|p| p.into_inner())
             .clone();
         Box::pin(async move { notice })
+    }
+    fn cloud_instructions(
+        &self,
+        scope: &str,
+        project: &str,
+    ) -> BoxFuture<'static, nexus_workbench::project_links::CloudInstructions> {
+        let mut asks = self.cloud_instructions_asks.lock().unwrap_or_else(|p| p.into_inner());
+        asks.push((scope.into(), project.into()));
+        let kept = self
+            .cloud_instructions
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        Box::pin(async move { kept })
     }
     fn launch(&self, request: LaunchRequest) -> BoxFuture<'static, Result<Launch, String>> {
         let n = {

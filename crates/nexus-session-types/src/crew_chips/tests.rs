@@ -261,11 +261,13 @@ fn archive_page_note_says_only_what_is_true() {
     );
     assert_eq!(
         archive_tree_note(0, true).as_deref(),
-        Some("Cloud sessions are deleted with their machines.")
+        Some("Cloud sessions lose their machine and their conversation.")
     );
     assert_eq!(
         archive_tree_note(1, true).as_deref(),
-        Some("With subsessions stops the 1 still running first. Cloud sessions are deleted with their machines.")
+        Some(
+            "With subsessions stops the 1 still running first. Cloud sessions lose their machine and their conversation."
+        )
     );
 }
 

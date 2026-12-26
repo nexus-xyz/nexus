@@ -466,6 +466,7 @@ impl Workbench {
             crate::dirs::FEATURE.to_string(),
             crate::folder_setup::FEATURE.to_string(),
             crate::diff_source::FEATURE.to_string(),
+            crate::commit_files::FEATURE.to_string(),
             crate::project_files::FEATURE.to_string(),
             crate::output_files::FEATURE.to_string(),
             crate::output_files::PIECES_FEATURE.to_string(),

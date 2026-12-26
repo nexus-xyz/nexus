@@ -241,6 +241,18 @@ pub async fn stop(client: &Client, id: &str) -> Result<Session> {
     session_of(client.call(Method::POST, &path, None).await?)
 }
 
+/// `DELETE /v1/sessions/{id}`: deletes a cloud session with its machine and everything Gateway stores of it, work on
+/// the machine that is nowhere else included: ask the person first. False when Gateway has no such session, or is an
+/// older one that cannot delete a session.
+pub async fn delete(client: &Client, id: &str) -> Result<bool> {
+    let path = format!("{}?discardUncommitted=true", agent_routes::session(checked(id)?));
+    match client.delete(&path).await {
+        Ok(_) => Ok(true),
+        Err(Error::Core(error)) if matches!(error.status, 404 | 405) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 /// One page of the events machine `machine` stored for `thread`: `query` is the page's `after`, `before` and `limit`.
 /// Reading it never wakes the machine.
 pub async fn history_page(client: &Client, machine: &str, thread: &str, query: &str) -> Result<Value> {

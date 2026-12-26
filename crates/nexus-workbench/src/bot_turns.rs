@@ -278,7 +278,7 @@ impl Workbench {
     }
 
     /// The sessions with a cut turn waiting to resume, each with when its turn was cut.
-    pub(crate) fn cut_turns(&self) -> Vec<(String, i64)> {
+    pub(crate) fn cut_receipts(&self) -> Vec<(String, i64)> {
         self.store().cut_receipts().unwrap_or_else(|error| {
             eprintln!("nexus-workbench: could not read cut turns: {error}");
             Vec::new()
@@ -292,7 +292,7 @@ impl Workbench {
         let now = now_ms();
         let within_ms = i64::try_from(within.as_millis()).unwrap_or(i64::MAX);
         let mut next: Option<i64> = None;
-        for (thread_id, cut_at) in self.cut_turns() {
+        for (thread_id, cut_at) in self.cut_receipts() {
             let due = cut_at.saturating_add(within_ms);
             if due <= now {
                 self.settle_cut(&thread_id, NOT_RESUMED);

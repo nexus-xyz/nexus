@@ -8,14 +8,25 @@ import { isDeepStrictEqual } from "node:util";
 import { CallError, Client, type Watch, type WatchItem } from "../client";
 import type { Json, JsonObject, Received, Setup, Target } from "../conformance";
 import { FakeServer } from "../fake-server";
-import type { UiRequest, WatchSessionChangesArgs } from "../types";
+import type { UiRequest, WatchAgentsArgs, WatchSessionChangesArgs } from "../types";
 import { FakeClock, type Side, type Wire } from "./wires";
 
 /** What each subscription gives, with a push as its name and its payload. */
 type Item = WatchItem<{ event: string; payload: unknown }>;
 
 /** The lists: the client gives their pushes without the name. */
-const LISTS = { watchAccount: "accountChanged", watchMachines: "machinesChanged", watchSessionChanges: "sessionChanges", watchSessions: "sessionsChanged" };
+const LISTS = {
+  watchAccount: "accountChanged",
+  watchAgents: "agentsChanged",
+  watchEngineUpdate: "engineUpdateChanged",
+  watchMachines: "machinesChanged",
+  watchProjects: "projectsChanged",
+  watchSchedules: "schedulesChanged",
+  watchSessionChanges: "sessionChanges",
+  watchSessions: "sessionsChanged",
+  watchSharedMemory: "sharedMemoryChanged",
+  watchTerminals: "terminalsChanged",
+};
 
 interface Subscription {
   /** The `watch…` call and its arguments, without the place it starts from. */
@@ -191,6 +202,27 @@ export class ClientTarget implements Target {
         return;
       case "watchMachines":
         subscription.watch = client.watchMachines(named(LISTS[call]));
+        return;
+      case "watchProjects":
+        subscription.watch = client.watchProjects(named(LISTS[call]));
+        return;
+      case "watchTerminals":
+        subscription.watch = client.watchTerminals(String(args.session), named(LISTS[call]));
+        return;
+      case "watchPullRequests":
+        subscription.watch = client.watchPullRequests(take);
+        return;
+      case "watchSchedules":
+        subscription.watch = client.watchSchedules(named(LISTS[call]));
+        return;
+      case "watchAgents":
+        subscription.watch = client.watchAgents(args as WatchAgentsArgs, named(LISTS[call]));
+        return;
+      case "watchEngineUpdate":
+        subscription.watch = client.watchEngineUpdate(named(LISTS[call]));
+        return;
+      case "watchSharedMemory":
+        subscription.watch = client.watchSharedMemory(named(LISTS[call]));
         return;
       default:
         throw new Error(`the client has no ${call}`);

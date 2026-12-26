@@ -5,6 +5,7 @@ use std::rc::Rc;
 use gpui_kit::component::h_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use nexus_workbench::hidden_chars::show_hidden;
 use uuid::Uuid;
 
 use super::action_card::{ActionCard, ActionTarget, render_action_card};
@@ -114,15 +115,17 @@ impl Render for ReviewCard {
                     crate::ui::card_buttons::focusable_control(button, palette.focus_ring)
                 })
                 .when(primary, |button| button.track_focus(&self.keys.allow));
-            buttons = buttons.child(action.bind(
-                button,
-                cx.listener(move |this, event, window, cx| {
-                    // The approve key uses the shared arming rule, including Space.
-                    if !primary || matches!(event, ClickEvent::Mouse(_)) {
-                        this.answer(&button_target, decision, window, cx);
-                    }
-                }),
-            ));
+            let answer = cx.listener(move |this, event, window, cx| {
+                // The approve key uses the shared arming rule, including Space.
+                if !primary || matches!(event, ClickEvent::Mouse(_)) {
+                    this.answer(&button_target, decision, window, cx);
+                }
+            });
+            buttons = buttons.child(if primary {
+                action.bind_aimed(id, button, answer).into_any_element()
+            } else {
+                action.bind(button, answer).into_any_element()
+            });
         }
         let mark = self
             .content
@@ -143,7 +146,7 @@ impl Render for ReviewCard {
                     .bg(palette.hover)
                     .text_color(palette.foreground)
                     .font_family(crate::tokens::CODE_FONT)
-                    .child(json)
+                    .child(show_hidden(&json).into_owned())
             }))
             .child(buttons)
             .into_any_element();

@@ -53,6 +53,11 @@ pub fn live(status: BotRunStatus) -> bool {
     matches!(status, BotRunStatus::Queued | BotRunStatus::Running)
 }
 
+/// The chat's session after a read of it answered `read`: that, when it is the same session, else `held`.
+fn newer(held: BotSession, read: BotSession) -> BotSession {
+    if read.id == held.id { read } else { held }
+}
+
 /// What a message would send: its trimmed text, or the line to show instead.
 pub fn message(text: &str) -> Result<String, &'static str> {
     let text = text.trim();
@@ -109,9 +114,12 @@ impl Bots {
                     Some(session) => {
                         let detail = gateway.read(bot_sessions::session(&key, &session.id)).await;
                         detail
-                            .map(|value| Chat {
-                                cards: bot_sessions::read_detail(&value).runs,
-                                session,
+                            .map(|value| {
+                                let detail = bot_sessions::read_detail(&value);
+                                Chat {
+                                    session: newer(session, detail.session),
+                                    cards: detail.runs,
+                                }
                             })
                             .map_err(|error| error.to_string())
                     }
@@ -195,12 +203,14 @@ impl Bots {
                 this.follow(&key, RETRY_EVERY, cx);
                 return;
             };
-            let cards = bot_sessions::read_detail(&value).runs;
+            let detail = bot_sessions::read_detail(&value);
             let Some(Load::Ready(chat)) = this.chats.get_mut(&key) else {
                 return;
             };
             let was_live = chat.live();
-            chat.cards = cards;
+            // The session says which conversation the turns are in: Start fresh changes it.
+            chat.session = newer(std::mem::take(&mut chat.session), detail.session);
+            chat.cards = detail.runs;
             let ended = was_live && !chat.live();
             if ended {
                 this.load_runs(&key, cx);

@@ -67,7 +67,7 @@ async fn a_terminal_goes_on_from_its_last_byte_after_a_drop_a_lag_and_a_hole() {
     assert_eq!(side.terminal(3).await, 8);
     // A hole that the server does not name: the app never sees what comes after it.
     side.output(3, 10, "eA==", false);
-    assert_eq!(side.call("unwatch").await.1, json!({"sub": 3}));
+    assert_eq!(side.unwatched().await, json!({"sub": 3}));
     assert_eq!(side.terminal(4).await, 8);
     // The server says that it no longer keeps bytes 8 and 9.
     side.output(4, 10, "eA==", true);

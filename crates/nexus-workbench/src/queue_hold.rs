@@ -68,16 +68,24 @@ impl Workbench {
             return Ok(());
         }
         let live = self.live(thread_id).ok_or("That message is no longer waiting.")?;
+        // `before` can be one that the person holds outside the run: `seq` then goes before what follows that one.
+        let kept = before.map(|before| self.is_kept(thread_id, before)).transpose()? == Some(true);
+        let order = if kept { self.line_order(thread_id)? } else { Vec::new() };
         {
             let mut state = live.state();
             let from = Self::waiting(&mut state, seq)?;
-            if let Some(before) = before {
+            if let Some(before) = before.filter(|_| !kept) {
                 Self::waiting(&mut state, before)?;
             }
             let Some(turn) = state.turns.remove(from) else {
                 return Ok(());
             };
-            match before.and_then(|before| state.turns.iter().position(|turn| turn.seq == Some(before))) {
+            let waits = state.turns.iter().map(|turn| turn.seq.filter(|_| turn.held.is_some()));
+            let to = match before {
+                Some(before) if kept => crate::kept_line::place(&order, waits, before),
+                before => before.and_then(|before| waits.into_iter().position(|waits| waits == Some(before))),
+            };
+            match to {
                 Some(to) => state.turns.insert(to, turn),
                 None => state.turns.push_back(turn),
             }
@@ -86,12 +94,15 @@ impl Workbench {
         Ok(())
     }
 
-    /// The queue holds while the person rewrites the queued message numbered `seq` (`on`), or no longer. Paused, it
-    /// moves on once no message is being rewritten.
+    /// The person holds the queued message numbered `seq` (`on`), as while they rewrite it, or no longer. In a run, the
+    /// queue holds with it. Paused, it moves on once no message is held. The hold itself outlives the run
+    /// ([`crate::kept_line`]).
     pub fn queue_hold(&self, thread_id: &str, seq: i64, on: bool) -> Result<()> {
-        // A kept message starts nothing anyway, rewritten or not.
         if self.is_kept(thread_id, seq)? {
-            return Ok(());
+            return match on {
+                true => self.hold_message(thread_id, seq, true).map(drop),
+                false => self.let_go(thread_id, seq),
+            };
         }
         let live = self.live(thread_id).ok_or("That message is no longer waiting.")?;
         {
@@ -99,6 +110,7 @@ impl Workbench {
             let at = Self::waiting(&mut state, seq)?;
             state.turns[at].editing = on;
         }
+        self.hold_message(thread_id, seq, on)?;
         // No event says it, and an app that watches the queue shows it.
         self.inner
             .host
@@ -134,7 +146,7 @@ impl Workbench {
                 state.owed = 0;
             }
             let cleared_halt = person && self.person_turn_begins(thread_id);
-            let first = held.is_some_and(|say| state.line_up(seq, say));
+            let first = held.and_then(|say| state.line_up(seq, say));
             (turn_id, seq, first, cleared_halt, released)
         };
         // Sent even when the log write fails: left at the front of the line, it would hold every later message back.
@@ -154,11 +166,7 @@ impl Workbench {
             self.arm_live_result_resume(thread_id, live);
         }
         let started = started.and_then(|_| self.refresh_status(thread_id, live));
-        let sent = if first {
-            self.send_lined_up(thread_id, live)
-        } else {
-            Ok(())
-        };
+        let sent = first.map_or(Ok(()), |owner| self.send_lined_up(thread_id, live, owner));
         started?;
         sent
     }

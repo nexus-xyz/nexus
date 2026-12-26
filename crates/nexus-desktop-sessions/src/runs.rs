@@ -466,19 +466,31 @@ impl Runs {
             .map_err(|_| "Nexus didn't answer. Look at the session before you send it again.".into())
     }
 
-    /// Commit everything that changed in the session's folder as `message`: here, or on its server (`wb_commit`, the
-    /// server's own git identity).
+    /// Whether the session's computer commits only the files that it is given ([`Runs::commit`]). An older one would
+    /// take every change.
+    pub fn picks_files(&self) -> bool {
+        match self {
+            Runs::Here(runner) => runner.picks_files(),
+            Runs::There(relay) => relay
+                .machines
+                .offers(&relay.machine, nexus_workbench::commit_files::FEATURE),
+        }
+    }
+
+    /// Commit `files` as `message`: here, or on the session's server (`wb_commit`, the server's own git identity).
+    /// None: everything that changed in the session's folder.
     pub fn commit(
         &self,
         thread_id: String,
         repo: Option<String>,
         message: String,
+        files: Option<Vec<String>>,
     ) -> oneshot::Receiver<Result<GitState, String>> {
         let relay = match self {
-            Runs::Here(runner) => return runner.commit(thread_id, repo, message),
+            Runs::Here(runner) => return runner.commit(thread_id, repo, message, files),
             Runs::There(relay) => relay,
         };
-        let args = json!({ "threadId": thread_id, "repo": repo, "message": message, "push": false });
+        let args = json!({ "threadId": thread_id, "repo": repo, "message": message, "push": false, "files": files });
         let committed = relay.machines.call(&relay.machine, "wb_commit", args);
         settle(committed, None, |answer| match answer {
             Settled::Answered(Ok(value)) => {
@@ -490,27 +502,29 @@ impl Runs {
     }
 
     /// What "Write it" drafts from (`wb_draft_context`): the change in the session's folder, or `repo` inside it, read
-    /// here or on its server. The Gateway call is this computer's (`write_it.rs`): a server has no token.
+    /// here or on its server. `files`: only what changed in these. The Gateway call is this computer's (`write_it.rs`):
+    /// a server has no token.
     pub fn draft_context(
         &self,
         thread_id: String,
         repo: Option<String>,
         kind: draft::Kind,
+        files: Option<Vec<String>>,
     ) -> oneshot::Receiver<Result<draft::Context, String>> {
         let relay = match self {
             Runs::Here(runner) => {
                 let workspace = runner.workspace(&thread_id);
                 return runner.git(move |api| async move {
-                    let args = json!({ "repo": repo, "kind": kind });
+                    let args = json!({ "repo": repo, "kind": kind, "files": files });
                     if let Some(context) = workspace.read("wb_draft_context", args).await {
                         return Ok(context);
                     }
-                    api.draft_context(&thread_id, repo.as_deref(), kind).await
+                    api.draft_context(&thread_id, repo.as_deref(), kind, files).await
                 });
             }
             Runs::There(relay) => relay,
         };
-        let args = json!({ "threadId": thread_id, "repo": repo, "kind": kind });
+        let args = json!({ "threadId": thread_id, "repo": repo, "kind": kind, "files": files });
         let read = relay.machines.call(&relay.machine, "wb_draft_context", args);
         settle(read, None, |answer| match answer {
             Settled::Answered(Ok(value)) => {

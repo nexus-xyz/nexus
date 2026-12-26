@@ -1,0 +1,15 @@
+[
+  { "name": "plain text", "text": "cargo test\n\tdone", "shown": "cargo test\n\tdone" },
+  { "name": "a character that turns the text around", "text": "ls \u202Etxt.x", "shown": "ls ⟨U+202E⟩txt.x" },
+  { "name": "a space with no width", "text": "a\u200Bb", "shown": "a⟨U+200B⟩b" },
+  { "name": "a tag outside the first plane", "text": "ls\uDB40\uDC41", "shown": "ls⟨U+E0041⟩" },
+  { "name": "a control character", "text": "ls\u0008\u001B[2K", "shown": "ls⟨U+0008⟩⟨U+001B⟩[2K" },
+  { "name": "a Windows line break", "text": "one\r\ntwo", "shown": "one\r\ntwo" },
+  { "name": "a return alone", "text": "one\rtwo", "shown": "one⟨U+000D⟩two" },
+  { "name": "a joined emoji", "text": "👩\u200D💻 ❤\uFE0F", "shown": "👩\u200D💻 ❤\uFE0F" },
+  { "name": "a joint between letters", "text": "a\u200Db\uFE0F", "shown": "a⟨U+200D⟩b⟨U+FE0F⟩" },
+  { "name": "private use", "text": "a\uE000b", "shown": "a⟨U+E000⟩b" },
+  { "name": "a return that is not the last", "text": "one\rtwo\r\n", "shown": "one⟨U+000D⟩two\r\n" },
+  { "name": "accents and other scripts", "text": "\tone\ntwo é 漢", "shown": "\tone\ntwo é 漢" },
+  { "name": "an emoji of several parts", "text": "❤\uFE0F\u200D🔥 👩🏽\u200D💻", "shown": "❤\uFE0F\u200D🔥 👩🏽\u200D💻" }
+]
