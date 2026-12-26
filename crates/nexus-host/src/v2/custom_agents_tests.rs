@@ -63,6 +63,7 @@ pub(super) async fn service(organization: &'static str) -> (Host, Arc<ServiceAge
     server.provision = None;
     let own = server.local.as_ref().expect("the service");
     own.sign_in(&gateway, "t", SCOPE);
+    server.api.workbench().name_sign_in("t", "pe_1").expect("named");
     let agents = ServiceAgents::new(own, server.hub.clone(), home.clone(), home, Arc::new(|| true));
     own.set_custom_agents(agents.clone());
     (host, agents)

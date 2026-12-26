@@ -279,7 +279,7 @@ impl Workbench {
             .schedule(id)
             .ok()
             .flatten()
-            .is_some_and(|(scope, schedule)| self.in_scope(&scope) && schedule.webhook);
+            .is_some_and(|(scope, schedule)| self.in_org(&scope) && schedule.webhook);
         let saved = store.schedule_token_hash(id).ok().flatten();
         on && saved.is_some_and(|saved| same_token(&crate::orchestra::grant::hash_token(token), &saved))
     }

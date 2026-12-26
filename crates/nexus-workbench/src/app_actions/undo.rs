@@ -261,7 +261,7 @@ impl Workbench {
         let kept = undos
             .kept
             .iter()
-            .filter(|(_, kept)| kept.caller == caller && kept.at.elapsed() < KEEP && self.in_scope(&kept.scope));
+            .filter(|(_, kept)| kept.caller == caller && kept.at.elapsed() < KEEP && self.in_org(&kept.scope));
         let mut kept: Vec<_> = kept.collect();
         kept.sort_by_key(|(_, kept)| kept.at);
         let keep = i64::try_from(KEEP.as_millis()).unwrap_or(i64::MAX);
@@ -300,7 +300,7 @@ impl Workbench {
                 .get(token)
                 .filter(|kept| {
                     kept.at.elapsed() < KEEP
-                        && self.in_scope(&kept.scope)
+                        && self.in_org(&kept.scope)
                         && caller.is_none_or(|caller| caller == kept.caller)
                 })
                 .ok_or_else(gone)?;

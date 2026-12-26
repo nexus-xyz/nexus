@@ -73,7 +73,7 @@ impl Workbench {
         }
         let scope = self.config().scope;
         let record = self.record(thread)?;
-        if record.scope != scope {
+        if record.scope.scope() != scope || !self.in_scope(&record.scope) {
             return Err("terminal_not_found".into());
         }
         let mode = record.summary.permission_mode;

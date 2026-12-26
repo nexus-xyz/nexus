@@ -21,5 +21,6 @@ crates/nexus-host/src/cloud.rs
 crates/nexus-workbench/src/cloud_setup.rs
 crates/nexus-workbench/src/clone.rs
 crates/nexus-workbench/src/clone/project_folder.rs
+crates/nexus-workbench/src/clone/resume_author.rs
 crates/nexus-workbench/src/default_setup.rs
 crates/nexus-workbench/src/setup_user.rs

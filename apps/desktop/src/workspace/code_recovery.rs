@@ -215,6 +215,7 @@ impl Workspace {
             None
         };
         let include_local = self.byo_entry() && matches!(self.auth, Auth::SignedIn);
+        let sign_in = self.gateway.signed_in_as();
         let machines = self.machine_source.clone();
         let only_local = self.is_local();
         // Gateway's sessions are read beside the servers' rows, at most once per READ_EVERY and only with an account:
@@ -240,7 +241,8 @@ impl Workspace {
             let mut reopened = None;
             if let Some((scope, data)) = pending_reader {
                 match CodeStore::open_in(&data, scope) {
-                    Ok(Some(mut store)) => {
+                    Ok(Some(store)) => {
+                        let mut store = store.seen_by(sign_in);
                         if include_local {
                             store.include_local();
                         }
