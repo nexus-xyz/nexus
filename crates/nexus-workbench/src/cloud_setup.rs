@@ -950,8 +950,14 @@ fn run_with(
     let Steps { warm, fetch, agents } = *steps;
     let checkout = setup.checkout();
     let parent = setup.parent();
+    let mut again = false;
     let dest = match start {
-        Start::SetupAt(dest) => dest,
+        Start::SetupAt(dest) => {
+            // The host that ran the setup may have died in the middle.
+            let clones: Vec<PathBuf> = std::iter::once(dest.clone()).chain(setup.sibling_folders()).collect();
+            again = clone::take_back_after_cut_setup(&clones, path)?;
+            dest
+        }
         Start::Clone => {
             let cloned = (|| {
                 let source = source(repo).ok_or_else(|| format!("{repo} is not a GitHub repository."))?;
@@ -999,7 +1005,11 @@ fn run_with(
     // Written for each run: a script an earlier run left never runs in place of this one.
     let (script, name) = script_to_run(setup.script());
     install_script(&dest, &script)?;
-    agents(&dest, &setup.sibling_folders(), name)?;
+    let ran = agents(&dest, &setup.sibling_folders(), name);
+    if again {
+        clone::log_began_again(home);
+    }
+    ran?;
     Ok(dest)
 }
 

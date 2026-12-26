@@ -213,6 +213,33 @@ pub(crate) fn take_back(dest: &Path) -> Result<(), String> {
     ])
 }
 
+/// Removes `dest` whole, whatever its folders allow. `rm` enters no link.
+pub(crate) fn remove(dest: &Path) -> Result<(), String> {
+    sudo(&[
+        "rm".as_ref(),
+        "-rf".as_ref(),
+        "--one-file-system".as_ref(),
+        "--".as_ref(),
+        dest.as_os_str(),
+    ])
+}
+
+/// Whether something of `dest` is another user's: a setup whose host died never gave it back. It looks at the clone, its
+/// git folder and what is right in them, because `chown -R` may have been cut in the middle too.
+pub(crate) fn is_handed_over(dest: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let host = nix::unistd::getuid().as_raw();
+    let theirs = |path: &Path| std::fs::symlink_metadata(path).is_ok_and(|meta| meta.uid() != host);
+    let git_dir = dest.join(".git");
+    [dest, &git_dir].into_iter().any(|folder| {
+        // A linked `.git` is not entered.
+        let real = std::fs::symlink_metadata(folder).is_ok_and(|meta| meta.is_dir());
+        theirs(folder)
+            || real
+                && std::fs::read_dir(folder).is_ok_and(|entries| entries.flatten().any(|entry| theirs(&entry.path())))
+    })
+}
+
 fn uid_of(user: &str) -> Option<u32> {
     nix::unistd::User::from_name(user)
         .ok()
@@ -476,6 +503,147 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
             Some(me),
             "the clone is the host's again"
         );
+
+        a_cut_setup_is_taken_back(&root, &home, &repo, path, &secrets);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Hands `repo` over and starts `script` in it, as a host does that then dies: nobody takes the clone back.
+    fn cut_off(home: &Path, repo: &Path, path: &str, script: &str) {
+        hand_over(home, repo).unwrap_or_else(|e| panic!("{e}"));
+        let began = Path::new(HOME).join("began");
+        let file = Path::new("/bin/sh");
+        let mut command = command(file, repo, path, "NEXUS_SETUP_RUN", "cut", false);
+        let mut host = command
+            .arg("-c")
+            .arg(format!(
+                "{script}\ntouch {}\nsetsid sleep 35 &\nsleep 36",
+                began.display()
+            ))
+            .spawn()
+            .unwrap_or_else(|e| panic!("{e}"));
+        let since = std::time::Instant::now();
+        while !began.exists() {
+            assert!(since.elapsed() < Duration::from_secs(20), "the script did not begin");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let gone = sudo(&["rm".as_ref(), "-f".as_ref(), began.as_os_str()]);
+        gone.unwrap_or_else(|e| panic!("{e}"));
+        // Its own `sudo` ends with the script, later.
+        std::thread::spawn(move || host.wait());
+    }
+
+    /// A host died in the middle of the setup. The next one stops the script, takes the clone back with nothing planted
+    /// in it, and touches nothing outside; the setup then runs again. Part of the one test above.
+    fn a_cut_setup_is_taken_back(root: &Path, home: &Path, repo: &Path, path: &str, secrets: &Secrets) {
+        use crate::clone::{take_back_after_cut_setup, take_back_with};
+        let uid = uid_of(USER).unwrap_or_else(|| panic!("no {USER}"));
+        let me = nix::unistd::getuid().as_raw();
+        let owner = |path: &Path| {
+            std::fs::symlink_metadata(path)
+                .unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+                .uid()
+        };
+        let clones = [repo.to_path_buf()];
+        assert_eq!(
+            take_back_after_cut_setup(&clones, path),
+            Ok(false),
+            "the host's already"
+        );
+
+        // A folder and a file outside, which are neither user's.
+        let outside = root.join("outside");
+        write(&outside.join("kept.txt"), "kept\n", 0o644);
+        let theirs = sudo(&[
+            "chown".as_ref(),
+            "-R".as_ref(),
+            "root:root".as_ref(),
+            outside.as_os_str(),
+        ]);
+        theirs.unwrap_or_else(|e| panic!("{e}"));
+
+        let o = outside.display();
+        cut_off(
+            home,
+            repo,
+            path,
+            &format!(
+                "ln -s {o} out; ln -s {o}/kept.txt out.txt; mkdir half; \
+                 echo 'touch planted' > .git/hooks/post-commit; chmod 755 .git/hooks/post-commit; \
+                 git config alias.st '!touch planted'"
+            ),
+        );
+        // While a process is left, the clone stays the setup user's.
+        let why = take_back_with(&clones, path, &|| Err("one is still running".into()));
+        assert!(
+            why.as_ref().is_err_and(|why| why.contains("could not be stopped")),
+            "{why:?}"
+        );
+        assert_eq!(owner(repo), uid);
+        assert!(processes_of(uid) > 0);
+
+        assert_eq!(take_back_after_cut_setup(&clones, path), Ok(true));
+        assert_eq!(processes_of(uid), 0, "the first run goes on");
+        for file in ["", ".git", ".git/config", "half", "out", "out.txt"] {
+            assert_eq!(owner(&repo.join(file)), me, "{file}");
+        }
+        for file in [outside.clone(), outside.join("kept.txt")] {
+            assert_eq!(owner(&file), 0, "{} changed hands", file.display());
+        }
+        assert!(!repo.join(".git/hooks/post-commit").exists());
+        let config = std::fs::read_to_string(repo.join(".git/config")).unwrap_or_default();
+        assert!(!config.contains("touch planted"), "{config}");
+        write(&repo.join(crate::clone::SAVED_SETUP), "#!/bin/sh\necho again\n", 0o755);
+        crate::clone::run_project_setup_as_user(repo, &[], home, path, Duration::from_secs(30), secrets)
+            .unwrap_or_else(|e| panic!("{e}"));
+
+        // Two hosts' runs at once: the second ends the first before it begins.
+        cut_off(home, repo, path, "true");
+        take_back(repo).unwrap_or_else(|e| panic!("{e}"));
+        write(
+            &repo.join(crate::clone::SAVED_SETUP),
+            "#!/bin/sh\nps -eo args | grep -c '^sleep 3[56]' > left.txt\ntrue\n",
+            0o755,
+        );
+        crate::clone::run_project_setup_as_user(repo, &[], home, path, Duration::from_secs(30), secrets)
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            std::fs::read_to_string(repo.join("left.txt")).unwrap_or_default(),
+            "0\n"
+        );
+
+        // A git folder that leads outside, or never ends, is removed and not followed.
+        let config = root.join("outside-config");
+        write(&config, "[alias]\n\tst = status\n", 0o644);
+        for planted in [
+            format!("rm .git/config; ln -s {} .git/config", config.display()),
+            "rm .git/config; mkfifo .git/config".to_string(),
+            format!("printf '[include]\\n\\tpath = {}\\n' >> .git/config", config.display()),
+            format!("echo {o} > .git/commondir"),
+            format!("mv .git away; ln -s {o} .git"),
+        ] {
+            let clone = home.join("cut");
+            let made = process::command("git")
+                .args(["init", "--quiet"])
+                .arg(&clone)
+                .status()
+                .is_ok_and(|status| status.success());
+            assert!(made, "git init");
+            cut_off(home, &clone, path, &planted);
+            let why = take_back_after_cut_setup(std::slice::from_ref(&clone), path);
+            assert!(
+                why.as_ref().is_err_and(|why| why.contains("clones the project anew")),
+                "{planted}: {why:?}"
+            );
+            assert!(!clone.exists(), "{planted}");
+            assert_eq!(
+                std::fs::read_to_string(&config).unwrap_or_default(),
+                "[alias]\n\tst = status\n",
+                "{planted}"
+            );
+            assert_eq!(owner(&outside.join("kept.txt")), 0, "{planted}");
+        }
+        let gone = sudo(&["rm".as_ref(), "-rf".as_ref(), "--".as_ref(), outside.as_os_str()]);
+        gone.unwrap_or_else(|e| panic!("{e}"));
     }
 }

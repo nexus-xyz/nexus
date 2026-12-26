@@ -1037,7 +1037,19 @@ pub fn project_setup(
         silence: crate::setup::SILENCE,
         separate: true,
     };
+    end_earlier_run(name)?;
     run_setup(dest, others, home, path, &run, secrets, progress, failure_report)
+}
+
+/// Ends a run of the setup user's that its host left behind, which can go on in a home folder that was replaced
+/// meanwhile: two runs of one script never overlap.
+fn end_earlier_run(name: &str) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    crate::setup_user::end_all()
+        .map_err(|why| format!("{name} could not run: its earlier run could not be stopped: {why}"))?;
+    #[cfg(not(target_os = "linux"))]
+    let _ = name;
+    Ok(())
 }
 
 /// The setup script run as the host's own user: tests of what does not depend on the user.
@@ -1092,6 +1104,7 @@ pub(crate) fn run_project_setup_as_user(
         silence,
         separate: true,
     };
+    end_earlier_run(run.name)?;
     run_setup(dest, others, home, path, &run, secrets, &|_| {}, &mut None)
 }
 
@@ -1564,6 +1577,93 @@ fn planted_key(key: &str) -> bool {
             "vscode-merge-base",
         ],
     ) || safe("submodule.", &["url", "active", "branch", "shallow"]))
+}
+
+/// The line in [`SETUP_LOG`] of a setup that ran a second time.
+const BEGAN_AGAIN: &str = "The setup script began again: the Nexus host stopped in the middle of its first run.";
+
+/// Says in the setup's log, below how the run went, that the script began again.
+pub(crate) fn log_began_again(home: &Path) {
+    let log = home.join(SETUP_LOG);
+    let said = std::fs::read_to_string(&log).unwrap_or_default();
+    let (went, printed) = said.split_once('\n').unwrap_or((&said, ""));
+    if let Err(error) = write_log(&log, &format!("{went}\n{BEGAN_AGAIN}\n{printed}")) {
+        eprintln!("nexus-workbench: could not write {}: {error}", log.display());
+    }
+}
+
+/// Before a setup runs again: takes `repos` back from a run whose host died in the middle (a crash, a restart). True
+/// when there was such a run; clones that are the host's already are left alone.
+#[cfg(target_os = "linux")]
+pub(crate) fn take_back_after_cut_setup(repos: &[PathBuf], path: &str) -> Result<bool, String> {
+    take_back_with(repos, path, &crate::setup_user::end_all)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn take_back_after_cut_setup(_repos: &[PathBuf], _path: &str) -> Result<bool, String> {
+    Ok(false)
+}
+
+/// [`take_back_after_cut_setup`], with what ends the setup user's processes.
+///
+/// The script is not trusted, and its run did not end as [`run_setup`] ends one. So:
+/// - every process of the setup user ends first. While one is left, the clones stay that user's;
+/// - `chown -hR` changes links themselves and enters none;
+/// - every hook and every planted git config key goes: a fresh clone has none, and the agent has not begun;
+/// - a git folder that would lead git, as the host's user, to another place ([`leads_elsewhere`]) is not cleaned: the
+///   clones are removed, and Try again clones them anew.
+#[cfg(target_os = "linux")]
+pub(crate) fn take_back_with(
+    repos: &[PathBuf],
+    path: &str,
+    end_all: &dyn Fn() -> Result<(), String>,
+) -> Result<bool, String> {
+    if !repos.iter().any(|repo| crate::setup_user::is_handed_over(repo)) {
+        return Ok(false);
+    }
+    end_all().map_err(|why| format!("The setup was cut off, and its first run could not be stopped: {why}"))?;
+    for repo in repos {
+        crate::setup_user::take_back(repo)
+            .map_err(|why| format!("The setup was cut off, and the project could not be taken back from it: {why}"))?;
+    }
+    let clean = repos.iter().all(|repo| {
+        !leads_elsewhere(repo)
+            && take_out_planted_hooks(repo, &Default::default()).clean
+            && take_out_planted_config(repo, path).clean
+    });
+    if clean {
+        return Ok(true);
+    }
+    for repo in repos {
+        crate::setup_user::remove(repo).map_err(|why| {
+            format!("The setup was cut off and left a changed git folder that could not be removed: {why}")
+        })?;
+    }
+    Err("The setup was cut off and left a changed git folder. Try again clones the project anew.".into())
+}
+
+/// Whether the git folder of `repo` holds something in place of its own files that leads git to another place, or
+/// holds it for ever: a link, a pipe, a config that includes another file, the pointer of a shared git folder.
+#[cfg(target_os = "linux")]
+fn leads_elsewhere(repo: &Path) -> bool {
+    /// More than any clone's config.
+    const LONGEST: u64 = 1 << 20;
+    let kind = |path: &Path| std::fs::symlink_metadata(path).ok();
+    let git_dir = repo.join(".git");
+    if !kind(&git_dir).is_some_and(|meta| meta.is_dir()) || kind(&git_dir.join("commondir")).is_some() {
+        return true;
+    }
+    let plain = |file: &Path| {
+        kind(file).is_some_and(|meta| meta.is_file() && meta.len() <= LONGEST)
+            && std::fs::read(file)
+                .is_ok_and(|text| !String::from_utf8_lossy(&text).to_ascii_lowercase().contains("[include"))
+    };
+    // A clone that no agent worked in has no worktree of its own, and no config of one.
+    !plain(&git_dir.join("config"))
+        || !plain(&git_dir.join("HEAD"))
+        || ["config.worktree", "worktrees"]
+            .iter()
+            .any(|name| kind(&git_dir.join(name)).is_some())
 }
 
 /// The files in `dest`'s `.git/hooks`, by name, with their bytes (a link's target, as bytes). Git's own `*.sample`
