@@ -229,6 +229,10 @@ def settings(data):
     env = data.setdefault("env", {})
     env["DISABLE_AUTOUPDATER"] = "1"
     env["PLAYWRIGHT_BROWSERS_PATH"] = os.path.expanduser("~/.nexus/browsers")
+    # A start that names no model, and a sub-agent that asks for `opus` or `sonnet`, gets these. Claude Code moves its
+    # defaults by itself with a new version; ours move when Nexus moves them. A model picked by its id is not changed.
+    env["ANTHROPIC_DEFAULT_OPUS_MODEL"] = "claude-opus-5-5"
+    env["ANTHROPIC_DEFAULT_SONNET_MODEL"] = "claude-sonnet-5-5"
 
 edit(sys.argv[1], state)
 edit(sys.argv[2], settings)
