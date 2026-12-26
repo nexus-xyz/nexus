@@ -1824,7 +1824,7 @@ async fn the_machines_first_session_says_what_its_setup_left_out() {
             &s.api,
             "wb_thread_create_once",
             json!({ "requestId": uuid::Uuid::new_v4().to_string(), "projectId": project["id"], "agent": "claude",
-                    "permissionMode": "acceptEdits", "via": "nexus", "text": "Read the code" }),
+                    "permissionMode": "acceptEdits", "via": "nexus", "text": "Read the code", "images": [] }),
         )
         .await;
         let id = thread["id"].as_str().unwrap_or_default().to_string();

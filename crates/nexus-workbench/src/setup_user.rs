@@ -56,6 +56,16 @@ for deny in /etc/cron.deny /etc/at.deny; do
 done
 "#;
 
+/// Keeps pnpm's store in the user's home (`sh -c PNPM_STORE sh <home>`, run as the user, which may have put a link
+/// there). A copy is a mount of its own, and pnpm puts its store in the project when the home is on another mount: the
+/// store would then be moved into the clone. The user's own settings stay, and so does what a project sets.
+const PNPM_STORE: &str = r#"set -eu
+config="$1/.config/pnpm"; store="$1/.local/share/pnpm/store"
+mkdir -p "$config"
+[ -e "$config/rc" ] || echo "store-dir=$store" > "$config/rc"
+[ -e "$config/config.yaml" ] || echo "storeDir: $store" > "$config/config.yaml"
+"#;
+
 /// `copy` in place of `clone`, for one run and everything it starts. Nobody else sees it.
 pub(crate) struct Mount {
     pub(crate) copy: std::path::PathBuf,
@@ -152,6 +162,22 @@ pub(crate) fn prepare(home: &Path) -> Result<(), String> {
         USER.as_ref(),
         HOME.as_ref(),
     ])?;
+    let store = sudo(&[
+        "setpriv".as_ref(),
+        format!("--reuid={USER}").as_ref(),
+        format!("--regid={USER}").as_ref(),
+        "--clear-groups".as_ref(),
+        "--no-new-privs".as_ref(),
+        "--".as_ref(),
+        "sh".as_ref(),
+        "-c".as_ref(),
+        PNPM_STORE.as_ref(),
+        "sh".as_ref(),
+        HOME.as_ref(),
+    ]);
+    if let Err(why) = store {
+        eprintln!("nexus-workbench: could not set where pnpm keeps its store: {why}");
+    }
     let mode = std::fs::metadata(home)
         .map_err(|error| format!("could not read {}: {error}", home.display()))?
         .permissions()
