@@ -100,7 +100,7 @@ fn errors(events: &[WbEvent], error: Option<&str>) -> String {
             starts.chain(&PAYMENT_SAYS).any(|start| last.starts_with(start))
         });
     let reported = events.iter().filter_map(|event| match event {
-        WbEvent::Error { text, detail } => Some(format!("{text} {}", detail.as_deref().unwrap_or_default())),
+        WbEvent::Error { text, detail, .. } => Some(format!("{text} {}", detail.as_deref().unwrap_or_default())),
         _ => None,
     });
     error
