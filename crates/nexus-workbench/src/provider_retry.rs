@@ -23,6 +23,15 @@ pub(crate) const WAITS: [Duration; 3] = [
     Duration::from_secs(80),
 ];
 
+/// What the turn about to end failed on, as the agent said before its result; each is taken when the turn ends.
+#[derive(Default)]
+pub(crate) struct Faults {
+    /// A passing provider fault (`Out::Busy`).
+    pub(crate) busy: Option<Busy>,
+    /// The agent's sign-in (`Out::AuthFailed`).
+    pub(crate) auth_failed: bool,
+}
+
 /// A passing fault at the agent's provider: the same request can succeed a little later.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Busy {

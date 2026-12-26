@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::awake::{Activity, Hold};
 use crate::event::{BackgroundKind, BackgroundWork};
+use crate::gateway_owned::Origin;
 use crate::{Live, LiveState, Workbench, now_ms, wake};
 
 /// The host call that reserves the machine for a stop (`nexus-host`'s server): `{ "for": "update" | "sleep" }`.
@@ -397,9 +398,13 @@ impl Reserve {
     }
 }
 
-/// A reservation for a stop refused: work still holds the machine against it.
+/// A reservation for a stop refused: work still holds the machine against it. The flag: a bot runs on the host, which
+/// holds it against an update even between turns, and against anyone's but Gateway's before its first turn.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Busy(pub Lease, pub Reserve);
+pub struct Busy(pub Lease, pub Reserve, pub bool);
+
+/// What holds the host against an update while a bot runs on it ([`Busy`]).
+const BOT: &str = "a bot runs on it";
 
 /// How a refusal starts ([`Busy`]'s text): a client tells it from other errors by this code alone, and shows the rest
 /// to the person as it is. The phone's Put to sleep does (`packages/kit/src/cloud-relay.ts`).
@@ -415,6 +420,9 @@ impl std::fmt::Display for Busy {
             if !words.contains(&said) {
                 words.push(said);
             }
+        }
+        if self.2 {
+            words.push(BOT);
         }
         let list = match words.split_last() {
             Some((last, [])) => (*last).to_string(),
@@ -571,13 +579,28 @@ impl Workbench {
 
     /// Reserves the machine for a stop: refused while a claim stands that holds it for `why`
     /// ([`Lease::held_for`]). Granted, it keeps new turns and new messages out for [`RESERVE_FOR`], or until the host
-    /// stops. Read and set under the locks that admit them, so no turn starts between the read and the stop.
+    /// stops. Read and set under the locks that admit them, so no turn starts between the read and the stop. A bot's
+    /// conversation refuses an update between its turns too ([`Workbench::holds_a_conversation`]). For the host's own
+    /// work; a client's reservation goes through [`Workbench::reserve_from`].
     pub fn reserve(&self, why: Reserve) -> std::result::Result<(), Busy> {
+        self.reserve_as(why, None)
+    }
+
+    /// [`Workbench::reserve`] for a call from `origin`. Once Gateway's own stream joined this host, it runs a bot
+    /// here: only Gateway may reserve it for an update, even before the bot's first turn
+    /// ([`Workbench::gateway_joined`]).
+    pub fn reserve_from(&self, why: Reserve, origin: Origin) -> std::result::Result<(), Busy> {
+        self.reserve_as(why, Some(origin))
+    }
+
+    fn reserve_as(&self, why: Reserve, origin: Option<Origin>) -> std::result::Result<(), Busy> {
         let outside = self.outside();
         let lives = self.inner.live.lock().unwrap_or_else(|p| p.into_inner());
         let lease = self.lease_of(&try_lock(&lives), outside);
-        if lease.held_for(why) {
-            return Err(Busy(lease, why));
+        let not_gateways = origin == Some(Origin::Client) && self.gateway_joined();
+        let bot = why == Reserve::Update && (self.holds_a_conversation() || not_gateways);
+        if bot || lease.held_for(why) {
+            return Err(Busy(lease, why, bot));
         }
         *self.reserved() = Some(Reserved {
             why,
