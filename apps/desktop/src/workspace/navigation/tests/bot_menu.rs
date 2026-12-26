@@ -64,6 +64,7 @@ fn open_menu(workspace: &Entity<Workspace>, id: &str, cx: &mut VisualTestContext
         workspace.open_overlay(Overlay::BotMenu(BotMenu {
             id: id.into(),
             confirm: false,
+            fresh: false,
         }));
         cx.notify();
     });
@@ -107,6 +108,64 @@ fn a_members_company_bot_offers_open_and_their_own_bot_rename_pause_delete(cx: &
         let target = workspace.rename.as_ref().map(|open| open.target.clone());
         assert_eq!(target, Some(RenameTarget::BotRow("bot_p".into())));
     });
+}
+
+#[gpui_kit::test]
+fn start_fresh_shows_once_the_conversation_began_and_asks_first(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let backend = BackendProbe::new();
+    let fresh = format!("{}/fresh", nexus_client::bot_sessions::session("bot_p", "bss_1"));
+    {
+        let mut answers = backend.answers.lock().expect("fixture answers");
+        let mut paid = bot_json("bot_p", "CI Doctor", "person");
+        paid["pays"] = json!("credits");
+        answers.push((
+            crate::gateway::Verb::Get,
+            nexus_client::bots::BOTS.into(),
+            json!({"bots": [paid]}),
+        ));
+        answers.push((
+            crate::gateway::Verb::Post,
+            nexus_client::bot_sessions::sessions("bot_p"),
+            json!({"id": "bss_1", "botId": "bot_p"}),
+        ));
+        let conversation = json!({"sessionId": "cs_1", "generation": 1, "enrolled": true});
+        answers.push((
+            crate::gateway::Verb::Get,
+            nexus_client::bot_sessions::session("bot_p", "bss_1"),
+            json!({"session": {"id": "bss_1", "botId": "bot_p", "conversation": conversation}, "runs": []}),
+        ));
+        answers.push((crate::gateway::Verb::Post, fresh.clone(), json!({})));
+    }
+    let (workspace, cx) = listed(cx, &backend);
+    let bots = workspace.read_with(cx, |workspace, _| {
+        workspace.org_scope.bots.clone().expect("the bots model")
+    });
+
+    bots.update(cx, |bots, cx| bots.set_conversation_served(true, cx));
+    open_menu(&workspace, "bot_p", cx);
+    assert!(
+        cx.debug_bounds("bot-start-fresh-bot_p").is_none(),
+        "not before its chat shows a conversation"
+    );
+    workspace.update(cx, |workspace, _| workspace.overlay.close_bot_menu());
+    bots.update(cx, |bots, cx| bots.open_chat("bot_p", cx));
+    cx.run_until_parked();
+
+    open_menu(&workspace, "bot_p", cx);
+    click(cx, "bot-start-fresh-bot_p");
+    workspace.read_with(cx, |workspace, _| {
+        let menu = workspace.overlay.bot_menu().map(|menu| (menu.confirm, menu.fresh));
+        assert_eq!(menu, Some((true, true)));
+    });
+    let sent = |backend: &BackendProbe| {
+        let sent = backend.sent.lock().expect("fixture sent");
+        sent.iter().filter(|(_, path, _)| *path == fresh).count()
+    };
+    assert_eq!(sent(&backend), 0, "nothing is sent before the confirm");
+    click(cx, "bot-fresh-it-bot_p");
+    assert_eq!(sent(&backend), 1);
+    workspace.read_with(cx, |workspace, _| assert!(workspace.overlay.bot_menu().is_none()));
 }
 
 #[gpui_kit::test]
