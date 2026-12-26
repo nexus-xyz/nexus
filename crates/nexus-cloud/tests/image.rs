@@ -441,6 +441,45 @@ async fn an_image_whose_host_does_not_answer_never_becomes_the_one_new_machines_
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_check_can_put_the_machine_to_sleep_and_watch_it_wake_and_still_deletes_it() {
+    let dir = Scratch::new("image-sleep");
+    let (fake, _home) = boat(dir.path()).await;
+    let host = host_file(dir.path());
+    let built = build(&fake, &host, "0.1.0-internal.1").await;
+    assert!(built.status.success(), "{}", text(&built));
+    let output = nexus_workbench::process::async_command("sh")
+        .arg(script_path().with_file_name("cloud-image-check.sh"))
+        .env("BOAT_API_KEY", "boat_fake")
+        .env("BOAT_API_BASE", fake.url())
+        .env("CHECK_IMAGE", "nexus-cloud")
+        .env("CHECK_TRY", "sleep")
+        .env("CHECK_ASLEEP_S", "1")
+        .env("CHECK_SECONDS", "3")
+        .env("CHECK_EVERY_S", "0.1")
+        .env("CHECK_GRACE_S", "2")
+        .env("CLOUD_IMAGE_POLL_S", "0.2")
+        .output()
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    let said = text(&output);
+    assert!(output.status.success(), "{said}");
+    for step in ["before the sleep", "right after the wake", "after the second watch"] {
+        assert!(said.contains(step), "{step}: {said}");
+    }
+    let calls = fake.calls();
+    let stops = calls.iter().filter(|c| c.path.ends_with("/stop")).count();
+    let wakes = calls.iter().filter(|c| c.path.ends_with("/resume")).count();
+    assert_eq!(
+        (stops, wakes),
+        (2, 1),
+        "the builder's stop, then the machine's stop and wake"
+    );
+    let ids = builders(&fake);
+    assert_eq!(ids.len(), 3, "the builder, the build's check and this machine");
+    assert!(ids.iter().all(|id| fake.state(id).is_none()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_binary_that_names_the_token_prefix_is_not_a_secret() {
     // nexus-host and the Nexus CLI hold the text `sk-ant-oat` in their own strings (a hint and a schema pattern). The
     // check reads text files only, so the image still saves (the 2026-11-30 nightly failed here).
