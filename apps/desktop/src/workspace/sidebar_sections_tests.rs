@@ -1194,3 +1194,21 @@ fn an_empty_section_says_how_to_fill_it(cx: &mut TestAppContext) {
         "its project keeps its row"
     );
 }
+
+/// An empty project's line is one row, clear of the project under it.
+#[gpui_kit::test]
+fn an_empty_projects_line_stays_off_the_next_project(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (_workspace, cx) = fixture(
+        cx,
+        vec![project("empty", vec![]), project("next", vec![session("one", "next")])],
+    );
+    draw_settled(cx);
+    let hint = bounds(cx, "empty-project-hint");
+    let (above, below) = (bounds(cx, "project-empty"), bounds(cx, "project-next"));
+    assert_eq!(f32::from(hint.size.height), crate::workspace::sidebar::ROW);
+    assert!(
+        above.bottom() <= hint.top() && hint.bottom() <= below.top(),
+        "{above:?}, {hint:?}, {below:?}"
+    );
+}

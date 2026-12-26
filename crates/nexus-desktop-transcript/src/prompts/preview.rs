@@ -1,40 +1,13 @@
 //! The whole action behind a one-line approval preview.
 
-use nexus_session_types::event::SessionAgent;
-use nexus_session_types::tool_rows::{COMMAND_KEYS, RequestFolder, request_folder};
-use serde_json::Value;
-
-use crate::permission_input::payload;
-
-/// Text suitable for quick approval when the surface shows it whole and shows any reported folder.
-pub fn complete_action<'a>(
-    agent: Option<SessionAgent>,
-    tool: &str,
-    input: &'a Value,
-    shown_folder: Option<&str>,
-) -> Option<&'a str> {
-    match tool {
-        "Bash" | "exec_command" => {
-            match request_folder(input) {
-                RequestFolder::Absent => {}
-                RequestFolder::Reported(folder) if Some(folder) == shown_folder => {}
-                RequestFolder::Reported(_) | RequestFolder::Uncertain => return None,
-            }
-            let command = COMMAND_KEYS
-                .iter()
-                .find_map(|key| input.get(*key).and_then(Value::as_str))
-                .or_else(|| input.as_str())?;
-            (payload(agent, tool, input) == command).then_some(command)
-        }
-        "WebFetch" if input.as_object().is_some_and(|fields| fields.len() == 1) => input["url"].as_str(),
-        _ => None,
-    }
-}
+pub use nexus_session_types::approval_preview::complete_action;
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::permission_input::directory;
+    use crate::permission_input::{directory, payload};
+    use nexus_session_types::event::SessionAgent;
+    use serde_json::Value;
 
     #[test]
     fn command_display_matches_the_phone_fixture() {
@@ -67,5 +40,15 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_command_with_hidden_characters_is_read_in_its_card() {
+        let hidden = serde_json::json!({"command": "ls \u{202E}txt.x"});
+        assert_eq!(complete_action(None, "Bash", &hidden, None), None);
+        let folder = serde_json::json!({"command": "ls", "cwd": "/wo\u{200B}rk"});
+        assert_eq!(complete_action(None, "Bash", &folder, Some("/wo\u{200B}rk")), None);
+        let emoji = serde_json::json!({"command": "echo 👩\u{200D}💻"});
+        assert!(complete_action(None, "Bash", &emoji, None).is_some());
     }
 }

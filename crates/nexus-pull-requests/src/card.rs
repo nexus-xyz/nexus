@@ -99,6 +99,7 @@ mod tests {
                 state: "CHANGES_REQUESTED".into(),
                 body: "Rename it.".into(),
                 submitted_at: None,
+                writer: true,
             }],
             ..base
         }

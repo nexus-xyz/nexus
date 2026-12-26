@@ -520,7 +520,7 @@ impl Workspace {
             self.replace_diff_comments(Vec::new(), cx);
             self.start_pending_with_profile(new, profile, submitted.as_ref(), window, cx);
         }
-        self.upload_view();
+        self.upload_view(cx);
         self.composer.edit(cx, |composer, _| composer.note = None);
         self.composer
             .text
@@ -688,10 +688,23 @@ impl Workspace {
                 pushed_at: None,
             });
             // A start in a project goes back to it, as the person had it.
+            // The Gateway projects may not be read yet (just after a restart): the project keeps its id and the start's
+            // repository, so the start sent again still names it (#2820).
             if let Some(project) = start.run.project_id() {
+                let repo = self.cloud_ui.repo.clone();
                 self.cloud_ui.project = self
                     .gateway_view(cx)
-                    .and_then(|view| view.in_project(None, Some(project)));
+                    .and_then(|view| view.in_project(None, Some(project)))
+                    .or_else(|| {
+                        Some(super::cloud_default::InProject {
+                            id: project.to_string(),
+                            name: repo
+                                .as_ref()
+                                .map_or_else(|| project.to_string(), |repo| repo.name.clone()),
+                            keys: repo.iter().filter_map(super::repo_groups::cloud_repo_key).collect(),
+                            repo,
+                        })
+                    });
                 self.cloud_ui.run_picked = true;
             }
         } else {
@@ -1901,6 +1914,7 @@ impl Workspace {
         let Some(runs) = self.runs(&thread) else {
             return;
         };
+        let from = self.session_home(&thread, cx);
         let rewind = runs.call("wb_rewind_message", serde_json::json!({"threadId": thread, "seq": seq}));
         cx.spawn_in(window, async move |this, cx| {
             let rewind = rewind.await.unwrap_or_else(|_| Err("The rewind was cancelled.".into()));
@@ -1910,12 +1924,18 @@ impl Workspace {
                 Err(error) => Err(error),
             };
             let _ = this.update_in(cx, |this, window, cx| {
-                let View::Code(view) = &mut this.view else {
-                    return;
+                let view = match &mut this.view {
+                    View::Code(view) if view.id == thread => view,
+                    // The message is out of the log, and its session is not open: the new words wait for it.
+                    _ => {
+                        if let Err(error) = answer
+                            && rewound
+                        {
+                            this.put_back_elsewhere(&thread, from, text, draft, &error, window, cx);
+                        }
+                        return;
+                    }
                 };
-                if view.id != thread {
-                    return;
-                }
                 match answer {
                     Ok(_) => {
                         view.editing = None;
@@ -2061,7 +2081,7 @@ impl Workspace {
                     && let Some(restoring) = view.restoring.as_mut().filter(|restoring| restoring.ask == ask)
                 {
                     restoring.step = match answer {
-                        Ok(files) => RestoreStep::Ready(files),
+                        Ok(restored) => RestoreStep::Ready(restored),
                         Err(error) => RestoreStep::Failed(error.into()),
                     };
                     cx.notify();
@@ -2105,11 +2125,11 @@ impl Workspace {
             }
             return;
         }
-        let RestoreStep::Ready(files) = restoring.step else {
+        let RestoreStep::Ready(asked) = restoring.step.clone() else {
             return;
         };
         let turn = restoring.turn;
-        restoring.step = RestoreStep::Restoring(files);
+        restoring.step = RestoreStep::Restoring(asked.clone());
         restoring.ask += 1;
         let ask = restoring.ask;
         // The message to put back, read before the revert dims it.
@@ -2136,8 +2156,11 @@ impl Workspace {
                     return;
                 };
                 match answer {
-                    Ok(_) => {
+                    Ok(restored) => {
                         view.restoring = None;
+                        if let Some(news) = restore_news(&asked, &restored) {
+                            this.show_notice(news, None, nexus_desktop_core::notice::NOTICE, cx);
+                        }
                         if let Some(prompt) = &prompt {
                             this.put_back(&prompt.text, window, cx);
                             crate::attachments::append_restored(
@@ -2852,8 +2875,8 @@ impl Workspace {
             Some(block @ Block::Approval { input, .. }) if special_tool(block) == Some(QUESTION_TOOL) => {
                 self.render_question(view, input, palette, cx)
             }
-            Some(block @ Block::Approval { input, .. }) if special_tool(block) == Some(PLAN_TOOL) => {
-                self.render_plan(view, input, palette, cx)
+            Some(block @ Block::Approval { request_id, input, .. }) if special_tool(block) == Some(PLAN_TOOL) => {
+                self.render_plan(view, request_id, input, palette, cx)
             }
             approval => {
                 if !matches!(approval, Some(Block::Approval { .. }))
@@ -3017,10 +3040,10 @@ mod jump_tests;
 
 #[cfg(test)]
 pub(super) use nexus_desktop_sessions::transcript_reading::{
-    AgentAt, MovedFrom, Receipt, older_blocks, place_in_focus, restore_question,
+    AgentAt, MovedFrom, Receipt, older_blocks, place_in_focus, restore_leaves, restore_question, restore_replaces,
 };
 pub(super) use nexus_desktop_sessions::transcript_reading::{
-    MovedOnCall, missing_session, moved_on, prompt_after, receipt_of, run_offered,
+    MovedOnCall, missing_session, moved_on, prompt_after, receipt_of, restore_news, run_offered,
 };
 
 /// What a sleeping cloud session shows when Gateway holds none of its messages (cloud history off for the

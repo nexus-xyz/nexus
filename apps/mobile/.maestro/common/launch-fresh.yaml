@@ -1,0 +1,24 @@
+# Launches the app as a fresh install, signed out.
+# Android clears the app's data here. On iOS, Maestro 2.13's `clearState` restarts its driver mid-flow and then loses
+# it ("Device became unreachable during setPermissions"), so apps/mobile/scripts/e2e.sh reinstalls the app and resets
+# the Simulator's Keychain before each iOS flow instead.
+appId: ${APP_ID}
+---
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - launchApp:
+          clearState: true
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - launchApp
+      # The Simulator can cancel the first touch of a Maestro run: its virtual finger goes away before it lifts, and
+      # the app then rightly ignores the tap. Only the first touch had this in the logs of failed runs, so it goes to
+      # the title, which does nothing, and not to a control that the flow needs.
+      - extendedWaitUntil:
+          visible: "Sign in to Nexus"
+          timeout: 300000
+      - tapOn: "Sign in to Nexus"

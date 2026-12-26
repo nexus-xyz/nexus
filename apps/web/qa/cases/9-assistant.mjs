@@ -55,7 +55,7 @@ export default {
     const text = await app.until((now) => now.title === "Nexus");
     t.check(text.title === "Nexus" && app.url === "/acme/agent", `a press opens it, got ${text.title} at ${app.url}`);
     await app.page.goBack();
-    t.check((await app.until((now) => now.title === "New chat")).title === "New chat" && app.url === "/acme", "Back shows the chat again");
+    t.check((await app.until((now) => now.title === "New session")).title === "New session" && app.url === "/acme", "Back shows the session again");
   },
 
   async "stop"(t) {
@@ -142,8 +142,8 @@ export default {
 
   async "no Assistant for this page"(t) {
     const app = await t.open("/acme/agent");
-    const text = await app.until((now) => now.title === "New chat");
-    t.check(text.title === "New chat" && app.url === "/acme", `a new chat, got ${text.title} at ${app.url}`);
+    const text = await app.until((now) => now.title === "New session");
+    t.check(text.title === "New session" && app.url === "/acme", `a new session, got ${text.title} at ${app.url}`);
     t.check(!text.chats.includes("Nexus"), "and no row for it");
   },
 

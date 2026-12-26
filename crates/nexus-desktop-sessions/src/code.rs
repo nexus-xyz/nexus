@@ -17,6 +17,7 @@ use nexus_workbench::store::Store;
 
 pub mod cloud_children;
 pub mod cloud_rows;
+mod engine_rows;
 #[cfg(test)]
 mod overview_tests;
 mod source_memo;
@@ -380,15 +381,17 @@ impl CodeReader {
         self.overview_from(self.sidebar_threads(), HashMap::new())
     }
 
+    /// [`CodeReader::overview`] from what `engine` says of the sessions while it says it, with the custom agents' own.
     pub async fn sidebar_overview(
         &self,
+        engine: Option<&std::sync::Arc<crate::code_run::session_logs::SessionLogs>>,
         local: Option<&crate::code_run::LocalSessions>,
     ) -> (Result<Vec<CodeProject>, String>, Result<Vec<CodeSession>, String>) {
         let epoch = local.and_then(|local| local.sidebar_epoch(self.scope.as_str()));
         let Some((local, epoch)) = local.zip(epoch) else {
-            return self.overview();
+            return self.overview_from(self.told_threads(engine), HashMap::new());
         };
-        let threads = match self.sidebar_threads() {
+        let threads = match self.told_threads(engine) {
             Ok(threads) => threads,
             Err(error) => return (Err(error.clone()), Err(error)),
         };
@@ -408,6 +411,35 @@ impl CodeReader {
             })
             .collect();
         self.overview_from(Ok(threads), profiles)
+    }
+
+    /// Every session, from the engine while it tells the list and from the store else.
+    fn told_threads(
+        &self,
+        engine: Option<&std::sync::Arc<crate::code_run::session_logs::SessionLogs>>,
+    ) -> Result<Vec<nexus_workbench::event::ThreadSummary>, String> {
+        let told = engine
+            .and_then(|engine| engine.sessions(|rows| engine_rows::summaries(rows, &self.scope, self.include_local)));
+        match told {
+            Some(threads) => {
+                let mut threads: Vec<_> = threads.into_iter().map(live).collect();
+                self.file_no_project(&mut threads)?;
+                Ok(threads)
+            }
+            None => self.sidebar_threads(),
+        }
+    }
+
+    /// The protocol names no project for a session that has none. The sidebar lists it under its folder.
+    fn file_no_project(&self, threads: &mut [nexus_workbench::event::ThreadSummary]) -> Result<(), String> {
+        if threads.iter().all(|thread| !thread.project_id.is_empty()) {
+            return Ok(());
+        }
+        let mut projects = self.store().projects_of_threads()?;
+        for thread in threads.iter_mut().filter(|thread| thread.project_id.is_empty()) {
+            thread.project_id = projects.remove(&thread.id).unwrap_or_default();
+        }
+        Ok(())
     }
 
     fn sidebar_threads(&self) -> Result<Vec<nexus_workbench::event::ThreadSummary>, String> {
@@ -1742,6 +1774,7 @@ mod tests {
                 WbEvent::Error {
                     text: reason.into(),
                     detail: Some(printed.into()),
+                    code: None,
                 },
             ),
         ]);
@@ -1770,6 +1803,7 @@ mod tests {
         let error = |detail: Option<&str>| WbEvent::Error {
             text: "Antigravity is not signed in. Run `agy` to sign in.".into(),
             detail: detail.map(Into::into),
+            code: None,
         };
         for detail in [None, Some(" \n ")] {
             assert_eq!(
@@ -1800,6 +1834,7 @@ mod tests {
         let error = || WbEvent::Error {
             text: reason.into(),
             detail: Some("exit 1".into()),
+            code: None,
         };
         let blocks = blocks(vec![
             (1, start()),
@@ -1995,6 +2030,7 @@ mod tests {
                 WbEvent::Rewind {
                     before: 2,
                     cursor: None,
+                    files: None,
                 },
             ),
             (5, user("again")),

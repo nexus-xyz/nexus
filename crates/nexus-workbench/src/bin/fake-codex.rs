@@ -46,6 +46,8 @@
 //! `thread/fork` starts `<thread id>-forked`, which goes on from where that thread was.
 //! `thread/revert` drops a turn and every later one, so the next turn is numbered after the ones kept.
 //!
+//! `FAKE_CODEX_THREAD_GATE`: the thread opens once this file is there.
+//!
 //! `FAKE_CODEX_LATE_TURN`: `turn/start` answers before the turn has an id, and `turn/started` names it a moment later,
 //! as older Codex releases do. It remembers how many turns each thread had in `$FAKE_CODEX_DIR/<thread id>`, so
 //! `thread/resume` can be checked.
@@ -401,6 +403,12 @@ fn main() {
                         .as_str()
                         .expect("developer instructions");
                     std::fs::write(capture, text).expect("capture prompt");
+                }
+                if let Some(gate) = std::env::var_os("FAKE_CODEX_THREAD_GATE").map(std::path::PathBuf::from) {
+                    let deadline = Instant::now() + Duration::from_secs(60);
+                    while !gate.exists() && Instant::now() < deadline {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
                 }
                 if let Some(ms) = std::env::var("FAKE_CODEX_THREAD_MS")
                     .ok()

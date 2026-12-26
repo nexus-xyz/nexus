@@ -7,7 +7,8 @@
 //! It also offers the workspace and terminal operations, over files and output it keeps in memory.
 //! It plays Gateway for a session on a person's computer, and an engine that connected to Gateway itself.
 //! It lists a session's tools, asks an app for one, and starts sessions by the settings of the scenario.
-//! It plays the engine of a person's computer too: an app signs it in, and adds its one folder as a project.
+//! It plays the engine of a person's computer too: an app signs it in, adds its one folder as a project, and
+//! clones repositories of GitHub.
 //! The hello token `$var:guestToken` signs in a person each session is shared with, and `$var:appToken` a third-party
 //! app of the owner. Any other token is the owner's Nexus app.
 //! Its queue fills by message count only: it keeps no byte limit and does not merge waiting deltas.
@@ -20,20 +21,35 @@
     reason = "a test fake that answers errors as often as values"
 )]
 
+mod agent_installs;
 mod agent_work;
+mod agents;
 mod calls;
 mod clock;
 mod computer;
+mod custom_agents;
 mod engine;
+mod engine_settings;
+mod engine_update;
 mod extras;
+mod git_setup;
 mod lists;
+mod machines;
+mod mcp_servers;
 mod own_computer;
+mod own_worktrees;
 mod project_settings;
+mod projects;
+mod pull_requests;
 mod queue;
 mod related;
+mod requests;
+mod schedules;
 #[cfg(not(target_family = "wasm"))]
 pub mod serve;
+mod shared_memory;
 mod start;
+mod terminal_list;
 mod terminals;
 mod tools;
 mod workspace;
@@ -41,12 +57,16 @@ mod workspace_calls;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+use nexus_protocol::agents::AgentStatus;
 use nexus_protocol::args::WatchSessionsArgs;
-use nexus_protocol::conformance::{Received, Setup, SetupStart, SetupWorkspace, Target};
+use nexus_protocol::conformance::{Received, Setup, SetupSchedule, SetupStart, SetupWorkspace, Target};
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::extras::ProjectCommand;
 use nexus_protocol::hello::{Auth, Feature, Limits, PROTOCOL_VERSION, ServerHello, ServerInfo, ServerKind};
+use nexus_protocol::machines::Machine;
+use nexus_protocol::projects::ProjectClone;
 use nexus_protocol::rows::{Org, Project};
+use nexus_protocol::schedules::Schedule;
 use nexus_protocol::wire::Time;
 use nexus_protocol::workspace::{ChangedFile, WatchSessionChangesArgs};
 use serde_json::{Map, Value, json};
@@ -88,19 +108,42 @@ struct Waiting {
 /// What a subscription follows: a part of its session, or the list.
 #[derive(Debug, Clone, PartialEq)]
 enum Follows {
-    /// The events, and the messages that waited when it last said them.
-    Events(Value),
-    /// The changed files, and the list it sent last.
+    /// The events, and what it last said of the messages that wait and of what the agent asks for.
+    Events {
+        queue: Value,
+        asks: (Value, Value),
+    },
+    /// The changed files, and the list and the state of git it sent last.
     Changes {
         args: WatchSessionChangesArgs,
         sent: Vec<ChangedFile>,
+        git: Value,
     },
     Terminal(String),
     /// The person's organizations and projects, which stay as the setup has them.
     Account,
+    Projects(projects::Told),
+    /// The person's cloud machines.
+    Machines,
+    /// The schedules it sent last.
+    Schedules(Vec<Schedule>),
+    /// The agents of the server.
+    Agents,
+    /// What an update of the engine waits for, as it sent it last.
+    EngineUpdate(Value),
+    /// The notes that agents share.
+    Notes(shared_memory::Told),
     /// The rows a filter takes, and each row it sent last, by id.
     Sessions {
         filter: WatchSessionsArgs,
+        sent: BTreeMap<String, Value>,
+    },
+    /// The session's terminals, as it sent them last, with no `head`.
+    Terminals {
+        sent: BTreeMap<String, Value>,
+    },
+    /// The pull requests of each session, as it sent them last.
+    PullRequests {
         sent: BTreeMap<String, Value>,
     },
 }
@@ -137,17 +180,38 @@ pub struct FakeServer {
     terminal_counter: u64,
     session_counter: u64,
     attachment_counter: u64,
+    ask_counter: u64,
     attachments: BTreeSet<String>,
     /// The bytes of the uploads that are not done, by session and the app's name for each.
     chunks: BTreeMap<(Option<String>, String), Vec<u8>>,
     /// The session of each finished upload, and its bytes.
     uploads: BTreeMap<String, (String, Vec<u8>)>,
+    /// What people did on each pull request, by its URL.
+    on_host: BTreeMap<String, pull_requests::OnHost>,
+    /// The person's name and email for git.
+    git_identity: nexus_protocol::git_setup::GitIdentity,
+    /// Who asked for the watch of a session's pull requests.
+    pull_watch: BTreeMap<String, nexus_protocol::pull_requests::WatchAsked>,
     project_commands: BTreeMap<String, Vec<ProjectCommand>>,
     start: SetupStart,
     orgs: Vec<Org>,
     projects: Vec<Project>,
+    machines: Vec<Machine>,
+    agents: Vec<AgentStatus>,
+    custom: custom_agents::CustomAgents,
+    memory: shared_memory::Memory,
+    /// The sign-ins of agents so far.
+    sign_ins: u32,
+    installs: u32,
     /// By the project's id.
     kept_projects: BTreeMap<String, project_settings::Kept>,
+    /// By id.
+    clones: BTreeMap<String, ProjectClone>,
+    /// `None`: the person changed none.
+    settings: Option<nexus_protocol::engine_settings::EngineSettings>,
+    mcp: Vec<nexus_protocol::mcp_servers::McpServer>,
+    schedules: Vec<SetupSchedule>,
+    schedule_counter: u64,
     /// The tools that wait for an app.
     ui_waits: Vec<UiWait>,
     limits: Limits,
@@ -179,6 +243,7 @@ impl FakeServer {
             terminal_counter: 100,
             session_counter: 100,
             attachment_counter: 100,
+            schedule_counter: 100,
             next_sub: 1,
             ..FakeServer::default()
         }
@@ -207,13 +272,42 @@ impl FakeServer {
                 Feature::CommandHistory,
                 Feature::SessionLifecycle,
                 Feature::RelatedSessions,
+                Feature::MergeBack,
+                Feature::CancelStart,
                 Feature::SessionCards,
                 Feature::SessionRequests,
                 Feature::WorkspaceExtras,
                 Feature::AgentWork,
                 Feature::SessionDetails,
                 Feature::ProjectSettings,
+                Feature::NestedSessions,
+                Feature::PullRequests,
+                Feature::PullRequestWatch,
+                Feature::GitSetup,
+                Feature::TerminalList,
+                Feature::CommitFiles,
                 Feature::Folders,
+                Feature::Projects,
+                Feature::NoProject,
+                Feature::DeleteFile,
+                Feature::Machines,
+                Feature::EngineSettings,
+                Feature::McpServers,
+                Feature::Schedules,
+                Feature::Agents,
+                Feature::AgentAccounts,
+                Feature::CustomAgents,
+                Feature::AgentInstalls,
+                Feature::PlanAccount,
+                Feature::RewindFiles,
+                Feature::MessageDelivery,
+                Feature::SharedMemory,
+                Feature::StartNotes,
+                Feature::KeepSignIn,
+                Feature::OwnWorktrees,
+                Feature::QueueHeldBy,
+                Feature::SignOutStopsAgents,
+                Feature::EngineUpdate,
             ],
             limits: self.limits,
             auth: self.token_expires_ms.map(|ms| Auth {
@@ -268,7 +362,7 @@ impl FakeServer {
 
     /// Sends a push to each watch of a session's events.
     fn fan_out(&mut self, session: &str, event: &str, payload: &Value, seq: Option<u64>) {
-        for sub in self.subs(session, |follows| matches!(follows, Follows::Events(_))) {
+        for sub in self.subs(session, |follows| matches!(follows, Follows::Events { .. })) {
             self.send_to(sub, event, payload.clone(), seq);
         }
     }
@@ -289,10 +383,18 @@ impl FakeServer {
         self.outbox.retain(|item| item.sub != Some(sub));
         if let Some(watch) = self.watches.remove(&sub) {
             let payload = match watch.follows {
-                Follows::Events(_) => json!({"session": watch.session, "after": watch.read}),
-                Follows::Changes { .. } => json!({"session": watch.session}),
+                Follows::Events { .. } => json!({"session": watch.session, "after": watch.read}),
+                Follows::Changes { .. } | Follows::Terminals { .. } => json!({"session": watch.session}),
                 Follows::Terminal(terminal) => json!({"session": watch.session, "terminal": terminal}),
-                Follows::Account | Follows::Sessions { .. } => json!({}),
+                Follows::Account
+                | Follows::Machines
+                | Follows::Agents
+                | Follows::EngineUpdate(_)
+                | Follows::Notes(_)
+                | Follows::Projects(_)
+                | Follows::Schedules(_)
+                | Follows::Sessions { .. }
+                | Follows::PullRequests { .. } => json!({}),
             };
             self.push(json!({"event": "lagged", "sub": sub, "payload": payload}), None, None);
         }
@@ -315,7 +417,10 @@ impl FakeServer {
         let payload = json!({"session": session_id, "events": [stored]});
         self.fan_out(session_id, "sessionEvents", &payload, seq);
         if let Some((turn, status)) = ended {
-            self.answer_waits(|wait| wait.session == session_id && wait.turn == turn);
+            let joined = self.session(session_id)?.joined.clone();
+            self.answer_waits(|wait| {
+                wait.session == session_id && (wait.turn == turn || joined.get(&wait.turn) == Some(&turn))
+            });
             self.hold_queue(session_id, &status);
             self.run_queue(session_id);
         }
@@ -372,6 +477,10 @@ impl Target for FakeServer {
         self.start = setup.start.clone().unwrap_or_default();
         self.orgs.clone_from(&setup.orgs);
         self.projects.clone_from(&setup.projects);
+        self.machines.clone_from(&setup.machines);
+        self.schedules.clone_from(&setup.schedules);
+        self.agents.clone_from(&setup.agents);
+        self.memory = shared_memory::Memory::new(setup.notes.as_ref());
         self.connects_out = setup.connects_out;
         for start in &setup.sessions {
             let row = start.row.as_object().cloned().unwrap_or_else(Map::new);
@@ -380,6 +489,7 @@ impl Target for FakeServer {
             let mut session = Session::new(row, workspace);
             session.tools.clone_from(&start.tools);
             session.not_included = start.not_included;
+            session.first_message.clone_from(&start.first_message);
             for open in &start.terminals {
                 let state = open.state.as_deref().unwrap_or("running");
                 let mut terminal = Terminal::new(&open.id, &open.kind, state, (80, 24), &at);
@@ -496,7 +606,12 @@ impl Target for FakeServer {
         let Ok(session) = self.session_mut(&session_id) else {
             return;
         };
-        session.delta(&text(&delta, "id"), &text(&delta, "text"), offset);
+        session.delta(
+            &text(&delta, "id"),
+            &text(&delta, "text"),
+            offset,
+            delta["kind"].as_str(),
+        );
         let payload = json!({"session": session_id, "delta": delta});
         self.fan_out(&session_id, "sessionDelta", &payload, None);
     }

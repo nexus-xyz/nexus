@@ -100,14 +100,22 @@ impl Workbench {
             }
             let took_prompt = matches!(started, Ok(true));
             if let Err(text) = started {
-                if let Err(error) = this.unread(&thread_id, retry_unread, "The agent stopped before it read") {
+                let again = (retry_unread > 0).then_some(seq);
+                if let Err(error) = this.keep(&thread_id, again.as_slice()) {
                     eprintln!("nexus-workbench: {thread_id}: {error}");
                 }
                 if text == crate::linked::inbox::QUIT {
                     return false;
                 }
                 eprintln!("nexus-workbench: {thread_id}: {text}");
-                let shown = this.append(&thread_id, WbEvent::Error { text, detail: None });
+                let shown = this.append(
+                    &thread_id,
+                    WbEvent::Error {
+                        text,
+                        detail: None,
+                        code: None,
+                    },
+                );
                 let status = this.change(&thread_id, |record| record.summary.status = ThreadStatus::Error);
                 if let Err(error) = shown.and(status) {
                     eprintln!("nexus-workbench: {thread_id}: {error}");

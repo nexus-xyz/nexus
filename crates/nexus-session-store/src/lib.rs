@@ -15,6 +15,8 @@ mod partials;
 mod turns;
 
 use nexus_protocol::error::ErrorObject;
+use nexus_protocol::first_message::FirstMessage;
+use nexus_protocol::requests::{SessionAction, SessionRequest};
 use nexus_protocol::session::{EventBody, QueuedMessage, SessionLive, SessionPush, StoredEvent};
 use nexus_protocol::turn_events;
 use nexus_protocol::turns::{OpenPrompt, Turn, TurnState};
@@ -59,6 +61,9 @@ pub struct SessionStore {
     prompts: Vec<OpenPrompt>,
     turns: Turns,
     queue: Option<Vec<QueuedMessage>>,
+    requests: Option<Vec<SessionRequest>>,
+    actions: Vec<SessionAction>,
+    first_message: Option<FirstMessage>,
     phase: Phase,
 }
 
@@ -72,6 +77,9 @@ impl SessionStore {
             prompts: Vec::new(),
             turns: Turns::default(),
             queue: None,
+            requests: None,
+            actions: Vec::new(),
+            first_message: None,
             phase: Phase::CatchingUp,
         }
     }
@@ -115,6 +123,21 @@ impl SessionStore {
         self.queue.as_deref()
     }
 
+    /// What the agent asks the person for beside its prompts, the oldest first. None: the server does not say.
+    pub fn requests(&self) -> Option<&[SessionRequest]> {
+        self.requests.as_deref()
+    }
+
+    /// What the agent changed in the app that can still be undone, the oldest first. An undo is gone after its `until`.
+    pub fn actions(&self) -> &[SessionAction] {
+        &self.actions
+    }
+
+    /// The message that the session starts with, until its first event is here. None also when the server does not say.
+    pub fn first_message(&self) -> Option<&FirstMessage> {
+        self.first_message.as_ref().filter(|_| self.events.is_empty())
+    }
+
     pub fn phase(&self) -> &Phase {
         &self.phase
     }
@@ -149,6 +172,13 @@ impl SessionStore {
                 self.queue = queue;
                 changed(differs)
             }
+            SessionPush::Requests(push) if push.session == self.session && self.phase == Phase::Live => {
+                let requests = Some(push.requests);
+                let differs = self.requests != requests || self.actions != push.actions;
+                self.requests = requests;
+                self.actions = push.actions;
+                changed(differs)
+            }
             SessionPush::Lagged(lagged) if lagged.session.as_ref().is_none_or(|id| *id == self.session) => {
                 self.phase = Phase::CatchingUp;
                 Applied::WatchAgain
@@ -162,6 +192,7 @@ impl SessionStore {
             | SessionPush::Live(_)
             | SessionPush::Delta(_)
             | SessionPush::Queue(_)
+            | SessionPush::Requests(_)
             | SessionPush::Lagged(_) => Applied::Unchanged,
         }
     }
@@ -257,6 +288,9 @@ impl SessionStore {
         self.prompts = live.prompts;
         self.turns.set_current(live.turn);
         self.queue = live.queue;
+        self.requests = live.requests;
+        self.actions = live.actions.unwrap_or_default();
+        self.first_message = live.first_message.map(|first| *first);
         self.phase = Phase::Live;
         Applied::Changed
     }

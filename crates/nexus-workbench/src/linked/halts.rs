@@ -115,6 +115,22 @@ impl Workbench {
         }
     }
 
+    /// Halts the session and every session above it, whose turns wait for its result ([`crate::signed_out`]).
+    pub(crate) fn halt_up(&self, thread_id: &str) -> crate::Result<()> {
+        let _admissions = self.trees();
+        let mut seen = HashSet::new();
+        let mut next = Some(thread_id.to_string());
+        while let Some(id) = next.take().filter(|id| seen.insert(id.clone())) {
+            if let Some(record) = self.reader().thread(&id)? {
+                if Halt::of(&record) != Some(Halt::Fault) {
+                    self.put_halt(&record, Some(Halt::Person))?;
+                }
+                next = record.summary.parent_thread_id;
+            }
+        }
+        Ok(())
+    }
+
     /// The cascade: with `halt`, the session is halted with it, and every session below it with
     /// no halt of its own as [`Halt::Parent`]; then each running one stops, the deepest first, and each still starting
     /// ends as stopped at once. It walks the rows, so it reaches sessions that are starting or not running, and it runs

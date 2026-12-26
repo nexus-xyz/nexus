@@ -1,0 +1,17 @@
+{
+  "name": "pull-request-third-party",
+  "about": "A third-party app, with every scope the owner can allow, gets client_scope for each operation under pullRequests, and merges nothing.",
+  "covers": ["access"],
+  "needs": ["thirdParty"],
+  "setup": {"sessions": [{"row": {"id": "cs_a", "kind": "code", "title": "Fix the login redirect", "state": "stopped", "busy": false, "openPrompts": 0, "queued": 0, "where": {"kind": "cloud", "machine": "cm_1"}, "org": "org_1", "project": null, "agent": "claude", "model": null, "parent": null, "archived": false, "createdAt": "2026-12-23T06:30:00Z", "updatedAt": "2026-12-23T06:59:00Z"}, "events": []}]},
+  "steps": [
+    {"send": {"hello": {"protocol": 2, "token": "$var:appToken", "client": {"name": "conformance", "version": "1"}}}},
+    {"expect": {"hello": {"protocol": 2}}},
+    {"send": {"id": 1, "call": "getPullRequest", "args": {"session": "cs_a"}}},
+    {"expect": {"id": 1, "error": {"type": "permission_error", "code": "client_scope"}}},
+    {"send": {"id": 2, "call": "changePullRequest", "args": {"session": "cs_a", "url": "https://github.com/owner/name/pull/1", "change": {"kind": "comment", "body": "Ready."}, "idempotencyKey": "k-1"}}},
+    {"expect": {"id": 2, "error": {"type": "permission_error", "code": "client_scope"}}},
+    {"send": {"id": 3, "call": "mergePullRequest", "args": {"session": "cs_a", "url": "https://github.com/owner/name/pull/1", "head": "c0ffee1", "how": "now", "method": "squash", "idempotencyKey": "k-2"}}},
+    {"expect": {"id": 3, "error": {"type": "permission_error", "code": "client_scope"}}}
+  ]
+}

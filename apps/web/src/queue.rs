@@ -99,7 +99,7 @@ impl NexusWeb {
             row.when(message.taken, |row| row.child(actions))
         });
         let working = self.chat().read(cx).is_stoppable(cx);
-        let held = resume(waiting.iter().map(|message| message.held), working, false).is_some();
+        let held = resume(waiting.iter().map(|message| message.resumes), working, false).is_some();
         let header = if held {
             let go_on = focusable(text_button("resume", tr("Resume"), true, palette), palette)
                 .on_click(cx.listener(|this, _, _, cx| this.chat().update(cx, |chat, cx| chat.resume_waiting(cx))));

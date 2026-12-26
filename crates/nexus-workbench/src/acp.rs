@@ -584,7 +584,14 @@ impl Driver {
 
     /// The run cannot go on: say why and close the agent's input.
     fn fail(text: String) -> Vec<Out> {
-        vec![Out::Event(WbEvent::Error { text, detail: None }), Out::Close]
+        vec![
+            Out::Event(WbEvent::Error {
+                text,
+                detail: None,
+                code: None,
+            }),
+            Out::Close,
+        ]
     }
 
     /// A load takes the servers again: an ACP agent starts a conversation's servers each time it opens it.
@@ -887,13 +894,10 @@ impl Driver {
         self.settling = settings.len();
         out.extend(settings);
         if self.reverted {
-            out.push(Out::Event(WbEvent::Notice {
-                kind: None,
-                text: format!(
-                    "{} keeps the reverted turns in its conversation, so it may still refer to them.",
-                    self.profile.name
-                ),
-            }));
+            out.push(Out::Event(WbEvent::notice(format!(
+                "{} keeps the reverted turns in its conversation, so it may still refer to them.",
+                self.profile.name
+            ))));
         }
         if self.profile.mode_option.is_some() {
             out.extend(self.start_mode_option(None, self.mode));
@@ -1590,13 +1594,10 @@ impl Driver {
                         }
                     }
                     (Some(request_id), error) => out.push(Out::Ack { request_id, error }),
-                    (None, Some(error)) => out.push(Out::Event(WbEvent::Notice {
-                        kind: None,
-                        text: format!(
-                            "{} did not take this session's permission mode: {error}",
-                            self.profile.name
-                        ),
-                    })),
+                    (None, Some(error)) => out.push(Out::Event(WbEvent::notice(format!(
+                        "{} did not take this session's permission mode: {error}",
+                        self.profile.name
+                    )))),
                 }
                 if opening {
                     out.extend(self.settled());
@@ -2659,6 +2660,11 @@ impl Protocol for Driver {
 
     fn live_steering(&self) -> Option<bool> {
         Some(self.steering.supports_steering())
+    }
+
+    /// The person's message waits here for the turn's end, also with an agent that takes a notice in the middle of one.
+    fn person_steering(&self) -> Option<bool> {
+        Some(false)
     }
 
     fn quiet_after(&self) -> Option<Duration> {

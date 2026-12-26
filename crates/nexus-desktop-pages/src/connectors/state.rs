@@ -46,7 +46,7 @@ pub(super) struct ConnectorsPage {
     pub(super) access_review: Option<access_review::AccessReview>,
     pub(super) chat: Option<Load<bool>>,
     pub(super) chat_editor: chat_review::Editor,
-    /// The open row's connector.
+    /// The connector whose details are open.
     pub(super) open: Option<String>,
     /// A key form's inputs (`<connector>|<scope>|<field>`) and the teams inputs (`<connector>|teams`).
     pub(super) inputs: HashMap<String, Entity<InputState>>,
@@ -174,25 +174,15 @@ impl ConnectorsPage {
         });
     }
 
-    /// Open or close a row. Opening makes the inputs its forms need.
+    /// Open or close a connector's details. Opening makes the inputs its forms need.
     pub(super) fn toggle(&mut self, card: &Card, window: &mut Window, cx: &mut Context<Self>) {
-        self.access_review = None;
-        if self.chat_editor.draft.is_some() {
-            self.chat_editor.review = None;
-        }
         if self.open.as_deref() == Some(card.connector.name.as_str()) {
-            if self.side == Side::Mine {
-                self.dismiss(window, cx);
-            } else {
-                self.open = None;
-                cx.notify();
-            }
+            self.dismiss(window, cx);
             return;
         }
+        self.drop_reviews();
         self.open = Some(card.connector.name.clone());
-        if self.side == Side::Mine {
-            self.drawer.open(window, cx);
-        }
+        self.drawer.open(window, cx);
         self.confirm = None;
         let name = &card.connector.name;
         let needs_detail = match self.side {
@@ -281,7 +271,25 @@ impl ConnectorsPage {
         self.busy = Some(format!("{connector}|availability"));
         let path = wire::availability(&connector);
         let revision = self.revision;
-        let request = self.ctx.gateway.request(Verb::Put, path, Some(body));
+        // With a version, the Gateway refuses the save when another admin saved first.
+        let request: crate::backend::Request = match &reviewed.version {
+            Some(version) => {
+                let key = uuid::Uuid::new_v4().to_string();
+                let write = self
+                    .ctx
+                    .gateway
+                    .write_matched(Verb::Put, path, Some(body), key, format!("\"{version}\""));
+                Box::pin(async move {
+                    write.await.map_err(|error| match error {
+                        nexus_client::Error::Core(error) if error.status == 412 => {
+                            "Someone else changed this. Review the current access before saving again.".to_string()
+                        }
+                        error => error.to_string(),
+                    })
+                })
+            }
+            None => Box::pin(self.ctx.gateway.request(Verb::Put, path, Some(body))),
+        };
         fetch(cx, request, move |this, answer, cx| {
             if revision != this.revision || !this.ctx.gateway.current() {
                 this.busy = None;
@@ -316,6 +324,8 @@ impl ConnectorsPage {
                 Err(error) => {
                     this.inputs.remove(&format!("{connector}|teams"));
                     this.done(&connector, Err(error));
+                    // Show the rule as it is now. The write is never replayed.
+                    this.load(cx);
                 }
             }
         });

@@ -3,12 +3,15 @@
 //! (`sidebar_groups.rs`). The pick goes into `project-groups.json`, then `link_project_folders` sends it to the store as
 //! a manual link, so the folder is that project's own copy here.
 
+use crate::models::projects_mode::{PROBE_DEADLINE, ProjectsEvent};
 use crate::project_groups;
-use gpui_kit::Context;
+use futures::channel::oneshot;
+use gpui_kit::{App, Context, Window};
+use nexus_workbench::app_actions::{WindowCommand, window};
 use nexus_workbench::linked::{OrchCode, OrchError};
 use serde_json::{Value, json};
 
-use super::Workspace;
+use super::{AgentReply, Workspace};
 use crate::code::CodeProject;
 
 /// An undo refused because a newer pick or drop of the folder came since the change it undoes.
@@ -63,6 +66,104 @@ pub(super) fn refusal(
         )),
         _ => None,
     }
+}
+
+/// `project.link_folder` for an agent (`windows/agent.rs`). The window reads the Gateway's projects every few minutes,
+/// so a project made since the last read is not listed yet: before it refuses a project it does not list, the window
+/// reads the list once more, then links or refuses.
+pub(crate) fn for_agent(
+    workspace: &mut Workspace,
+    command: WindowCommand,
+    reply: AgentReply,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let WindowCommand::LinkFolder {
+        project_id,
+        gateway_project_id,
+        restore,
+        if_rev,
+    } = command.clone()
+    else {
+        return reply(workspace.on_window_command(&command, window, cx));
+    };
+    if !unlisted(workspace, &gateway_project_id, restore, cx) || workspace.projects_gateway().is_none() {
+        return reply(workspace.on_window_command(&command, window, cx));
+    }
+    let before = Seen::of(workspace, &project_id, cx);
+    let (sender, listed) = oneshot::channel();
+    let mut sender = Some(sender);
+    let subscription = cx.subscribe(
+        &workspace.org_scope.projects_mode,
+        move |_, _, event: &ProjectsEvent, _| {
+            if matches!(event, ProjectsEvent::Listed)
+                && let Some(sender) = sender.take()
+            {
+                let _ = sender.send(());
+            }
+        },
+    );
+    workspace.projects_reread(cx);
+    // A read that never answers, or one dropped for another account, ends at the read's own deadline.
+    let deadline = cx.background_executor().timer(PROBE_DEADLINE);
+    cx.spawn(async move |this, cx| {
+        futures::future::select(listed, Box::pin(deadline)).await;
+        drop(subscription);
+        let answer = this
+            .update(cx, |workspace, cx| {
+                match before.after_read(Seen::of(workspace, &project_id, cx)) {
+                    Some(refused) => Err(refused),
+                    None => link(workspace, &project_id, Some(&gateway_project_id), restore, if_rev, cx),
+                }
+            })
+            .unwrap_or_else(|_| Err(window::unavailable()));
+        reply(answer);
+    })
+    .detach();
+}
+
+/// A link that waited for the list answered that the read failed: the project may exist, so "no such project" would
+/// mislead.
+const READ_FAILED: &str = "This window could not read the Gateway's projects just now, so it can't tell whether that \
+     project exists. Nothing changed. Try again in a moment.";
+/// A link that waited for the list answered that the folder's project changed meanwhile, by a later call.
+const PICK_CHANGED: &str = "The folder's project changed while this window read the Gateway's projects, so this link \
+     would undo a later change. Nothing changed.";
+
+/// What a waiting link checks before and after its read: the list's good reads, and the folder's pick revision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Seen {
+    pub(super) good_reads: u64,
+    pub(super) pick_rev: Option<u64>,
+}
+
+impl Seen {
+    fn of(workspace: &Workspace, local: &str, cx: &App) -> Self {
+        Self {
+            good_reads: workspace.org_scope.projects_mode.read(cx).good_reads(),
+            pick_rev: workspace.groups.groups.gateway_link_rev(local),
+        }
+    }
+
+    /// Why the link refuses after its read (`now`), before it links: no read gave a list (an error, offline, a timeout,
+    /// or the probe dropped for another account), or another call changed the folder's pick while it waited.
+    pub(super) fn after_read(self, now: Self) -> Option<OrchError> {
+        if now.good_reads <= self.good_reads {
+            return Some(OrchError::new(OrchCode::Failed, READ_FAILED));
+        }
+        (now.pick_rev != self.pick_rev).then(|| OrchError::new(OrchCode::Failed, PICK_CHANGED))
+    }
+}
+
+/// Whether a link to `gateway` would be refused only because the window's Gateway list lacks it. An undo's restore
+/// needs no listing, and before the first list the link waits for nothing: it is refused as not loaded.
+fn unlisted(workspace: &Workspace, gateway: &str, restore: bool, cx: &App) -> bool {
+    let mode = workspace.org_scope.projects_mode.read(cx);
+    !restore
+        && mode.mode().gateway()
+        && mode
+            .gateway_projects()
+            .is_some_and(|listed| !listed.projects.iter().any(|project| project.id == gateway))
 }
 
 /// Link `local` to `gateway`, or unlink it with None. `restore` is an undo's: it puts back a pick whose project is no

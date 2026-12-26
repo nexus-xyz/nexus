@@ -4,6 +4,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::cloud_notes::CloudNotes;
 use crate::open_enum;
 use crate::rows::{Place, SessionRow};
 
@@ -11,7 +12,9 @@ use crate::rows::{Place, SessionRow};
 /// `start_refused`, with `param` naming the field.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct StartIntent {
-    pub project: String,
+    /// Absent: a session with no project, only on a server with the `noProject` feature. It has no worktree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
     /// The first message. It may be empty in `resolveSessionStart`, while the person still types.
     pub text: String,
     /// Where to run it.
@@ -31,6 +34,12 @@ pub struct StartIntent {
     /// The account or service that runs the model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
+    /// The plan account that pays: an `id` from the agent's `accounts`, or as Gateway names it. It needs `agent`. Empty:
+    /// the agent's own sign-in. The session stays on it: the server refuses the start, or lets a turn fail, before it
+    /// takes another account or payer. What new sessions start on does not change. Only for a server with the
+    /// `planAccount` feature: another one ignores it.
+    #[serde(rename = "planAccount", default, skip_serializing_if = "Option::is_none")]
+    pub plan_account: Option<String>,
     /// Work in a new git worktree, not in the project's folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<bool>,
@@ -76,6 +85,10 @@ pub struct SessionStart {
     pub mode: StartText,
     /// `null`: the agent's own sign-in.
     pub provider: StartText,
+    /// The plan account that pays, as in the intent. In a preview without one: where new sessions start now. `null`: no
+    /// plan pays, or the server picks the account only as the agent starts. Absent: no `planAccount` feature.
+    #[serde(rename = "planAccount", default, skip_serializing_if = "Option::is_none")]
+    pub plan_account: Option<StartText>,
     pub worktree: StartFlag,
     /// `null`: no worktree.
     pub base: StartText,
@@ -166,6 +179,12 @@ pub struct CreateSessionArgs {
     /// nothing and answers `start_refused`, with `account` as its `param`. Absent: any account.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
+    /// What `readNotesForCloud` of the person's own engine answered, for a cloud session. Only for a server with the
+    /// `startNotes` feature: another one ignores it. Notes over the limits get `invalid_request`, with `notes` as its
+    /// `param`, and nothing starts. They are no part of what makes a key the same start: other notes with the key of a
+    /// session that started get that session, which keeps its first notes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes: Option<CloudNotes>,
     pub idempotency_key: String,
 }
 
