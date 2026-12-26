@@ -37,7 +37,7 @@ rules() {
   "$1" -w 5 -I OUTPUT -j NEXUS_SETUP
 }
 rules iptables icmp
-[ ! -s /proc/net/if_inet6 ] || rules ip6tables icmpv6
+! grep -qs . /proc/net/if_inet6 || rules ip6tables icmpv6
 "#;
 
 /// `sh -c OPEN`, as root. Takes away what is there of [`CLOSE`], also of a run that was cut off.
