@@ -71,8 +71,7 @@ impl CoreLink {
             return None;
         }
         let address = address(rest.base());
-        let config = Config::new("desktop", env!("CARGO_PKG_VERSION"), SignIn(rest.clone()));
-        match nexus_desktop_protocol::connect(config, &address, runtime) {
+        match nexus_desktop_protocol::connect(config(&rest), &address, runtime) {
             Ok(client) => {
                 let opened = OPENED.fetch_add(1, Ordering::Relaxed);
                 drop(runtime.spawn_boxed(look_for_protocol(Arc::downgrade(self), opened, client.clone(), rest)));
@@ -115,6 +114,15 @@ impl Drop for CoreLink {
     fn drop(&mut self) {
         self.end();
     }
+}
+
+/// Who says hello: this app at its own version, with `rest`'s sign-in. A server can turn away a version with a fault.
+fn config(rest: &Rest) -> Config {
+    Config::new(
+        "desktop",
+        nexus_desktop_services::channel::VERSION,
+        SignIn(rest.clone()),
+    )
 }
 
 /// `http` to `ws`, and `https` to `wss`.
@@ -164,6 +172,9 @@ mod tests {
     use tokio::net::{TcpListener, TcpStream};
     use tokio::runtime::{Builder, Handle, Runtime};
 
+    use nexus_protocol_client::TokioRuntime;
+    use nexus_protocol_client::transport::pair;
+
     use super::*;
     use crate::Gateway;
 
@@ -207,6 +218,22 @@ mod tests {
             gateway.test_set_token(None);
             assert!(gateway.core().is_none());
             reaches(&second, Status::Closed).await;
+        });
+    }
+
+    /// Not the version of one of its crates: a server that turns away an old Desktop would turn away every one.
+    #[test]
+    fn the_hello_says_the_version_of_the_app() {
+        runtime().block_on(async {
+            let (transport, mut connections) = pair();
+            let rest = Rest::new(crate::client_options("http://127.0.0.1:9", Some("one".into())));
+            let (_client, driver) = Client::new(config(&rest), transport, TokioRuntime::default());
+            drop(nexus_task::spawn(driver.run()));
+            let mut side = connections.next().await.expect("a connection");
+            let hello = side.receive().await.expect("a hello");
+            let hello: serde_json::Value = serde_json::from_str(&hello).expect("JSON");
+            let app = serde_json::json!({"name": "desktop", "version": nexus_desktop_services::channel::VERSION});
+            assert_eq!(hello["hello"]["client"], app);
         });
     }
 
