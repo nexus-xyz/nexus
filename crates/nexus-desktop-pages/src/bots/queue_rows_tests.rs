@@ -61,3 +61,17 @@ fn without_turns_the_queue_keeps_its_order_one_row_per_run() {
         ["mine brun_1", "mine brun_2", "mine brun_3"]
     );
 }
+
+#[test]
+fn a_run_from_before_the_conversation_waits_first_as_gateway_drains_it_first() {
+    // Oldest first: the person's message, then a run moved out of the conversation, then an event.
+    let queued = vec![
+        mine("brun_1", "What changed?"),
+        card("brun_2", None, None),
+        event("brun_3", "trg_time", "time", "Check", 1),
+    ];
+    assert_eq!(
+        shown(&queue_rows(&queued)),
+        ["mine brun_2", "mine brun_1", "time brun_3 ×1 Check"]
+    );
+}
