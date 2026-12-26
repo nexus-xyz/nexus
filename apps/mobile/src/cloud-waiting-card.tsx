@@ -20,7 +20,7 @@ export function CloudWaitingCard({ waiting, working, disabled, onSendNow, onRemo
 }) {
   const theme = useTheme();
   if (!waiting.length) return null;
-  const next = resume(waiting.map(({ held }) => held), working, false);
+  const next = resume(waiting, working, false);
   return (
     <View style={styles.room}>
       <Glass style={styles.card}>

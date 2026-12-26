@@ -66,6 +66,7 @@ fn fixture() -> (Workbench, Arc<Live>) {
         .expect("a session");
     let config = Config {
         scope: "scope".into(),
+        terminal: true,
         ..Config::default()
     };
     let wb = Workbench::new(store, Arc::new(Quiet), config).expect("a workbench");
@@ -305,4 +306,111 @@ fn an_incomplete_approval_stays_pending_until_denied() {
     wb.approve("t", "incomplete", Decision::Deny, None, None, None)
         .expect("Deny closes the incomplete request");
     assert!(!live.state().pending.contains_key("incomplete"));
+}
+
+/// The look for a turn and the hold on an agent's update are one step: whatever began first keeps the other out. The
+/// session's stored status plays no part, since it is written after the turn began.
+#[tokio::test]
+async fn an_update_of_an_agent_and_a_turn_keep_each_other_out() {
+    use crate::agent_replacing;
+    use crate::event::SessionAgent;
+    use crate::steered_notices::TurnCause;
+    let (wb, live) = fixture();
+    live.state().spawned = true;
+    let begins = || wb.begin_turn("t", &live, false, None, true, TurnCause::Ordinary);
+
+    let replaces = agent_replacing::begin(&wb, SessionAgent::Claude).expect("it rests");
+    assert_eq!(begins(), Ok(false), "no turn on the program that changes");
+    assert_eq!(works(&wb.lease()), [Work::Install]);
+    drop(replaces);
+
+    live.state().stop = None;
+    assert_eq!(begins(), Ok(true));
+    wb.set_status("t", crate::event::ThreadStatus::Idle)
+        .expect("a late status");
+    assert!(agent_replacing::begin(&wb, SessionAgent::Claude).is_err());
+    // Another thread is changing the session: it counts as a turn.
+    live.state().turns.clear();
+    let changing = live.state();
+    assert!(agent_replacing::begin(&wb, SessionAgent::Claude).is_err());
+    drop(changing);
+}
+
+/// A new host reads a command that waits for the person as cancelled. A sleep loses nothing of it.
+#[tokio::test]
+async fn an_update_waits_for_a_command_that_the_person_has_yet_to_answer() {
+    let (wb, _live) = fixture();
+    let args = json!({"command": "make deploy", "request_id": "one"});
+    let asked = wb.terminal("t", "run", args, false).await.expect("staged");
+    assert_eq!(asked["status"], "awaitingUser");
+    let refused = wb.reserve(Reserve::Update).expect_err("the update would cancel it");
+    assert_eq!(
+        refused.to_string(),
+        "busy: This machine is still in use: a command waits for your answer."
+    );
+    let waits = |wb: &Workbench| wb.lease().holding(Reserve::Update).cloned().collect::<Vec<Claim>>();
+    let claims = waits(&wb);
+    assert_eq!(claims.len(), 1, "{claims:?}");
+    let claim = &claims[0];
+    assert_eq!((claim.thread.as_str(), claim.title.as_str()), ("t", "make deploy"));
+    assert_eq!(claim.terminal.as_deref(), asked["id"].as_str());
+    assert!(!wb.lease().held(), "a sleep does not wait for it");
+    assert!(wb.lease().awake_holds().is_empty());
+
+    let decline = json!({"id": asked["id"]});
+    wb.terminal("t", "decline", decline, true).await.expect("declined");
+    assert_eq!(waits(&wb), []);
+    assert!(wb.reserve(Reserve::Update).is_ok());
+}
+
+/// The app stops a background command or a sub-agent by its task, so the claim carries the id.
+#[test]
+fn what_an_agent_left_running_carries_the_id_that_stops_it() {
+    let (wb, live) = fixture();
+    let task = json!({"kind": "task", "taskId": "b1", "toolUseId": "toolu_1", "taskType": "local_bash",
+        "agentType": null, "status": "running", "description": "npm test", "toolCount": null, "totalTokens": null,
+        "durationMs": null});
+    let task = serde_json::from_value(task).expect("an event");
+    wb.handle("t", &live, Out::Event(task)).expect("the task's start");
+    let lease = wb.lease();
+    assert_eq!(works(&lease), [Work::Command]);
+    let claim = &lease.claims()[0];
+    assert_eq!((claim.title.as_str(), claim.task.as_deref()), ("npm test", Some("b1")));
+    let book = &live.state().book;
+    assert!(book.running("b1").is_some(), "a stop finds it by this id");
+}
+
+/// A stop would cut the installer halfway. The look and the hold are one step here too: whichever came first keeps the
+/// other out.
+#[tokio::test]
+async fn an_install_of_an_agent_and_an_update_of_the_host_keep_each_other_out() {
+    use crate::agent_replacing::{self, Refused};
+    use crate::event::SessionAgent;
+    for update in [false, true] {
+        let (wb, _live) = fixture();
+        let begins = || match update {
+            true => agent_replacing::begin(&wb, SessionAgent::Claude),
+            false => agent_replacing::installs(&wb, SessionAgent::Claude),
+        };
+        let installs = begins().expect("nothing keeps it out");
+        assert_eq!(begins().err(), Some(Refused::InUse), "one at a time");
+        let lease = wb.lease();
+        let [claim] = lease.claims() else { panic!("{lease:?}") };
+        assert_eq!((claim.thread.as_str(), claim.title.as_str()), ("", "Claude Code"));
+        assert!(claim.since.is_some());
+        assert!(lease.held() && lease.held_past_setup());
+        assert!(lease.awake_holds().is_empty());
+        for why in [Reserve::Update, Reserve::Sleep] {
+            let refused = wb.reserve(why).expect_err("the installer runs");
+            assert_eq!(
+                refused.to_string(),
+                "busy: This machine is still in use: an agent is being installed or updated."
+            );
+        }
+        drop(installs);
+        assert!(wb.lease().claims().is_empty());
+        wb.reserve(Reserve::Update).expect("nothing holds it any more");
+        assert_eq!(begins().err(), Some(Refused::HostStops));
+        assert!(wb.lease().claims().is_empty(), "the refused one holds nothing");
+    }
 }

@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 pub mod editor;
 mod force_remove;
 
-pub(crate) use force_remove::force_drop_worktree;
+pub(crate) use force_remove::{force_drop_worktree, own_linked_worktree};
 
 /// The checked-out branch of the repository at `path` (a worktree too), or None for a detached HEAD or no repository.
 pub fn branch(path: &Path) -> Option<String> {
@@ -69,7 +69,7 @@ pub fn in_repo(dir: &Path) -> bool {
 }
 
 /// The index of the repository `dir` is in, a folder deeper in it too.
-fn index_of(dir: &Path) -> Option<PathBuf> {
+pub(crate) fn index_of(dir: &Path) -> Option<PathBuf> {
     let path = PathBuf::from(git(dir, &["rev-parse", "--git-path", "index"]).ok()?);
     Some(if path.is_absolute() { path } else { dir.join(path) })
 }
@@ -108,13 +108,39 @@ pub fn remotes(path: &Path) -> Vec<String> {
     config_text(path).map(|config| remotes_in(&config)).unwrap_or_default()
 }
 
+/// The name and URL of each remote of the repository that `dir` is in, `origin` first. Unlike [`remotes`] this asks git,
+/// so it takes a folder deeper in the repository too, and follows the config's includes.
+pub fn named_remotes(dir: &Path) -> Vec<(String, String)> {
+    let listed = git(dir, &["config", "--get-regexp", r"^remote\..*\.url$"]).unwrap_or_default();
+    let mut found: Vec<(String, String)> = Vec::new();
+    for line in listed.lines() {
+        let Some((key, url)) = line.split_once(' ') else {
+            continue;
+        };
+        let name = key.strip_prefix("remote.").and_then(|key| key.strip_suffix(".url"));
+        if let Some(name) = name.filter(|name| found.iter().all(|(other, _)| other != name)) {
+            found.push((name.to_owned(), without_credentials(url)));
+        }
+    }
+    found.sort_by_key(|(name, _)| name != "origin");
+    found.truncate(MAX_REMOTES);
+    found
+}
+
+/// Git's own folder of the repository or worktree at `path`, then the one that all its worktrees share: the same one in
+/// a repository's main folder.
+pub(crate) fn git_dirs(path: &Path) -> Option<(PathBuf, PathBuf)> {
+    let own = git_dir(path)?;
+    // A worktree's own folder holds `commondir`, the way to the repository's folder, where `config` is.
+    let common = std::fs::read_to_string(own.join("commondir"))
+        .map(|text| own.join(text.trim()))
+        .unwrap_or_else(|_| own.clone());
+    Some((own, common))
+}
+
 /// The text of the `config` file of the repository at `path` (a worktree too), read without running git.
 pub(crate) fn config_text(path: &Path) -> Option<String> {
-    let dir = git_dir(path)?;
-    // A worktree's own folder holds `commondir`, the way to the repository's folder, where `config` is.
-    let common = std::fs::read_to_string(dir.join("commondir"))
-        .map(|text| dir.join(text.trim()))
-        .unwrap_or(dir);
+    let (_, common) = git_dirs(path)?;
     std::fs::read_to_string(common.join("config")).ok()
 }
 
@@ -177,7 +203,7 @@ fn remotes_in(config: &str) -> Vec<String> {
 }
 
 /// `url` without the user and password of a `scheme://user:password@host/…` URL. `git@host:path` has no secret and stays.
-fn without_credentials(url: &str) -> String {
+pub(crate) fn without_credentials(url: &str) -> String {
     let Some((scheme, rest)) = url.split_once("://") else {
         return url.to_string();
     };
@@ -307,7 +333,7 @@ pub fn default_base(repo: &Path) -> Option<String> {
 
 /// Whether `base` is a full commit id rather than a branch: a pull request can't target it, so it is not recorded as
 /// the branch's `gh-merge-base`.
-fn is_commit_id(base: &str) -> bool {
+pub(crate) fn is_commit_id(base: &str) -> bool {
     base.len() >= 40 && base.chars().all(|c| c.is_ascii_hexdigit())
 }
 
@@ -921,7 +947,7 @@ pub fn remove_worktree_beyond(repo: &Path, dir: &Path, pushed: Option<&str>) -> 
 /// The person's confirmed delete uses [`force_drop_worktree`] instead.
 pub fn drop_worktree(repo: &Path, dir: &Path) -> Result<(), String> {
     if !dir.exists() {
-        return changing_worktrees(repo, || git(repo, &["worktree", "prune"])).map(drop);
+        return changing_worktrees(repo, || force_remove::forget(repo, dir));
     }
     let path = dir.to_string_lossy();
     let mut args = vec!["worktree", "remove", path.as_ref()];
@@ -1176,49 +1202,134 @@ pub(crate) fn run_until(
         .ok_or_else(checkpoint_scope::too_slow)
 }
 
-/// What putting `dir`'s files back as they are in the checkpoint `target` would change: each path (relative to `dir`)
-/// and whether `target` has it (false: the file goes).
-pub fn revert_plan(dir: &Path, target: &str) -> Result<Vec<(String, bool)>, String> {
-    let now = snapshot(dir)?;
+/// One file that going back to a checkpoint changes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RevertStep {
+    /// Relative to the folder.
+    pub path: String,
+    /// The checkpoint has it. False: the file goes.
+    pub kept: bool,
+    /// In the checkpoint it is a repository inside the folder: one entry, whose files git does not have.
+    pub repository: bool,
+    /// What is there now, as [`entries`] says it.
+    pub now: String,
+}
+
+impl RevertStep {
+    /// The snapshot of now does not have it: it is gone, or git ignores it, or it is too big.
+    pub fn is_missing(&self) -> bool {
+        self.now.starts_with("000000")
+    }
+
+    /// Not a link, and not a repository inside the folder.
+    pub fn is_plain_file(&self) -> bool {
+        self.now.starts_with("100")
+    }
+}
+
+/// What putting `dir`'s files back as they are in the checkpoint `target` would change. `now`: their [`snapshot`].
+pub(crate) fn revert_steps(dir: &Path, now: &str, target: &str) -> Result<Vec<RevertStep>, String> {
     let listed = git(
         dir,
         &[
             "diff",
-            "--name-status",
+            "--raw",
+            "--no-abbrev",
             "--no-renames",
             "--relative",
             "-z",
-            &now,
+            now,
             target,
             "--",
         ],
     )?;
     // What the target left out was never looked at: its absence there does not mean the turn made it.
-    let skipped = checkpoint_scope::skipped_in(&git(dir, &["log", "-1", "--format=%B", target])?);
+    let skipped = left_out(dir, target)?;
     let mut fields = listed.split('\0').filter(|field| !field.is_empty());
-    let mut plan = Vec::new();
-    while let (Some(status), Some(path)) = (fields.next(), fields.next()) {
-        let restored = status != "D";
-        if restored || !checkpoint_scope::kept(path, &skipped) {
-            plan.push((path.to_string(), restored));
+    let mut steps = Vec::new();
+    // `:<mode now> <mode there> <blob now> <blob there> <status>`, then the path.
+    while let (Some(change), Some(path)) = (fields.next(), fields.next()) {
+        let kept = !change.ends_with('D');
+        let change: Vec<&str> = change.trim_start_matches(':').split(' ').collect();
+        if kept || !checkpoint_scope::kept(path, &skipped) {
+            steps.push(RevertStep {
+                path: path.to_string(),
+                kept,
+                repository: change.get(1) == Some(&"160000"),
+                now: change.iter().step_by(2).take(2).copied().collect::<Vec<_>>().join(" "),
+            });
         }
     }
-    Ok(plan)
+    Ok(steps)
+}
+
+/// What the checkpoint `target` did not look at.
+pub(crate) fn left_out(dir: &Path, target: &str) -> Result<Vec<String>, String> {
+    Ok(checkpoint_scope::skipped_in(&git(
+        dir,
+        &["log", "-1", "--format=%B", target],
+    )?))
+}
+
+/// What the checkpoint `target` has at `paths`: each one's mode and object. A path it lacks is not in the answer, nor is
+/// a folder.
+pub(crate) fn entries(dir: &Path, target: &str, paths: &[&str]) -> Result<HashMap<String, String>, String> {
+    let mut found = HashMap::new();
+    for chunk in paths.chunks(500) {
+        let mut args = vec!["--literal-pathspecs", "ls-tree", "-z", target, "--"];
+        args.extend(chunk);
+        let listed = git(dir, &args)?;
+        // `<mode> <type> <object>`, a tab, then the path.
+        for (entry, path) in listed.split('\0').filter_map(|line| line.split_once('\t')) {
+            let entry: Vec<&str> = entry.split(' ').step_by(2).collect();
+            if entry.first() != Some(&"040000") {
+                found.insert(path.to_string(), entry.join(" "));
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// Writes `paths` from `target` into `dir`, and leaves the index alone.
+pub(crate) fn restore_from<'a>(dir: &Path, target: &str, paths: impl Iterator<Item = &'a str>) -> Result<(), String> {
+    let source = format!("--source={target}");
+    let paths: Vec<&str> = paths.collect();
+    for chunk in paths.chunks(500) {
+        // A person's git can be set to go into submodules. What is in one is not this folder's to change.
+        let mut args = vec![
+            "--literal-pathspecs",
+            "restore",
+            source.as_str(),
+            "--worktree",
+            "--no-recurse-submodules",
+            "--",
+        ];
+        args.extend(chunk);
+        git(dir, &args)?;
+    }
+    Ok(())
 }
 
 /// Puts `dir`'s files (tracked and untracked, not ignored) back as they are in the checkpoint `target`: files it has
 /// are written from it, files it lacks are deleted. The index, HEAD and branches are left alone, so what the agent
 /// committed since stays committed and shows as a change. Returns how many files changed.
 pub fn revert_files(dir: &Path, target: &str) -> Result<usize, String> {
-    let plan = revert_plan(dir, target)?;
-    let (keep, gone): (Vec<_>, Vec<_>) = plan.iter().partition(|(_, kept)| *kept);
+    let steps = revert_steps(dir, &snapshot(dir)?, target)?;
+    take_steps(dir, target, &steps)?;
+    Ok(steps.len())
+}
+
+/// [`revert_files`], for these `steps` only.
+pub(crate) fn take_steps(dir: &Path, target: &str, steps: &[RevertStep]) -> Result<(), String> {
+    let (keep, gone): (Vec<_>, Vec<_>) = steps.iter().partition(|step| step.kept);
     // Deletes first, so a file the target has where a folder now is can be written. A failure leaves the folder part
     // way, but a retry plans again from the disk and finishes it.
-    for (path, _) in &gone {
+    for step in gone {
+        let path = &step.path;
         let path_on_disk = dir.join(path);
         // A repository the agent cloned in is one entry (a gitlink), a folder on disk.
         let removed = match std::fs::symlink_metadata(&path_on_disk) {
-            Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(&path_on_disk),
+            Ok(meta) if meta.is_dir() && !step.is_plain_file() => std::fs::remove_dir_all(&path_on_disk),
             _ => std::fs::remove_file(&path_on_disk),
         };
         match removed {
@@ -1227,18 +1338,12 @@ pub fn revert_files(dir: &Path, target: &str) -> Result<usize, String> {
             Err(error) => return Err(format!("{path}: {error}")),
         }
     }
-    let source = format!("--source={target}");
-    for chunk in keep.chunks(500) {
-        let mut args = vec!["--literal-pathspecs", "restore", source.as_str(), "--worktree", "--"];
-        args.extend(chunk.iter().map(|(path, _)| path.as_str()));
-        git(dir, &args)?;
-    }
-    Ok(plan.len())
+    restore_from(dir, target, keep.iter().map(|step| step.path.as_str()))
 }
 
 /// Copies the index at `from` to `to`, keeping its modified time: git trusts an entry's stat only when the file is
 /// older than the index, so a fresh time would hide an edit made in the same tick as the last `add`.
-fn seed_index(from: &Path, to: &Path) -> bool {
+pub(crate) fn seed_index(from: &Path, to: &Path) -> bool {
     let copied = (|| -> std::io::Result<()> {
         let modified = std::fs::metadata(from)?.modified()?;
         std::fs::copy(from, to)?;
@@ -1341,7 +1446,7 @@ pub fn cut_at(text: &mut String, max: usize) -> bool {
 /// header is not a line a parser can read, and a `--- ` header without its `+++ ` line is not either, so that goes
 /// too (a removed line that reads `--- ` goes with it: one more line of a hunk already cut). A first line longer than
 /// `max` is cut on a character instead.
-fn cut_patch(text: &mut String, max: usize) -> bool {
+pub(crate) fn cut_patch(text: &mut String, max: usize) -> bool {
     if !cut_at(text, max) {
         return false;
     }
@@ -1440,10 +1545,19 @@ pub const NO_IDENTITY: &str = "Git needs your name and email before it can commi
 /// `marked`: the commit names Nexus as a co-author, as a session's own commits do ([`crate::Host::marks_commits`]).
 /// With no name or email for git, it stages nothing and fails with [`NO_IDENTITY`].
 pub fn commit_all(dir: &Path, message: &str, marked: bool) -> Result<bool, String> {
+    with_trailer(marked, |env| commit_all_with(dir, message, env))
+}
+
+/// [`commit_all`], for only `files` ([`crate::commit_files`]).
+pub fn commit_some(dir: &Path, message: &str, files: &[String], marked: bool) -> Result<(), String> {
+    with_trailer(marked, |env| crate::commit_files::commit(dir, message, files, env)).map_err(plain_identity)
+}
+
+fn with_trailer<T>(marked: bool, commit: impl FnOnce(&[(&str, &str)]) -> T) -> T {
     use nexus_client::commit_trailer::{Surface, VARIABLE, parameters};
     let trailer = marked.then(|| parameters(std::env::var(VARIABLE).ok().as_deref(), Surface::Desktop));
     let env: Vec<(&str, &str)> = trailer.iter().map(|trailer| (VARIABLE, trailer.as_str())).collect();
-    commit_all_with(dir, message, &env)
+    commit(&env)
 }
 
 fn commit_all_with(dir: &Path, message: &str, env: &[(&str, &str)]) -> Result<bool, String> {
@@ -1454,22 +1568,40 @@ fn commit_all_with(dir: &Path, message: &str, env: &[(&str, &str)]) -> Result<bo
         return Err(NO_IDENTITY.to_string());
     }
     git(dir, &["add", "--all"])?;
-    git_with(dir, &["commit", "--quiet", "-m", message], env).map_err(|error| {
-        if is_identity_error(&error) {
-            NO_IDENTITY.to_string()
-        } else {
-            error
-        }
-    })?;
+    git_with(dir, &["commit", "--quiet", "-m", message], env).map_err(plain_identity)?;
     Ok(true)
+}
+
+fn plain_identity(error: String) -> String {
+    match is_identity_error(&error) {
+        true => NO_IDENTITY.to_string(),
+        false => error,
+    }
 }
 
 /// Whether git in `dir` knows who commits. `git var` fails exactly as `git commit` would: no name or email set, and
 /// none git can work out (or `user.useConfigOnly`). Read in `dir`, so a repository's own identity counts.
-fn knows_identity(dir: &Path, env: &[(&str, &str)]) -> bool {
+pub(crate) fn knows_identity(dir: &Path, env: &[(&str, &str)]) -> bool {
     ["GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"]
         .iter()
         .all(|var| git_with(dir, &["var", var], env).is_ok())
+}
+
+/// The name and email a commit in `dir` has: the repository's own, else the computer's. None: git refuses to commit.
+pub(crate) fn identity_with(dir: &Path, env: &[(&str, &str)]) -> Option<(String, String)> {
+    // `Ada Lovelace <ada@example.com> 1700000000 +0000`
+    let line = git_with(dir, &["var", "GIT_AUTHOR_IDENT"], env).ok()?;
+    let (name, rest) = line.rsplit_once('<')?;
+    let (email, _) = rest.split_once('>')?;
+    Some((name.trim().to_owned(), email.to_owned()))
+}
+
+/// Makes a repository of the folder `dir`, with the first branch that the person's git gives one.
+pub fn init(dir: &Path) -> Result<(), String> {
+    if in_repo(dir) {
+        return Err("The folder is in a git repository already.".into());
+    }
+    git(dir, &["init", "--quiet"]).map(drop)
 }
 
 /// git's own words for a missing identity (English), should a commit refuse after [`knows_identity`] passed.
@@ -1490,7 +1622,7 @@ pub fn set_identity(name: &str, email: &str) -> Result<(), String> {
     set_identity_with(name, email, &[])
 }
 
-fn set_identity_with(name: &str, email: &str, env: &[(&str, &str)]) -> Result<(), String> {
+pub(crate) fn set_identity_with(name: &str, email: &str, env: &[(&str, &str)]) -> Result<(), String> {
     let (name, email) = (name.trim(), email.trim());
     if name.is_empty() || name.contains(['\n', '\r']) {
         return Err("Enter your name.".into());
@@ -2664,6 +2796,7 @@ mod tests {
     fn a_saved_identity_lets_the_next_commit_through() {
         let (root, repo) = empty_repo("set-identity");
         let env = no_identity_env(&root);
+        assert_eq!(identity_with(&repo, &pairs(&env)), None);
         std::fs::write(repo.join("a.txt"), "a").unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(
             set_identity_with(" ", "a@b.c", &pairs(&env)).err().as_deref(),
@@ -2675,6 +2808,10 @@ mod tests {
         assert!(
             saved.contains("Ada Lovelace") && saved.contains("ada@example.com"),
             "{saved}"
+        );
+        assert_eq!(
+            identity_with(&repo, &pairs(&env)),
+            Some(("Ada Lovelace".into(), "ada@example.com".into()))
         );
         assert_eq!(commit_all_with(&repo, "add a", &pairs(&env)), Ok(true));
         let author = git(&repo, &["log", "-1", "--format=%an <%ae>"]).unwrap_or_default();
@@ -3238,7 +3375,9 @@ esac"#
             git(&clone, args).unwrap_or_else(|e| panic!("{e}"));
         }
 
-        let mut plan = revert_plan(&root, target).unwrap_or_else(|e| panic!("{e}"));
+        let now = snapshot(&root).unwrap_or_else(|e| panic!("{e}"));
+        let steps = revert_steps(&root, &now, target).unwrap_or_else(|e| panic!("{e}"));
+        let mut plan: Vec<_> = steps.into_iter().map(|step| (step.path, step.kept)).collect();
         plan.sort();
         let expected: Vec<(String, bool)> = vec![
             ("a.txt".into(), true),
@@ -3258,7 +3397,8 @@ esac"#
         // Ignored files are not the session's to revert; the person's staging stays as it was.
         assert_eq!(read("secret").as_deref(), Some("token\n"));
         assert_eq!(run(&["diff", "--cached", "--name-only"]), "a.txt");
-        assert!(revert_plan(&root, target).unwrap_or_else(|e| panic!("{e}")).is_empty());
+        let now = snapshot(&root).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(revert_steps(&root, &now, target), Ok(vec![]));
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -3289,7 +3429,9 @@ esac"#
         write("out/target/debug/next.o", "object\n");
         std::fs::write(root.join("big.bin"), "small\n").unwrap_or_else(|e| panic!("{e}"));
         write("made.txt", "new\n");
-        let mut plan = revert_plan(&root, target).unwrap_or_else(|e| panic!("{e}"));
+        let now = snapshot(&root).unwrap_or_else(|e| panic!("{e}"));
+        let steps = revert_steps(&root, &now, target).unwrap_or_else(|e| panic!("{e}"));
+        let mut plan: Vec<_> = steps.into_iter().map(|step| (step.path, step.kept)).collect();
         plan.sort();
         assert_eq!(plan, [("made.txt".to_string(), false)]);
         revert_files(&root, target).unwrap_or_else(|e| panic!("{e}"));

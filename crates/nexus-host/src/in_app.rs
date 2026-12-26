@@ -43,6 +43,7 @@ impl InApp {
         match emit {
             Emit::Event(event) => self.moved(Moved::Session(event.thread_id.clone())),
             Emit::Thread(thread) => self.moved(Moved::Session(thread.id.clone())),
+            Emit::Projects(_) => self.moved(Moved::Projects),
             _ => {}
         }
     }

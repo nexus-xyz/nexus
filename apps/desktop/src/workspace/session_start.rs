@@ -8,6 +8,7 @@ use gpui_kit::*;
 use nexus_desktop_code_view::action_card::MISSED;
 use nexus_desktop_code_view::start_card::{RunsOn, StartAnswer};
 use nexus_desktop_new_session::chips::where_chip;
+use nexus_workbench::hidden_chars::show_hidden;
 use nexus_workbench::session_choice::{Preference, StartChoice, StartPlace};
 
 use super::action_card::ActionTarget;
@@ -69,6 +70,12 @@ fn close_menus(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
         cx.notify();
     }
 }
+/// What the card says of `choice`: its title and its prompt, hidden characters written out.
+pub(super) fn words(choice: &StartChoice) -> (String, String) {
+    let shown = |text: &str| show_hidden(text).into_owned();
+    (shown(&choice.title), shown(&choice.prompt))
+}
+
 impl Workspace {
     pub(super) fn prepare_cards(&mut self) {
         let (start, action) = self
@@ -277,6 +284,18 @@ impl Workspace {
                 }),
             )
         };
+        let aimed_answer = |name: &str, button, answer: StartAnswer| {
+            let target = target.clone();
+            state.answer.bind_aimed(
+                name,
+                button,
+                cx.listener(move |this, _, _, cx| {
+                    if !sending {
+                        this.answer_session_start(&target, answer, cx);
+                    }
+                }),
+            )
+        };
         let mark = |icon: Lucide| {
             Icon::new(icon)
                 .size(px(14.))
@@ -371,7 +390,7 @@ impl Workspace {
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .child(shown.line.clone()),
+                        .child(show_hidden(&shown.line).into_owned()),
                 )
                 .into_any_element()
         });
@@ -445,6 +464,7 @@ impl Workspace {
             ));
         }
         let key = target.clone();
+        let (title, prompt) = words(choice);
         let mode = MODES
             .iter()
             .find(|(m, _, _)| *m == choice.permission_mode)
@@ -490,16 +510,19 @@ impl Workspace {
                             .on_click(cx.listener(move |this, _, _, cx| this.dismiss_session_start(&target, cx)))
                     }),
             )
-            .child(div().font_weight(FontWeight::MEDIUM).child(choice.title.clone()))
+            .child(div().font_weight(FontWeight::MEDIUM).child(title))
             .child(div().text_color(palette.muted).child(format!(
                 "{}{} · {} · {mode}",
                 agent_name(choice.agent),
                 choice.payer().map(|payer| format!(" on {payer}")).unwrap_or_default(),
-                choice.model.as_deref().unwrap_or("Default model")
+                show_hidden(choice.model.as_deref().unwrap_or("Default model"))
             )))
             .child(match runs_on_row {
                 Some(row) => row,
-                None => div().text_color(palette.muted).child(choice.place()).into_any_element(),
+                None => div()
+                    .text_color(palette.muted)
+                    .child(show_hidden(&choice.place()).into_owned())
+                    .into_any_element(),
             })
             .child(
                 answer_button("start-details", "Task details", false, !sending, palette).on_click(cx.listener(
@@ -517,7 +540,7 @@ impl Workspace {
                         .id("start-prompt")
                         .max_h(px(180.))
                         .overflow_y_scroll()
-                        .child(choice.prompt.clone()),
+                        .child(prompt),
                 )
             })
             .child(
@@ -573,11 +596,14 @@ impl Workspace {
                 h_flex()
                     .gap(px(8.))
                     .justify_end()
-                    .child(answer(
-                        answer_button("start-here", "Do it here  Esc", false, !sending, palette),
+                    .child(aimed_answer(
+                        "start-here",
+                        answer_button("start-here", "Do it here  Esc", false, !sending, palette)
+                            .debug_selector(|| "start-here".into()),
                         StartAnswer::Here,
                     ))
-                    .child(answer(
+                    .child(aimed_answer(
+                        "start-new",
                         answer_button(
                             "start-new",
                             if sending {

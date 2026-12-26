@@ -8,7 +8,7 @@
     {"send": {"hello": {"protocol": 2, "token": "$var:token", "client": {"name": "conformance", "version": "1"}}}},
     {"expect": {"hello": {"protocol": 2}}},
     {"send": {"id": 1, "call": "startFromSession", "args": {"session": "cs_a", "start": {"kind": "sideChat"}, "idempotencyKey": "k-1"}}},
-    {"expect": {"id": 1, "ok": {"row": {"id": "$save:side", "kind": "code", "agent": "claude", "parent": null, "archived": false}}}},
+    {"expect": {"id": 1, "ok": {"row": {"id": "$save:side", "kind": "code", "agent": "claude", "parent": null, "forkOf": "$absent", "archived": false}}}},
     {"send": {"id": 2, "call": "finishSession", "args": {"session": "cs_a", "how": "close", "idempotencyKey": "k-2"}}},
     {"expect": {"id": 2, "error": {"code": "invalid_request"}}},
     {"send": {"id": 3, "call": "finishSession", "args": {"session": "$var:side", "how": "later", "idempotencyKey": "k-3"}}},

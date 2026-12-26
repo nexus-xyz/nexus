@@ -20,6 +20,7 @@ Nexus adds Linux notification regression tests. Every other change has a comment
   text with 700, which looks heavy beside 400, and has no setting for it. The terminal sets its own weight.
 - `gpui/src/svg_renderer.rs`: `SvgSize::Contain` centers artwork in a device-pixel box and preserves its aspect ratio.
   `colored_mark` in `apps/desktop/src/workspace/logo.rs` uses it to draw marks at the window's scale.
+  An SVG draws only what it carries: an `<image>` that names a file or a network path reads nothing.
 - `gpui_platform_apple/src/text_system.rs`: query CoreText's family names directly, and start the first query before AppKit
   finishes launching. Later queries still see installed fonts and fonts registered in memory.
 - `gpui_platform_apple/src/text_system.rs`: glyphs draw without CoreGraphics font smoothing. Smoothing thickens strokes by

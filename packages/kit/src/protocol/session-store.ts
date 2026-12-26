@@ -9,7 +9,7 @@ import type { SessionPush, WatchItem } from "./client";
 import { Partials, type Partial } from "./store/partials";
 import { promptOf } from "./store/prompts";
 import { Turns, type TurnSpan } from "./store/turns";
-import type { Delta, ErrorObject, OpenPrompt, QueuedMessage, Seq, SessionAction, SessionLive, SessionRequest, SessionRequests, StoredEvent, Turn } from "./types";
+import type { Delta, ErrorObject, FirstMessage, OpenPrompt, QueuedMessage, Seq, SessionAction, SessionLive, SessionRequest, SessionRequests, StoredEvent, Turn } from "./types";
 
 export { AccountList, SessionList } from "./store/lists";
 export type { Partial } from "./store/partials";
@@ -35,6 +35,7 @@ export class SessionStore {
   #queue?: readonly QueuedMessage[];
   #requests?: readonly SessionRequest[];
   #actions: readonly SessionAction[] = [];
+  #firstMessage?: FirstMessage;
   #phase: Phase = { kind: "catchingUp" };
 
   /** The last `seq` before the store's first event. */
@@ -93,6 +94,11 @@ export class SessionStore {
     return this.#actions;
   }
 
+  /** The message that the session starts with, until its first event is here. Undefined also when the server does not say. */
+  get firstMessage(): FirstMessage | undefined {
+    return this.#events.length === 0 ? this.#firstMessage : undefined;
+  }
+
   get phase(): Phase {
     return this.#phase;
   }
@@ -129,6 +135,7 @@ export class SessionStore {
     this.#queue = undefined;
     this.#requests = undefined;
     this.#actions = [];
+    this.#firstMessage = undefined;
     this.#phase = { kind: "catchingUp" };
   }
 
@@ -174,13 +181,14 @@ export class SessionStore {
     return applied;
   }
 
-  #live({ partials, prompts, turn, queue, requests, actions }: SessionLive): Applied {
+  #live({ partials, prompts, turn, queue, requests, actions, firstMessage }: SessionLive): Applied {
     this.#partials.replace(partials);
     this.#prompts = prompts;
     this.#turns.current = turn ?? undefined;
     this.#queue = queue ?? undefined;
     this.#requests = requests ?? undefined;
     this.#actions = actions ?? [];
+    this.#firstMessage = firstMessage ?? undefined;
     this.#phase = { kind: "live" };
     return "changed";
   }

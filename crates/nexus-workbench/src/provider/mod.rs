@@ -130,6 +130,8 @@ pub struct SessionFacts {
     /// The person turned usage data on (`nexus_desktop_core::usage`): only then is the plan tier sent.
     pub usage_data: bool,
     pub session_key_policy: crate::agent_launch::SessionKeyPolicy,
+    /// How long each Gateway call may take ([`crate::agent_launch::reach::wait_for`]).
+    pub limit: Option<std::time::Duration>,
 }
 
 /// A launch after [`Provider::prepare`]. `args` already carry the model it chose.
@@ -306,7 +308,7 @@ pub(crate) async fn open_gateway_session(
         &gateway.session,
     )
     .await
-    .map_err(ProviderError::Refused)?;
+    .map_err(|error| ProviderError::Refused(error.into()))?;
     Ok(Prepared::Gateway {
         session_id: opened.session_id,
         model: opened.model,
