@@ -15,6 +15,7 @@
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::Value;
 
@@ -104,6 +105,8 @@ pub(crate) struct Owned {
     first_inputs: Mutex<HashMap<String, String>>,
     /// Nexus's notices to a session since its last input, for the next one ([`Workbench::hold_notice`]).
     notices: Mutex<HashMap<String, Vec<String>>>,
+    /// Gateway's own stream spoke to this host since it started ([`Workbench::gateway_joined`]).
+    joined: AtomicBool,
 }
 
 impl Owned {
@@ -143,8 +146,27 @@ impl Workbench {
     }
 
     /// Whether Gateway owns session `thread_id`.
-    pub(crate) fn gateway_owned(&self, thread_id: &str) -> bool {
+    pub fn gateway_owned(&self, thread_id: &str) -> bool {
         self.inner.gateway.threads().contains(thread_id)
+    }
+
+    /// Whether a bot's conversation lives on this host: a Gateway-owned session that Gateway has not fenced. It holds
+    /// the host against a replacement even between turns ([`Workbench::reserve`]): Gateway checks the host it speaks
+    /// to, and another host would end the conversation.
+    pub(crate) fn holds_a_conversation(&self) -> bool {
+        let threads = self.inner.gateway.threads().clone();
+        threads.iter().any(|thread| !self.fenced(thread))
+    }
+
+    /// Gateway's own stream joined this host: its hello, or any call from it. Only Gateway opens that stream, and only
+    /// to a machine it made for a bot, so from now on only Gateway replaces this host ([`Workbench::reserve_from`]).
+    pub fn join_gateway(&self) {
+        self.inner.gateway.joined.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether Gateway's own stream joined this host since it started ([`Workbench::join_gateway`]).
+    pub fn gateway_joined(&self) -> bool {
+        self.inner.gateway.joined.load(Ordering::SeqCst)
     }
 
     /// Whether Gateway fenced its session `thread_id`.
@@ -173,7 +195,11 @@ impl Workbench {
 
     /// Refuses call `call` from `origin` when it changes a session Gateway owns (module doc).
     pub fn admit_call(&self, origin: Origin, call: &str, args: &Value) -> Result<()> {
-        if origin == Origin::Gateway || OPEN.contains(&call) {
+        if origin == Origin::Gateway {
+            self.join_gateway();
+            return Ok(());
+        }
+        if OPEN.contains(&call) {
             return Ok(());
         }
         let threads = self.inner.gateway.threads();
@@ -468,24 +494,52 @@ impl Workbench {
         if self.fenced(thread_id) {
             return Err(crate::turn_control::FENCED_REFUSAL.into());
         }
-        let store = self.store();
+        let open = |input: &str| self.input_open(thread_id, input);
         let mut tokens = lock(&self.inner.gateway.tokens.tokens);
         let held = tokens.entry(thread_id.to_string()).or_default();
-        held.retain(|input, _| {
-            store
-                .receipt(thread_id, input)
-                .ok()
-                .flatten()
-                .is_none_or(|receipt| matches!(receipt.state, ReceiptState::Queued | ReceiptState::Started))
-        });
+        held.retain(|input, _| open(input));
         held.insert(message_id.to_string(), token.to_string());
+        drop(tokens);
+        // The calls of an ended input can never match again (`matching_call` reads the turn under way only).
+        lock(&self.inner.gateway.tokens.lent).retain(|(thread, input, _)| thread != thread_id || open(input));
         Ok(())
+    }
+
+    /// Whether a token is held for input `message_id` of session `thread_id`.
+    pub(crate) fn has_turn_token(&self, thread_id: &str, message_id: &str) -> bool {
+        lock(&self.inner.gateway.tokens.tokens)
+            .get(thread_id)
+            .is_some_and(|held| held.contains_key(message_id))
+    }
+
+    /// Whether input `input` of session `thread_id` is not over yet: queued, started, or not logged yet.
+    fn input_open(&self, thread_id: &str, input: &str) -> bool {
+        self.store()
+            .receipt(thread_id, input)
+            .ok()
+            .flatten()
+            .is_none_or(|receipt| matches!(receipt.state, ReceiptState::Queued | ReceiptState::Started))
+    }
+
+    /// Whether `token` still serves a turn of session `thread_id`: held for an input that has not ended, in a session
+    /// Gateway owns that is not fenced. The host asks before each Gateway request it makes with a lent token, so a
+    /// call that outlives its turn, a fence or the session sends no more.
+    pub fn holds_turn_token(&self, thread_id: &str, token: &str) -> bool {
+        if !self.gateway_owned(thread_id) || self.fenced(thread_id) {
+            return false;
+        }
+        let input = lock(&self.inner.gateway.tokens.tokens).get(thread_id).and_then(|held| {
+            held.iter()
+                .find(|(_, held)| held.as_str() == token)
+                .map(|(input, _)| input.clone())
+        });
+        input.is_some_and(|input| self.input_open(thread_id, &input))
     }
 
     /// The session is gone, or fenced: its tokens go.
     pub(crate) fn forget_turn_tokens(&self, thread_id: &str) {
         lock(&self.inner.gateway.tokens.tokens).remove(thread_id);
-        lock(&self.inner.gateway.tokens.lent).retain(|(thread, _)| thread != thread_id);
+        lock(&self.inner.gateway.tokens.lent).retain(|(thread, ..)| thread != thread_id);
     }
 
     /// The token for a Gateway call that the host's tool `tool` of MCP server `server` makes for session `thread_id`
@@ -545,13 +599,13 @@ impl Workbench {
         let mut lent = lock(&self.inner.gateway.tokens.lent);
         let lent_here: HashSet<String> = lent
             .iter()
-            .filter(|(thread, _)| thread == thread_id)
-            .map(|(_, id)| id.clone())
+            .filter(|(thread, ..)| thread == thread_id)
+            .map(|(.., id)| id.clone())
             .collect();
         let Some(tool_id) = matching_call(&events, &turn_id, name, args, &lent_here) else {
             return Ok(None);
         };
-        lent.insert((thread_id.to_string(), tool_id));
+        lent.insert((thread_id.to_string(), receipt.message_id.clone(), tool_id));
         Ok(Some(receipt.message_id))
     }
 }

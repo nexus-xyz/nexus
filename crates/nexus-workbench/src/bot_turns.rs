@@ -26,6 +26,11 @@ use crate::{Result, Workbench, now_ms};
 /// `owner` of a session whose inputs only Gateway sends.
 pub const OWNER_GATEWAY: &str = "gateway";
 
+/// The hello's feature for a host that runs Gateway's sessions one turn per input: receipts, the turn-scoped stop and
+/// fence, and the turn token on the Gateway calls of its own tools. A host advertises it only when its built-in
+/// server's Gateway calls can carry the token (the app tools socket is open).
+pub const FEATURE: &str = "bot-turns";
+
 /// A send of an input the host already cancelled (it was taken back, dropped, or refused before it arrived).
 pub const CANCELLED_REFUSAL: &str = "cancelled: This message was cancelled before it ran, so it is not sent again.";
 
@@ -40,6 +45,8 @@ pub(crate) const NOT_RESUMED: &str = "not_resumed";
 const HALTED: &str = "halted";
 const SPEND: &str = "spend";
 const UNKNOWN: &str = "unknown";
+/// Why an input's turn failed: the agent's sign-in failed, so the bot's owner must sign it in again.
+pub const AGENT_AUTH: &str = "agent_auth";
 
 /// What a turn event says about its input, beyond the event.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -52,6 +59,8 @@ pub(crate) enum TurnHint {
     Start { seq: Option<i64> },
     /// A `TurnEnd` that a host stop cut: the turn may resume.
     Cut,
+    /// A failed `TurnEnd`, the input's last, that failed on the agent's sign-in (`Out::AuthFailed`).
+    AuthFailed,
 }
 
 fn marks(input_id: &str) -> Map<String, Value> {
@@ -150,8 +159,9 @@ pub(crate) fn append(
                     end_marks(&input.message_id, true, None)
                 }
                 Some(input) => {
-                    store.receipt_ended(thread_id, &input.message_id, status_text(*status), None, at)?;
-                    end_marks(&input.message_id, false, None)
+                    let reason = (hint == TurnHint::AuthFailed).then_some(AGENT_AUTH);
+                    store.receipt_ended(thread_id, &input.message_id, status_text(*status), reason, at)?;
+                    end_marks(&input.message_id, false, reason)
                 }
                 None => Map::new(),
             },

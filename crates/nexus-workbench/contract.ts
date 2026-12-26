@@ -1622,7 +1622,13 @@ export interface Commands {
   wb_schedule_webhook: { args: { scheduleId: string; on: boolean }; result: WebhookSecret | null };
   /** Stops the session's running setup script with what it started; its waiting messages then go on to the agent. Nothing when none runs. */
   wb_setup_stop: { args: { threadId: string }; result: null };
-  /** Fails, with nothing started, when `via` is `subscription` and the organization does not allow it. */
+  /**
+   * Fails, with nothing started, when `via` is `subscription` and the organization does not allow it.
+   *
+   * `wb_thread_create_once` takes the same arguments and answers the same `ThreadSummary`. It needs `requestId`: it
+   * fails without one, with nothing started. A retry with the same `requestId` answers the session the first call made.
+   * A session it creates also ends a cloud machine's setup wait.
+   */
   wb_thread_create: {
     args: {
       /**
@@ -1635,6 +1641,8 @@ export interface Commands {
       model: string | null;
       permissionMode: PermissionMode;
       effort: Effort | null;
+      /** Start in fast mode: only for a model with a fast speed. Absent: without it. Gateway sends it for bot runs. */
+      fast?: boolean;
       via: Via;
       /** Configured local provider instance on this computer. */
       provider?: string;
@@ -1656,6 +1664,8 @@ export interface Commands {
       owner?: string;
       /** With `owner`: the first message's id, carried as `inputId` on its `user` row and turn. */
       messageId?: string;
+      /** With `owner` and `messageId`: the first input's turn token (`wb_turn_token`), kept in memory only. */
+      turnToken?: string;
       /** The session's unique name (ThreadSummary.name); absent or null: none. Refused when invalid or taken. */
       name?: string | null;
     };
@@ -2032,8 +2042,8 @@ export interface Commands {
   wb_thread_fence: { args: { threadId: string }; result: null };
   /**
    * In a session Gateway owns: the token input `messageId`'s turn lends to its own tool calls' Gateway calls
-   * (`x-nexus-bot-turn`), in place of any it had: a renewal, the first input's after its create, or a resumed turn's.
-   * Kept in memory only. `wb_send`'s `turnToken` gives it with the input.
+   * (`x-nexus-bot-turn`), in place of any it had: a renewal, or a resumed turn's after a host restart. Kept in memory
+   * only. The create's and `wb_send`'s `turnToken` give it with the input.
    */
   wb_turn_token: { args: { threadId: string; messageId: string; token: string }; result: null };
   /**
@@ -2107,6 +2117,8 @@ export interface Commands {
       permissionMode?: PermissionMode;
       /** An effort level, or "" for the model's default (as `model`). */
       effort?: Effort | "";
+      /** Fast mode on or off: only for a model with a fast speed. Absent: left as it is. */
+      fast?: boolean;
       archived?: boolean;
       /** Whether its agent may start linked sessions. */
       orchestration?: boolean;

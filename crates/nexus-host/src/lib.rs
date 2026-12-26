@@ -46,6 +46,7 @@ pub mod lifetime;
 pub mod local;
 pub mod local_sync;
 pub mod mcp;
+mod mcp_bot_turn;
 pub mod memory_queue;
 #[cfg(target_os = "linux")]
 pub mod one_host;
@@ -643,6 +644,11 @@ pub async fn serve_locked(
                     held.upgrade().map(|browsers| browsers.claims()).unwrap_or_default()
                 }));
                 relay.browse_here(browsers);
+            }
+            // The sessions Gateway owns: their built-in server's Gateway calls carry the turn token, sent by the host.
+            if let Some(relay) = &relay {
+                relay.serve_bot_turns(workbench.clone(), tokio::runtime::Handle::current());
+                features.push(nexus_workbench::bot_turns::FEATURE.into());
             }
             // The app's service runs what needs no app itself while none is connected.
             if local.is_some()
