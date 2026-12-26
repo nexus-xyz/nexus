@@ -23,6 +23,7 @@
 //! the hold (`queued_turns`), and the log does not: in a log from before that, no kept message counts as held so.
 
 use std::collections::HashSet;
+use std::sync::Mutex;
 use std::time::Instant;
 
 use nexus_task::SpawnBoxed;
@@ -523,12 +524,20 @@ impl Workbench {
     }
 
     fn kept_words(&self) -> std::sync::MutexGuard<'_, KeptWords> {
-        self.inner.kept_words.lock().unwrap_or_else(|p| p.into_inner())
+        self.inner.kept_line.words.lock().unwrap_or_else(|p| p.into_inner())
     }
 }
 
 /// What the agent reads for each kept message, by session and message.
-pub(crate) type KeptWords = std::collections::HashMap<(String, i64), Say>;
+type KeptWords = std::collections::HashMap<(String, i64), Say>;
+
+/// The messages that wait outside a run, for all sessions.
+#[derive(Default)]
+pub(crate) struct KeptLine {
+    words: Mutex<KeptWords>,
+    /// What waits for an agent on a new login ([`next_login_line`]).
+    pub(crate) next_login: Mutex<next_login_line::Line>,
+}
 
 /// A queued message whose turn began, and which still waits for the last turn's checkpoint, waits in the line again:
 /// the agent has nothing of it. Answers its turn's id.

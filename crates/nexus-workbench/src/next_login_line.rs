@@ -35,7 +35,8 @@ pub(crate) struct Line(HashMap<String, Between>);
 fn between<T>(wb: &Workbench, change: impl FnOnce(&mut HashMap<String, Between>) -> T) -> T {
     let mut line = wb
         .inner
-        .next_login_line
+        .kept_line
+        .next_login
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let answer = change(&mut line.0);

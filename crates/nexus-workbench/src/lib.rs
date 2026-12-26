@@ -1859,10 +1859,8 @@ struct Inner {
     /// Whether agy offers its `auto` mode on this computer's sign-in, as its last run said ([`Out::AutoOffered`]);
     /// None until a run says. agy's arguments depend on it ([`harness::antigravity::args`]).
     agy_auto: Mutex<HashMap<Option<String>, bool>>,
-    /// What the agent reads for each message that waits outside a run ([`kept_line`]).
-    kept_words: Mutex<kept_line::KeptWords>,
-    /// What waits for an agent on a new login ([`next_login_line`]).
-    next_login_line: Mutex<next_login_line::Line>,
+    /// The messages that wait outside a run ([`kept_line`]).
+    kept_line: kept_line::KeptLine,
 }
 
 /// Protect session preparation, setup scripts, and messages before they register a live agent. Each one is a
@@ -2722,8 +2720,7 @@ impl Workbench {
                 hooks: Mutex::new(None),
                 first_action: Mutex::default(),
                 agy_auto: Mutex::default(),
-                kept_words: Mutex::default(),
-                next_login_line: Mutex::default(),
+                kept_line: kept_line::KeptLine::default(),
             }),
         };
         // A shared-terminal command that starts or ends changes what its session left running: show it again.
