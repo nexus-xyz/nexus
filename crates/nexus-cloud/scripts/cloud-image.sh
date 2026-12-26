@@ -107,7 +107,7 @@ printf 'Authorization: Bearer %s\n' "$BOAT_API_KEY" > "$auth"
 api() {
   method="$1"; path="$2"; body="${3:-}"
   out="$(mktemp)"
-  set -- -sS -m 120 -o "$out" -w '%{http_code}' -X "$method" -H "@$auth" \
+  set -- -sS -m "${limit:-120}" -o "$out" -w '%{http_code}' -X "$method" -H "@$auth" \
     -H 'Accept: application/json'
   [ -z "${BOAT_ORG:-}" ] || set -- "$@" -H "X-Boat-Org: $BOAT_ORG"
   [ -z "${confirm:-}" ] || set -- "$@" -H "X-Ascii-Confirm-Delete: $confirm"
@@ -158,9 +158,15 @@ snapshot_ready() {
   esac
 }
 
-# run_on_builder COMMAND [SECONDS]: the command on the builder; prints its output, fails on a non-zero exit.
+# run_on_builder COMMAND [SECONDS]: the command on the builder; prints its output, fails on a non-zero exit. The request
+# lasts as long as the command, so curl waits a little longer than the command may take. No command may run past the
+# whole build's limit: the script must still be there to delete the builder.
 run_on_builder() {
-  answer="$(api POST "/sandboxes/$builder/commands" "$(jq -n --arg c "$1" --argjson t "${2:-60}" '{command: $c, timeoutSeconds: $t}')")" || return 1
+  seconds="${2:-60}"
+  left=$(( deadline_s - $(date +%s) + started_at ))
+  [ "$left" -gt 0 ] || fail "past the ${deadline_s}s limit for the whole build"
+  [ "$seconds" -le "$left" ] || seconds="$left"
+  answer="$(limit=$((seconds + 30)) && api POST "/sandboxes/$builder/commands" "$(jq -n --arg c "$1" --argjson t "$seconds" '{command: $c, timeoutSeconds: $t}')")" || return 1
   printf '%s\n' "$answer" | jq -r '.stdout, .stderr' >&2
   [ "$(printf '%s' "$answer" | jq -r '.exitCode')" = 0 ] && [ "$(printf '%s' "$answer" | jq -r '.timedOut')" != true ]
 }

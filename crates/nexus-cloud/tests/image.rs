@@ -463,6 +463,48 @@ async fn the_api_key_and_the_upload_url_never_reach_curls_command_line() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn curl_waits_longer_than_the_command_it_asked_for() {
+    let dir = Scratch::new("image-limit");
+    let (fake, _home) = boat(dir.path()).await;
+    let host = host_file(dir.path());
+    let (path, log) = logging_curl(dir.path());
+    let output = build_with(&fake, &host, "0.1.0-internal.1", &[("PATH", &path)]).await;
+    assert!(output.status.success(), "{}", text(&output));
+    let argv = std::fs::read_to_string(&log).unwrap_or_default();
+    let mut stages = 0;
+    for call in argv
+        .split("-sS -m ")
+        .filter(|c| c.contains("/commands") && c.contains("timeoutSeconds"))
+    {
+        let limit: u64 = call
+            .split(' ')
+            .next()
+            .and_then(|n| n.parse().ok())
+            .unwrap_or_else(|| panic!("no limit: {call}"));
+        let asked: u64 = call
+            .split("\"timeoutSeconds\": ")
+            .nth(1)
+            .and_then(|rest| rest.split(|c: char| !c.is_ascii_digit()).next())
+            .and_then(|n| n.parse().ok())
+            .unwrap_or_else(|| panic!("no timeoutSeconds: {call}"));
+        assert!(limit > asked, "curl gives up after {limit}s on a command of {asked}s");
+        stages += usize::from(asked == 600);
+    }
+    assert_eq!(stages, 5, "every install stage may take ten minutes: {argv}");
+
+    // Near the whole build's limit a stage gets only what is left, so the script outlives it and deletes the builder.
+    let more = [("PATH", path.as_str()), ("CLOUD_IMAGE_DEADLINE_S", "300")];
+    let output = build_with(&fake, &host, "0.1.0-internal.2", &more).await;
+    assert!(output.status.success(), "{}", text(&output));
+    let argv = std::fs::read_to_string(&log).unwrap_or_default();
+    assert_eq!(
+        argv.matches("\"timeoutSeconds\": 600").count(),
+        5,
+        "only the first build's"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_quote_in_a_value_stays_inside_it_on_the_builder() {
     let dir = Scratch::new("image-quote");
     let (fake, home) = boat(dir.path()).await;
