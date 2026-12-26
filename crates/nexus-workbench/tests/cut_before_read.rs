@@ -231,3 +231,35 @@ async fn a_message_nobody_can_tell_about_waits_for_the_person() {
         cut.end(again).await;
     }
 }
+
+/// An input that Gateway sent is one turn for Gateway, also when the agent never read it before the stop.
+#[tokio::test]
+async fn an_input_of_gateway_the_agent_never_read_keeps_its_id() {
+    for end in [End::Death, End::Stop] {
+        let mut cut = Cut::new(SessionAgent::Codex, At::Input, "hello").await;
+        let id = cut.id.clone();
+        cut.s
+            .wait_for_event(&id, |events| turn_ends(events) == [TurnStatus::Completed])
+            .await;
+        cut.s.workbench.set_gateway_owner(&id).expect("owner");
+        let sent = cut
+            .s
+            .workbench
+            .send_message_once(&id, "gated input", vec![], "", false, Some("m_1"));
+        sent.await.expect("send");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let again = cut.restart(end).await;
+        rests(&again, &id, 3).await;
+        let input = again.input_status(&id, "m_1", false).expect("status");
+        assert_eq!(
+            (
+                input["state"].as_str(),
+                input["status"].as_str(),
+                cut.read("gated input")
+            ),
+            (Some("ended"), Some("completed"), [0, 1]),
+            "{end:?}: {input}"
+        );
+        cut.end(again).await;
+    }
+}

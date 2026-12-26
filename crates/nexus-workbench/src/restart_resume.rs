@@ -23,6 +23,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
+use crate::bot_turns::NOT_RESUMED;
 use crate::event::notice::legacy;
 use crate::event::{Cut, Decision, NoticeKind, Resumed, StoredEvent, ThreadStatus, TurnStatus, WbEvent};
 use crate::store::ThreadRecord;
@@ -293,6 +294,9 @@ impl Workbench {
         }
         // The wake-ups an update kept come in this run (`wake::kept`).
         crate::wake::kept::follow_all(self);
+        // A Gateway-owned session's cut turn in another scope waits for that scope's pass, until it is too old to
+        // resume: then it gets its input's last end (`bot_turns`).
+        self.settle_stale_cut_turns(RESUME_WITHIN);
     }
 
     /// The person of the sign-in `identity` is known: what waited for them goes on, once per sign-in, and not while the
@@ -391,6 +395,7 @@ impl Workbench {
                 HashMap::new()
             }
         };
+        let bot_cut: HashSet<String> = self.cut_receipts().into_iter().map(|(id, _)| id).collect();
         let threads = match self.reader().threads(scope) {
             Ok(threads) => threads,
             Err(error) => {
@@ -400,8 +405,14 @@ impl Workbench {
         };
         let now = now_ms();
         let mut cut = Vec::new();
+        // This scope's Gateway-owned sessions whose cut turn does not resume. Each gets its input's last end
+        // (`bot_turns`); one that resumes is taken over by the resumed turn.
+        let mut unresumed = HashSet::new();
         for record in threads {
             let id = record.summary.id.clone();
+            if bot_cut.contains(&id) {
+                unresumed.insert(id.clone());
+            }
             let owed = owed.remove(&id).unwrap_or_default();
             let may_cut = resumes && may_be_cut(&record, now);
             let events = if may_cut || !owed.is_empty() {
@@ -417,53 +428,66 @@ impl Workbench {
             };
             let mut owed: Vec<i64> = still_owed(&events, &owed).into_iter().map(|(seq, _)| seq).collect();
             let untaken = untaken::after_stop(self, &record, &events, &owed);
-            owed.extend(untaken.lost.iter().chain(&untaken.unsure));
-            owed.sort_unstable();
+            let sure = untaken.opener.is_none_or(|seq| !untaken.unsure.contains(&seq));
+            let work = newest_work(&events)
+                .filter(|_| may_cut && sure && should_resume(&events, crate::linked::Halt::of(&record).is_some(), now));
             if untaken.unwritten
                 && let Err(error) = self.change_at(&id, false, |record| record.native_started = false)
             {
                 eprintln!("nexus-workbench: {id}: {error}");
             }
-            // One that nobody can tell about goes only when the person says so.
-            let hold = |seq: &i64| self.hold_message(&id, *seq, true).map(drop);
-            let kept = self.keep(&id, &owed);
-            if let Err(error) = kept.and_then(|()| untaken.unsure.iter().try_for_each(hold)) {
+            // Only Gateway sends a bot's conversation its inputs, so none waits for the person: one that no resumed
+            // turn takes ends now, dropped (`bot_turns`), and Gateway hears it.
+            let gateway_owned = crate::bot_turns::owned(&self.store(), &id).unwrap_or(false);
+            let kept = if work.is_none() && gateway_owned {
+                self.drop_owed(&id, &owed).map(drop)
+            } else {
+                // One that nobody can tell about goes only when the person says so.
+                let unsure: &[i64] = if gateway_owned { &[] } else { &untaken.unsure };
+                owed.extend(untaken.lost.iter().chain(unsure));
+                owed.sort_unstable();
+                let hold = |seq: &i64| self.hold_message(&id, *seq, true).map(drop);
+                self.keep(&id, &owed).and_then(|()| unsure.iter().try_for_each(hold))
+            };
+            if let Err(error) = kept {
                 eprintln!("nexus-workbench: {id}: {error}");
             }
-            if may_cut
-                && untaken.opener.is_none_or(|seq| !untaken.unsure.contains(&seq))
-                && should_resume(&events, crate::linked::Halt::of(&record).is_some(), now)
-                && let Some(work) = newest_work(&events)
-            {
+            if let Some(work) = work {
+                unresumed.remove(&id);
                 let message = untaken.opener;
                 cut.push(CutTurn { id, work, message });
             }
+        }
+        for id in unresumed {
+            self.settle_cut(&id, NOT_RESUMED);
         }
         cut
     }
 
     /// Resumes `turn`, unless the person worked in its session since it was found, or it is too old by now.
+    /// A Gateway-owned session's cut turn that does not resume gets its input's last end (`bot_turns`).
     fn resume_cut_turn(&self, turn: CutTurn, going_on: GoingOn) {
         let CutTurn { id, work, message } = turn;
         let now = now_ms();
+        let not_resumed = || self.settle_cut(&id, NOT_RESUMED);
         let (Ok(record), Ok(events)) = (self.record(&id), self.reader().events_after(&id, 0)) else {
-            return;
+            return not_resumed();
         };
         let halted = crate::linked::Halt::of(&record).is_some();
         if !may_be_cut(&record, now) || newest_work(&events) != Some(work) || !should_resume(&events, halted, now) {
-            return;
+            return not_resumed();
         }
         // Taken now, not in the task: the host's first status and heartbeat already count the resume as work. Held
         // until the send returns, when the turn's own hold counts it.
         let Ok(starting) = UpdateActivity::begin(self) else {
-            return;
+            return not_resumed();
         };
         // Logged now, before the send waits: a resume after an update sees it at once (`resume_after_update`).
         let notice = match self.append(&id, resume_notice(&events)) {
             Ok(notice) => notice.seq,
             Err(error) => {
                 eprintln!("nexus-workbench: {id}: {error}");
-                return;
+                return not_resumed();
             }
         };
         let this = self.clone();
@@ -474,6 +498,7 @@ impl Workbench {
             };
             if let Err(error) = sent {
                 eprintln!("nexus-workbench: {id}: the cut turn could not resume: {error}");
+                this.settle_cut(&id, NOT_RESUMED);
                 let _ = this.append(
                     &id,
                     WbEvent::Error {
@@ -531,7 +556,11 @@ impl Workbench {
             };
             // A message the person sent as the agent died starts a run of its own, and that run resumes the
             // conversation: no Continue then.
-            if halted(&this) || this.live(&id).is_some_and(|live| !live.state().done) {
+            if halted(&this) {
+                this.settle_cut(&id, NOT_RESUMED);
+                return;
+            }
+            if this.live(&id).is_some_and(|live| !live.state().done) {
                 return;
             }
             let sent = match this.continue_by_nexus(&id, ByNexus::Logged(notice)).await {
@@ -547,6 +576,7 @@ impl Workbench {
             }
             if let Err(error) = sent {
                 eprintln!("nexus-workbench: {id}: the crashed turn could not resume: {error}");
+                this.settle_cut(&id, NOT_RESUMED);
                 let shown = this.append(
                     &id,
                     WbEvent::Error {
