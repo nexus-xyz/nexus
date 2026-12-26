@@ -4380,7 +4380,9 @@ async fn a_second_restart_while_launching_adds_no_extra_notice() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn two_restarts_at_the_same_moment_add_one_notice() {
     let s = setup("restart-race");
-    let (id, _) = busy_with_queue(&s, &[]).await;
+    // It works on until it is killed, so it still runs when the second press comes, also when a busy machine lets that
+    // thread go late. After its end, a Restart says so again.
+    let (id, _) = start_with_queue(&s, "slow stubborn hold-after-eof", &[]).await;
     let barrier = Arc::new(std::sync::Barrier::new(2));
     let both: Vec<_> = (0..2)
         .map(|_| {
