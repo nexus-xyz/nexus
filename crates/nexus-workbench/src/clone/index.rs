@@ -56,20 +56,27 @@ pub(super) fn has_only_paths_git_takes(dest: &Path, path: &str) -> bool {
     let Ok(git_dir) = std::path::absolute(dest.join(".git")) else {
         return false;
     };
-    let mut indexes = vec![git_dir.join("index")];
+    // Each index is read from its own git folder, which can hold a part of it.
+    let mut folders = vec![git_dir.clone()];
     if let Ok(worktrees) = std::fs::read_dir(git_dir.join("worktrees")) {
-        indexes.extend(worktrees.flatten().map(|entry| entry.path().join("index")));
+        folders.extend(worktrees.flatten().map(|entry| entry.path()));
     }
-    indexes
+    folders
         .iter()
+        .map(|folder| (folder, folder.join("index")))
         // A clone with nothing in it has none.
-        .filter(|index| std::fs::symlink_metadata(index).is_ok())
-        .all(|index| {
+        .filter(|(_, index)| std::fs::symlink_metadata(index).is_ok())
+        .all(|(folder, index)| {
             let same = || {
                 let scratch = Scratch::new()?;
                 let new = scratch.0.join("index");
                 let list = ["ls-files", "--stage"];
-                let entries = say(dest, path, &list, &[("GIT_INDEX_FILE", index)], None)?;
+                let own = [
+                    ("GIT_DIR", folder.as_path()),
+                    ("GIT_COMMON_DIR", &git_dir),
+                    ("GIT_INDEX_FILE", &index),
+                ];
+                let entries = say(dest, path, &list, &own, None)?;
                 let taken = [("GIT_INDEX_FILE", new.as_path())];
                 let add = ["update-index", "--index-info"];
                 say(dest, path, &add, &taken, Some(entries.clone()))?;
@@ -86,10 +93,11 @@ pub(super) fn has_only_paths_git_takes(dest: &Path, path: &str) -> bool {
 /// The files of `dest` that have a filter and differ from its index, each as git quotes it. None when git does not say.
 /// It runs the filters that `dest`'s config names.
 fn differing(dest: &Path, path: &str) -> Option<BTreeSet<String>> {
-    lines(dest, path, &[])
+    lines(dest, path, &FILTERED, &[])
 }
 
-/// [`differing`], as if `dest` had a fresh clone's config: no program that its own config names runs. None as there.
+/// Every file of `dest` that differs from its index, as [`differing`] names them, with or without a filter: the setup
+/// can add one. git reads `dest` as if it had a fresh clone's config, so no program that its own config names runs.
 pub(super) fn differing_without_filters(dest: &Path, path: &str) -> Option<BTreeSet<String>> {
     let scratch = Scratch::new()?;
     let git_dir = std::path::absolute(dest.join(".git")).ok()?;
@@ -105,6 +113,7 @@ pub(super) fn differing_without_filters(dest: &Path, path: &str) -> Option<BTree
     lines(
         dest,
         path,
+        &[],
         &[
             ("GIT_DIR", &scratch.0.join(".git")),
             ("GIT_WORK_TREE", &std::path::absolute(dest).ok()?),
@@ -114,9 +123,9 @@ pub(super) fn differing_without_filters(dest: &Path, path: &str) -> Option<BTree
     )
 }
 
-fn lines(dest: &Path, path: &str, env: &[(&str, &Path)]) -> Option<BTreeSet<String>> {
+fn lines(dest: &Path, path: &str, files: &[&str], env: &[(&str, &Path)]) -> Option<BTreeSet<String>> {
     let mut args = vec!["ls-files", "--modified"];
-    args.extend(FILTERED);
+    args.extend(files);
     Some(say(dest, path, &args, env, None)?.lines().map(str::to_string).collect())
 }
 

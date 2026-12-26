@@ -68,6 +68,9 @@ impl Project {
     }
 }
 
+/// Makes git compare the contents of the clone's files, as their change of owner does after a real setup.
+pub(in crate::clone) const NEW_TIMES: &str = "git ls-files -z | xargs -0 touch -t 200101010000";
+
 const HOOK: &str = "printf '#!/bin/sh\\ntouch ran\\n'";
 
 #[test]
@@ -133,7 +136,7 @@ fn the_files_of_a_filter_that_does_not_stay_are_as_git_stores_them() {
     let filter = "git config filter.lfs.clean 'sed s/large/pointer/'\ngit config filter.lfs.smudge 'sed s/pointer/large/'\n\
                   git config filter.lfs.required true\n";
     let (ended, log) = project.setup(&format!(
-        "{filter}rm *.bin; git checkout -- .\ncat model.bin; echo more >> README.md; {HOOK} > .git/hooks/pre-push"
+        "{filter}rm *.bin; git checkout -- .\ncat model.bin; echo more >> README.md; {HOOK} > .git/hooks/pre-push\n{NEW_TIMES}"
     ));
     assert_eq!(ended, Ok(()), "{log}");
     assert!(log.contains("\nlarge\n"), "the filter did not run: {log}");
