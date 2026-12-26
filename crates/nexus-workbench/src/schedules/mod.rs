@@ -23,6 +23,7 @@ pub mod elsewhere;
 pub mod local_bots;
 pub mod newer;
 pub mod overlap;
+pub mod run_failure;
 pub mod to_bots;
 pub mod trigger;
 mod unfit;

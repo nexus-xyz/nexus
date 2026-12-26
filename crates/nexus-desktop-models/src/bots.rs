@@ -64,10 +64,13 @@ pub(crate) const LIST_IDLE: Duration = Duration::from_secs(5 * 60);
 
 #[path = "bots_chat.rs"]
 pub mod chat;
+#[path = "bots_chat_pages.rs"]
+pub mod chat_pages;
 #[path = "bots_compose.rs"]
 pub mod compose;
 #[path = "bots_queue.rs"]
 mod queue;
+pub use queue::{SKIP_BUSY, SKIP_STARTED};
 #[path = "bots_runs.rs"]
 pub mod runs;
 #[path = "bots_turns.rs"]
@@ -196,6 +199,8 @@ enum Call {
     /// A model, reasoning or speed pick.
     Pick(String),
     Chat(String),
+    /// An older page of the chat's runs.
+    ChatOlder(String),
     Send(String),
     /// The wait before a live chat is read again.
     Follow(String),
@@ -207,6 +212,10 @@ enum Call {
     Stop(String),
     /// Run `id`, taken back.
     TakeBack(String),
+    /// The waiting group of run `id`, skipped.
+    Skip(String),
+    /// Bot `id`'s conversation, started fresh.
+    Fresh(String),
     Triggers(String),
     TriggerWrite(String),
     SlackChannels,
@@ -266,6 +275,8 @@ pub struct Bots {
     memory_grants: HashMap<String, Load<Option<Vec<nexus_client::project_memory::BotGrant>>>>,
     /// Gateway serves bot conversations to this sign-in (`bots_conversation.rs`).
     conversation_served: bool,
+    /// The conversation chats that show, which keep reading while idle (`bots_chat.rs`).
+    chat_watches: chat::Watches,
     calls: HashMap<Call, Task<()>>,
 }
 

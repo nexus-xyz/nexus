@@ -295,7 +295,13 @@ pub fn token(path: &Path) -> Result<String> {
         }
     }
     let token = new_token();
-    save_private(path, &format!("{token}\n"))?;
+    let text = format!("{token}\n");
+    if cfg!(windows) {
+        nexus_desktop_core::atomic_file::write_atomic_closed(path, text.as_bytes())
+            .map_err(|e| format!("Could not write {}: {e}", path.display()))?;
+    } else {
+        save_private(path, &text)?;
+    }
     Ok(token)
 }
 

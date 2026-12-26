@@ -264,7 +264,7 @@ impl BotPage {
         let minimal = crate::paths::minimal_composer();
         let bots = self.bots.read(cx);
         let note: Option<SharedString> = match (bots.sending(&self.id), bots.picking(&self.id)) {
-            (WriteState::Failed(line), _) | (_, WriteState::Failed(line)) => Some(line.clone().into()),
+            (WriteState::Failed(line), _) | (_, WriteState::Failed(line)) => Some(super::conv_rows::said(line)),
             // While a pause holds messages, the queue over the box says so.
             _ => self.stop_failed(cx).or_else(|| {
                 let blocked = state.blocked.filter(|_| self.queued(cx).is_empty());

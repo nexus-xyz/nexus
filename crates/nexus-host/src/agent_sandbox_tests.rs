@@ -714,6 +714,66 @@ fn a_restricted_command_cannot_read_a_closed_folder() {
 
 #[cfg(windows)]
 #[test]
+fn a_restricted_command_cannot_read_or_replace_a_closed_file() {
+    let temp = tempfile::tempdir().expect("data folder");
+    let data = temp.path();
+    let (token, grants) = (data.join("token"), data.join("outside-access.json"));
+    let comspec = std::env::var("ComSpec").unwrap_or_else(|_| "cmd.exe".into());
+    let restricted = |words: &[&str]| {
+        let mut command = vec![comspec.clone(), "/d".into(), "/c".into()];
+        command.extend(words.iter().map(ToString::to_string));
+        let line = policy::windows_command_line(&command);
+        nexus_process_tree::restricted::run_restricted(line.as_ref()).expect("started") == 0
+    };
+    let at = |path: &Path| path.to_string_lossy().into_owned();
+    let made = crate::files::token(&token).expect("the engine makes its token");
+    // `cmd` takes a forward slash for an option, so each path is joined part by part.
+    let worktree = data.join("worktree");
+    std::fs::create_dir(&worktree).expect("an agent's folder");
+    // With the sandbox off nothing closes the file, so each refusal below comes from its entries.
+    assert!(restricted(&["type", &at(&token)]));
+
+    let plan = Plan {
+        files: vec![token.clone(), grants.clone()],
+        ..Plan::default()
+    };
+    close_folders(&plan).expect("close the files");
+    close_folders(&plan).expect("close the files again");
+    let refused = |state: &str| {
+        assert!(!restricted(&["type", &at(&token)]), "{state}: read");
+        assert!(
+            !restricted(&["copy", &at(&token), &at(&worktree.join("copy"))]),
+            "{state}: copied"
+        );
+        // `del` and `move` can report success, so look at the file.
+        restricted(&["del", "/f", "/q", &at(&token)]);
+        restricted(&["move", "/y", &at(&token), &at(&worktree.join("moved"))]);
+        restricted(&["icacls", &at(&token), "/reset"]);
+        restricted(&["icacls", &at(data), "/reset"]);
+        assert!(!restricted(&["type", &at(&token)]), "{state}: read after a reset");
+        assert!(token.is_file() && !worktree.join("moved").exists(), "{state}: moved");
+        // The grants do not exist yet. An agent must not write its own.
+        restricted(&["echo", "mine", ">", &at(&grants)]);
+        assert!(!grants.exists(), "{state}: an agent made the grants file");
+    };
+    refused("closed");
+    // The engine still reads its token, and a rewrite leaves the file closed.
+    assert_eq!(crate::files::token(&token).expect("read"), made);
+    std::fs::write(&token, "short").expect("the engine writes in place");
+    let next = crate::files::token(&token).expect("the engine replaces its token");
+    assert_ne!(next, made);
+    refused("rewritten");
+    assert_eq!(crate::files::token(&token).expect("read again"), next);
+    // Agents still work in the folders beside it.
+    let work = at(&worktree.join("work.txt"));
+    assert!(restricted(&["echo", "work", ">", &work]) && restricted(&["type", &work]));
+    assert!(restricted(&["copy", &work, &at(&worktree.join("copy"))]));
+    restricted(&["del", "/q", &work]);
+    assert!(!Path::new(&work).exists(), "an agent removes its own files");
+}
+
+#[cfg(windows)]
+#[test]
 fn sandbox_folder_error_names_the_path_it_could_not_protect() {
     let file = tempfile::NamedTempFile::new().expect("fixture file");
     let plan = Plan {
@@ -1359,4 +1419,19 @@ fn a_sandboxed_process_cannot_connect_to_the_protected_desktop_service() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr),
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_closed_path_that_is_not_there_yet_has_its_real_place() {
+    let root = tempfile::tempdir().expect("a folder");
+    let root = root.path().canonicalize().expect("its real path");
+    std::fs::create_dir(root.join("real")).expect("the real folder");
+    std::os::unix::fs::symlink(root.join("real"), root.join("link")).expect("the link");
+    let later = Path::new("run/service.sock");
+    assert_eq!(
+        super::real_place(&root.join("link").join(later)),
+        root.join("real").join(later)
+    );
+    assert_eq!(super::real_place(&root.join("link")), root.join("real"));
 }

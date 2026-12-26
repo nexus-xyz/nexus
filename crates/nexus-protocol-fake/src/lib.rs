@@ -281,6 +281,7 @@ impl FakeServer {
                 Feature::SessionDetails,
                 Feature::ProjectSettings,
                 Feature::CloudProjects,
+                Feature::CloudClones,
                 Feature::NestedSessions,
                 Feature::PullRequests,
                 Feature::PullRequestWatch,

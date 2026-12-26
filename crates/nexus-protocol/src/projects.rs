@@ -38,6 +38,19 @@ pub struct CloneProjectArgs {
     pub idempotency_key: String,
 }
 
+/// A project of the person's organization, whose repositories the engine clones into one folder. The folder becomes
+/// the person's own copy of the project.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CloneCloudProjectArgs {
+    /// The project's id at Gateway.
+    pub cloud: String,
+    /// The folder that gets the project's folder, as in [`CloneProjectArgs::into`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub into: Option<String>,
+    pub idempotency_key: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct CloneProjectAnswer {
     pub clone: ProjectClone,
@@ -45,9 +58,10 @@ pub struct CloneProjectAnswer {
 
 /// Where a clone stands.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct ProjectClone {
     pub id: String,
-    /// The repository as `cloneProject` named it, with no credentials.
+    /// The repository as `cloneProject` named it, with no credentials. The project's name for `cloneCloudProject`.
     pub source: String,
     pub state: CloneState,
     /// What git does now, such as `Receiving objects`. Only while it runs.
@@ -62,6 +76,37 @@ pub struct ProjectClone {
     /// Why it failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<ErrorObject>,
+    /// The organization's project that `cloneCloudProject` named.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud: Option<String>,
+    /// Each repository of that project, in the project's order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repositories: Vec<RepositoryClone>,
+    /// Why the setup of that project's folder failed. The project is there all the same.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup_error: Option<ErrorObject>,
+}
+
+/// One repository of a project that the engine clones.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct RepositoryClone {
+    /// GitHub's `owner/name`.
+    pub source: String,
+    pub state: RepositoryCloneState,
+    /// Why it failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<ErrorObject>,
+}
+
+open_enum! {
+    /// How the clone of one repository goes.
+    pub enum RepositoryCloneState {
+        Waiting = "waiting",
+        Running = "running",
+        /// It is in the folder. It can be there from an earlier clone.
+        Done = "done",
+        Failed = "failed",
+    }
 }
 
 open_enum! {

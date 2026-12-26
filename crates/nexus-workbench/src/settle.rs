@@ -421,7 +421,12 @@ impl Workbench {
             if let Some(seq) = ahead {
                 self.append_from(thread_id, live, WbEvent::QueueNoticeHold { seq, held: false })?;
             }
-            self.append_from(thread_id, live, WbEvent::TurnStart { turn_id })
+            self.append_turn(
+                thread_id,
+                Some(live),
+                WbEvent::TurnStart { turn_id },
+                crate::bot_turns::TurnHint::Start { seq },
+            )
         });
         drop(turn_order);
         if notice_text.is_some() {

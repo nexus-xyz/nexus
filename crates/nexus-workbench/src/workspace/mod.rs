@@ -6,7 +6,9 @@
 //! file browsers, and no write goes there.
 
 mod changes;
+mod clone_staging;
 mod clones;
+mod cloud_clone;
 mod delete;
 mod extras;
 mod files;
@@ -20,6 +22,7 @@ mod project_settings;
 
 pub use changes::{ChangesFeed, total};
 pub(crate) use clones::Clones;
+pub use cloud_clone::CloudCopy;
 pub(crate) use own_worktrees::borrower;
 pub use own_worktrees::own_session_worktrees;
 

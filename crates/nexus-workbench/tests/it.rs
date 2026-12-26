@@ -8,6 +8,7 @@ mod agent_switch;
 mod antigravity_app_tools;
 mod antigravity_session;
 mod api;
+mod bot_turns;
 #[cfg(unix)]
 mod checkpoint_revert;
 mod claude_session;
@@ -16,9 +17,11 @@ mod claude_trust;
 mod claude_wake;
 mod code_control;
 mod codex_session;
+mod cut_before_read;
 #[cfg(unix)]
 mod device_link;
 mod dormant_sessions;
+mod gateway_owned;
 #[cfg(feature = "grok")]
 mod grok_session;
 mod linked;
@@ -101,10 +104,14 @@ mod terminal_watch_gating;
 mod terminal_watch_restart;
 #[cfg(unix)]
 mod terminal_watch_silence;
+mod turn_control;
+mod turn_token;
 mod whose_sessions;
 mod work_owner;
 #[cfg(unix)]
 mod worktree_cleanup;
+#[cfg(unix)]
+mod worktree_start_again;
 
 /// `autotests` is off, so cargo never reports a file that has no `mod` line: its tests would just not run.
 #[test]

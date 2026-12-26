@@ -25,6 +25,7 @@
 //! - `relay`: the turn runs until told to end, as a lead waiting on the app's tools does. Each time a file `relay`
 //!   appears in `$FAKE_CODEX_DIR`, it is taken, and its text comes back as a `nexus_app` `wait_sessions` call's
 //!   result (a failed call when it starts with `ERROR `); `END` ends the turn. An interrupt ends it too.
+//!   `OPEN <tool> <arguments>` starts a `nexus_app` call of `tool` with those JSON arguments and leaves it open.
 //!
 //! - `orchestrate`: as a lead given the app's `nexus_app` server (its `-c mcp_servers.nexus_app` override and
 //!   `NEXUS_APP_MCP_TOKEN`), calls it over HTTP within the turn: `initialize`, `tools/list`, `start_session` (a `codex`
@@ -52,12 +53,14 @@
 //! as older Codex releases do. It remembers how many turns each thread had in `$FAKE_CODEX_DIR/<thread id>`, so
 //! `thread/resume` can be checked.
 
-use std::io::{BufRead, Write};
+use std::io::Write;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+#[path = "fake/input.rs"]
+mod input;
 #[path = "fake/mcp.rs"]
 mod mcp;
 
@@ -218,17 +221,7 @@ fn main() {
     let late = std::env::var_os("FAKE_CODEX_LATE_TURN").is_some();
     let memory = std::env::var("FAKE_CODEX_DIR").ok().map(std::path::PathBuf::from);
 
-    let (tx, rx) = mpsc::channel::<Value>();
-    std::thread::spawn(move || {
-        for line in std::io::stdin().lock().lines() {
-            let Ok(line) = line else { break };
-            if let Ok(value) = serde_json::from_str::<Value>(&line)
-                && tx.send(value).is_err()
-            {
-                break;
-            }
-        }
-    });
+    let rx = input::lines();
 
     let mut thread = String::new();
     let mut count: u64 = 0;
@@ -702,6 +695,18 @@ fn main() {
                         let _ = std::fs::remove_file(relay);
                         if body == "END" {
                             break;
+                        }
+                        // `OPEN <tool> <arguments>`: a `nexus_app` call that starts and stays open.
+                        if let Some(open) = body.strip_prefix("OPEN ") {
+                            let (tool, arguments) = open.split_once(' ').unwrap_or((open, "{}"));
+                            calls += 1;
+                            let arguments: Value = serde_json::from_str(arguments).unwrap_or_else(|_| json!({}));
+                            let item = json!({"type": "mcpToolCall", "id": format!("mcp-{count}-{calls}"),
+                                "server": "nexus_app", "tool": tool, "arguments": arguments, "status": "inProgress"});
+                            out(
+                                json!({"method": "item/started", "params": {"item": item, "threadId": thread, "turnId": turn}}),
+                            );
+                            continue;
                         }
                         if body == "USAGE" {
                             out(json!({"method": "thread/tokenUsage/updated", "params": {

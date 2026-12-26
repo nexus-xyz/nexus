@@ -223,6 +223,43 @@ async fn a_cut_turn_goes_on_when_its_own_person_is_back() {
     ada.shutdown().await;
 }
 
+/// The agent had not read Ada's message when Nexus stopped, so Ada's agent gets it again. Bea's never does.
+#[tokio::test]
+async fn a_message_the_agent_never_read_goes_again_for_its_own_person() {
+    let shared = Shared::new("owner-unread").await;
+    let path = |name: &str| shared.s.root.join(name).to_string_lossy().into_owned();
+    let read_log = ("FAKE_READ_LOG".to_owned(), path("read"));
+    let gate = ("FAKE_READ_GATE".to_owned(), path("never"));
+    shared.s.host.extra.lock().expect("extra").extend([read_log, gate]);
+    let read = || {
+        let text = std::fs::read_to_string(shared.s.root.join("read")).unwrap_or_default();
+        text.lines().filter(|line| line.contains("gated hello")).count()
+    };
+    let ada = shared.start("ada_1").await;
+    let new = NewThread {
+        via: Via::Nexus,
+        ..new_root(&shared.s.project, "gated hello")
+    };
+    let id = ada.create_thread(new).await.expect("session").id;
+    let started = |events: &[StoredEvent]| events.iter().any(|e| matches!(e.event, WbEvent::Session { .. }));
+    wait_for(&ada, &id, started).await;
+    ada.shutdown().await;
+    shared.s.host.extra.lock().expect("extra").remove("FAKE_READ_GATE");
+    let before = shared.launches();
+
+    let bea = shared.start("bea_1").await;
+    tokio::time::sleep(QUIET).await;
+    assert_eq!((shared.launches(), read()), (before, 0));
+    assert!(!bea.holds_session(&id).expect("reads"));
+    bea.shutdown().await;
+
+    let ada = shared.start("ada_2").await;
+    let events = wait_for(&ada, &id, |events| turn_ends(events).len() == 2).await;
+    assert_eq!(turn_ends(&events), [TurnStatus::Interrupted, TurnStatus::Completed]);
+    assert_eq!((resumes(&events), read()), (1, 1), "once, in place of Continue");
+    ada.shutdown().await;
+}
+
 #[tokio::test]
 async fn a_cut_turn_of_nobody_known_waits_for_a_press() {
     let shared = Shared::new("owner-unknown").await;
