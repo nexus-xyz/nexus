@@ -367,6 +367,7 @@ fn held(began: bool, thread_id: Option<&str>) -> HeldRun {
         began,
         thread_id: thread_id.map(str::to_string),
         claim: claim(json!({ "projectId": "p_1" })),
+        session_id: None,
     }
 }
 
@@ -499,6 +500,7 @@ async fn a_muse_claim_finishes_without_beginning_or_creating_a_session() {
         began: false,
         thread_id: None,
         claim,
+        session_id: None,
     };
     wb.hold_bot_run(&run);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("listener");
@@ -540,4 +542,211 @@ async fn a_muse_claim_finishes_without_beginning_or_creating_a_session() {
             .is_empty()
     );
     assert!(wb.threads().expect("sessions").is_empty());
+}
+
+#[test]
+fn a_runs_calls_name_its_gateway_session_once_it_has_one() {
+    let mut run = held(true, Some("t_1"));
+    assert_eq!(run_body(&run), json!({ "token": "tok" }));
+    run.session_id = Some("sess_1".into());
+    assert_eq!(run_body(&run), json!({ "token": "tok", "sessionId": "sess_1" }));
+    // The store keeps it, so a restart still sends it.
+    let store = crate::store::Store::in_memory().expect("store");
+    store.save_held_bot_run("org", &run).expect("saves");
+    assert_eq!(store.held_bot_runs("org").expect("reads"), [run]);
+}
+
+#[test]
+fn only_gateways_spend_cap_refusal_stops_the_run() {
+    let refusal = |status: u16, code: &str| -> nexus_client::Error {
+        let body = json!({ "error": { "code": code, "message": "x" } }).to_string();
+        nexus_client::error::failed_answer(status, &body).into()
+    };
+    assert!(over_cap(&refusal(409, "spend_cap")));
+    assert!(!over_cap(&refusal(409, "lease_lost")));
+    assert!(!over_cap(&refusal(404, "no_session")));
+}
+
+/// A host that starts no agent: these tests drive held runs whose agent is not running here.
+struct NoLaunch;
+
+impl crate::Host for NoLaunch {
+    fn launch(&self, _: crate::LaunchRequest) -> futures::future::BoxFuture<'static, crate::Result<crate::Launch>> {
+        panic!("no agent starts here");
+    }
+    fn ended(&self, _: String, _: crate::ProcessEnd) -> futures::future::BoxFuture<'static, bool> {
+        Box::pin(async { true })
+    }
+    fn price(&self, _: &str, _: &crate::event::Usage) -> Option<f64> {
+        None
+    }
+    fn emit(&self, _: crate::Emit) {}
+}
+
+/// A Workbench with session `t_1`, whose agent spent in Gateway session `sess_1`.
+fn workbench_with_a_run_session() -> Workbench {
+    let wb = Workbench::new(
+        crate::Store::in_memory().expect("store"),
+        std::sync::Arc::new(NoLaunch),
+        crate::Config::default(),
+    )
+    .expect("workbench");
+    let mut record = crate::store::test_record("t_1", &wb.config().scope);
+    record.summary.nexus_sessions = vec!["sess_1".into()];
+    wb.store().insert_thread(&record).expect("session");
+    wb
+}
+
+/// What a fake Gateway was sent: each request's path and body, in order.
+type Sent = std::sync::Arc<std::sync::Mutex<Vec<(String, Value)>>>;
+
+/// A Gateway on this machine that answers each request in turn with `answers`, and records what it was sent.
+async fn fake_gateway(answers: Vec<(u16, Value)>) -> (nexus_client::Client, Sent, tokio::task::JoinHandle<()>) {
+    use http_body_util::{BodyExt, Full};
+    use hyper::{Request, Response, body::Bytes, body::Incoming, server::conn::http1, service::service_fn};
+
+    nexus_client::install_tls();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("listener");
+    let gateway = nexus_client::Client::new(nexus_client::ClientOptions::new(&format!(
+        "http://{}",
+        listener.local_addr().expect("address")
+    )));
+    let sent = Sent::default();
+    let record = sent.clone();
+    let served = nexus_task::spawn(async move {
+        for (status, answer) in answers {
+            let (stream, _) = listener.accept().await.expect("request");
+            let (got, request) = tokio::sync::oneshot::channel();
+            let got = std::sync::Mutex::new(Some(got));
+            let service = service_fn(|request: Request<Incoming>| {
+                let got = got.lock().expect("lock").take();
+                let answer = answer.to_string();
+                async move {
+                    let path = request.uri().path().to_string();
+                    let bytes = request.into_body().collect().await.expect("body").to_bytes();
+                    let body: Value = serde_json::from_slice(&bytes).expect("json body");
+                    if let Some(got) = got {
+                        let _ = got.send((path, body));
+                    }
+                    let response = Response::builder().status(status).body(Full::new(Bytes::from(answer)));
+                    Ok::<_, std::convert::Infallible>(response.expect("response"))
+                }
+            });
+            http1::Builder::new()
+                .keep_alive(false)
+                .serve_connection(hyper_util::rt::TokioIo::new(stream), service)
+                .await
+                .expect("answered");
+            let request = request.await.expect("a request");
+            record.lock().expect("lock").push(request);
+        }
+    });
+    (gateway, sent, served)
+}
+
+/// The app stopped while run `brun_1`'s agent ran in session `t_1`: the next tick finishes it, as `answers` say.
+async fn tick_after_a_restart(answers: Vec<(u16, Value)>) -> (Workbench, Vec<(String, Value)>) {
+    let wb = workbench_with_a_run_session();
+    wb.hold_bot_run(&held(true, Some("t_1")));
+    let (gateway, sent, served) = fake_gateway(answers).await;
+    tokio::time::timeout(std::time::Duration::from_secs(5), wb.tend_held_runs(&gateway))
+        .await
+        .expect("the tick ends");
+    // The tick awaited each call, so every request it sent is recorded; answers it never asked for go unused.
+    served.abort();
+    let sent = sent.lock().expect("lock").clone();
+    (wb, sent)
+}
+
+const FINISH: &str = "/v1/bots/local/runs/brun_1/finish";
+
+#[tokio::test]
+async fn a_finish_names_the_gateway_session_the_runs_agent_spent_in() {
+    let (_, sent) = tick_after_a_restart(vec![(200, json!({}))]).await;
+    let finish = json!({ "token": "tok", "done": false, "outcome": AGENT_GONE, "sessionId": "sess_1" });
+    assert_eq!(sent, [(FINISH.to_string(), finish)]);
+}
+
+#[tokio::test]
+async fn a_session_gateway_does_not_know_is_dropped_and_the_call_sent_again() {
+    let no_session = json!({ "error": { "code": "no_session", "message": "unknown session" } });
+    let (wb, sent) = tick_after_a_restart(vec![(404, no_session), (200, json!({}))]).await;
+    let again = json!({ "token": "tok", "done": false, "outcome": AGENT_GONE });
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert_eq!(sent[0].1["sessionId"], "sess_1");
+    assert_eq!(sent[1], (FINISH.to_string(), again));
+    assert!(wb.store().held_bot_runs(&wb.config().scope).expect("held").is_empty());
+}
+
+#[test]
+fn only_an_unknown_session_sends_a_call_again_and_only_once() {
+    let refusal = |status: u16, code: &str| -> nexus_client::Error {
+        let body = json!({ "error": { "code": code, "message": "x" } }).to_string();
+        nexus_client::error::failed_answer(status, &body).into()
+    };
+    let named = json!({ "token": "tok", "sessionId": "sess_1" });
+    assert_eq!(
+        without_unknown_session(&refusal(404, "no_session"), &named),
+        Some(json!({ "token": "tok" }))
+    );
+    // Sent without one already: nothing left to drop, so the refusal stands.
+    assert_eq!(
+        without_unknown_session(&refusal(404, "no_session"), &json!({ "token": "tok" })),
+        None
+    );
+    // A lost lease ends the run as before.
+    assert_eq!(without_unknown_session(&refusal(409, "lease_lost"), &named), None);
+    assert_eq!(without_unknown_session(&refusal(404, "not_found"), &named), None);
+}
+
+#[test]
+fn a_claim_offers_every_agent_this_app_runs_and_only_those() {
+    let body = claim_body();
+    let offered: Vec<&str> = body["agents"]
+        .as_array()
+        .expect("agents")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    for id in &offered {
+        assert!(agent_of(id).is_some(), "{id} is offered but does not run here");
+    }
+    for agent in SessionAgent::ALL {
+        if let Some(id) = agent_id(agent) {
+            assert!(offered.contains(&id), "{id} runs here but is not offered");
+        }
+    }
+    // Gateway's bots carry Claude Code under either name.
+    assert!(
+        offered.contains(&"claude") && offered.contains(&"claude-code"),
+        "{offered:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_run_whose_agent_does_not_run_here_is_let_go_unfinished() {
+    let wb = workbench_with_a_run_session();
+    let mut run = held(false, None);
+    run.claim["bot"]["agent"] = json!("an-agent-from-a-newer-app");
+    wb.hold_bot_run(&run);
+    // Any call this app sends is answered and recorded: a finish would end the run for every app.
+    let (gateway, sent, served) = fake_gateway(vec![(200, json!({})), (200, json!({}))]).await;
+    tokio::time::timeout(std::time::Duration::from_secs(5), wb.start_local_run(&gateway, run))
+        .await
+        .expect("the start ends");
+    served.abort();
+    assert_eq!(*sent.lock().expect("lock"), []);
+    assert!(wb.store().held_bot_runs(&wb.config().scope).expect("held").is_empty());
+}
+
+#[test]
+fn a_run_stopped_at_the_spending_cap_says_so_in_its_session() {
+    let wb = workbench_with_a_run_session();
+    wb.stop_over_cap(&held(true, Some("t_1")));
+    let events = wb.store().reader().events_after("t_1", 0).expect("events");
+    let notice = format!("{:?}", WbEvent::notice(OVER_CAP.to_string()));
+    assert!(
+        events.iter().any(|stored| format!("{:?}", stored.event) == notice),
+        "{events:?}"
+    );
 }
