@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use nexus_workbench::event::{NoticeKind, SessionAgent, StoredEvent, ThreadStatus, TurnStatus, WbEvent};
+use nexus_workbench::gateway_owned::{Origin, scoped};
 use nexus_workbench::store::Store;
 use nexus_workbench::{CONTINUE, Config, NewThread, Workbench};
 use support::*;
@@ -75,6 +76,11 @@ impl Cut {
 
     /// Nexus stops by `end`, and starts again with agents that read at once.
     async fn restart(&mut self, end: End) -> Workbench {
+        self.stop(end).await;
+        self.open("gw|org")
+    }
+
+    async fn stop(&mut self, end: End) {
         let root = &self.s.root;
         let file = |dir: &PathBuf, end: &str| dir.join(format!("workbench.sqlite3{end}"));
         let place = match end {
@@ -99,14 +105,13 @@ impl Cut {
         extra.insert("FAKE_READ_LOG".into(), log);
         *self.s.host.extra.lock().expect("extra") = extra;
         self.place = place;
-        self.open()
     }
 
-    /// Nexus on the store, as it starts.
-    fn open(&self) -> Workbench {
+    /// Nexus on the store, as it starts in `scope`.
+    fn open(&self, scope: &str) -> Workbench {
         let store = Store::open(&self.place.join("workbench.sqlite3")).expect("store");
         let config = resumes(Config {
-            scope: "gw|org".into(),
+            scope: scope.into(),
             worktrees: Some(self.s.root.join("worktrees")),
             shell: nexus_workbench::process::Shell::sh(),
             ..Config::default()
@@ -246,7 +251,7 @@ async fn a_message_nobody_can_tell_about_waits_for_the_person() {
         // Another start changes nothing.
         again.shutdown().await;
         drop(again);
-        let again = cut.open();
+        let again = cut.open("gw|org");
         tokio::time::sleep(Duration::from_millis(500)).await;
         assert_eq!(cut.read("slow"), [1, 0], "{end:?}: the second start");
 
@@ -263,22 +268,29 @@ async fn a_message_nobody_can_tell_about_waits_for_the_person() {
     }
 }
 
+/// A session that Gateway owns, with input `m_1` in the agent's input and not read.
+async fn gateway_input() -> Cut {
+    let cut = Cut::new(SessionAgent::Codex, At::Input, "hello").await;
+    cut.s
+        .wait_for_event(&cut.id, |events| turn_ends(events) == [TurnStatus::Completed])
+        .await;
+    cut.s.workbench.set_gateway_owner(&cut.id).expect("owner");
+    from_gateway(&cut.s.workbench, &cut.id, "gated input", "m_1").await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    cut
+}
+
+async fn from_gateway(workbench: &Workbench, id: &str, text: &str, input: &str) {
+    let sent = workbench.send_message_once(id, text, vec![], "", false, Some(input));
+    scoped(Origin::Gateway, sent).await.expect("send");
+}
+
 /// An input that Gateway sent is one turn for Gateway, also when the agent never read it before the stop.
 #[tokio::test]
 async fn an_input_of_gateway_the_agent_never_read_keeps_its_id() {
     for end in [End::Death, End::Stop] {
-        let mut cut = Cut::new(SessionAgent::Codex, At::Input, "hello").await;
+        let mut cut = gateway_input().await;
         let id = cut.id.clone();
-        cut.s
-            .wait_for_event(&id, |events| turn_ends(events) == [TurnStatus::Completed])
-            .await;
-        cut.s.workbench.set_gateway_owner(&id).expect("owner");
-        let sent = cut
-            .s
-            .workbench
-            .send_message_once(&id, "gated input", vec![], "", false, Some("m_1"));
-        sent.await.expect("send");
-        tokio::time::sleep(Duration::from_millis(200)).await;
         let again = cut.restart(end).await;
         rests(&again, &id, 3).await;
         let input = again.input_status(&id, "m_1", false).expect("status");
@@ -290,6 +302,60 @@ async fn an_input_of_gateway_the_agent_never_read_keeps_its_id() {
             ),
             (Some("ended"), Some("completed"), [0, 1]),
             "{end:?}: {input}"
+        );
+        cut.end(again).await;
+    }
+}
+
+/// What Gateway does before the input goes to the agent again.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Meanwhile {
+    Interrupts,
+    SendsAnother,
+    Fences,
+}
+
+/// An input that waits to go again and gets its last end from Gateway never runs: not in the resume, and not behind
+/// the next input.
+#[tokio::test]
+async fn an_input_of_gateway_that_ended_before_it_went_again_never_runs() {
+    for (meanwhile, reason) in [
+        (Meanwhile::Interrupts, "interrupted"),
+        (Meanwhile::SendsAnother, "not_resumed"),
+        (Meanwhile::Fences, "fenced"),
+    ] {
+        let mut cut = gateway_input().await;
+        let id = cut.id.clone();
+        cut.stop(End::Death).await;
+        // The host knows whose session this is, and its sign-in is not checked yet: the input waits.
+        let again = cut.open("local");
+        again.set_scope("gw|org");
+        again.hold_cut_turns();
+        let events = again.events(&id, 0).expect("events");
+        let waits = |e: &StoredEvent| matches!(e.event, WbEvent::QueueNoticeHold { held: true, .. });
+        assert!(events.iter().any(waits), "{meanwhile:?}: {events:#?}");
+        match meanwhile {
+            Meanwhile::Interrupts => assert_eq!(again.interrupt_input(&id, "m_1").expect("stop"), "interrupted"),
+            Meanwhile::SendsAnother => {}
+            Meanwhile::Fences => again.fence_thread(&id).expect("fence"),
+        }
+        if meanwhile != Meanwhile::Fences {
+            from_gateway(&again, &id, "next input", "m_2").await;
+        }
+        again.resume_cut_turns();
+        let events = rests(&again, &id, 4).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let input = again.input_status(&id, "m_1", false).expect("status");
+        assert_eq!(
+            (input["state"].as_str(), input["reason"].as_str()),
+            (Some("ended"), Some(reason)),
+            "{input}"
+        );
+        let next = usize::from(meanwhile != Meanwhile::Fences);
+        assert_eq!(
+            (cut.read("gated input"), cut.read("next input")),
+            ([0, 0], [0, next]),
+            "{meanwhile:?}: {events:#?}"
         );
         cut.end(again).await;
     }

@@ -335,12 +335,17 @@ impl Workbench {
         self.refresh_status(thread_id, &live)
     }
 
-    /// Puts the kept messages back in the run's line, as the person goes on. Those the person holds stay kept. The
-    /// caller holds the run's turn order.
+    /// Puts the kept messages back in the run's line, as the person goes on. Those the person holds stay kept. So does
+    /// an input of Gateway whose cut turn did not resume: the turn that begins now ends it (`bot_turns`). The caller
+    /// holds the run's turn order.
     pub(crate) fn take_back_line(&self, thread_id: &str, state: &mut LiveState) -> Result<()> {
         let mine = self.reader().held_by_person(thread_id)?;
+        let cut = match self.gateway_owned(thread_id) {
+            true => self.store().cut_receipt(thread_id)?.and_then(|cut| cut.turn_seq),
+            false => None,
+        };
         for kept in self.kept(thread_id, Some(state))? {
-            if !mine.contains(&kept.seq) {
+            if !mine.contains(&kept.seq) && cut != Some(kept.seq) {
                 state.turns.push_back(self.line_turn(thread_id, kept));
             }
         }

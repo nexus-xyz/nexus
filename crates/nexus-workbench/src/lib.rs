@@ -5572,7 +5572,9 @@ impl Workbench {
         // A bot's conversation (`gateway_owned`): only Gateway starts its turns, and each input is a turn of its own.
         let gateway = self.gateway_owned(thread_id);
         if gateway {
-            self.admit_send(thread_id, creating, by_nexus.is_some())?;
+            // A kept input that no one lets go is the host's own resume of it (`untaken`).
+            let resumes = by_nexus.is_some() || (kept.is_some() && !typed_by_person);
+            self.admit_send(thread_id, creating, resumes)?;
         }
         let queued = queued || gateway;
         let first_input = creating.then(|| self.take_first_input(thread_id)).flatten();
