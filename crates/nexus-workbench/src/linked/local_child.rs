@@ -251,7 +251,7 @@ impl Workbench {
         let mut tokens = std::collections::HashMap::new();
         let mut refused = std::collections::HashSet::new();
         for queued in queue {
-            if !self.in_scope(&scope) {
+            if !self.in_org(&scope) {
                 return Pass::Offered;
             }
             let id = queued.session.id.clone();
@@ -340,7 +340,7 @@ impl Workbench {
             Err(error) => return log(format_args!("the local children could not be read: {error}")),
         };
         for child in children {
-            if !self.in_scope(scope) {
+            if !self.in_org(scope) {
                 return;
             }
             if refused.contains(&child.session_id) {
@@ -359,7 +359,7 @@ impl Workbench {
                     }
                 },
             };
-            if !self.in_scope(scope) {
+            if !self.in_org(scope) {
                 return;
             }
             let seq = turn.seq;
@@ -384,7 +384,7 @@ impl Workbench {
     /// The newest finished turn of `thread` after event `after`, with no token yet.
     fn local_turn(&self, thread: &str, after: i64, scope: &str) -> Option<Turn> {
         let reader = self.reader();
-        if reader.thread(thread).ok()??.scope != scope {
+        if reader.thread(thread).ok()??.scope.scope() != scope {
             return None;
         }
         let ends = reader.last_turn_ends(thread).ok()?;
@@ -420,7 +420,7 @@ impl Workbench {
         let session = queued.session;
         let token = gateway.take(session.id.clone(), computer.to_string()).await?;
         if let Claim::Resume(agent, via, ref thread) = claim {
-            if !self.in_scope(scope) {
+            if !self.in_org(scope) {
                 return Ok(token);
             }
             self.store()
@@ -434,7 +434,7 @@ impl Workbench {
         let mut inputs = queued.inputs;
         inputs.sort_by_key(|input| input.seq);
         for input in inputs {
-            if !self.in_scope(scope) {
+            if !self.in_org(scope) {
                 break;
             }
             let text = input.text.as_deref();

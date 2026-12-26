@@ -76,7 +76,7 @@ fn record(summary: ThreadSummary, scope: &HistoryScope) -> ThreadRecord {
         summary,
         native_id: String::new(),
         native_started: true,
-        scope: scope.workbench().to_owned(),
+        scope: scope.workbench().into(),
         fork_from: None,
         seed: None,
         automatic_title: false,

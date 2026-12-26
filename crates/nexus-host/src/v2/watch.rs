@@ -32,7 +32,7 @@ const ROWS: usize = 200;
 
 /// A frame that waits for the client to read.
 pub(super) struct Out {
-    frame: ServerFrame,
+    pub(super) frame: ServerFrame,
     /// The subscription that ends with this frame.
     ends: Option<SubId>,
 }
@@ -125,8 +125,8 @@ pub(super) struct Pushes {
     pub(super) sub: SubId,
     outbox: mpsc::Sender<Out>,
     client: Arc<Client>,
-    /// Whether the service was signed out when the call came.
-    signed_out: bool,
+    /// Whether the service could not tell which sessions it has when the call came.
+    began_so: bool,
 }
 
 /// The client left, or the subscription ended.
@@ -134,7 +134,7 @@ pub(super) struct Over;
 
 impl Pushes {
     pub(super) async fn answer(&self, id: u64, answer: Answer) -> Result<(), Over> {
-        let answer = self.client.as_known(self.signed_out, answer);
+        let answer = self.client.as_known(self.began_so, answer);
         let ends = answer.is_err().then_some(self.sub);
         let frame = super::answered(id, answer);
         self.outbox.send(Out { frame, ends }).await.map_err(|_| Over)?;
@@ -174,7 +174,7 @@ pub(super) async fn run(client: Arc<Client>, call: Call, sub: SubId, outbox: mps
         sub,
         outbox,
         client: client.clone(),
-        signed_out: client.signed_out(),
+        began_so: client.cannot_tell(),
     };
     // Before the first read, so nothing that moves after it is missed.
     let moves = client.server.hub.moves();
@@ -338,10 +338,12 @@ async fn sessions(
     let opened = async {
         client.reachable()?;
         let filter = args::<ops::WatchSessions>(given)?;
+        // Before the rows: a name that arrives between the two moves every row, so the list is read again.
+        let unknown = client.workbench().person_unknown();
         let rows = rows(client, &filter, None).await?;
-        Ok::<_, ErrorObject>((filter, rows))
+        Ok::<_, ErrorObject>((filter, rows, unknown))
     };
-    let (filter, rows) = match opened.await {
+    let (filter, rows, mut unknown) = match opened.await {
         Ok(opened) => opened,
         Err(error) => return pushes.answer(id, Err(error)).await,
     };
@@ -358,6 +360,7 @@ async fn sessions(
             more: page < pages,
             rows,
             removed: Vec::new(),
+            person_unknown: unknown,
         };
         pushes.send("sessionsChanged", &page).await?;
     }
@@ -386,11 +389,19 @@ async fn sessions(
         let beside: Vec<String> = beside.map(|row| row.id.clone()).collect();
         dirty.ids.extend(beside);
         let ids = (!dirty.every).then_some(dirty.ids);
+        let unknown_now = client.workbench().person_unknown();
         let now = match rows_now(client, &filter, ids.clone()).await {
             Ok(now) => now,
             Err(error) => return Err(pushes.end(error).await),
         };
-        for page in changes(&mut shown, now, ids.as_ref()) {
+        let mut pages = changes(&mut shown, now, ids.as_ref());
+        // Said also with no row to go with it.
+        if pages.is_empty() && unknown_now != unknown {
+            pages.push(later());
+        }
+        unknown = unknown_now;
+        for mut page in pages {
+            page.person_unknown = unknown;
             pushes.send("sessionsChanged", &page).await?;
         }
         sent_at = Some(Instant::now());
@@ -462,5 +473,6 @@ fn later() -> SessionsChanged {
         more: false,
         rows: Vec::new(),
         removed: Vec::new(),
+        person_unknown: false,
     }
 }

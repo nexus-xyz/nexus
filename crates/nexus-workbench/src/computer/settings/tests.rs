@@ -129,7 +129,7 @@ async fn existing_session_settings(switch_to: Option<SessionAgent>) -> SessionSe
         summary,
         native_id: "native".into(),
         native_started: true,
-        scope: identity.scope.clone(),
+        scope: identity.scope.clone().into(),
         fork_from: None,
         seed: None,
         automatic_title: false,

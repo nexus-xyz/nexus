@@ -251,7 +251,7 @@ impl Workbench {
             .pending
             .values()
             .filter(|p| {
-                p.parent == parent && self.in_scope(&p.scope) && p.identity == self.inner.host.session_choice_identity()
+                p.parent == parent && self.in_org(&p.scope) && p.identity == self.inner.host.session_choice_identity()
             })
             .collect();
         pending.sort_by_key(|p| p.seq);
@@ -265,7 +265,7 @@ impl Workbench {
             let mut choices = self.choices();
             let waiting = choices.pending.get(request).is_some_and(|p| {
                 p.parent == parent
-                    && self.in_scope(&p.scope)
+                    && self.in_org(&p.scope)
                     && p.identity == self.inner.host.session_choice_identity()
                     && self.holds_grant(parent, &p.grant)
             });
@@ -355,7 +355,7 @@ impl Workbench {
             .get(request)
             .filter(|p| {
                 p.parent == parent
-                    && self.in_scope(&p.scope)
+                    && self.in_org(&p.scope)
                     && p.identity == self.inner.host.session_choice_identity()
                     && self.holds_grant(parent, &p.grant)
             })
@@ -595,7 +595,7 @@ impl Workbench {
             let pending = Pending {
                 seq: 0,
                 parent: parent.into(),
-                scope: record.scope.clone(),
+                scope: record.scope.scope().to_owned(),
                 identity: identity.clone(),
                 project: project.id.clone(),
                 grant: grant.into(),

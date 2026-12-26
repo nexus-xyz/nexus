@@ -101,6 +101,7 @@ mod terminal_watch_gating;
 mod terminal_watch_restart;
 #[cfg(unix)]
 mod terminal_watch_silence;
+mod whose_sessions;
 mod work_owner;
 #[cfg(unix)]
 mod worktree_cleanup;

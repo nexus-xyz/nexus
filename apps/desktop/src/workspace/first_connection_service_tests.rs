@@ -285,7 +285,7 @@ fn signed_out_first_connection_finishes_each_local_turn() {
     );
     let store = Store::open(&session_data.join("workbench.sqlite3")).unwrap();
     let row = store.thread(&id).unwrap().unwrap();
-    assert_eq!(row.scope, LOCAL_SCOPE);
+    assert_eq!(row.scope.scope(), LOCAL_SCOPE);
     assert_eq!(row.summary.provider, saved);
     assert_eq!(
         row.summary.via,

@@ -41,7 +41,7 @@ fn store_with_a_session(data: &Path, scope: &str) {
         summary,
         native_id: "native-s1".into(),
         native_started: false,
-        scope: scope.to_string(),
+        scope: scope.to_string().into(),
         fork_from: None,
         seed: None,
         automatic_title: false,

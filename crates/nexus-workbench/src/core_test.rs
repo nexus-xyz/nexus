@@ -9,6 +9,7 @@ use tokio::sync::mpsc;
 
 use crate::driver::{self, Out, Start};
 use crate::event::{PermissionMode, SessionAgent, ThreadStatus, WbEvent};
+use crate::session_owner::SessionOwner;
 use crate::store::ThreadRecord;
 use crate::{Asked, Input, Live, Result, Turn, TurnPhase, Workbench, now_ms, test_live};
 
@@ -52,7 +53,7 @@ fn record(facts: &Facts, status: &str) -> Result<ThreadRecord> {
         summary: serde_json::from_value(summary).map_err(|error| error.to_string())?,
         native_id: "native".into(),
         native_started: true,
-        scope: facts.scope.clone(),
+        scope: facts.scope.clone().into(),
         fork_from: None,
         seed: None,
         automatic_title: false,
@@ -67,6 +68,14 @@ impl Workbench {
         self.config()
     }
 
+    /// Gateway says whose the sign-in with `token` is.
+    pub fn name_sign_in(&self, token: &str, person: &str) -> Result<()> {
+        let identity = crate::session_choice::sign_in_identity(token);
+        self.store().set_sign_in_person(&identity, Some(person))?;
+        self.inner.host.moved(crate::session_feed::Moved::Every);
+        Ok(())
+    }
+
     /// A running session whose log holds `events`. The turn they leave open is the one under way.
     pub fn play_session(&self, facts: &Facts, events: &[WbEvent]) -> Result<PlayedSession> {
         let running = events.iter().rev().find_map(|event| match event {
@@ -77,10 +86,17 @@ impl Workbench {
         let running = running.flatten();
         let status = if running.is_some() { "running" } else { "idle" };
         let mut logged = Vec::new();
+        let owner;
         {
             let store = self.store();
             store.set_folder_of_no_project(&facts.folder)?;
-            store.insert_thread(&record(facts, status)?)?;
+            let mut record = record(facts, status)?;
+            // Made now, by who is signed in.
+            if self.in_org(&facts.scope) {
+                record.scope = SessionOwner::new(&facts.scope, self.viewer().maker());
+            }
+            owner = record.scope.clone();
+            store.insert_thread(&record)?;
             for event in events {
                 logged.push(store.append(&facts.id, facts.updated_at, event)?);
             }
@@ -102,7 +118,7 @@ impl Workbench {
             name: None,
         };
         let protocol = driver::protocol(SessionAgent::Claude, &start);
-        let (live, mut input) = test_live::live_in(protocol, &facts.scope);
+        let (live, mut input) = test_live::live_in(protocol, owner);
         {
             let mut state = live.state();
             state.spawned = true;

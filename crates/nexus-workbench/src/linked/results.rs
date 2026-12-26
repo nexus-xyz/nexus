@@ -38,6 +38,7 @@ use crate::driver::Say;
 use crate::event::{
     InboxRelation, Sender, SessionAgent, StoredEvent, ThreadStatus, ThreadSummary, TurnStatus, WbEvent,
 };
+use crate::session_owner::SessionOwner;
 use crate::session_results::ResultAvailability;
 use crate::store::ThreadRecord;
 use crate::{Emit, Live, Sending, StartTurn, UpdateActivity, Workbench, short_id};
@@ -2835,7 +2836,7 @@ impl Workbench {
     /// The session `parent_id` when it is in this organization (else `org_mismatch`) with orchestration on (else
     /// `off`).
     pub(crate) fn orchestrating_parent(&self, parent_id: &str) -> Result<ThreadRecord, OrchError> {
-        self.orchestrating_parent_matching(parent_id, |scope| self.in_scope(scope))
+        self.orchestrating_parent_matching(parent_id, |owner| self.in_scope(owner))
     }
 
     /// Authorize the caller against the same config snapshot a usage report uses.
@@ -2844,14 +2845,15 @@ impl Workbench {
         parent_id: &str,
     ) -> Result<(ThreadRecord, crate::Config), OrchError> {
         let config = self.config();
-        let parent = self.orchestrating_parent_matching(parent_id, |scope| config.scope == scope)?;
+        let parent = self
+            .orchestrating_parent_matching(parent_id, |owner| config.scope == owner.scope() && self.in_scope(owner))?;
         Ok((parent, config))
     }
 
     fn orchestrating_parent_matching(
         &self,
         parent_id: &str,
-        in_scope: impl FnOnce(&str) -> bool,
+        in_scope: impl FnOnce(&SessionOwner) -> bool,
     ) -> Result<ThreadRecord, OrchError> {
         let Some(parent) = self
             .reader()

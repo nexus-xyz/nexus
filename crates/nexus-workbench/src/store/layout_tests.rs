@@ -11,18 +11,22 @@ const RELEASED: &str = include_str!("fixtures/released_layouts.sql");
 
 const ADDS: Step = Step {
     min_writer: 1,
+    only_adds: false,
     run: |db| db.execute_batch("create table marks (n); insert into marks values (1)"),
 };
 const ADDS_MORE: Step = Step {
     min_writer: 1,
+    only_adds: false,
     run: |db| db.execute_batch("insert into marks values (2)"),
 };
 const BREAKS: Step = Step {
     min_writer: 2,
+    only_adds: false,
     run: |db| db.execute_batch("alter table projects rename column name to title"),
 };
 const FAILS_HALFWAY: Step = Step {
     min_writer: 2,
+    only_adds: false,
     run: |db| db.execute_batch("delete from events; alter table threads drop column title; select * from nowhere"),
 };
 
@@ -259,7 +263,12 @@ fn a_step_that_fails_halfway_leaves_the_sessions_as_they_were() {
 #[test]
 fn an_app_too_old_for_the_file_changes_nothing_and_says_so() {
     let dir = tempfile::tempdir().expect("folder");
-    let newer = open(&dir.path().join("first.sqlite3"), &[BREAKS]);
+    const NEXT: Step = Step {
+        min_writer: newest(STEPS) + 1,
+        ..BREAKS
+    };
+    const NEWER: &[Step] = &[crate::store::person::STEP, NEXT];
+    let newer = open(&dir.path().join("first.sqlite3"), NEWER);
     newer.insert_thread(&test_record("a", "org")).expect("session");
     // As a stopped newer app leaves it: its last writes only in the write-ahead log, and nobody has it open.
     let file = dir.path().join("workbench.sqlite3");
@@ -283,7 +292,7 @@ fn an_app_too_old_for_the_file_changes_nothing_and_says_so() {
     let renamed = crate::scope_rename::rename(&file, "org", "other");
     assert!(renamed.is_err_and(|error| error.to_string() == said));
     assert!(before == bytes(), "the file or its log changed");
-    drop(open(&file, &[BREAKS]));
+    drop(open(&file, NEWER));
 }
 
 #[test]
@@ -303,12 +312,46 @@ fn without_room_for_the_copy_nothing_changes() {
     assert_eq!(copies(&file).expect("copies").len(), 1);
 }
 
+/// A step that only adds may not cost a person their sessions: not for the room of a copy, and not when it fails.
+#[test]
+fn a_step_that_only_adds_takes_no_copy_and_can_wait() {
+    const LIGHT: Step = Step {
+        only_adds: true,
+        ..ADDS
+    };
+    const FAILS: Step = Step {
+        only_adds: true,
+        ..FAILS_HALFWAY
+    };
+    let dir = tempfile::tempdir().expect("folder");
+    let file = oldest(dir.path());
+    drop(open(&file, &[]));
+    let before = contents(&raw(&file));
+
+    say(&open(&file, &[FAILS, LIGHT]), "a", "Go on");
+    assert_kept(&raw(&file), &before, "a step that failed");
+    assert_eq!(
+        number(&raw(&file), "pragma user_version"),
+        1,
+        "no later step runs either"
+    );
+
+    drop(open(&file, &[LIGHT]));
+    assert_eq!(number(&raw(&file), "pragma user_version"), 2);
+    assert_eq!(number(&raw(&file), "select count(*) from marks"), 1);
+    let copies = |name: &String| name.contains("before-layout") || name.contains("copy-partial");
+    assert!(!names(dir.path()).iter().any(copies), "{:?}", names(dir.path()));
+    // An app from before the step.
+    say(&open(&file, &[]), "a", "And on");
+}
+
 /// Real processes, started together on a file of the oldest release: each opens it, one of them updates it.
 #[test]
 fn several_apps_that_start_at_once_update_the_file_once() {
     const FILE: &str = "NEXUS_LAYOUT_TEST_FILE";
     const SLOW: Step = Step {
         min_writer: 1,
+        only_adds: false,
         run: |db| {
             std::thread::sleep(std::time::Duration::from_millis(100));
             (ADDS.run)(db)

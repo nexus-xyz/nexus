@@ -19,8 +19,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 const QUIET: Duration = Duration::from_millis(400);
 
 /// Two people, whose tokens start with their names, and the computer they share.
-struct Shared {
-    s: Setup,
+pub(crate) struct Shared {
+    pub(crate) s: Setup,
     gateway: String,
 }
 
@@ -60,7 +60,7 @@ async fn gateway() -> String {
 }
 
 impl Shared {
-    async fn new(name: &str) -> Shared {
+    pub(crate) async fn new(name: &str) -> Shared {
         let s = setup(name, bounded());
         s.workbench.shutdown().await;
         s.host.person.store(true, SeqCst);
@@ -73,7 +73,7 @@ impl Shared {
     }
 
     /// Nexus starts with the sign-in `token`, as after an update, and Gateway has named it when this returns.
-    async fn start(&self, token: &str) -> Workbench {
+    pub(crate) async fn start(&self, token: &str) -> Workbench {
         let identity = sign_in_identity(token);
         *self.s.host.choice_identity.lock().expect("identity") = Some(identity.clone());
         *self.s.host.gateway.lock().expect("gateway") = Some(nexus_client::Client::new(nexus_client::ClientOptions {
@@ -104,7 +104,7 @@ impl Shared {
         workbench
     }
 
-    fn db(&self) -> rusqlite::Connection {
+    pub(crate) fn db(&self) -> rusqlite::Connection {
         rusqlite::Connection::open(self.s.root.join("workbench.sqlite3")).expect("database")
     }
 
@@ -137,7 +137,7 @@ impl Shared {
 }
 
 /// An hourly schedule with `prompt`, which Nexus's credits pay.
-fn schedule(shared: &Shared, prompt: &str) -> ScheduleInput {
+pub(crate) fn schedule(shared: &Shared, prompt: &str) -> ScheduleInput {
     ScheduleInput {
         project_id: shared.s.project.clone(),
         title: Some("Triage".into()),
@@ -159,7 +159,7 @@ fn schedule(shared: &Shared, prompt: &str) -> ScheduleInput {
 }
 
 /// Waits until every run of `schedules` has ended its first turn. A stop before that makes it a failed run.
-async fn runs_end(workbench: &Workbench, schedules: &[&str]) {
+pub(crate) async fn runs_end(workbench: &Workbench, schedules: &[&str]) {
     for id in schedules {
         let view = workbench.schedule_view_of(id).expect("schedule");
         for session in view.schedule.runs.iter().filter_map(|run| run.thread_id.as_deref()) {

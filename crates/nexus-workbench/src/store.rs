@@ -15,6 +15,7 @@ use crate::event::{
 };
 use crate::orchestra::grant::hash_token;
 use crate::schedules::Schedule;
+use crate::session_owner::{SessionOwner, Viewer};
 use crate::source_host::HostOfRepo;
 
 #[path = "session_sync/storage.rs"]
@@ -81,6 +82,8 @@ pub(crate) mod deleted_copies;
 pub(crate) mod layout;
 #[path = "store/mcp_commands.rs"]
 mod mcp_commands;
+#[path = "store/person.rs"]
+pub(crate) mod person;
 #[path = "store/pushed_branches.rs"]
 mod pushed_branches;
 #[path = "store/reach.rs"]
@@ -391,7 +394,9 @@ with best as (
   select f.rowid as hit, t.updated_at as updated_at,
          row_number() over (partition by f.thread_id order by f.rank) as place
   from events_fts f join known_threads t on t.id = f.thread_id
-  where events_fts match ?2 and t.scope in (?1, ?4)
+  where events_fts match ?2 and t.scope in (?1, ?4) and (?5 or not exists (
+    select 1 from session_person made where made.thread_id = t.id
+      and coalesce(made.person <> ?6, true) and coalesce(made.sign_in <> ?7, true)))
 )
 select f.thread_id, f.seq, snippet(events_fts, 0, char(2), char(3), '…', 48), t.updated_at
 from events_fts f join known_threads t on t.id = f.thread_id
@@ -466,7 +471,8 @@ pub struct ThreadRecord {
     pub native_id: String,
     /// Whether the agent has started this conversation (so the next run resumes it).
     pub native_started: bool,
-    pub scope: String,
+    /// The organization it is scoped to and the person who made it.
+    pub scope: SessionOwner,
     /// A fork whose agent has not started yet: the conversation (the agent's own id) it goes on from, forked at its
     /// first start (Claude Code's `--fork-session`, Codex's `thread/fork`).
     pub fork_from: Option<String>,
@@ -502,6 +508,7 @@ impl Target {
         // A reader never writes. In a shared in-memory database it also takes no table locks, so a write in progress
         // never makes it fail (a file's write-ahead log already lets readers and the writer pass each other).
         identity::install(&db)?;
+        person::install(&db)?;
         db.pragma_update(None, "query_only", true).map_err(sql)?;
         db.pragma_update(None, "read_uncommitted", true).map_err(sql)?;
         Ok(db)
@@ -620,8 +627,8 @@ impl Reader {
         self.with(|db| threads(db, scope))
     }
 
-    pub fn scope_of(&self, thread_id: &str) -> Result<Option<String>> {
-        self.with(|db| scope_of(db, thread_id))
+    pub fn owner_of(&self, thread_id: &str) -> Result<Option<SessionOwner>> {
+        self.with(|db| person::owner_of(db, thread_id))
     }
 
     pub fn thread(&self, id: &str) -> Result<Option<ThreadRecord>> {
@@ -840,14 +847,16 @@ impl Reader {
     /// The scope's sessions whose prompts or answers hold every word of `typed` (3+ letters each, shorter ones are
     /// skipped), most recently active first, at most `limit`.
     pub fn search(&self, scope: &str, typed: &str, limit: usize) -> Result<Vec<SearchHit>> {
-        self.search_scopes(scope, None, typed, limit)
+        self.search_scopes(scope, None, &Viewer::Whoever, typed, limit)
     }
 
-    /// Search both visible scopes in recency order, with one shared limit.
+    /// Search what `viewer` sees of both visible scopes in recency order, with one shared limit. The limit is why the
+    /// query itself asks [`Viewer::sees`]'s question.
     pub fn search_scopes(
         &self,
         scope: &str,
         additional_scope: Option<&str>,
+        viewer: &Viewer,
         typed: &str,
         limit: usize,
     ) -> Result<Vec<SearchHit>> {
@@ -858,7 +867,15 @@ impl Reader {
             db.prepare_cached(SEARCH)
                 .map_err(sql)?
                 .query_map(
-                    params![scope, query, i64::try_from(limit).unwrap_or(i64::MAX), additional_scope],
+                    params![
+                        scope,
+                        query,
+                        i64::try_from(limit).unwrap_or(i64::MAX),
+                        additional_scope,
+                        *viewer == Viewer::Whoever,
+                        viewer.person(),
+                        viewer.unnamed(),
+                    ],
                     |row| {
                         Ok(SearchHit {
                             thread_id: row.get(0)?,
@@ -1160,6 +1177,7 @@ impl Store {
         db.execute_batch(SETUP_INDEX).map_err(sql)?;
         db.execute_batch(LEDGER).map_err(sql)?;
         layout::finish(&db, steps)?;
+        person::install(&db)?;
         drop(updating);
         Ok(Store {
             db,
@@ -1197,8 +1215,8 @@ impl Store {
     }
 
     /// The scope a session belongs to.
-    pub fn scope_of(&self, thread_id: &str) -> Result<Option<String>> {
-        scope_of(&self.db, thread_id)
+    pub fn owner_of(&self, thread_id: &str) -> Result<Option<SessionOwner>> {
+        person::owner_of(&self.db, thread_id)
     }
 
     /// False when nothing outlives the app.
@@ -1782,7 +1800,7 @@ impl Store {
                 params![
                     s.id,
                     s.project_id,
-                    record.scope,
+                    record.scope.scope(),
                     s.title,
                     s.agent.as_str(),
                     s.model,
@@ -1834,7 +1852,7 @@ impl Store {
                 ],
             )
             .map_err(name_clash)?;
-        Ok(())
+        person::keep(&self.db, &s.id, &record.scope)
     }
 
     /// Transfer the checkout, name and child links atomically. A second handoff cannot replace the same owner.
@@ -2059,6 +2077,7 @@ impl Store {
         tx.execute("delete from events where thread_id = ?1", [id])
             .map_err(sql)?;
         startup_memory::delete(&tx, id)?;
+        person::forget(&tx, id)?;
         tx.execute("delete from threads where id = ?1", [id]).map_err(sql)?;
         tx.commit().map_err(sql)
     }
@@ -2068,7 +2087,8 @@ impl Store {
         archived, effort, worktree, account, fork_from, seed, automatic_title, parent_thread_id, spawned_by, group_id,
         depth, delivered_seq, orchestration, halt, listed_at, pinned, source_thread_id, limit_stop, snoozed_until,
         settled_at, settled_by, keep_listed, side_chat, name, pull_requests, fast, acted_at, provider, handoff_from,
-        cross_project, merged_head, created_pull_requests";
+        cross_project, merged_head, created_pull_requests, (select person from session_person where thread_id = id),
+        (select sign_in from session_person where thread_id = id)";
 
     fn read_thread(row: &rusqlite::Row) -> rusqlite::Result<ThreadRecord> {
         let sessions: String = row.get(12)?;
@@ -2156,7 +2176,7 @@ impl Store {
             },
             native_id: row.get(10)?,
             native_started: row.get(11)?,
-            scope: row.get(2)?,
+            scope: person::read(row.get(2)?, row, 49)?,
             fork_from: row.get(21)?,
             seed: row.get(22)?,
             automatic_title: row.get(23)?,
@@ -2513,14 +2533,6 @@ fn read_project(row: &rusqlite::Row) -> rusqlite::Result<Project> {
         pinned: row.get(5)?,
         archived: row.get(6)?,
     })
-}
-
-fn scope_of(db: &Connection, thread_id: &str) -> Result<Option<String>> {
-    db.prepare_cached("select scope from threads where id = ?1")
-        .map_err(sql)?
-        .query_row([thread_id], |row| row.get(0))
-        .optional()
-        .map_err(sql)
 }
 
 fn thread(db: &Connection, id: &str) -> Result<Option<ThreadRecord>> {
@@ -3673,7 +3685,7 @@ mod tests {
             store.append("a", 2, &user("two"))?;
             assert_eq!(reader.events_after("a", 0)?.len(), 2);
             assert_eq!(reader.events_after("a", 1)?.len(), 1);
-            assert_eq!(reader.scope_of("a")?.as_deref(), Some("org1"));
+            assert_eq!(reader.owner_of("a")?, Some("org1".into()));
             assert_eq!(reader.thread("a")?, store.thread("a")?);
             assert_eq!(reader.threads("org1")?, store.threads("org1")?);
             assert!(reader.threads("another-org")?.is_empty());
@@ -3926,6 +3938,7 @@ mod tests {
         let hits = store.reader().search_scopes(
             "org1",
             Some(crate::session_scope::SessionScope::local_text()),
+            &Viewer::Whoever,
             "gateway",
             2,
         )?;

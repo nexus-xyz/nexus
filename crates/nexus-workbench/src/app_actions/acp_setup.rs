@@ -422,7 +422,7 @@ fn eligible(record: &ThreadRecord) -> bool {
 }
 
 fn eligible_caller(wb: &Workbench, caller: &str, authority: &Authority, choice_identity: Option<&str>) -> bool {
-    eligible_session(wb, caller, choice_identity).is_ok_and(|record| record.scope == authority.scope)
+    eligible_session(wb, caller, choice_identity).is_ok_and(|record| record.scope.scope() == authority.scope)
 }
 
 fn eligible_session(wb: &Workbench, caller: &str, choice_identity: Option<&str>) -> Result<ThreadRecord, Unavailable> {
@@ -448,7 +448,7 @@ fn context(wb: &Workbench, caller: &str, grant: Option<&Grant>) -> Result<(Arc<d
         return Err(Unavailable::Session);
     }
     let authority = authority?;
-    if record.scope != authority.scope {
+    if record.scope.scope() != authority.scope {
         return Err(Unavailable::Account);
     }
     let owner = Owner {
