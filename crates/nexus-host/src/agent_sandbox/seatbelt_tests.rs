@@ -240,9 +240,11 @@ fn seatbelt_leaves_other_work_beside_a_closed_file_alone() {
         files: vec![root.join("token")],
         ..Plan::default()
     };
-    let script = "set -eu; cd \"$1\"; /bin/mv project moved; /bin/cp -cR moved copy; /bin/rm -r moved; \
-                  cd closed/open; /bin/cp -cR ../../copy copy; /bin/cp -cR copy again; /bin/ln again/src/main second; \
-                  /bin/mv again moved; /bin/rm -r moved; /bin/cat second";
+    // `cd` in `sh` looks at each folder on the way, and the closed one refuses that. So the open folder has its full path.
+    let script = "set -eu; cd \"$1\"; open=\"$1/closed/open\"; /bin/mv project moved; /bin/cp -cR moved copy; \
+                  /bin/rm -r moved; /bin/cp -cR copy \"$open/copy\"; /bin/cp -cR \"$open/copy\" \"$open/again\"; \
+                  /bin/ln \"$open/again/src/main\" \"$open/second\"; /bin/mv \"$open/again\" \"$open/moved\"; \
+                  /bin/rm -r \"$open/moved\"; /bin/cat \"$open/second\"";
     let spawn = Spawn {
         program: "/bin/sh".into(),
         args: ["-c", script, "work", &root.display().to_string()]
