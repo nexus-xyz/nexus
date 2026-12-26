@@ -205,10 +205,38 @@ pub(crate) struct CutTurn {
 pub(crate) struct Found {
     /// Those that wait: for the host's word ([`Workbench::hold_cut_turns`]), or for the person who ran them.
     turns: Vec<CutTurn>,
+    /// The sessions of those that go on now, until Continue is sent.
+    going_on: HashSet<String>,
     /// The host's sign-in is not checked yet: nothing goes on.
     held: bool,
     /// The last sign-in whose named person this went on for ([`Workbench::person_named`]).
     named: Option<String>,
+}
+
+/// Keeps session `id` in [`Found::going_on`] while it lives.
+struct GoingOn {
+    workbench: Workbench,
+    scope: String,
+    id: String,
+}
+
+impl Drop for GoingOn {
+    fn drop(&mut self) {
+        if let Some(found) = self.workbench.found_cut_turns().get_mut(&self.scope) {
+            found.going_on.remove(&self.id);
+        }
+    }
+}
+
+/// Whether a turn that a restart cut may still go on by itself ([`Workbench::cut_turn_may_go_on`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MayGoOn {
+    /// Nothing resumes it.
+    No,
+    /// It goes on now, or when the host has checked its sign-in.
+    Soon,
+    /// When the person who ran it is signed in.
+    WhenItsPersonIsBack,
 }
 
 /// The last event in `events` that a person or an agent brought. What a start writes, notices and holds, is not one.
@@ -244,8 +272,8 @@ impl Workbench {
     /// A turn goes on only for the person who ran it ([`crate::work_owner`]). Another person's stays here, for the call
     /// after they sign in again.
     pub fn resume_cut_turns(&self) {
-        for turn in self.cut_turns(false) {
-            self.resume_cut_turn(turn);
+        for (turn, going_on) in self.cut_turns(false) {
+            self.resume_cut_turn(turn, going_on);
         }
         // The wake-ups an update kept come in this run (`wake::kept`).
         crate::wake::kept::follow_all(self);
@@ -281,7 +309,7 @@ impl Workbench {
 
     /// The cut turns of the current scope that go on now, found at the scope's first call and handed out once. The
     /// others stay for a later call: all of them with `hold`.
-    fn cut_turns(&self, hold: bool) -> Vec<CutTurn> {
+    fn cut_turns(&self, hold: bool) -> Vec<(CutTurn, GoingOn)> {
         if tokio::runtime::Handle::try_current().is_err() {
             return Vec::new();
         }
@@ -299,10 +327,43 @@ impl Workbench {
         let (waiting, go_on) = found
             .into_iter()
             .partition(|turn: &CutTurn| hold || crate::work_owner::waits(self, &turn.id));
-        let kept = scopes.entry(scope).or_default();
+        let kept = scopes.entry(scope.clone()).or_default();
         kept.turns.extend::<Vec<_>>(waiting);
         kept.held = hold;
+        kept.going_on.extend(go_on.iter().map(|turn: &CutTurn| turn.id.clone()));
         go_on
+            .into_iter()
+            .map(|turn| {
+                let going_on = GoingOn {
+                    workbench: self.clone(),
+                    scope: scope.clone(),
+                    id: turn.id.clone(),
+                };
+                (turn, going_on)
+            })
+            .collect()
+    }
+
+    /// Whether the turn that a restart cut in session `id` may still go on. Ask before you read the session's log: a
+    /// turn that went on in between then has its resume there.
+    pub(crate) fn cut_turn_may_go_on(&self, id: &str) -> MayGoOn {
+        let kept = {
+            let scope = self.config().scope;
+            let scopes = self.found_cut_turns();
+            let found = scopes.get(&scope);
+            if found.is_some_and(|found| found.going_on.contains(id)) {
+                return MayGoOn::Soon;
+            }
+            // A scope that nobody looked at yet may still find it.
+            found.is_none_or(|found| found.turns.iter().any(|turn| turn.id == id))
+        };
+        if !kept || !self.record(id).is_ok_and(|record| may_be_cut(&record, now_ms())) {
+            MayGoOn::No
+        } else if crate::work_owner::waits(self, id) {
+            MayGoOn::WhenItsPersonIsBack
+        } else {
+            MayGoOn::Soon
+        }
     }
 
     fn find_cut_turns(&self, scope: &str) -> Vec<CutTurn> {
@@ -351,7 +412,7 @@ impl Workbench {
     }
 
     /// Resumes `turn`, unless the person worked in its session since it was found, or it is too old by now.
-    fn resume_cut_turn(&self, turn: CutTurn) {
+    fn resume_cut_turn(&self, turn: CutTurn, going_on: GoingOn) {
         let CutTurn { id, work } = turn;
         let now = now_ms();
         let (Ok(record), Ok(events)) = (self.record(&id), self.reader().events_after(&id, 0)) else {
@@ -388,7 +449,7 @@ impl Workbench {
                 );
             }
             // Let go once the resume is handed over: its turn holds its own from then.
-            drop(starting);
+            drop((starting, going_on));
         });
     }
 

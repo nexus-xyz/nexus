@@ -55,6 +55,8 @@ pub const MOVED: &str = "It runs as a local bot now. Turn it off or delete it on
 /// Why a due run or a webhook's run does not start while another person is signed in ([`Schedule::kept_by`]).
 pub const WAITS_FOR_ITS_PERSON: &str =
     "Waits for the sign-in of the person who turned it on. Save the schedule to run it on your account.";
+/// What a run says that a restart cut, while it waits for the person who ran it.
+pub const CUT_RUN_WAITS: &str = "Waits for the sign-in of the person who turned it on.";
 /// Why a schedule a newer Nexus wrote is not run or changed here ([`newer`]).
 pub const NEWER: &str =
     "A newer Nexus made this schedule. Update Nexus to run or change it. You can turn it off or delete it here.";

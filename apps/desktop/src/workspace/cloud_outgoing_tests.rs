@@ -443,6 +443,7 @@ fn a_message_for_a_session_its_machine_lost_comes_back_in_words_above_the_compos
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.unsent(
             "cs_1",
+            None,
             "And the tests".into(),
             Default::default(),
             "No session cs_1.".into(),
