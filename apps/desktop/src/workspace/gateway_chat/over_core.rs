@@ -89,6 +89,7 @@ impl State {
             turn: None,
             team,
             web_search: settings.then_some(choices.web_search),
+            delivery: None,
             idempotency_key: Client::new_key(),
         };
         let to = client.clone();

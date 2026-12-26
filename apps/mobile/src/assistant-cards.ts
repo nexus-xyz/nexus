@@ -25,6 +25,7 @@ import {
   type AgentWriteDecided,
   type AgentWriteResult,
 } from "@nexus/kit";
+import { showHidden } from "./hidden-chars";
 
 /**
  * The cards under Nexus's bubble in the Assistant's thread on the phone, without React: the Connect card (A6·e), the
@@ -114,14 +115,14 @@ export function approvalCard(message: PendingMessage, now: number, canDecide = t
   return {
     tier: ask?.tier ?? "asks-first",
     tierLabel: writeTierLabel(ask),
-    summary: write.summary,
-    ...(to ? { to } : {}),
+    summary: showHidden(write.summary),
+    ...(to ? { to: showHidden(to) } : {}),
     ...optional("amount", writeAmountText(ask?.amountUsd)),
-    ...optional("why", writeWhyText(ask?.why)),
-    ...optional("text", exact?.body.trim() || undefined),
-    ...optional("subject", exact?.subject),
-    ...optional("end", exact?.end),
-    technical: `${write.connector}.${write.operation} · ${write.effect === "irreversible" ? "cannot be undone" : "can be undone"}`,
+    ...shown("why", writeWhyText(ask?.why)),
+    ...shown("text", exact?.body.trim() || undefined),
+    ...shown("subject", exact?.subject),
+    ...shown("end", exact?.end),
+    technical: showHidden(`${write.connector}.${write.operation} · ${write.effect === "irreversible" ? "cannot be undone" : "can be undone"}`),
     ...optional("expiry", expiry),
     expired: expiry === "Expired",
     ...choices,
@@ -153,6 +154,11 @@ export function afterEdit(result: AgentWriteEditResult): { kind: "edited"; card:
 
 /** What Save tells the person when the network or an abort ended it. */
 export const EDIT_UNSENT = writeEditProblem(502);
+
+/** `value` under `key` when there is one, its hidden characters written out: the card's own facts. */
+function shown<K extends string>(key: K, value: string | undefined): Partial<Record<K, string>> {
+  return optional(key, value && showHidden(value));
+}
 
 function optional<K extends string>(key: K, value: string | undefined): Partial<Record<K, string>> {
   return value ? ({ [key]: value } as Record<K, string>) : {};

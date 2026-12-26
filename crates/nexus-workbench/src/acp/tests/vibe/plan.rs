@@ -43,7 +43,7 @@ fn api_access_refuses_before_a_prompt_on_new_and_resumed_sessions() {
         assert!(
             matches!(
                 out.as_slice(),
-                [Out::Event(WbEvent::Error { text, detail: None }), Out::Terminate]
+                [Out::Event(WbEvent::Error { text, detail: None, .. }), Out::Terminate]
                     if text.contains("Mistral Vibe is using API access") && text.contains("vibe --setup")
                         && !text.contains("fixture")
             ),

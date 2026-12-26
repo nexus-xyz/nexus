@@ -241,6 +241,7 @@ fn the_waiting_card_is_in_each_read_until_it_is_answered() {
         tool: "Bash".into(),
         summary: "rm -rf build".into(),
         input: serde_json::Value::Null,
+        review: Default::default(),
     };
     assert_eq!(follow.read(&blocks, None).expect("read").card, Some(card.clone()));
     assert_eq!(follow.read(&blocks, None).expect("read").card, Some(card), "again");

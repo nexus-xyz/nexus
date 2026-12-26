@@ -207,6 +207,7 @@ mod tests {
             state: state.into(),
             body: String::new(),
             submitted_at: None,
+            writer: true,
         }
     }
 

@@ -42,6 +42,10 @@ async fn a_session_shows_its_files_and_git_without_its_machine() {
         !machines.has_feature("tabs1", shell_pty::FEATURE),
         "only what these views need"
     );
+    assert!(
+        !machines.has_feature("tabs1", nexus_workbench::commit_files::FEATURE),
+        "this server would commit every change"
+    );
 
     let state = machines.call("tabs1", "wb_git_state", json!({"threadId": "t1", "repo": null}));
     let call = next(&mut side).await;

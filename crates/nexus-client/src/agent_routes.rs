@@ -314,9 +314,9 @@ pub fn tools_mint_result_on_cloud_machine(
     )
 }
 
-/// Gateway's answer to [`AGENT_TOOLS_TOKEN_PATH`] read, as [`mint_result`] reads a session key's: the tools key, `None`
-/// when the launch keeps its own key (the route is not offered, or Gateway refused this key with a 4xx), and
-/// [`Mint::Failed`] when the launch stops (a 5xx, a transport failure, or an answer without a tools key).
+/// Gateway's answer to [`AGENT_TOOLS_TOKEN_PATH`] read, as [`mint_result`] reads a session key's: the tools key. Without one,
+/// [`Mint::NotOffered`] keeps the launch's own key, [`Mint::Refused`] and [`Mint::MachineScope`] (any other 4xx) leave
+/// the tools off, and [`Mint::Failed`] when the launch stops (a 5xx, a transport failure, or an answer without a tools key).
 pub fn tools_mint_result(answer: Result<serde_json::Value, crate::Error>) -> (Mint, Option<String>) {
     use crate::Error;
     match answer {
@@ -345,16 +345,16 @@ pub fn tools_mint_result(answer: Result<serde_json::Value, crate::Error>) -> (Mi
     }
 }
 
-/// The warning a launch that keeps its own key for the tools logs ([`tools_mint_result`]); `None` when there is
+/// The warning a launch without a tools key logs ([`tools_mint_result`]); `None` when there is
 /// nothing to say.
 pub fn tools_warning(mint: &Mint) -> Option<String> {
     match mint {
         Mint::Minted | Mint::NotOffered | Mint::NotReached | Mint::Failed(_) => None,
         Mint::MachineScope => Some(format!(
-            "a cloud machine may not mint the agent's tools key (403 {MACHINE_TOKEN_SCOPE}); the tools run on the machine's own sign-in"
+            "a cloud machine may not mint the agent's tools key (403 {MACHINE_TOKEN_SCOPE}); the tools that need Nexus are off"
         )),
         Mint::Refused { status, code } => Some(format!(
-            "Nexus Gateway refused the agent's tools key (HTTP {status}{}); the tools run on the launch's own sign-in",
+            "Nexus Gateway refused the agent's tools key (HTTP {status}{}); the tools that need Nexus are off",
             code.as_deref().map(|code| format!(" {code}")).unwrap_or_default()
         )),
     }
