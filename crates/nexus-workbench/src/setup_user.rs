@@ -4,7 +4,7 @@
 //!
 //! The machine's user may use `sudo` without a password (the image installs with it). Around each run, the host:
 //! 1. makes the user when the machine has none ([`ENSURE`]: a system user, no login shell, its own home [`HOME`], no
-//!    cron or at jobs);
+//!    cron or at jobs), and gives it no service manager ([`without_services`]);
 //! 2. closes its own home to other users except to pass through it (`o=x`: no listing, no reading of what is private,
 //!    which is everything the host and the machine's preparation write: they run with umask 077) and makes `~/.nexus`
 //!    0700;
@@ -53,6 +53,25 @@ for deny in /etc/cron.deny /etc/at.deny; do
   grep -qx "$user" "$deny" 2>/dev/null || echo "$user" >> "$deny"
 done
 "#;
+
+/// As root (`sh -c NO_SERVICES sh <user>`): masks the user's systemd manager, stops it, and forgets that it was to start
+/// with the machine. Nothing to do on a machine without systemd.
+const NO_SERVICES: &str = r#"set -eu
+user="$1"; unit="user@$(id -u "$1").service"
+[ -d /run/systemd/system ] || exit 0
+systemctl --quiet mask --now "$unit"
+rm -f "/var/lib/systemd/linger/$user"
+"#;
+
+/// Leaves the user without a systemd manager of its own, so what a script starts ends with its run and nothing of it
+/// starts with the machine. Before each setup, and when a host starts: a machine may have the user from an older host.
+/// Nothing to do while the machine has no such user.
+pub fn without_services() -> Result<(), String> {
+    if uid_of(USER)?.is_none() {
+        return Ok(());
+    }
+    sudo(&["sh", "-c", NO_SERVICES, "sh", USER].map(AsRef::as_ref))
+}
 
 /// The start of the name of a script's control group, a systemd scope. The run's id follows.
 const GROUP: &str = "nexus-setup-run-";
@@ -112,6 +131,7 @@ pub(crate) fn hand_over(home: &Path, dest: &Path) -> Result<(), String> {
         USER.as_ref(),
         HOME.as_ref(),
     ])?;
+    without_services()?;
     let mode = std::fs::metadata(home)
         .map_err(|error| format!("could not read {}: {error}", home.display()))?
         .permissions()
@@ -606,6 +626,7 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
         a_run_that_adds_hooks_ends_well_without_them(&repo, &home, path, &secrets);
         a_run_that_did_not_end_keeps_its_clone(&repo, &home, path);
         a_cut_setup_is_taken_back(&root, &home, &repo, path, &secrets);
+        the_user_has_no_service_manager(&repo, &home, path);
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -627,6 +648,44 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
         let config = std::fs::read_to_string(repo.join(".git/config")).unwrap_or_default();
         assert!(!config.contains("husky"), "{config}");
         assert!(!repo.join(".git/hooks/pre-push").exists());
+    }
+
+    /// Part of the one test above. A machine starts a user's manager as `systemctl start` does here.
+    fn the_user_has_no_service_manager(repo: &Path, home: &Path, path: &str) {
+        if !Path::new("/run/systemd/system").is_dir() {
+            eprintln!("skipped: no systemd");
+            return;
+        }
+        let uid = uid_of(USER).ok().flatten().unwrap_or_else(|| panic!("no {USER}"));
+        let unit = format!("user@{uid}.service");
+        let systemctl = |args: &[&str]| {
+            let args: Vec<_> = ["systemctl", "--quiet"].iter().chain(args).map(AsRef::as_ref).collect();
+            sudo(&args)
+        };
+        assert!(systemctl(&["start", &unit]).is_err(), "it has one after a setup");
+
+        // A machine of an older host: the manager runs, and starts with the machine.
+        systemctl(&["unmask", &unit]).unwrap_or_else(|e| panic!("{e}"));
+        systemctl(&["start", &unit]).unwrap_or_else(|e| panic!("{e}"));
+        let starts = Path::new("/var/lib/systemd/linger").join(USER);
+        sudo(&["loginctl", "enable-linger", USER].map(AsRef::as_ref)).unwrap_or_else(|e| panic!("{e}"));
+        assert!(starts.exists() && lives());
+        without_services().unwrap_or_else(|e| panic!("{e}"));
+        assert!(!starts.exists() && !lives());
+        assert!(
+            systemctl(&["start", &unit]).is_err(),
+            "it has one after the host started"
+        );
+
+        // A script cannot change that.
+        write(
+            &repo.join(crate::clone::SAVED_SETUP),
+            &format!("#!/bin/sh\nloginctl enable-linger {USER}\nsystemctl unmask {unit}\nexit 0\n"),
+            0o755,
+        );
+        crate::clone::run_project_setup_as_user(repo, &[], home, path, Duration::from_secs(30), &Secrets::default())
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert!(systemctl(&["start", &unit]).is_err(), "a script gave it one");
     }
 
     /// While a process of the script lives, the clone stays the setup user's, and git does not read it as the host's.

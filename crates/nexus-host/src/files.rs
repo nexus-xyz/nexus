@@ -468,6 +468,30 @@ mod tests {
         let _ = std::fs::remove_dir_all(&paths.dir);
     }
 
+    /// The cloud machines' image links `run/` to the person's runtime folder; without the link it is a real folder.
+    #[cfg(unix)]
+    #[test]
+    fn works_in_a_run_folder_that_is_a_link_as_in_a_real_one() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let paths = temp("run-link");
+        let outside = paths.dir.join("outside/run");
+        std::fs::create_dir_all(&outside).unwrap_or_else(|e| panic!("{e}"));
+        std::os::unix::fs::symlink(&outside, paths.run()).unwrap_or_else(|e| panic!("{e}"));
+        paths.create().unwrap_or_else(|e| panic!("{e}"));
+        assert!(paths.run().is_symlink(), "the link stays");
+        let mode = std::fs::metadata(&outside).map(|m| m.permissions().mode() & 0o777);
+        assert_eq!(mode.ok(), Some(0o700));
+        let lock = Lock::take(&paths.lock()).unwrap_or_else(|e| panic!("{e}"));
+        assert!(outside.join("host.lock").is_file() && Lock::held(&paths.lock()));
+        drop(lock);
+
+        std::fs::remove_file(paths.run()).unwrap_or_else(|e| panic!("{e}"));
+        paths.create().unwrap_or_else(|e| panic!("{e}"));
+        assert!(!paths.run().is_symlink() && paths.run().is_dir());
+        let _lock = Lock::take(&paths.lock()).unwrap_or_else(|e| panic!("{e}"));
+        let _ = std::fs::remove_dir_all(&paths.dir);
+    }
+
     #[cfg(unix)]
     #[test]
     fn makes_a_private_token_once() {
