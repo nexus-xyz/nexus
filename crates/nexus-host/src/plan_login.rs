@@ -1,10 +1,12 @@
 //! The ChatGPT login of a cloud machine's session. A person connects their own plan to Nexus once, and Nexus keeps it for
-//! them. A Claude login never comes this way: the person's own app gives it ([`crate::plan_from_app`]). The session names
+//! them. A Claude login never comes this way: the person's own app gives it ([`crate::plan_from_app`]). The host asks here
+//! only whether Claude may still start on it ([`FromNexus::allows_claude`]). The session names
 //! the login it runs on, and the host asks Nexus for it at each start of the agent, with the
 //! machine's own Nexus key:
 //!
 //! `POST /v1/cloud/machines/{machineId}/plan-login` with `{}`, or `{ "refused": version }` for a token that the plan's
-//! maker refused, answered `{ "maker", "token", "version" }`, with `accountId` and `plan` for ChatGPT.
+//! maker refused, answered `{ "maker", "loginId", "token", "version" }`, with `account`, `accountId` and `plan` for
+//! ChatGPT.
 //!
 //! Nexus finds the session, its person and the login in its own records, never in what this machine says. The token
 //! goes to that maker's own agent and to nothing else: no setup script, no other agent, no file, no log. A session
@@ -22,13 +24,18 @@ use nexus_workbench::event::SessionAgent;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::cloud::CloudFile;
 use crate::files::Credentials;
 
 /// How long one try waits for Nexus. Each start on the person's own plan waits for this answer.
-const ANSWER_WAIT: Duration = Duration::from_secs(15);
+const ANSWER_WAIT: Duration = Duration::from_secs(10);
 
-/// How often a start asks before it stops.
-const TRIES: usize = 2;
+/// How long a start asks again while Nexus gives no answer: longer than a restart of Nexus takes.
+const ASKS_FOR: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 30 });
+
+/// The pause after the first try with no answer. Each later one is twice as long, up to [`LONGEST_PAUSE`].
+const FIRST_PAUSE: Duration = Duration::from_millis(500);
+const LONGEST_PAUSE: Duration = Duration::from_secs(4);
 
 /// What the session says when Nexus gave no answer.
 pub const UNREACHABLE: &str = "Could not reach Nexus, so the agent did not start. Nothing changed about who pays. Send \
@@ -39,15 +46,53 @@ pub const UNREACHABLE: &str = "Could not reach Nexus, so the agent did not start
 #[serde(rename_all = "camelCase")]
 pub struct PlanLogin {
     maker: String,
+    /// Names the login. A renewal that names another one is for another account. None from an older Nexus.
+    #[serde(default)]
+    pub login_id: Option<String>,
     pub token: String,
     /// Names the token without holding it: what `refused` sends back.
     pub version: String,
+    /// Names the account that the login holds: connected again, it can hold another one. None from an older Nexus.
+    #[serde(default)]
+    pub account: Option<String>,
     /// ChatGPT's workspace, which Codex takes beside the token.
     #[serde(default)]
     pub account_id: Option<String>,
     /// ChatGPT's plan, when OpenAI told it.
     #[serde(default)]
     pub plan: Option<String>,
+    /// The session the login is for. None from an older Nexus.
+    #[serde(default)]
+    session_id: Option<String>,
+}
+
+/// What Nexus says of a session on the Claude plan that the person's own device keeps: no token, it has none.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OnDevice {
+    maker: String,
+    #[serde(default)]
+    on_device: bool,
+    #[serde(default)]
+    session_id: Option<String>,
+}
+
+/// What a start says when Nexus names no Claude plan for this machine's session.
+const NOT_ON_CLAUDE: &str = "This session does not run on your Claude plan any more, so Claude did not start. Nothing \
+                             changed about who pays. Start a new session to use the plan.";
+
+/// What a start says when the answer is for another session than the one this machine was made for.
+const OTHER_SESSION: &str = "Nexus answered with another session's plan login, so the agent did not start.";
+
+impl PlanLogin {
+    /// Whether `other` is this login, with this or another token.
+    pub fn is_same_login(&self, other: &PlanLogin) -> bool {
+        let same_account = match (&self.account, &other.account) {
+            (Some(mine), Some(theirs)) => mine == theirs,
+            _ => true,
+        };
+        self.login_id == other.login_id && self.account_id == other.account_id && same_account
+    }
 }
 
 impl std::fmt::Debug for PlanLogin {
@@ -89,6 +134,37 @@ impl FromNexus {
         let Some(file) = crate::plan_from_app::marked_file(&self.dir) else {
             return Ok(None);
         };
+        let Some(answer) = self.ask(&file, refused).await? else {
+            return Ok(None);
+        };
+        let login = read(answer, maker)?;
+        if let Some(login) = &login {
+            same_session(&file, login.session_id.as_deref())?;
+        }
+        Ok(login)
+    }
+
+    /// Whether Claude may start now on the login that the person's own app gave this machine: asked at each start. An error
+    /// is why not. No answer is a no.
+    pub async fn allows_claude(&self) -> Result<(), String> {
+        let file = crate::plan_from_app::marked_file(&self.dir).ok_or(NOT_ON_CLAUDE)?;
+        let answer = self.ask(&file, None).await?.ok_or(NOT_ON_CLAUDE)?;
+        let said: OnDevice = serde_json::from_value(answer).map_err(|_| NOT_ON_CLAUDE)?;
+        if said.maker != "claude" || !said.on_device {
+            return Err(NOT_ON_CLAUDE.into());
+        }
+        same_session(&file, said.session_id.as_deref())
+    }
+
+    /// Nexus's answer about the login of this machine's session. None: it names none. With no answer it asks again, for
+    /// [`ASKS_FOR`].
+    async fn ask(&self, file: &CloudFile, refused: Option<&str>) -> Result<Option<Value>, String> {
+        tokio::time::timeout(ASKS_FOR, self.ask_until_answered(file, refused))
+            .await
+            .unwrap_or_else(|_| Err(UNREACHABLE.into()))
+    }
+
+    async fn ask_until_answered(&self, file: &CloudFile, refused: Option<&str>) -> Result<Option<Value>, String> {
         let credentials = Credentials::load(&self.credentials).ok_or("the machine has no Nexus key")?;
         let gateway = file
             .gateway_url
@@ -100,7 +176,8 @@ impl FromNexus {
             ..crate::gateway::client_options(&gateway, Some(credentials.token.clone()))
         });
         let ask = refused.map_or_else(|| json!({}), |version| json!({ "refused": version }));
-        for _ in 0..TRIES {
+        let mut pause = FIRST_PAUSE;
+        loop {
             // Inline, so scripts/api-requirement.mjs reads the operation (`POST /v1/cloud/machines/{}/plan-login`).
             let answer = client
                 .post(
@@ -109,13 +186,24 @@ impl FromNexus {
                 )
                 .await;
             match answer {
-                Ok(answer) => return read(answer, maker),
+                Ok(answer) => return Ok(Some(answer)),
                 Err(nexus_client::Error::Core(core)) if no_login(core.status, core.code.as_deref()) => return Ok(None),
-                Err(nexus_client::Error::Core(core)) if core.status < 500 => return Err(core.message),
+                Err(nexus_client::Error::Core(core)) if core.status < 500 && core.status != 429 => {
+                    return Err(core.message);
+                }
                 Err(why) => eprintln!("nexus-host: Nexus gave no answer about this session's plan login: {why}"),
             }
+            tokio::time::sleep(pause).await;
+            pause = (pause * 2).min(LONGEST_PAUSE);
         }
-        Err(UNREACHABLE.into())
+    }
+}
+
+/// Refuses an answer for another session than the one the machine's mark names.
+fn same_session(file: &CloudFile, answered: Option<&str>) -> Result<(), String> {
+    match (file.plan_login_session.as_deref(), answered) {
+        (Some(mine), Some(theirs)) if mine != theirs => Err(OTHER_SESSION.into()),
+        _ => Ok(()),
     }
 }
 

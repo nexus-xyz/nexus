@@ -29,7 +29,8 @@ use nexus_task::SpawnBoxed;
 
 use crate::driver::Say;
 use crate::event::{Image, StoredEvent, WbEvent};
-use crate::{LiveState, Result, SendContext, Turn, TurnPhase, Workbench, queued_delivery};
+use crate::next_login_line::{HELD, Next};
+use crate::{LiveState, Result, SendContext, Turn, TurnPhase, Workbench, next_login_line, queued_delivery};
 
 /// Why the files and the conversation can't go back now: the kept messages were written for what is there.
 const KEPT_BEFORE_REVERT: &str = "Messages wait in this session. Send them or remove them first.";
@@ -145,6 +146,22 @@ impl Workbench {
                 .moved(crate::session_feed::Moved::Session(thread_id.to_owned()));
         }
         Ok(changed)
+    }
+
+    /// The person no longer rewrites kept message `seq`. Between two agents ([`next_login_line`]) what waited for it goes
+    /// to the next one. Else it goes on with the line ([`Self::let_go`]).
+    pub(crate) fn done_with(&self, thread_id: &str, seq: i64) -> Result<()> {
+        if self.live(thread_id).is_some() || !next_login_line::rewrite(self, thread_id, seq, false) {
+            return self.let_go(thread_id, seq);
+        }
+        self.hold_message(thread_id, seq, false)?;
+        if self.live(thread_id).is_some() && self.is_kept(thread_id, seq)? {
+            // The next agent registered meanwhile, and left the message out of its line while it was held.
+            self.hold_message(thread_id, seq, true)?;
+            return self.let_go(thread_id, seq);
+        }
+        next_login_line::send(self, thread_id);
+        Ok(())
     }
 
     /// The person's hold on message `seq` ends. It goes on with the line. Where the line is stopped, it waits with it.
@@ -303,12 +320,17 @@ impl Workbench {
         if self.gateway_owned(thread_id) {
             return Ok(());
         }
+        // Before the look for a run: one that starts meanwhile asks this under the lock it registers with.
+        next_login_line::hold(self, thread_id);
         let Some(live) = self.live(thread_id) else {
             return Ok(());
         };
         let _order = live.turn_order();
         let (kept, opened) = {
             let mut state = live.state();
+            // Again, for a run that ended since; and its own, when it stops for a new login.
+            state.login.next = None;
+            next_login_line::hold(self, thread_id);
             let opened = close_unread(&mut state);
             let kept = self.take_line(thread_id, &mut state);
             state.paused &= !state.turns.is_empty();
@@ -340,15 +362,18 @@ impl Workbench {
     /// holds the run's turn order.
     pub(crate) fn take_back_line(&self, thread_id: &str, state: &mut LiveState) -> Result<()> {
         let mine = self.reader().held_by_person(thread_id)?;
+        let mut taken = Vec::new();
         let cut = match self.gateway_owned(thread_id) {
             true => self.store().cut_receipt(thread_id)?.and_then(|cut| cut.turn_seq),
             false => None,
         };
         for kept in self.kept(thread_id, Some(state))? {
             if !mine.contains(&kept.seq) && cut != Some(kept.seq) {
+                taken.push(kept.seq);
                 state.turns.push_back(self.line_turn(thread_id, kept));
             }
         }
+        next_login_line::taken(self, thread_id, &taken);
         Ok(())
     }
 
@@ -372,13 +397,19 @@ impl Workbench {
 
     /// Resume, or Send now on kept message `seq`: it goes as a message sent now does, and the others follow it.
     pub(crate) fn send_kept(&self, thread_id: &str, seq: i64) -> Result<()> {
+        self.send_kept_as(thread_id, seq, None)
+    }
+
+    /// [`Self::send_kept`], or with `next` the message that goes to an agent on a new login by itself
+    /// (`next_login_line`).
+    pub(crate) fn send_kept_as(&self, thread_id: &str, seq: i64, next: Option<Next>) -> Result<()> {
         if self.record(thread_id)?.summary.limited.is_some() {
             return Err(AT_THE_LIMIT.into());
         }
         let runtime = tokio::runtime::Handle::try_current().map_err(|_| crate::queue_races::NOT_WAITING.to_string())?;
         let (this, id) = (self.clone(), thread_id.to_owned());
         runtime.spawn_boxed(async move {
-            if let Err(error) = this.give_kept(&id, seq, true).await {
+            if let Err(error) = this.give_kept_as(&id, seq, true, next).await {
                 eprintln!("nexus-workbench: {id}: message {seq} could not go: {error}");
                 let shown = this.append(
                     &id,
@@ -399,11 +430,16 @@ impl Workbench {
     /// Kept message `seq` starts a turn, and the others follow it. `by_person`: they let it go themselves. Nothing when
     /// it is not kept any more.
     pub(crate) async fn give_kept(&self, thread_id: &str, seq: i64, by_person: bool) -> Result<()> {
+        self.give_kept_as(thread_id, seq, by_person, None).await
+    }
+
+    /// [`Self::give_kept`], or with `next` as [`Self::send_kept_as`] says.
+    async fn give_kept_as(&self, thread_id: &str, seq: i64, by_person: bool, next: Option<Next>) -> Result<()> {
         let Some(kept) = self.kept(thread_id, None)?.into_iter().find(|kept| kept.seq == seq) else {
             return Ok(());
         };
         let words = self.kept_words().get(&(thread_id.to_owned(), seq)).cloned();
-        let (text, images) = match words {
+        let (text, images) = match words.clone() {
             Some(Say::User { text, images }) => (text, images),
             _ => (kept.text, kept.images),
         };
@@ -411,9 +447,21 @@ impl Workbench {
             typed_by_person: by_person,
             goes_on: true,
             kept: Some(seq),
+            next,
             ..SendContext::default()
         };
-        self.send_with(thread_id, &text, images, None, true, context).await
+        let sent = self.send_with(thread_id, &text, images, None, true, context).await;
+        if sent.as_ref().is_err_and(|error| error == HELD) {
+            // It waits as before, with the words the agent would have read.
+            if let Some(words) = words {
+                self.kept_words().entry((thread_id.to_owned(), seq)).or_insert(words);
+            }
+            return Ok(());
+        }
+        if let Some(next) = next {
+            next_login_line::went(self, thread_id, next);
+        }
+        sent
     }
 
     /// The new words of kept message `seq`. Nothing starts.
@@ -437,7 +485,8 @@ impl Workbench {
         self.release_message(thread_id, seq);
         self.append(thread_id, WbEvent::QueueEdit { seq, text: text.into() })?;
         // The rewrite is saved: it holds the message no longer.
-        self.let_go(thread_id, seq)
+        next_login_line::saved(self, thread_id, seq);
+        self.done_with(thread_id, seq)
     }
 
     /// Moves kept message `seq` before `before`, which may wait in the run's line, or to the end. False when `seq` is
@@ -460,6 +509,7 @@ impl Workbench {
         self.kept_words().remove(&(thread_id.to_owned(), seq));
         self.release_message(thread_id, seq);
         self.append(thread_id, WbEvent::QueueCancel { seq })?;
+        next_login_line::dropped(self, thread_id, seq);
         Ok(())
     }
 

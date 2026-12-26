@@ -169,7 +169,8 @@ pub struct View {
     pub percent: Option<u8>,
     pub project: Option<Project>,
     pub reason: Option<String>,
-    /// Why the last `.agents/resume` failed or timed out, for the status line. None when it passed or none ran. It never
+    /// Why the last `.agents/resume` failed, timed out or did not run, for the status line. None when it passed or the
+    /// repository has none. It never
     /// changes `state`: a failed resume does not block the machine.
     pub resume: Option<String>,
     /// The project's other repositories that are not on the machine, and why.
@@ -240,7 +241,9 @@ struct Inner {
     token: Option<Arc<dyn TokenSource>>,
     /// The environment for `.agents/resume`, set by the host.
     resume_env: Option<ResumeEnv>,
-    /// Why the last `.agents/resume` failed.
+    /// Why `.agents/resume` never runs here, set by the host.
+    resume_off: Option<&'static str>,
+    /// Why the last `.agents/resume` failed, or why it did not run.
     resume: Option<String>,
     /// A `.agents/resume` runs now: a second trigger waits for it instead of running beside it.
     resuming: bool,
@@ -468,6 +471,11 @@ impl Setup {
         self.inner().resume_env = Some(env);
     }
 
+    /// `.agents/resume` never runs on this machine. A repository that has one says `why` in the status line.
+    pub fn never_resume(&self, why: &'static str) {
+        self.inner().resume_off = Some(why);
+    }
+
     /// Sets where the project's secrets come from: the setup script and `.agents/resume` ask it each time they run.
     pub fn set_project_env(&self, source: Arc<dyn project_env::Source>) {
         self.inner().project_env = Some(source);
@@ -490,6 +498,10 @@ impl Setup {
             return None;
         }
         let path = inner.path.clone()?;
+        if let Some(why) = inner.resume_off {
+            inner.resume = clone::has_agents_resume(&path).then(|| why.to_string());
+            return None;
+        }
         let env = inner.resume_env.clone()?();
         let env = env?;
         inner.resuming = true;
@@ -2358,6 +2370,25 @@ mod tests {
         assert!(!resume(&running, &other, limit));
         let _ = std::fs::remove_dir_all(&home);
         let _ = std::fs::remove_dir_all(&other);
+    }
+
+    /// On a machine that never runs it, the hook stays off with every credential in, and only a repository that has one
+    /// is told why.
+    #[cfg(unix)]
+    #[test]
+    fn a_machine_that_never_resumes_says_why() {
+        let home = dir("resume-never");
+        let env = vec![("PATH".to_string(), std::env::var("PATH").unwrap_or_default())];
+        let (setup, repo) = ready_with(&home, Some(env));
+        setup.never_resume("not here");
+        let limit = std::time::Duration::from_secs(10);
+        assert!(!resume(&setup, &home, limit));
+        assert_eq!(setup.view(|_| None).resume, None, "the repository has no hook");
+        resume_script(&repo, "#!/bin/sh\ntouch ran\n");
+        assert!(!resume(&setup, &home, limit));
+        assert!(!repo.join("ran").exists());
+        assert_eq!(setup.view(|_| None).resume.as_deref(), Some("not here"));
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[cfg(unix)]

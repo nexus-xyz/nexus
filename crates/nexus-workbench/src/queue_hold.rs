@@ -11,7 +11,7 @@ use std::time::Instant;
 
 use crate::bot_turns::TurnHint;
 use crate::event::WbEvent;
-use crate::{Live, LiveState, Result, Workbench};
+use crate::{Live, LiveState, Result, Workbench, new_login, next_login_line};
 
 /// Whether queued input waits for a rewrite or an agent's notice follow-up.
 pub(crate) fn parks(state: &LiveState) -> bool {
@@ -99,10 +99,11 @@ impl Workbench {
     /// ([`crate::kept_line`]).
     pub fn queue_hold(&self, thread_id: &str, seq: i64, on: bool) -> Result<()> {
         if self.is_kept(thread_id, seq)? {
-            return match on {
-                true => self.hold_message(thread_id, seq, true).map(drop),
-                false => self.let_go(thread_id, seq),
-            };
+            if !on {
+                return self.done_with(thread_id, seq);
+            }
+            next_login_line::rewrite(self, thread_id, seq, true);
+            return self.hold_message(thread_id, seq, true).map(drop);
         }
         let live = self.live(thread_id).ok_or("That message is no longer waiting.")?;
         {
@@ -128,6 +129,13 @@ impl Workbench {
                 return Ok(());
             }
             if !force && state.turns.iter().any(|turn| turn.editing) {
+                return Ok(());
+            }
+            // The next agent takes it: this one runs on a login the person changed (`new_login`).
+            if new_login::leaves_next(&mut state) {
+                drop(state);
+                drop(turn_order);
+                new_login::hand_over(self, thread_id, live);
                 return Ok(());
             }
             state.paused = false;

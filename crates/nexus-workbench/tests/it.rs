@@ -63,6 +63,8 @@ mod message_delivery;
 mod message_rewind;
 mod move_to_worktree;
 #[cfg(unix)]
+mod new_login;
+#[cfg(unix)]
 mod nexus_runtime;
 mod nexus_session;
 #[cfg(unix)]

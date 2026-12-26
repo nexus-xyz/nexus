@@ -81,6 +81,7 @@ fn between(source: Fake) -> (Side, Side, Carried) {
         to_app,
         from_codex: BufReader::new(from_codex),
         to_codex: Some(to_codex),
+        given: HistorySecrets::default(),
     };
     let carried = nexus_task::spawn(async move { ends.carry(&source).await });
     (side(app_in, app_out), side(codex_in, codex_out), carried)
@@ -233,4 +234,68 @@ async fn a_closed_workbench_ends_codex_after_its_last_line() {
     drop(codex);
     assert!(read.next_line().await.expect("read").expect("a line").contains("last"));
     assert_eq!(carried.await.expect("task"), Ok(()));
+}
+
+/// The person picked another account while a turn runs. Codex asks for a new token: it gets none of the other account in
+/// this turn. The next turn begins once Codex is signed in to that account.
+#[tokio::test]
+async fn another_account_never_enters_a_turn_and_begins_the_next_one() {
+    let other = |change: (&str, &str)| {
+        let mut login = json!({
+            "maker": "chatgpt", "loginId": "pln_1", "token": "fixture-2", "version": "v2",
+            "account": "mark-1", "accountId": "acct_1",
+        });
+        login[change.0] = json!(change.1);
+        serde_json::from_value::<PlanLogin>(login).expect("a login")
+    };
+    let mut first = login("fixture-1", "v1");
+    first.login_id = Some("pln_1".into());
+    // An older Nexus names no account: that alone is no other one.
+    let unnamed = first.clone();
+    first.account = Some("mark-1".into());
+    assert!(unnamed.is_same_login(&first) && first.is_same_login(&unnamed));
+    // Another workspace, and another person's account in a workspace of the same id. The last: the same login, connected again
+    // as another account.
+    for change in [("accountId", "acct_2"), ("loginId", "pln_2"), ("account", "mark-2")] {
+        let nexus = Fake::new([Ok(first.clone()), Ok(other(change)), Ok(other(change))]);
+        let (mut app, mut codex, _carried) = between(nexus.clone());
+        signed_in(&mut app, &mut codex).await;
+        app.say(json!({"id": 2, "method": "turn/start"})).await;
+        assert_eq!(codex.hear().await["id"], 2);
+        codex.say(json!({"id": 7, "method": REFRESH})).await;
+        let answer = codex.hear().await;
+        assert_eq!(answer["error"]["message"], OTHER_ACCOUNT, "{change:?}");
+        assert!(answer.get("result").is_none(), "{change:?}");
+
+        // What is not a new turn passes as before.
+        app.say(json!({"id": 3, "method": "turn/interrupt"})).await;
+        assert_eq!(codex.hear().await["id"], 3);
+        app.say(json!({"id": 4, "method": "turn/start"})).await;
+        let asked = codex.hear().await;
+        assert_eq!(
+            (&asked["method"], &asked["params"]["accessToken"]),
+            (&json!("account/login/start"), &json!("fixture-2")),
+            "{change:?}"
+        );
+        codex.hears_nothing().await;
+        codex.say(json!({"id": LOGIN_ID, "result": {}})).await;
+        assert_eq!(codex.hear().await["id"], 4, "{change:?}");
+        app.hears_nothing().await;
+        let refused = nexus.refused.lock().expect("refused").clone();
+        assert_eq!(refused, [None, Some("v1".into()), None]);
+    }
+}
+
+/// What Codex writes to its error output passes on, without a token this process was given.
+#[tokio::test]
+async fn the_error_output_holds_no_token() {
+    let given = HistorySecrets::default();
+    given.remember(["fixture-token"]);
+    let said = &b"bad fixture-token\nodd \xff fixture-token\nno newline"[..];
+    let mut heard = Vec::new();
+    errors_without(given, BufReader::new(said), &mut heard).await;
+    assert_eq!(
+        String::from_utf8_lossy(&heard),
+        "bad [redacted]\nodd \u{fffd} [redacted]\nno newline"
+    );
 }

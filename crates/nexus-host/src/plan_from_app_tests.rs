@@ -47,6 +47,36 @@ async fn a_waiting_start_gets_the_login_that_the_app_gives() {
     assert_eq!(app.key(dir.path()).expect("a key")["wanted"], true);
 }
 
+/// One key opens one login, and a second login does not take the place of the first.
+#[tokio::test]
+async fn a_sealed_login_works_once() {
+    let dir = machine(json!({ "machineId": "cm_1", "planLogin": true }));
+    let app = FromApp::default();
+    let first = sealed(&app, dir.path(), "cm_1", &token());
+    app.take(dir.path(), &first).expect("taken");
+    let other = format!("sk-ant-oat01-{}", "another-".repeat(5));
+    let second = sealed(&app, dir.path(), "cm_1", &other);
+    assert_eq!(app.take(dir.path(), &second), Ok(()));
+    assert_eq!(app.wait(Duration::ZERO).await.as_deref(), Ok(&token()));
+
+    app.gone();
+    for kept in [&first, &second] {
+        app.take(dir.path(), kept).expect_err("it was for a key that is gone");
+        assert!(app.wait(Duration::ZERO).await.is_err());
+    }
+    let again = sealed(&app, dir.path(), "cm_1", &token());
+    app.take(dir.path(), &again).expect("taken");
+    assert!(app.wait(Duration::ZERO).await.is_ok());
+}
+
+/// `null` is no mark, and does not make the file unreadable.
+#[test]
+fn a_mark_that_is_null_is_no_mark() {
+    let dir = machine(json!({ "machineId": "cm_1", "planLogin": null, "planLoginSession": null }));
+    assert!(!is_marked(dir.path()));
+    assert!(CloudFile::load(&dir.path().join("cloud.json")).is_some());
+}
+
 /// A login for another machine, for another run of the host, or that is no plan's: nothing is kept, and no error says what
 /// came.
 #[tokio::test]

@@ -942,7 +942,8 @@ impl OpenedHandover {
 }
 
 /// The key a cloud machine makes for one run of its host, so that a person's own app can hand it their plan's login.
-/// Whoever carries the sealed login, Gateway included, cannot open it. The private half never leaves the host's memory.
+/// Only this host opens what is sealed to it: the private half never leaves its memory. The app gets the public half
+/// through Gateway.
 pub struct PlanLoginKey {
     secret: <Kem as hpke::Kem>::PrivateKey,
     public: [u8; KEY_LEN],

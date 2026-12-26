@@ -3,6 +3,7 @@
 //! the Nexus sessions with a running agent are still written to a small file of their own (each one's id, its session's
 //! id and its start time; no content), so a crash can end them in Gateway at the next launch.
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -916,7 +917,12 @@ pub struct Store {
     persistent: bool,
     /// Moves when a schedule changed, or the name of a project that can have some.
     schedule_news: tokio::sync::watch::Sender<()>,
+    /// What a row goes through before it is written ([`crate::Host::row_cleaner`]).
+    cleaner: Option<RowCleaner>,
 }
+
+/// A row's text without what must not be kept. None: it holds nothing of that. An error writes no row.
+pub type RowCleaner = Arc<dyn Fn(&str) -> Result<Option<String>> + Send + Sync>;
 
 impl Store {
     /// The connection, for a test that counts what a read does.
@@ -954,6 +960,12 @@ impl Store {
         Store::init_to(db, None, true, Target::File(path.to_path_buf()), steps)
     }
 
+    /// This store, which passes each row through `cleaner` before it writes it.
+    pub fn cleaned_by(mut self, cleaner: Option<RowCleaner>) -> Store {
+        self.cleaner = cleaner;
+        self
+    }
+
     /// The store's file for reads only: no schema work and no write, so it never waits for the write lock that a
     /// running session holds. The file must have been made by [`Store::open`].
     pub fn open_reading(path: &Path) -> Result<Store> {
@@ -966,6 +978,7 @@ impl Store {
             ledger: None,
             persistent: true,
             schedule_news: Default::default(),
+            cleaner: None,
         })
     }
 
@@ -1190,6 +1203,7 @@ impl Store {
             ledger,
             persistent,
             schedule_news: Default::default(),
+            cleaner: None,
         })
     }
 
@@ -1212,6 +1226,7 @@ impl Store {
             ledger: None,
             persistent: self.persistent,
             schedule_news: self.schedule_news.clone(),
+            cleaner: self.cleaner.clone(),
         })
     }
 
@@ -2408,6 +2423,19 @@ impl Store {
             }
             value.to_string()
         };
+        let cleaned = match &self.cleaner {
+            Some(clean) => clean(&body)?,
+            None => None,
+        };
+        // The search index and the windows get the event as its row has it.
+        let (body, event) = match cleaned {
+            Some(body) => {
+                let event = serde_json::from_str(&body).map_err(sql)?;
+                (body, Cow::Owned(event))
+            }
+            None => (body, Cow::Borrowed(event)),
+        };
+        let event = event.as_ref();
         let seq: i64 = self
             .db
             .prepare_cached(APPEND_EVENT)
@@ -4033,6 +4061,7 @@ mod tests {
             ledger: None,
             persistent: false,
             schedule_news: Default::default(),
+            cleaner: None,
         };
         old.insert_thread(&record("a", "org1"))?;
         // Written straight to the log, the way a version without the index did.

@@ -41,6 +41,7 @@ fn on_login(dir: &Path, yes: bool) {
         .retain(|name, _| name != "planLogin");
     if yes {
         cloud["planLogin"] = json!(true);
+        cloud["planLoginSession"] = json!("cs_1");
     }
     std::fs::write(&path, cloud.to_string()).expect("cloud.json");
 }
@@ -54,6 +55,11 @@ fn codex(gateway: &str, dir: &Path) -> LaunchRequest {
         agent: SessionAgent::Codex,
         ..request(gateway, dir, Via::Subscription)
     }
+}
+
+/// What Nexus says of a session on the plan that the person's own device keeps.
+fn on_device() -> Value {
+    json!({ "maker": "claude", "onDevice": true, "sessionId": "cs_1" })
 }
 
 const CLAUDE: &str = "sk-ant-oat01-fixture-plan-fixture-plan";
@@ -71,11 +77,11 @@ fn app_gives(host: &HeadlessHost) {
         .expect("taken");
 }
 
-/// Claude starts on what the person's app gave, while the start waits for it. Nexus is asked for nothing, and nothing
-/// writes the token down.
+/// Claude starts on what the person's app gave, while the start waits for it. Nexus is asked only whether it may, and
+/// nothing writes the token down.
 #[tokio::test]
 async fn claude_starts_on_the_login_the_persons_app_gives() {
-    let (dir, mut host, gateway, asked) = machine(200, login()).await;
+    let (dir, mut host, gateway, asked) = machine(200, on_device()).await;
     Arc::get_mut(&mut host).expect("one host").plan_sign_in_wait = SOON;
     let start = host.launch(request(&gateway, dir.path(), Via::Subscription));
     let (launch, ()) = tokio::join!(start, async {
@@ -86,7 +92,8 @@ async fn claude_starts_on_the_login_the_persons_app_gives() {
     assert_eq!(launch.spawn.env.get(TOKEN).map(String::as_str), Some(CLAUDE));
     assert!(launch.spawn.args.iter().all(|arg| !arg.contains("fixture-plan")));
     assert!(!format!("{launch:?}").contains("fixture-plan"));
-    assert!(asked.lock().expect("asked").is_empty());
+    assert_eq!(asked.lock().expect("asked").len(), 1);
+    assert!(!asked.lock().expect("asked")[0].contains("fixture-plan"));
     for file in files_in(dir.path()) {
         let text = std::fs::read(&file).unwrap_or_default();
         assert!(
@@ -109,7 +116,8 @@ async fn claude_starts_on_the_login_the_persons_app_gives() {
 /// None of the person's apps is open: the start stops and says so. No sign-in on the machine takes its place.
 #[tokio::test]
 async fn claude_without_an_open_app_stops_and_takes_no_other_login() {
-    let (dir, host, gateway, _) = machine(200, login()).await;
+    let (dir, host, gateway, _) = machine(200, on_device()).await;
+    assert!(host.takes_plan_login());
     nexus_client::config::write_private(
         &dir.path().join("agent.env"),
         format!("{TOKEN}=fixture-other\n").as_bytes(),
@@ -119,6 +127,116 @@ async fn claude_without_an_open_app_stops_and_takes_no_other_login() {
         panic!("started on another login");
     };
     assert!(refused.contains(crate::plan_from_app::NO_APP), "{refused}");
+}
+
+/// Nexus is asked at each start, also when the host has the login: a stopped session, a switch that is off, another
+/// session's answer and no answer each stop Claude at once, without a wait for an app.
+#[tokio::test]
+async fn claude_starts_only_while_nexus_says_it_may() {
+    let stopped = json!({ "error": { "message": "You stopped your sessions", "code": "plan_login_session_stopped" } });
+    let mut other = on_device();
+    other["sessionId"] = json!("cs_2");
+    for (status, body, why) in [
+        (409, stopped, "You stopped your sessions"),
+        (
+            404,
+            json!({ "error": { "message": "none", "code": "no_plan_login" } }),
+            "Start a new session",
+        ),
+        (200, login(), "Start a new session"),
+        (200, other, "another session"),
+        (502, json!({}), crate::plan_login::UNREACHABLE),
+    ] {
+        let (dir, mut host, gateway, _) = machine(status, body).await;
+        // Nothing here waits for an app: that would run into the test's own limit.
+        Arc::get_mut(&mut host).expect("one host").plan_sign_in_wait = Duration::from_secs(600);
+        app_gives(&host);
+        let start = host.launch(request(&gateway, dir.path(), Via::Subscription));
+        let Err(refused) = tokio::time::timeout(SOON, start).await.expect("it waited") else {
+            panic!("started although Nexus said {status}");
+        };
+        assert!(refused.contains(why), "{refused}");
+        assert!(!refused.contains("fixture-plan"), "{refused}");
+    }
+}
+
+/// After a disconnect the host has the login no more, nor what it takes out of its history. An app gives it again.
+#[tokio::test]
+async fn a_login_that_is_gone_leaves_the_host() {
+    let (dir, host, gateway, _) = machine(200, on_device()).await;
+    app_gives(&host);
+    host.launch(request(&gateway, dir.path(), Via::Subscription))
+        .await
+        .expect("launched");
+    host.plan_login_gone();
+    assert_eq!(host.plan_key().expect("a key")["wanted"], true);
+    let Err(refused) = host.launch(request(&gateway, dir.path(), Via::Subscription)).await else {
+        panic!("started on a login that is gone");
+    };
+    assert!(refused.contains(crate::plan_from_app::NO_APP), "{refused}");
+}
+
+/// The history keeps no login that an agent printed, also when the host starts again before it sends the history.
+#[tokio::test]
+async fn the_history_keeps_no_login_after_a_restart() {
+    use nexus_workbench::event::WbEvent;
+    use nexus_workbench::store::Store;
+
+    let chatgpt = {
+        use base64::Engine as _;
+        use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
+        let claims = B64.encode(r#"{"iss":"https://auth.openai.com","sub":"fixture"}"#);
+        format!("{}.{claims}.{}", B64.encode(r#"{"alg":"RS256"}"#), "c2ln".repeat(10))
+    };
+    for token in [CLAUDE, chatgpt.as_str()] {
+        let (dir, _, _, _) = machine(200, on_device()).await;
+        let path = dir.path().join("store.sqlite3");
+        // The run before writes its rows through the host's cleaner.
+        {
+            let host = after_a_restart(dir.path());
+            let store = Store::open(&path).expect("a store");
+            let store = store.cleaned_by(host.row_cleaner());
+            let said = json!({ "kind": "text", "id": "m1", "text": format!("TOKEN={token}\nand more") });
+            let said: WbEvent = serde_json::from_value(said).expect("an event");
+            let kept = store.append("t", 1, &said).expect("a row");
+            assert!(!serde_json::to_string(&kept.event).expect("JSON").contains(token));
+        }
+        for file in files_in(dir.path()) {
+            let bytes = std::fs::read(&file).unwrap_or_default();
+            assert!(
+                !bytes.windows(token.len()).any(|part| part == token.as_bytes()),
+                "{}",
+                file.display()
+            );
+        }
+
+        // A row that did not pass the cleaner is cleaned when it is sent.
+        let host = after_a_restart(dir.path());
+        let raw = json!({ "kind": "notice", "text": format!("TOKEN={token}") }).to_string();
+        let sent = host
+            .history_secrets()
+            .expect("a server")
+            .snapshot()
+            .body(&raw)
+            .expect("text")
+            .into_owned();
+        assert_eq!(
+            sent,
+            json!({ "kind": "notice", "text": "TOKEN=[redacted]" }).to_string()
+        );
+    }
+}
+
+/// A host on the folder `dir`, which knows nothing of the run before.
+fn after_a_restart(dir: &Path) -> HeadlessHost {
+    HeadlessHost::new(
+        None,
+        dir.to_path_buf(),
+        Hub::new(),
+        Shell::sh(),
+        true,
+        LocalProvidersOptIn::Disabled,
+    )
 }
 
 fn files_in(dir: &Path) -> Vec<PathBuf> {
@@ -133,7 +251,7 @@ fn files_in(dir: &Path) -> Vec<PathBuf> {
     found
 }
 
-/// Nexus gives no answer: the host asks once more, then the start stops in plain words. The next one that works starts.
+/// Nexus gives no answer: the host asks again for a while, then the start stops in plain words. The next one that works starts.
 #[tokio::test]
 async fn no_answer_from_nexus_stops_the_start_in_plain_words() {
     let body = json!({ "error": { "message": "upstream connect error", "code": "bad_gateway" } });
@@ -143,7 +261,34 @@ async fn no_answer_from_nexus_stops_the_start_in_plain_words() {
     };
     assert!(refused.contains(crate::plan_login::UNREACHABLE), "{refused}");
     assert!(!refused.contains("upstream"), "{refused}");
-    assert!(asked.lock().expect("asked").len() >= 2, "it asked once more");
+    assert!(asked.lock().expect("asked").len() >= 2, "it asked again");
+}
+
+/// Nexus restarts while a start asks: the start goes on once Nexus answers, for ChatGPT and for Claude.
+#[tokio::test]
+async fn a_short_restart_of_nexus_fails_no_start() {
+    let tries = Arc::new(Mutex::new(0));
+    let seen = tries.clone();
+    let gateway = gateway_with(move |path, _| {
+        (path == PATH).then(|| {
+            let mut tries = seen.lock().expect("tries");
+            *tries += 1;
+            // Each of the two asks below meets two failures first.
+            match *tries {
+                3 => (200, login()),
+                6 => (200, on_device()),
+                _ => (503, json!({})),
+            }
+        })
+    })
+    .await;
+    let (dir, _host, _gateway) = machine_on(gateway, Duration::from_millis(300));
+    on_login(dir.path(), true);
+    let source = crate::plan_login::FromNexus::in_dir(dir.path());
+    let found = source.fetch(SessionAgent::Codex, None).await.expect("an answer");
+    assert_eq!(found.expect("a login").version, "v1");
+    assert_eq!(source.allows_claude().await, Ok(()));
+    assert_eq!(*tries.lock().expect("tries"), 6);
 }
 
 /// Codex starts behind `codex-login`, which asks for the token itself: the launch holds none.
@@ -218,6 +363,7 @@ async fn an_unmarked_machine_asks_for_no_login_and_keeps_none() {
         };
         assert!(!refused.contains(crate::plan_login::UNREACHABLE), "{refused}");
         assert!(!host.plan_logins.has(agent));
+        assert!(!host.takes_plan_login(), "a changed login counts for nothing here");
         assert!(host.plan_key().is_err(), "it has no key for an app");
         assert!(host.take_plan_login(&json!({ "sealed": "AAAA" })).is_err());
         assert_eq!(host.plan_login_refused("t", "Not logged in · Please run /login"), None);

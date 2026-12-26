@@ -86,6 +86,11 @@ async fn fake_gateway(state: Arc<Mutex<State>>) -> u16 {
                         if !machine {
                             return Err(refused(StatusCode::FORBIDDEN, "not_machine_token"));
                         }
+                        // Nexus gives a plan login only to a host that says it knows what such a session needs.
+                        let knows = request.headers().get("x-nexus-host-knows");
+                        if knows.is_none_or(|knows| knows != "plan-login") {
+                            return Err(refused(StatusCode::FORBIDDEN, "old_host"));
+                        }
                         route = Some(Route::Host);
                     } else if let Some(id) = path.strip_prefix(&format!("{base}/host/streams/")) {
                         if !machine {

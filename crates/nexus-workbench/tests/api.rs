@@ -1654,6 +1654,7 @@ async fn every_shared_command_takes_the_contracts_arguments() {
             json!({ "target": "session", "threadId": t, "source": "mcp" }),
         ),
         ("wb_compact", json!({ "threadId": t, "instructions": null })),
+        ("wb_login_changed", json!({ "threadId": t })),
         ("wb_stop", json!({ "threadId": t })),
         ("wb_setup_stop", json!({ "threadId": t })),
         (
@@ -1728,6 +1729,22 @@ async fn a_result_snapshot_command_refuses_a_missing_parent_and_invalid_sequence
             .expect_err("negative turn sequence")
             .starts_with("Invalid arguments")
     );
+}
+
+/// A host that is given no plan login refuses the call that says one changed.
+#[tokio::test]
+async fn a_changed_login_is_refused_where_none_is_taken() {
+    let s = setup("no-plan-login");
+    for args in [
+        json!({ "threadId": "t" }),
+        json!({ "threadId": "t", "now": true }),
+        json!({ "threadId": "t", "now": true, "old": true }),
+    ] {
+        let refused = s.api.call("wb_login_changed", args).await.expect_err("refused");
+        assert_eq!(refused, "This machine takes no plan login.");
+    }
+    s.api.workbench().shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
 }
 
 /// A machine with no setup of its own answers `idle`, with the fields contract.ts's `CloudSetup` declares.

@@ -311,6 +311,8 @@ pub struct HeadlessHost {
     plan_logins: Arc<crate::plan_login::Given>,
     /// The Claude login the person's own app gave this run of the host.
     plan_from_app: Arc<crate::plan_from_app::FromApp>,
+    /// Whether Nexus marked this machine for a plan login, once its `cloud.json` is there: the mark never changes.
+    marked: Arc<OnceLock<bool>>,
     /// How long a plan launch on a cloud machine waits for the agent's own sign-in there, made with its device code
     /// ([`nexus_workbench::cloud_agent::DEVICE_SIGN_IN_WAIT`]); shorter in tests.
     device_sign_in_wait: Duration,
@@ -471,6 +473,7 @@ impl HeadlessHost {
             plan_sign_in_wait: PLAN_SIGN_IN_WAIT,
             plan_logins: Arc::default(),
             plan_from_app: Arc::default(),
+            marked: Arc::default(),
             device_sign_in_wait: nexus_workbench::cloud_agent::DEVICE_SIGN_IN_WAIT,
             plan_sign_in_env: None,
         }
@@ -765,6 +768,17 @@ impl HeadlessHost {
         }
         true
     }
+}
+
+/// [`crate::plan_from_app::is_marked`], read until the machine's `cloud.json` is there.
+fn is_marked(data: &Path, marked: &OnceLock<bool>) -> bool {
+    if let Some(marked) = marked.get() {
+        return *marked;
+    }
+    if crate::cloud::CloudFile::load(&data.join("cloud.json")).is_none() {
+        return false;
+    }
+    *marked.get_or_init(|| crate::plan_from_app::is_marked(data))
 }
 
 impl Host for HeadlessHost {
@@ -1169,6 +1183,8 @@ impl Host for HeadlessHost {
             // takes its place.
             let from_app =
                 if on_own_plan && request.agent == SessionAgent::Claude && crate::plan_from_app::is_marked(&data) {
+                    // Nexus first: a person who stopped the session, or turned plan logins off, waits for nothing.
+                    crate::plan_login::FromNexus::in_dir(&data).allows_claude().await?;
                     Some(plan_from_app.wait(plan_sign_in_wait).await?)
                 } else {
                     None
@@ -1180,8 +1196,10 @@ impl Host for HeadlessHost {
             };
             plan_logins.started(&request.thread_id, request.agent, version);
             if let Some(secrets) = &history_secrets {
-                secrets.remember(plan_login.as_ref().map(|login| login.token.as_str()));
-                secrets.remember(from_app.as_ref().map(|token| token.as_str()));
+                let given = plan_login.iter().map(|login| login.token.as_str());
+                for token in given.chain(from_app.iter().map(|token| token.as_str())) {
+                    secrets.remember_plan_login(token);
+                }
             }
             // Codex gets it from the process in front of it, which asks for it again itself.
             let codex_login = plan_login.is_some() && request.agent == SessionAgent::Codex;
@@ -1582,6 +1600,31 @@ impl Host for HeadlessHost {
 
     fn signs_in(&self, spawn: &process::Spawn) -> bool {
         crate::codex_login::wraps(spawn)
+    }
+
+    /// On a machine marked for a plan login, no row of the history keeps a login's token.
+    fn row_cleaner(&self) -> Option<nexus_workbench::store::RowCleaner> {
+        let secrets = self.history_secrets.clone()?;
+        let (data, marked) = (self.data.clone(), self.marked.clone());
+        Some(Arc::new(move |row| {
+            if !is_marked(&data, &marked) {
+                return Ok(None);
+            }
+            secrets
+                .row(row)
+                .map_err(|_| "This row could not be checked for a plan login, so it was not kept.".into())
+        }))
+    }
+
+    fn takes_plan_login(&self) -> bool {
+        is_marked(&self.data, &self.marked)
+    }
+
+    fn plan_login_gone(&self) {
+        self.plan_from_app.gone();
+        if let Some(secrets) = &self.history_secrets {
+            secrets.forget_plan_logins();
+        }
     }
 
     fn plan_login_refused(&self, thread_id: &str, error: &str) -> Option<String> {

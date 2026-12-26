@@ -97,9 +97,20 @@ pub struct CloudFile {
     pub push: Option<PushFile>,
     /// The machine's session runs on its person's stored plan login ([`crate::plan_login`]), from its start on. Only
     /// then does the host ask for one: everywhere else a plan session starts as if there were no stored logins.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_is_no")]
     pub plan_login: bool,
+    /// The one session that `plan_login` is for. None: a Nexus that did not name it.
+    #[serde(default)]
+    pub plan_login_session: Option<String>,
 }
+
+/// `null` as `false`: it must not make the whole file unreadable.
+fn null_is_no<'de, D: serde::Deserializer<'de>>(value: D) -> Result<bool, D::Error> {
+    Option::<bool>::deserialize(value).map(Option::unwrap_or_default)
+}
+
+/// What a session on a stored plan login says of a repository's `.agents/resume`.
+pub const NO_RESUME: &str = ".agents/resume did not run: a session on your own Claude or ChatGPT plan does not run it.";
 
 /// `cloud.json`'s `heldSetup`: `{ "forHost", "setup" }`. Gateway writes it instead of `setup` when the app that
 /// started the session brings its own host (`holdSetup`). The host baked into the machine's image knows no such key, so
@@ -388,6 +399,14 @@ pub async fn beat(server: &Server, sources: &Sources) {
 /// host started.
 pub(crate) const SETUP_LOOK: Duration = Duration::from_secs(2);
 
+/// Marks this process as not dumpable, on a machine that holds a plan login: no core dump holds it.
+pub(crate) fn keep_memory_private() {
+    #[cfg(target_os = "linux")]
+    if let Err(error) = nexus_process_tree::not_dumpable() {
+        eprintln!("nexus-host: could not mark this process as not dumpable: {error}");
+    }
+}
+
 /// Starts the machine's own setup once `cloud.json` is there and names one ([`SetupFile`]); returns at once when it
 /// names none. It also gives the repository's `.agents/resume` its environment ([`HeadlessHost::resume_env`]). The state is saved in `state` (`~/.nexus/host/setup.json`).
 pub async fn begin_setup(
@@ -402,6 +421,9 @@ pub async fn begin_setup(
         }
         tokio::time::sleep(SETUP_LOOK).await;
     };
+    if file.plan_login {
+        keep_memory_private();
+    }
     let Some(mut repos) = file.setup.as_ref().and_then(SetupFile::repositories) else {
         return;
     };
@@ -426,6 +448,9 @@ pub async fn begin_setup(
         })
         .collect();
     server.api.set_cloud_setup_checkout(primary.checkout());
+    if file.plan_login {
+        server.api.never_resume_cloud(NO_RESUME);
+    }
     // `.agents/resume` waits until `agent.env` contains an allowed pair.
     let report_secrets = host.upload_secrets();
     server.api.set_cloud_resume_env(Arc::new(move || host.resume_env()));
@@ -887,6 +912,7 @@ mod tests {
                 project: None,
                 push: None,
                 plan_login: false,
+                plan_login_session: None,
             })
         );
         std::fs::write(&path, r#"{"machineId":"m1","planLogin":true}"#).unwrap_or_else(|e| panic!("{e}"));

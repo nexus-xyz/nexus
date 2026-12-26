@@ -71,6 +71,7 @@
 //!   by itself: `autoturn` begins the turn a wake-up would.
 //! - `repeating-timer`: sets a timer that repeats (`CronCreate`), with Claude Code 2.1.354's answer. It never comes.
 //! - `manycalls`: reports 500 more model calls' usage before the answer's own, as a long turn of many steps does.
+//! - `whichlogin`: says the login it started on (`FAKE_LOGIN`).
 //! - `relay`: the turn runs until told to end, as a lead waiting on the app's tools does. Each time a file `relay`
 //!   appears in `$FAKE_CLAUDE_DIR`, it is taken, and its text comes back as a `wait_sessions` call's result (an error
 //!   result when it starts with `ERROR `); `NEARLIMIT` reports the plan as `nearlimit` does, within the turn; `END`
@@ -770,6 +771,10 @@ fn main() {
                     json!({"type": "stream_event", "parent_tool_use_id": null, "event": {"type": "message_start", "message": {"id": message_id, "model": model}}}),
                 );
                 let mut reply = format!("Message {count} of this session.");
+                if text.contains("whichlogin") {
+                    let login = std::env::var("FAKE_LOGIN").unwrap_or_default();
+                    reply.push_str(&format!(" Signed in as {login}."));
+                }
                 if text.contains("env") {
                     reply.push_str(&format!(
                         " Calls go to {}.",
