@@ -661,6 +661,18 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
         assert_eq!(processes_of(uid), 0, "the earlier script still runs");
         assert_eq!(std::fs::read_dir(&copies).map(|entries| entries.count()).ok(), Some(0));
 
+        // One that fails delivers nothing, so the next one starts clean.
+        write(
+            &repo.join(crate::clone::SAVED_SETUP),
+            "#!/bin/sh\ncd web\nmkdir -p node_modules/broken\necho x > half.txt\nexit 3\n",
+            0o755,
+        );
+        std::fs::remove_dir_all(repo.join("node_modules")).unwrap_or_else(|e| panic!("{e}"));
+        let (failed, report) =
+            crate::clone::run_project_setup_as_user(&repo, &[], &home, path, Duration::from_secs(30), &secrets);
+        assert!(failed.is_err() && report.changes.is_none());
+        assert!(!repo.join("node_modules").exists() && !repo.join("half.txt").exists());
+
         // A silent one is stopped, with everything it started.
         write(
             &repo.join(crate::clone::SAVED_SETUP),

@@ -50,10 +50,12 @@ use serde::{Deserialize, Serialize};
 pub use crate::clone::Checkout;
 use crate::clone::{self, GithubAuth, Progress};
 use crate::cloud_start::{Record, StartSteps, StepKind};
-use crate::event::{Project, SetupStatus, WbEvent};
+use crate::event::Project;
 use crate::now_ms;
 use crate::project_env::{self, Secrets};
+pub use changes::Changes;
 
+pub(crate) mod changes;
 mod history;
 mod siblings;
 
@@ -150,69 +152,6 @@ impl RepoView {
 pub struct LeftOut {
     pub repo: String,
     pub reason: String,
-}
-
-/// What the setup script changed that the repositories did not get, as it is told. Paths start with the repository's
-/// folder.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct Changes {
-    /// The files git tracks that it edited.
-    pub files: Vec<String>,
-    /// How they differ, cut when long.
-    pub diff: String,
-    /// The commands that take the edits over, one for each repository.
-    pub apply: Vec<String>,
-    /// What else was left out, each with why.
-    pub left: Vec<String>,
-}
-
-impl Changes {
-    pub fn is_empty(&self) -> bool {
-        self.files.is_empty() && self.left.is_empty()
-    }
-
-    /// For the agent, with its first message.
-    pub(crate) fn for_agent(&self) -> String {
-        let mut text = String::from(
-            "The project's setup script ran in a copy of this folder. The files it made are here, except as said below.",
-        );
-        if !self.files.is_empty() {
-            text.push_str(&format!(
-                "\nIt also changed files that git tracks. Those changes are not applied here:\n{}\nTo take them over, \
-                 when the task needs them, run:\n{}\nThe difference:\n{}",
-                self.files.join("\n"),
-                self.apply.join("\n"),
-                self.diff.trim_end()
-            ));
-        }
-        if !self.left.is_empty() {
-            text.push_str(&format!("\nLeft out:\n{}", self.left.join("\n")));
-        }
-        text
-    }
-
-    /// For the person, in session `thread_id`: a line that says it, and the setup's row with the difference. Nothing
-    /// when only the agent has use for it.
-    pub(crate) fn for_person(&self, thread_id: &str) -> Vec<WbEvent> {
-        if self.files.is_empty() {
-            return Vec::new();
-        }
-        let line = format!(
-            "The setup script changed files that git tracks: {}. These changes are not applied. Ask the agent to apply \
-             them if you want them.",
-            self.files.join(", ")
-        );
-        let row = WbEvent::Setup {
-            id: format!("setup_{thread_id}"),
-            command: "Changes that are not applied".into(),
-            status: SetupStatus::Done,
-            output: self.diff.clone(),
-            exit_code: None,
-            duration_ms: None,
-        };
-        vec![row, WbEvent::notice(line)]
-    }
 }
 
 /// The setup's step.

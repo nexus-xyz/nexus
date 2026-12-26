@@ -1246,7 +1246,8 @@ fn run_setup(
             .env(SETUP_RUN_VAR, &run_id);
         git::output_ending_all_until_silent(command, None, silence, &|| {})
     };
-    // An error leaves open whether the script's processes all ended: its copies are then thrown away.
+    // An error leaves open whether the script's processes all ended: its copies are then thrown away. So are those of a
+    // script that failed: the next run starts from the clones as they were.
     #[cfg(target_os = "linux")]
     let ended = ran.is_ok();
     let (said, why) = match ran {
@@ -1311,7 +1312,7 @@ fn run_setup(
         return Err(format!("{why}. Its output is in ~/{SETUP_LOG}."));
     }
     #[cfg(target_os = "linux")]
-    if let Some(copies) = copies.filter(|_| ended) {
+    if let Some(copies) = copies.filter(|_| ended && why.is_none()) {
         match deliver_copies(&copies, path, secrets) {
             Ok(changes) => report.changes = changes,
             Err(error) => {
