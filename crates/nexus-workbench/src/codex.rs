@@ -1233,6 +1233,15 @@ impl Driver {
         {
             return vec![Out::Observe(json!({"mcpUpdate": params}))];
         }
+        // The warning has no code. The same method also says that Codex uses its own copy of bubblewrap, which works.
+        if method == "configWarning"
+            && params
+                .get("summary")
+                .and_then(Value::as_str)
+                .is_some_and(|summary| summary.contains("user namespaces"))
+        {
+            return vec![Out::OwnSandboxOff];
+        }
         if method == "skills/changed" {
             return vec![Out::Observe(json!({"skills":Value::Null}))];
         }
@@ -2109,6 +2118,17 @@ mod tests {
 
     fn lines(codex: &mut Driver, lines: &[Value]) -> Vec<Out> {
         lines.iter().flat_map(|line| codex.read(&line.to_string())).collect()
+    }
+
+    #[test]
+    fn only_the_warning_that_its_sandbox_cannot_start_says_so() {
+        let warning =
+            |summary: &str| json!({"method": "configWarning", "params": {"summary": summary, "details": null}});
+        let mut c = codex(false);
+        let blocked = "Codex's Linux sandbox uses bubblewrap and needs access to create user namespaces.";
+        assert_eq!(lines(&mut c, &[warning(blocked)]), [Out::OwnSandboxOff]);
+        let own_copy = "Codex could not find bubblewrap on PATH and uses its own copy.";
+        assert!(!lines(&mut c, &[warning(own_copy)]).contains(&Out::OwnSandboxOff));
     }
 
     /// The lines an `Out::Reply` list writes, parsed.

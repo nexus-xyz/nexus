@@ -479,7 +479,7 @@ impl Workbench {
             after_setup,
             ..SendContext::default()
         };
-        self.send_with(thread_id, text, images, None, true, first).await
+        nexus_task::boxed(|| self.send_with(thread_id, text, images, None, true, first)).await
     }
 
     /// A new session's first message while its setup runs. It is logged now, so it has its turn's id, a retry of the
@@ -510,10 +510,11 @@ impl Workbench {
         // The start's timing goes on in the spawned task: its line is written once the first message reached the agent.
         let timing = crate::start_timing::current();
         let direct = crate::app_actions::setup_rights::direct_input();
-        let send = async move {
-            let sent = wb
-                .send_creation_message(&thread_id, &text, images, &context, admitted.as_ref(), after_setup)
-                .await;
+        let send = nexus_task::boxed(|| async move {
+            let sent = nexus_task::boxed(|| {
+                wb.send_creation_message(&thread_id, &text, images, &context, admitted.as_ref(), after_setup)
+            })
+            .await;
             if let Err(text) = sent {
                 crate::start_timing::failed();
                 if wb.reader().is_owed(&thread_id, seq).unwrap_or(true)
@@ -530,7 +531,7 @@ impl Workbench {
                     },
                 );
             }
-        };
+        });
         nexus_task::spawn(async move {
             let send = async {
                 match timing {

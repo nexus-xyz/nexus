@@ -5,17 +5,18 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::agent_installs::{AgentInstallRun, AgentUpdate};
 use crate::open_enum;
 use crate::wire::{Time, Token};
 
 /// `agentsChanged`: every agent, each time. Replace what you have.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct AgentsChanged {
     pub agents: Vec<AgentStatus>,
 }
 
 /// An agent as the server has it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentStatus {
     /// As in a session's `agent`.
@@ -38,15 +39,20 @@ pub struct AgentStatus {
     /// Sessions move to another account near a limit. Absent: this agent's sessions never do.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub switches_accounts: Option<bool>,
-    /// What this server can do for the agent now. Without the `agentAccounts` feature it has `moveSession` at most.
+    /// What this server can do for the agent now. Without the `agentAccounts` and
+    /// `agentInstalls` features it has `moveSession` at most.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub can: Vec<AgentAbility>,
     /// The sign-in that runs, or the last one that ended.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sign_in: Option<AgentSignIn>,
+    /// The shell command that signs it in, on the server's computer. Absent when `can` has `signIn`, and when the agent
+    /// is not installed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign_in_command: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct AgentInstall {
     pub state: InstallState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -57,6 +63,12 @@ pub struct AgentInstall {
     /// Why it does not answer, for people.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
+    /// A newer version. The maker's own list of versions has it. Only with the `agentInstalls` feature.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update: Option<AgentUpdate>,
+    /// The install or update that runs, or the last one. Only with the `agentInstalls` feature.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<AgentInstallRun>,
 }
 
 open_enum! {
@@ -155,6 +167,10 @@ open_enum! {
         /// `configureSession` with an `account`, on a session that has started. Else the agent keeps one account for
         /// the whole session.
         MoveSession = "moveSession",
+        /// `installAgent`, for an agent that is missing.
+        Install = "install",
+        /// `installAgent`, for an agent that has an `update`.
+        Update = "update",
     }
 }
 

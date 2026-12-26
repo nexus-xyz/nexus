@@ -211,6 +211,7 @@ async fn prove_engine_start(wb: &Workbench, project: &str, enabled: bool) {
         let args = nexus_protocol::start::CreateSessionArgs {
             intent: serde_json::from_value(intent).expect("an intent"),
             account: Some(wb.start_authority().account()),
+            notes: None,
             idempotency_key: format!("start-{provider}"),
         };
         engine.create_session(args).await

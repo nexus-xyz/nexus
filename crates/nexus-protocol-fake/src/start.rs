@@ -2,6 +2,7 @@
 
 use nexus_protocol::agents::{AccountState, AgentStatus};
 use nexus_protocol::args::UploadAttachmentArgs;
+use nexus_protocol::cloud_notes::CloudNotes;
 use nexus_protocol::conformance::{SetupStart, SetupWorkspace};
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::start::{CreateSessionArgs, StartIntent};
@@ -46,10 +47,13 @@ impl FakeServer {
     }
 
     pub(crate) fn create_session(&mut self, args: &Value, after: &mut Vec<Effect>) -> Answer {
-        let CreateSessionArgs { intent, .. } = parse(args)?;
+        let CreateSessionArgs { intent, notes, .. } = parse(args)?;
         if intent.text.is_empty() && intent.attachments.is_empty() {
             let error = ErrorObject::new("invalid_request", "A session starts with a message or an attachment.");
             return Err(error.with_param("text"));
+        }
+        if let Some(problem) = notes.as_ref().and_then(CloudNotes::problem) {
+            return Err(ErrorObject::new("invalid_request", problem).with_param("notes"));
         }
         let start = self.start_of(args)?["start"].take();
         if !intent.attachments.iter().all(|id| self.attachments.contains(id)) {

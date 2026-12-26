@@ -135,6 +135,31 @@ pub const CODES: &[CodeInfo] = &[
         "The agent's sign-in is over.",
     ),
     code(
+        "install_running",
+        "invalid_request_error",
+        "An agent is being installed or updated already. One goes at a time.",
+    ),
+    code(
+        "install_not_running",
+        "invalid_request_error",
+        "The install or update is over.",
+    ),
+    code(
+        "install_failed",
+        "server_error",
+        "The agent's installer failed. The message has its reason.",
+    ),
+    code(
+        "agent_in_use",
+        "invalid_request_error",
+        "A session runs a turn on the agent, so it is not replaced now.",
+    ),
+    code(
+        "password_needed",
+        "permission_error",
+        "The installer needs an administrator's password. The person runs its command themself.",
+    ),
+    code(
         "no_reset_left",
         "invalid_request_error",
         "The account has no reset to use.",
@@ -144,6 +169,11 @@ pub const CODES: &[CodeInfo] = &[
         "engine_signed_out",
         "authentication_error",
         "The local engine has no sign-in.",
+    ),
+    code(
+        "other_gateway",
+        "invalid_request_error",
+        "The local engine was started for another Gateway. Nothing changed.",
     ),
     code(
         "access_revoked",
@@ -207,6 +237,21 @@ pub const CODES: &[CodeInfo] = &[
         "invalid_request_error",
         "The code host did not do this. `nexus.reason` is `notInstalled`, `signedOut`, `timeout`, `unsupported`, `refused` or `failed`.",
     ),
+    code(
+        "draft_failed",
+        "server_error",
+        "The model wrote no text. The message says why, for the person.",
+    ),
+    code(
+        "other_app_running",
+        "invalid_request_error",
+        "The other app, or its background service, still runs. Nothing changed. Close it, then call again.",
+    ),
+    code(
+        "watch_elsewhere",
+        "invalid_request_error",
+        "Another app on that computer runs the watch of the pull requests. Change it there.",
+    ),
     code("terminal_not_found", "not_found", "No such terminal in the session."),
     code(
         "terminal_limit",
@@ -250,6 +295,11 @@ pub const CODES: &[CodeInfo] = &[
         "The session stopped or failed. It takes no more commands.",
     ),
     code(
+        "session_started",
+        "invalid_request_error",
+        "The session's agent has its first message, so there is no start left to end. Nothing changed.",
+    ),
+    code(
         "host_offline",
         "server_error",
         "Gateway cannot reach the session's machine now.",
@@ -273,6 +323,17 @@ pub const CODES: &[CodeInfo] = &[
         "confirmation_required",
         "permission_error",
         "The action needs the person to confirm.",
+    ),
+    code(
+        "shared_memory_off",
+        "invalid_request_error",
+        "Shared memory is off on this computer. Turn it on first.",
+    ),
+    code("note_not_found", "not_found", "No such note in shared memory."),
+    code(
+        "note_changed",
+        "invalid_request_error",
+        "The note changed after the person saw it. What is there now follows under `nexus`.",
     ),
     code(
         "action_not_found",

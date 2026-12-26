@@ -46,6 +46,11 @@ pub(crate) fn covers(feature: &str) -> bool {
     FEATURES.contains(&feature)
 }
 
+/// `files` of a commit or its draft: only these. None: every change.
+fn picked(args: &Value) -> Got<Option<Vec<String>>> {
+    serde_json::from_value(args["files"].clone()).map_err(|_| Miss::Elsewhere)
+}
+
 /// Why a call has no answer.
 #[derive(Debug)]
 enum Miss {
@@ -144,6 +149,12 @@ impl CoreWorkspace {
             session,
             folder: None,
         })
+    }
+
+    /// Whether the server commits only the files that it is given.
+    pub(crate) fn picks_files(&self) -> bool {
+        let hello = self.client.hello();
+        hello.is_some_and(|hello| hello.features.contains(&Feature::CommitFiles))
     }
 
     /// The same session, whose folder is `folder`.

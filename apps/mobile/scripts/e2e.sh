@@ -8,7 +8,7 @@
 #
 # Android clears the app's data at the start of each flow (common/launch-fresh.yaml). On iOS, Maestro's `clearState`
 # loses its driver, so this runs each iOS flow on its own, after reinstalling the app and resetting the Keychain, which
-# keeps the sign-in.
+# keeps the sign-in. It also approves the app's URL schemes, so that iOS does not ask "Open in “Nexus”?" for a link.
 set -u
 platform=${1:?android or ios} app=${2:?application id} out=${3:?report folder}
 flows=apps/mobile/.maestro
@@ -24,6 +24,15 @@ run() {
   echo "::endgroup::"
 }
 
+# approve_links: what the Simulator saves when a person taps Open in "Open in “Nexus”?", for each scheme a flow opens.
+approve_links() {
+  local scheme
+  for scheme in nexus xyz.nexus.app; do
+    xcrun simctl spawn booted defaults write com.apple.launchservices.schemeapproval \
+      "com.apple.CoreSimulator.CoreSimulatorBridge-->$scheme" -string "$app" || failed=1
+  done
+}
+
 # suite <report name> <flow folder> [more maestro options]
 suite() {
   local name=$1 folder=$2
@@ -37,9 +46,16 @@ suite() {
     xcrun simctl uninstall booted "$app"
     xcrun simctl keychain booted reset
     xcrun simctl install booted "${IOS_APP:?set IOS_APP to the Simulator app}"
+    approve_links
     run "$name-$(basename "$flow" .yaml)" "$flow" "$@"
   done
 }
+
+if [ "$platform" = android ]; then
+  # The device's own log of the whole run. Maestro saves one per flow, so none when its driver dies before a flow starts.
+  adb logcat -b main,system,crash,events -v threadtime > "$out/device.log" 2>&1 &
+  trap "kill $! 2>/dev/null" EXIT
+fi
 
 suite signed-out "$flows"
 suite test-gateway "$flows/test-gateway" -e GATEWAY_URL=http://127.0.0.1:8787 -e API_KEY=nxk_aaaaaaaaaa

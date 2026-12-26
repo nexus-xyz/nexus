@@ -632,7 +632,8 @@ mod tests {
         assert!(
             with(WbEvent::Rewind {
                 before: 4,
-                cursor: None
+                cursor: None,
+                files: None,
             })
             .is_some()
         );
@@ -641,7 +642,8 @@ mod tests {
         assert_eq!(
             with(WbEvent::Rewind {
                 before: 1,
-                cursor: None
+                cursor: None,
+                files: None,
             }),
             None
         );
@@ -660,7 +662,8 @@ mod tests {
         assert_eq!(
             before_switch(WbEvent::Rewind {
                 before: 1,
-                cursor: None
+                cursor: None,
+                files: None,
             }),
             None
         );

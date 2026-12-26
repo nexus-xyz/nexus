@@ -196,6 +196,7 @@ fn a_parent_cut_blocks_late_card_copy_before_the_transcript_refresh(cx: &mut Tes
                 event: WbEvent::Rewind {
                     before: delivery + i64::from(keeps_delivery),
                     cursor: None,
+                    files: None,
                 },
             });
         });

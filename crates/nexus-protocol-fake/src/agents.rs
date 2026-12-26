@@ -93,6 +93,7 @@ impl FakeServer {
         if let Some(id) = &args.agent {
             agent(&mut self.agents, id)?;
         }
+        self.install_ends();
         after.push(Effect::Agents);
         Ok(json!({}))
     }

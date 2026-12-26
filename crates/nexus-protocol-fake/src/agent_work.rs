@@ -6,6 +6,7 @@ use nexus_protocol::agent_work::{
 };
 use nexus_protocol::args::{SessionArgs, SessionCommandArgs};
 use nexus_protocol::error::ErrorObject;
+use nexus_protocol::rewind::RewindSessionWithFilesArgs;
 use serde_json::{Value, json};
 
 use crate::FakeServer;
@@ -30,6 +31,22 @@ fn rests(session: &Session) -> Result<(), ErrorObject> {
         Some(_) => Err(refused("Wait for the turn to end.")),
         None => Ok(()),
     }
+}
+
+fn seq(event: &Value) -> u64 {
+    event["seq"].as_u64().unwrap_or_default()
+}
+
+/// Whether the person went back to before the event at `at`.
+fn taken_back(events: &[Value], at: u64) -> bool {
+    events.iter().any(|cut| {
+        let first = match cut["event"]["kind"].as_str() {
+            Some("rewind") => cut["event"]["before"].as_u64(),
+            Some("revert") => cut["event"]["turn"].as_u64().map(|turn| turn + 1),
+            _ => None,
+        };
+        first.is_some_and(|first| first <= at && at < seq(cut))
+    })
 }
 
 impl FakeServer {
@@ -89,7 +106,31 @@ impl FakeServer {
                 turn: None,
             });
         }
-        Ok(json!({"files": 0}))
+        Ok(json!({"files": 0, "editedCount": 0}))
+    }
+
+    pub(crate) fn rewind_with_files(&mut self, args: &Value, after: &mut Vec<Effect>) -> Answer {
+        let args: RewindSessionWithFilesArgs = parse(args)?;
+        let session = self.session(&args.session)?;
+        rests(session)?;
+        let stays = |event: &&Value| !taken_back(&session.events, seq(event));
+        let mut kept = session.events.iter().filter(stays);
+        if !kept.any(|event| seq(event) == args.to.0 && event["event"]["kind"] == "user") {
+            return Err(refused("This message is no longer part of the conversation.").with_param("to"));
+        }
+        let before = |event: &&Value| seq(event) < args.to.0 && event["event"]["kind"] == "turnEnd";
+        let ended = session.events.iter().filter(stays).rfind(before).map(seq);
+        if ended != Some(args.after.0) {
+            return Err(refused("That is not the last turn that ended before this message.").with_param("after"));
+        }
+        if !args.dry_run {
+            after.push(Effect::Store {
+                session: args.session,
+                event: json!({"kind": "rewind", "before": args.to, "files": 0}),
+                turn: None,
+            });
+        }
+        Ok(json!({"files": 0, "stayed": [], "stayedCount": 0, "edited": [], "editedCount": 0}))
     }
 
     pub(crate) fn change_worktree(&mut self, args: &Value) -> Answer {

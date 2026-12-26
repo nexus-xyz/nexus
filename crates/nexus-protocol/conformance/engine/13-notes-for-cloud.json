@@ -1,0 +1,21 @@
+{
+  "name": "notes-for-cloud",
+  "about": "The app asks its own engine which notes go with a new cloud session. The notes of the session's repository come first, then the ones that agents share in every project. The person's own notes and the notes of another repository stay on the computer. With shared memory off, no note goes, and that is no error.",
+  "covers": ["lists"],
+  "needs": ["ownComputer", "engine"],
+  "setup": {"notes": [{"text": "Run make test first", "place": {"kind": "repository", "repository": "remote:example.com/o/r"}}, {"text": "Use pnpm", "place": {"kind": "everywhere"}}, {"text": "Ship on Fridays", "place": {"kind": "repository", "repository": "remote:example.com/o/other"}}]},
+  "steps": [
+    {"send": {"hello": {"protocol": 2, "token": "$var:token", "client": {"name": "conformance", "version": "1"}}}},
+    {"expect": {"hello": {"protocol": 2}}},
+    {"send": {"id": 1, "call": "addNote", "args": {"text": "My own note", "place": {"kind": "everywhere"}, "idempotencyKey": "k-mine"}}},
+    {"expect": {"id": 1, "ok": {"note": "$string"}}},
+    {"send": {"id": 2, "call": "readNotesForCloud", "args": {"repository": "https://example.com/o/r.git"}}},
+    {"expect": {"id": 2, "ok": {"notes": [{"id": "$string", "version": "$string", "text": "Run make test first", "place": {"kind": "repository", "repository": "remote:example.com/o/r"}, "savedBy": "agent", "agent": "claude", "savedAt": "$time"}, {"text": "Use pnpm", "place": {"kind": "everywhere"}, "savedBy": "agent"}], "leftOut": 0}}},
+    {"send": {"id": 3, "call": "readNotesForCloud", "args": {}}},
+    {"expect": {"id": 3, "ok": {"notes": [{"text": "Use pnpm"}], "leftOut": 0}}},
+    {"send": {"id": 4, "call": "setSharedMemory", "args": {"on": false, "confirmed": true, "idempotencyKey": "k-off"}}},
+    {"expect": {"id": 4, "ok": {}}},
+    {"send": {"id": 5, "call": "readNotesForCloud", "args": {"repository": "https://example.com/o/r.git"}}},
+    {"expect": {"id": 5, "ok": {"notes": [], "leftOut": 0}}}
+  ]
+}

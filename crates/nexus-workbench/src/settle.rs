@@ -206,10 +206,13 @@ impl Workbench {
         let turn_order = live.turn_order();
         let (first, first_in_line, steering, parked) = {
             let mut state = live.state();
-            if self.admission_closed().is_some() {
+            // It was let in when it was sent into the turn before: its own turn is only another way to the agent.
+            let let_in = matches!(cause, TurnCause::DeferredInput(_) | TurnCause::QueuedNotice(_));
+            // While its agent is replaced it stays in line too: the process that runs is the old one.
+            if (!let_in && self.admission_closed().is_some()) || agent_replacing::ends(self, live, &state) {
                 return Ok(false);
             }
-            if self.shutting_down() && user {
+            if !let_in && self.shutting_down() && user {
                 return Err(linked::inbox::QUIT.into());
             }
             if state.starts_with.is_some_and(|first| seq != Some(first)) {
@@ -278,6 +281,8 @@ impl Workbench {
             if goes_on && !after_stop {
                 self.take_back_line(thread_id, &mut state)?;
             }
+            // It goes past a message that the person holds: the log says so as its turn starts.
+            let passes = !first && person && seq.is_some() && self.keeps_a_held_one(thread_id, &state)?;
             match (first, person, seq, say) {
                 (_, _, seq, Some(say @ Say::LinkedSteer { .. })) => {
                     let first_in_line = state.line_up(seq, say);
@@ -314,7 +319,7 @@ impl Workbench {
                             setup_authority,
                         },
                     );
-                    (false, false, Some((seq, first_in_line)), None)
+                    (false, None, Some((seq, first_in_line)), None)
                 }
                 // A notice joins the running turn without opening a new turn or changing the person's halt.
                 (false, false, None, Some(say @ Say::Steer { .. })) if steerable || continues_notice => {
@@ -361,7 +366,7 @@ impl Workbench {
                         watch_turn,
                         started_by_agent: matches!(cause, TurnCause::Own),
                         spontaneous: matches!(cause, TurnCause::Own),
-                        parked: park_message,
+                        parked: park_message || passes,
                         waited,
                         after_stop,
                     };
@@ -392,7 +397,7 @@ impl Workbench {
                         state.notice_due = Some(turn_id.clone());
                     }
                     // In line before the lock is released: a follow-up that sees this turn goes after it.
-                    let first_in_line = now.is_some_and(|say| state.line_up(seq, say));
+                    let first_in_line = now.and_then(|say| state.line_up(seq, say));
                     (first, first_in_line, None, seq.filter(|_| park_message))
                 }
             }
@@ -416,7 +421,12 @@ impl Workbench {
             if let Some(seq) = ahead {
                 self.append_from(thread_id, live, WbEvent::QueueNoticeHold { seq, held: false })?;
             }
-            self.append_from(thread_id, live, WbEvent::TurnStart { turn_id })
+            self.append_turn(
+                thread_id,
+                Some(live),
+                WbEvent::TurnStart { turn_id },
+                crate::bot_turns::TurnHint::Start { seq },
+            )
         });
         drop(turn_order);
         if notice_text.is_some() {
@@ -427,11 +437,7 @@ impl Workbench {
         }
         if let Some((seq, first_in_line)) = steering {
             let logged = self.append(thread_id, WbEvent::QueueSteer { seq });
-            let sent = if first_in_line {
-                self.send_lined_up(thread_id, live)
-            } else {
-                Ok(())
-            };
+            let sent = first_in_line.map_or(Ok(()), |owner| self.send_lined_up(thread_id, live, owner));
             logged?;
             sent?;
         }
@@ -440,11 +446,7 @@ impl Workbench {
             // back.
             let started = started.and_then(|_| self.refresh_status(thread_id, live));
             log_notice();
-            let sent = if first_in_line {
-                self.send_lined_up(thread_id, live)
-            } else {
-                Ok(())
-            };
+            let sent = first_in_line.map_or(Ok(()), |owner| self.send_lined_up(thread_id, live, owner));
             let outcome = started.and(sent);
             if !person && seq.is_some() {
                 // The run owns the carrier now. A recording error must not send the same input again.
@@ -456,8 +458,8 @@ impl Workbench {
             }
         } else {
             log_notice();
-            if first_in_line {
-                self.send_lined_up(thread_id, live)?;
+            if let Some(owner) = first_in_line {
+                self.send_lined_up(thread_id, live, owner)?;
             }
         }
         Ok(true)

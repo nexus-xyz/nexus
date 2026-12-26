@@ -632,6 +632,33 @@ async fn a_draft_has_the_change_and_the_repositorys_style() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_commit_and_its_draft_take_only_the_named_files() {
+    let rig = rig().await;
+    let commit = json!({"threadId": "t1", "message": "Two", "push": false, "files": ["src/main.rs", "src/moved.rs"]});
+    let draft = json!({"threadId": "t1", "kind": Kind::Commit, "files": ["src/main.rs", "src/moved.rs"]});
+    // An older server would take every change, so the call goes another way.
+    assert!(!rig.core.picks_files() && rig.core.call("wb_commit", &commit).await.is_none());
+    assert_eq!(git(&rig.folder, &["log", "--format=%s"]), "Start here");
+
+    let features = json!(["sessions", "fullWorkspace", "commitFiles"]);
+    let core = core(&rig.workbench, features).await.expect("the server has it all");
+    assert!(core.picks_files());
+    let context = core.call("wb_draft_context", &draft).await.expect("this way");
+    let context: Context = serde_json::from_value(context.expect("a draft")).expect("a draft");
+    let has = |path: &str| context.diff.contains(path);
+    assert!(has("b/src/main.rs") && has("b/src/moved.rs") && !has("logo.png") && !has("empty"));
+    core.call("wb_commit", &commit)
+        .await
+        .expect("this way")
+        .expect("a commit");
+    let taken = git(&rig.folder, &["show", "--name-status", "--format=%s", "HEAD"]);
+    let taken: Vec<&str> = taken.lines().filter(|line| !line.is_empty()).collect();
+    assert_eq!(taken, ["Two", "M\tsrc/main.rs", "R100\tsrc/old name.rs\tsrc/moved.rs"]);
+    let again = core.call("wb_commit", &commit).await.expect("this way");
+    assert!(String::from(again.expect_err("no change")).starts_with("No change to commit in src/main.rs"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn another_way_takes_what_the_server_does_not_do() {
     let rig = rig().await;
     assert!(

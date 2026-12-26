@@ -67,8 +67,9 @@
 //!   `FAKE_CLAUDE_BACKGROUND_MS` later (default 1000; `task_notification`).
 //! - `recall`: repeats the whole message it was given, after `Heard:`.
 //! - `wakeup`: sets a wake-up ten minutes on (`FAKE_CLAUDE_WAKE_SECONDS` when set; `ScheduleWakeup`, reason "watching
-//!   CI run") and reports it scheduled; with `wakeup-refused`, the call fails, as a denied tool does. It never wakes
+//!   CI run", prompt "check CI" or `FAKE_CLAUDE_WAKE_PROMPT`) and reports it scheduled; with `wakeup-refused`, the call fails, as a denied tool does. It never wakes
 //!   by itself: `autoturn` begins the turn a wake-up would.
+//! - `repeating-timer`: sets a timer that repeats (`CronCreate`), with Claude Code 2.1.354's answer. It never comes.
 //! - `manycalls`: reports 500 more model calls' usage before the answer's own, as a long turn of many steps does.
 //! - `relay`: the turn runs until told to end, as a lead waiting on the app's tools does. Each time a file `relay`
 //!   appears in `$FAKE_CLAUDE_DIR`, it is taken, and its text comes back as a `wait_sessions` call's result (an error
@@ -90,7 +91,8 @@
 //! - `handoff` or `hand off`: as `orchestrate`, but calls `handoff_session` to the other agent the message names
 //!   (`codex` by default).
 //!
-//! `FAKE_LAUNCH_RECORD`: a file it writes its arguments and its environment to as it starts, as JSON.
+//! `FAKE_LAUNCH_RECORD`: a file it writes its arguments and its environment to as it starts, as JSON. Not when it is only
+//! asked for the plan or the models (`--no-session-persistence`): that is no session.
 //!
 //! `CLAUDE_CONFIG_DIR`: it also keeps each conversation as Claude Code does, a line per message in
 //! `$CLAUDE_CONFIG_DIR/projects/<working folder as a name>/<session id>.jsonl`, and `--resume` needs that file.
@@ -182,6 +184,9 @@ fn recorded_env() -> serde_json::Map<String, Value> {
 
 /// `FAKE_LAUNCH_RECORD`: what this process was started with, for the tests that check what the app gave it.
 fn record_launch(args: &[String]) {
+    if args.iter().any(|arg| arg == "--no-session-persistence") {
+        return;
+    }
     if let Ok(path) = std::env::var("FAKE_LAUNCH_RECORD") {
         let env: serde_json::Map<String, Value> = recorded_env();
         let staged = format!("{path}.tmp");
@@ -557,6 +562,17 @@ fn main() {
                     );
                     continue;
                 }
+                // `FAKE_CLAUDE_SETTINGS`: the settings in force. Its runs report a sandbox that is off.
+                if message.pointer("/request/subtype").and_then(Value::as_str) == Some("get_settings")
+                    && let Ok(settings) = std::env::var("FAKE_CLAUDE_SETTINGS")
+                {
+                    let settings: Value = serde_json::from_str(&settings).expect("Claude settings fixture");
+                    out(
+                        json!({"type": "control_response", "response": {"subtype": "success", "request_id": id,
+                        "response": {"effective": settings}}}),
+                    );
+                    continue;
+                }
                 let initialize = message.pointer("/request/subtype").and_then(Value::as_str) == Some("initialize");
                 if initialize && std::env::var_os("FAKE_CLAUDE_FAIL_INIT").is_some() {
                     out(json!({"type": "control_response", "response": {
@@ -585,7 +601,7 @@ fn main() {
                 if !initialized {
                     initialized = true;
                     out(
-                        json!({"type": "system", "subtype": "init", "session_id": session, "model": model, "cwd": std::env::current_dir().ok(), "slash_commands": ["compact", "review"], "skills":["fixture-check"], "plugins":[{"name":"fixture-plugin","path":"/private/fixture"}], "permissionMode":"default", "claude_code_version": version}),
+                        json!({"type": "system", "subtype": "init", "session_id": session, "model": model, "cwd": std::env::current_dir().ok(), "slash_commands": ["compact", "review"], "skills":["fixture-check"], "plugins":[{"name":"fixture-plugin","path":"/private/fixture"}], "permissionMode":"default", "claude_code_version": version, "sandbox_enabled": std::env::var_os("FAKE_CLAUDE_SETTINGS").map(|_| false)}),
                     );
                 }
             }
@@ -1068,18 +1084,30 @@ fn main() {
                 if text.contains("wakeup") {
                     let call = format!("toolu_wake_{count}");
                     let refused = text.contains("wakeup-refused");
+                    let prompt = std::env::var("FAKE_CLAUDE_WAKE_PROMPT").unwrap_or("check CI".into());
                     let delay: f64 = std::env::var("FAKE_CLAUDE_WAKE_SECONDS")
                         .ok()
                         .and_then(|seconds| seconds.parse().ok())
                         .unwrap_or(600.);
                     out(
                         json!({"type": "assistant", "parent_tool_use_id": null, "message": {"id": format!("wake-{count}"), "content": [{"type": "tool_use",
-                        "id": call, "name": "ScheduleWakeup", "input": {"delaySeconds": delay, "reason": "watching CI run", "prompt": "check CI"}}]}}),
+                        "id": call, "name": "ScheduleWakeup", "input": {"delaySeconds": delay, "reason": "watching CI run", "prompt": prompt}}]}}),
                     );
                     let result = if refused { "denied" } else { "Wake-up scheduled." };
                     out(
                         json!({"type": "user", "parent_tool_use_id": null, "message": {"role": "user", "content": [{"type": "tool_result",
                         "tool_use_id": call, "content": result, "is_error": refused}]}}),
+                    );
+                }
+                if text.contains("repeating-timer") {
+                    let call = format!("toolu_cron_{count}");
+                    out(
+                        json!({"type": "assistant", "parent_tool_use_id": null, "message": {"id": format!("cron-{count}"), "content": [{"type": "tool_use",
+                        "id": call, "name": "CronCreate", "input": {"cron": "* * * * *", "prompt": "tick", "recurring": true}}]}}),
+                    );
+                    out(
+                        json!({"type": "user", "parent_tool_use_id": null, "message": {"role": "user", "content": [{"type": "tool_result",
+                        "tool_use_id": call, "content": "Scheduled recurring job 86268602 (Every minute). Next run: Dec 25 3:14pm. Session-only (not written to disk, dies when Claude exits). Auto-expires after 30 days. Use CronDelete to cancel sooner."}]}}),
                     );
                 }
                 // Title tests provide the model's metadata response, without making a model call. A gate lets a

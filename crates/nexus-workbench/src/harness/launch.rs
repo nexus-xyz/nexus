@@ -65,20 +65,50 @@ pub trait LaunchSteps: Send {
 
 pub type StderrFilter = Box<dyn FnMut(&[u8], bool) -> Vec<u8> + Send>;
 
+/// Who waits for the end of what an agent left running outside its process group.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Sweep {
+    /// Nobody.
+    Behind,
+    /// The run, for one sweep.
+    Once,
+    /// The run, until no process of it is left.
+    UntilNoneIsLeft,
+}
+
+/// How long after a sweep [`Sweep::UntilNoneIsLeft`] looks again.
+#[cfg(unix)]
+const COMES_BACK: std::time::Duration = std::time::Duration::from_millis(250);
+
 /// Start cleanup at the reap, and let a run with steps wait for the sweep before dropping them.
 pub(crate) fn end_launch_leftovers(
     pid: Option<u32>,
     run: crate::run_mark::RunMark,
-    wait: bool,
+    sweep: Sweep,
 ) -> Option<tokio::task::JoinHandle<()>> {
     crate::process::end_leftovers(pid);
     #[cfg(unix)]
-    if wait {
-        return Some(nexus_task::spawn_blocking(move || {
-            crate::run_mark::end_run_blocking(run)
+    if sweep != Sweep::Behind {
+        // Each look is a blocking task that ends soon. The end of a runtime waits for one, so it must never be the loop.
+        return Some(nexus_task::spawn(async move {
+            loop {
+                let run = run.clone();
+                let look = nexus_task::spawn_blocking(move || {
+                    crate::run_mark::end_run_blocking(run.clone());
+                    sweep == Sweep::UntilNoneIsLeft && {
+                        // One that starts again by itself is away for a moment.
+                        std::thread::sleep(COMES_BACK);
+                        crate::run_mark::is_left(&run)
+                    }
+                });
+                if !look.await.unwrap_or(false) {
+                    break;
+                }
+                tokio::time::sleep(crate::run_mark::LEFTOVER_GRACE).await;
+            }
         }));
     }
-    let _ = wait;
+    let _ = sweep;
     crate::run_mark::end_run(run);
     None
 }

@@ -934,12 +934,10 @@ impl Workspace {
         let update = |args: UpdateArgs| {
             cx.listener(move |this: &mut Workspace, _: &ClickEvent, window, cx| {
                 cx.stop_propagation();
-                // A cloud session archives by deleting its machine (`archive.ts`): no Undo.
-                if args.archived == Some(true)
-                    && let Some(machine) = this.cloud_machine_for(&args.thread_id)
-                {
+                // A cloud session archives by deleting its machine and its conversation, with no Undo: it asks first.
+                if args.archived == Some(true) && this.cloud_machine_for(&args.thread_id).is_some() {
                     this.overlay.close_session_menu();
-                    this.end_cloud(&args.thread_id, &machine, End::Archive, false, window, cx);
+                    this.archive_sessions(vec![args.thread_id.clone()], window, cx);
                     return;
                 }
                 this.change_session(args.clone(), cx);

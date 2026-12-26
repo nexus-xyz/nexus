@@ -168,6 +168,12 @@ impl Profiles {
         })
     }
 
+    /// Every profile's name, also of one whose approval was taken back.
+    pub fn names(&self, scope: LocalScope) -> impl Iterator<Item = (ProfileId, &str)> {
+        let entries = self.entries.iter().filter(move |_| self.owner == scope);
+        entries.map(|(&id, entry)| (id, entry.local.profile().name()))
+    }
+
     /// Decode only the frozen bytes. A corrupt icon does not affect the launch declaration.
     pub fn icon(&self, id: ProfileId, scope: LocalScope) -> Option<image::RgbaImage> {
         self.check_scope(scope).ok()?;

@@ -6,7 +6,7 @@ import { CallError, Client, type Config, type SessionPush, type Status, type Wat
 import { FakeClock, type Side, WIRES, type Wire } from "./client/wires";
 import type { JsonObject } from "./conformance";
 import { FakeServer } from "./fake-server";
-import type { SendSessionMessageAnswer, UiRequest } from "./types";
+import type { SendSessionMessageAnswer, UiRequest, UpdateHoldKind } from "./types";
 
 const ENGINE = { kind: "engine", version: "1", connection: "co_1" };
 const GATEWAY = { kind: "gateway", version: "1", connection: "co_1" };
@@ -769,6 +769,22 @@ describe.each(WIRES)("over a %s", (_, wire) => {
       expect(brief(items)).toEqual(["ended session_not_found"]);
     });
 
+    it("watches again by itself once the engine has its sign-in", async () => {
+      start();
+      const items: WatchItem<SessionPush>[] = [];
+      bench.client.watchSession("cs_a", 0, (item) => items.push(item));
+      await bench.up();
+      const error = { type: "authentication_error", code: "engine_signed_out", message: "No sign-in." };
+      for (const wait of [1_000, 1_000, 2_000, 4_000, 4_000]) {
+        await bench.send({ id: (await bench.take("watchSession")).id, error });
+        await bench.pass(wait - 1);
+        await bench.none();
+        await bench.pass(1);
+      }
+      await bench.watched(1);
+      expect(brief(items), "the app hears of no refusal").toEqual(["after 0"]);
+    });
+
     it("waits at most ten minutes when the server asks for more", async () => {
       start();
       const error = { type: "server_error", code: "unavailable", message: "Wait.", nexus: { retryAfterMs: 2 ** 32 - 1 } };
@@ -923,6 +939,18 @@ describe.each(WIRES)("over a %s", (_, wire) => {
       await bench.pass(1_000);
     }
     expect(items).toEqual(["started", page, "started", page]);
+  });
+
+  it("gives work that holds an update of the engine, of a kind that it does not know too", async () => {
+    const items: unknown[] = [];
+    start().client.watchEngineUpdate((item) => items.push(item.kind === "push" ? item.push : item.kind));
+    await bench.up();
+    const { id } = await bench.take("watchEngineUpdate");
+    await bench.send({ id, ok: { sub: 1 } });
+    const kind: UpdateHoldKind = "someday";
+    const all = { waitsFor: [{ kind, title: "Codex", later: true }] };
+    await bench.send({ event: "engineUpdateChanged", sub: 1, payload: all });
+    expect(items).toEqual(["started", all]);
   });
 
   describe("screen work", () => {

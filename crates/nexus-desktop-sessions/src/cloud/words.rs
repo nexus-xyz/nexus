@@ -545,6 +545,50 @@ pub enum End {
     Delete,
 }
 
+/// The question before an archive that takes cloud sessions with it: their machines and their conversations are
+/// deleted, with no Undo.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArchiveQuestion {
+    pub title: String,
+    pub text: String,
+    /// The button that goes on.
+    pub action: &'static str,
+}
+
+/// What to ask before `cloud` cloud sessions archive. `title` names the session when it goes alone. `others` archive
+/// with them and can come back.
+pub fn archive_question(title: &str, cloud: usize, others: usize) -> ArchiveQuestion {
+    let deletes = if cloud == 1 {
+        "deletes its cloud machine and its conversation"
+    } else {
+        "deletes their cloud machines and their conversations"
+    };
+    let asked = match (cloud, others) {
+        (1, 0) => format!("Archive \u{201c}{title}\u{201d}?"),
+        (_, 0) => format!("Archive {cloud} cloud sessions?"),
+        _ => format!("Archive {} sessions?", cloud + others),
+    };
+    let what = match (cloud, others) {
+        (_, 0) => format!("This {deletes}, for everyone."),
+        (1, _) => format!("One is a cloud session. This {deletes}, for everyone."),
+        _ => format!("{cloud} are cloud sessions. This {deletes}, for everyone."),
+    };
+    let rest = match others {
+        0 => "",
+        1 => " You can bring the other one back.",
+        _ => " You can bring the others back.",
+    };
+    ArchiveQuestion {
+        title: asked,
+        text: format!("{what} You can\u{2019}t undo it.{rest} Branches and pull requests stay on GitHub."),
+        action: if cloud == 1 {
+            "Archive and delete conversation"
+        } else {
+            "Archive and delete conversations"
+        },
+    }
+}
+
 /// The one question before a machine goes with commits that are on no remote (`unpushedText`, for one session).
 pub fn unpushed_text(title: &str, unpushed: &[String], end: End) -> String {
     let doing = match end {

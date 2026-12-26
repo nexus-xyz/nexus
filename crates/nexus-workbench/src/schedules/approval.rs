@@ -240,6 +240,7 @@ impl Workbench {
         }
         if !schedule.enabled {
             schedule.enabled = true;
+            schedule.kept_by = self.inner.host.session_choice_identity();
             schedule.next_run_at = schedule.next(now, &Local);
             schedule.turned_on = Some(TurnedOn {
                 at: now,

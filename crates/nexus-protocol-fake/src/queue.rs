@@ -2,6 +2,7 @@
 
 use nexus_protocol::args::{ChangeQueuedMessageArgs, QueueChange, SessionCommandArgs};
 use nexus_protocol::error::ErrorObject;
+use nexus_protocol::session::HeldBy;
 use serde_json::{Value, json};
 
 use crate::calls::{Answer, Effect, parse};
@@ -23,6 +24,14 @@ impl Message {
     /// It waits until a person lets it go.
     pub(crate) fn held(&self) -> bool {
         self.by_person || self.by_end
+    }
+
+    pub(crate) fn held_by(&self) -> Option<HeldBy> {
+        match (self.by_person, self.by_end) {
+            (true, _) => Some(HeldBy::Person),
+            (false, true) => Some(HeldBy::Engine),
+            (false, false) => None,
+        }
     }
 }
 
