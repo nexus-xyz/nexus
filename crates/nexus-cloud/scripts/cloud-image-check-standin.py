@@ -165,6 +165,7 @@ class GitHub(Handler):
         self.end_headers()
         self.wfile.flush()
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.load_cert_chain(at("cert.pem"), at("key.pem"))
         try:
             with context.wrap_socket(self.connection, server_side=True) as inner:
