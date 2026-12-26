@@ -167,6 +167,7 @@ const CANCEL_START: Option<&str> = Some("cancelStart");
 const PROJECT_SETTINGS: Option<&str> = Some("projectSettings");
 const FOLDERS: Option<&str> = Some("folders");
 const PROJECTS: Option<&str> = Some("projects");
+const CLOUD_CLONES: Option<&str> = Some("cloudClones");
 const MACHINES: Option<&str> = Some("machines");
 const ENGINE_SETTINGS: Option<&str> = Some("engineSettings");
 const ENGINE_UPDATE: Option<&str> = Some("engineUpdate");
@@ -217,6 +218,10 @@ operations! {
     CloneProject = "cloneProject" (CloneProjectArgs => CloneProjectAnswer) {
         scope: None, level: Internal, servers: Engine, feature: PROJECTS, changes_state: true, pushes: []
     }
+    /// Clones every repository of a project of the organization into one folder, and links the folder to the project.
+    CloneCloudProject = "cloneCloudProject" (CloneCloudProjectArgs => CloneProjectAnswer) {
+        scope: None, level: Internal, servers: Engine, feature: CLOUD_CLONES, changes_state: true, pushes: []
+    }
     /// Adds a folder on the engine's computer as a project. A folder that is one already gives that project.
     AddProject = "addProject" (AddProjectArgs => ProjectAnswer) {
         scope: None, level: Internal, servers: Engine, feature: None, changes_state: true, pushes: []
@@ -229,7 +234,8 @@ operations! {
     GetProjectSettings = "getProjectSettings" (GetProjectSettingsArgs => ProjectSettings) {
         scope: None, level: Internal, servers: Engine, feature: PROJECT_SETTINGS, changes_state: false, pushes: []
     }
-    /// Renames a project, pins it, archives it, or changes its setup script or what its agents share.
+    /// Renames a project, pins it, archives it, links it to a project of the organization, or changes its setup script
+    /// or what its agents share.
     UpdateProject = "updateProject" (UpdateProjectArgs => ProjectSettings) {
         scope: None, level: Internal, servers: Engine, feature: PROJECT_SETTINGS, changes_state: true, pushes: []
     }

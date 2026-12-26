@@ -105,32 +105,247 @@ fn agents_round_trip_through_gateway_names() {
     assert_eq!(agent_of("nope"), None);
 }
 
-#[test]
-fn the_first_turn_end_says_done_and_the_last_message() {
-    let text = |text: &str| WbEvent::Text {
+fn text(text: &str) -> WbEvent {
+    WbEvent::Text {
         id: "t".into(),
         text: text.into(),
         parent: None,
-    };
-    let end = |status| WbEvent::TurnEnd {
+    }
+}
+
+fn end(status: TurnStatus, error: Option<&str>) -> WbEvent {
+    WbEvent::TurnEnd {
         turn_id: "1".into(),
         status,
         cost_usd: None,
         duration_ms: 1,
-        error: None,
+        error: error.map(str::to_string),
         cursor: None,
-    };
-    assert_eq!(first_turn(&[text("working")]), None);
+    }
+}
+
+/// A session not on the person's plan, so with no limit stop.
+const NO_PLAN: PlanLimit = PlanLimit {
+    plan: false,
+    stop: None,
+};
+
+/// A plan session the app stopped at its limit; `scheduled`: it continues by itself at the reset.
+fn stopped(scheduled: bool) -> PlanLimit {
+    PlanLimit {
+        plan: true,
+        stop: Some(LimitStop {
+            resets_at: Some(1_792_605_600_000),
+            scheduled,
+        }),
+    }
+}
+
+#[test]
+fn the_first_turn_end_says_done_and_the_last_message() {
+    assert_eq!(first_turn(&[text("working")], NO_PLAN), None);
     assert_eq!(
-        first_turn(&[
-            text("a"),
-            text("done\nOUTCOME: all green"),
-            end(TurnStatus::Completed),
-            text("later")
-        ]),
-        Some((true, Some("done\nOUTCOME: all green".into())))
+        first_turn(
+            &[
+                text("a"),
+                text("done\nOUTCOME: all green"),
+                end(TurnStatus::Completed, None),
+                text("later")
+            ],
+            NO_PLAN
+        ),
+        Some(TurnEnded {
+            done: true,
+            last: Some("done\nOUTCOME: all green".into()),
+            failure: None,
+        })
     );
-    assert_eq!(first_turn(&[end(TurnStatus::Error)]), Some((false, None)));
+}
+
+#[test]
+fn a_sub_agents_message_is_not_the_runs_last() {
+    let sub_agent = WbEvent::Text {
+        id: "s".into(),
+        text: "OUTCOME: the sub-agent's".into(),
+        parent: Some("tool_1".into()),
+    };
+    let ended = first_turn(&[text("mine"), sub_agent, end(TurnStatus::Completed, None)], NO_PLAN);
+    assert_eq!(ended.and_then(|ended| ended.last).as_deref(), Some("mine"));
+}
+
+/// How a run that began finishes once its session's first turn is `events`, with `limit` as [`first_turn`] takes it.
+fn finished_at(events: &[WbEvent], limit: PlanLimit) -> Step {
+    next_step(&held(true, Some("t_1")), first_turn(events, limit), false, 500)
+}
+
+fn finished(events: &[WbEvent]) -> Step {
+    finished_at(events, NO_PLAN)
+}
+
+fn failed(outcome: &str) -> Step {
+    Step::Finish {
+        done: false,
+        outcome: Some(outcome.into()),
+        reply: None,
+    }
+}
+
+/// The error a busy turn's end holds after Nexus's `tries` retries (`provider_retry::next`).
+fn busy_end(tries: usize) -> WbEvent {
+    let said = crate::provider_retry::Busy::Overloaded.sentence("Claude");
+    end(TurnStatus::Error, Some(&crate::provider_retry::next(&said, tries).1))
+}
+
+#[test]
+fn a_failed_turn_finishes_with_a_fixed_line_and_no_reply() {
+    let said = "half done, then: /home/me/acme/.env not found";
+    assert_eq!(
+        finished(&[text(said), end(TurnStatus::Error, Some(said))]),
+        failed(run_failure::FAILED)
+    );
+}
+
+#[test]
+fn each_known_cause_has_its_line() {
+    let expired = "Failed to authenticate. API Error: 401 {\"type\":\"error\",\"error\":{\"type\":\"authentication_error\",\
+                   \"message\":\"OAuth token has expired.\"}}";
+    let oauth_lost = "Failed to authenticate: OAuth session expired and could not be refreshed";
+    let refused_payment = WbEvent::Error {
+        text: "API Error: 402".into(),
+        detail: Some("billing_error".into()),
+        code: None,
+    };
+    let cases = [
+        // Claude Code prints an expired sign-in as its answer, or the turn's error says it.
+        (
+            vec![text(expired), end(TurnStatus::Error, None)],
+            NO_PLAN,
+            run_failure::SIGNED_OUT,
+        ),
+        (
+            vec![end(
+                TurnStatus::Error,
+                Some("Failed to authenticate: OAuth session expired"),
+            )],
+            NO_PLAN,
+            run_failure::SIGNED_OUT,
+        ),
+        // Claude Code's synthetic answer when its OAuth session expired (`authentication_failed`), as the app records
+        // it: the answer, and the turn's error with the same words.
+        (
+            vec![text(oauth_lost), end(TurnStatus::Error, Some(oauth_lost))],
+            NO_PLAN,
+            run_failure::SIGNED_OUT,
+        ),
+        (
+            vec![
+                text(oauth_lost),
+                end(TurnStatus::Error, Some("Claude Code could not finish the turn.")),
+            ],
+            PlanLimit { plan: true, stop: None },
+            run_failure::SIGNED_OUT,
+        ),
+        (
+            vec![refused_payment, end(TurnStatus::Error, None)],
+            NO_PLAN,
+            run_failure::AT_LIMIT,
+        ),
+        // The plan's limit, as the app recorded it.
+        (
+            vec![text("You've hit your limit"), end(TurnStatus::Error, Some("x"))],
+            stopped(false),
+            run_failure::AT_LIMIT,
+        ),
+        // The same, set to continue by itself at the reset: the line says the session goes on.
+        (
+            vec![end(TurnStatus::Error, Some("You've hit your limit"))],
+            stopped(true),
+            run_failure::AT_LIMIT_LATER,
+        ),
+        // A limit the app does not record, in Claude Code's words.
+        (
+            vec![end(TurnStatus::Error, Some("Claude AI usage limit reached|1792605600"))],
+            NO_PLAN,
+            run_failure::AT_LIMIT,
+        ),
+        // Nexus's last retry of a busy provider failed too.
+        (
+            vec![busy_end(crate::provider_retry::WAITS.len())],
+            NO_PLAN,
+            run_failure::BUSY,
+        ),
+        // Stopped, by the person or as the app quit.
+        (vec![end(TurnStatus::Interrupted, None)], NO_PLAN, run_failure::STOPPED),
+    ];
+    for (events, limit, line) in cases {
+        assert_eq!(finished_at(&events, limit), failed(line), "{events:?}");
+    }
+}
+
+#[test]
+fn a_plan_refusal_nexus_moves_to_another_account_has_not_ended() {
+    let refused = end(TurnStatus::Error, Some("Claude AI usage limit reached|1792605600"));
+    let plan = PlanLimit { plan: true, stop: None };
+    // Nexus moves the turn to an account with room, or has not yet recorded the stop: the run waits.
+    assert_eq!(first_turn(&[text("working"), refused.clone()], plan), None);
+    // The other account finishes the turn.
+    let moved = [
+        text("working"),
+        refused.clone(),
+        text("done"),
+        end(TurnStatus::Completed, None),
+    ];
+    assert_eq!(
+        first_turn(&moved, plan).map(|ended| (ended.done, ended.last)),
+        Some((true, Some("done".into())))
+    );
+    // The move failed: the limit ended the run.
+    let stuck = [
+        refused,
+        WbEvent::notice(format!("{}no account has room", crate::COULD_NOT_MOVE)),
+    ];
+    assert_eq!(finished_at(&stuck, plan), failed(run_failure::AT_LIMIT));
+}
+
+#[test]
+fn the_agents_earlier_words_do_not_name_the_cause() {
+    let prose = text("The login test fails with authentication_error, and the API Error: 401 path is untested.");
+    let events = [
+        prose,
+        text("Working on it."),
+        end(TurnStatus::Error, Some("tool crashed")),
+    ];
+    assert_eq!(finished(&events), failed(run_failure::FAILED));
+    // Its last message counts only when the message is the API error itself.
+    let quoted = text("Done. Note: the API returns API Error: 401 when the token is stale.");
+    assert_eq!(
+        finished(&[quoted, end(TurnStatus::Error, Some("tool crashed"))]),
+        failed(run_failure::FAILED)
+    );
+}
+
+#[test]
+fn a_busy_turn_nexus_retries_has_not_ended() {
+    assert_eq!(first_turn(&[text("working"), busy_end(0)], NO_PLAN), None);
+    let retried = [
+        text("working"),
+        busy_end(0),
+        text("done"),
+        end(TurnStatus::Completed, None),
+    ];
+    assert_eq!(
+        first_turn(&retried, NO_PLAN).map(|ended| (ended.done, ended.last)),
+        Some((true, Some("done".into())))
+    );
+}
+
+#[test]
+fn the_agents_own_outcome_line_wins_on_a_failed_turn() {
+    let own = "OUTCOME: stopped: the tests need a database";
+    assert_eq!(
+        finished(&[text(own), end(TurnStatus::Error, None)]),
+        failed("stopped: the tests need a database")
+    );
 }
 
 #[test]
@@ -138,6 +353,9 @@ fn the_outcome_is_the_last_outcome_line_else_the_last_line() {
     assert_eq!(outcome_of("did it\nOUTCOME: e2e green\n").as_deref(), Some("e2e green"));
     assert_eq!(outcome_of("first\nlast line").as_deref(), Some("last line"));
     assert_eq!(outcome_of("  \n "), None);
+    // An empty marker is no outcome: the last one with words is.
+    assert_eq!(outcome_of("OUTCOME: shipped\nOUTCOME:").as_deref(), Some("shipped"));
+    assert_eq!(outcome_of("OUTCOME:"), None);
 }
 
 fn held(began: bool, thread_id: Option<&str>) -> HeldRun {
@@ -155,14 +373,8 @@ fn held(began: bool, thread_id: Option<&str>) -> HeldRun {
 #[test]
 fn a_held_run_picks_up_where_it_stood() {
     // Its session's first turn ended: finished, done as the turn says, with the outcome line.
-    let ended = next_step(
-        &held(true, Some("t_1")),
-        Some((true, Some("did it\nOUTCOME: all green".into()))),
-        false,
-        500,
-    );
     assert_eq!(
-        ended,
+        finished(&[text("did it\nOUTCOME: all green"), end(TurnStatus::Completed, None)]),
         Step::Finish {
             done: true,
             outcome: Some("all green".into()),
