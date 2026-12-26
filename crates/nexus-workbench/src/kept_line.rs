@@ -17,6 +17,10 @@
 //! | Nexus goes on by itself: a crash, a retry, a move to another account, a reset | The kept ones follow that turn. |
 //! | The person edits, moves or removes one, or answers a question | Nothing starts. |
 //! | Another agent, a schedule or a watched command starts a turn | They stay kept. |
+//!
+//! A message that the person holds themselves (`Workbench::queue_hold`) follows nothing in this table. It stays until
+//! the person ends the hold, saves new words for it, or presses Send now on it. The others go past it. The store has
+//! the hold (`queued_turns`), and the log does not: in a log from before that, no kept message counts as held so.
 
 use std::collections::HashSet;
 use std::time::Instant;
@@ -74,7 +78,138 @@ fn in_order(events: &[StoredEvent], held: &HashSet<i64>) -> Vec<Kept> {
     line
 }
 
+/// Where message `seq` goes in `line` to have the place that `order` gives it: before the first one that comes after it.
+pub(crate) fn place(order: &[i64], line: impl IntoIterator<Item = Option<i64>>, seq: i64) -> Option<usize> {
+    let after = order
+        .iter()
+        .position(|other| *other == seq)
+        .map_or(&[][..], |at| &order[at + 1..]);
+    line.into_iter()
+        .position(|other| other.is_some_and(|other| after.contains(&other)))
+}
+
+/// Kept message `kept` as it waits in the run's line. `say`: what the agent reads.
+fn waiting_turn(kept: &Kept, id: String, say: Say) -> Turn {
+    Turn {
+        id,
+        phase: TurnPhase::Waiting,
+        started: Instant::now(),
+        stopping: false,
+        stopped_by_person: false,
+        held: Some(say),
+        editing: false,
+        seq: Some(kept.seq),
+        person_input: true,
+        person: true,
+        setup_authority: None,
+        notice: false,
+        watch_turn: false,
+        started_by_agent: false,
+        spontaneous: false,
+        parked: true,
+        waited: true,
+        after_stop: false,
+    }
+}
+
 impl Workbench {
+    /// Every message that the agent is owed, kept or in the run's line, in the order the log gives them.
+    pub(crate) fn line_order(&self, thread_id: &str) -> Result<Vec<i64>> {
+        let owed = self.reader().owed_messages(thread_id)?;
+        let Some(first) = owed.iter().min() else {
+            return Ok(Vec::new());
+        };
+        let events = self
+            .reader()
+            .events_of_kinds(thread_id, LINE_EVENTS, first - 1, i64::MAX)?;
+        Ok(in_order(&events, &owed).into_iter().map(|kept| kept.seq).collect())
+    }
+
+    /// Whether a kept message stays because the person holds it.
+    pub(crate) fn keeps_a_held_one(&self, thread_id: &str, state: &LiveState) -> Result<bool> {
+        let mine = self.reader().held_by_person(thread_id)?;
+        Ok(!mine.is_empty()
+            && self
+                .kept(thread_id, Some(state))?
+                .iter()
+                .any(|kept| mine.contains(&kept.seq)))
+    }
+
+    /// The person holds message `seq`, or no longer. Whether that changed.
+    pub(crate) fn hold_message(&self, thread_id: &str, seq: i64, on: bool) -> Result<bool> {
+        let changed = self.store().hold_owed(thread_id, seq, on)?;
+        if changed {
+            // No event says it, and an app that watches the queue shows who holds a message.
+            self.inner
+                .host
+                .moved(crate::session_feed::Moved::Session(thread_id.to_owned()));
+        }
+        Ok(changed)
+    }
+
+    /// The person's hold on message `seq` ends. It goes on with the line. Where the line is stopped, it waits with it.
+    pub(crate) fn let_go(&self, thread_id: &str, seq: i64) -> Result<()> {
+        if !self.hold_message(thread_id, seq, false)? {
+            return Ok(());
+        }
+        let order = self.line_order(thread_id)?;
+        let live = self.live(thread_id);
+        if let Some(live) = &live {
+            let turn_order = live.turn_order();
+            let mut state = live.state();
+            let Some(kept) = self.goes_alone(thread_id, seq, Some(&state))? else {
+                return Ok(());
+            };
+            if let Some(front) = state.turns.front() {
+                if state.done || !state.can_send_input() || front.stopping || front.stopped_by_person {
+                    return Ok(());
+                }
+                let turn = self.line_turn(thread_id, kept);
+                let waits = state.turns.iter().map(|turn| turn.seq.filter(|_| turn.held.is_some()));
+                let at = place(&order, waits, seq).unwrap_or(state.turns.len());
+                state.turns.insert(at, turn);
+                drop(state);
+                drop(turn_order);
+                self.inner
+                    .host
+                    .moved(crate::session_feed::Moved::Session(thread_id.to_owned()));
+                return self.resume_queue(thread_id, live, false);
+            }
+        } else if self.goes_alone(thread_id, seq, None)?.is_none() {
+            return Ok(());
+        }
+        // Nothing runs. After a turn that ended well, the line had gone on to this message.
+        let last = self.reader().turn_mark(thread_id, i64::MAX)?;
+        let ended_well = last.is_some_and(|mark| {
+            let done = crate::event::TurnStatus::Completed;
+            matches!(mark.event, WbEvent::TurnEnd { status, .. } if status == done)
+        });
+        if ended_well && self.halt(thread_id)?.is_none() {
+            return self.send_kept(thread_id, seq);
+        }
+        Ok(())
+    }
+
+    /// Kept message `seq`, unless others wait beside it for the person to go on: then the line is stopped.
+    fn goes_alone(&self, thread_id: &str, seq: i64, state: Option<&LiveState>) -> Result<Option<Kept>> {
+        let mine = self.reader().held_by_person(thread_id)?;
+        let mut line = self.kept(thread_id, state)?;
+        line.retain(|kept| !mine.contains(&kept.seq));
+        Ok(line.pop().filter(|kept| kept.seq == seq && line.is_empty()))
+    }
+
+    /// Kept message `kept` for the run's line, with the words that the agent reads.
+    fn line_turn(&self, thread_id: &str, kept: Kept) -> Turn {
+        let id = self.unused_turn_id(thread_id, kept.seq);
+        let id = id.unwrap_or_else(|| format!("turn_{}", crate::short_id()));
+        let words = self.kept_words().remove(&(thread_id.to_owned(), kept.seq));
+        let say = words.unwrap_or_else(|| Say::User {
+            text: kept.text.clone(),
+            images: kept.images.clone(),
+        });
+        waiting_turn(&kept, id, say)
+    }
+
     /// The kept messages, the next one first. Those that `state`'s run already took back into its line are not kept.
     pub(crate) fn kept(&self, thread_id: &str, state: Option<&LiveState>) -> Result<Vec<Kept>> {
         let mut owed = self.reader().owed_messages(thread_id)?;
@@ -144,6 +279,11 @@ impl Workbench {
         }
     }
 
+    /// The session is deleted. A later one with its id (a keyed child) counts its messages from the start again.
+    pub(crate) fn forget_words(&self, thread_id: &str) {
+        self.kept_words().retain(|(session, _), _| session != thread_id);
+    }
+
     /// The agent could not take message `seq`. A refused one is not owed: the sender has the error. One that was kept
     /// (`again`) is kept again, and so is one that a shutdown cut.
     pub(crate) fn settle_refused(&self, thread_id: &str, seq: i64, again: bool) {
@@ -195,35 +335,14 @@ impl Workbench {
         self.refresh_status(thread_id, &live)
     }
 
-    /// Puts the kept messages back in the run's line, as the person goes on. The caller holds the run's turn order.
+    /// Puts the kept messages back in the run's line, as the person goes on. Those the person holds stay kept. The
+    /// caller holds the run's turn order.
     pub(crate) fn take_back_line(&self, thread_id: &str, state: &mut LiveState) -> Result<()> {
+        let mine = self.reader().held_by_person(thread_id)?;
         for kept in self.kept(thread_id, Some(state))? {
-            let id = self.unused_turn_id(thread_id, kept.seq);
-            let words = self.kept_words().remove(&(thread_id.to_owned(), kept.seq));
-            let say = words.unwrap_or(Say::User {
-                text: kept.text,
-                images: kept.images,
-            });
-            state.turns.push_back(Turn {
-                id: id.unwrap_or_else(|| format!("turn_{}", crate::short_id())),
-                phase: TurnPhase::Waiting,
-                started: Instant::now(),
-                stopping: false,
-                stopped_by_person: false,
-                held: Some(say),
-                editing: false,
-                seq: Some(kept.seq),
-                person_input: true,
-                person: true,
-                setup_authority: None,
-                notice: false,
-                watch_turn: false,
-                started_by_agent: false,
-                spontaneous: false,
-                parked: true,
-                waited: true,
-                after_stop: false,
-            });
+            if !mine.contains(&kept.seq) {
+                state.turns.push_back(self.line_turn(thread_id, kept));
+            }
         }
         Ok(())
     }
@@ -235,6 +354,7 @@ impl Workbench {
             if !store.is_held(thread_id, seq)? {
                 return Ok((false, Vec::new()));
             }
+            store.hold_owed(thread_id, seq, false)?;
             let go = WbEvent::QueueNoticeHold { seq, held: false };
             Ok((true, vec![store.append(thread_id, crate::now_ms(), &go)?]))
         })?;
@@ -273,6 +393,7 @@ impl Workbench {
                     WbEvent::Error {
                         text: error,
                         detail: None,
+                        code: None,
                     },
                 );
                 if let Err(error) = shown {
@@ -303,15 +424,20 @@ impl Workbench {
         }
         self.release_message(thread_id, seq);
         self.append(thread_id, WbEvent::QueueEdit { seq, text: text.into() })?;
-        Ok(())
+        // The rewrite is saved: it holds the message no longer.
+        self.let_go(thread_id, seq)
     }
 
-    /// Moves kept message `seq` before `before`, or to the end. False when either is not kept.
+    /// Moves kept message `seq` before `before`, which may wait in the run's line, or to the end. False when `seq` is
+    /// not kept, or `before` does not wait.
     pub(crate) fn move_kept(&self, thread_id: &str, seq: i64, before: Option<i64>) -> Result<bool> {
-        for seq in [Some(seq), before].into_iter().flatten() {
-            if !self.is_kept(thread_id, seq)? {
-                return Ok(false);
-            }
+        if !self.is_kept(thread_id, seq)? {
+            return Ok(false);
+        }
+        if let Some(before) = before
+            && !self.waiting_line(thread_id).iter().any(|(waits, _)| *waits == before)
+        {
+            return Ok(false);
         }
         self.append(thread_id, WbEvent::QueueMove { seq, before })?;
         Ok(true)
@@ -345,7 +471,7 @@ pub(crate) type KeptWords = std::collections::HashMap<(String, i64), Say>;
 /// A queued message whose turn began, and which still waits for the last turn's checkpoint, waits in the line again:
 /// the agent has nothing of it. Answers its turn's id.
 fn close_unread(state: &mut LiveState) -> Option<String> {
-    if !(state.spawned && state.releasing && state.release_queued && state.unsent.len() == 1) {
+    if !(state.spawned && state.releasing && state.line.release_queued && state.unsent.len() == 1) {
         return None;
     }
     let turn = state
@@ -355,7 +481,7 @@ fn close_unread(state: &mut LiveState) -> Option<String> {
     let input = state.unsent.pop_front_if(|input| input.seq == turn.seq)?;
     turn.held = Some(input.say);
     state.releasing = false;
-    state.release_queued = false;
+    state.line.release_queued = false;
     Some(turn.id.clone())
 }
 

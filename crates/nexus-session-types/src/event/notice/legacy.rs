@@ -2,7 +2,7 @@
 //! out here and never shared with the code that writes notices now: rewording a notice cannot change how an old row
 //! reads. Nothing else reads a notice's words.
 
-use super::{Cut, NoticeKind, Resumed, WatchEnd, WatchNotice};
+use super::{Cut, NoticeAudience, NoticeKind, Resumed, WatchEnd, WatchNotice};
 
 /// The kind that a notice logged with no kind had, by its words. None for words that only said something.
 pub fn kind(text: &str) -> Option<NoticeKind> {
@@ -31,6 +31,12 @@ pub fn kind(text: &str) -> Option<NoticeKind> {
         _ => return watch(text).map(NoticeKind::Watch),
     };
     Some(kind)
+}
+
+/// Whom a notice logged with no audience was for, by its words. None: the person.
+pub fn audience(text: &str) -> Option<NoticeAudience> {
+    text.starts_with("Terminal bypass (")
+        .then_some(NoticeAudience::Developer)
 }
 
 /// Whether a `User` row that follows a resume's notice is the resume's own message. Before Nexus resumed a turn in its

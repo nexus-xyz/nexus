@@ -7,7 +7,7 @@ use serde_json::Value;
 mod inbox;
 pub use inbox::{InboxRelation, InboxStatus};
 pub mod notice;
-pub use notice::{Cut, NoticeKind, Resumed, WatchEnd, WatchNotice};
+pub use notice::{AppActionNotice, AppActionTarget, Cut, NoticeAudience, NoticeKind, Resumed, WatchEnd, WatchNotice};
 
 /// The agent a session runs: a coding agent ([`nexus_agents::Agent`], [`SessionAgent::coding`]) or Nexus's own agent,
 /// which only sessions have. Its id ([`SessionAgent::as_str`]) is its serde value, on the wire and in stored rows.
@@ -468,6 +468,15 @@ pub struct Worktree {
     /// Taken off the disk: the session can be read but no longer run.
     #[serde(default)]
     pub removed: bool,
+    /// Another app made the folder and its branch, and still owns them: the session works there, and Nexus never
+    /// removes either. The store also marks it `removed`, for an engine that does not know this word
+    /// ([`Worktree::to_store`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub borrowed: bool,
+    /// The session's id in the app that made the folder, when Nexus owns the folder now. Its saved points there go when
+    /// the session is deleted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub was: Option<String>,
     /// The session's latest pull request: opened from the app, or found by the watch on the branch.
     #[serde(default)]
     pub pull_request: Option<String>,
@@ -490,6 +499,49 @@ pub struct Worktree {
 }
 
 impl Worktree {
+    /// As the store keeps it. An older engine would run in a borrowed folder and delete it with the session. It leaves a
+    /// `removed` one alone.
+    pub fn to_store(&self) -> Option<String> {
+        let removed = self.removed || self.borrowed;
+        serde_json::to_string(&Worktree {
+            removed,
+            ..self.clone()
+        })
+        .ok()
+    }
+
+    /// [`Worktree::to_store`], read back. `borrowed` comes first: its folder is there.
+    pub fn from_store(json: &str) -> Option<Worktree> {
+        let kept: Worktree = serde_json::from_str(json).ok()?;
+        let removed = kept.removed && !kept.borrowed;
+        Some(Worktree { removed, ..kept })
+    }
+
+    /// Whether the session has the folder to work in. The app that made a borrowed one can remove it at any time, so this
+    /// looks on the disk.
+    pub fn is_there(&self) -> bool {
+        !self.removed && (!self.borrowed || std::path::Path::new(&self.path).is_dir())
+    }
+
+    /// Why a session cannot do something in a folder that is not there. `so`: what it cannot do.
+    pub fn gone(&self, so: &str) -> Option<String> {
+        if self.is_there() {
+            return None;
+        }
+        Some(match self.borrowed {
+            true => format!(
+                "Another app made this session's folder, and {} is not there any more, so {so}.",
+                self.path
+            ),
+            false => format!("This session's worktree was removed, so {so}."),
+        })
+    }
+
+    /// The folder and the branch are the session's own, and still there: only then does Nexus remove them.
+    pub fn is_own(&self) -> bool {
+        !self.removed && !self.borrowed
+    }
+
     /// Every pull request the session opened, oldest first, with an older session's one `pull_request`.
     pub fn pulls(&self) -> Vec<&str> {
         let mut pulls: Vec<&str> = self.pull_requests.iter().map(String::as_str).collect();
@@ -1452,12 +1504,16 @@ pub enum WbEvent {
         turn: i64,
         files: u32,
     },
-    /// The conversation starts again before this user message. Files remain unchanged.
+    /// The conversation starts again before this user message.
     Rewind {
         before: i64,
         /// An exact native rewind point. None starts a fresh conversation from the retained transcript.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cursor: Option<String>,
+        /// The files went back too, as they were when the last turn before that message ended: how many changed.
+        /// None: they stayed as they were.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        files: Option<u32>,
     },
     Notice {
         text: String,
@@ -1471,6 +1527,9 @@ pub enum WbEvent {
             deserialize_with = "notice::known"
         )]
         kind: Option<NoticeKind>,
+        /// Who the notice is for. None: the person.
+        #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "notice::known")]
+        audience: Option<NoticeAudience>,
     },
     /// A voice call held in the session ended (the desktop's voice mode): its end-of-call card. Nexus writes it, not
     /// the agent, and no agent reads it.
@@ -1481,6 +1540,9 @@ pub enum WbEvent {
     Error {
         text: String,
         detail: Option<String>,
+        /// Why, as a stable word that code can act on. None: `text` says it all.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        code: Option<String>,
     },
 }
 
@@ -1712,6 +1774,27 @@ mod tests {
             "contextWindow": null, "createdAt": 1, "updatedAt": 1, "archived": false,
         }))
         .expect("a summary")
+    }
+
+    /// An engine from before `borrowed` ignores the word. It must read the worktree as removed, or it would delete the
+    /// other app's folder with the session.
+    #[test]
+    fn an_engine_without_the_word_reads_a_borrowed_worktree_as_removed() {
+        #[derive(Deserialize)]
+        struct Older {
+            path: String,
+            removed: bool,
+        }
+        let kept = json!({"path": "/w", "branch": "b", "base": "main", "removed": true, "borrowed": true}).to_string();
+        let worktree = Worktree::from_store(&kept).expect("a worktree");
+        assert!(worktree.borrowed && !worktree.removed, "it is there for us");
+        let saved = worktree.to_store().expect("json");
+        let older: Older = serde_json::from_str(&saved).expect("an older engine reads it");
+        assert!(older.removed, "{}: {saved}", older.path);
+
+        // The older engine saved the row without the word: the folder is out of reach, and still nobody removes it.
+        let lost = Worktree::from_store(&kept.replace(",\"borrowed\":true", "").replace("\"borrowed\":true,", ""));
+        assert!(lost.is_some_and(|worktree| worktree.removed && !worktree.borrowed && !worktree.is_own()));
     }
 
     /// A session agent's serde value, its id and its parse are one string, in `ALL`'s order. The webview, stored rows

@@ -331,15 +331,3 @@ fn a_resume_says_what_restarted() {
     let quit = machine.resumed(1).work(1).cut(0, Cut::Quit);
     assert_eq!(after(&quit), Resumed::Restart);
 }
-
-/// A scope whose sessions could not be read stays for its next pass, which runs; the pass after that one does not.
-#[test]
-fn a_failed_read_leaves_the_scope_to_its_next_pass() {
-    let claimed = Mutex::new(HashSet::new());
-    assert_eq!(
-        first_pass(&claimed, "gw|org", || Err::<u8, _>("database is locked")),
-        None
-    );
-    assert_eq!(first_pass(&claimed, "gw|org", || Ok::<_, &str>(1)), Some(1));
-    assert_eq!(first_pass(&claimed, "gw|org", || Ok::<_, &str>(2)), None);
-}

@@ -13,6 +13,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::attachment_upload::{CANCELLED, Outcome, UploadRun};
 
+use super::drafts::{Home, ParkedDraft};
 use super::{View, Workspace};
 use crate::attachments::Draft;
 use crate::palette::Palette;
@@ -28,6 +29,8 @@ const POLL: Duration = Duration::from_millis(100);
 pub(super) struct Uploading {
     /// The Code view the message was sent from: a session's id, or a new session's draft id.
     view: String,
+    /// That session, with the account it was sent from.
+    from: Option<Home>,
     text: String,
     draft: Draft,
     run: Arc<UploadRun>,
@@ -56,6 +59,7 @@ impl Workspace {
         draft.upload = Some(run.clone());
         self.uploading.push(Uploading {
             view: String::new(),
+            from: None,
             text: text.to_string(),
             draft: draft.clone(),
             run: run.clone(),
@@ -82,10 +86,12 @@ impl Workspace {
     }
 
     /// The upload belongs to the Code view open now.
-    pub(super) fn upload_view(&mut self) {
+    pub(super) fn upload_view(&mut self, cx: &App) {
         if let View::Code(view) = &self.view {
+            let from = self.session_home(&view.id, cx);
             for up in self.uploading.iter_mut().filter(|up| up.view.is_empty()) {
                 up.view = view.id.clone();
+                up.from = from.clone();
             }
         }
     }
@@ -133,7 +139,7 @@ impl Workspace {
                 } else {
                     FILES_FAILED
                 };
-                self.put_back_elsewhere(&up.view, up.text, kept(up.draft), note, window, cx);
+                self.put_back_elsewhere(&up.view, up.from, up.text, kept(up.draft), note, window, cx);
             }
             return;
         }
@@ -163,10 +169,13 @@ impl Workspace {
 
     /// A message the core did not take (`CodeEvent::Unsent`): its text and files go back to the composer of its open
     /// session, ahead of what was typed since, with the reason under it. With another session open, they go back to that
-    /// session's own draft (`put_back_elsewhere`). Files that failed in pieces were put back already (`upload_ended`).
+    /// session's own draft (`put_back_elsewhere`). `from`: where it was sent from, when that was noted. Files that
+    /// failed in pieces were put back already (`upload_ended`).
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn unsent(
         &mut self,
         thread_id: &str,
+        from: Option<Home>,
         text: String,
         attachments: Draft,
         error: String,
@@ -187,7 +196,7 @@ impl Workspace {
         }
         if !open {
             let note = format!("{error} The message was not sent; it is back in this draft.");
-            self.put_back_elsewhere(thread_id, text, kept(attachments), &note, window, cx);
+            self.put_back_elsewhere(thread_id, from, text, kept(attachments), &note, window, cx);
             return;
         }
         self.draft = ahead(kept(attachments), std::mem::take(&mut self.draft));
@@ -206,9 +215,11 @@ impl Workspace {
     /// A message a cloud machine refused while its session is open stays at the transcript's end with "Not sent", why,
     /// Try again and Edit (`cloud_outgoing.rs`), so it never jumps into the composer. Elsewhere, or when its files
     /// failed, it goes back as any refused message ([`Workspace::unsent`]).
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn cloud_unsent(
         &mut self,
         thread_id: &str,
+        from: Option<Home>,
         text: String,
         attachments: Draft,
         error: String,
@@ -222,7 +233,7 @@ impl Workspace {
             .and_then(|run| run.outcome())
             .is_none_or(|outcome| outcome == Outcome::Uploaded);
         if !open || !uploaded {
-            self.unsent(thread_id, text, attachments, error, window, cx);
+            self.unsent(thread_id, from, text, attachments, error, window, cx);
             return;
         }
         let refused = nexus_desktop_sessions::held_back::Refused {
@@ -280,11 +291,14 @@ impl Workspace {
     }
 
     /// A message session `thread_id` did not take, while another place is open: back in that session's own draft,
-    /// with `note` under it there. Only with no draft store at all (no account yet) does it go ahead of the open
-    /// composer's text, as the last place where it is not lost. The clipboard is never written: it holds what the person copied.
-    fn put_back_elsewhere(
+    /// with `note` under it there. Sent `from` another account than the one here now, it waits for that account
+    /// (`drafts/returned.rs`). Only with no draft store at all (no account yet) does it go ahead of the open composer's
+    /// text, as the last place where it is not lost. The clipboard is never written: it holds what the person copied.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn put_back_elsewhere(
         &mut self,
         thread_id: &str,
+        from: Option<Home>,
         text: String,
         attachments: Draft,
         note: &str,
@@ -292,6 +306,16 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if text.trim().is_empty() && attachments.is_empty() {
+            return;
+        }
+        if let Some(from) = from.filter(|from| self.is_elsewhere(from, cx)) {
+            let draft = ParkedDraft {
+                text,
+                images: attachments.images,
+                files: attachments.files,
+                problem: None,
+            };
+            self.keep_for(from, draft, cx);
             return;
         }
         if self.return_to_session_draft(thread_id, text.clone(), attachments.clone(), note, window, cx) {
@@ -400,6 +424,7 @@ mod tests {
             workspace.composer.edit(cx, |composer, _| composer.empty = false);
             workspace.uploading = vec![super::Uploading {
                 view: "thread-1".into(),
+                from: None,
                 text: "look at these logs".into(),
                 draft: Draft {
                     files: vec![file(1, "big.log")],
@@ -430,6 +455,7 @@ mod tests {
             cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("copied by the person".into()));
             workspace.uploading = vec![super::Uploading {
                 view: "thread-1".into(),
+                from: None,
                 text: "look at these logs".into(),
                 draft: Draft {
                     files: vec![file(1, "big.log")],
@@ -460,6 +486,7 @@ mod tests {
         workspace.update_in(cx, |workspace, window, cx| {
             workspace.uploading = vec![super::Uploading {
                 view: "thread-1".into(),
+                from: None,
                 text: "look at these logs".into(),
                 draft: Draft::default(),
                 run: Arc::default(),
@@ -494,6 +521,7 @@ mod tests {
             workspace.view = View::Code(view);
             workspace.uploading = vec![super::Uploading {
                 view: id.clone(),
+                from: None,
                 text: "start here".into(),
                 draft,
                 run: Arc::default(),

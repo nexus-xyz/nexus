@@ -46,6 +46,8 @@ fn part(store: &SessionStore, name: &str) -> Value {
             .iter()
             .map(|item| json!([item.id, item.text]))
             .collect(),
+        "partialKinds" => store.partials().iter().map(|item| json!(item.kind)).collect(),
+        "questions" => json!(store.prompts()[0].questions),
         "prompts" => store.prompts().iter().map(|prompt| json!(prompt.request_id)).collect(),
         "asks" => store
             .prompts()
@@ -65,6 +67,7 @@ fn part(store: &SessionStore, name: &str) -> Value {
         "queue" => store.queue().map_or(Value::Null, |queue| {
             queue.iter().map(|message| json!(message.text)).collect()
         }),
+        "firstMessage" => json!(store.first_message().map(|first| &first.text)),
         "turns" => store.turns().iter().map(|turn| json!([turn.id, turn.state])).collect(),
         other => panic!("the store has no part `{other}`"),
     }

@@ -17,8 +17,8 @@ use nexus_workbench::event::SessionAgent;
 use nexus_workbench::plans::{Limit, PlanUsage};
 
 use super::super::subscriptions::{
-    ACTIVE_NOTE, Group, LOW_LEFT, duplicates, fold_key, groups, limit_label, login_name, plan_name, resets_in,
-    row_folds, switches, tightest, used_pct, vendor, window_label,
+    ACTIVE_NOTE, Group, LOW_LEFT, STAYS_NOTE, duplicates, fold_key, groups, limit_label, login_name, plan_name,
+    resets_in, row_folds, switches, tightest, used_pct, vendor, window_label,
 };
 use super::super::{Load, palette, row, ui};
 use super::cloud_card;
@@ -418,8 +418,10 @@ pub(super) fn section(
     };
     let mut notes: Vec<String> = Vec::new();
     if choosing {
-        notes.push(if moves_running_session(agent) {
+        notes.push(if moves_running_session(agent) && switches(&settings, agent) {
             ACTIVE_NOTE.into()
+        } else if moves_running_session(agent) {
+            STAYS_NOTE.into()
         } else {
             format!(
                 "New {} sessions start on the active account. Open sessions keep the account they started on.",

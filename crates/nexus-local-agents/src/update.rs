@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::io::{Seek, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
@@ -5,7 +6,8 @@ use std::time::Duration;
 
 use nexus_agents::Agent;
 
-use crate::install_method::{BrewKind, InstallMethod, Installation, PackageManager, PacmanSource};
+use crate::install::{Failure, NoPassword, Said};
+use crate::install_method::{BrewKind, InstallContext, InstallMethod, Installation, PackageManager, PacmanSource};
 
 #[cfg(test)]
 #[path = "update_tests.rs"]
@@ -38,6 +40,52 @@ enum Action {
     Native(&'static str),
     Npm(PathBuf),
     CodexInstaller(PathBuf),
+}
+
+/// Why the person updates an agent themself, when [`plan_for_installation`] shows a command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ByHand {
+    /// The files are not the person's to change.
+    NeedsPassword,
+    /// Another program installed the agent, and updates it.
+    OtherInstaller,
+}
+
+pub fn by_hand(installation: &Installation) -> ByHand {
+    use InstallMethod as Method;
+    match &installation.method {
+        Method::SystemPackage(_)
+        | Method::ClaudeInstaller
+        | Method::CodexInstaller { .. }
+        | Method::GrokInstaller
+        | Method::AntigravityInstaller
+        | Method::OpencodeInstaller => ByHand::NeedsPassword,
+        Method::Npm { .. } if !installation.writable() => ByHand::NeedsPassword,
+        Method::Npm { .. }
+        | Method::Homebrew(_)
+        | Method::Nix
+        | Method::Volta
+        | Method::Bun
+        | Method::Pnpm
+        | Method::Cargo
+        | Method::Mise
+        | Method::WinGet
+        | Method::Unknown => ByHand::OtherInstaller,
+    }
+}
+
+/// How `program` was installed, and its update.
+pub fn plan_at(
+    agent: Agent,
+    program: &Path,
+    env: &HashMap<String, String>,
+    version: Option<&str>,
+) -> (Installation, UpdatePlan) {
+    let path = env.get("PATH").map(|path| std::env::split_paths(path).collect());
+    let context = InstallContext::from_env(&|name| env.get(name).cloned(), path.unwrap_or_default());
+    let installation = Installation::detect(agent, program, context);
+    let plan = plan_for_installation(agent, &installation, version);
+    (installation, plan)
 }
 
 pub fn plan_for_installation(agent: Agent, installation: &Installation, version: Option<&str>) -> UpdatePlan {
@@ -248,7 +296,39 @@ fn shell_path(path: &Path) -> String {
 }
 
 impl UpdateCommand {
-    pub async fn execute(&self, mut path: Vec<PathBuf>) -> Result<(), String> {
+    /// The same update as a command for the person's own terminal.
+    pub fn terminal_command(&self) -> Option<String> {
+        match plan(self.agent, &self.installation, None, false) {
+            UpdatePlan::Show { command, .. } => command,
+            UpdatePlan::Run(_) => None,
+        }
+    }
+
+    pub async fn execute(&self, path: Vec<PathBuf>) -> Result<(), String> {
+        self.execute_telling(path, None, &|_| {}).await
+    }
+
+    /// [`Self::execute`] with no way to an administrator's password. `said` hears each line that the updater prints.
+    pub async fn execute_guarded(
+        &self,
+        path: Vec<PathBuf>,
+        env: &(dyn Fn(&str) -> Option<String> + Sync),
+        said: Said<'_>,
+    ) -> Result<(), Failure> {
+        let guard = NoPassword::required(env)?;
+        let result = self.execute_telling(path, guard.as_ref(), said).await;
+        result.map_err(|reason| match guard.is_some_and(|guard| guard.asked()) {
+            true => Failure::NeedsPassword,
+            false => Failure::Said(reason),
+        })
+    }
+
+    async fn execute_telling(
+        &self,
+        mut path: Vec<PathBuf>,
+        guard: Option<&NoPassword>,
+        said: Said<'_>,
+    ) -> Result<(), String> {
         let planned = self.installation.clone();
         let agent = self.agent;
         let current =
@@ -262,7 +342,12 @@ impl UpdateCommand {
             path.insert(0, dir.to_path_buf());
         }
         let deadline = tokio::time::Instant::now() + UPDATE_TIMEOUT;
-        match tokio::time::timeout_at(deadline, self.execute_with_path(&path, deadline.into_std())).await {
+        match tokio::time::timeout_at(
+            deadline,
+            self.execute_with_path(&path, deadline.into_std(), guard, said),
+        )
+        .await
+        {
             Ok(result) => result,
             Err(_) => Err("The update did not finish in ten minutes.".into()),
         }
@@ -282,7 +367,13 @@ impl UpdateCommand {
         )
     }
 
-    async fn execute_with_path(&self, dirs: &[PathBuf], deadline: std::time::Instant) -> Result<(), String> {
+    async fn execute_with_path(
+        &self,
+        dirs: &[PathBuf],
+        deadline: std::time::Instant,
+        guard: Option<&NoPassword>,
+        said: Said<'_>,
+    ) -> Result<(), String> {
         let install = &self.installation;
         if install.launcher.canonicalize().ok().as_ref() != Some(&install.binary) {
             return Err(self.changed_message());
@@ -293,18 +384,28 @@ impl UpdateCommand {
         let path = std::env::join_paths(dirs.iter().filter(|dir| dir.is_absolute()))
             .map_err(|error| format!("The update could not read PATH ({error})."))?;
         let output = match self.commands(&path, |name| find_tool(dirs, name))? {
-            Commands::Single(command) => {
+            Commands::Single(mut command) => {
+                if let Some(guard) = guard {
+                    guard.watch(&mut command);
+                }
                 let mut command = crate::output::async_probe(self.agent, command, true, deadline)
                     .await
                     .map_err(|error| error.to_string())?;
-                crate::probe::output(command.stdin(Stdio::null()), true, deadline).await
+                crate::probe::output_telling(command.stdin(Stdio::null()), deadline, said).await
             }
-            Commands::Installer { download, shell, root } => {
-                run_codex_installer(self.agent, install, &root, download, *shell, deadline).await
+            Commands::Installer {
+                download,
+                mut shell,
+                root,
+            } => {
+                if let Some(guard) = guard {
+                    guard.watch(&mut shell);
+                }
+                run_codex_installer(self.agent, install, &root, download, *shell, deadline, said).await
             }
         }
         .map_err(|error| format!("The update could not run ({error})."))?;
-        output_result(output)
+        output_result(output, "update")
     }
 
     fn commands(&self, path: &std::ffi::OsStr, tool: impl Fn(&str) -> Option<PathBuf>) -> Result<Commands, String> {
@@ -378,6 +479,7 @@ async fn run_codex_installer(
     download: std::process::Command,
     shell: std::process::Command,
     deadline: std::time::Instant,
+    said: Said<'_>,
 ) -> std::io::Result<Output> {
     let mut download = crate::output::async_probe(agent, download, true, deadline).await?;
     let download = crate::probe::output(download.stdin(Stdio::null()), true, deadline).await?;
@@ -400,10 +502,10 @@ async fn run_codex_installer(
     if let Some(home) = root.parent().and_then(Path::parent) {
         shell.env("CODEX_HOME", home);
     }
-    crate::probe::output(&mut shell, true, deadline).await
+    crate::probe::output_telling(&mut shell, deadline, said).await
 }
 
-fn output_result(output: Output) -> Result<(), String> {
+pub(crate) fn output_result(output: Output, work: &str) -> Result<(), String> {
     if output.status.success() {
         return Ok(());
     }
@@ -412,7 +514,7 @@ fn output_result(output: Output) -> Result<(), String> {
     let status = output.status;
     let detail = error_detail(&stderr)
         .or_else(|| error_detail(&stdout))
-        .map_or_else(|| format!("The update failed ({status})."), str::to_owned);
+        .map_or_else(|| format!("The {work} failed ({status})."), str::to_owned);
     Err(detail)
 }
 

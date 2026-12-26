@@ -780,6 +780,49 @@ fn an_access_review_cannot_replace_an_unseen_team_change(cx: &mut TestAppContext
 }
 
 #[gpui_kit::test]
+fn a_save_names_the_reviewed_version_and_a_conflict_reloads_without_a_replay(cx: &mut TestAppContext) {
+    let (page, gateway, _window) = fixture(cx);
+    let versioned = |version: &str| {
+        let mut rule = availability("available");
+        rule["version"] = json!(version);
+        json!({"connectors":[rule]})
+    };
+    settle_refresh(&gateway, "available", true, cx);
+    page.update(cx, |page, _| {
+        let rules = super::access_review::access_snapshot(&versioned("7")).unwrap();
+        page.availability = Some(Load::Ready(rules));
+    });
+    page.update(cx, |page, cx| {
+        page.review_access("github".into(), "enabled_for_all", cx);
+        page.save_access(cx);
+    });
+    answer(gateway.take("/v1/policies/connectors"), versioned("7"), cx);
+    let write = gateway.take("/v1/policies/connectors/github");
+    let matched = gateway.matched.lock().unwrap().clone();
+    assert_eq!(matched.len(), 1);
+    assert_eq!(matched[0].1, "\"7\"");
+    write
+        .answer
+        .send(Err(
+            nexus_client::error::core_error(412, &json!({"message":"refused"})).into()
+        ))
+        .unwrap();
+    cx.run_until_parked();
+    settle_refresh(&gateway, "disabled", false, cx);
+    page.read_with(cx, |page, _| {
+        let Some((_, Err(message))) = &page.notice else {
+            panic!("the refused save says so");
+        };
+        assert!(message.contains("Someone else changed this"), "{message}");
+        assert!(page.access_review.is_none());
+    });
+    assert!(
+        gateway.pending.lock().unwrap().is_empty(),
+        "the write is not sent again"
+    );
+}
+
+#[gpui_kit::test]
 fn a_missing_team_scope_cannot_confirm_an_organization_wide_change(cx: &mut TestAppContext) {
     let (page, gateway, _window) = fixture(cx);
     settle_refresh(&gateway, "available", true, cx);

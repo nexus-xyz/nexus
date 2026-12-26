@@ -64,6 +64,7 @@ mod startup_memory;
 mod terminal_history;
 
 pub mod custom;
+mod custom_log;
 #[cfg(test)]
 mod custom_tests;
 mod identity;
@@ -117,10 +118,7 @@ pub use crate::page::EventsPage;
 pub type Result<T> = std::result::Result<T, String>;
 
 fn worktree_json(summary: &ThreadSummary) -> Option<String> {
-    summary
-        .worktree
-        .as_ref()
-        .and_then(|worktree| serde_json::to_string(worktree).ok())
+    summary.worktree.as_ref().and_then(crate::event::Worktree::to_store)
 }
 
 /// A folder session's pull requests (`ThreadSummary::pull_requests`), as JSON; null when it has none.
@@ -350,6 +348,7 @@ const APPEND_EVENT: &str = "insert into events (thread_id, seq, at, body)
                  values (?1, coalesce((select max(seq) from events where thread_id = ?1), 0) + 1, ?2, ?3)
                  returning seq";
 const EVENTS_AFTER: &str = "select seq, at, body from events where thread_id = ?1 and seq > ?2 order by seq";
+const LAST_EVENTS: &str = "select seq, at, body from events where thread_id = ?1 order by seq desc limit ?2";
 /// A session's last two turn ends, newest first: a linked session's result is its log up to the last one.
 const LAST_TURN_ENDS: &str = "select seq, at, body from events
                  where thread_id = ?1 and seq <= ?2 and json_extract(body, '$.kind') = 'turnEnd' order by seq desc limit 2";
@@ -590,6 +589,27 @@ impl Reader {
         self.with(|db| crate::project_links::read(db, gateway))
     }
 
+    /// The project of each session, by the session's id.
+    pub fn projects_of_threads(&self) -> Result<std::collections::HashMap<String, String>> {
+        self.with(|db| {
+            db.prepare_cached("select id, project_id from threads")
+                .map_err(sql)?
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+                .map_err(sql)?
+                .collect::<std::result::Result<_, _>>()
+                .map_err(sql)
+        })
+    }
+
+    /// The project on folder `path`.
+    pub(crate) fn project_at(&self, path: &Path) -> Result<Option<String>> {
+        self.with(|db| {
+            db.query_row(PROJECT_BY_PATH, [path.to_string_lossy()], |row| row.get(0))
+                .optional()
+                .map_err(sql)
+        })
+    }
+
     /// Indexed project locator, without reading Git metadata or scanning other projects.
     pub fn project_path(&self, id: &str) -> Result<Option<String>> {
         self.with(|db| {
@@ -620,9 +640,25 @@ impl Reader {
         self.with(|db| events_after(db, thread_id, after))
     }
 
-    #[cfg(test)]
+    /// The session's last `count` events, in order.
+    pub(crate) fn last_events(&self, thread_id: &str, count: i64) -> Result<Vec<StoredEvent>> {
+        self.with(|db| {
+            let mut statement = db.prepare_cached(LAST_EVENTS).map_err(sql)?;
+            let mut events = read_events(&mut statement, params![thread_id, count], thread_id)?;
+            events.reverse();
+            Ok(events)
+        })
+    }
+
+    /// For a feature that keeps its own query in its module.
     pub(crate) fn with_db<T>(&self, read: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
         self.with(read)
+    }
+
+    /// Every connection that reads now have used, for a test that counts what they do.
+    #[cfg(test)]
+    pub(crate) fn idle_dbs(&self) -> std::sync::MutexGuard<'_, Vec<Connection>> {
+        self.idle.lock().expect("the connections")
     }
 
     /// The side chats of session `session_id`, oldest first (side_chat.rs).
@@ -710,6 +746,29 @@ impl Reader {
                 "select exists (
                     select 1 from events where thread_id=?1
                     and json_extract(body,'$.kind') = 'session'
+                )",
+            )
+            .map_err(sql)?
+            .query_row([thread_id], |row| row.get(0))
+            .map_err(sql)
+        })
+    }
+
+    /// Whether the session's agent ever worked in it: it said or did something, ended a turn itself, or was started
+    /// again on its conversation. A process that was only started does not count, nor does a turn that Nexus ended for
+    /// it. A switch to another agent begins anew.
+    pub(crate) fn agent_worked(&self, thread_id: &str) -> Result<bool> {
+        self.with(|db| {
+            db.prepare_cached(
+                "select exists (
+                    select 1 from events where thread_id = ?1
+                    and (json_extract(body, '$.kind') in ('text', 'thinking', 'tool')
+                        or (json_extract(body, '$.kind') = 'turnEnd' and json_extract(body, '$.costUsd') is not null)
+                        or (json_extract(body, '$.kind') = 'session' and json_extract(body, '$.resumed')))
+                    and seq > (
+                        select coalesce(max(seq), 0) from events
+                        where thread_id = ?1 and json_extract(body, '$.kind') = 'agentSwitched'
+                    )
                 )",
             )
             .map_err(sql)?
@@ -838,9 +897,17 @@ pub struct Store {
     /// Where `open_sessions` lives when it is not in `db`.
     ledger: Option<Connection>,
     persistent: bool,
+    /// Moves when a schedule changed, or the name of a project that can have some.
+    schedule_news: tokio::sync::watch::Sender<()>,
 }
 
 impl Store {
+    /// The connection, for a test that counts what a read does.
+    #[cfg(test)]
+    pub(crate) fn db_mut(&mut self) -> &mut Connection {
+        &mut self.db
+    }
+
     /// Continue ACP's usage indices from the previously recorded turns on this thread.
     pub(crate) fn subscription_usage_turns(&self, thread: &str) -> Result<u64> {
         self.db
@@ -881,6 +948,7 @@ impl Store {
             target: Arc::new(target),
             ledger: None,
             persistent: true,
+            schedule_news: Default::default(),
         })
     }
 
@@ -1103,6 +1171,7 @@ impl Store {
             target: Arc::new(target),
             ledger,
             persistent,
+            schedule_news: Default::default(),
         })
     }
 
@@ -1124,6 +1193,7 @@ impl Store {
             target: self.target.clone(),
             ledger: None,
             persistent: self.persistent,
+            schedule_news: self.schedule_news.clone(),
         })
     }
 
@@ -1166,6 +1236,16 @@ impl Store {
         crate::project_links::read(&self.db, gateway)
     }
 
+    /// The links to any of `projects` (Gateway project ids) on Gateway `gateway` (its URL), in any organization
+    /// (`project_links::to_projects`).
+    pub fn project_links_to(
+        &self,
+        gateway: &str,
+        projects: &[String],
+    ) -> Result<Vec<crate::project_links::ProjectLink>> {
+        crate::project_links::to_projects(&self.db, gateway, projects)
+    }
+
     /// Replace `gateway`'s automatic links; manual ones stay (`project_links.rs`).
     pub fn set_project_links(
         &self,
@@ -1180,6 +1260,22 @@ impl Store {
     /// the store has a newer pick (`project_links::drop_manual`). Answers whether it applied.
     pub fn drop_manual_link(&self, gateway: &str, local: &str, rev: i64, at: i64) -> Result<bool> {
         crate::project_links::drop_manual(&self.db, gateway, local, rev, at)
+    }
+
+    /// The project of `scope`'s organization that each folder is the person's own copy of
+    /// (`project_links::cloud_projects`).
+    pub fn cloud_projects(&self, scope: &str) -> Result<std::collections::HashMap<String, String>> {
+        crate::project_links::cloud_projects(&self.db, scope)
+    }
+
+    /// Changes which project of an organization local project `local` is the copy of (`project_links::change_cloud`).
+    pub(crate) fn change_cloud(
+        &self,
+        local: &str,
+        repo_key: &str,
+        change: &crate::project_links::CloudChange,
+    ) -> Result<()> {
+        crate::project_links::change_cloud(&self.db, local, repo_key, change, crate::now_ms())
     }
 
     /// Save the person's pick `link` in `gateway`, unless the store has a newer pick or drop for its folder
@@ -1267,6 +1363,7 @@ impl Store {
         self.db
             .execute("delete from schedules where project_id = ?1", [id])
             .map_err(sql)?;
+        self.schedules_moved();
         Ok(())
     }
 
@@ -1295,6 +1392,7 @@ impl Store {
         self.db
             .execute("update projects set name = ?2 where id = ?1", params![id, name])
             .map_err(sql)?;
+        self.schedules_moved();
         Ok(())
     }
 
@@ -1569,7 +1667,17 @@ impl Store {
                 [id],
             )
             .map_err(sql)?;
+        self.schedules_moved();
         Ok(())
+    }
+
+    /// Tells whoever follows the schedules ([`Store::schedule_news`]) to read them again.
+    pub(crate) fn schedules_moved(&self) {
+        self.schedule_news.send_replace(());
+    }
+
+    pub(crate) fn schedule_news(&self) -> tokio::sync::watch::Receiver<()> {
+        self.schedule_news.subscribe()
     }
 
     /// The local bot runs this app holds in `scope` ([`crate::schedules::local_bots`]), oldest claim first.
@@ -1627,6 +1735,7 @@ impl Store {
                 params![schedule.id, scope, schedule.project_id, body],
             )
             .map_err(sql)?;
+        self.schedules_moved();
         Ok(())
     }
 
@@ -1634,6 +1743,7 @@ impl Store {
         self.db
             .execute("delete from schedules where id = ?1", [id])
             .map_err(sql)?;
+        self.schedules_moved();
         Ok(())
     }
 
@@ -2001,7 +2111,7 @@ impl Store {
                 pinned: row.get(32)?,
                 worktree: row
                     .get::<_, Option<String>>(19)?
-                    .and_then(|json| serde_json::from_str(&json).ok()),
+                    .and_then(|json| crate::event::Worktree::from_store(&json)),
                 pull_requests: row
                     .get::<_, Option<String>>(41)?
                     .and_then(|json| serde_json::from_str(&json).ok())
@@ -2094,7 +2204,7 @@ impl Store {
         let rows = statement.query_map([], |row| row.get::<_, String>(0)).map_err(sql)?;
         Ok(rows
             .filter_map(std::result::Result::ok)
-            .filter_map(|text| serde_json::from_str::<crate::event::Worktree>(&text).ok())
+            .filter_map(|text| crate::event::Worktree::from_store(&text))
             .filter(|worktree| !worktree.removed)
             .map(|worktree| worktree.path)
             .collect())
@@ -2656,6 +2766,7 @@ mod tests {
         let rewind = WbEvent::Rewind {
             before: 1,
             cursor: None,
+            files: None,
         };
         store.append("parent", 3, &rewind)?;
         assert_eq!(proof.events_after("parent", 0)?[0].event, first);
@@ -2777,6 +2888,8 @@ mod tests {
             branch: "nexus/x".into(),
             base: "origin/main".into(),
             removed: false,
+            borrowed: false,
+            was: None,
             pull_request: Some("https://github.com/o/r/pull/1".into()),
             pull_requests: Vec::new(),
             created_pull_requests: vec!["https://github.com/o/r/pull/1".into()],
@@ -3405,6 +3518,7 @@ mod tests {
         };
         for query in [
             EVENTS_AFTER,
+            LAST_EVENTS,
             APPEND_EVENT,
             PROJECT_BY_ID,
             PROJECT_BY_PATH,
@@ -3905,6 +4019,7 @@ mod tests {
             target: Arc::new(Target::Memory(String::new())),
             ledger: None,
             persistent: false,
+            schedule_news: Default::default(),
         };
         old.insert_thread(&record("a", "org1"))?;
         // Written straight to the log, the way a version without the index did.

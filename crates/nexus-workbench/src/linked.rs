@@ -17,6 +17,7 @@ mod list_projects;
 pub mod local_child;
 mod loop_guard;
 pub mod merge;
+pub(crate) mod merge_back;
 pub mod merged;
 pub mod messages;
 pub(crate) use messages::MessageTiming;
@@ -846,6 +847,7 @@ impl Workbench {
                 account,
             });
         }
+        crate::new_session::check(self)?;
         let prompt = child.prompt.clone();
         let (record, checkout, from, setup_authority) = match starter {
             Starter::Agent(origin) => {
@@ -1665,15 +1667,12 @@ impl Workbench {
                             && self.stop_live(&live, crate::StopReason::Stop, None).is_some()
                             && let Err(error) = self.append(
                                 id,
-                                WbEvent::Notice {
-                                    kind: None,
-                                    text: format!(
-                                        "A session above this one lowered its permissions, so {} stopped. \
+                                WbEvent::notice(format!(
+                                    "A session above this one lowered its permissions, so {} stopped. \
                                          It runs in {} when it resumes.",
-                                        agent.label(),
-                                        mode_label(within),
-                                    ),
-                                },
+                                    agent.label(),
+                                    mode_label(within),
+                                )),
                             )
                         {
                             eprintln!("nexus-workbench: {id}: {error}");

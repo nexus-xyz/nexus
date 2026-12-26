@@ -2,6 +2,7 @@
 
 use nexus_protocol::args::{ChangeQueuedMessageArgs, QueueChange, SessionCommandArgs};
 use nexus_protocol::error::ErrorObject;
+use nexus_protocol::session::HeldBy;
 use serde_json::{Value, json};
 
 use crate::calls::{Answer, Effect, parse};
@@ -23,6 +24,14 @@ impl Message {
     /// It waits until a person lets it go.
     pub(crate) fn held(&self) -> bool {
         self.by_person || self.by_end
+    }
+
+    pub(crate) fn held_by(&self) -> Option<HeldBy> {
+        match (self.by_person, self.by_end) {
+            (true, _) => Some(HeldBy::Person),
+            (false, true) => Some(HeldBy::Engine),
+            (false, false) => None,
+        }
     }
 }
 
@@ -104,8 +113,9 @@ impl FakeServer {
     pub(crate) fn interrupt(&mut self, id: &str) {
         let Ok(session) = self.session(id) else { return };
         let Some(turn) = session.running.clone() else { return };
-        for (text_id, text) in session.partials.clone() {
-            let event = json!({"kind": "text", "id": text_id, "text": text, "parent": null});
+        for partial in session.partials.clone() {
+            let kind = partial.kind.as_deref().unwrap_or("text");
+            let event = json!({"kind": kind, "id": partial.id, "text": partial.text, "parent": null});
             let _ = self.store(id, event, Some(turn.clone()));
         }
         let event = json!({

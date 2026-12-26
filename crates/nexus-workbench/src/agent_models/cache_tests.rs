@@ -261,3 +261,19 @@ async fn known_reads_no_models_and_keeps_those_already_read() {
         Some(list("gemini"))
     );
 }
+
+#[tokio::test]
+async fn models_of_another_version_or_program_are_not_kept() {
+    let agent = SessionAgent::Antigravity;
+    for (path, version) in [(Some("/bin/agy"), Some("1.0.0")), (Some("/old/agy"), Some("1.5.23"))] {
+        let machine = probe_answers([]);
+        let mut info = machine.agent(agent);
+        info.path = path.map(Into::into);
+        info.version = version.map(Into::into);
+        info.models = Some(list("neon"));
+        let cache = Arc::new(Cache::new(Arc::new(machine)));
+        let at = Instant::now();
+        cache.entries.lock().expect("entries").insert(agent, Entry { at, info });
+        assert_eq!(cache.known(agent).await.expect("installed").models, None);
+    }
+}

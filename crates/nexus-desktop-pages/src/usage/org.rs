@@ -376,6 +376,7 @@ impl UsagePage {
             h_flex()
                 .gap(px(12.))
                 .flex_wrap()
+                .items_stretch()
                 .child(kpi(
                     "Shared",
                     ui::count(usage.published()),
@@ -454,7 +455,7 @@ fn series_card(title: &'static str, meta: &'static str, values: &[f64], palette:
 
 /// A row of KPI tiles.
 fn kpi_row(tiles: Vec<Tile>, palette: Palette) -> Div {
-    h_flex().gap(px(12.)).flex_wrap().children(
+    h_flex().gap(px(12.)).flex_wrap().items_stretch().children(
         tiles
             .into_iter()
             .map(|(title, value, note)| kpi(title, value, note, palette)),

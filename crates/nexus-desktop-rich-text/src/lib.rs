@@ -53,7 +53,7 @@ fn complete_fence(source: &str) -> bool {
 pub fn extensions() -> MarkdownExtensions {
     static EXT: OnceLock<MarkdownExtensions> = OnceLock::new();
     EXT.get_or_init(|| {
-        MarkdownExtensions::default()
+        nexus_desktop_ui::remote_picture::extensions()
             .block_parser(|node, cx| {
                 let source = cx.node_source(node)?;
                 let diagram = matches!(node, markdown_ast::Node::Code(code) if complete_diagram(source, code.lang.as_deref().unwrap_or_default()));
