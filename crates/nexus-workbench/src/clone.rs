@@ -1036,6 +1036,7 @@ pub fn project_setup(
         name,
         silence: crate::setup::SILENCE,
         separate: true,
+        end: END_SETUP_USER,
     };
     run_setup(dest, others, home, path, &run, secrets, progress, failure_report)
 }
@@ -1054,6 +1055,7 @@ pub(crate) fn run_project_setup(
         name: SAVED_SETUP_NAME,
         silence,
         separate: false,
+        end: END_SETUP_USER,
     };
     run_setup(dest, others, home, path, &run, &Secrets::default(), progress, &mut None)
 }
@@ -1072,6 +1074,7 @@ pub(crate) fn run_project_setup_with(
         name: SAVED_SETUP_NAME,
         silence,
         separate: false,
+        end: END_SETUP_USER,
     };
     let result = run_setup(dest, &[], home, path, &run, secrets, &|_| {}, &mut report);
     (result, report)
@@ -1091,16 +1094,44 @@ pub(crate) fn run_project_setup_as_user(
         name: SAVED_SETUP_NAME,
         silence,
         separate: true,
+        end: END_SETUP_USER,
     };
     run_setup(dest, others, home, path, &run, secrets, &|_| {}, &mut None)
 }
 
-/// How one setup run goes: what it calls its script, how long it may print nothing, and whether it runs as its own OS
-/// user.
+/// [`run_project_setup_as_user`], with what ends the script's processes.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn run_project_setup_ending(
+    dest: &Path,
+    home: &Path,
+    path: &str,
+    silence: Duration,
+    end: EndAll,
+) -> Result<(), String> {
+    let run = Run {
+        name: SAVED_SETUP_NAME,
+        silence,
+        separate: true,
+        end,
+    };
+    run_setup(dest, &[], home, path, &run, &Secrets::default(), &|_| {}, &mut None)
+}
+
+/// Ends every process of the setup's user. An error when one may be left.
+type EndAll = fn() -> Result<(), String>;
+
+#[cfg(target_os = "linux")]
+const END_SETUP_USER: EndAll = crate::setup_user::end_all;
+#[cfg(not(target_os = "linux"))]
+const END_SETUP_USER: EndAll = || Ok(());
+
+/// How one setup run goes: what it calls its script, how long it may print nothing, whether it runs as its own OS user,
+/// and what ends that user's processes.
 struct Run<'a> {
     name: &'a str,
     silence: Duration,
     separate: bool,
+    end: EndAll,
 }
 
 /// Runs the script at `dest`'s [`SAVED_SETUP`] in the project's folder ([`project_folder`]); as its own OS user when
@@ -1121,6 +1152,7 @@ fn run_setup(
         name,
         silence,
         separate,
+        end,
     } = *run;
     let script = dest.join(SAVED_SETUP);
     if !executable(&script) {
@@ -1175,11 +1207,28 @@ fn run_setup(
             return Err(format!("{why}. Its output is in ~/{SETUP_LOG}."));
         }
     }
+    let mut ended = Ok(());
     let ran = if separate {
         #[cfg(target_os = "linux")]
-        let ran = crate::setup_user::run(&script, folder.path(), path, SETUP_RUN_VAR, &run_id, silence, secrets);
+        let ran = {
+            let run = crate::setup_user::run(
+                &script,
+                folder.path(),
+                path,
+                SETUP_RUN_VAR,
+                &run_id,
+                silence,
+                secrets,
+                end,
+            );
+            ended = run.ended;
+            run.ran
+        };
         #[cfg(not(target_os = "linux"))]
-        let ran = Err(std::io::Error::other("a separate setup user needs Linux"));
+        let ran = {
+            ended = end();
+            Err(std::io::Error::other("a separate setup user needs Linux"))
+        };
         ran
     } else {
         let mut command = process::command(&script);
@@ -1237,6 +1286,17 @@ fn run_setup(
     let mut why = why.map(|why| secrets.redact(&why));
     // What left its process group (`setsid`, a double fork) still carries the run's mark: it ends too.
     end_marked(&run_id);
+    // While one of the script's processes may live, nothing here touches the clones: they stay the setup user's, and
+    // their history stays held.
+    if let Err(error) = ended {
+        *failure_report = None;
+        let why = format!("{name} ended, but its processes could not be stopped: {error}");
+        eprintln!("nexus-workbench: {why} in {}", dest.display());
+        if let Err(error) = write_log(&home.join(SETUP_LOG), &format!("failed\n{why}\n{said}")) {
+            eprintln!("nexus-workbench: could not write the setup log: {error}");
+        }
+        return Err(format!("{why}. Its output is in ~/{SETUP_LOG}."));
+    }
     // The clone goes back to the host's user before git reads its config as that user. Until it does, the setup has
     // not ended: a clone left the setup user's is never the agent's.
     #[cfg(target_os = "linux")]

@@ -13,15 +13,18 @@
 //!    home and a short list of variables ([`command`]). It runs in the project's folder (`clone::project_folder`),
 //!    outside the host's home, which links each clone by its folder name: the user may list that folder, and enters
 //!    each clone through the home it may only pass through;
+//!    Where the machine has systemd, the script gets a control group of its own, with a limit on its processes
+//!    ([`GROUP`]): however many it starts, the host can still start its own;
 //! 5. ends every process of the user ([`end_all`]): a `setsid`, a double fork or a dropped mark escapes a process group,
 //!    not a user;
-//! 6. gives the clone back to the host's user ([`take_back`]), before git reads its config as the host.
+//! 6. gives the clone back to the host's user ([`take_back`]), before git reads its config as the host. Only when step 5
+//!    left no process: until then the clone stays the user's.
 //!
 //! The host's state (`setup.json`) and the files the preparation waits on stay in `~/.nexus/host`, which the user can
 //! neither read nor write.
 
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::project_env::{self, Secrets};
 use crate::{git, process};
@@ -49,6 +52,23 @@ chmod 755 "$home"
 for deny in /etc/cron.deny /etc/at.deny; do
   grep -qx "$user" "$deny" 2>/dev/null || echo "$user" >> "$deny"
 done
+"#;
+
+/// The start of the name of a script's control group, a systemd scope. The run's id follows.
+const GROUP: &str = "nexus-setup-run-";
+
+/// The most processes and threads of a script, as systemd counts it: half of what the machine can have.
+const MOST_PROCESSES: &str = "TasksMax=50%";
+
+/// How long [`end_all`] tries.
+const END_LIMIT: Duration = Duration::from_secs(10);
+
+/// As root (`sh -c END sh <user> <group>`): kills what the scripts' control groups hold, then each process of the user.
+/// `kill -9 -1` as the user reaches each of its processes but the shell that sends it.
+const END: &str = r#"for group in /sys/fs/cgroup/*.slice/"$2"*.scope; do
+  [ ! -e "$group/cgroup.kill" ] || echo 1 > "$group/cgroup.kill"
+done
+exec setpriv --reuid="$1" --regid="$1" --clear-groups -- sh -c 'kill -9 -1 2>/dev/null; exit 0'
 "#;
 
 /// Runs `args` as root through `sudo -n`, and answers why it failed.
@@ -124,13 +144,18 @@ fn command(
     run_var: &str,
     run_id: &str,
     exports: bool,
+    grouped: bool,
 ) -> std::process::Command {
     let mut command = process::command("sudo");
+    command.current_dir(dest).env_clear().env("PATH", SYSTEM_PATH).arg("-n");
+    if grouped {
+        command
+            .args(["systemd-run", "--scope", "--quiet", "--collect", "-p", MOST_PROCESSES])
+            .arg(format!("--unit={GROUP}{run_id}"))
+            .arg("--");
+    }
     command
-        .current_dir(dest)
-        .env_clear()
-        .env("PATH", SYSTEM_PATH)
-        .args(["-n", "setpriv"])
+        .arg("setpriv")
         .arg(format!("--reuid={USER}"))
         .arg(format!("--regid={USER}"))
         .args(["--clear-groups", "--no-new-privs", "--", "env", "-i"])
@@ -147,9 +172,36 @@ fn command(
     command
 }
 
+/// Whether this machine gives a script a control group of its own.
+fn can_group() -> bool {
+    Path::new("/run/systemd/system").is_dir()
+        && sudo(
+            &[
+                "systemd-run",
+                "--scope",
+                "--quiet",
+                "--collect",
+                "-p",
+                MOST_PROCESSES,
+                "--",
+                "true",
+            ]
+            .map(AsRef::as_ref),
+        )
+        .inspect_err(|why| eprintln!("nexus-workbench: the setup script gets no limit on its processes: {why}"))
+        .is_ok()
+}
+
+/// How `end` ended a run's processes, and how the script went.
+pub(crate) struct Run {
+    pub(crate) ran: std::io::Result<Option<git::Ran>>,
+    pub(crate) ended: Result<(), String>,
+}
+
 /// Runs `script` as the user (steps 4 and 5) until it prints nothing for `silence`: None when it was stopped for that.
-/// The host may not signal the user's processes, so they all end through [`end_all`], and every run ends with it.
+/// The host may not signal the user's processes, so they all end through `end` ([`end_all`]), and every run ends with it.
 /// `secrets` reach the script's environment through its input ([`command`]).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn run(
     script: &Path,
     dest: &Path,
@@ -158,47 +210,70 @@ pub(crate) fn run(
     run_id: &str,
     silence: Duration,
     secrets: &Secrets,
-) -> std::io::Result<Option<git::Ran>> {
+    end: fn() -> Result<(), String>,
+) -> Run {
     let exports = !secrets.is_empty();
     let ran = git::output_ending_all_until_silent(
-        command(script, dest, path, run_var, run_id, exports),
+        command(script, dest, path, run_var, run_id, exports, can_group()),
         exports.then(|| secrets.export_input()),
         silence,
         &|| {
-            if let Err(why) = end_all() {
+            if let Err(why) = end() {
                 eprintln!("nexus-workbench: could not stop the setup script: {why}");
             }
         },
     );
-    let ended = end_all();
-    let ran = ran?;
-    ended.map_err(std::io::Error::other)?;
-    Ok(ran)
+    Run { ran, ended: end() }
 }
 
-/// Step 5: ends every process of the user, and answers once none is left.
+/// Step 5: ends every process of the user, and answers once none is left. It tries for some seconds: the machine may be
+/// so full that `sudo` cannot start.
 pub(crate) fn end_all() -> Result<(), String> {
-    let Some(uid) = uid_of(USER) else {
+    let Some(uid) = uid_of(USER)? else {
         return Ok(());
     };
-    for _ in 0..20 {
-        // `kill -9 -1` as the user reaches each of its processes but the shell that sends it.
-        sudo(&[
-            "setpriv".as_ref(),
-            format!("--reuid={USER}").as_ref(),
-            format!("--regid={USER}").as_ref(),
-            "--clear-groups".as_ref(),
-            "--".as_ref(),
-            "sh".as_ref(),
-            "-c".as_ref(),
-            "kill -9 -1 2>/dev/null; exit 0".as_ref(),
-        ])?;
-        if processes_of(uid) == 0 {
-            return Ok(());
+    until_none_left(END_LIMIT, &kill_all, &|| left(uid))
+}
+
+/// Whether no process of the user is left after one try to end them.
+pub(crate) fn end_once() -> bool {
+    match uid_of(USER) {
+        Ok(None) => true,
+        Ok(Some(uid)) => kill_all().is_ok() && left(uid) == Ok(0),
+        Err(_) => false,
+    }
+}
+
+/// Whether a process of the user lives, or that cannot be known.
+pub(crate) fn lives() -> bool {
+    match uid_of(USER) {
+        Ok(None) => false,
+        Ok(Some(uid)) => left(uid) != Ok(0),
+        Err(_) => true,
+    }
+}
+
+fn until_none_left(
+    limit: Duration,
+    kill: &dyn Fn() -> Result<(), String>,
+    left: &dyn Fn() -> Result<usize, String>,
+) -> Result<(), String> {
+    let since = Instant::now();
+    loop {
+        let why = match kill().and_then(|()| left()) {
+            Ok(0) => return Ok(()),
+            Ok(_) => format!("processes of {USER} are still running"),
+            Err(why) => why,
+        };
+        if since.elapsed() >= limit {
+            return Err(why);
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    Err(format!("processes of {USER} are still running"))
+}
+
+fn kill_all() -> Result<(), String> {
+    sudo(&["sh", "-c", END, "sh", USER, GROUP].map(AsRef::as_ref))
 }
 
 /// Step 6: gives `dest` back to the host's user, links included (never what they point at).
@@ -213,19 +288,23 @@ pub(crate) fn take_back(dest: &Path) -> Result<(), String> {
     ])
 }
 
-fn uid_of(user: &str) -> Option<u32> {
-    nix::unistd::User::from_name(user)
-        .ok()
-        .flatten()
-        .map(|user| user.uid.as_raw())
+/// None when the machine has no such user.
+fn uid_of(user: &str) -> Result<Option<u32>, String> {
+    use nix::errno::Errno;
+    match nix::unistd::User::from_name(user) {
+        Ok(found) => Ok(found.map(|user| user.uid.as_raw())),
+        // Some machines say it like this.
+        Err(Errno::ENOENT | Errno::ESRCH) => Ok(None),
+        Err(error) => Err(format!("could not look up {user}: {error}")),
+    }
 }
 
-/// How many live processes (not zombies) run as `uid`.
-pub(crate) fn processes_of(uid: u32) -> usize {
-    let Ok(entries) = std::fs::read_dir("/proc") else {
-        return 0;
-    };
-    entries
+/// How many live processes (not zombies) run as `uid`, or will: a `sudo` that has not changed to the user yet is still
+/// root's, and says so on its command line.
+fn left(uid: u32) -> Result<usize, String> {
+    let becomes = format!("--reuid={USER}");
+    let entries = std::fs::read_dir("/proc").map_err(|error| format!("could not read /proc: {error}"))?;
+    Ok(entries
         .flatten()
         .filter(|entry| {
             entry
@@ -233,16 +312,23 @@ pub(crate) fn processes_of(uid: u32) -> usize {
                 .to_str()
                 .is_some_and(|name| name.parse::<u32>().is_ok())
         })
-        .filter_map(|entry| std::fs::read_to_string(entry.path().join("status")).ok())
-        .filter(|status| {
+        // One that is gone meanwhile has no files.
+        .filter(|entry| {
+            let Ok(status) = std::fs::read_to_string(entry.path().join("status")) else {
+                return false;
+            };
             let field = |name: &str| status.lines().find_map(|line| line.strip_prefix(name)).map(str::trim);
             let live = field("State:").is_some_and(|state| !state.starts_with('Z') && !state.starts_with('X'));
             let owned = field("Uid:")
                 .and_then(|ids| ids.split_whitespace().next())
                 .is_some_and(|real| real.parse::<u32>().ok() == Some(uid));
-            live && owned
+            let soon = || {
+                std::fs::read(entry.path().join("cmdline"))
+                    .is_ok_and(|args| args.split(|byte| *byte == 0).any(|arg| arg == becomes.as_bytes()))
+            };
+            live && (owned || soon())
         })
-        .count()
+        .count())
 }
 
 #[cfg(test)]
@@ -427,8 +513,7 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
         assert!(!home.join(".profile").exists());
 
         // Nothing of the user's runs on: not the `setsid` loop, not the child that dropped the run's mark.
-        let uid = uid_of(USER).unwrap_or_else(|| panic!("no {USER}"));
-        assert_eq!(processes_of(uid), 0, "a process of {USER} outlived the setup");
+        assert!(!lives(), "a process of {USER} outlived the setup");
         // The person's tokens arrive: nothing is left to read them.
         write(
             &home.join(".nexus/host/agent.env"),
@@ -470,12 +555,75 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
             .unwrap_or_default();
         assert!(why.contains("printed nothing"), "{why}");
         assert!(started.elapsed() < Duration::from_secs(20), "{:?}", started.elapsed());
-        assert_eq!(processes_of(uid), 0, "a process of {USER} outlived the limit");
+        assert!(!lives(), "a process of {USER} outlived the limit");
         assert_eq!(
             std::fs::symlink_metadata(&repo).map(|m| m.uid()).ok(),
             Some(me),
             "the clone is the host's again"
         );
+
+        a_run_that_did_not_end_keeps_its_clone(&repo, &home, path);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// While a process of the script lives, the clone stays the setup user's, and git does not read it as the host's.
+    /// Part of the one test above.
+    fn a_run_that_did_not_end_keeps_its_clone(repo: &Path, home: &Path, path: &str) {
+        write(
+            &repo.join(crate::clone::SAVED_SETUP),
+            "#!/bin/sh\ncd web\ngit config alias.st '!true'\ngroup=/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)\n\
+             echo $group > group.txt\ncat $group/pids.max > most.txt\nsetsid sleep 37 >/dev/null 2>&1 &\n",
+            0o755,
+        );
+        let limit = Duration::from_secs(30);
+        let run = |end| {
+            crate::clone::run_project_setup_ending(repo, home, path, limit, end)
+                .err()
+                .unwrap_or_default()
+        };
+        let why = run(|| Err("one is still running".into()));
+        assert!(why.contains("one is still running"), "{why}");
+        assert!(lives());
+        let read = |file: &str| std::fs::read_to_string(repo.join(file)).unwrap_or_default();
+        assert!(
+            read(".git/config").contains("[alias]"),
+            "git's config was changed beside the script"
+        );
+        let owner = std::fs::symlink_metadata(repo.join(".git")).map(|meta| meta.uid());
+        assert_eq!(
+            owner.ok(),
+            uid_of(USER).ok().flatten(),
+            "the clone was taken back beside the script"
+        );
+        // The script had a group of its own, with a limit.
+        assert!(read("group.txt").contains(GROUP), "{}", read("group.txt"));
+        assert!(read("most.txt").trim().parse::<u32>().is_ok(), "{}", read("most.txt"));
+
+        end_all().unwrap_or_else(|e| panic!("{e}"));
+        assert!(!lives());
+        take_back(repo).unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test]
+    fn ending_the_processes_goes_on_after_a_try_that_fails_and_gives_up_in_time() {
+        let tries = std::cell::Cell::new(0);
+        let kill = || {
+            tries.set(tries.get() + 1);
+            if tries.get() == 1 {
+                Err("no room to start sudo".to_string())
+            } else {
+                Ok(())
+            }
+        };
+        let left = || Ok(usize::from(tries.get() < 3));
+        assert_eq!(until_none_left(Duration::from_secs(5), &kill, &left), Ok(()));
+        assert_eq!(tries.get(), 3);
+
+        let unknown = || Err("could not read /proc".to_string());
+        assert_eq!(
+            until_none_left(Duration::ZERO, &|| Ok(()), &unknown),
+            unknown().map(|_: usize| ())
+        );
+        assert!(until_none_left(Duration::ZERO, &|| Ok(()), &|| Ok(1)).is_err());
     }
 }

@@ -260,7 +260,13 @@ struct Inner {
     project_env: Option<Arc<dyn project_env::Source>>,
     failure_report: Option<FailureReport>,
     start: Record,
+    /// The setup is over, but a process of its user may live: the state on disk stays `setup`, so the person's sign-ins
+    /// wait.
+    held: bool,
 }
+
+/// How often the host tries to end what is left of a setup that is over.
+const LET_GO: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The machine's setup: one per host. Cloned, it is the same.
 #[derive(Clone, Default)]
@@ -538,6 +544,7 @@ impl Setup {
             return None;
         }
         inner.failure_report = None;
+        inner.held = false;
         let start = match inner.path.clone() {
             Some(path) if inner.cloned && path.join(".git").is_dir() => {
                 inner.phase = Some(Phase::Setup);
@@ -594,7 +601,46 @@ impl Setup {
     }
 
     pub fn fail(&self, reason: String) {
+        #[cfg(target_os = "linux")]
+        {
+            // Never in the unit tests: another test may run a script as the setup's user meanwhile.
+            let held = !cfg!(test) && crate::setup_user::lives();
+            self.fail_held(reason, held);
+            if held {
+                let setup = self.clone();
+                std::thread::spawn(move || {
+                    while !setup.let_go(&crate::setup_user::end_once) {
+                        std::thread::sleep(LET_GO);
+                    }
+                });
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        self.fail_held(reason, false);
+    }
+
+    /// Whether nothing is held any more. `end` tries to end what is left; a setup that began again ends it itself.
+    fn let_go(&self, end: &dyn Fn() -> bool) -> bool {
+        // Locked meanwhile, so no setup begins again while `end` runs.
         let mut inner = self.inner();
+        if inner.held && !end() {
+            return false;
+        }
+        if inner.held {
+            inner.held = false;
+            let state = match inner.phase {
+                Some(Phase::Failed { .. }) => "failed",
+                _ => "withdrawn",
+            };
+            save(&inner, state);
+        }
+        true
+    }
+
+    /// [`Setup::fail`], while a process of the setup may live when `held`.
+    fn fail_held(&self, reason: String, held: bool) {
+        let mut inner = self.inner();
+        inner.held = held;
         eprintln!("nexus-workbench: the machine's setup failed: {reason}");
         if inner.failure_report.is_none() {
             inner.failure_report = Some(FailureReport {
@@ -752,7 +798,7 @@ fn save(inner: &Inner, state: &str) {
     };
     let saved = Saved {
         repo: repo.clone(),
-        state: state.into(),
+        state: if inner.held { "setup" } else { state }.into(),
         path: inner.path.clone(),
         project_id: match &inner.phase {
             Some(Phase::Ready { project_id }) => Some(project_id.clone()),
@@ -2189,6 +2235,35 @@ mod tests {
             other.claim("acme/api", file, Arc::new(NoToken), &home),
             Some(Start::Clone)
         );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// The preparation script reads the state on disk and gives the person's sign-ins to a machine whose setup failed.
+    #[test]
+    fn a_failed_setup_whose_processes_live_on_is_not_over_on_disk() {
+        let home = dir("held");
+        let file = home.join(".nexus/host/setup.json");
+        let state = || {
+            let text = std::fs::read_to_string(&file).unwrap_or_default();
+            serde_json::from_str::<serde_json::Value>(&text).unwrap_or_default()["state"].clone()
+        };
+        let clone = home.join("web");
+        std::fs::create_dir_all(clone.join(".git")).unwrap_or_else(|e| panic!("{e}"));
+        let setup = Setup::default();
+        setup.claim("acme/web", file.clone(), Arc::new(NoToken), &home);
+        setup.setting_up(&clone);
+        setup.fail_held("its processes could not be stopped".into(), true);
+        assert!(setup.failure().is_some(), "the person sees that it failed");
+        assert_eq!(state(), "setup");
+        assert!(!setup.let_go(&|| false));
+        assert_eq!(state(), "setup");
+        assert!(setup.let_go(&|| true));
+        assert_eq!(state(), "failed");
+
+        // Try again meanwhile: the new run ends what is left, and nothing else ends the new run's.
+        setup.fail_held("again".into(), true);
+        assert_eq!(setup.restart(), Some(Start::SetupAt(clone.clone())));
+        assert!(setup.let_go(&|| panic!("ended the new run")));
         let _ = std::fs::remove_dir_all(&home);
     }
 
