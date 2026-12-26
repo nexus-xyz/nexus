@@ -91,11 +91,9 @@ impl Client {
         }
     }
 
-    /// Whether this is the service on a person's computer, with no organization now. A new sign-in reaches the host
-    /// first and the sessions a moment later.
+    /// [`crate::server::Server::signed_out`].
     pub(super) fn signed_out(&self) -> bool {
-        let local = self.server.local.as_ref();
-        local.is_some_and(|host| host.session_scope().is_local() || self.workbench().scope().is_local())
+        self.server.signed_out()
     }
 
     /// `answer` to a call that began while the service was signed out, or not (`began_signed_out`). A signed-out service
@@ -207,10 +205,13 @@ impl Client {
         if args.org.is_some() {
             return Ok(ListProjectsAnswer { projects: Vec::new() });
         }
+        let projects = self.listed_projects();
         read(self.workbench(), move |workbench| {
-            let projects = workbench.listed_projects().map_err(failed)?.into_iter();
             Ok(ListProjectsAnswer {
-                projects: projects.filter(|project| project.archived == args.archived).collect(),
+                projects: projects(workbench)?
+                    .into_iter()
+                    .filter(|project| project.archived == args.archived)
+                    .collect(),
             })
         })
         .await

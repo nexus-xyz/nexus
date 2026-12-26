@@ -27,6 +27,7 @@ use nexus_workbench::event::{SessionAgent, Usage, Via};
 use nexus_workbench::local_acp::LOCAL_ONLY;
 use nexus_workbench::nexus_runtime;
 use nexus_workbench::process::{self, Shell};
+use nexus_workbench::project_links::CloudInstructions;
 use nexus_workbench::provider::LocalProvidersOptIn;
 use nexus_workbench::session_scope::SessionScope;
 use nexus_workbench::{Emit, Host, Launch, LaunchRequest, ProcessEnd, accounts, agent_cli_config, plan_rule};
@@ -272,6 +273,7 @@ pub struct HeadlessHost {
     pull_watch: OnceLock<Arc<crate::pull_watch::PullRequests>>,
     settings: OnceLock<crate::engine_settings::EngineSettings>,
     own_servers: OnceLock<Arc<crate::own_mcp::OwnServers>>,
+    cloud_instructions: Arc<crate::cloud_projects::Instructions>,
     /// Where Codex's catalog is written.
     data: PathBuf,
     hub: Hub,
@@ -425,6 +427,7 @@ impl HeadlessHost {
             pull_watch: OnceLock::new(),
             settings: OnceLock::new(),
             own_servers: OnceLock::new(),
+            cloud_instructions: Default::default(),
             files: Arc::new(
                 AgentFiles::new(data.clone())
                     .with_history_secrets(history_secrets.clone())
@@ -608,6 +611,28 @@ impl HeadlessHost {
     pub(crate) fn own_servers(&self) -> Option<&Arc<crate::own_mcp::OwnServers>> {
         // Called as OnceLock::get: the desktop API inventory reads a method named get as a Gateway call.
         OnceLock::get(&self.own_servers)
+    }
+
+    /// Whether this service says which folder is a copy of an organization's project. The Nexus app says it itself, and
+    /// keeps its settings itself too ([`crate::own_mcp`]).
+    pub(crate) fn links_projects(&self) -> bool {
+        self.own_servers().is_some()
+    }
+
+    /// The sign-in now. None: nobody is signed in to an organization.
+    pub(crate) fn signed(&self) -> Option<crate::cloud_projects::Signed> {
+        self.reload_credentials();
+        let SignIn {
+            client,
+            scope,
+            identity,
+            ..
+        } = self.current();
+        Some(crate::cloud_projects::Signed {
+            client: client?,
+            scope: scope.into_text(),
+            identity,
+        })
     }
 
     pub(crate) fn set_settings(&self, settings: crate::engine_settings::EngineSettings) {
@@ -975,6 +1000,20 @@ impl Host for HeadlessHost {
             let home = std::env::var_os("HOME").map(PathBuf::from)?;
             let places = crate::provision::Places::new(data.clone(), home);
             crate::agent_context::refresh(&data, places, now_ms()).await.notice()
+        })
+    }
+
+    fn cloud_instructions(&self, scope: &str, project: &str) -> BoxFuture<'static, CloudInstructions> {
+        // A session of another organization gets nothing with this sign-in.
+        let signed = self
+            .signed()
+            .filter(|signed| signed.scope == scope && self.links_projects());
+        let (kept, project) = (self.cloud_instructions.clone(), project.to_owned());
+        Box::pin(async move {
+            match signed {
+                Some(signed) => kept.of(signed, &project).await,
+                None => CloudInstructions::default(),
+            }
         })
     }
 

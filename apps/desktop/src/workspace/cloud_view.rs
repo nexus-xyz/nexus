@@ -1025,7 +1025,7 @@ impl Workspace {
             pending.new.attachments = start.new.attachments.clone();
             pending.cloud = Some(start.clone());
         }
-        self.upload_view();
+        self.upload_view(cx);
         // Try again keeps the plain project it was for.
         let home = match self.cloud_ui.starts.take(&draft) {
             Some(before) => before.home,
@@ -1558,6 +1558,7 @@ impl Workspace {
         place: super::cloud_outgoing::Place,
         cx: &mut Context<Self>,
     ) {
+        self.message_leaves(&id, session, cx);
         let sent = crate::session_model::Sent {
             id,
             session: session.to_string(),

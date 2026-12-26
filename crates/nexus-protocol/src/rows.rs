@@ -247,6 +247,10 @@ pub struct Project {
     /// Out of the list. Its sessions and files stay.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub archived: bool,
+    /// The id of the organization's project that this folder is the person's own copy of. An engine with the
+    /// `cloudProjects` feature sends it, for the organization the person is signed in to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud: Option<String>,
 }
 
 /// An agent the person can pick, and its models.

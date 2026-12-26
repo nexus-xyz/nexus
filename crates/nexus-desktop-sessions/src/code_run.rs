@@ -423,6 +423,7 @@ where
 mod active_secrets;
 mod agent_work;
 pub mod app_hooks;
+mod cards;
 pub(crate) mod engine_start;
 mod local_commands;
 mod local_log;
@@ -732,6 +733,8 @@ fn hand_sign_in(api: &Engine, host: &Arc<GpuiHost>, runtime: &tokio::runtime::Ha
     let marker = sign_in["token"].as_str().map(nexus_desktop_core::secrets::marker);
     let service_runtime = runtime.clone();
     runtime.spawn_boxed(async move {
+        // A card of the organization that the person leaves goes in first.
+        host.cards.written().await;
         let current = || authority() && host.token().as_deref().map(nexus_desktop_core::secrets::marker) == marker;
         match remote.call_if_current("host_sign_in", sign_in, &current).await {
             Ok(_) if authority() => {
@@ -864,6 +867,7 @@ impl CodeRunner {
             mcp_setup,
             sync: Arc::default(),
             session_logs: Arc::default(),
+            cards: Default::default(),
             acp_proposals,
         });
         host.start_draft_admission(&runtime);
@@ -1071,6 +1075,7 @@ impl CodeRunner {
             mcp_setup: Default::default(),
             sync: Arc::default(),
             session_logs: Arc::default(),
+            cards: Default::default(),
             acp_proposals: Err(desktop_service_blocker()),
         });
         host.start_draft_admission(&runtime);
@@ -1965,8 +1970,9 @@ impl CodeRunner {
 
     /// Record a voice call's end-of-call card in the session's log (`wb_voice_call`).
     pub fn voice_call(&self, thread_id: String, call: nexus_workbench::event::VoiceCall) {
-        let logs = self.session_logs();
+        let (logs, writing) = (self.session_logs(), self.host.cards.begin());
         self.run(move |api| async move {
+            let _writing = writing;
             match logs.add_card(&thread_id, WbEvent::VoiceCall(call.clone())).await {
                 Some(done) => done,
                 None => api.voice_call(thread_id, call).await,
@@ -1977,8 +1983,9 @@ impl CodeRunner {
 
     /// Record a purchase's receipt in the session's log (`wb_receipt`).
     pub fn receipt(&self, thread_id: String, receipt: nexus_workbench::event::Receipt) {
-        let logs = self.session_logs();
+        let (logs, writing) = (self.session_logs(), self.host.cards.begin());
         self.run(move |api| async move {
+            let _writing = writing;
             match logs.add_card(&thread_id, WbEvent::Receipt(receipt.clone())).await {
                 Some(done) => done,
                 None => api.receipt(thread_id, receipt).await,
@@ -2505,16 +2512,22 @@ impl CodeRunner {
         answered
     }
 
-    /// Run a command on the runtime; its error, or what it reports, goes to the UI.
+    /// Run a command on the runtime; its error, or what it reports, goes to the UI. An error that comes after the
+    /// person changed the organization or signed out goes to the log only: it is about a session they left.
     fn run<F>(&self, command: impl FnOnce(Engine) -> F + Send + 'static)
     where
         F: Future<Output = Result<Option<CodeEvent>, String>> + Send + 'static,
     {
         let (api, events) = (self.api.clone(), self.host.events());
+        let same_account = self.source_guard();
         self.runtime.spawn_boxed(async move {
             let event = match command(api).await {
                 Ok(Some(event)) => event,
                 Ok(None) => CodeEvent::Changed,
+                Err(error) if !same_account() => {
+                    log::warn!("a command of the organization before: {error}");
+                    return;
+                }
                 Err(error) => CodeEvent::Failed(error),
             };
             let _ = events.unbounded_send(event);
@@ -2612,6 +2625,8 @@ pub struct GpuiHost {
     sync: Arc<session_sync::Slot>,
     /// The open sessions, over the core protocol.
     session_logs: Arc<SessionLogs>,
+    /// The cards on their way to a session's log.
+    cards: cards::Cards,
 }
 
 /// The sign-in the background service runs agents on (`{ gateway, token, scope }`), with this computer's device key
@@ -3444,6 +3459,7 @@ fn fixture_host(client: crate::backend::SessionClient) -> GpuiHost {
         mcp_setup: Default::default(),
         sync: Arc::default(),
         session_logs: Arc::default(),
+        cards: Default::default(),
         acp_proposals: Err(AcpUnavailable::NotReady),
     }
 }
