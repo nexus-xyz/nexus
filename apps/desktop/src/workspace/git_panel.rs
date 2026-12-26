@@ -4,7 +4,8 @@
 //! Workbench's Changes. It reads and writes through `nexus-workbench`, as the Nexus app does: this computer's runner,
 //! or for a session on a server or a cloud machine, the machine's workbench (`git_relay.rs`).
 //!
-//! The commit form's "Write it" drafts the message (`write_it.rs`).
+//! The commit form's "Write it" drafts the message (`write_it.rs`). A commit takes the session's files. Other changed
+//! files in the folder stay out until the person includes them, as in the pull request form (`pr_form.rs`).
 //!
 //! The branch row switches to another local branch or makes a new one, and a Pull row offers a pull (or a rebase when
 //! both sides moved) once the remote is ahead, as the Nexus app's do. Their rules are `nexus_workbench::sync`'s.
@@ -24,9 +25,11 @@ use nexus_workbench::git::{Stat, Tracking};
 use nexus_workbench::sync::{self, Pull};
 
 use super::TopPanel;
+use super::pr_form::{FILES_CHANGED, outgoing_row};
 use crate::code::{CodeSession, Status};
 use crate::code_run::CodeRunner;
 use crate::palette::Palette;
+use crate::side::commit_pick::Outgoing;
 use crate::workspace::code_dock::menu_box;
 use crate::workspace::runs::Runs;
 use crate::workspace::side_pane::Tool;
@@ -41,14 +44,21 @@ pub(super) enum GitCall {
     State,
     /// The same after fetching the remote, so ahead and behind catch up (the core skips it mid-turn or within a minute).
     Fetch,
-    /// Commit everything as `message`, then push when `push`; an empty message with `push` only pushes.
-    Commit { message: String, push: bool },
+    /// Commit `files` as `message` (None: every change), then push when `push`. An empty message with `push` only
+    /// pushes.
+    Commit {
+        message: String,
+        push: bool,
+        files: Option<Vec<String>>,
+    },
     /// Commit as `title`, push and open (or update) the session's pull request.
     PullRequest {
         title: String,
         body: String,
         /// The Nexus footer, when the person turned it on.
         footer: Option<nexus_workbench::attribution::PrFooter>,
+        /// Commit only these before the push. None: every change.
+        files: Option<Vec<String>>,
     },
     /// Check out another local branch.
     Switch { branch: String },
@@ -68,27 +78,43 @@ pub(super) enum GitAnswer {
 
 impl GitCall {
     /// Whether it changes the folder: the panel waits for it, and takes no other write meanwhile.
-    fn writes(&self) -> bool {
+    pub(super) fn writes(&self) -> bool {
         !matches!(self, GitCall::State | GitCall::Fetch)
     }
 
-    /// Ask the core about session `thread`'s folder, or `repo`, a repository directly inside it.
+    /// Ask the core about session `thread`'s folder, or `repo`, a repository directly inside it: its engine first
+    /// ([`crate::code_run::local_workspace`]), but for a fetch, which only this app's workbench skips when it would be
+    /// in the way.
     pub(super) fn send(
         self,
         runner: &CodeRunner,
         thread: String,
         repo: Option<String>,
     ) -> futures::channel::oneshot::Receiver<Result<GitAnswer, String>> {
+        let workspace = runner.workspace(&thread);
         runner.git(move |api| async move {
             let repo = repo.as_deref();
+            let told = match self {
+                GitCall::Fetch => None,
+                _ => self.told(&workspace, &thread, repo).await,
+            };
+            if let Some(told) = told {
+                return told;
+            }
             match self {
                 GitCall::State => api.git_state(&thread, repo).await.map(GitAnswer::Git),
                 GitCall::Fetch => api.git_fetch(&thread, repo).await.map(GitAnswer::Git),
-                GitCall::Commit { message, push } => {
-                    api.commit(&thread, repo, &message, push).await.map(GitAnswer::Git)
-                }
-                GitCall::PullRequest { title, body, footer } => api
-                    .pull_request(&thread, &title, &body, footer.as_ref())
+                GitCall::Commit { message, push, files } => api
+                    .commit(&thread, repo, &message, push, files)
+                    .await
+                    .map(GitAnswer::Git),
+                GitCall::PullRequest {
+                    title,
+                    body,
+                    footer,
+                    files,
+                } => api
+                    .pull_request(&thread, &title, &body, footer.as_ref(), files)
                     .await
                     .map(|_| GitAnswer::Opened),
                 GitCall::Switch { branch } => api.switch_branch(&thread, repo, &branch).await.map(GitAnswer::Git),
@@ -99,12 +125,16 @@ impl GitCall {
     }
 }
 
-/// The commit form's submit: nothing without a message.
-pub(super) fn commit_call(message: &str, push: bool) -> Option<GitCall> {
+/// The commit form's submit: nothing without a message. With no file to commit, only a push is left to do.
+pub(super) fn commit_call(message: &str, push: bool, files: Option<Vec<String>>) -> Option<GitCall> {
+    if files.as_ref().is_some_and(Vec::is_empty) {
+        return push.then(push_call);
+    }
     let message = message.trim();
     (!message.is_empty()).then(|| GitCall::Commit {
         message: message.to_string(),
         push,
+        files,
     })
 }
 
@@ -113,6 +143,7 @@ pub(super) fn push_call() -> GitCall {
     GitCall::Commit {
         message: String::new(),
         push: true,
+        files: None,
     }
 }
 
@@ -177,6 +208,18 @@ pub(in crate::workspace) fn request_word(remotes: &[String]) -> &'static str {
     }
 }
 
+/// The open commit form.
+struct CommitForm {
+    message: Entity<InputState>,
+    /// The branch is pushed after.
+    push: bool,
+    /// What the commit takes. None while it is read, and nothing is committed until then.
+    outgoing: Option<Outgoing>,
+}
+
+/// Why a commit in a repository inside the session's folder takes every change.
+const NO_RECORD: &str = "a repository inside the session's folder has no record of them";
+
 pub(in crate::workspace) struct GitPanel {
     pub(super) id: String,
     /// A repository inside the session's folder the panel points at, by name; none: the folder itself.
@@ -184,8 +227,7 @@ pub(in crate::workspace) struct GitPanel {
     git: Option<GitState>,
     pub(super) problem: Option<SharedString>,
     working: bool,
-    /// The commit form, while open: its message, and whether the branch is pushed after.
-    commit: Option<(Entity<InputState>, bool)>,
+    commit: Option<CommitForm>,
     /// Commit & push's chevron menu, while open.
     more: bool,
     /// "Write it" is drafting the commit message.
@@ -252,15 +294,24 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Ask where the session runs, and show the answer only while the panel still shows session `id`.
+    /// [`git_call_in`](Self::git_call_in), in the repository that the panel shows.
     fn git_call(&mut self, runs: &Runs, id: &str, call: GitCall, cx: &mut Context<Self>) {
-        let writes = call.writes();
         let repo = match self.overlay.code_top() {
             Some(TopPanel::Git(panel)) => panel.repo.clone(),
             _ => None,
         };
+        self.git_call_in(runs, id, repo, call, cx);
+    }
+
+    /// Ask where the session runs, and show the answer only while the panel still shows session `id` and `repo`.
+    fn git_call_in(&mut self, runs: &Runs, id: &str, repo: Option<String>, call: GitCall, cx: &mut Context<Self>) {
+        let writes = call.writes();
         let answer = call.send_on(runs, id.to_string(), repo.clone());
-        if writes && let Some(TopPanel::Git(panel)) = self.overlay.code_top_mut() {
+        if writes
+            && let Some(TopPanel::Git(panel)) = self.overlay.code_top_mut()
+            && panel.id == id
+            && panel.repo == repo
+        {
             panel.working = true;
             panel.problem = None;
             panel.more = false;
@@ -331,36 +382,124 @@ impl Workspace {
             }
         });
         input.update(cx, |state, cx| state.focus(window, cx));
-        if let Some(TopPanel::Git(panel)) = self.overlay.code_top_mut() {
-            panel.commit = Some((input, push));
-            panel.drafting = false;
-            panel.more = false;
-            panel.branches = false;
-            panel.new_branch = None;
-            panel.problem = None;
-            panel._subscriptions = vec![submit];
-        }
+        let Some(TopPanel::Git(panel)) = self.overlay.code_top_mut() else {
+            return;
+        };
+        panel.commit = Some(CommitForm {
+            message: input.clone(),
+            push,
+            outgoing: None,
+        });
+        panel.drafting = false;
+        panel.more = false;
+        panel.branches = false;
+        panel.new_branch = None;
+        panel.problem = None;
+        panel._subscriptions = vec![submit];
+        let (id, repo) = (panel.id.clone(), panel.repo.clone());
+        let read = self.read_commit(&id, repo.as_deref(), cx);
+        cx.spawn(async move |this, cx| {
+            let read = read.await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some((_, form)) = this.commit_form(&input) {
+                    form.outgoing = Some(read);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
         cx.notify();
+    }
+
+    /// What a commit takes in session `id`'s folder, or in `repo` inside it. The workbench records what a session
+    /// changed only in the folder itself, so nobody can tell the session's files apart in `repo`.
+    fn read_commit(&self, id: &str, repo: Option<&str>, cx: &App) -> Task<Outgoing> {
+        match repo {
+            Some(_) => Task::ready(Outgoing::Unknown(NO_RECORD)),
+            None => self.read_outgoing(id, cx),
+        }
+    }
+
+    /// The panel and its commit form, while the form with this `message` is still open.
+    fn commit_form(&mut self, message: &Entity<InputState>) -> Option<(&mut Option<SharedString>, &mut CommitForm)> {
+        let Some(TopPanel::Git(panel)) = self.overlay.code_top_mut() else {
+            return None;
+        };
+        let form = panel.commit.as_mut().filter(|form| form.message == *message)?;
+        Some((&mut panel.problem, form))
     }
 
     fn submit_commit(&mut self, cx: &mut Context<Self>) {
         let Some(TopPanel::Git(panel)) = self.overlay.code_top() else {
             return;
         };
-        let Some((input, push)) = &panel.commit else {
+        let Some(form) = &panel.commit else {
             return;
         };
-        let id = panel.id.clone();
+        let (id, repo) = (panel.id.clone(), panel.repo.clone());
+        let (Some(shown), Some(runs)) = (form.outgoing.clone(), self.git_runs(&id)) else {
+            return;
+        };
+        let (input, push, picks) = (form.message.clone(), form.push, runs.picks_files());
+        let message = input.read(cx).value().to_string();
         let blocked = panel.working || self.session_by_id(&id).is_none_or(busy);
-        let Some(call) = commit_call(input.read(cx).value().as_ref(), *push) else {
-            return;
-        };
-        if blocked {
+        if blocked || commit_call(&message, push, shown.files(picks)).is_none() {
             return;
         }
-        if let Some(runs) = self.git_runs(&id) {
-            self.git_call(&runs, &id, call, cx);
+        // The agent or the person can have changed more files since the form said what goes in.
+        let now = self.read_commit(&id, repo.as_deref(), cx);
+        if let Some(TopPanel::Git(panel)) = self.overlay.code_top_mut() {
+            panel.working = true;
+            panel.problem = None;
         }
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let now = shown.then(now.await);
+            let _ = this.update(cx, |this, cx| {
+                let call = match shown.is_silent_about(&now, picks) {
+                    true => Err(FILES_CHANGED),
+                    false => commit_call(&message, push, now.files(picks)).ok_or("Nothing to commit."),
+                };
+                if let Some((problem, form)) = this.commit_form(&input) {
+                    form.outgoing = Some(now);
+                    *problem = call.as_ref().err().map(|why| (*why).into());
+                }
+                match call {
+                    Ok(call) => this.git_call_in(&runs, &id, repo, call, cx),
+                    Err(_) => {
+                        if let Some(TopPanel::Git(panel)) = this.overlay.code_top_mut()
+                            && panel.id == id
+                            && panel.repo == repo
+                        {
+                            panel.working = false;
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The commit form's line about the other changed files.
+    fn render_commit_files(
+        &self,
+        panel: &GitPanel,
+        form: &CommitForm,
+        picks: bool,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let toggle = cx.listener(|this, _: &ClickEvent, _, cx| {
+            if let Some(TopPanel::Git(panel)) = this.overlay.code_top_mut()
+                && let Some(outgoing) = panel.commit.as_mut().and_then(|form| form.outgoing.as_mut())
+            {
+                outgoing.toggle();
+                cx.notify();
+            }
+        });
+        let free = !panel.working && !panel.drafting;
+        outgoing_row("git-others", form.outgoing.as_ref(), picks, free, palette, toggle).map(|row| row.px(px(4.)))
     }
 
     /// "Write it": the commit message drafted from what isn't committed. It lands only in the form it was asked from,
@@ -369,15 +508,16 @@ impl Workspace {
         let Some(TopPanel::Git(panel)) = self.overlay.code_top() else {
             return;
         };
-        let Some((input, _)) = &panel.commit else {
+        let Some(form) = &panel.commit else {
             return;
         };
-        if panel.drafting || panel.working {
+        let Some(outgoing) = form.outgoing.as_ref().filter(|_| !panel.drafting && !panel.working) else {
             return;
-        }
+        };
+        let (id, repo, input) = (panel.id.clone(), panel.repo.clone(), form.message.clone());
         let original = input.read(cx).value().to_string();
-        let (id, repo, input) = (panel.id.clone(), panel.repo.clone(), input.clone());
-        let Some(work) = self.write_draft(&id, repo.clone(), nexus_workbench::draft::Kind::Commit) else {
+        let files = outgoing.files(self.git_runs(&id).is_some_and(|runs| runs.picks_files()));
+        let Some(work) = self.write_draft(&id, repo.clone(), nexus_workbench::draft::Kind::Commit, files) else {
             return;
         };
         if let Some(TopPanel::Git(panel)) = self.overlay.code_top_mut() {
@@ -393,7 +533,7 @@ impl Workspace {
                 };
                 let here = panel.id == id
                     && panel.repo == repo
-                    && panel.commit.as_ref().is_some_and(|(open, _)| *open == input);
+                    && panel.commit.as_ref().is_some_and(|form| form.message == input);
                 if !here {
                     return;
                 }
@@ -678,8 +818,12 @@ impl Workspace {
 
         if !listing {
             body = match &panel.commit {
-                Some((input, push)) => {
-                    let can = ready && !input.read(cx).value().trim().is_empty();
+                Some(form) => {
+                    let picks = self.git_runs(&session.id).is_some_and(|runs| runs.picks_files());
+                    let files = form.outgoing.as_ref().map(|outgoing| outgoing.files(picks));
+                    let none = files == Some(Some(Vec::new()));
+                    let call = files.and_then(|files| commit_call(&form.message.read(cx).value(), form.push, files));
+                    let can = ready && call.is_some();
                     body.child(
                         v_flex()
                             .gap(px(6.))
@@ -692,15 +836,17 @@ impl Workspace {
                                     .items_center()
                                     .rounded(px(8.))
                                     .bg(palette.selected)
-                                    .child(Input::new(input).appearance(false)),
+                                    .child(Input::new(&form.message).appearance(false)),
                             )
+                            .children(self.render_commit_files(panel, form, picks, palette, cx))
                             .child(
                                 h_flex()
                                     .justify_end()
                                     .gap(px(4.))
                                     .child({
                                         let reason = self.account_control_reason();
-                                        let write = reason.is_none() && !panel.drafting && !panel.working;
+                                        let read = form.outgoing.is_some() && !none;
+                                        let write = reason.is_none() && read && !panel.drafting && !panel.working;
                                         write_button("git-commit-write", panel.drafting, write, reason, palette).when(
                                             write,
                                             |button| {
@@ -713,7 +859,11 @@ impl Workspace {
                                     .child(
                                         submit_button(
                                             "git-commit-submit",
-                                            if *push { "Commit & push" } else { "Commit" },
+                                            match (form.push, none) {
+                                                (true, true) => "Push",
+                                                (true, false) => "Commit & push",
+                                                (false, _) => "Commit",
+                                            },
                                             can,
                                             palette,
                                         )
@@ -1019,21 +1169,26 @@ mod tests {
     #[test]
     fn commit_and_push_call_the_core_with_the_trimmed_message() {
         assert_eq!(
-            commit_call("  Fix the meter \n", true),
+            commit_call("  Fix the meter \n", true, Some(vec!["meter.rs".into()])),
             Some(GitCall::Commit {
                 message: "Fix the meter".into(),
-                push: true
+                push: true,
+                files: Some(vec!["meter.rs".into()])
             })
         );
         assert_eq!(
-            commit_call("Fix", false),
+            commit_call("Fix", false, None),
             Some(GitCall::Commit {
                 message: "Fix".into(),
-                push: false
+                push: false,
+                files: None
             })
         );
         // No message: nothing is called.
-        assert_eq!(commit_call("   ", true), None);
+        assert_eq!(commit_call("   ", true, None), None);
+        // Every changed file stays out: a push takes the earlier commits, and a commit has nothing.
+        assert_eq!(commit_call("Fix", true, Some(Vec::new())), Some(push_call()));
+        assert_eq!(commit_call("Fix", false, Some(Vec::new())), None);
     }
 
     #[test]
@@ -1078,7 +1233,8 @@ mod tests {
             push_call(),
             GitCall::Commit {
                 message: String::new(),
-                push: true
+                push: true,
+                files: None
             }
         );
     }

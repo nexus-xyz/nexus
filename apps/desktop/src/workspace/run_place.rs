@@ -10,6 +10,7 @@ use nexus_desktop_ui::i18n::tr;
 use nexus_remote::machine::Status;
 
 use super::Workspace;
+use super::project_settings_servers::{Reach, tilde};
 use super::repo_groups::{cloud_repo_key, repo_key};
 use crate::code::CodeProject;
 use crate::machines::CloudView;
@@ -174,19 +175,60 @@ pub(super) fn server_rows(workspace: &Workspace, cx: &App) -> Vec<ServerRow> {
             })
             .then(|| tr("has a copy of {project}").replace("{project}", name))
     };
+    let project = (!workspace.new_plain())
+        .then_some(workspace.cloud_ui.project.as_ref())
+        .flatten();
     workspace
         .servers
         .iter()
-        .map(|server| ServerRow {
-            id: server.id.clone(),
-            name: server.name.clone(),
-            hint: format!(
-                "{} · {}",
-                crate::machine_view::status_view(&server.status).label,
-                copy(&server.id).unwrap_or_else(|| server.ssh.to_string())
-            ),
+        .map(|server| {
+            let label = crate::machine_view::status_view(&server.status).label;
+            let (hint, set_up) = match project {
+                // A Gateway project: whether it is set up there (design `pag_CAq2QUD3PExg`).
+                Some(project) => {
+                    let folder = workspace.own_copy_on(Some(&server.id), None, cx).and_then(|copy| {
+                        crate::machines::get()
+                            .projects_on(&server.id)
+                            .into_iter()
+                            .find(|listed| listed.id == copy)
+                            .map(|listed| listed.path)
+                    });
+                    let reach = super::project_settings_servers::reach(&server.status);
+                    set_up_hint(&reach, label, &server.ssh, &project.name, folder.as_deref())
+                }
+                None => (
+                    format!(
+                        "{label} · {}",
+                        copy(&server.id).unwrap_or_else(|| server.ssh.to_string())
+                    ),
+                    false,
+                ),
+            };
+            ServerRow {
+                id: server.id.clone(),
+                name: server.name.clone(),
+                hint,
+                set_up,
+            }
         })
         .collect()
+}
+
+/// A server row's hint in Gateway project `project`, and whether the row offers its set-up: its copy's folder there, or
+/// that it is not set up, or that the server can't be reached. A server that connects keeps its status and address.
+pub(super) fn set_up_hint(
+    reach: &Reach,
+    label: &str,
+    ssh: &str,
+    project: &str,
+    folder: Option<&str>,
+) -> (String, bool) {
+    match (reach, folder) {
+        (Reach::CantConnect(_), _) => (tr("Can't connect").to_string(), false),
+        (_, Some(folder)) => (format!("{} · {}", tr("Set up"), tilde(folder)), false),
+        (Reach::Ready, None) => (tr("Not set up for {project}").replace("{project}", project), true),
+        _ => (format!("{label} · {ssh}"), false),
+    }
 }
 
 /// The checkout a new session on cloud machine `machine` branches from: the picked repository's, else the first. None

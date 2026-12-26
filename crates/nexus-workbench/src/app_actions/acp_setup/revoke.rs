@@ -8,6 +8,8 @@ use crate::linked::{OrchCode, OrchError};
 
 pub const REVOKE_PROFILE: &str = "acp.profiles.revoke";
 const UNKNOWN: &str = "No custom ACP profile has that id.";
+/// The profile is there, and the person approves it no more.
+pub const NOT_APPROVED: &str = "This custom ACP profile has no approval to revoke.";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -37,7 +39,7 @@ impl RevokeTarget {
             }));
         }
         if profiles.get(id, owner).is_some() {
-            return Err("This custom ACP profile has no approval to revoke.");
+            return Err(NOT_APPROVED);
         }
         Ok(None)
     }

@@ -17,6 +17,7 @@ mod list_projects;
 pub mod local_child;
 mod loop_guard;
 pub mod merge;
+pub(crate) mod merge_back;
 pub mod merged;
 pub mod messages;
 pub(crate) use messages::MessageTiming;
@@ -802,6 +803,9 @@ impl Workbench {
                 "That session is not in the organization Nexus is signed in to.",
             );
         };
+        if matches!(starter, Starter::Agent(_)) {
+            self.allow_nexus(&parent, child.agent)?;
+        }
         // Its background sub-agents call between its turns too, and a halt holds them as well (U7).
         if let Some(refusal) = self.start_refusal(parent_id)? {
             return refuse(OrchCode::Halted, refusal);
@@ -843,6 +847,7 @@ impl Workbench {
                 account,
             });
         }
+        crate::new_session::check(self)?;
         let prompt = child.prompt.clone();
         let (record, checkout, from, setup_authority) = match starter {
             Starter::Agent(origin) => {
@@ -952,6 +957,9 @@ impl Workbench {
                 OrchCode::Off,
                 "This session can't start other sessions: its orchestration is off.",
             );
+        }
+        if link.spawned_by == SPAWNED_BY_AGENT {
+            self.allow_nexus(parent, child.agent)?;
         }
         let trust = self.caller_trusted(parent)?;
         trust.check_target(self, child.project.as_deref())?;
@@ -1659,15 +1667,12 @@ impl Workbench {
                             && self.stop_live(&live, crate::StopReason::Stop, None).is_some()
                             && let Err(error) = self.append(
                                 id,
-                                WbEvent::Notice {
-                                    kind: None,
-                                    text: format!(
-                                        "A session above this one lowered its permissions, so {} stopped. \
+                                WbEvent::notice(format!(
+                                    "A session above this one lowered its permissions, so {} stopped. \
                                          It runs in {} when it resumes.",
-                                        agent.label(),
-                                        mode_label(within),
-                                    ),
-                                },
+                                    agent.label(),
+                                    mode_label(within),
+                                )),
                             )
                         {
                             eprintln!("nexus-workbench: {id}: {error}");
@@ -1897,17 +1902,14 @@ mod tests {
         #[cfg(feature = "opencode")]
         {
             assert_eq!(modes_within(SessionAgent::Opencode, Plan), [Plan]);
-            assert_eq!(modes_within(SessionAgent::Opencode, Auto), [Plan, Default, AcceptEdits]);
-            assert_eq!(mode_refusal(SessionAgent::Opencode, Default, Default), None);
             assert_eq!(
-                mode_refusal(SessionAgent::Opencode, Auto, BypassPermissions).as_deref(),
-                Some(
-                    "OpenCode has no Auto mode: it has no reviewer that decides which actions run. \
-                     The modes it offers here: permission_mode plan or default or acceptEdits."
-                )
+                modes_within(SessionAgent::Opencode, Auto),
+                [Plan, Default, AcceptEdits, Auto]
             );
         }
         for agent in [
+            #[cfg(feature = "opencode")]
+            SessionAgent::Opencode,
             SessionAgent::Claude,
             SessionAgent::Codex,
             SessionAgent::Nexus,

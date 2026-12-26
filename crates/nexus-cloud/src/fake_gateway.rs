@@ -22,8 +22,9 @@
 //!   [`FakeGateway::set_history_enabled`] is the organization's `cloudHistory` switch.
 //! - `/v1/sessions`: a start (`POST`, with a repository, a project or neither) makes the session and its machine, and
 //!   answers the session as Gateway does; `GET /v1/sessions/{id}` names the thread on its machine at the first read
-//!   ([`FakeGateway::thread`]), and `POST /v1/sessions/{id}/stop` stops it. A start with no `prompt`, or with a
-//!   project (the fake has none), is refused as Gateway refuses it.
+//!   ([`FakeGateway::thread`]) unless [`FakeGateway::hold_threads`] holds it, as Gateway does while it still waits for
+//!   the app, `POST /v1/sessions/{id}/stop` stops it, and `DELETE` deletes it with its machine. A start with no
+//!   `prompt`, or with a project (the fake has none), is refused as Gateway refuses it.
 //! - [`FakeGateway::host_online`] brings a machine's host online: the machine says `hostOnline`, and `GET …/{id}/connect`
 //!   upgrades to a host that takes every call ([`FakeGateway::host_calls`]). Before it, the machine has no
 //!   `hostOnline`, as a Gateway without the relay, or `hostOnline: false` after [`FakeGateway::host_offline`].
@@ -122,6 +123,8 @@ struct Shared {
     history: Mutex<HashMap<(String, String), BTreeMap<i64, Value>>>,
     /// The organization's `cloudHistory`.
     history_off: AtomicBool,
+    /// A session read names no thread: Gateway still waits for the app ([`FakeGateway::hold_threads`]).
+    hold_threads: AtomicBool,
     /// The person's sessions, by Gateway's id (`cs_…`).
     sessions: Mutex<BTreeMap<String, SessionRecord>>,
     /// A start's idempotency key, and its session.
@@ -191,8 +194,10 @@ fn from_boat(error: &Error) -> (u16, Value) {
         Error::OverBudget => refusal(402, "budget_exceeded", &error.to_string()),
         Error::RateLimited { .. } => refusal(429, "rate_limited", &error.to_string()),
         Error::Api { status, code, message } => refusal(*status, code, message),
+        Error::AgentModel { .. } => refusal(400, crate::AGENT_MODEL_MISMATCH, &error.to_string()),
         Error::Unauthorized(_) => refusal(502, "provider_error", "The cloud provider refused Nexus's key."),
         Error::LocalHost(cause) => refusal(502, "provider_error", cause.message()),
+        Error::StillStopping(_) => refusal(409, "machine_stopping", &error.to_string()),
         Error::Network(message) | Error::Other(message) => refusal(502, "provider_error", message),
     }
 }
@@ -218,6 +223,7 @@ impl FakeGateway {
             next: AtomicU64::new(1),
             history: Mutex::new(HashMap::new()),
             history_off: AtomicBool::new(false),
+            hold_threads: AtomicBool::new(false),
             sessions: Mutex::new(BTreeMap::new()),
             session_keys: Mutex::new(HashMap::new()),
             connections: Mutex::new(Vec::new()),
@@ -277,6 +283,12 @@ impl FakeGateway {
         if let Ok(mut slot) = self.shared.refusal.lock() {
             *slot = refusal.map(|(status, code)| (status, code.to_string()));
         }
+    }
+
+    /// From now on a session read names no new thread, as Gateway while it still waits for the app; false names one
+    /// at the next read again.
+    pub fn hold_threads(&self, hold: bool) {
+        self.shared.hold_threads.store(hold, Ordering::SeqCst);
     }
 
     /// From now on the machine list says why no new machine can start (`cloud_not_enabled`); None says nothing.
@@ -987,7 +999,7 @@ async fn claim_plan_run(shared: &Shared, body: &Value) -> (u16, Value) {
     )
 }
 
-/// `/v1/sessions`: a start, a session read and a stop.
+/// `/v1/sessions`: a start, a session read, a stop and a delete.
 async fn session_call(
     shared: &Shared,
     method: &str,
@@ -996,6 +1008,24 @@ async fn session_call(
     idempotency_key: Option<String>,
 ) -> (u16, Value) {
     match (method, segments) {
+        ("DELETE", [id]) => {
+            let Some(machine) = shared
+                .sessions
+                .lock()
+                .ok()
+                .and_then(|sessions| sessions.get(*id).map(|record| record.machine.clone()))
+            else {
+                return refusal(404, "not_found", "No such session.");
+            };
+            let (status, answer) = route_call(shared, "DELETE", &[machine.as_str()], Value::Null).await;
+            if status != 200 && status != 404 {
+                return (status, answer);
+            }
+            if let Ok(mut sessions) = shared.sessions.lock() {
+                sessions.remove(*id);
+            }
+            (200, json!({ "id": id, "deleted": true }))
+        }
         ("POST", []) => session_create(shared, body, idempotency_key).await,
         ("GET", [id]) => session_json(shared, id, true).await,
         ("POST", [id, "stop"]) => {
@@ -1103,7 +1133,7 @@ async fn session_json(shared: &Shared, id: &str, read: bool) -> (u16, Value) {
     };
     let thread = match thread {
         Some(thread) => Some(thread),
-        None if !read => None,
+        None if !read || shared.hold_threads.load(Ordering::SeqCst) => None,
         None => {
             let n = shared.next.fetch_add(1, Ordering::SeqCst);
             let thread = format!("t_{n:040x}");

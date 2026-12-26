@@ -76,6 +76,7 @@ fn a_send_held_for_a_used_up_budget_goes_once_another_payer_is_picked(cx: &mut g
             installation: None,
             login: Some(Login::Plan),
             plan: None,
+            problem: None,
         }]));
         let stop = workspace.budget_stop(cx).expect("the budget blocks");
         let Stop::Budget { resumes, .. } = &stop else {

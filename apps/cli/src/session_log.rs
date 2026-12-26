@@ -61,10 +61,8 @@ const TAIL: Duration = Duration::from_millis(500);
 /// How long a closing run waits for Gateway to confirm what is left. The rest waits in the log for the next run.
 const DRAIN: Duration = Duration::from_secs(10);
 
-/// Never in this build ([`nexus_workbench::session_sync::AVAILABLE`]): no run keeps a session log, syncs or answers
-/// the phone, whatever [`SWITCH`] says.
 pub fn enabled(ctx: &Context) -> bool {
-    nexus_workbench::session_sync::AVAILABLE && on_by(ctx.var(SWITCH).as_deref())
+    on_by(ctx.var(SWITCH).as_deref())
 }
 
 /// Whether the person turned session sync on by name (`NEXUS_SESSION_SYNC=1`), not only by default. A run says why it
@@ -178,22 +176,19 @@ pub struct Start {
     pub desktop_link: Option<PathBuf>,
     pub device: DeviceKey,
     pub version: String,
-    /// The run's Codex app-server socket (`codex_remote.rs`): the phone can then direct the run. None: read-only.
-    pub codex: Option<PathBuf>,
+    /// Where the run's Codex app-server listens (`codex_remote.rs`): the phone can then direct the run. None: read-only.
+    pub codex: Option<crate::codex_remote::Endpoint>,
     /// The run's OpenCode server (`opencode_remote.rs`): the log reads the conversation from it. None: an OpenCode run
     /// keeps no log.
     pub opencode: Option<crate::opencode_remote::Api>,
     /// Whether the phone may direct the OpenCode run through its server: Phone control is on.
     pub opencode_control: bool,
     /// The run's Claude Code phone control (`claude_remote.rs`): the phone can then direct the run. None: read-only.
-    #[cfg(unix)]
     pub claude: Option<crate::claude_remote::control::Control>,
     /// How the CLI joins the Grok run's leader (`grok_remote.rs`): the phone can then direct the run. None: read-only.
-    #[cfg(unix)]
     pub grok: Option<crate::grok_remote::Client>,
     /// The `nexus agy` run's phone control (`antigravity_remote.rs`): the phone can then direct the run. None:
     /// read-only.
-    #[cfg(unix)]
     pub agy: Option<crate::antigravity_remote::control::Control>,
 }
 
@@ -456,15 +451,11 @@ async fn run(
         let stopped = stopped.clone();
         tokio::spawn(async move { workbench.run_session_uploads(stopped).await })
     };
-    #[cfg(unix)]
-    let (claude, grok, agy) = (start.claude.clone(), start.grok.clone(), start.agy.clone());
-    #[cfg(not(unix))]
-    let (claude, grok, agy) = (None, None, None);
     let performer = control::performer(
-        start.codex.as_deref(),
-        claude,
-        grok,
-        agy,
+        start.codex.as_ref(),
+        start.claude.clone(),
+        start.grok.clone(),
+        start.agy.clone(),
         start.opencode.clone().filter(|_| start.opencode_control),
         &workbench,
         thread_id.clone(),

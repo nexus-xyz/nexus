@@ -1,0 +1,15 @@
+{
+  "name": "errors",
+  "about": "An unknown operation gets unknown_call. Arguments that miss a field get invalid_request with param. An unknown session gets session_not_found. Each error is an object with type, code and message.",
+  "covers": ["errors"],
+  "steps": [
+    {"send": {"hello": {"protocol": 2, "token": "$var:token", "client": {"name": "conformance", "version": "1"}}}},
+    {"expect": {"hello": {"protocol": 2}}},
+    {"send": {"id": 1, "call": "noSuchCall", "args": {}}},
+    {"expect": {"id": 1, "error": {"type": "invalid_request_error", "code": "unknown_call", "message": "$string"}}},
+    {"send": {"id": 2, "call": "getSession", "args": {}}},
+    {"expect": {"id": 2, "error": {"type": "invalid_request_error", "code": "invalid_request", "param": "session"}}},
+    {"send": {"id": 3, "call": "getSession", "args": {"session": "cs_missing"}}},
+    {"expect": {"id": 3, "error": {"type": "not_found", "code": "session_not_found"}}}
+  ]
+}

@@ -49,7 +49,7 @@ impl LocalAgentT for Grok {
         _version: Option<&'a str>,
         env: Option<&'a HashMap<String, String>>,
     ) -> ModelFuture<'a> {
-        Box::pin(crate::grok_models::discover(env))
+        Box::pin(async move { Ok(crate::grok_models::discover(env).await) })
     }
 
     /// [`Login::Plan`] when `grok login` saved a sign-in under `home`. Grok has no status command.

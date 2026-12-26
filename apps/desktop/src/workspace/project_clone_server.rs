@@ -152,7 +152,7 @@ pub(super) fn server_setup(call: &ServerCall, runs_setup: bool, folder: &Path) -
 /// The folder as the dialog shows it: `devbox:~/nexus-lab`. Before it is found, the folder it looks for first.
 pub(super) fn shown_on(server: &OnServer, folder: Option<&Path>, project: &str) -> String {
     let Some(folder) = folder else {
-        return format!("{}:~/{}", server.name, folder_name(project));
+        return first_folder_on(&server.name, project);
     };
     let path = remote(folder);
     let path = match server.home.as_deref().map(remote) {
@@ -164,6 +164,11 @@ pub(super) fn shown_on(server: &OnServer, folder: Option<&Path>, project: &str) 
         None => path,
     };
     format!("{}:{path}", server.name)
+}
+
+/// The folder Set up looks for first on server `server` (its name): `devbox:~/nexus-lab`.
+pub(super) fn first_folder_on(server: &str, project: &str) -> String {
+    format!("{server}:~/{}", folder_name(project))
 }
 
 impl CloneHereDialog {

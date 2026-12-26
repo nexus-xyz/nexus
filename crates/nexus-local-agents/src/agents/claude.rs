@@ -77,19 +77,21 @@ pub struct ClaudeLogin {
 }
 
 /// Read Claude Code's sign-in and the auth evidence behind its login classification.
-pub fn claude_login_with(bin: &Path, env: &HashMap<String, String>, cwd: &Path) -> Option<ClaudeLogin> {
-    let output = crate::status_output(Agent::Claude, bin, env, cwd)?;
+pub fn claude_login_with(bin: &Path, env: &HashMap<String, String>, cwd: &Path) -> Result<Option<ClaudeLogin>, String> {
+    let Some(output) = crate::status_output_checked(Agent::Claude, bin, env, cwd)? else {
+        return Ok(None);
+    };
     let (login, plan, email) = crate::checked_login(Agent::Claude, output.as_ref());
     let auth = output
         .as_ref()
         .and_then(|(_, stdout, _)| serde_json::from_str::<Value>(stdout).ok())
         .and_then(|status| claude_auth(&status));
-    Some(ClaudeLogin {
+    Ok(Some(ClaudeLogin {
         login,
         plan,
         email,
         auth,
-    })
+    }))
 }
 
 /// Claude Code's `auth status --json` (its stdout): logged in, how, and the plan; nothing else is read.

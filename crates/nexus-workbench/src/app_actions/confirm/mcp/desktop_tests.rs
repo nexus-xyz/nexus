@@ -3,7 +3,7 @@ use crate::app_actions::setup_rights::with_desktop_input;
 use crate::{
     Config, Emit, Host, Launch, LaunchRequest, NewThread, ProcessEnd,
     api::{AgentInfo, Api, Machine},
-    event::{SessionAgent, Usage, Via},
+    event::{SessionAgent, Usage, Via, WbEvent},
     mcp_servers::{McpServer, SessionMcp},
     process::Spawn,
 };
@@ -18,6 +18,8 @@ use std::{
     time::Duration,
 };
 
+use tokio::sync::broadcast;
+
 const SCOPE: &str = "gateway|personal";
 
 struct FileStore {
@@ -26,6 +28,7 @@ struct FileStore {
     race: AtomicBool,
     target_unavailable: AtomicBool,
     read_only: AtomicBool,
+    turn_starts: broadcast::Sender<String>,
 }
 
 impl FileStore {
@@ -143,7 +146,13 @@ impl Host for FakeHost {
         None
     }
 
-    fn emit(&self, _: Emit) {}
+    fn emit(&self, emit: Emit) {
+        if let Emit::Event(event) = emit
+            && matches!(event.event, WbEvent::TurnStart { .. })
+        {
+            let _ = self.0.turn_starts.send(event.thread_id);
+        }
+    }
 }
 
 impl Machine for FakeHost {
@@ -273,6 +282,7 @@ fn fixture_with(
         race: AtomicBool::new(false),
         target_unavailable: AtomicBool::new(false),
         read_only: AtomicBool::new(false),
+        turn_starts: broadcast::channel(8).0,
     });
     let host = Arc::new(FakeHost(store.clone()));
     let wb = Workbench::new(
@@ -479,7 +489,7 @@ fn raw_proposals_are_removed_from_tool_events() {
     assert_eq!(input, json!({"id": ADD}));
 }
 
-async fn finish_turn(wb: &Workbench, caller: &str) {
+fn complete_turn(wb: &Workbench, caller: &str) {
     let live = wb.live(caller).expect("same fake process");
     wb.handle(
         caller,
@@ -493,6 +503,17 @@ async fn finish_turn(wb: &Workbench, caller: &str) {
         },
     )
     .expect("fake agent completed one turn");
+}
+
+async fn finish_turn(wb: &Workbench, caller: &str) {
+    complete_turn(wb, caller);
+    message_given(wb, caller).await;
+}
+
+/// Waits until the agent has the message of the turn in front. The turn has its setup rights only from then on, and a
+/// send can return before: the message waits for the last turn's checkpoint.
+async fn message_given(wb: &Workbench, caller: &str) {
+    let live = wb.live(caller).expect("same fake process");
     tokio::time::timeout(Duration::from_secs(5), async {
         while live
             .state()
@@ -504,7 +525,7 @@ async fn finish_turn(wb: &Workbench, caller: &str) {
         }
     })
     .await
-    .expect("queued input released after its checkpoint");
+    .expect("input released after the last turn's checkpoint");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -564,6 +585,7 @@ async fn authority_follows_original_input_on_the_reused_process_and_queue() {
     )
     .await
     .expect("trusted composer on the same process");
+    message_given(&wb, &direct.id).await;
     assert_eq!(find().await["actions"][0]["id"], ADD);
     wb.stop(&direct.id).expect("stop");
 
@@ -695,6 +717,7 @@ async fn status_requires_a_trusted_turn_and_the_original_run() {
     with_desktop_input(authority.clone(), wb.send(id, "status from Desktop"))
         .await
         .expect("second Desktop turn");
+    message_given(&wb, id).await;
     let card = wb.app_action_requests(id).remove(0);
     let consent = wb.displayed_mcp_consent(id, &card).expect("displayed");
     wb.answer_mcp_setup(consent, false).expect("declined");

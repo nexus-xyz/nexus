@@ -1,0 +1,30 @@
+{
+  "name": "computer-connects-out",
+  "about": "A computer's engine opened the connection to Gateway, so Gateway sends the first hello, with no token. The engine names its computer. It offers only the sessions that remote control includes. A message that waited on Gateway keeps the turn it already has.",
+  "covers": ["computer", "hello"],
+  "needs": ["connectsOut"],
+  "setup": {"token": "engine-token", "connectsOut": true, "sessions": [{"row": {"id": "cs_a", "kind": "code", "title": "Fix the login redirect", "state": "running", "busy": false, "openPrompts": 0, "queued": 0, "where": {"kind": "local"}, "org": "org_1", "project": null, "agent": "claude", "model": null, "parent": null, "archived": false, "createdAt": "2026-12-21T06:30:00Z", "updatedAt": "2026-12-21T06:59:00Z"}, "events": [
+      {"kind": "user", "text": "Run the tests"}
+    ]},
+    {"row": {"id": "cs_b", "kind": "code", "title": "From before the switch", "state": "running", "busy": false, "openPrompts": 0, "queued": 0, "where": {"kind": "local"}, "org": "org_1", "project": null, "agent": "claude", "model": null, "parent": null, "archived": false, "createdAt": "2026-12-21T06:30:00Z", "updatedAt": "2026-12-21T06:59:00Z"}, "notIncluded": true}]},
+  "steps": [
+    {"send": {"hello": {"protocol": 2, "client": {"name": "nexus-gateway", "version": "1"}}}},
+    {"expect": {"hello": {"protocol": 2, "server": {"kind": "engine", "machine": "$string"}}}},
+    {"send": {"id": 1, "call": "listSessions", "args": {}}},
+    {"expect": {"id": 1, "ok": {"rows": [{"id": "cs_a", "where": {"kind": "local"}}]}}},
+    {"send": {"id": 2, "call": "getSession", "args": {"session": "cs_b"}}},
+    {"expect": {"id": 2, "error": {"type": "not_found", "code": "session_not_found"}}},
+    {"send": {"id": 3, "call": "watchSession", "args": {"session": "cs_b", "after": 0}}},
+    {"expect": {"id": 3, "error": {"type": "not_found", "code": "session_not_found"}}},
+    {"send": {"id": 4, "call": "sendSessionMessage", "args": {"session": "cs_b", "text": "Hello", "idempotencyKey": "k-1"}}},
+    {"expect": {"id": 4, "error": {"type": "not_found", "code": "session_not_found"}}},
+    {"send": {"id": 5, "call": "watchSession", "args": {"session": "cs_a", "after": 1}}},
+    {"expect": {"id": 5, "ok": {"sub": "$save:sub", "head": 1}}},
+    {"expect": {"event": "sessionLive", "sub": "$var:sub", "payload": {"session": "cs_a", "head": 1}}},
+    {"send": {"id": 6, "call": "sendSessionMessage", "args": {"session": "cs_a", "text": "Now fix the lint", "turn": "tu_given", "idempotencyKey": "k-2"}}},
+    {"expect": {"id": 6, "ok": {"turn": "tu_given", "queued": false}}},
+    {"expect": {"event": "sessionEvents", "sub": "$var:sub", "payload": {"events": [{"seq": 2, "event": {"kind": "user", "text": "Now fix the lint"}}]}}},
+    {"expect": {"event": "sessionEvents", "sub": "$var:sub", "payload": {"events": [{"seq": 3, "turn": "tu_given", "event": {"kind": "turnStart", "turnId": "tu_given"}}]}}},
+    {"expectQuiet": null}
+  ]
+}

@@ -31,6 +31,12 @@ pub fn vault() -> Vault {
     VAULT.get_or_init(open).clone()
 }
 
+/// For the background service, before its first read: this process never shows the Linux keyring's unlock dialog, which
+/// nobody may be there to answer, and leaves the saved entries where they are.
+pub fn never_ask() {
+    VAULT.get_or_init(|| open().unasked());
+}
+
 fn open() -> Vault {
     if cfg!(any(test, feature = "test-support")) || crate::measure::on() {
         return Vault::Memory(Default::default());
@@ -68,7 +74,7 @@ fn sealed(own: Vault) -> Vault {
             );
             return own;
         }
-        if let Err(error) = crate::agent_sandbox::close_folders(&nexus_desktop_core::agent_sandbox::Plan {
+        if let Err(error) = nexus_host::agent_sandbox::close_folders(&nexus_desktop_core::agent_sandbox::Plan {
             closed: vec![dir.clone()],
             ..Default::default()
         }) {

@@ -266,7 +266,10 @@ fn a_cloud_start_in_a_project_keeps_the_section_picked_for_it(cx: &mut TestAppCo
 #[gpui_kit::test]
 fn a_declined_approval_sends_nothing_and_can_be_tried_again_or_left(cx: &mut TestAppContext) {
     let (workspace, started, cx) = new_session(cx);
-    started.borrow()[0].1.unbounded_send(Event::Ended(End::Failed)).unwrap();
+    started.borrow()[0]
+        .1
+        .unbounded_send(Event::Ended(End::Declined))
+        .unwrap();
     cx.run_until_parked();
     workspace.update(cx, |workspace, cx| {
         assert!(matches!(workspace.view, View::NewCode));

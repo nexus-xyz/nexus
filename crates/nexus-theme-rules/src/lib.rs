@@ -11,6 +11,7 @@
 //! - [`layout`]: how a theme may arrange the desktop workspace.
 //! - [`account`]: the account's choice (`{ selected, imported }`) and the theme it puts on.
 //! - [`builtin`]: the themes that ship with Nexus.
+//! - [`page_notice`]: when a theme's web page may open, and when the person must agree first.
 //!
 //! Every refusal is a [`Refusal`] with a stable code, so callers and the shared fixtures can compare them.
 
@@ -19,6 +20,7 @@ pub mod account_theme;
 pub mod builtin;
 pub mod colour;
 pub mod layout;
+pub mod page_notice;
 mod refusal;
 pub mod theme;
 pub mod tokens;

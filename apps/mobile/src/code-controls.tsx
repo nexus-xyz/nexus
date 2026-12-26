@@ -3,6 +3,7 @@ import { pendingCodeApprovals } from "@nexus/kit/remote-control";
 import { router } from "expo-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { useAimed } from "./aim";
 import { approvalPreview, type PreviewBody } from "./approval-preview";
 import { useAuth } from "./auth";
 import { deliveryPending, deliveryText, deliveryUnderway, SLOW_DELIVERY_MS, slotOf, type ControlState, type Delivery, type Slot } from "./code-control";
@@ -16,6 +17,7 @@ import { ComposerSend, composerControls, INPUT_PAD } from "./composer-controls";
 import { linesOf } from "./composer-text";
 import { TextInput } from "./controls";
 import { haptic } from "./haptics";
+import { showHidden } from "./hidden-chars";
 import { Icon } from "./icon";
 import { Markdown } from "./markdown";
 import { SessionMark } from "./nav-row";
@@ -30,6 +32,7 @@ type Approval = Extract<SessionEvent, { kind: "approval" }>;
 interface Props {
   core: CoreClient;
   threadId: string;
+  agent?: string;
   /** The computer the session runs on, once known: commands go over its device link while one is live. */
   computerId?: string;
   /** Why the computer's device link is down (asleep, or a reason), said instead of the control state while it is. */
@@ -68,7 +71,7 @@ export function CodeControls(props: Props) {
 
 type Control = ReturnType<typeof useCodeControl>;
 
-export function CodeControlForm({ events, running, unlocked, checkingKey = false, unconfirmed, settings, startedAt = null, control, draftStore, linkNote }: Pick<Props, "events" | "running" | "unlocked" | "checkingKey" | "unconfirmed" | "bottom" | "settings" | "startedAt" | "linkNote"> & { control: Control; draftStore?: CodeDraftStore }) {
+export function CodeControlForm({ events, agent, running, unlocked, checkingKey = false, unconfirmed, settings, startedAt = null, control, draftStore, linkNote }: Pick<Props, "events" | "agent" | "running" | "unlocked" | "checkingKey" | "unconfirmed" | "bottom" | "settings" | "startedAt" | "linkNote"> & { control: Control; draftStore?: CodeDraftStore }) {
   const theme = useTheme();
   const delivered = control.delivery.kind === "completed" && control.delivery.action.kind === "send" ? control.delivery.action.text : undefined;
   const [draft, setDraft] = useCodeDraft(draftStore, unsentText(control.delivery), delivered);
@@ -141,7 +144,7 @@ export function CodeControlForm({ events, running, unlocked, checkingKey = false
       {unlocked && open.length ? (
         <ScrollView style={styles.approvals} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.approvalList}>
           {open.map((approval) => (
-            <ApprovalCard key={approval.requestId} approval={approval} disabled={!ready || pending} onSubmit={submit} />
+            <ApprovalCard key={approval.requestId} approval={approval} agent={agent} disabled={!ready || pending} onSubmit={submit} />
           ))}
         </ScrollView>
       ) : null}
@@ -284,7 +287,7 @@ function SlotActions({ slot, delivery, canStopChecking, canCancel, onRetry, onSt
 /** A request's card, with Allow, Deny with an optional note, and a question's choices: cloud sessions use it too. */
 export { ApprovalCard as CodeApprovalCard };
 
-function ApprovalCard({ approval, disabled, onSubmit }: { approval: Approval; disabled: boolean; onSubmit: (action: CodeAction) => void }) {
+function ApprovalCard({ approval, agent, disabled, onSubmit }: { approval: Approval; agent?: string; disabled: boolean; onSubmit: (action: CodeAction) => void }) {
   const theme = useTheme();
   const questions = useMemo(() => codeQuestions(approval.input), [approval.input]);
   const [choices, setChoices] = useState<Record<string, QuestionChoice>>({});
@@ -298,7 +301,8 @@ function ApprovalCard({ approval, disabled, onSubmit }: { approval: Approval; di
     message: question ? decision === "allow" ? answerReceipt(questions, choices) : "The person skipped the question." : decision === "deny" ? instead : null,
     answers: question && decision === "allow" ? codeAnswers(questions, choices) : null,
   });
-  const preview = useMemo(() => (question ? null : approvalPreview(approval.tool, approval.input)), [question, approval.tool, approval.input]);
+  const preview = useMemo(() => (question ? null : approvalPreview(approval.tool, approval.input, agent)), [question, approval.tool, approval.input, agent]);
+  const aimed = useAimed(approval.requestId);
   const heading = question ? "The agent has a question" : preview?.verb ?? approval.tool;
   return (
     <View style={[styles.approval, { backgroundColor: theme.card, borderColor: theme.border }]} testID={`code-approval-${approval.requestId}`}>
@@ -310,7 +314,8 @@ function ApprovalCard({ approval, disabled, onSubmit }: { approval: Approval; di
         </Text>
         {preview?.extra ? <Text style={[styles.extra, { color: theme.tertiary }]}>{preview.extra}</Text> : null}
       </View>
-      {approval.description ? <Text style={[styles.description, { color: theme.muted }]}>{approval.description}</Text> : null}
+      {preview?.folder ? <Text selectable style={[styles.description, { color: theme.muted }]}>{preview.folder}</Text> : null}
+      {approval.description ? <Text style={[styles.description, { color: theme.muted }]}>{showHidden(approval.description)}</Text> : null}
       {question ? questions.map((item) => {
         const choice = choices[item.key] ?? { selected: [], own: "" };
         return (
@@ -383,11 +388,11 @@ function ApprovalCard({ approval, disabled, onSubmit }: { approval: Approval; di
           <Text style={[styles.buttonText, { color: theme.foreground }]}>{question ? "Skip" : instead ? "Deny with note" : preview?.choices.deny ?? "Deny"}</Text>
         </Pressable>
         {preview?.choices.always ? (
-          <Pressable onPress={() => answer("allowSession")} disabled={disabled} style={[styles.button, { borderColor: theme.border }, disabled && styles.dim]} accessibilityRole="button" accessibilityState={{ disabled }} accessibilityHint="Allows this kind of request for the rest of the session" testID={`code-approval-always-${approval.requestId}`}>
+          <Pressable {...aimed(() => answer("allowSession"))} disabled={disabled} style={[styles.button, { borderColor: theme.border }, disabled && styles.dim]} accessibilityRole="button" accessibilityState={{ disabled }} accessibilityHint="Allows this kind of request for the rest of the session" testID={`code-approval-always-${approval.requestId}`}>
             <Text style={[styles.buttonText, { color: theme.foreground }]}>{preview.choices.always}</Text>
           </Pressable>
         ) : null}
-        <Pressable onPress={() => answer("allow")} disabled={disabled || (question && !complete)} style={[styles.button, { backgroundColor: theme.primary, borderColor: theme.primary }, (disabled || (question && !complete)) && styles.dim]} accessibilityRole="button" accessibilityState={{ disabled: disabled || (question && !complete) }}>
+        <Pressable {...aimed(() => answer("allow"))} disabled={disabled || (question && !complete)} style={[styles.button, { backgroundColor: theme.primary, borderColor: theme.primary }, (disabled || (question && !complete)) && styles.dim]} accessibilityRole="button" accessibilityState={{ disabled: disabled || (question && !complete) }}>
           <Text style={[styles.buttonText, { color: theme.onPrimary }]}>{question ? "Submit answer" : preview?.choices.allow ?? "Allow once"}</Text>
         </Pressable>
       </View>

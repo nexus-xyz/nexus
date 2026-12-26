@@ -42,6 +42,7 @@ impl ServerCheck {
                         installation: None,
                         login: None,
                         plan: None,
+                        problem: None,
                     },
                     Some(found) => {
                         let (login, plan) = local(agent).read_status(&found.status, "");
@@ -53,6 +54,7 @@ impl ServerCheck {
                             installation: None,
                             login: Some(login),
                             plan,
+                            problem: None,
                         }
                     }
                 },

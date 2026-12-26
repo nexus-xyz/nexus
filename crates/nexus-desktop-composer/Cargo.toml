@@ -15,14 +15,15 @@ license = "MIT"
 test-support = []
 
 [dependencies]
-gpui-kit = { version = "=0.9.0", features = ["tree-sitter-languages"] }
+gpui-kit = { version = "=1.0.0", features = ["tree-sitter-languages"] }
 nexus-desktop-ui = { path = "../nexus-desktop-ui" }
+nexus-desktop-transcript = { path = "../nexus-desktop-transcript" }
 # The answer footer shows the agent's mark (`answer_footer.rs`).
 nexus-desktop-agents = { path = "../nexus-desktop-agents" }
 nexus-desktop-models = { path = "../nexus-desktop-models" }
 nexus-desktop-services = { path = "../nexus-desktop-services" }
 # The "@" menu reads the agent's PATH and session ages (`mention.rs`).
-nexus-desktop-sessions = { path = "../nexus-desktop-sessions" }
+nexus-desktop-sessions = { path = "../nexus-desktop-sessions", default-features = false }
 # A rewind restores the message under the typed text (`message_editor.rs`).
 nexus-desktop-core = { path = "../nexus-desktop-core" }
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }
@@ -31,4 +32,4 @@ nexus-workbench = { path = "../nexus-workbench", features = ["opencode"] }
 
 [dev-dependencies]
 # GPUI's test platform for the cached composer's tests.
-gpui-pre = { version = "=0.3.11", features = ["test-support"] }
+gpui = { version = "=0.3.0", features = ["test-support"] }

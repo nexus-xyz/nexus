@@ -86,6 +86,42 @@ fn with_the_flag_on_bots_follow_what_gateway_serves_the_sign_in(cx: &mut TestApp
     assert_eq!(bot_reads(&backend), vec![nexus_client::bots::BOTS.to_string()]);
 }
 
+/// The model takes `features.botConversation` from each account read, so a bot's chat draws as one conversation only
+/// while Gateway serves it.
+#[gpui_kit::test]
+fn the_bots_model_follows_what_gateway_says_of_conversations(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let backend = BackendProbe::new();
+    let (workspace, cx) = fixture(cx, &backend);
+    let account = |conversation: bool| {
+        let mut account = account_with_bots(true);
+        account.bot_conversation = conversation;
+        account
+    };
+    let served = |cx: &mut VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            workspace
+                .org_scope
+                .bots
+                .clone()
+                .expect("the bots model")
+                .read(cx)
+                .conversation_served()
+        })
+    };
+    workspace.update(cx, |workspace, cx| {
+        workspace.org_scope.bots = Some(cx.new(|_| Bots::default()));
+        workspace.org_scope.put_account(Some(account(true)), cx);
+    });
+    cx.run_until_parked();
+    assert!(served(cx));
+    workspace.update(cx, |workspace, cx| {
+        workspace.org_scope.put_account(Some(account(false)), cx)
+    });
+    cx.run_until_parked();
+    assert!(!served(cx), "Gateway stopped serving conversations: today's chat");
+}
+
 fn bot_json(id: &str, name: &str, owner: &str) -> Value {
     json!({
         "id": id, "kind": "custom", "name": name, "job": "Watches CI.", "ownerKind": owner, "agent": "claude",

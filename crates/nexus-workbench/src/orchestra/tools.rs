@@ -17,8 +17,8 @@ use crate::linked::results::{Wait, WaitAnswer, WaitMode};
 use crate::linked::{
     MAX_CLOUD_PROMPT, MAX_PROMPT, OrchCode, OrchError, StartChild, SubsessionAgents, plan_only_labels,
 };
-use crate::schedules::When;
 use crate::schedules::agents::AgentSchedule;
+use crate::schedules::{Overlap, When};
 
 use super::inbox_tools;
 pub use super::inbox_tools::{EDIT as INBOX_EDIT, READ as INBOX_READ, SEND as INBOX_SEND, STATUS as INBOX_STATUS};
@@ -49,6 +49,7 @@ pub const ARCHIVE: &str = "archive_session";
 pub const SCHEDULE: &str = "schedule_session";
 pub const SCHEDULES: &str = "list_schedules";
 pub const UNSCHEDULE: &str = "cancel_schedule";
+pub const REQUEST_ENABLE: &str = "request_schedule_enable";
 
 const MODEL_DESCRIPTION: &str = concat!(
     "Use a model ID or short name, or omit it to use this session's model for the same ",
@@ -59,7 +60,7 @@ const MODEL_DESCRIPTION: &str = concat!(
 const ALIAS: &str = "It is an alias kept for one release:";
 
 /// The tools, in the order `tools/list` gives them.
-pub const NAMES: [&str; 20] = [
+pub const NAMES: [&str; 21] = [
     START,
     MESSAGE,
     WAIT,
@@ -79,12 +80,14 @@ pub const NAMES: [&str; 20] = [
     SCHEDULE,
     SCHEDULES,
     UNSCHEDULE,
+    REQUEST_ENABLE,
     CHECK_USAGE,
 ];
 
 /// The tools the agent asks the person for at every call: what they write outlasts the crew. Claude Code gets every
 /// other tool pre-allowed, and Codex approves every other tool itself. A `start_session` in another project asks the
-/// person on its own card ([`crate::session_choice`]).
+/// person on its own card ([`crate::session_choice`]). `request_schedule_enable` writes nothing: the person's click on
+/// its card turns the schedule on ([`crate::schedules::approval`]).
 pub const ASKS: [&str; 2] = [SCHEDULE, UNSCHEDULE];
 
 /// Said in every tool that brings back another agent's words.
@@ -148,6 +151,11 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
     if on.allows(SessionAgent::Nexus) {
         route += " Nexus's built-in agent always runs through Nexus Gateway.";
     }
+    let mut start_agent =
+        "The agent the subsession runs, on this session's route or the person's own sign-in to it.".to_string();
+    if on.allows(SessionAgent::Nexus) {
+        start_agent.push_str(" nexus: Nexus's agent, on any model the organization allows.");
+    }
     let session_id =
         json!({"type": "string", "description": "A subsession this session started (start_session's session_id)."});
     let mut tools = vec![
@@ -175,7 +183,7 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "agent": {"type": "string", "enum": agents,
-                        "description": "The agent the subsession runs, on this session's route or the person's own sign-in to it. nexus: Nexus's agent, on any model the organization allows."},
+                        "description": start_agent},
                     "account": {"type": "string",
                         "description": "The account ID from check_usage for this agent. Use own for its own login. Supported on local plan routes for agents with multiple accounts. Cloud placement refuses account selection even when Cloud is unavailable. Omit to keep default routing. An unpinned Claude login can settle after the reply, which leaves account absent."},
                     "prompt": {"type": "string", "description": format!("The subsession's first message: the whole task, 1 to {MAX_PROMPT} characters ({MAX_CLOUD_PROMPT} on a cloud machine).")},
@@ -261,7 +269,8 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
                             stays, and you can message it again later. Stop only when the work may resume. When it \
                             was replaced or cancelled by the person, archive it instead. Archive it too when you \
                             read its result, need nothing more from it, and the person won't need it in the \
-                            sidebar.",
+                            sidebar. A cloud subsession is the exception: only stop it, because archiving one deletes \
+                            its conversation.",
             "inputSchema": {
                 "type": "object",
                 "properties": {"session_id": session_id},
@@ -307,10 +316,10 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
                             Archive one whose result you read when you need nothing more from it and the person \
                             won't need it in the sidebar. Archive this session itself only when the person asks, or \
                             a saved memory says to always do so. It leaves the sidebar, and the person can restore \
-                            it. A cloud subsession's machine is deleted, unless it holds commits on no remote: then \
-                            it stays and the refusal names them. Its branch stays. Its worktree stays until the \
-                            person's worktree cleanup removes it, which never drops uncommitted or unpushed work. Tell \
-                            the person.",
+                            it. Its branch stays. Its worktree stays until the person's worktree cleanup removes it, \
+                            which never drops uncommitted or unpushed work. Tell the person. A cloud subsession is \
+                            refused: archiving one deletes its conversation, so only the person does it. Stop it with \
+                            stop_session instead. If any of your messages expire, expired_message_ids lists their IDs.",
             "inputSchema": {
                 "type": "object",
                 "properties": {"session_id": {"type": "string",
@@ -352,8 +361,9 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
             "description": format!(
                 "{ALIAS} use inbox_status. Says how far a message this session sent with message_session got: queued \
                  (it waits in that session's inbox, and edit_message can still change it), delivered, read, \
-                 cancelled, or expired (nobody took it within 24 hours, or that session was archived; this session \
-                 also gets a notice). Its answer arrives as a message: never poll this to wait for it."
+                 cancelled, or expired (nobody took it within 24 hours, or that session was archived). \
+                 This session gets an expiry notice unless its archive_session result listed the message. \
+                 Its answer arrives as a message: never poll this to wait for it."
             ),
             "inputSchema": {
                 "type": "object",
@@ -374,9 +384,12 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
                  (every_minutes) or at a local time on chosen weekdays (weekly_days and time), while Nexus is \
                  running, each in a worktree of its own. It may run any of these agents: {labels}. {route} It never \
                  runs above this session's \
-                 permission mode, and at most max_runs_per_day times a day. It starts off: it runs only once the \
-                 person turns it on in Settings, where they can also change or delete it. The new session can't see this conversation: the prompt must say everything it \
-                 needs."
+                 permission mode, and at most max_runs_per_day times a day. It starts off. To turn it on, call \
+                 {REQUEST_ENABLE} with its id: the person sees the whole schedule on a card in this session and \
+                 clicks Turn on or Not now. Only that click turns it on; you can't, even when the person's message \
+                 says to. Every schedule, on or off, stays listed in Settings › Schedules, where the person can \
+                 pause, change or delete it at any time. The new session can't see this conversation: the prompt \
+                 must say everything it needs."
             ),
             "inputSchema": {
                 "type": "object",
@@ -393,7 +406,12 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
                         "description": "Never above this session's; default: this session's. An agent that does not offer the mode is refused, with the modes it offers."},
                     "max_runs_per_day": {"type": "integer", "minimum": 1, "maximum": 48, "default": 12},
                     "catch_up": {"type": "boolean", "default": true,
-                        "description": "When Nexus was closed at a run's time: run once when it opens (true), or skip it."}
+                        "description": "When Nexus was closed at a run's time: run once when it opens (true), or skip it."},
+                    "overlap": {"type": "string", "enum": ["skip", "queue", "allow"], "default": "skip",
+                        "description": "When the last run still works at a run's time: skip the run, queue one run for when the last ends, or allow both at once."},
+                    "timeout_minutes": {"type": "integer", "minimum": 1, "maximum": crate::schedules::MAX_TIMEOUT_MINUTES,
+                        "description": "Stop a run still working this many minutes after it started. Default: no limit."},
+                    "repo": {"type": "string", "description": "In a project that is a folder of repositories: the one each run works in, its folder name as list_projects lists it in repos. With repo, each run gets a worktree of that repository. Without it, each run starts in the project folder and works in the repositories its prompt names. An unknown name is refused."}
                 },
                 "required": ["prompt"],
                 "additionalProperties": false
@@ -403,8 +421,10 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
         json!({
             "name": SCHEDULES,
             "title": "List schedules",
-            "description": "Lists the schedules on this session's project: each one's prompt, times, next run, and \
-                            last runs with the sessions they started.",
+            "description": "Lists every schedule on this session's project, the person's and agents': each one's \
+                            prompt, times, whether it is on (enabled), its next run (nextRunAt, null while off), \
+                            who added it (addedBy), and last runs with the sessions they started. A schedule an agent \
+                            added waits off until the person turns it on in Settings › Schedules; no tool turns one on.",
             "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
             "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
         }),
@@ -420,6 +440,24 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
                 "additionalProperties": false
             },
             "annotations": {"readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false}
+        }),
+        json!({
+            "name": REQUEST_ENABLE,
+            "title": "Ask to turn a schedule on",
+            "description": "Asks the person to turn on a schedule on this session's project. A card in this session \
+                            shows the whole schedule: title, prompt, agent, model, permission mode, worktree, times, \
+                            next run, daily limit, catch-up and webhook. Only the person's Turn on turns it on. \
+                            Answers pending with the card's request id, or enabled when it is on already. Then end \
+                            your turn: the answer (enabled or declined) arrives as a message. A declined or \
+                            unanswered schedule stays off and listed in Settings › Schedules. After Not now, a new \
+                            request for the same schedule is refused for an hour, unless the schedule changed.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"schedule_id": {"type": "string", "description": "schedule_session's or list_schedules' id."}},
+                "required": ["schedule_id"],
+                "additionalProperties": false
+            },
+            "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
         }),
         json!({
             "name": CHECK_USAGE,
@@ -571,13 +609,16 @@ pub(crate) async fn call(
             Err(error) => Err(error),
         },
         ARCHIVE => match optional(args, "session_id") {
-            Ok(Some(child)) if is_cloud(workbench, caller, &child) => workbench
-                .archive_cloud_child(caller, &child)
-                .await
-                .map(|running| json!({"session_id": child, "status": "archived", "was_running": running})),
-            Ok(target) => workbench.archive_session(caller, target.as_deref()).map(|was_running| {
-                json!({"session_id": target.as_deref().unwrap_or(caller), "status": "archived",
-                           "was_running": was_running})
+            Ok(Some(child)) if is_cloud(workbench, caller, &child) => {
+                Err(workbench.archive_cloud_child(caller, &child))
+            }
+            Ok(target) => workbench.archive_session(caller, target.as_deref()).map(|archived| {
+                let mut result = json!({"session_id": target.as_deref().unwrap_or(caller), "status": "archived",
+                                        "was_running": archived.was_running});
+                if !archived.expired_message_ids.is_empty() {
+                    result["expired_message_ids"] = json!(archived.expired_message_ids);
+                }
+                result
             }),
             Err(error) => Err(error),
         },
@@ -588,14 +629,13 @@ pub(crate) async fn call(
                 .and_then(|view| serde_json::to_value(view).map_err(|e| OrchError::from(e.to_string()))),
             Err(error) => Err(error),
         },
-        SCHEDULES => workbench
-            .schedules_for(caller)
-            .and_then(|views| serde_json::to_value(views).map_err(|e| OrchError::from(e.to_string()))),
+        SCHEDULES => workbench.listed_for(caller),
         UNSCHEDULE => string(args, "schedule_id").and_then(|id| {
             workbench
                 .unschedule_for(caller, &id)
                 .map(|()| json!({"schedule_id": id, "status": "deleted"}))
         }),
+        REQUEST_ENABLE => string(args, "schedule_id").and_then(|id| workbench.request_schedule_enable(caller, &id)),
         _ => return None,
     };
     Some(Call::Now(result(answer)))
@@ -843,6 +883,9 @@ fn schedule_args(args: &Map<String, Value>) -> Result<AgentSchedule, OrchError> 
         )?,
         max_runs_per_day: number("max_runs_per_day")?,
         catch_up,
+        overlap: choice(args, "overlap", Overlap::parse, "skip, queue and allow")?,
+        timeout_minutes: number("timeout_minutes")?,
+        repo: optional(args, "repo")?.filter(|repo| !repo.trim().is_empty()),
     })
 }
 
@@ -1025,6 +1068,12 @@ mod tests {
                 "OpenCode",
                 #[cfg(feature = "grok")]
                 "Grok",
+                #[cfg(feature = "copilot")]
+                "GitHub Copilot",
+                #[cfg(feature = "vibe")]
+                "Mistral Vibe",
+                #[cfg(feature = "muse")]
+                "Muse Code",
             ],
             "or",
         );
@@ -1133,6 +1182,7 @@ mod tests {
                     "Stop only when the work may resume.",
                     "archive it instead.",
                     "the person won't need it in the sidebar.",
+                    "A cloud subsession is the exception: only stop it",
                 ][..],
             ),
             (
@@ -1154,6 +1204,7 @@ mod tests {
                     "Archive this session itself only when the person asks",
                     "Its branch stays. Its worktree stays until the person's worktree cleanup removes it, which \
                      never drops uncommitted or unpushed work. Tell the person.",
+                    "A cloud subsession is refused",
                 ][..],
             ),
         ] {

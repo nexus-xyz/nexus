@@ -57,6 +57,8 @@ mod auto_retry;
 pub use auto_retry::AUTO_RETRIES;
 mod bot_plan;
 pub mod codex_sign_in;
+mod delete_check;
+pub use delete_check::{Deleted, Unchecked};
 pub mod files;
 pub mod gateway;
 pub mod history;
@@ -131,6 +133,9 @@ pub const ASLEEP: &str = "Asleep";
 /// The step a wake says while the provider boots the machine again (`cloud:progress`'s detail): the app titles it as a
 /// wake, not as a new machine.
 pub const WAKING: &str = "Waking the machine";
+
+/// The step a wake says while the machine still goes to sleep: it can wake only after that.
+pub const STOPPING: &str = "Waiting for it to finish going to sleep";
 
 /// The step a start says while it waits out an error that heals (a 502, a sandbox still starting, a lost network).
 pub const RECONNECTING: &str = "Reconnecting";
@@ -502,7 +507,7 @@ pub trait CloudEnv: Send + Sync + 'static {
     /// A connect's last step: nexus-host installed, started and reached through `installer` (a server's
     /// [`SshLink`]). A test answers a host in memory.
     fn open_host(&self, installer: Installer) -> BoxFuture<'static, Result<Opened, String>> {
-        Box::pin(async move { SshLink { installer }.open().await })
+        Box::pin(async move { SshLink::new(installer).open().await })
     }
 }
 
@@ -1437,24 +1442,43 @@ impl Cloud {
         Ok(())
     }
 
-    /// Deletes it through Gateway and forgets it here (the other devices forget it on their next sync). Unless `force`, first lists the worktrees on it holding commits
-    /// that are on no remote, and deletes nothing when there are any. A machine that never ran (queued, or still being
-    /// made) holds no work, so it is not woken to be checked.
-    pub async fn delete(&self, id: &str, force: bool) -> Result<Vec<String>, String> {
+    /// Deletes it through Gateway and forgets it here (the other devices forget it on their next sync). Unless `force`,
+    /// first lists the worktrees on it holding commits that are on no remote, and deletes nothing when there are any.
+    /// The check never wakes the machine: one that does not run now, or does not answer in time, is deleted only when
+    /// forced ([`Deleted::Unchecked`]). A machine that never ran (queued, or still being made) holds no work.
+    /// A session that Gateway started (`cs_…`) stops with its machine, so it is not left starting.
+    pub async fn delete(&self, id: &str, force: bool) -> Result<Deleted, String> {
+        self.delete_with(id, false, force).await
+    }
+
+    /// Deletes the session of machine `id` with everything stored of it: its machine, its record, its side chats and
+    /// its files. It asks what [`Cloud::delete`] asks. A machine whose session Gateway did not start has only itself to
+    /// delete. A Gateway that cannot delete a session yet deletes the machine and stops the session.
+    pub async fn delete_session(&self, id: &str, force: bool) -> Result<Deleted, String> {
+        self.delete_with(id, true, force).await
+    }
+
+    async fn delete_with(&self, id: &str, whole_session: bool, force: bool) -> Result<Deleted, String> {
         let inner = &self.inner;
         let owner = inner.owner()?;
         let machine = inner.cloud_setting(id)?;
-        let unchecked = matches!(
-            machine.state,
-            CloudState::Gone | CloudState::Failed | CloudState::Queued | CloudState::Creating
-        );
-        if !force && !unchecked {
-            let unpushed = self
-                .unpushed(owner, id)
-                .await
-                .map_err(|error| format!("Could not check the machine for unpushed work: {error}"))?;
-            if !unpushed.is_empty() {
-                return Ok(unpushed);
+        let session = machine.session_id.clone().filter(|session| session.starts_with("cs_"));
+        let reached = inner
+            .live_get(id)
+            .is_some_and(|live| live.reached() && !live.asleep.load(Ordering::SeqCst));
+        match delete_check::check_by(machine.state, force, reached) {
+            delete_check::CheckBy::Skip => {}
+            delete_check::CheckBy::Confirm => return Ok(Deleted::Unchecked(Unchecked::NotRunning)),
+            delete_check::CheckBy::Ask => {
+                match tokio::time::timeout(delete_check::CHECK_WAIT, self.unpushed(owner, id)).await {
+                    Ok(Ok(unpushed)) if unpushed.is_empty() => {}
+                    Ok(Ok(unpushed)) => return Ok(Deleted::Unpushed(unpushed)),
+                    Ok(Err(error)) => {
+                        eprintln!("nexus-cloud: delete {id}: could not check for unpushed work: {error}");
+                        return Ok(Deleted::Unchecked(Unchecked::NoAnswer));
+                    }
+                    Err(_) => return Ok(Deleted::Unchecked(Unchecked::NoAnswer)),
+                }
             }
         }
         let (live, was_asleep) = inner
@@ -1469,7 +1493,23 @@ impl Cloud {
                 (live, was_asleep)
             })
             .ok_or_else(|| CHANGED.to_string())?;
-        let deleted = async { inner.provider(owner)?.delete(id).await.map_err(String::from) }.await;
+        let deleted = async {
+            let provider = inner.provider(owner)?;
+            if whole_session
+                && let Some(session) = &session
+                && provider.gateway()?.delete_session(session).await?
+            {
+                return Ok(());
+            }
+            provider.delete(id).await?;
+            if let Some(session) = &session
+                && let Err(error) = provider.gateway()?.stop_session(session).await
+            {
+                eprintln!("nexus-cloud: stop {session}: {error}");
+            }
+            Ok::<_, String>(())
+        }
+        .await;
         if let Err(error) = deleted {
             inner.while_owner(owner, || {
                 if !was_asleep {
@@ -1492,7 +1532,7 @@ impl Cloud {
                 inner
                     .env
                     .emit("cloud:state", json!({ "machine": id, "cloud": CloudInfo::from(&gone) }));
-                Ok(Vec::new())
+                Ok(Deleted::Gone)
             })
             .ok_or_else(|| CHANGED.to_string())?
     }
@@ -2614,6 +2654,7 @@ impl Inner {
     /// A step failed: said on `cloud:progress`, kept for a call waiting on it.
     fn fail(&self, id: &str, step: CloudStep, failure: impl Into<Failure>) -> String {
         let Failure { message, code } = failure.into();
+        let lasts = code.as_deref().is_some_and(crate::lasts);
         self.say(CloudProgress {
             machine: id.to_string(),
             step,
@@ -2625,6 +2666,10 @@ impl Inner {
         });
         if let Some(live) = self.live_get(id) {
             live.set_failed(Some(message.clone()));
+            // A spent budget or a used-up limit stands until the person acts: no call wakes the machine again.
+            if lasts {
+                live.retries.spend();
+            }
         }
         message
     }
@@ -2932,6 +2977,16 @@ impl Inner {
         }
     }
 
+    /// `steps` once Gateway answered with the machine's state. The app can close while a machine starts, and the state it
+    /// saved then still says so at the next launch: a machine that runs, with no wake or create under way, is only
+    /// reconnected to.
+    fn steps_for(steps: Steps, live: &Live, state: &ProviderState) -> Steps {
+        match steps {
+            Steps::Start if *state == ProviderState::Ready && !live.waking() => Steps::Quiet,
+            other => other,
+        }
+    }
+
     /// Says a step of a connect, unless the connect is a reconnect to a running machine ([`Steps::Quiet`]).
     fn step(&self, steps: Steps, id: &str, step: CloudStep, detail: &str) {
         if steps != Steps::Quiet {
@@ -2957,6 +3012,10 @@ impl Inner {
                 return;
             };
             match progress {
+                Progress::Stopping => {
+                    inner.step(Steps::Wake, &machine_id, CloudStep::Start, STOPPING);
+                    inner.set_state(&machine_id, CloudState::Stopping, None, None);
+                }
                 Progress::Waking => {
                     inner.step(Steps::Wake, &machine_id, CloudStep::Start, WAKING);
                     inner.set_state(&machine_id, CloudState::Starting, None, None);
@@ -3002,6 +3061,7 @@ impl Inner {
         }
         self.still(owner)?;
         self.check_state(owner, id, live, &machine.machine())?;
+        let steps = Self::steps_for(steps, live, &machine.machine().state);
         let mut online = machine.host_online == Some(true) && machine.state == "ready";
         if machine.state != "ready" {
             let progress = self.progress_of(owner, id, steps);
@@ -3145,6 +3205,7 @@ impl Inner {
         let machine = found.machine();
         self.still(owner)?;
         self.check_state(owner, id, &live, &machine)?;
+        let steps = Self::steps_for(steps, &live, &machine.state);
         // A reconnect can outlive the local build. Stop before SSH and agent setup if its host is gone.
         let source = self.env.source();
         local_host::check(&source)

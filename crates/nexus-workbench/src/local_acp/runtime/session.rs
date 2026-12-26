@@ -8,7 +8,7 @@ use tokio::{
     time::{Instant, sleep_until, timeout_at},
 };
 
-use super::{Approvals, Control, Decision, LocalEvent, LocalProcess, StartLocal, group::Group};
+use super::{Approvals, Control, Decision, LocalEvent, LocalProcess, Shown, StartLocal, Waits, group::Group};
 use crate::{
     Result, Workbench, acp,
     acp_profile::Profiles,
@@ -35,7 +35,7 @@ const OUTPUT_BURST: usize = 16;
 
 enum Input {
     Decision(Decision),
-    Prompt(String),
+    Prompt(Waits),
 }
 
 pub(super) async fn launch(
@@ -69,7 +69,7 @@ pub(super) async fn launch(
             let mark = run_mark::RunMark::new();
             spec.env.insert(run_mark::RUN_VAR.into(), mark.to_string());
             let protected =
-                agent_sandbox::wrapped(&spec, SessionAgent::Acp, run.id()).map_err(|error| error.to_string())?;
+                agent_sandbox::wrapped(&spec, SessionAgent::Acp, Some(run.id())).map_err(|error| error.to_string())?;
             let mut driver = local_driver(start, cwd)?;
 
             let (child, mut state) = start.profile.while_approved(|| {
@@ -85,9 +85,12 @@ pub(super) async fn launch(
             let (ended, done) = watch::channel(None);
             let (output, events) = broadcast::channel(128);
             let approvals = Arc::new(Approvals::default());
+            let shown = Arc::new(Shown::default());
             let group = Group::new(&child);
             let control = Control {
+                session: id.clone(),
                 prompts,
+                shown: shown.clone(),
                 decisions,
                 approvals: approvals.clone(),
                 memory: memory.clone(),
@@ -114,7 +117,7 @@ pub(super) async fn launch(
                 if let Some(access) = memory {
                     access.attach(&wb, &mut driver).await;
                 }
-                let turns = Turns::new(&wb, &run, &output, &approvals);
+                let turns = Turns::new(&wb, &run, &output, &approvals, &shown);
                 let result = Session { driver, turns }
                     .run(
                         (child, group),
@@ -166,7 +169,7 @@ impl Session<'_> {
         mut self,
         (mut child, group): (Child, Group),
         mark: run_mark::RunMark,
-        mut prompts: mpsc::Receiver<String>,
+        mut prompts: mpsc::Receiver<Waits>,
         mut decisions: mpsc::Receiver<Decision>,
         mut stopping: watch::Receiver<bool>,
         mut interrupting: watch::Receiver<()>,
@@ -353,8 +356,12 @@ impl Session<'_> {
                                 return Ok(());
                             }
                         }
-                        Input::Prompt(text) => {
-                            self.turns.begin(&text)?;
+                        Input::Prompt(Waits { turn, text }) => {
+                            self.turns.begin(turn.clone(), &text)?;
+                            if self.turns.is_stopped(&turn) {
+                                self.turns.complete(None, true)?;
+                                continue;
+                            }
                             let out = self.driver.say(Say::User { text, images: Vec::new() });
                             if self.apply(out, &mut stdin).await? {
                                 return Err("The local ACP agent closed the session.".into());
@@ -482,7 +489,7 @@ impl Session<'_> {
             Out::Init { native_id, model, .. } => self.turns.bind(native_id, model)?,
             Out::Event(event) => self.turns.event(event)?,
             Out::Delta { id, text, parent } if self.turns.active.is_some() => {
-                self.turns.emit(LocalEvent::Delta { id, text, parent })
+                self.turns.streams(id, text, parent);
             }
             Out::Result { error, interrupted, .. } => self.turns.complete(error, interrupted)?,
             Out::Cancelled { request_id } => self.turns.expire(request_id)?,

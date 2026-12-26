@@ -1,9 +1,11 @@
-//! Deletes Gateway's copy of a session the person deleted here. Sessions stay on this computer now, but an earlier
-//! version stored copies in Gateway. This sends each waiting deletion ([`crate::store::deleted_copies`]) at start and
-//! after a delete, then forgets it. It uploads nothing and needs no key: the person's sign-in alone asks.
+//! Deletes Gateway's copy of a session the person deleted here, while session sync is off: with it on, its own worker
+//! does. A copy can be there from when sync was on. This sends each waiting deletion
+//! ([`crate::store::deleted_copies`]) at start and after a delete, then forgets it. It uploads nothing and needs no
+//! key: the person's sign-in alone asks.
 //!
 //! To send only the person's own, it learns whose each sign-in is, once per sign-in. `linked::messages` reads that too:
-//! a stopped session stays reachable after the same person signs in again.
+//! a stopped session stays reachable after the same person signs in again. [`crate::work_owner`] reads it too: a person's
+//! own work goes on after they sign in again.
 
 use std::time::Duration;
 
@@ -120,11 +122,16 @@ impl Workbench {
             return Ok(None);
         };
         let identity = crate::session_choice::sign_in_identity(token);
-        if let Some(known) = self.reader().sign_in_person(&identity)? {
-            return Ok(known);
-        }
-        let person = person(client).await?;
-        self.store().set_sign_in_person(&identity, person.as_deref())?;
+        let known = self.reader().sign_in_person(&identity)?;
+        let person = match known {
+            Some(known) => known,
+            None => {
+                let person = person(client).await?;
+                self.store().set_sign_in_person(&identity, person.as_deref())?;
+                person
+            }
+        };
+        self.person_named(&identity);
         Ok(person)
     }
 
@@ -139,6 +146,10 @@ impl Workbench {
         let Ok(person) = self.sign_in_person(&client).await else {
             return Left::Waiting;
         };
+        // Session sync sends them itself, with its own checks, while it runs.
+        if self.inner.host.session_sync().is_some() {
+            return Left::Nothing;
+        }
         let waiting = match self.store().deleted_copies(&scope) {
             Ok(waiting) if waiting.is_empty() => return Left::Nothing,
             Ok(waiting) => waiting,

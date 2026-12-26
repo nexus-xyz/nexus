@@ -2,7 +2,7 @@
 //! queue until this app asks for it (`POST /v1/bots/plan/claim`). Gateway then starts the run's machine, and the app
 //! gives that machine the sign-in at its connect, as it does for every cloud machine.
 //!
-//! The app asks on each poll, and at once when a chat wants a run to start ([`Cloud::claim_bot_runs`]). It says which
+//! The app asks on each poll; opening a bot's chat never asks ([`Cloud::claim_bot_runs`]). It says which
 //! agents it has a sign-in for, never the sign-in. A bot runs on one of this computer's Claude logins, as a session
 //! does (issue #1816): the login the person pinned for it ([`Cloud::set_bot_login`]), else the one new sessions start
 //! on. With "Switch accounts automatically" on, a run takes the ready login with the most left. A login runs here

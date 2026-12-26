@@ -9,7 +9,7 @@ marks), with the full text of each license, is in apps/desktop/THIRD_PARTY_NOTIC
 This product includes software developed by others. Each item below keeps its own license.
 The Apache-2.0 items require their attribution notices to travel with every copy, so this file stays.
 
-Patched copies of GPUI (vendor/gpui-pre, gpui-pre-apple, gpui-pre-linux, gpui-pre-macos, gpui-pre-wgpu, gpui-pre-windows)
+Patched copies of GPUI (vendor/gpui and the vendor/gpui_* folders)
   Copyright 2022-2025 Zed Industries, Inc.
   Licensed under the Apache License, Version 2.0.
   Our changes are marked with comments that start with "Nexus" and are described in vendor/README.md.
@@ -47,13 +47,13 @@ Selectable message text adapted from GPUI Base 0.9 (apps/desktop/src/workspace/m
   in the Apache-2.0 entry for gpui-base 0.9.0. Modified by Nexus Laboratories, Inc.
 
 Backdrop blur code ported from zui
-  New files: vendor/gpui-pre/src/backdrop_blur.rs, vendor/gpui-pre-wgpu/src/wgpu_backdrop.rs,
-  vendor/gpui-pre-windows/src/directx_renderer/backdrop.rs,
-  vendor/gpui-pre-windows/src/directx_renderer/backdrop_tests.rs.
-  Ported parts, marked by comments that name zui: vendor/gpui-pre/src/scene.rs, vendor/gpui-pre/src/window.rs,
-  vendor/gpui-pre-apple/build.rs, vendor/gpui-pre-apple/src/metal_renderer.rs, vendor/gpui-pre-apple/src/shaders.metal,
-  vendor/gpui-pre-wgpu/src/wgpu_renderer.rs, vendor/gpui-pre-wgpu/src/shaders.wgsl,
-  vendor/gpui-pre-windows/src/directx_renderer.rs, vendor/gpui-pre-windows/src/shaders.hlsl.
+  New files: vendor/gpui/src/backdrop_blur.rs, vendor/gpui_renderer_wgpu/src/wgpu_backdrop.rs,
+  vendor/gpui_renderer_d3d11/src/directx_renderer/backdrop.rs,
+  vendor/gpui_renderer_d3d11/src/directx_renderer/backdrop_tests.rs.
+  Ported parts, marked by comments that name zui: vendor/gpui/src/scene.rs, vendor/gpui/src/window.rs,
+  vendor/gpui_platform_apple/build.rs, vendor/gpui_platform_apple/src/metal_renderer.rs, vendor/gpui_platform_apple/src/shaders.metal,
+  vendor/gpui_renderer_wgpu/src/wgpu_renderer.rs, vendor/gpui_renderer_wgpu/src/shaders.wgsl,
+  vendor/gpui_renderer_d3d11/src/directx_renderer.rs, vendor/gpui_renderer_d3d11/src/shaders.hlsl.
   https://github.com/zeronsh/zui
   Copyright 2022 - 2025 Zed Industries, Inc.
   Licensed under the Apache License, Version 2.0. The license text is in apps/desktop/licenses/third-party/zui-LICENSE-APACHE.
@@ -95,10 +95,12 @@ Other companies' marks (apps/desktop/assets/connectors, apps/desktop/assets/mark
     Used under https://posthog.com/handbook/company/brand-assets
   OpenCode logo (apps/desktop/assets/marks/opencode-light.svg, opencode-dark.svg)
     A trademark of Anomaly. The drawings are the official light and dark logos from OpenCode's brand kit, unaltered.
+    The phone app draws the same paths and colours (apps/mobile/src/agent-marks.ts).
     Drawn as OpenCode's brand page asks: https://opencode.ai/brand
     The logo names the agent. Its use here does not mean Anomaly sponsors or endorses this product.
   Grok logomark and SpaceXAI symbol (apps/desktop/assets/marks/grok-on-light.svg,
     grok-on-dark.svg, spacexai-on-light.svg, spacexai-on-dark.svg)
+    The phone app draws the Grok logomark's same paths and colours (apps/mobile/src/agent-marks.ts).
     Trademarks of SpaceX Super Intelligence LLC, the developer of Grok.
     The drawings are the official files from its brand kit, unaltered.
     The Grok logomark names the Grok agent.

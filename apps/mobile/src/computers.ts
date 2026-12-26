@@ -15,7 +15,6 @@ import { computersNotFound } from "./computer-reasons";
 import { computerIssue, type ComputerIssue } from "./computer-status";
 import { failureCause, PairingError, type FailureCause } from "./connection-errors";
 import { pendingApprovals, type PendingApproval } from "./pending-approvals";
-import { COMPUTER_SESSIONS_ON_PHONE } from "./phone-sessions";
 import { connectionSignal, RECONNECT_MS } from "./reconnect";
 import { forgetDevices, keepComputers, readDevices, verifiedComputer } from "./remote-cache";
 import { shownError } from "./shown-error";
@@ -142,8 +141,7 @@ export function useComputers({ poll = false }: { poll?: boolean } = {}) {
   // Gateway offers to trust every device the person signs in on, and this phone keeps approvals until they opt in here.
   const [waits, setWaits] = useState(false);
   const refresh = useCallback(async () => {
-    // Nothing to read while the phone shows no computer sessions (`phone-sessions.ts`): no computer, no error.
-    if (!COMPUTER_SESSIONS_ON_PHONE || !gateway || reading.current === owner) return;
+    if (!gateway || reading.current === owner) return;
     reading.current = owner;
     try {
       const account = await computerAccount(core, gateway).catch((e: unknown) => {

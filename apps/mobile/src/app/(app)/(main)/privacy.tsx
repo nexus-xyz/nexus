@@ -112,7 +112,7 @@ export default function Privacy() {
           />
         ) : null}
       </Section>
-      {remoteControl.available ? (
+      {remoteControl.endToEnd ? null : (
         <Section footer="Show and control your computers' sessions from this phone. Off stays signed in.">
           <Row
             icon="computer"
@@ -121,7 +121,7 @@ export default function Privacy() {
             accessory={<Switch value={remoteControl.on} onValueChange={remoteControl.set} accessibilityLabel="Remote control" />}
           />
         </Section>
-      ) : null}
+      )}
       <Section footer="People and content you hid on this phone. Unhide them there.">
         <Row
           icon="shield"

@@ -21,7 +21,7 @@ use super::new_code::CodeForm;
 use crate::cloud::{CloudRepo, CloudStart};
 use crate::code::CodeProject;
 use crate::models::projects_mode::ProjectsMode;
-use crate::project_groups::Groups;
+use crate::project_groups::{Groups, RunAt};
 
 /// The Gateway project a new session is in.
 #[derive(Debug, Clone, PartialEq)]
@@ -40,6 +40,15 @@ pub(super) struct InProject {
 pub(super) enum RunDefault {
     Cloud,
     Here(Why),
+}
+
+/// Where the session goes to follow its project's default.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Follow {
+    Cloud,
+    Here,
+    /// The project's copy on the server with this id, else its set-up there.
+    Server(String),
 }
 
 /// Why it runs on this computer.
@@ -128,13 +137,30 @@ impl CloudUi {
 
     /// Where the session goes to follow its project's default, while nobody picked: the project and whether it is the
     /// cloud. None when it is there already.
-    pub(super) fn default_move(&self, mode: &ProjectsMode, groups: &Groups) -> Option<(InProject, bool)> {
+    /// `at` is the server of the folder the session is in, while it is not on Cloud.
+    pub(super) fn default_move(
+        &self,
+        mode: &ProjectsMode,
+        groups: &Groups,
+        at: Option<&str>,
+    ) -> Option<(InProject, Follow)> {
         if self.run_picked {
             return None;
         }
         let project = self.project.clone()?;
-        let cloud = self.run_default(&project, mode, groups) == RunDefault::Cloud && project.repo.is_some();
-        (cloud != self.on).then_some((project, cloud))
+        let follow = match self.run_default(&project, mode, groups) {
+            RunDefault::Cloud if project.repo.is_some() => Follow::Cloud,
+            RunDefault::Here(Why::Kept) => groups
+                .run_server(&project.id)
+                .map_or(Follow::Here, |server| Follow::Server(server.to_string())),
+            _ => Follow::Here,
+        };
+        let there = match &follow {
+            Follow::Cloud => self.on,
+            Follow::Here => !self.on,
+            Follow::Server(server) => !self.on && at == Some(server.as_str()),
+        };
+        (!there).then_some((project, follow))
     }
 
     /// The session goes to the cloud on its project's default: on `here`, the folder's own repository, when it is the
@@ -147,21 +173,30 @@ impl CloudUi {
         self.missing = None;
     }
 
-    /// Whether the new session starts from the project (`POST /v1/sessions`): Cloud is picked, in a Gateway project
-    /// whose default is the cloud, on one of its repositories. Another repository picked from the menu starts from
-    /// that repository alone, as before.
-    pub(super) fn project_start(&self, mode: &ProjectsMode, groups: &Groups) -> Option<InProject> {
+    /// The Gateway project a cloud start names (`POST /v1/sessions` with `projectId`), so its machine knows its project
+    /// (its setup, its folder, its shared memory). On Cloud, with a repository picked: the project New session is in,
+    /// when the repository is one of its own; else the one shown Gateway project that lists the repository (`owner`,
+    /// None when none or several do). So a start from the repository picker, or one sent again after a restart or an
+    /// approval, still names its project. Another repository starts from that repository alone, as before.
+    pub(super) fn start_project(&self, owner: impl FnOnce(&str) -> Option<InProject>) -> Option<InProject> {
+        if !self.on {
+            return None;
+        }
+        let picked = self.repo.as_ref().and_then(super::repo_groups::cloud_repo_key)?;
+        match self.project.as_ref().filter(|project| project.keys.contains(&picked)) {
+            Some(project) => Some(project.clone()),
+            None => owner(&picked),
+        }
+    }
+
+    /// The machine chip while the session follows the project's cloud default (board N-READY-B): Cloud, in a Gateway
+    /// project whose default is the cloud, on one of its repositories, with no pick.
+    pub(super) fn default_chip(&self, mode: &ProjectsMode, groups: &Groups) -> Option<SharedString> {
         let project = self.project.as_ref()?;
         let picked = self.repo.as_ref().and_then(super::repo_groups::cloud_repo_key);
         let in_project = picked.is_some_and(|key| project.keys.contains(&key));
-        (self.on && in_project && self.run_default(project, mode, groups) == RunDefault::Cloud).then(|| project.clone())
-    }
-
-    /// The machine chip while the session follows the project's cloud default (board N-READY-B).
-    pub(super) fn default_chip(&self, mode: &ProjectsMode, groups: &Groups) -> Option<SharedString> {
-        self.project_start(mode, groups)
-            .filter(|_| !self.run_picked)
-            .map(|project| chip_label(&project).into())
+        let follows = self.on && in_project && self.run_default(project, mode, groups) == RunDefault::Cloud;
+        (follows && !self.run_picked).then(|| chip_label(project).into())
     }
 
     /// What Runs on shows of the project's default: the place it picks, which carries the "Default" tag, and why it
@@ -175,23 +210,26 @@ impl CloudUi {
         let project = self.project.as_ref()?;
         Some(match self.run_default(project, mode, groups) {
             RunDefault::Cloud => (Some(DefaultPlace::Cloud), None),
-            RunDefault::Here(Why::Kept) => (Some(DefaultPlace::Here), None),
+            RunDefault::Here(Why::Kept) => match groups.run_server(&project.id) {
+                Some(server) => (Some(DefaultPlace::Server(server.to_string())), None),
+                None => (Some(DefaultPlace::Here), None),
+            },
             RunDefault::Here(why @ Why::Offline) => (None, Some(why)),
             RunDefault::Here(Why::CloudOff) => (None, None),
         })
     }
 
-    /// The person picked where the new session runs in Runs on: in the cloud, or not. A pick away from a cloud default
-    /// is kept for the project on this computer; the cloud clears it. Whether the groups changed, to save them.
-    pub(super) fn pick_run(&mut self, cloud: bool, mode: &ProjectsMode, groups: &mut Groups) -> bool {
+    /// The person picked where the new session runs in Runs on. A pick away from a cloud default (this computer or a
+    /// server) is kept for the project on this computer; the cloud clears it. Whether the groups changed, to save them.
+    pub(super) fn pick_run(&mut self, at: RunAt, mode: &ProjectsMode, groups: &mut Groups) -> bool {
         self.run_picked = true;
         let Some(project) = &self.project else {
             return false;
         };
-        if cloud {
-            groups.set_runs_here(&project.id, false)
+        if at == RunAt::Cloud {
+            groups.set_run_at(&project.id, RunAt::Cloud)
         } else {
-            self.run_default(project, mode, groups) == RunDefault::Cloud && groups.set_runs_here(&project.id, true)
+            self.run_default(project, mode, groups) == RunDefault::Cloud && groups.set_run_at(&project.id, at)
         }
     }
 

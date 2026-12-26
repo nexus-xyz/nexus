@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 
 use super::to_bots::agent_id;
 use crate::event::{Effort, PermissionMode, SessionAgent, TurnStatus, Via, WbEvent};
+use crate::project_links::ProjectLink;
 use crate::{NewThread, NewWorktree, Workbench};
 
 /// The most runs one tick claims.
@@ -28,6 +29,20 @@ const MAX_OUTCOME: usize = 1000;
 const MAX_REPLY: usize = 8000;
 /// The marker the run's prompt asks the agent to end with.
 const OUTCOME: &str = "OUTCOME:";
+
+/// Claude Code's id as sessions name it, which a bot may carry instead of [`agent_id`]'s `claude-code`.
+const CLAUDE_SESSIONS_ID: &str = "claude";
+
+/// Why a run with no project in its trigger does not start, and what the person does about it. Gateway shows the line
+/// as the run's outcome in the bot's chat.
+pub const NO_PROJECT: &str = "This bot works in no project, so this run has no folder to work in on this computer. \
+     Pick a project in the bot's Works in, then run it again.";
+/// See [`NO_PROJECT`].
+pub const PROJECT_NOT_HERE: &str = "None of this bot's projects has a folder on this computer. Open one of them in \
+     Nexus, or link its folder to the project, then run the bot again.";
+/// See [`NO_PROJECT`].
+pub const PROJECT_UNCLEAR: &str = "This bot's projects have more than one folder on this computer, so this run cannot \
+     tell which to work in. Keep one project in the bot's Works in, or link one folder to it, then run the bot again.";
 
 /// `POST`: claim the oldest queued run of the caller's local bots. 204 when none waits.
 pub const CLAIM: &str = "/v1/bots/local/claim";
@@ -100,34 +115,87 @@ pub fn next_step(run: &HeldRun, turn: Option<(bool, Option<String>)>, live: bool
     }
 }
 
-/// The agent Gateway names `id` by, the inverse of [`agent_id`].
-pub fn agent_of(id: &str) -> Option<SessionAgent> {
-    let agents = [
-        SessionAgent::Claude,
-        SessionAgent::Codex,
-        SessionAgent::Nexus,
-        SessionAgent::Antigravity,
-        #[cfg(feature = "opencode")]
-        SessionAgent::Opencode,
-        #[cfg(feature = "grok")]
-        SessionAgent::Grok,
-    ];
-    agents.into_iter().find(|agent| agent_id(*agent) == Some(id))
+/// The session creation id of attempt `attempt` of run `run_id`: a UUID, as [`crate::creation_thread_id`] needs, the
+/// same for the same run and attempt, so a run is never started twice.
+pub fn run_request_id(run_id: &str, attempt: u64) -> String {
+    uuid::Uuid::new_v5(
+        &uuid::Uuid::NAMESPACE_OID,
+        format!("nexus-bot-run:{run_id}:{attempt}").as_bytes(),
+    )
+    .to_string()
 }
 
-/// The session a claimed run starts, from the claim (`bot`, `trigger`, `prompt`); an error names what is missing.
-pub fn new_thread(claim: &Value, orchestration: bool) -> std::result::Result<NewThread, String> {
-    let bot = &claim["bot"];
-    let workbench = &claim["trigger"]["filter"]["workbench"];
-    let project_id = workbench["projectId"]
-        .as_str()
+/// The agent Gateway names `id` by, the inverse of [`agent_id`]. Claude Code has two names: the registry's
+/// `claude-code`, and the sessions' `claude` that the New bot page and Gateway's Nexus bot write. Gateway takes both as
+/// one agent (its `same_agent`), so both run here.
+pub fn agent_of(id: &str) -> Option<SessionAgent> {
+    if id == CLAUDE_SESSIONS_ID {
+        return Some(SessionAgent::Claude);
+    }
+    SessionAgent::ALL.into_iter().find(|agent| agent_id(*agent) == Some(id))
+}
+
+fn claim_mode(agent: SessionAgent, mode: &Value) -> Result<PermissionMode, String> {
+    if mode.is_null() {
+        return crate::start_resolver::rules::unchosen_mode(agent);
+    }
+    serde_json::from_value(mode.clone()).map_err(|_| "the run's trigger names an unreadable permission mode".into())
+}
+
+/// The Gateway projects bot `claim["bot"]` works in (its Works in).
+pub fn bot_projects(claim: &Value) -> Vec<String> {
+    let projects = claim["bot"]["projects"].as_array().into_iter().flatten();
+    projects
+        .filter_map(Value::as_str)
         .filter(|id| !id.is_empty())
-        .ok_or("the run's trigger names no Workbench project")?
-        .to_string();
+        .map(str::to_string)
+        .collect()
+}
+
+/// The project on this computer a run works in when its trigger names none (a person's message, Run now): the one
+/// folder linked to the bot's projects. `links` are the links to [`bot_projects`] whose folder is here. A folder the
+/// person put in a project (a manual link) wins over one that only shares its repository. An error says why none is
+/// picked and what to do ([`NO_PROJECT`]).
+pub fn bot_project(claim: &Value, links: &[ProjectLink]) -> std::result::Result<String, String> {
+    let projects = bot_projects(claim);
+    if projects.is_empty() {
+        return Err(NO_PROJECT.into());
+    }
+    let folders = |manual: bool| {
+        let mut folders: Vec<&str> = links
+            .iter()
+            .filter(|link| link.manual == manual && projects.contains(&link.gateway_project_id))
+            .map(|link| link.local_project_id.as_str())
+            .collect();
+        folders.sort_unstable();
+        folders.dedup();
+        folders
+    };
+    let picked = folders(true);
+    let folders = if picked.is_empty() { folders(false) } else { picked };
+    match folders.as_slice() {
+        [] => Err(PROJECT_NOT_HERE.into()),
+        [one] => Ok(one.to_string()),
+        _ => Err(PROJECT_UNCLEAR.into()),
+    }
+}
+
+/// The session a claimed run starts, from the claim (`bot`, `trigger`, `prompt`); an error names what is missing. The
+/// project is the trigger's, else the bot's here ([`bot_project`], from `links`).
+pub fn new_thread(claim: &Value, orchestration: bool, links: &[ProjectLink]) -> std::result::Result<NewThread, String> {
+    let bot = &claim["bot"];
     let agent_name = bot["agent"].as_str().unwrap_or_default();
+    #[cfg(feature = "muse")]
+    if agent_name == SessionAgent::Muse.as_str() {
+        return Err(super::to_bots::MUSE_BOT_REFUSAL.into());
+    }
+    let workbench = &claim["trigger"]["filter"]["workbench"];
+    let project_id = match workbench["projectId"].as_str().filter(|id| !id.is_empty()) {
+        Some(id) => id.to_string(),
+        None => bot_project(claim, links)?,
+    };
     let agent = agent_of(agent_name).ok_or_else(|| format!("this app does not run the agent {agent_name:?}"))?;
-    let permission_mode: PermissionMode =
-        serde_json::from_value(workbench["permissionMode"].clone()).unwrap_or(PermissionMode::Default);
+    let permission_mode = claim_mode(agent, &workbench["permissionMode"])?;
     let effort: Option<Effort> = serde_json::from_value(workbench["effort"].clone()).unwrap_or(None);
     let via: Via = serde_json::from_value(workbench["via"].clone()).unwrap_or(match bot["pays"].as_str() {
         Some("plan") => Via::Subscription,
@@ -144,10 +212,11 @@ pub fn new_thread(claim: &Value, orchestration: bool) -> std::result::Result<New
         provider: None,
         text: claim["prompt"].as_str().unwrap_or_default().to_string(),
         images: vec![],
-        worktree: workbench["worktree"]
-            .as_bool()
-            .unwrap_or(false)
-            .then(NewWorktree::default),
+        // In a folder of repositories, the one a moved schedule names (`repo`), as its own runs take it.
+        worktree: workbench["worktree"].as_bool().unwrap_or(false).then(|| NewWorktree {
+            repo: workbench["repo"].as_str().map(str::to_string),
+            ..NewWorktree::default()
+        }),
         parent: None,
         orchestration,
         fast: false,
@@ -291,6 +360,27 @@ impl Workbench {
         }
     }
 
+    /// The links to the claimed bot's projects on `gateway` whose folder is on this computer, for [`bot_project`]: the
+    /// project is open here and its folder still exists.
+    fn bot_project_links(&self, gateway: &nexus_client::Client, claim: &Value) -> Vec<ProjectLink> {
+        let projects = bot_projects(claim);
+        if projects.is_empty() {
+            return Vec::new();
+        }
+        let links = self.store().project_links_to(&gateway.options().base_url, &projects);
+        let links = links.unwrap_or_else(|error| {
+            eprintln!("nexus-workbench: local bots: project links: {error}");
+            Vec::new()
+        });
+        links
+            .into_iter()
+            .filter(|link| {
+                let project = self.project(&link.local_project_id);
+                project.is_ok_and(|project| std::path::Path::new(&project.path).is_dir())
+            })
+            .collect()
+    }
+
     /// Fails a held run with `why`, and stops holding it.
     async fn fail_local_run(&self, gateway: &nexus_client::Client, run: &HeldRun, why: &str) {
         eprintln!("nexus-workbench: local bot run {}: {why}", run.run_id);
@@ -301,7 +391,8 @@ impl Workbench {
 
     /// Starts a held run's session (module docs), saving how far it got at each step, so a restart picks it up.
     async fn start_local_run(&self, gateway: &nexus_client::Client, mut run: HeldRun) {
-        let new = match new_thread(&run.claim, self.config().subsessions) {
+        let links = self.bot_project_links(gateway, &run.claim);
+        let new = match new_thread(&run.claim, self.config().subsessions, &links) {
             Ok(new) => new,
             Err(why) => return self.fail_local_run(gateway, &run, &why).await,
         };
@@ -320,7 +411,7 @@ impl Workbench {
         run.began = true;
         self.hold_bot_run(&run);
         let attempt = run.claim["run"]["attempt"].as_u64().unwrap_or(1);
-        let request_id = format!("botrun:{}:{attempt}", run.run_id);
+        let request_id = run_request_id(&run.run_id, attempt);
         let thread = match self.create_thread_once(new, &request_id).await {
             Ok(thread) => thread,
             Err(why) => {
@@ -339,173 +430,5 @@ impl Workbench {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn claim(workbench: Value) -> Value {
-        json!({
-            "run": { "id": "brun_1", "attempt": 1 },
-            "token": "tok",
-            "bot": { "name": "Morning triage", "agent": "claude-code", "model": "opus", "pays": "plan" },
-            "trigger": { "filter": { "workbench": workbench } },
-            "prompt": "Triage the new issues",
-        })
-    }
-
-    #[test]
-    fn a_claim_starts_the_session_its_schedule_would() {
-        let new = new_thread(
-            &claim(json!({
-                "projectId": "p_1", "worktree": true, "permissionMode": "acceptEdits", "via": "subscription",
-            })),
-            false,
-        )
-        .expect("a session");
-        assert_eq!(new.project_id, "p_1");
-        assert_eq!(new.agent, SessionAgent::Claude);
-        assert_eq!(new.model.as_deref(), Some("opus"));
-        assert_eq!(new.permission_mode, PermissionMode::AcceptEdits);
-        assert_eq!(new.via, Via::Subscription);
-        assert!(new.worktree.is_some());
-        assert_eq!(new.text, "Triage the new issues");
-    }
-
-    #[test]
-    fn a_claim_without_a_project_or_with_an_unknown_agent_starts_nothing() {
-        assert!(new_thread(&claim(json!({})), false).is_err());
-        let mut odd = claim(json!({ "projectId": "p_1" }));
-        odd["bot"]["agent"] = json!("someone-else");
-        assert!(new_thread(&odd, false).is_err());
-        // No payment named: the bot's own.
-        let plain = new_thread(&claim(json!({ "projectId": "p_1" })), false).expect("a session");
-        assert_eq!(plain.via, Via::Subscription);
-        assert!(plain.worktree.is_none());
-    }
-
-    #[test]
-    fn agents_round_trip_through_gateway_names() {
-        for agent in [
-            SessionAgent::Claude,
-            SessionAgent::Codex,
-            SessionAgent::Nexus,
-            SessionAgent::Antigravity,
-        ] {
-            assert_eq!(agent_of(agent_id(agent).expect("built-in agent")), Some(agent));
-        }
-        assert_eq!(agent_of("nope"), None);
-    }
-
-    #[test]
-    fn the_first_turn_end_says_done_and_the_last_message() {
-        let text = |text: &str| WbEvent::Text {
-            id: "t".into(),
-            text: text.into(),
-            parent: None,
-        };
-        let end = |status| WbEvent::TurnEnd {
-            turn_id: "1".into(),
-            status,
-            cost_usd: None,
-            duration_ms: 1,
-            error: None,
-            cursor: None,
-        };
-        assert_eq!(first_turn(&[text("working")]), None);
-        assert_eq!(
-            first_turn(&[
-                text("a"),
-                text("done\nOUTCOME: all green"),
-                end(TurnStatus::Completed),
-                text("later")
-            ]),
-            Some((true, Some("done\nOUTCOME: all green".into())))
-        );
-        assert_eq!(first_turn(&[end(TurnStatus::Error)]), Some((false, None)));
-    }
-
-    #[test]
-    fn the_outcome_is_the_last_outcome_line_else_the_last_line() {
-        assert_eq!(outcome_of("did it\nOUTCOME: e2e green\n").as_deref(), Some("e2e green"));
-        assert_eq!(outcome_of("first\nlast line").as_deref(), Some("last line"));
-        assert_eq!(outcome_of("  \n "), None);
-    }
-
-    fn held(began: bool, thread_id: Option<&str>) -> HeldRun {
-        HeldRun {
-            run_id: "brun_1".into(),
-            token: "tok".into(),
-            lease_until_ms: 1_000,
-            claimed_at: 0,
-            began,
-            thread_id: thread_id.map(str::to_string),
-            claim: claim(json!({ "projectId": "p_1" })),
-        }
-    }
-
-    #[test]
-    fn a_held_run_picks_up_where_it_stood() {
-        // Its session's first turn ended: finished, done as the turn says, with the outcome line.
-        let ended = next_step(
-            &held(true, Some("t_1")),
-            Some((true, Some("did it\nOUTCOME: all green".into()))),
-            false,
-            500,
-        );
-        assert_eq!(
-            ended,
-            Step::Finish {
-                done: true,
-                outcome: Some("all green".into()),
-                reply: Some("did it\nOUTCOME: all green".into()),
-            }
-        );
-        // Its agent still runs: renewed.
-        assert_eq!(next_step(&held(true, Some("t_1")), None, true, 500), Step::Renew);
-        // Its agent is gone with the app it ran in: failed, saying why.
-        assert_eq!(
-            next_step(&held(true, Some("t_1")), None, false, 500),
-            Step::Finish {
-                done: false,
-                outcome: Some(AGENT_GONE.into()),
-                reply: None,
-            }
-        );
-        // The turn began but no session was saved: failed, never started twice.
-        assert_eq!(
-            next_step(&held(true, None), None, false, 500),
-            Step::Finish {
-                done: false,
-                outcome: Some(NEVER_STARTED.into()),
-                reply: None,
-            }
-        );
-        // Claimed, never begun: started now while the lease holds, else released to the queue.
-        assert_eq!(next_step(&held(false, None), None, false, 500), Step::Start);
-        assert_eq!(next_step(&held(false, None), None, false, 1_000), Step::Release);
-    }
-
-    #[test]
-    fn the_store_keeps_held_runs_across_a_restart() {
-        let store = crate::store::Store::in_memory().expect("store");
-        let mut first = held(false, None);
-        first.claimed_at = 2;
-        let mut second = held(true, Some("t_2"));
-        second.run_id = "brun_2".into();
-        second.claimed_at = 1;
-        store.save_held_bot_run("org", &first).expect("saves");
-        store.save_held_bot_run("org", &second).expect("saves");
-        let mut elsewhere = held(false, None);
-        elsewhere.run_id = "brun_3".into();
-        store.save_held_bot_run("other", &elsewhere).expect("saves");
-        // Oldest claim first, this scope only.
-        let runs = store.held_bot_runs("org").expect("reads");
-        assert_eq!(runs, [second.clone(), first.clone()]);
-        // A save replaces the run's row: a restart reads how far it got.
-        first.began = true;
-        first.thread_id = Some("t_1".into());
-        store.save_held_bot_run("org", &first).expect("saves");
-        assert_eq!(store.held_bot_runs("org").expect("reads"), [second, first.clone()]);
-        store.forget_held_bot_run("brun_2").expect("forgets");
-        assert_eq!(store.held_bot_runs("org").expect("reads"), [first]);
-    }
-}
+#[path = "local_bots_tests.rs"]
+mod tests;

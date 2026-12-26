@@ -8,7 +8,7 @@
 
 use std::path::Path;
 
-use crate::event::{PermissionMode, SessionAgent, ThreadStatus, ThreadSummary, Via, WbEvent};
+use crate::event::{Decision, PermissionMode, SessionAgent, ThreadStatus, ThreadSummary, Via, WbEvent};
 use crate::store::ThreadRecord;
 use crate::{Result, Workbench, now_ms};
 
@@ -44,7 +44,30 @@ impl Workbench {
             let owned = store
                 .sync_target(&found.id)?
                 .is_some_and(|target| target.identity == identity);
-            return Ok(owned.then_some(found));
+            if !owned {
+                return Ok(None);
+            }
+            // The run that asked these questions or permissions has ended.
+            let at = now_ms();
+            let expired: Vec<_> = store
+                .open_approvals(&found.id)?
+                .into_iter()
+                .map(|request_id| {
+                    (
+                        at,
+                        WbEvent::ApprovalResolved {
+                            request_id,
+                            decision: Decision::Expired,
+                            message: None,
+                        },
+                    )
+                })
+                .collect();
+            if !expired.is_empty() {
+                store.cli_events(&found.id, &expired)?;
+                self.cli_logged(&expired, true);
+            }
+            return Ok(Some(found));
         }
         let now = now_ms();
         let project = store.add_project(run.cwd, now)?;
@@ -131,7 +154,7 @@ impl Workbench {
             _ => None,
         });
         self.store().cli_append(thread, events, read_to, title.as_deref())?;
-        self.cli_logged(events);
+        self.cli_logged(events, false);
         Ok(())
     }
 
@@ -139,21 +162,21 @@ impl Workbench {
     /// and leaves the transcript's mark where it is.
     pub fn cli_events(&self, thread: &str, events: &[(i64, WbEvent)]) -> Result<()> {
         self.store().cli_events(thread, events)?;
-        // The person may be waiting for these: they go up at once, whatever the upload gap.
-        if !events.is_empty() {
+        self.cli_logged(events, true);
+        Ok(())
+    }
+
+    /// Wake the upload loop for new events. Live events bypass its minimum upload gap.
+    fn cli_logged(&self, events: &[(i64, WbEvent)], urgent: bool) {
+        if events.is_empty() {
+            return;
+        }
+        if urgent {
             self.inner
                 .session_sync_urgent
                 .store(true, std::sync::atomic::Ordering::SeqCst);
         }
-        self.cli_logged(events);
-        Ok(())
-    }
-
-    /// New events upload at once (`run_session_uploads`), not at the upload loop's next tick.
-    fn cli_logged(&self, events: &[(i64, WbEvent)]) {
-        if !events.is_empty() {
-            self.inner.session_sync_wake.notify_one();
-        }
+        self.inner.session_sync_wake.notify_one();
     }
 
     /// How many logged events Gateway has not confirmed yet, for the person signed in now: what a closing run reports

@@ -87,6 +87,11 @@ impl Paths {
         self.dir.join("memory-queue.json")
     }
 
+    /// On a cloud machine only: which app holds each session ([`crate::session_apps`]).
+    pub fn session_apps(&self) -> PathBuf {
+        self.dir.join("session-apps.json")
+    }
+
     /// On a cloud machine only: where its own setup at boot stands (nexus-workbench `cloud_setup`).
     pub fn setup(&self) -> PathBuf {
         self.dir.join("setup.json")
@@ -126,6 +131,11 @@ impl Paths {
 
     pub fn lock(&self) -> PathBuf {
         self.run().join("host.lock")
+    }
+
+    /// On the app's own service only: whose its own sign-in is, as Gateway last said ([`crate::own_account`]).
+    pub fn own_org(&self) -> PathBuf {
+        self.dir.join("own-org.json")
     }
 
     pub fn accounts(&self) -> PathBuf {
@@ -343,6 +353,8 @@ pub fn changed_credentials(path: &Path, token: &str) -> Option<Credentials> {
 
 /// How long [`Lock::take`] waits out a probe's shared lock before it says a host already runs.
 const TAKE_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+/// Why [`Lock::take`] fails while another process holds the lock.
+pub const ALREADY_RUNNING: &str = "A Nexus host is already running for this user.";
 /// How often [`Lock::take`] tries the lock again while it waits.
 const TAKE_RETRY: std::time::Duration = std::time::Duration::from_millis(10);
 
@@ -385,7 +397,7 @@ impl Lock {
                     return Err(format!("Could not lock {}: {e}", path.display()));
                 }
                 Err(std::fs::TryLockError::WouldBlock) if started.elapsed() >= TAKE_WAIT => {
-                    return Err("A Nexus host is already running for this user.".to_string());
+                    return Err(ALREADY_RUNNING.to_string());
                 }
                 Err(std::fs::TryLockError::WouldBlock) => {}
             }

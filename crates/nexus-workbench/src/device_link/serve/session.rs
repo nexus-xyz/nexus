@@ -113,6 +113,7 @@ pub(super) async fn run(
 
 /// Serves an attached run's own sessions on the link host's socket (`link`, from the host's `serveDown` lines and to
 /// its `serveUp` lines), until the host closes it.
+#[cfg(unix)]
 pub(crate) async fn carried(computer: Arc<dyn Computer>, backend: Arc<dyn Backend>, link: Link) {
     serve(computer, backend, None, link, Arc::new(|| {}), None).await;
 }
@@ -570,10 +571,15 @@ impl Serving {
         let Some(state) = self.state.as_ref() else { return };
         let now = self.backend.control_now();
         let expiry = plan::request_expiry(now, expires_at);
-        let body = request_body(state, &id, request, &device, now, expiry);
+        let mut body = request_body(state, &id, request, &device, now, expiry);
         let computer = self.computer.clone();
         let up = self.up.clone();
         nexus_task::spawn(async move {
+            // The generation goes up at each start of the app, and this socket may have opened just before that: the
+            // one it opened with would then be refused ("This computer changed") for as long as it stays open.
+            if let Some(info) = computer.info().await {
+                body["generation"] = info.generation.into();
+            }
             let reply = computer.request(&device, body).await;
             let _ = up.send(Up::Reply { id, reply });
         });

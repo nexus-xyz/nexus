@@ -1,0 +1,31 @@
+{
+  "name": "agent-work-owner-only",
+  "about": "A person the session is shared with gets owner_only for each operation under agentWork.",
+  "covers": ["access"],
+  "needs": ["guest"],
+  "setup": {"sessions": [{"row": {"id": "cs_a", "kind": "code", "title": "Fix the login redirect", "state": "stopped", "busy": false, "openPrompts": 0, "queued": 0, "where": {"kind": "cloud", "machine": "cm_1"}, "org": "org_1", "project": null, "agent": "claude", "model": "opus", "parent": null, "archived": false, "createdAt": "2026-12-22T06:30:00Z", "updatedAt": "2026-12-22T06:59:00Z"}, "events": []}]},
+  "steps": [
+    {"send": {"hello": {"protocol": 2, "token": "$var:guestToken", "client": {"name": "conformance", "version": "1"}}}},
+    {"expect": {"hello": {"protocol": 2}}},
+    {"send": {"id": 1, "call": "changeTask", "args": {"session": "cs_a", "change": {"kind": "stop", "task": "t1"}, "idempotencyKey": "k-1"}}},
+    {"expect": {"id": 1, "error": {"type": "permission_error", "code": "owner_only"}}},
+    {"send": {"id": 2, "call": "changeTask", "args": {"session": "cs_a", "change": {"kind": "background", "toolCall": "toolu_1"}, "idempotencyKey": "k-2"}}},
+    {"expect": {"id": 2, "error": {"type": "permission_error", "code": "owner_only"}}},
+    {"send": {"id": 3, "call": "readTaskOutput", "args": {"session": "cs_a", "task": "t1"}}},
+    {"expect": {"id": 3, "error": {"type": "permission_error", "code": "owner_only"}}},
+    {"send": {"id": 4, "call": "compactSession", "args": {"session": "cs_a", "idempotencyKey": "k-4"}}},
+    {"expect": {"id": 4, "error": {"type": "permission_error", "code": "owner_only"}}},
+    {"send": {"id": 5, "call": "getSessionConnection", "args": {"session": "cs_a"}}},
+    {"expect": {"id": 5, "error": {"type": "permission_error", "code": "owner_only"}}},
+    {"send": {"id": 6, "call": "stopSessionSetup", "args": {"session": "cs_a", "idempotencyKey": "k-6"}}},
+    {"expect": {"id": 6, "error": {"type": "permission_error", "code": "owner_only"}}},
+    {"send": {"id": 7, "call": "restoreSessionFiles", "args": {"session": "cs_a", "after": 7, "dryRun": true, "idempotencyKey": "k-7"}}},
+    {"expect": {"id": 7, "error": {"type": "permission_error", "code": "owner_only"}}},
+    {"send": {"id": 8, "call": "restoreSessionFiles", "args": {"session": "cs_a", "after": 7, "idempotencyKey": "k-8"}}},
+    {"expect": {"id": 8, "error": {"type": "permission_error", "code": "owner_only"}}},
+    {"send": {"id": 9, "call": "changeSessionWorktree", "args": {"session": "cs_a", "change": "remove", "idempotencyKey": "k-9"}}},
+    {"expect": {"id": 9, "error": {"type": "permission_error", "code": "owner_only"}}},
+    {"send": {"id": 10, "call": "changeSessionWorktree", "args": {"session": "cs_a", "change": "rename", "idempotencyKey": "k-10"}}},
+    {"expect": {"id": 10, "error": {"type": "permission_error", "code": "owner_only"}}}
+  ]
+}

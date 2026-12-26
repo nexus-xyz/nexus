@@ -1,0 +1,15 @@
+{
+  "name": "version-unsupported",
+  "about": "A hello with a version the server does not speak gets protocol_unsupported with the server's own hello, then close 1008.",
+  "covers": ["versions", "errors", "closeCodes"],
+  "steps": [
+    {"send": {"hello": {"protocol": 99, "token": "$var:token"}}},
+    {"expect": {"id": "$absent", "error": {
+      "type": "invalid_request_error",
+      "code": "protocol_unsupported",
+      "message": "$string",
+      "nexus": {"hello": {"protocol": 2, "server": "$object"}}
+    }}},
+    {"expectClose": 1008}
+  ]
+}

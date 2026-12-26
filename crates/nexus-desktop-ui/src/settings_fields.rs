@@ -207,17 +207,12 @@ impl SettingsFields {
             refresh_through(window, timing, cx);
         }
         let palette = crate::palette::current(cx);
-        // The ring draws outside the row, as a shadow, so the row's text keeps the column's x. A 2 px border would
-        // push every setting 2 px right of its section head.
-        // In a card, the card clips to a rectangle: the ring draws inside the row instead (`ui::card_focusable`).
-        let inset = shape.ring_inside();
+        // The ring is a shadow, so the row's text keeps the column's x. A 2 px border would push every setting 2 px
+        // right of its section head. It draws inside the row, which has no fill (`Palette::focus_ring`).
         let ring = move || {
             vec![BoxShadow {
                 color: palette.muted,
-                offset: point(px(0.), px(0.)),
-                blur_radius: px(0.),
-                spread_radius: px(2.),
-                inset,
+                ..palette.focus_ring_inside()
             }]
         };
         let row = v_flex()
@@ -343,24 +338,20 @@ const RISE: f32 = 4.;
 /// How far the other fields fade under Step back.
 const STEP_BACK: f32 = 0.4;
 
-/// How a field's fill and ring take their shape.
+/// How a field's fill and found mark take their shape.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Shape {
-    /// A row of its own on the page: rounded as a control, the ring outside.
+    /// A row of its own on the page: rounded as a control.
     Row,
-    /// A full-width row of a `card_frame`: the corners it shares with the card, the ring inside.
+    /// A full-width row of a `card_frame`: the corners it shares with the card.
     CardRow(CardEdge),
-    /// A whole card, or a heading over its card: the card's corners, the ring outside.
+    /// A whole card, or a heading over its card: the card's corners.
     Card(f32),
 }
 
 impl Shape {
-    fn ring_inside(self) -> bool {
-        matches!(self, Shape::CardRow(_))
-    }
-
     /// The found mark's corners and how far out of the field its line runs (`found_mark::outline`). A row's line
-    /// runs 1 px outside it, as its focus ring does, so it keeps off the row's text. A card clips its rows to a
+    /// runs 1 px outside it, so it keeps off the row's text. A card clips its rows to a
     /// rectangle, so a card row's line runs 1 px inside. A whole card's line runs over its own 1 px border.
     fn trace(self) -> (crate::found_mark::Radii, f32) {
         use crate::found_mark::Radii;

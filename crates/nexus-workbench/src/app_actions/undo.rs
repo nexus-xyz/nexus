@@ -5,12 +5,15 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
+use nexus_protocol::requests::SessionAction;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{Action, Owned, Runs, Step, action, args_object, run_store};
 use crate::Workbench;
+use crate::event::{AppActionNotice, AppActionTarget, NoticeKind, WbEvent};
 use crate::linked::{OrchCode, OrchError};
+use crate::turn_results::wire_time;
 
 /// How long an undo stays: longer than the notice shows, so an agent can still undo after it.
 pub const KEEP: Duration = Duration::from_secs(30 * 60);
@@ -32,8 +35,24 @@ pub struct Notice {
     pub undo: Option<String>,
 }
 
+/// Proof that the undo executor runs a call, for a step it kept and has just taken out ([`super::Targets::undo_grant`]).
+/// Its field is private and only this module makes one, so no other code, in this crate or another, can grant itself
+/// an undo's rights.
+pub struct UndoGrant(());
+
+/// A grant for a test that runs an undo step as the executor does.
+#[cfg(test)]
+pub(super) fn test_grant() -> UndoGrant {
+    UndoGrant(())
+}
+
 struct Kept {
     caller: String,
+    /// The id of the action that made the change, and what it did.
+    action: String,
+    text: String,
+    /// When, in epoch milliseconds. `at` counts the time that is left.
+    made_at: i64,
     scope: String,
     steps: Vec<Step>,
     at: Instant,
@@ -105,6 +124,16 @@ pub fn done_text(id: &str, result: &Value) -> String {
         "session.open" => "opened a session".to_string(),
         "settings.open" => "opened Settings".to_string(),
         "session.delete" => format!("deleted “{}”", result["title"].as_str().unwrap_or_default()),
+        "schedule.open" => "opened Settings › Schedules".to_string(),
+        "schedule.pause" => format!("turned off {}", some(count("changed"), "schedule")),
+        "schedule.delete" | "schedule.delete_person" => format!(
+            "deleted the schedule “{}”",
+            result["title"].as_str().unwrap_or_default()
+        ),
+        "schedule.restore" => format!(
+            "brought back the schedule “{}”, turned off",
+            result["title"].as_str().unwrap_or_default()
+        ),
         "setting.set" => {
             let value = match &result["value"] {
                 Value::String(value) => value.clone(),
@@ -117,16 +146,22 @@ pub fn done_text(id: &str, result: &Value) -> String {
     }
 }
 
-/// The row an app action leaves in the transcript of the session that ran it: "App action session.archive: archived
-/// 2 sessions (a, b)." The ids name what it touched, since titles change.
-pub fn audit_text(id: &str, result: &Value) -> String {
-    let touched: Vec<&str> = ["archived", "restored", "changed"]
+/// The ids of what an action's `result` says it touched, in its order.
+fn touched(result: &Value) -> Vec<&str> {
+    ["archived", "restored", "changed"]
         .iter()
         .filter_map(|key| result[*key].as_array())
         .flatten()
         .filter_map(Value::as_str)
         .chain(result["deleted"].as_str())
-        .collect();
+        .collect()
+}
+
+/// The text of the row an app action leaves in the transcript of the session that ran it: "App action
+/// session.archive: archived 2 sessions (a, b)." The agent reads it, so the ids name what it touched, since titles
+/// change. The person's row is drawn from the row's kind instead ([`Workbench::action_row`]).
+pub fn audit_text(id: &str, result: &Value) -> String {
+    let touched = touched(result);
     let what = done_text(id, result);
     match touched.is_empty() {
         true => format!("App action {id}: {what}."),
@@ -150,7 +185,8 @@ impl Workbench {
     }
 
     /// Shows the person what session `caller` (titled `title`) did with `action`, with Undo when `undo` is given, and
-    /// records it in that session's transcript: the notice goes, the record stays.
+    /// records it in that session's transcript: the notice goes, the record stays. `undoes` is the token of the change
+    /// an `app.undo` took back.
     pub(crate) fn tell_app_action(
         &self,
         caller: &str,
@@ -158,9 +194,10 @@ impl Workbench {
         action: &Action,
         result: &Value,
         undo: Option<String>,
+        undoes: Option<&str>,
     ) {
-        let text = audit_text(action.id, result);
-        if let Err(error) = self.append(caller, crate::event::WbEvent::notice(text)) {
+        let row = self.action_row(action.id, result, undo.clone(), undoes);
+        if let Err(error) = self.append(caller, row) {
             eprintln!("nexus-workbench: {caller}: {error}");
         }
         self.inner.host.emit(crate::Emit::AppAction(Notice {
@@ -171,13 +208,45 @@ impl Workbench {
         }));
     }
 
-    /// Keeps `steps`, which undo a change session `caller` made, and answers their token.
-    pub(crate) fn keep_app_undo(&self, caller: &str, steps: Vec<Step>) -> String {
+    /// The transcript row of what `action` did: its text for the agent ([`audit_text`]), its kind for the person's row,
+    /// with the titles of the sessions it touched as they are now.
+    fn action_row(&self, action: &str, result: &Value, undo: Option<String>, undoes: Option<&str>) -> WbEvent {
+        let ids = touched(result);
+        let named = (ids.len() == 1).then(|| result["title"].as_str()).flatten();
+        let targets = ids
+            .iter()
+            .map(|id| AppActionTarget {
+                id: (*id).to_string(),
+                title: match named {
+                    Some(title) => title.to_string(),
+                    None if action.starts_with("session.") => {
+                        self.record(id).map(|record| record.summary.title).unwrap_or_default()
+                    }
+                    None => String::new(),
+                },
+            })
+            .collect();
+        NoticeKind::AppAction(AppActionNotice {
+            action: action.to_string(),
+            done: done_text(action, result),
+            targets,
+            undo,
+            undoes: undoes.map(str::to_string),
+            at_ms: crate::now_ms(),
+        })
+        .notice(audit_text(action, result))
+    }
+
+    /// Keeps `steps`, which undo what session `caller` did with `action` and its `result`, and answers their token.
+    pub(crate) fn keep_app_undo(&self, caller: &str, action: &str, result: &Value, steps: Vec<Step>) -> String {
         let token = format!("u_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
         self.app_undos().keep(
             token.clone(),
             Kept {
                 caller: caller.into(),
+                action: action.into(),
+                text: done_text(action, result),
+                made_at: crate::now_ms(),
                 scope: self.config().scope,
                 steps,
                 at: Instant::now(),
@@ -186,22 +255,64 @@ impl Workbench {
         token
     }
 
+    /// What session `caller`'s agent changed that can still be undone, the oldest first.
+    pub(crate) fn undoable_actions(&self, caller: &str) -> Vec<SessionAction> {
+        let undos = self.app_undos();
+        let kept = undos
+            .kept
+            .iter()
+            .filter(|(_, kept)| kept.caller == caller && kept.at.elapsed() < KEEP && self.in_scope(&kept.scope));
+        let mut kept: Vec<_> = kept.collect();
+        kept.sort_by_key(|(_, kept)| kept.at);
+        let keep = i64::try_from(KEEP.as_millis()).unwrap_or(i64::MAX);
+        kept.into_iter()
+            .map(|(token, kept)| SessionAction {
+                run: token.clone(),
+                action: kept.action.clone(),
+                text: kept.text.clone(),
+                at: wire_time(kept.made_at),
+                until: wire_time(kept.made_at.saturating_add(keep)),
+            })
+            .collect()
+    }
+
+    /// The person's undo of the change `token` names, which the agent of session `caller` made.
+    pub fn undo_session_action(&self, caller: &str, token: &str) -> Result<Value, OrchError> {
+        if !self
+            .app_undos()
+            .kept
+            .get(token)
+            .is_some_and(|kept| kept.caller == caller)
+        {
+            return Err(gone());
+        }
+        self.undo_app_action(token, None)
+    }
+
     /// Undoes the change `token` names, once: for the session that made it (`caller`), or for the person (None). Each
     /// step runs as an action of its own, so a session the person no longer owns is refused.
     pub fn undo_app_action(&self, token: &str, caller: Option<&str>) -> Result<Value, OrchError> {
+        let targets = Owned::for_undo(self, UndoGrant(()));
         let kept = {
             let mut undos = self.app_undos();
-            let usable = undos.kept.get(token).is_some_and(|kept| {
-                kept.at.elapsed() < KEEP
-                    && self.in_scope(&kept.scope)
-                    && caller.is_none_or(|caller| caller == kept.caller)
-            });
-            if !usable {
-                return Err(gone());
+            let kept = undos
+                .kept
+                .get(token)
+                .filter(|kept| {
+                    kept.at.elapsed() < KEEP
+                        && self.in_scope(&kept.scope)
+                        && caller.is_none_or(|caller| caller == kept.caller)
+                })
+                .ok_or_else(gone)?;
+            if let Some(caller) = caller {
+                let record = self.record(caller)?;
+                for step in &kept.steps {
+                    targets.check_sandbox(&record, step.id, &step.args)?;
+                }
             }
             undos.kept.remove(token).ok_or_else(gone)?
         };
-        let targets = Owned::new(self);
+        self.emit_summary(&kept.caller);
         let mut undone = Vec::with_capacity(kept.steps.len());
         for step in &kept.steps {
             let action = action(step.id).ok_or_else(gone)?;

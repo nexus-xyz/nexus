@@ -1,0 +1,27 @@
+[
+  {"name": "stored events come in pages, then sessionLive ends the catch-up", "steps": [
+    {"push": {"event": "sessionEvents", "sub": 1, "payload": {"session": "cs_a", "events": [{"seq": 1, "at": "2026-12-21T07:00:01Z", "event": {"kind": "user", "text": "Run the tests"}}, {"seq": 2, "at": "2026-12-21T07:00:02Z", "turn": "tu_1", "event": {"kind": "turnStart", "turnId": "tu_1"}}]}}, "applied": "changed", "expect": {"after": 2, "phase": "catchingUp", "turn": "tu_1"}},
+    {"push": {"event": "sessionEvents", "sub": 1, "payload": {"session": "cs_a", "events": [{"seq": 3, "at": "2026-12-21T07:00:03Z", "turn": "tu_1", "event": {"kind": "text", "id": "m_1", "text": "Running.", "parent": null}}]}}, "applied": "changed", "expect": {"seqs": [1, 2, 3]}},
+    {"push": {"event": "sessionLive", "sub": 1, "payload": {"session": "cs_a", "head": 3, "partials": [], "prompts": [], "turn": {"id": "tu_1", "state": "running", "startedAt": "2026-12-21T07:00:01Z"}}}, "applied": "changed", "expect": {"phase": "live", "turn": "tu_1"}},
+    {"push": {"event": "sessionEvents", "sub": 1, "payload": {"session": "cs_a", "events": [{"seq": 4, "at": "2026-12-21T07:00:04Z", "turn": "tu_1", "event": {"kind": "turnEnd", "turnId": "tu_1", "status": "completed", "costUsd": null, "durationMs": 1000, "error": null}}]}}, "applied": "changed", "expect": {"after": 4, "phase": "live", "turn": null}}
+  ]},
+  {"name": "an empty session is live at once", "steps": [
+    {"push": {"event": "sessionLive", "sub": 1, "payload": {"session": "cs_a", "head": 0, "partials": [], "prompts": [], "turn": null}}, "applied": "changed", "expect": {"after": 0, "phase": "live", "seqs": []}}
+  ]},
+  {"name": "omitted and unknown events keep their number", "steps": [
+    {"push": {"event": "sessionEvents", "sub": 1, "payload": {"session": "cs_a", "events": [{"seq": 1, "at": "2026-12-21T07:00:01Z", "event": {"kind": "omitted", "bytes": 9000000, "reason": "The event is too large to send."}}, {"seq": 2, "at": "2026-12-21T07:00:02Z", "event": {"kind": "fromTheFuture", "x": 1}}, {"seq": 3, "at": "2026-12-21T07:00:03Z", "event": {"kind": "user", "text": "Hi"}}]}}, "applied": "changed", "expect": {"seqs": [1, 2, 3], "after": 3}}
+  ]},
+  {"name": "what the store shows stays through a reconnect until sessionLive replaces it", "steps": [
+    {"push": {"event": "sessionEvents", "sub": 1, "payload": {"session": "cs_a", "events": [{"seq": 1, "at": "2026-12-21T07:00:01Z", "turn": "tu_1", "event": {"kind": "turnStart", "turnId": "tu_1"}}]}}},
+    {"push": {"event": "sessionLive", "sub": 1, "payload": {"session": "cs_a", "head": 1, "partials": [], "prompts": [], "turn": {"id": "tu_1", "state": "running", "startedAt": "2026-12-21T07:00:01Z"}}}},
+    {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_1", "text": "Half an ans"}}}},
+    {"watchAgain": null, "expect": {"phase": "catchingUp", "after": 1, "partials": [["m_1", "Half an ans"]]}},
+    {"push": {"event": "sessionEvents", "sub": 1, "payload": {"session": "cs_a", "events": [{"seq": 2, "at": "2026-12-21T07:00:02Z", "turn": "tu_1", "event": {"kind": "text", "id": "m_1", "text": "Half an answer.", "parent": null}}, {"seq": 3, "at": "2026-12-21T07:00:03Z", "turn": "tu_1", "event": {"kind": "turnEnd", "turnId": "tu_1", "status": "completed", "costUsd": null, "durationMs": 1000, "error": null}}]}}, "applied": "changed", "expect": {"seqs": [1, 2, 3], "partials": [], "phase": "catchingUp"}},
+    {"push": {"event": "sessionLive", "sub": 1, "payload": {"session": "cs_a", "head": 3, "partials": [], "prompts": [], "turn": null}}, "applied": "changed", "expect": {"phase": "live", "turn": null}}
+  ]},
+  {"name": "after seq_ahead the app drops its copy and starts from 0", "steps": [
+    {"push": {"event": "sessionEvents", "sub": 1, "payload": {"session": "cs_a", "events": [{"seq": 1, "at": "2026-12-21T07:00:01Z", "turn": "tu_1", "event": {"kind": "turnStart", "turnId": "tu_1"}}, {"seq": 2, "at": "2026-12-21T07:00:02Z", "turn": "tu_1", "event": {"kind": "approval", "requestId": "rq_1", "toolUseId": null, "tool": "Bash", "input": {}, "description": "Run npm test", "suggestions": []}}]}}},
+    {"push": {"event": "sessionLive", "sub": 1, "payload": {"session": "cs_a", "head": 2, "partials": [{"id": "m_1", "text": "Old"}], "prompts": [{"requestId": "rq_1", "kind": "approval", "summary": "Run npm test", "options": [{"decision": "allow", "label": "Allow"}, {"decision": "deny", "label": "Deny"}]}], "turn": {"id": "tu_1", "state": "running", "startedAt": "2026-12-21T07:00:01Z"}}}},
+    {"reset": null, "expect": {"seqs": [], "after": 0, "phase": "catchingUp", "partials": [], "prompts": [], "turn": null, "turns": []}}
+  ]}
+]

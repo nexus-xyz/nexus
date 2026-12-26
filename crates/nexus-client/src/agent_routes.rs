@@ -5,16 +5,14 @@
 //! caller sends the call with its own transport and reads the answer as it always did.
 
 use crate::url::enc;
+pub use nexus_client_core::agent_sessions::{
+    conversation_children, session_approvals, session_hand_back, session_messages, session_stop, session_take_over,
+};
 
 /// `GET` and `PUT`: which coding agents the organization lets this person use.
 pub const ACCESS: &str = "/v1/agents/access";
 /// `GET`: the agent sessions the organization has run, newest first.
 pub const SESSIONS: &str = "/v1/agents/sessions";
-
-/// `GET`: the sessions an Assistant conversation started.
-pub fn conversation_children(conversation: &str) -> String {
-    format!("/v1/agents/conversations/{}/children", enc(conversation))
-}
 
 /// The OTLP logs endpoint for one subscription session.
 pub fn session_usage(session: &str) -> String {
@@ -99,7 +97,8 @@ pub fn key_without_session(agent: crate::agent_entries::Agent, route: crate::age
         // Gateway's answer says the key reaches that route ([`CHAT_COMPLETIONS`], [`mint_result_for`]).
         (Agent::Opencode, Route::Gateway) => None,
         // On their own login they take no Nexus key.
-        (Agent::Opencode, Route::Subscription) | (Agent::Antigravity | Agent::Grok, _) => Some(AgentKey::None),
+        (Agent::Opencode, Route::Subscription)
+        | (Agent::Antigravity | Agent::Grok | Agent::Copilot | Agent::Vibe | Agent::Muse, _) => Some(AgentKey::None),
     }
 }
 
@@ -315,9 +314,9 @@ pub fn tools_mint_result_on_cloud_machine(
     )
 }
 
-/// Gateway's answer to [`AGENT_TOOLS_TOKEN_PATH`] read, as [`mint_result`] reads a session key's: the tools key, `None`
-/// when the launch keeps its own key (the route is not offered, or Gateway refused this key with a 4xx), and
-/// [`Mint::Failed`] when the launch stops (a 5xx, a transport failure, or an answer without a tools key).
+/// Gateway's answer to [`AGENT_TOOLS_TOKEN_PATH`] read, as [`mint_result`] reads a session key's: the tools key. Without one,
+/// [`Mint::NotOffered`] keeps the launch's own key, [`Mint::Refused`] and [`Mint::MachineScope`] (any other 4xx) leave
+/// the tools off, and [`Mint::Failed`] when the launch stops (a 5xx, a transport failure, or an answer without a tools key).
 pub fn tools_mint_result(answer: Result<serde_json::Value, crate::Error>) -> (Mint, Option<String>) {
     use crate::Error;
     match answer {
@@ -346,16 +345,16 @@ pub fn tools_mint_result(answer: Result<serde_json::Value, crate::Error>) -> (Mi
     }
 }
 
-/// The warning a launch that keeps its own key for the tools logs ([`tools_mint_result`]); `None` when there is
+/// The warning a launch without a tools key logs ([`tools_mint_result`]); `None` when there is
 /// nothing to say.
 pub fn tools_warning(mint: &Mint) -> Option<String> {
     match mint {
         Mint::Minted | Mint::NotOffered | Mint::NotReached | Mint::Failed(_) => None,
         Mint::MachineScope => Some(format!(
-            "a cloud machine may not mint the agent's tools key (403 {MACHINE_TOKEN_SCOPE}); the tools run on the machine's own sign-in"
+            "a cloud machine may not mint the agent's tools key (403 {MACHINE_TOKEN_SCOPE}); the tools that need Nexus are off"
         )),
         Mint::Refused { status, code } => Some(format!(
-            "Nexus Gateway refused the agent's tools key (HTTP {status}{}); the tools run on the launch's own sign-in",
+            "Nexus Gateway refused the agent's tools key (HTTP {status}{}); the tools that need Nexus are off",
             code.as_deref().map(|code| format!(" {code}")).unwrap_or_default()
         )),
     }
@@ -378,6 +377,9 @@ pub fn mint_result_for(
     }
 }
 
+/// The core protocol's WebSocket (`docs/protocol`). A Gateway without it answers 404, or 503 `core_socket_off`.
+pub const CORE: &str = "/v1/core";
+
 /// `POST`: starts a cloud session. `GET`: the person's cloud sessions.
 pub const CLOUD_SESSIONS: &str = "/v1/sessions";
 
@@ -389,33 +391,6 @@ pub fn session(session: &str) -> String {
 /// `GET`: a page of a cloud machine's stored events for one thread (`after`, `before`, `limit`).
 pub fn cloud_history_events(machine: &str, thread: &str) -> String {
     format!("/v1/cloud/machines/{}/history/{}/events", enc(machine), enc(thread))
-}
-
-/// `POST`: stops a session.
-pub fn session_stop(session: &str) -> String {
-    format!("/v1/sessions/{}/stop", enc(session))
-}
-
-/// `POST` `{ "text" }`: a message to a session.
-pub fn session_messages(session: &str) -> String {
-    format!("/v1/sessions/{}/messages", enc(session))
-}
-
-/// `POST` `{ "requestId", "decision", "message"? }`: the person's answer to a session's open prompt, as its child
-/// card relays it.
-pub fn session_approvals(session: &str) -> String {
-    format!("/v1/sessions/{}/approvals", enc(session))
-}
-
-/// `POST`: the person takes over a session their Assistant conversation started; the conversation relays none of
-/// its prompts until they hand it back.
-pub fn session_take_over(session: &str) -> String {
-    format!("/v1/sessions/{}/take-over", enc(session))
-}
-
-/// `POST`: hands a session the person took over back to their Assistant conversation.
-pub fn session_hand_back(session: &str) -> String {
-    format!("/v1/sessions/{}/hand-back", enc(session))
 }
 
 #[cfg(test)]

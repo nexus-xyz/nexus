@@ -12,6 +12,8 @@ use super::super::file_lifetime::Permit;
 use super::git::GitView;
 use super::language::Binding;
 use super::merge;
+use crate::folder::Folder;
+
 use super::{Body, FileView, FileViewEvent, Place, SaveFile, State, can_save, code_editor};
 
 type DiskRead = Result<Preview, String>;
@@ -177,7 +179,7 @@ impl LocalDocument {
 /// through the host (`wb_file_preview`, `wb_file_write`). A machine's file has no watch: Check disk reads it again,
 /// and a save never overwrites a change made since the read.
 enum Keeper {
-    Disk { root: PathBuf },
+    Disk(Folder),
     Machine(crate::server::ServerPlace),
 }
 
@@ -189,7 +191,7 @@ struct DiskFile {
 
 impl DiskFile {
     fn on_disk(&self) -> bool {
-        matches!(self.keeper, Keeper::Disk { .. })
+        matches!(self.keeper, Keeper::Disk(_))
     }
 
     async fn run(
@@ -203,7 +205,7 @@ impl DiskFile {
             return;
         }
         let _watcher = match &self.keeper {
-            Keeper::Disk { root } => watcher_requests.and_then(|requests| match self.watch(root, requests) {
+            Keeper::Disk(folder) => watcher_requests.and_then(|requests| match self.watch(&folder.path, requests) {
                 Ok(watcher) => Some(watcher),
                 Err(error) => {
                     eprintln!("could not watch the open file: {error}");
@@ -245,14 +247,14 @@ impl DiskFile {
 
     fn reachable(&self) -> bool {
         match &self.keeper {
-            Keeper::Disk { .. } => true,
+            Keeper::Disk(_) => true,
             Keeper::Machine(server) => server.machines.connected_as(&server.machine).is_some(),
         }
     }
 
     async fn read(&self) -> DiskRead {
         let disk = match &self.keeper {
-            Keeper::Disk { root } => output_files::read(root, &self.path)?,
+            Keeper::Disk(folder) => output_files::read(&folder.path, &self.path)?,
             Keeper::Machine(server) => server.preview(&self.path).await?.0,
         };
         if Path::new(&disk.path) != self.target || !can_save(&disk) {
@@ -263,11 +265,11 @@ impl DiskFile {
 
     async fn save(&self, expected: &str, text: &str) -> Result<(), String> {
         match &self.keeper {
-            Keeper::Disk { root } => {
-                if output_files::resolve(root, &self.path)? != self.target {
+            Keeper::Disk(folder) => {
+                if output_files::resolve(&folder.path, &self.path)? != self.target {
                     return Err("The path now points to a different file. Use Read again to open it.".into());
                 }
-                output_files::write(root, &self.path, expected, text)
+                folder.write(&self.path, expected, text).await
             }
             // The host resolves the path in the session's folder and checks the text read is still there.
             Keeper::Machine(server) => server.write(&self.path, expected, text).await,
@@ -418,9 +420,7 @@ impl FileView {
 
     fn attach_source(&mut self, window: &Window, cx: &mut Context<Self>) {
         let keeper = match &self.place {
-            Place::Here(Ok(folder)) => Keeper::Disk {
-                root: folder.path.clone(),
-            },
+            Place::Here(Ok(folder)) => Keeper::Disk(folder.clone()),
             Place::Server(server) => Keeper::Machine(server.clone()),
             _ => return,
         };

@@ -12,11 +12,13 @@ mod cleanup;
 mod client;
 pub mod engine;
 pub mod events;
+mod folder_lock;
 mod gate;
 pub mod linked;
 mod pass;
 mod removal;
 mod send;
+mod sweep;
 
 use futures::future::BoxFuture;
 use serde_json::Value;

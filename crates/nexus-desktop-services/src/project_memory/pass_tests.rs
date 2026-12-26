@@ -6,6 +6,7 @@ use futures::executor::block_on;
 use nexus_agent_memory::project::{Access, Draft, OpState, ProjectCache, SyncState};
 
 use super::fake_gateway::{Fake, PROJECT};
+use super::pass::sync_once_with_page_refresh;
 use super::{Removal, Status, Verb, confirm_removed, sync_once};
 
 fn now() -> u64 {
@@ -21,6 +22,16 @@ fn cache(dir: &tempfile::TempDir) -> PathBuf {
 fn pass(path: &Path, gateway: &Fake) -> Status {
     let mut cache = ProjectCache::open(path).expect("open");
     block_on(sync_once(&mut cache, gateway, PROJECT, now)).expect("pass")
+}
+
+fn pass_and_count_refreshes(path: &Path, gateway: &Fake) -> (Status, usize) {
+    let mut cache = ProjectCache::open(path).expect("open");
+    let mut refreshes = 0;
+    let status = block_on(sync_once_with_page_refresh(&mut cache, gateway, PROJECT, now, || {
+        refreshes += 1;
+    }))
+    .expect("pass");
+    (status, refreshes)
 }
 
 fn draft(body: &str) -> Draft {
@@ -278,6 +289,106 @@ fn memory_off_marks_the_cache_until_it_is_on_again() {
     assert_eq!(held_text(&path).len(), 1, "off kept the notes");
 }
 
+/// #2062: a versioned edit queued before memory went off stays queued while off, as the same operation, and is sent once
+/// memory is on again.
+#[test]
+fn an_edit_queued_before_off_waits_and_is_sent_once_on() {
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let path = cache(&tmp);
+    let gateway = Fake::new();
+    gateway.put_note("n1", "Before.");
+    assert_eq!(pass(&path, &gateway), Status::Synced);
+    let queued = {
+        let mut cache = ProjectCache::open(&path).expect("open");
+        let seen = cache.note("n1").expect("read").expect("shown").seen;
+        cache
+            .edit_seen("n1", &seen, draft("Edited before off."))
+            .expect("queue")
+            .op_id
+    };
+    gateway.with(|state| state.enabled = false);
+    for _ in 0..2 {
+        assert_eq!(pass(&path, &gateway), Status::Off);
+        let cache = ProjectCache::open(&path).expect("open");
+        assert_eq!(cache.pending().expect("pending"), 1, "still queued while off");
+        assert!(cache.review().expect("review").is_empty(), "not sent to review");
+    }
+    assert!(
+        gateway.with(|state| state.receipts.is_empty()),
+        "nothing sent while off"
+    );
+
+    gateway.with(|state| state.enabled = true);
+    assert_eq!(pass(&path, &gateway), Status::Synced);
+    assert_eq!(ProjectCache::open(&path).expect("open").pending().expect("pending"), 0);
+    assert!(
+        gateway.with(|state| state.receipts.contains_key(&queued)),
+        "the same operation was sent"
+    );
+    assert_eq!(
+        gateway.with(|state| state.notes["n1"]["body"].clone()),
+        "Edited before off.",
+        "the edit reached Gateway"
+    );
+}
+
+/// #2062: off committed, then the purge probe's local reset fails (another connection holds the write lock). The
+/// pass still says off, so the app publishes it; the next pass applies the purge.
+#[test]
+fn off_is_reported_though_the_purge_probe_fails_after_it() {
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let path = cache(&tmp);
+    let gateway = Fake::new();
+    gateway.put_note("n1", "Purged text.");
+    assert_eq!(pass(&path, &gateway), Status::Synced);
+    let lock: std::sync::Arc<std::sync::Mutex<Option<rusqlite::Connection>>> = Default::default();
+    let held = lock.clone();
+    let locked = path.clone();
+    gateway.with(|state| {
+        state.enabled = false;
+        state.reset = Some("purged");
+        state.on_changes = Some(Box::new(move || {
+            let db = rusqlite::Connection::open(&locked).expect("open");
+            db.execute_batch("begin immediate").expect("lock");
+            *held.lock().expect("lock") = Some(db);
+        }));
+    });
+    let mut cache = ProjectCache::open(&path).expect("open");
+    let status = block_on(sync_once(&mut cache, &gateway, PROJECT, now));
+    assert!(matches!(status, Ok(Status::Off)), "{status:?}");
+    assert!(cache.memory_off().expect("off"));
+    drop(cache);
+    lock.lock().expect("lock").take();
+
+    gateway.with(|state| state.reset = Some("purged"));
+    assert_eq!(pass(&path, &gateway), Status::Off);
+    assert!(held_text(&path).is_empty(), "the purge is applied");
+}
+
+/// #2062: a state with an odd field (a numeric `caller`) still applies its new generation: the purge drops the
+/// notes, though the rest of the state doesn't read.
+#[test]
+fn a_state_with_an_odd_field_still_applies_its_purge() {
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let path = cache(&tmp);
+    let gateway = Fake::new();
+    gateway.put_note("n1", "Purged text.");
+    assert_eq!(pass(&path, &gateway), Status::Synced);
+    gateway.with(|state| {
+        state.purge();
+        state.snapshot_fails = true;
+        state.state_answer = Some(
+            serde_json::json!({"projectId": PROJECT, "enabled": false, "generation": 2,
+            "version": 1, "access": {"read": true, "write": true, "admin": false}, "caller": 7}),
+        );
+    });
+    assert_eq!(pass(&path, &gateway), Status::Off);
+    let cache = ProjectCache::open(&path).expect("open");
+    assert_eq!(cache.memory_generation().expect("generation"), Some(2));
+    drop(cache);
+    assert!(held_text(&path).is_empty(), "the purge is applied");
+}
+
 /// Judge item 1: memory is off, and the probe on the old cursor finds the person lost read access (403; a 404 for a
 /// project gone takes the same arm): the notes leave this computer and the off mark ends, as on any revocation.
 #[test]
@@ -317,8 +428,8 @@ fn a_revocation_found_while_memory_is_off_drops_the_notes() {
     assert_eq!(shown(&path).len(), 1);
 }
 
-/// #2060 delta item 2: a state that says memory is on but has no access booleans changes nothing, and a state with
-/// no `enabled` doesn't apply its generation: neither drops the notes or voids a draft.
+/// #2060 delta item 2: a state that says memory is on but has no access booleans changes nothing else, and is asked
+/// again. #2062: its newer generation is still applied first, so a purge never waits for a whole state.
 #[test]
 fn a_state_missing_its_fields_changes_nothing() {
     let tmp = tempfile::tempdir().expect("temp dir");
@@ -329,7 +440,6 @@ fn a_state_missing_its_fields_changes_nothing() {
     for answer in [
         serde_json::json!({"enabled": true, "generation": 1}),
         serde_json::json!({"enabled": true, "generation": 1, "access": {"read": true}}),
-        serde_json::json!({"generation": 9, "access": {"read": true, "write": true}}),
     ] {
         gateway.with(|state| state.state_answer = Some(answer.clone()));
         assert_eq!(pass(&path, &gateway), Status::Retry, "{answer}");
@@ -338,6 +448,33 @@ fn a_state_missing_its_fields_changes_nothing() {
         assert!(!cache.memory_off().expect("off"));
         drop(cache);
         assert_eq!(shown(&path).len(), 1, "the notes still show: {answer}");
+    }
+}
+
+/// #2062: a newer generation in a state whose `enabled` or access doesn't read is a purge all the same. The notes
+/// leave a cache that could read them, though the pass asks again for the rest.
+#[test]
+fn a_purge_in_a_state_that_does_not_read_still_drops_the_notes() {
+    for answer in [
+        serde_json::json!({"generation": 2, "access": {"read": true, "write": true}}),
+        serde_json::json!({"enabled": true, "generation": 2, "access": {"read": "yes", "write": true}}),
+    ] {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let path = cache(&tmp);
+        let gateway = Fake::new();
+        gateway.put_note("n1", "Purged text.");
+        assert_eq!(pass(&path, &gateway), Status::Synced);
+        assert_eq!(shown(&path).len(), 1, "readable before: {answer}");
+        gateway.with(|state| state.state_answer = Some(answer.clone()));
+        let (status, refreshes) = pass_and_count_refreshes(&path, &gateway);
+        assert_eq!(status, Status::Retry, "{answer}");
+        // Judge #2287 r2: an open Memory page hears of the purge though the pass retries, and reads again.
+        assert_eq!(refreshes, 1, "the page is told: {answer}");
+        let cache = ProjectCache::open(&path).expect("open");
+        assert_eq!(cache.memory_generation().expect("generation"), Some(2), "{answer}");
+        assert!(!cache.memory_off().expect("off"), "{answer}");
+        drop(cache);
+        assert!(shown(&path).is_empty(), "the purged notes left: {answer}");
     }
 }
 
@@ -352,7 +489,9 @@ fn a_state_without_enabled_is_asked_again() {
     gateway.with(|state| {
         state.state_answer = Some(serde_json::json!({"generation": 1, "access": {"read": true, "write": true}}));
     });
-    assert_eq!(pass(&path, &gateway), Status::Retry);
+    let (status, refreshes) = pass_and_count_refreshes(&path, &gateway);
+    assert_eq!(status, Status::Retry);
+    assert_eq!(refreshes, 0, "a retry with no purge leaves the page alone");
     let cache = ProjectCache::open(&path).expect("open");
     assert!(!cache.memory_off().expect("off"));
     assert_eq!(shown(&path).len(), 1, "the notes still show");

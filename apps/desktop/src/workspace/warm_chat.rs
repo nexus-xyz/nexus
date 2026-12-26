@@ -33,6 +33,14 @@ impl WarmChatRead {
             warmed: false,
         });
     }
+    /// A read that replaces the messages on screen. The copy kept from before is older than they are, so only the
+    /// server's answer counts.
+    pub fn dispatched_again(&mut self, id: String, sequence: u64) {
+        self.dispatched(id, sequence, true);
+        if let Some(pending) = self.pending.as_mut() {
+            pending.warmed = true;
+        }
+    }
     pub fn clear(&mut self) {
         self.pending = None;
     }

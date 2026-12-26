@@ -361,7 +361,7 @@ fn a_pick_is_kept_only_when_it_changes_the_default(cx: &mut TestAppContext) {
     // The cloud picked where it is the default already: nothing kept.
     open_in(&workspace, "f-pay", cx);
     workspace.update_in(cx, |workspace, window, cx| {
-        workspace.run_picked(true, cx);
+        workspace.run_picked(crate::project_groups::RunAt::Cloud, cx);
         workspace.pick_cloud(window, cx);
     });
     workspace.read_with(cx, |workspace, _| {
@@ -374,7 +374,7 @@ fn a_pick_is_kept_only_when_it_changes_the_default(cx: &mut TestAppContext) {
     open_in(&workspace, "f-web", cx);
     assert!(on_cloud(&workspace, cx));
     workspace.update_in(cx, |workspace, window, cx| {
-        workspace.run_picked(false, cx);
+        workspace.run_picked(crate::project_groups::RunAt::Here, cx);
         workspace.run_on(None, window, cx);
     });
     assert!(!on_cloud(&workspace, cx));
@@ -409,7 +409,7 @@ fn a_repository_start_stays_as_it_was_with_projects_on(cx: &mut TestAppContext) 
     open_in(&workspace, "f-notes", cx);
     assert!(!on_cloud(&workspace, cx), "no project: this computer, as before");
     workspace.update_in(cx, |workspace, window, cx| {
-        workspace.run_picked(true, cx);
+        workspace.run_picked(crate::project_groups::RunAt::Cloud, cx);
         workspace.pick_cloud(window, cx);
     });
     assert!(on_cloud(&workspace, cx));
@@ -432,6 +432,35 @@ fn a_repository_start_stays_as_it_was_with_projects_on(cx: &mut TestAppContext) 
     assert_eq!(project_start(&workspace, cx), None);
 }
 
+/// A project's repository picked on Cloud outside the project's folder starts from the project: the start names it,
+/// so its machine knows its project, as one from the project's folder does (#2820). Before, it started from the
+/// repository alone, and the machine had no project.
+#[gpui_kit::test]
+fn a_projects_repository_picked_anywhere_starts_from_its_project(cx: &mut TestAppContext) {
+    // A fixed agent catalog: New session reads none from the code thread.
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, backend, cx) = window(cx);
+    gateway_ready(&workspace, &backend, "ok", "ok", cx);
+    open_in(&workspace, "f-notes", cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.run_picked(crate::project_groups::RunAt::Cloud, cx);
+        workspace.pick_cloud(window, cx);
+        let repo = CloudRepo {
+            name: "acme/web".into(),
+            url: "https://github.com/acme/web".into(),
+            private: false,
+            pushed_at: None,
+        };
+        workspace.pick_repo(repo, window, cx);
+    });
+    assert!(on_cloud(&workspace, cx));
+    assert_eq!(
+        project_start(&workspace, cx).as_deref(),
+        Some("web"),
+        "acme/web is web's alone"
+    );
+}
+
 #[gpui_kit::test]
 fn local_mode_makes_no_project_start_and_no_project_call(cx: &mut TestAppContext) {
     // A fixed agent catalog: New session reads none from the code thread.
@@ -444,7 +473,7 @@ fn local_mode_makes_no_project_start_and_no_project_call(cx: &mut TestAppContext
     let from = backend.waiting().len();
     open_in(&workspace, "f-web", cx);
     workspace.update_in(cx, |workspace, window, cx| {
-        workspace.run_picked(true, cx);
+        workspace.run_picked(crate::project_groups::RunAt::Cloud, cx);
         workspace.pick_cloud(window, cx);
     });
     cx.run_until_parked();
@@ -572,7 +601,7 @@ fn this_computer_opens_the_project_folder_with_no_remote(cx: &mut TestAppContext
         "the cloud default, on the project's first repository"
     );
     workspace.update_in(cx, |workspace, window, cx| {
-        workspace.run_picked(false, cx);
+        workspace.run_picked(crate::project_groups::RunAt::Here, cx);
         workspace.run_on(None, window, cx);
     });
     cx.run_until_parked();
@@ -626,7 +655,7 @@ fn the_project_chip_names_the_project_a_session_starts_from(cx: &mut TestAppCont
     );
     open_in(&workspace, "f-web", cx);
     workspace.update_in(cx, |workspace, window, cx| {
-        workspace.run_picked(false, cx);
+        workspace.run_picked(crate::project_groups::RunAt::Here, cx);
         workspace.run_on(None, window, cx);
     });
     assert_eq!(project_chip(&workspace, cx), "f-web", "this computer: the folder");
@@ -738,6 +767,101 @@ fn a_project_session_shows_in_its_project_and_is_not_local(cx: &mut TestAppConte
     });
 }
 
+/// A project start that is not over yet: in Payments API, on machine `machine`, failed as `failed` says.
+fn project_start_on(machine: &str, failed: Option<&str>) -> super::cloud_starts::Starting {
+    let saved = json!({"project": "pay", "session": format!("cs_{machine}"), "machine": machine});
+    let run = crate::cloud::project_start::ProjectRun::restored(serde_json::from_value(saved).unwrap());
+    let new = crate::code_run::NewSession {
+        review: None,
+        base: None,
+        project_id: String::new(),
+        agent: nexus_workbench::event::SessionAgent::Codex,
+        model: None,
+        permission_mode: "default".into(),
+        effort: None,
+        via: nexus_workbench::event::Via::Subscription,
+        provider: None,
+        worktree: false,
+        text: "Fix the login".into(),
+        attachments: Default::default(),
+    };
+    super::cloud_starts::Starting {
+        draft: format!("draft-{machine}"),
+        start: crate::cloud::CloudStart {
+            request_id: machine.into(),
+            repo: "https://github.com/acme/shared-ui".into(),
+            new,
+            waiting: Default::default(),
+            run,
+            memory: None,
+            account: None,
+        },
+        home: None,
+        since: std::time::Instant::now(),
+        failed: failed.map(Into::into),
+    }
+}
+
+/// A project start's sessions show in the project while the start is not over: one that runs while its start waits
+/// for the agent's sign-in, one whose start failed (its row keeps Start again and Delete), and one whose turn failed.
+/// Before, only a start that succeeded placed its machine, so each of them had a group of its own under "On this
+/// computer", with the project's name.
+#[gpui_kit::test]
+fn a_project_start_s_sessions_show_in_the_project_before_it_succeeds(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, backend, cx) = window(cx);
+    gateway_ready(&workspace, &backend, "ok", "ok", cx);
+    // acme/shared-ui is in both projects: by its repository no machine has a group.
+    let machine = |id: &str, status| {
+        let mut machine = folder(&format!("cloud-{id}"), Some("https://github.com/acme/shared-ui"));
+        machine.machine = Some(id.into());
+        let mut session = super::session_keys::tests::session(&format!("th_{id}"));
+        session.activity.status = status;
+        machine.sessions = vec![session];
+        machine
+    };
+    use nexus_workbench::event::ThreadStatus;
+    let machines = [
+        machine("cm_signs_in", ThreadStatus::Running),
+        machine("cm_failed", ThreadStatus::Idle),
+        machine("cm_turn", ThreadStatus::Error),
+    ];
+    workspace.update(cx, |workspace, cx| {
+        workspace.projects.extend(machines.iter().cloned());
+        let starts = &mut workspace.cloud_ui.starts;
+        starts.add(project_start_on("cm_signs_in", None));
+        starts.add(project_start_on(
+            "cm_failed",
+            Some("The ChatGPT code expired. Start the session again."),
+        ));
+        starts.add(project_start_on("cm_turn", None));
+        workspace.machines_changed(cx);
+    });
+    workspace.read_with(cx, |workspace, cx| {
+        let view = workspace.gateway_view(cx).expect("Gateway mode");
+        for machine in &machines {
+            assert_eq!(
+                view.owner(machine).as_deref(),
+                Some("pay"),
+                "{} shows in its project",
+                machine.id
+            );
+        }
+        let leads = view.leads();
+        let listed = machines
+            .iter()
+            .map(|machine| (machine, machine.sessions.iter().collect()))
+            .collect();
+        let (groups, rest) = view.groups(&leads, listed);
+        assert!(rest.is_empty(), "no group of its own under \"On this computer\"");
+        let pay = groups.iter().find(|group| group.lead.id == "gw:pay").unwrap();
+        let rows: Vec<&str> = pay.sessions.iter().map(|session| session.id.as_str()).collect();
+        for id in ["th_cm_signs_in", "th_cm_failed", "th_cm_turn"] {
+            assert!(rows.contains(&id), "{id} keeps its row: {rows:?}");
+        }
+    });
+}
+
 /// A folder set up on a server (design `pag_CAq2QUD3PExg`) is the project's own copy there, though it has no remote:
 /// New session finds it on that server, and only there. Another checkout of the project's repository on the server
 /// shows in the group but is not its copy.
@@ -810,6 +934,20 @@ fn a_server_picked_for_a_gateway_project_opens_its_copy_there_or_its_set_up_ther
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.run_on(Some("gpu-box"), window, cx)
     });
+    // Board N2 first: the whole project, set up there.
+    let n2 = workspace.read_with(cx, |workspace, cx| {
+        assert!(workspace.groups.clone_here.is_none(), "nothing clones before a choice");
+        let view = workspace.cloud_ui.missing_view().expect("N2 opens").clone();
+        let set_up = view
+            .read(cx)
+            .set_up_on()
+            .cloned()
+            .expect("for the project, not one repository");
+        assert_eq!(set_up.project, "pay");
+        assert_eq!(view.read(cx).on(), Some("gpu-box"));
+        view
+    });
+    n2.update(cx, |_, cx| cx.emit(super::missing_view::MissingEvent::SetUp));
     workspace.read_with(cx, |workspace, cx| {
         let here = workspace.groups.clone_here.as_ref().expect("the set-up opens");
         let dialog = here.dialog.read(cx);
@@ -819,6 +957,38 @@ fn a_server_picked_for_a_gateway_project_opens_its_copy_there_or_its_set_up_ther
             here.from_new_session && dialog.session_waits,
             "the message waits for it"
         );
-        assert!(workspace.cloud_ui.missing.is_none(), "not the one-repository dialog");
+        assert!(workspace.cloud_ui.missing.is_none(), "N2 closes");
+    });
+}
+
+#[gpui_kit::test]
+fn new_sessions_set_to_run_on_a_server_open_in_its_copy_there(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, backend, cx) = window(cx);
+    gateway_ready(&workspace, &backend, "ok", "ok", cx);
+    let mut own = folder("p_lab", None);
+    own.machine = Some("devbox".into());
+    own.sessions = vec![super::session_keys::tests::session("th_srv")];
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.projects.push(own);
+        let groups = &mut workspace.groups.groups;
+        groups.replace_gateway_server_link("devbox", "p_lab", "pay");
+        groups.set_run_at("pay", crate::project_groups::RunAt::Server("devbox".into()));
+        workspace.open_new_code(window, cx);
+        let project = workspace
+            .gateway_view(cx)
+            .and_then(|view| view.in_project(None, Some("pay")));
+        workspace.enter_project(project, window, cx);
+    });
+    workspace.update(cx, |workspace, cx| {
+        assert_eq!(workspace.code_form.project.as_deref(), Some("p_lab"));
+        assert!(!workspace.cloud_ui.on);
+        assert_eq!(
+            workspace.menu_default(cx).0,
+            Some(DefaultPlace::Server("devbox".into())),
+            "Runs on tags the server"
+        );
+        let view = workspace.gateway_view(cx).expect("Gateway mode");
+        assert_eq!(view.session_machine("th_srv"), Some("devbox"), "its row says On devbox");
     });
 }

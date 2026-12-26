@@ -15,7 +15,7 @@ use gpui_kit::{
 };
 
 /// The home's mark at New session.
-pub(super) const MARK: f32 = 32.;
+pub(super) const MARK: f32 = crate::ui::chat_message::MARK;
 
 /// Whether a window opens on New session before its account: a main window (not the panel, Ask Nexus) signed in at
 /// launch. Signed out, it shows the sign-in; restoring, the startup shell.

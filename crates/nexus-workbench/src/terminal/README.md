@@ -24,6 +24,20 @@ A stop request revokes input immediately.
 The process stays running until its exit is confirmed.
 A failed spawn keeps a receipt with no exit code.
 
+## Desktop agent sandbox
+
+On Linux and macOS, `terminal_run` and `terminal_open` use the session's Desktop sandbox when enabled.
+On Windows, sandboxed agents run commands with their own tools inside the sandbox.
+Run approval keeps that sandbox. If the sandbox cannot start, Nexus starts no command.
+Commands the person writes or edits and shells they open run outside the sandbox.
+A sandboxed agent cannot send input to those processes, even after the person returns control.
+Use `terminal_open` for a shell the agent can type into.
+
+Nexus's own agent and the macOS exceptions for Codex and Claude Code use the terminal without the Desktop sandbox.
+On Linux, sandboxed terminals use GNU coreutils to pass terminal signals to the foreground command.
+On Linux and macOS, `nexus sessions send` needs a Desktop outside-access grant and the session's own send token.
+Use the `inbox_send` tool to send messages from inside the session.
+
 ## Commands left running
 
 Agents must not leave commands running that nobody needs.
@@ -50,7 +64,7 @@ If the watch limit is reached, the command still stages and the result includes 
 Nexus checks a set limit at staging and delivery.
 If the limit fills before the command exits, Nexus can drop its notice.
 A handoff awaiting the person does not hold a subsession's result.
-After a decline, **Review again** stages the command as the person's own unwatched command.
+After a decline, **Review again** stages the command without a watch. An unchanged command keeps its original sandbox.
 
 `waits` on a running command says whether its end wakes the agent. The desktop shows the others as background commands.
 The first rule that fits decides:

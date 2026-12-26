@@ -1,3 +1,5 @@
+use std::{cell::Cell, time::Duration};
+
 use super::*;
 
 #[test]
@@ -16,6 +18,7 @@ fn revoked_write_admission_does_not_commit_a_memory_note() {
         sharing: Sharing::Shared,
         copy: false,
         project: None,
+        launched_off: false,
     };
     let error = session
         .call_bounded(
@@ -78,6 +81,7 @@ fn entries_follow_scope_and_fit_the_prompt_budget() {
         sharing: Sharing::Shared,
         copy: false,
         project: None,
+        launched_off: false,
     };
     let listed = session.call("recall", &serde_json::json!({})).unwrap();
     let rows = listed.as_array().unwrap();
@@ -376,6 +380,7 @@ fn tools_remember_recall_and_forget_a_session_fact() {
         sharing: Sharing::Shared,
         copy: false,
         project: None,
+        launched_off: false,
     };
     let empty = serde_json::json!({});
     let refusal = session
@@ -462,6 +467,7 @@ fn recall_query_returns_full_notes_then_summaries_in_newest_order() {
         sharing: Sharing::Shared,
         copy: false,
         project: None,
+        launched_off: false,
     };
     let result = session
         .call("recall", &serde_json::json!({"query": "deployment"}))
@@ -718,6 +724,7 @@ fn bounded_calls_require_an_enable_generation() {
         sharing: Sharing::Shared,
         copy: false,
         project: None,
+        launched_off: false,
     };
     for (name, args) in [
         ("recall", serde_json::json!({})),
@@ -814,4 +821,51 @@ fn legacy_enable_marker_survives_until_off_then_on() {
     store.set_enabled(true).expect("turn memory back on");
     let fresh = store.enable_generation().expect("read fresh marker").expect("enabled");
     assert!(!fresh.is_nil());
+}
+
+thread_local! {
+    pub(super) static SLOW_DISK: SlowDisk = const { SlowDisk { each_write: Cell::new(Duration::ZERO), passed: Cell::new(Duration::ZERO) } };
+}
+
+/// Moves this test's clock on at each write of a note, as a busy disk does. The test itself waits for nothing.
+pub(super) struct SlowDisk {
+    each_write: Cell<Duration>,
+    pub(super) passed: Cell<Duration>,
+}
+
+impl SlowDisk {
+    pub(super) fn pass(&self) {
+        self.passed.set(self.passed.get() + self.each_write.get());
+    }
+}
+
+/// The agent hears that its change is done, and it is, however long the disk takes for it.
+#[test]
+fn a_slow_disk_loses_no_change_of_a_note() {
+    let dir = tempfile::tempdir().expect("memory fixture");
+    let store = Store::new(dir.path().join("memory"));
+    store.set_enabled(true).expect("enable memory");
+    let generation = store.enable_generation().expect("read marker").expect("enabled");
+    let session = tools::Session {
+        store: store.clone().for_enable_generation(generation),
+        repository: None,
+        source: Source::Person,
+        sharing: Sharing::Shared,
+        copy: false,
+        project: None,
+        launched_off: false,
+    };
+    let budget = Duration::from_secs(60 * 60);
+    let call = |name: &str, args: serde_json::Value| session.call_bounded(name, &args, budget, || Ok(()));
+    let texts = || -> Vec<String> {
+        let notes = store.entries(None).expect("read notes");
+        notes.into_iter().map(|entry| entry.text).collect()
+    };
+    SLOW_DISK.with(|disk| disk.each_write.set(budget * 2));
+
+    let saved = call("remember", serde_json::json!({"text": "first"})).expect("save on a slow disk");
+    assert_eq!(texts(), ["first"]);
+    let edited = call("edit", serde_json::json!({"id": saved["id"], "text": "second"})).expect("edit on a slow disk");
+    assert_eq!(edited["edited"], true);
+    assert_eq!(texts(), ["second"]);
 }

@@ -90,9 +90,15 @@ impl Locked {
         }
     }
 
-    /// The lock, the reason and the way on, in one row that sits beside the control.
+    /// The lock, the reason and the way on, in one row that sits beside the control. Where the row is too narrow, as
+    /// in the model panel's list, the way on goes under the reason.
     pub fn render(&self, fixer: &Fixer, palette: Palette, cx: &App) -> Div {
-        let mut row = h_flex().flex_none().gap(px(8.));
+        let mut row = h_flex()
+            .flex_none()
+            .max_w_full()
+            .flex_wrap()
+            .gap_x(px(8.))
+            .gap_y(px(2.));
         if !self.reason.is_empty() {
             row = row.child(reason(self.reason.clone(), palette));
         }
@@ -102,6 +108,7 @@ impl Locked {
             Way::Fix(label, fix) => {
                 let link = div()
                     .id(id("fix"))
+                    .debug_selector(|| "locked-way".into())
                     .flex_none()
                     .text_size(px(12.))
                     .text_color(palette.muted)
@@ -125,6 +132,7 @@ impl Locked {
         }
         let pill = h_flex()
             .id(id("ask"))
+            .debug_selector(|| "locked-way".into())
             .flex_none()
             .h(px(PILL))
             .px(px(10.))
@@ -199,6 +207,7 @@ fn notice_ask(needs: &'static str, message: String, access: &OrgAccess) -> (Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::org_lock::{Item, org_lock};
     use core::prelude::v1::test;
     use nexus_desktop_models::page_id::PageId;
     use serde_json::json;
@@ -221,6 +230,44 @@ mod tests {
                 Fix::open_at(PageId::General, "pages-public-links").needs("org.settings"),
             )
             .ask("Could you turn on public links for pages in Acme?")
+    }
+
+    /// A blocked model's lock in a box `width` wide.
+    struct Boxed {
+        width: f32,
+    }
+
+    impl Render for Boxed {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let palette = Palette::for_choice(nexus_desktop_ui::palette::ThemeChoice::Dark, WindowAppearance::Dark);
+            let fixer = Fixer::new(Some("acme".into()), |_, _, _, _| {});
+            let lock = org_lock(Item::Model, "openai/gpt-6", "GPT-6", "Acme").render(&fixer, palette, cx);
+            div()
+                .w(px(self.width))
+                .debug_selector(|| "box".into())
+                .child(lock.debug_selector(|| "locked-row".into()))
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_way_on_is_never_cut_off(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        // The room under a model's name in the model panel's list.
+        let (view, cx) = cx.add_window_view(|_, _| Boxed { width: 187. });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let room = cx.debug_bounds("box").expect("the box");
+        let way = cx.debug_bounds("locked-way").expect("the way on");
+        let narrow = cx.debug_bounds("locked-row").expect("the row");
+        assert!(way.right() <= room.right(), "narrow: the whole button shows");
+        assert!(narrow.bottom() <= room.bottom(), "the box grows with the row");
+
+        view.update(cx, |view, cx| {
+            view.width = 600.;
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let wide = cx.debug_bounds("locked-row").expect("the row");
+        assert!(wide.size.height < narrow.size.height, "wide: one line");
     }
 
     #[test]

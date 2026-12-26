@@ -6,7 +6,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use gpui_kit::assets::IconName as Lucide;
-use nexus_workbench::event::PermissionMode;
+use nexus_session_types::event::PermissionMode;
 
 use crate::buttons::glyph;
 use crate::palette::Palette;

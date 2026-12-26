@@ -1,0 +1,26 @@
+{
+  "name": "live-events",
+  "about": "After sessionLive, each new event arrives once, numbered next. After unwatch, nothing more arrives.",
+  "covers": ["resume", "subscriptions"],
+  "needs": ["engine"],
+  "setup": {"sessions": [{"row": {"id": "cs_a", "kind": "code", "title": "Fix the login redirect", "state": "running", "busy": true, "openPrompts": 0, "queued": 0, "where": {"kind": "cloud", "machine": "cm_1"}, "org": "org_1", "project": null, "agent": "claude", "model": null, "parent": null, "archived": false, "createdAt": "2026-12-21T06:30:00Z", "updatedAt": "2026-12-21T06:59:00Z"}, "events": [
+      {"kind": "user", "text": "Run the tests"},
+      {"kind": "turnStart", "turnId": "tu_1"},
+      {"kind": "text", "id": "m_1", "text": "Running them now.", "parent": null}
+    ]}]},
+  "steps": [
+    {"send": {"hello": {"protocol": 2, "token": "$var:token", "client": {"name": "conformance", "version": "1"}}}},
+    {"expect": {"hello": {"protocol": 2}}},
+    {"send": {"id": 1, "call": "watchSession", "args": {"session": "cs_a", "after": 3}}},
+    {"expect": {"id": 1, "ok": {"sub": "$save:sub", "head": 3}}},
+    {"expect": {"event": "sessionLive", "sub": "$var:sub", "payload": {"head": 3}}},
+    {"emit": {"session": "cs_a", "turn": "tu_1", "event": {"kind": "text", "id": "m_2", "text": "All green.", "parent": null}}},
+    {"expect": {"event": "sessionEvents", "sub": "$var:sub", "payload": {"session": "cs_a", "events": [
+      {"seq": 4, "at": "$time", "turn": "tu_1", "event": {"kind": "text", "id": "m_2", "text": "All green."}}
+    ]}}},
+    {"send": {"id": 2, "call": "unwatch", "args": {"sub": "$var:sub"}}},
+    {"expect": {"id": 2, "ok": {}}},
+    {"emit": {"session": "cs_a", "turn": "tu_1", "event": {"kind": "text", "id": "m_3", "text": "Done.", "parent": null}}},
+    {"expectQuiet": null}
+  ]
+}

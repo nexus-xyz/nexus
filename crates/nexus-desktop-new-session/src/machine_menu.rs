@@ -38,10 +38,12 @@ pub enum MachinePick {
 }
 
 /// The place a Gateway project's default picks: its row carries the "Default" tag.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DefaultPlace {
     Here,
     Cloud,
+    /// The server with this id.
+    Server(String),
 }
 
 /// The footer's Set default….
@@ -54,12 +56,15 @@ pub enum SetDefault {
     Shown { why: Option<SharedString> },
 }
 
-/// A server's row: its name, and its status and address as the hint.
+/// A server's row: its name, and its status and address as the hint. In a Gateway project the hint says whether the
+/// project is set up there (design `pag_CAq2QUD3PExg`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ServerRow {
     pub id: String,
     pub name: String,
     pub hint: String,
+    /// The Gateway project is not set up there: the row carries "Set up…", and a pick opens its set-up.
+    pub set_up: bool,
 }
 
 /// A row of "Running machines": the cloud machine of another session, named by that session.
@@ -89,6 +94,13 @@ impl MachineMenu {
     /// The tag on the row of `place`, when the project's default picks it.
     fn tag(&self, place: DefaultPlace) -> Option<SharedString> {
         (self.default == Some(place)).then(|| tr("Default"))
+    }
+
+    /// A server row's tag: "Default" when the project's default picks it, else "Set up…" while the project is not set
+    /// up there.
+    pub fn server_tag(&self, server: &ServerRow) -> Option<SharedString> {
+        self.tag(DefaultPlace::Server(server.id.clone()))
+            .or_else(|| server.set_up.then(|| tr("Set up…")))
     }
 
     /// Server `id` is checked.
@@ -156,9 +168,10 @@ pub fn render_machine_menu<H: NewSessionHost>(
                 id: server.id.clone(),
                 name: server.name.clone(),
             };
-            row(
+            tagged(
                 format!("launch-machine-{}", server.id),
                 place,
+                menu.server_tag(server),
                 server.hint.clone().into(),
                 menu.server_picked(&server.id),
             )

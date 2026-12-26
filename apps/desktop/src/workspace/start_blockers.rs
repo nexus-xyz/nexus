@@ -832,6 +832,7 @@ mod tests {
                 installation: None,
                 login: Some(Login::Plan),
                 plan: None,
+                problem: None,
             }]));
             // No answer yet: nothing blocks.
             assert!(workspace.start_blocker_items(cx).is_empty());
@@ -933,6 +934,7 @@ mod tests {
                 installation: None,
                 login: Some(Login::SignedOut),
                 plan: None,
+                problem: None,
             };
             workspace.readiness.local = Some(Ok(vec![local.clone()]));
             workspace
@@ -1056,6 +1058,7 @@ mod tests {
                 installation: None,
                 login: Some(Login::ApiKey),
                 plan: None,
+                problem: None,
             };
             workspace.readiness.local = Some(Ok(vec![agy]));
             let items = workspace.start_blocker_items(cx);
@@ -1079,6 +1082,7 @@ mod tests {
                 installation: None,
                 login: Some(Login::SignedOut),
                 plan: None,
+                problem: None,
             }]));
             let items = workspace.start_blocker_items(cx);
             assert_eq!(items[0].step, Some(AgentStep::SignIn { team_api: false }));
@@ -1131,6 +1135,7 @@ mod tests {
                 installation: None,
                 login: Some(Login::Plan),
                 plan: None,
+                problem: None,
             }]));
             assert!(workspace.start_blocker_items(cx).is_empty());
             workspace.cloud_ui.on = true;

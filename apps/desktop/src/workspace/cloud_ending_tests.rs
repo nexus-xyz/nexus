@@ -129,7 +129,26 @@ fn commits_on_no_remote_bring_the_row_back_and_ask(cx: &mut TestAppContext) {
     assert!(row(&workspace, "cs_1", Duration::ZERO, cx).is_some_and(|row| !row.leaving));
     assert_eq!(notice(&workspace, cx), None, "the question answers instead");
     workspace.read_with(cx, |workspace, _| {
-        assert!(workspace.cloud_ui.questions.first().is_some());
+        assert!(workspace.cloud_ui.questions.shown().is_some());
+        assert!(!workspace.cloud_ui.ending.holds("cm_1"), "Delete anyway can go");
+    });
+}
+
+#[gpui_kit::test]
+fn a_machine_that_could_not_be_checked_asks_instead_of_failing(cx: &mut TestAppContext) {
+    let (workspace, cx) = fixture(cx);
+    delete(&workspace, cx);
+    answer(
+        &workspace,
+        Ok(Ended::Unchecked(crate::cloud::Unchecked::NotRunning)),
+        cx,
+    );
+    assert!(row(&workspace, "cs_1", Duration::ZERO, cx).is_some_and(|row| !row.leaving));
+    assert_eq!(notice(&workspace, cx), None, "no failure: the question answers instead");
+    workspace.read_with(cx, |workspace, _| {
+        let shown = workspace.cloud_ui.questions.shown().expect("a question");
+        assert!(shown.text.contains("isn\u{2019}t running"), "{}", shown.text);
+        assert_eq!(shown.machines, ["cm_1"]);
         assert!(!workspace.cloud_ui.ending.holds("cm_1"), "Delete anyway can go");
     });
 }

@@ -15,7 +15,7 @@ use crate::driver::{Out, Protocol};
 use crate::event::SessionAgent;
 use crate::harness::PlanProbe;
 use crate::plans::{NoReading, PlanUsage, TierUpdate};
-use crate::process::{self, Spawn};
+use crate::process::Spawn;
 
 pub(crate) const METHOD: &str = "_x.ai/billing";
 const DEADLINE: Duration = Duration::from_secs(10);
@@ -306,13 +306,17 @@ pub(crate) async fn read_live(probe: PlanProbe, tier: TierUpdate) -> PlanUsage {
         )
     };
     let result = if attempt {
-        tokio::time::timeout_at(end - LOG_BUDGET, probe_live(probe, &binary))
+        tokio::time::timeout_at(end - LOG_BUDGET, probe_live(probe, &binary, end - LOG_BUDGET))
             .await
             .unwrap_or(Some(ProbeReply::Failed))
     } else {
         None
     };
-    let failed = matches!(&result, Some(ProbeReply::Failed));
+    let failed = matches!(&result, Some(ProbeReply::Failed | ProbeReply::Refused(_)));
+    let refusal = match &result {
+        Some(ProbeReply::Refused(error)) => Some(error.clone()),
+        _ => None,
+    };
     let missing = matches!(&result, Some(ProbeReply::Billing(BillingReply::Missing(_))));
     let unsupported = match result {
         Some(ProbeReply::Billing(BillingReply::Usage(plan))) => {
@@ -332,7 +336,7 @@ pub(crate) async fn read_live(probe: PlanProbe, tier: TierUpdate) -> PlanUsage {
         }
         Some(ProbeReply::KnownUnsupported) => true,
         None if !attempt && !recent && !unsupported && last.is_some() => return prefer(last, None),
-        Some(ProbeReply::Failed) | None => unsupported,
+        Some(ProbeReply::Failed | ProbeReply::Refused(_)) | None => unsupported,
     };
     let log = match (path.as_deref(), tier) {
         (Some(path), TierUpdate::Remember) => cached_log(path, end, read_verified_log).await,
@@ -366,6 +370,9 @@ pub(crate) async fn read_live(probe: PlanProbe, tier: TierUpdate) -> PlanUsage {
     } else if failed {
         explain_empty_reading(&mut plan, NoReading::Failed);
     }
+    if let Some(error) = refusal {
+        plan.error = Some(error);
+    }
     if tier == TierUpdate::Remember {
         crate::plan_tier::after_read(path.as_deref(), &plan);
     }
@@ -376,9 +383,10 @@ enum ProbeReply {
     Billing(BillingReply),
     KnownUnsupported,
     Failed,
+    Refused(String),
 }
 
-async fn probe_live(probe: PlanProbe, binary: &Binary) -> Option<ProbeReply> {
+async fn probe_live(probe: PlanProbe, binary: &Binary, deadline: Instant) -> Option<ProbeReply> {
     let cwd = probe.cwd.unwrap_or_else(std::env::temp_dir);
     let mut env = probe.env;
     nexus_local_agents::grok::subscription_env(&mut env);
@@ -388,7 +396,7 @@ async fn probe_live(probe: PlanProbe, binary: &Binary) -> Option<ProbeReply> {
         env,
         cwd,
     };
-    let preflight = Instant::now() + PREFLIGHT;
+    let preflight = (Instant::now() + PREFLIGHT).min(deadline);
     let (program, cwd, env) = (spawn.program.clone(), spawn.cwd.clone(), spawn.env.clone());
     let checked = tokio::time::timeout_at(
         preflight,
@@ -397,39 +405,57 @@ async fn probe_live(probe: PlanProbe, binary: &Binary) -> Option<ProbeReply> {
             if limit.is_zero() {
                 return None;
             }
-            nexus_local_agents::grok::check_subscription_within(&program, &cwd, &env, limit).ok()
+            Some(nexus_local_agents::grok::check_subscription_within(
+                &program, &cwd, &env, limit,
+            ))
         }),
     )
     .await;
-    if !matches!(checked, Ok(Ok(Some(())))) {
-        return Some(ProbeReply::Failed);
+    match checked {
+        Ok(Ok(Some(Ok(())))) => {}
+        Ok(Ok(Some(Err(nexus_local_agents::grok::CheckError::Sandbox(error))))) => {
+            return Some(ProbeReply::Refused(error.to_string()));
+        }
+        _ => return Some(ProbeReply::Failed),
     }
+    {
+        let cache = cache();
+        if cache.open != 0 || cache.known_unsupported(binary) {
+            return None;
+        }
+    }
+    let spawn = match crate::agent_sandbox::prepare_probe(
+        &spawn,
+        SessionAgent::Grok,
+        deadline.into_std(),
+        crate::agent_sandbox::ProbeEnd::Immediate,
+    )
+    .await
+    {
+        Ok(spawn) => spawn,
+        Err(error) => return Some(ProbeReply::Refused(error.to_string())),
+    };
     let child = {
         let cache = cache();
         if cache.open != 0 || cache.known_unsupported(binary) {
             return None;
         }
-        match process::spawn(&spawn) {
+        match crate::agent_sandbox::spawn_prepared_probe(
+            &spawn,
+            deadline.into_std(),
+            crate::agent_sandbox::ProbeEnd::Immediate,
+        ) {
             Ok(child) => child,
             Err(_) => return Some(ProbeReply::Failed),
         }
     };
-    Some(exchange(ProbeChild(child), binary).await.unwrap_or(ProbeReply::Failed))
-}
-/// The deadline drops the exchange, also killing the whole process group.
-struct ProbeChild(tokio::process::Child);
-
-impl Drop for ProbeChild {
-    fn drop(&mut self) {
-        process::kill(self.0.id());
-        let _ = self.0.start_kill();
-    }
+    Some(exchange(child, binary).await.unwrap_or(ProbeReply::Failed))
 }
 
-async fn exchange(mut child: ProbeChild, binary: &Binary) -> Option<ProbeReply> {
-    let mut stdin = child.0.stdin.take()?;
-    let stdout = child.0.stdout.take()?;
-    let mut stderr = child.0.stderr.take()?;
+async fn exchange(mut child: crate::agent_sandbox::ProbeChild, binary: &Binary) -> Option<ProbeReply> {
+    let mut stdin = child.take_stdin()?;
+    let stdout = child.take_stdout()?;
+    let mut stderr = child.take_stderr()?;
     let mut reader = crate::lines::Lines::new(BufReader::new(stdout), crate::lines::MAX_LINE, "Grok billing");
     let rpc = async {
         let mut buffer = Vec::new();

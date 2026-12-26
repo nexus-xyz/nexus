@@ -177,7 +177,7 @@ fn own_status(member: &Member, show_online: Option<bool>) -> String {
 /// this constant.
 const SHARING: [&str; 2] = [
     "Teammates see online status, chatting activity, and running agent counts. Page titles appear only to people with access.",
-    "This does not grant access to chats, pages, or agent sessions. Check each item\u{2019}s sharing controls for access.",
+    "This does not grant access to sessions or pages. Check each item\u{2019}s sharing controls for access.",
 ];
 
 /// "Team sessions" and "View all": the groups' quiet link under their rows (`.wb-group-more`, "All sessions").
@@ -296,6 +296,10 @@ impl Workspace {
         }
         if self.org_scope.team_presence.sharing_focus.is_none() {
             self.org_scope.team_presence.sharing_focus = Some(cx.focus_handle());
+        }
+        // The rail marks a waiting direct message on every tab, so its channels are read with the account.
+        if crate::paths::new_design() {
+            super::channels::ChannelsOpen::prepare(self, window, cx);
         }
         self.sync_team_sessions(window, cx);
         if scope.is_none() || !window.is_visible() || self.org_scope.team_presence.disabled {
@@ -892,8 +896,7 @@ impl Workspace {
     }
 }
 
-pub(super) const SHOW_ONLINE: crate::settings_fields::AccountField =
-    crate::settings_fields::AccountField("show-online");
+pub(super) use nexus_desktop_settings::map::SHOW_ONLINE;
 
 // A stack avatar's disc has no ring: the opaque fills and their hues part one disc from the next (`disc_stack.rs`).
 use super::disc_stack::{STACK_DISC, disc_stack};

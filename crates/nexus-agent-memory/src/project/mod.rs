@@ -19,7 +19,9 @@ mod cache;
 mod outbox;
 mod reconcile;
 
-pub use cache::{Access, NextRead, NoteView, ReviewPage, Reviewed, SyncState, WRITE_FORBIDDEN, is_stale, stale};
+pub use cache::{
+    Access, NextRead, NoteView, ReviewPage, Reviewed, SyncState, WRITE_FORBIDDEN, is_memory_off, is_stale, stale,
+};
 pub use outbox::{
     Draft, GENERATION_CHANGED, IN_REVIEW, Kept, NOT_SYNCED, Op, OpKind, OpState, Outcome, Request, SEND_WINDOW_SECS,
     Seen,
@@ -257,10 +259,10 @@ fn set_aside(db: Connection, path: &Path, queued: i64, now: u64) -> io::Result<(
     Ok(())
 }
 
-fn connect(path: &Path) -> io::Result<Connection> {
+fn connect(path: &Path, busy: std::time::Duration) -> io::Result<Connection> {
     let db = Connection::open(path).map_err(sql)?;
     // The person's app and each session's tools open the same file.
-    db.busy_timeout(BUSY).map_err(sql)?;
+    db.busy_timeout(busy).map_err(sql)?;
     db.pragma_update(None, "journal_mode", "wal").map_err(sql)?;
     // A deleted note's text is overwritten, not left in free pages.
     db.pragma_update(None, "secure_delete", "on").map_err(sql)?;
@@ -307,6 +309,12 @@ impl ProjectCache {
     }
 
     pub fn open(path: &Path) -> io::Result<Self> {
+        Self::open_waiting(path, BUSY)
+    }
+
+    /// [`Self::open`], waiting at most `busy` for a session that writes to the cache; the cache then waits as usual.
+    /// The app opens under a lock a sign-out also takes, so it waits there only briefly, and tries again later.
+    pub fn open_waiting(path: &Path, busy: std::time::Duration) -> io::Result<Self> {
         if let Some(dir) = path.parent() {
             let mut builder = fs::DirBuilder::new();
             builder.recursive(true);
@@ -317,14 +325,15 @@ impl ProjectCache {
             }
             builder.create(dir)?;
         }
-        let mut db = connect(path)?;
+        let mut db = connect(path, busy)?;
         // Only the person's app opens a cache this way, one project at a time, so a replacement runs alone.
         if let Found::Earlier { queued } = found(&db)? {
             set_aside(db, path, queued, now())?;
-            db = connect(path)?;
+            db = connect(path, busy)?;
         }
         db.execute_batch(SCHEMA).map_err(sql)?;
         db.pragma_update(None, "user_version", LAYOUT).map_err(sql)?;
+        db.busy_timeout(BUSY).map_err(sql)?;
         Ok(Self {
             db,
             clock: now,
@@ -336,6 +345,12 @@ impl ProjectCache {
     /// Open the cache at `path` only if it exists: a session's tools never create one, even when the app removes it
     /// while they look.
     pub fn open_existing(path: &Path) -> io::Result<Option<Self>> {
+        Self::open_existing_waiting(path, BUSY)
+    }
+
+    /// [`Self::open_existing`], waiting at most `busy` for a connection that holds the cache; the cache then waits as
+    /// usual. The app opens under a lock a sign-out also takes, so it waits there only briefly ([`Self::open_waiting`]).
+    pub fn open_existing_waiting(path: &Path, busy: std::time::Duration) -> io::Result<Option<Self>> {
         use rusqlite::OpenFlags;
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         let db = match Connection::open_with_flags(path, flags) {
@@ -345,11 +360,12 @@ impl ProjectCache {
             }
             Err(error) => return Err(sql(error)),
         };
-        db.busy_timeout(BUSY).map_err(sql)?;
+        db.busy_timeout(busy).map_err(sql)?;
         db.pragma_update(None, "secure_delete", "on").map_err(sql)?;
         // A file the app has not set up yet holds no cache; nor does one of another layout, which only the app's
         // [`ProjectCache::open`] replaces. A session's tools never move or remake a file.
         let ready = matches!(found(&db)?, Found::Current);
+        db.busy_timeout(BUSY).map_err(sql)?;
         Ok(ready.then_some(Self {
             db,
             clock: now,

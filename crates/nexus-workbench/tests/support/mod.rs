@@ -48,6 +48,10 @@ pub struct TestHost {
     pub refuse_next_launch: AtomicBool,
     pub launch_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
     pub choice_identity: Mutex<Option<String>>,
+    /// The host signs in people, as on their own computer (`tests/work_owner.rs`).
+    pub person: AtomicBool,
+    /// Gateway with the person's sign-in.
+    pub gateway: Mutex<Option<nexus_client::Client>>,
     pub memory: PathBuf,
     /// More switches for the stand-ins, set before a launch.
     pub extra: Mutex<HashMap<String, String>>,
@@ -59,9 +63,11 @@ pub struct TestHost {
     /// The summaries the workbench sent (`wb:thread`), in order.
     pub summaries: Mutex<Vec<ThreadSummary>>,
     pub turn_end_events: Mutex<Vec<StoredEvent>>,
+    pub events_changed: tokio::sync::Notify,
     pub process_ends: Mutex<Vec<ProcessEnd>>,
     /// The program Nexus's agent starts as, instead of `fake-nexus`: the real CLI (`tests/nexus_runtime.rs`).
     pub nexus: Mutex<Option<PathBuf>>,
+    pub nexus_state_home: Mutex<Option<PathBuf>>,
     #[cfg(feature = "opencode")]
     pub opencode_program: Mutex<Option<PathBuf>>,
     pub antigravity_program: Mutex<Option<PathBuf>>,
@@ -104,6 +110,18 @@ pub fn fake_acp_install(root: &Path) -> PathBuf {
 }
 
 impl Host for TestHost {
+    fn prepare_nexus_agent<'a>(
+        &'a self,
+        spawn: &'a mut nexus_workbench::process::Spawn,
+    ) -> BoxFuture<'a, Result<Option<nexus_workbench::agent_cli_config::desktop::ContextReset>, String>> {
+        let home = self.nexus_state_home.lock().expect("fixture home").clone();
+        Box::pin(async move {
+            let Some(home) = home else { return Ok(None) };
+            let data = home.join("desktop-data");
+            nexus_workbench::agent_cli_config::desktop::prepare_launch(spawn, home, data, false).await
+        })
+    }
+
     fn opencode_config_roots(&self, _env: &HashMap<String, String>) -> nexus_workbench::opencode_config::Roots {
         nexus_workbench::opencode_config::Roots {
             system: Some(self.memory.join("system-opencode")),
@@ -118,7 +136,7 @@ impl Host for TestHost {
 
     fn computer_choices(
         &self,
-        _agents: Vec<SessionAgent>,
+        agents: Vec<SessionAgent>,
         _claude_account: Option<PathBuf>,
     ) -> BoxFuture<'static, Result<nexus_workbench::computer::settings::NativeChoices, String>> {
         let answers = self.computer_choices.load(Ordering::SeqCst);
@@ -129,6 +147,7 @@ impl Host for TestHost {
             Ok(nexus_workbench::computer::settings::NativeChoices {
                 agents: vec![],
                 logins: vec![],
+                installed: agents,
             })
         })
     }
@@ -138,6 +157,12 @@ impl Host for TestHost {
     }
     fn local_children(&self) -> Option<Arc<dyn nexus_workbench::linked::local_child::LocalChildren>> {
         self.local_children.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+    fn signs_in_a_person(&self) -> bool {
+        self.person.load(Ordering::SeqCst)
+    }
+    fn bots_gateway(&self) -> Option<nexus_client::Client> {
+        self.gateway.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
     fn session_choice_identity(&self) -> Option<String> {
         self.choice_identity.lock().unwrap_or_else(|p| p.into_inner()).clone()
@@ -195,6 +220,15 @@ impl Host for TestHost {
             ),
             #[cfg(feature = "grok")]
             SessionAgent::Grok => (env!("CARGO_BIN_EXE_fake-agy"), [("FAKE_GROK_DIR".to_string(), memory)]),
+            #[cfg(feature = "copilot")]
+            SessionAgent::Copilot => (
+                env!("CARGO_BIN_EXE_fake-agy"),
+                [("FAKE_COPILOT_DIR".to_string(), memory)],
+            ),
+            #[cfg(feature = "vibe")]
+            SessionAgent::Vibe => return Box::pin(async { Err("agent has no test process".into()) }),
+            #[cfg(feature = "muse")]
+            SessionAgent::Muse => return Box::pin(async { Err("agent has no test process".into()) }),
             SessionAgent::Antigravity => (env!("CARGO_BIN_EXE_fake-agy"), [("FAKE_AGY_DIR".to_string(), memory)]),
             #[cfg(feature = "opencode")]
             SessionAgent::Opencode => (env!("CARGO_BIN_EXE_fake-agy"), [("FAKE_AGY_DIR".to_string(), memory)]),
@@ -236,7 +270,11 @@ impl Host for TestHost {
                 spawn: Spawn {
                     program,
                     args: request.args,
-                    env: env.into_iter().chain(extra).collect::<HashMap<_, _>>(),
+                    env: env
+                        .into_iter()
+                        .chain(windows_base())
+                        .chain(extra)
+                        .collect::<HashMap<_, _>>(),
                     cwd: request.cwd,
                 },
                 nexus_session: Some(format!("ns_{n}")),
@@ -290,6 +328,7 @@ impl Host for TestHost {
     }
 
     fn emit(&self, emit: Emit) {
+        let events_changed = matches!(&emit, Emit::Event(_) | Emit::Thread(_));
         match emit {
             #[cfg(feature = "grok")]
             Emit::Plan(report) if report.agent == SessionAgent::Grok => {
@@ -307,6 +346,9 @@ impl Host for TestHost {
             }
             _ => {}
         }
+        if events_changed {
+            self.events_changed.notify_waiters();
+        }
     }
 }
 
@@ -315,6 +357,24 @@ pub struct Setup {
     pub workbench: Workbench,
     pub project: String,
     pub root: PathBuf,
+}
+
+impl Setup {
+    /// Waits for the log or session summary to change until the predicate holds.
+    pub async fn wait_for_event(&self, id: &str, done: impl Fn(&[StoredEvent]) -> bool) -> Vec<StoredEvent> {
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let changed = self.host.events_changed.notified();
+                let events = self.workbench.events(id, 0).expect("events");
+                if done(&events) {
+                    return events;
+                }
+                changed.await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("timed out; events: {:#?}", self.workbench.events(id, 0)))
+    }
 }
 
 pub fn git(dir: &Path, args: &[&str]) {
@@ -348,6 +408,18 @@ pub fn setup(name: &str, limits: Limits) -> Setup {
     setup_with(name, limits, true, |config| config)
 }
 
+#[test]
+fn fixtures_with_the_same_name_keep_separate_stores() {
+    let first = setup_with("shared-name", Limits::default(), false, |config| config);
+    let second = setup_with("shared-name", Limits::default(), false, |config| config);
+    assert_ne!(first.root, second.root);
+    for fixture in [first, second] {
+        let root = fixture.root.clone();
+        drop(fixture);
+        std::fs::remove_dir_all(root).expect("remove fixture folder");
+    }
+}
+
 pub fn setup_with(name: &str, limits: Limits, repository: bool, config: impl FnOnce(Config) -> Config) -> Setup {
     setup_with_workbench(name, limits, repository, config, open)
 }
@@ -370,8 +442,11 @@ fn build(
     open: impl FnOnce(Store, Arc<TestHost>, Config) -> Workbench,
     trusted: bool,
 ) -> Setup {
-    let root = std::env::temp_dir().join(format!("nexus-workbench-linked-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = tempfile::Builder::new()
+        .prefix(&format!("nexus-workbench-linked-{name}-"))
+        .tempdir()
+        .expect("create fixture folder")
+        .keep();
     let (repo, memory) = (root.join("repo"), root.join("memory"));
     let _ = std::fs::create_dir_all(&repo);
     let _ = std::fs::create_dir_all(&memory);
@@ -416,6 +491,18 @@ pub fn setup_unanswered(name: &str, limits: Limits) -> Setup {
     build(name, limits, true, |config| config, open, false)
 }
 
+/// What a Windows process needs to open a socket: without `SystemRoot`, Winsock fails to load (os error 10106), so a
+/// fake agent cannot reach the app's server. The app's own host passes the person's whole environment, which has it.
+fn windows_base() -> Vec<(String, String)> {
+    if !cfg!(windows) {
+        return Vec::new();
+    }
+    ["SystemRoot", "windir"]
+        .into_iter()
+        .filter_map(|name| Some((name.to_string(), std::env::var(name).ok()?)))
+        .collect()
+}
+
 fn open(store: Store, host: Arc<TestHost>, config: Config) -> Workbench {
     Workbench::new(store, host, config).unwrap_or_else(|e| panic!("{e}"))
 }
@@ -442,7 +529,7 @@ pub fn new_root(project: &str, text: &str) -> NewThread {
 /// A root with orchestration on whose first turn has ended.
 pub async fn root(s: &Setup, new: NewThread) -> ThreadSummary {
     let created = s.workbench.create_thread(new).await.unwrap_or_else(|e| panic!("{e}"));
-    wait_for(&s.workbench, &created.id, |e| turn_ends(e).len() == 1).await;
+    s.wait_for_event(&created.id, |e| turn_ends(e).len() == 1).await;
     thread(&s.workbench, &created.id)
 }
 
@@ -467,7 +554,7 @@ pub async fn finished_child(s: &Setup, parent: &str, start: StartChild) -> Threa
         .start_child(parent, start)
         .await
         .unwrap_or_else(|e| panic!("{e}"));
-    wait_for(&s.workbench, &started.id, |e| turn_ends(e).len() == 1).await;
+    s.wait_for_event(&started.id, |e| turn_ends(e).len() == 1).await;
     thread(&s.workbench, &started.id)
 }
 

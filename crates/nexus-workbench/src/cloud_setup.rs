@@ -50,7 +50,10 @@ use crate::event::Project;
 use crate::now_ms;
 use crate::project_env::{self, Secrets};
 
+mod history;
 mod siblings;
+
+use history::ClonedBy;
 
 /// Where the repository goes on the machine without a project folder: the home folder, as the apps' cloud clone
 /// (`CLONE_PARENT`).
@@ -216,6 +219,9 @@ struct Saved {
     siblings: Vec<PathBuf>,
     #[serde(default)]
     left_out: Vec<LeftOut>,
+    /// Which repository cloned into each folder ([`history`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    cloned_by: Vec<ClonedBy>,
     /// The start's steps: a host that replaces this one midway goes on with them.
     #[serde(default, skip_serializing_if = "Record::is_empty")]
     start: Record,
@@ -244,6 +250,8 @@ struct Inner {
     checkout: Checkout,
     sibling_paths: Vec<PathBuf>,
     left_out: Vec<LeftOut>,
+    /// Which repository cloned into each folder ([`history`]).
+    cloned_by: Vec<ClonedBy>,
     /// The project's saved setup script. None: the Nexus default runs.
     script: Option<String>,
     /// The project's folder under the home folder, which holds every repository. None: they go in the home folder.
@@ -284,9 +292,9 @@ impl Setup {
         inner.repo = Some(repo.to_string());
         inner.file = Some(file);
         inner.token = Some(token);
-        let (siblings, left_out) = saved
+        let (siblings, left_out, cloned_by) = saved
             .as_ref()
-            .map(|saved| (saved.siblings.clone(), saved.left_out.clone()))
+            .map(|saved| (saved.siblings.clone(), saved.left_out.clone(), saved.cloned_by.clone()))
             .unwrap_or_default();
         if saved.as_ref().is_some_and(|saved| saved.state == "cloning") {
             for path in siblings.iter().filter(|path| inside_home(path, home)) {
@@ -295,6 +303,7 @@ impl Setup {
         } else {
             inner.sibling_paths = siblings;
             inner.left_out = left_out;
+            inner.cloned_by = cloned_by;
         }
         if let Some(saved) = &saved {
             inner.start = saved.start.clone();
@@ -436,6 +445,7 @@ impl Setup {
         let mut inner = self.inner();
         inner.sibling_paths.clear();
         inner.left_out.clear();
+        inner.cloned_by.clear();
     }
 
     /// The folder another repository's clone goes in, saved before git starts, as [`Setup::cloning_at`].
@@ -756,6 +766,7 @@ fn save(inner: &Inner, state: &str) {
         cloned: inner.cloned,
         siblings: inner.sibling_paths.clone(),
         left_out: inner.left_out.clone(),
+        cloned_by: inner.cloned_by.clone(),
         start: inner.start.clone(),
     };
     let text = serde_json::to_string_pretty(&saved).unwrap_or_default();
@@ -962,6 +973,7 @@ fn run_with(
             match cloned {
                 Ok(dest) => {
                     setup.clear_siblings();
+                    setup.cloned_into(&dest, repo);
                     siblings::clone_siblings(setup, siblings, &parent, home, path, fetch);
                     dest
                 }
@@ -977,6 +989,12 @@ fn run_with(
             }
         }
     };
+    // The clones' history arrives once the setup gave them back to the host's user, when this goes.
+    let _history = clone::HistoryAfterSetup::new(
+        std::iter::once(dest.clone()).chain(setup.sibling_folders()).collect(),
+        path,
+    )
+    .with_tokens(setup.history_tokens());
     setup.setting_up(&dest);
     // Written for each run: a script an earlier run left never runs in place of this one.
     let (script, name) = script_to_run(setup.script());
@@ -1380,6 +1398,54 @@ mod tests {
             Some(Start::Clone)
         );
         assert!(!copy.exists(), "the copy cut off in its refresh is removed");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_clones_history_waits_until_run_with_has_run_the_setup() {
+        let home = dir("history-after-setup");
+        let copy = home.join("web");
+        std::fs::create_dir_all(copy.join(".git")).unwrap_or_else(|e| panic!("{e}"));
+        let setup = Setup::default();
+        setup
+            .claim(
+                "acme/web",
+                home.join(".nexus/host/setup.json"),
+                Arc::new(NoToken),
+                &home,
+            )
+            .unwrap_or_else(|| panic!("nothing to run"));
+        let auth = GithubAuth::new("ghs_secret123").unwrap_or_else(|| panic!("plain"));
+        let path = std::env::var("PATH").unwrap_or_default();
+        let taken = copy.clone();
+        // As the clone does: its history waits.
+        let warm = |_: &clone::Source, chosen: &dyn Fn(&Path), _: &dyn Fn(Progress)| {
+            chosen(&taken);
+            clone::deepen_in_background(taken.clone(), path.clone(), false, Some(auth.clone()));
+            Some(taken.clone())
+        };
+        let agents = |dest: &Path, _: &[PathBuf], _: &str| {
+            assert!(clone::history_waits(dest), "no fetch while the setup runs");
+            Ok(())
+        };
+        run_with(
+            &setup,
+            "acme/web",
+            &[],
+            Start::Clone,
+            &home,
+            &path,
+            Some(&auth),
+            &|_| false,
+            &Steps {
+                warm: &warm,
+                fetch: &clone::clone_with,
+                agents: &agents,
+            },
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert!(!clone::history_waits(&copy), "the fetch is released once the setup ran");
         let _ = std::fs::remove_dir_all(&home);
     }
 

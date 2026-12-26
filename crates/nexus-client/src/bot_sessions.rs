@@ -39,6 +39,9 @@ pub struct BotSession {
     pub id: String,
     pub bot_id: String,
     pub title: Option<String>,
+    /// Its conversation, on a Gateway that runs the bot as one ([`crate::bot_conversation`]).
+    #[serde(deserialize_with = "crate::lenient::optional_object")]
+    pub conversation: Option<crate::bot_conversation::Conversation>,
 }
 
 /// `GET /v1/bots/{id}/sessions`.
@@ -161,6 +164,9 @@ pub struct RunCard {
     /// Why the run waits or stopped. A reason that does not read is dropped.
     #[serde(default, deserialize_with = "crate::lenient::optional_object")]
     pub reason: Option<RunReason>,
+    /// The conversation's turn this run stands for. None for a run that ran on its own session.
+    #[serde(default, deserialize_with = "crate::lenient::optional_object")]
+    pub turn: Option<crate::bot_conversation::Turn>,
 }
 
 /// `GET /v1/bots/{id}/sessions/{sessionId}`.

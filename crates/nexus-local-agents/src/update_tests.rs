@@ -62,7 +62,7 @@ fn runs_only_writable_matching_installations_and_never_runs_sudo() {
     for (method, runnable) in methods.into_iter().chain(system_methods) {
         for agent in Agent::ALL
             .into_iter()
-            .chain([Agent::Grok])
+            .chain([Agent::Grok, Agent::Copilot, Agent::Vibe, Agent::Muse])
             .collect::<std::collections::HashSet<_>>()
         {
             let readonly = plan(agent, &installation(method.clone()), None, false);
@@ -74,8 +74,7 @@ fn runs_only_writable_matching_installations_and_never_runs_sudo() {
                 "{agent:?} {method:?}"
             );
             if let UpdatePlan::Run(command) = writable {
-                let check = |command: &tokio::process::Command| {
-                    let command = command.as_std();
+                let check = |command: &std::process::Command| {
                     assert!(!is_elevator(Path::new(command.get_program())));
                     assert!(command.get_args().all(|arg| !is_elevator(Path::new(arg))));
                 };
@@ -204,7 +203,9 @@ async fn update_runs_the_detected_binary_and_says_why_it_failed() {
         panic!("the detected Grok should have an Update command");
     };
     assert_eq!(
-        command.execute_with_path(&[first]).await,
+        command
+            .execute_with_path(&[first], std::time::Instant::now() + UPDATE_TIMEOUT, None, &|_| {})
+            .await,
         Err("The detected copy could not update.".into())
     );
 }
@@ -230,7 +231,9 @@ async fn npm_runs_against_the_detected_prefix() {
         panic!("the detected npm install should have an Update command");
     };
     assert_eq!(
-        command.execute_with_path(&[npm_dir]).await,
+        command
+            .execute_with_path(&[npm_dir], std::time::Instant::now() + UPDATE_TIMEOUT, None, &|_| {})
+            .await,
         Err(prefix
             .canonicalize()
             .expect("the npm prefix")
@@ -343,8 +346,8 @@ fn opencode_installer_runs_upgrade_against_the_launcher() {
     let Commands::Single(command) = command.commands("".as_ref(), |_| None).expect("the native command") else {
         panic!("expected one command");
     };
-    assert_eq!(Path::new(command.as_std().get_program()), install.launcher);
-    assert_eq!(command.as_std().get_args().collect::<Vec<_>>(), ["upgrade"]);
+    assert_eq!(Path::new(command.get_program()), install.launcher);
+    assert_eq!(command.get_args().collect::<Vec<_>>(), ["upgrade"]);
 }
 
 #[test]
@@ -387,4 +390,32 @@ fn foreign_packages_show_only_available_helper_examples() {
     assert!(
         matches!(plan(Agent::Codex, &install, None, true), UpdatePlan::Show { command: Some(command), .. } if command.contains("yay -Syu") && !command.contains("paru") && !command.contains("sudo"))
     );
+}
+
+#[test]
+fn an_update_that_runs_has_the_same_command_for_a_terminal() {
+    let opencode = installation(InstallMethod::OpencodeInstaller);
+    let UpdatePlan::Run(command) = plan(Agent::Opencode, &opencode, None, true) else {
+        panic!("the writable OpenCode installer should run");
+    };
+    let shown = command.terminal_command().expect("a command");
+    assert!(shown.ends_with(" upgrade"), "{shown}");
+}
+
+#[test]
+fn an_update_by_hand_says_whether_it_needs_a_password() {
+    let apt = InstallMethod::SystemPackage(SystemPackage {
+        manager: PackageManager::Apt,
+        package: "codex".into(),
+        version: None,
+    });
+    for (method, expected) in [
+        (apt, ByHand::NeedsPassword),
+        // Its folders are not there, so not writable.
+        (InstallMethod::ClaudeInstaller, ByHand::NeedsPassword),
+        (InstallMethod::Homebrew(BrewKind::Cask), ByHand::OtherInstaller),
+        (InstallMethod::Mise, ByHand::OtherInstaller),
+    ] {
+        assert_eq!(by_hand(&installation(method.clone())), expected, "{method:?}");
+    }
 }

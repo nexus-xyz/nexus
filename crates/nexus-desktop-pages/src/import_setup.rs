@@ -550,9 +550,26 @@ pub(crate) fn imported(draft: &SkillDraft, value: &Value) -> Imported {
     }
 }
 
+/// The most characters Gateway takes in a catalog item's summary.
+const SUMMARY_MAX: usize = 200;
+
+/// A skill's description as Gateway takes a summary: one line, not empty, at most [`SUMMARY_MAX`] characters.
+fn summary_line(skill: &Imported) -> String {
+    let words = skill.description.split(|c: char| c.is_whitespace() || c.is_control());
+    let line = words.filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ");
+    if line.is_empty() {
+        return skill.name.clone();
+    }
+    if line.chars().count() <= SUMMARY_MAX {
+        return line;
+    }
+    let kept: String = line.chars().take(SUMMARY_MAX - 1).collect();
+    format!("{}…", kept.trim_end())
+}
+
 /// A setup of one skill, as the web's Skills page publishes it (`setupRequest`).
 pub(crate) fn publish_body(skill: &Imported) -> Value {
-    let summary: String = skill.description.chars().take(280).collect();
+    let summary = summary_line(skill);
     json!({
         "slug": skill.name,
         "kind": "setup",

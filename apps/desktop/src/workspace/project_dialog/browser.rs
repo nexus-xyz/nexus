@@ -140,6 +140,11 @@ impl FolderBrowser {
             .map(|(_, listing)| listing)
     }
 
+    /// The folder typed now (its folder part), as its computer listed it.
+    pub(in crate::workspace) fn listed(&self, cx: &App) -> Option<&Dirs> {
+        self.listing(cx)?.as_ref().ok()
+    }
+
     /// The folders that match the name being typed.
     fn rows(&self, cx: &App) -> Vec<usize> {
         let (_, leaf) = self.typed(cx);

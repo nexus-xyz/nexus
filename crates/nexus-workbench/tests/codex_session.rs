@@ -15,6 +15,8 @@ use nexus_workbench::process::{self, Spawn};
 use nexus_workbench::store::Store;
 use nexus_workbench::{Config, Emit, Host, Launch, LaunchRequest, NewThread, ProcessEnd, Workbench};
 
+mod early_stop;
+
 #[derive(Default)]
 struct TestHost {
     recovery_identity: Mutex<String>,
@@ -28,6 +30,10 @@ struct TestHost {
 }
 
 impl Host for TestHost {
+    /// `OWN_SANDBOX`: what trying the agent's own sandbox finds here.
+    fn own_sandbox_starts(&self, _inside: bool) -> Option<bool> {
+        self.extra.get("OWN_SANDBOX").map(|found| found == "starts")
+    }
     fn update_recovery_identity(&self) -> Option<String> {
         Some(self.recovery_identity.lock().expect("recovery identity lock").clone())
     }
@@ -94,6 +100,10 @@ struct Setup {
 }
 
 fn setup(name: &str, extra: &[(&str, &str)]) -> Setup {
+    setup_with_interrupt_grace(name, extra, Config::default().interrupt_grace)
+}
+
+fn setup_with_interrupt_grace(name: &str, extra: &[(&str, &str)], interrupt_grace: Duration) -> Setup {
     let root = std::env::temp_dir().join(format!("nexus-workbench-codex-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let repo = root.join("repo");
@@ -111,6 +121,7 @@ fn setup(name: &str, extra: &[(&str, &str)]) -> Setup {
         scope: "gw|org".into(),
         worktrees: Some(root.join("worktrees")),
         shell: nexus_workbench::process::Shell::sh(),
+        interrupt_grace,
         ..Config::default()
     };
     let workbench = Workbench::new(store, host.clone(), config).unwrap_or_else(|e| panic!("{e}"));
@@ -297,6 +308,60 @@ async fn a_host_that_resumes_cut_turns_continues_one_its_stop_cut_once() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// A host that does not know yet whose sessions it may work in finds the cut turns, and resumes them when it knows. A
+/// session the person worked in meanwhile stays as they left it.
+#[tokio::test]
+async fn a_held_cut_turn_resumes_later_unless_the_person_worked_in_its_session() {
+    for person_works in [false, true] {
+        let Setup {
+            host,
+            workbench,
+            project,
+            root,
+        } = setup(&format!("held-resume-{person_works}"), &[]);
+        let id = create_on(&workbench, &project, "slow").await;
+        wait_for(&workbench, &id, |events| {
+            events.iter().any(|event| matches!(event.event, WbEvent::Read { .. }))
+        })
+        .await;
+        workbench.shutdown_machine().await;
+        drop(workbench);
+
+        let store = Store::open(&root.join("workbench.sqlite3")).unwrap_or_else(|e| panic!("{e}"));
+        let config = Config {
+            scope: "|".into(),
+            worktrees: Some(root.join("worktrees")),
+            shell: nexus_workbench::process::Shell::sh(),
+            resume_cut_turns: true,
+            ..Config::default()
+        };
+        let again = Workbench::new(store, host.clone(), config).unwrap_or_else(|e| panic!("{e}"));
+        again.set_scope("gw|org");
+        again.hold_cut_turns();
+        let resumed = |events: &[StoredEvent]| {
+            let notices = events
+                .iter()
+                .filter(|e| matches!(&e.event, WbEvent::Notice { text, .. } if text == RESUMING));
+            notices.count()
+        };
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(resumed(&again.events(&id, 0).expect("events")), 0, "it waits");
+        if person_works {
+            again.send(&id, "go on").await.expect("send");
+            wait_for(&again, &id, |events| turn_ends(events).len() == 2).await;
+        }
+
+        again.resume_cut_turns();
+        // A second call finds nothing more.
+        again.resume_cut_turns();
+        let events = wait_for(&again, &id, |events| turn_ends(events).len() == 2).await;
+        assert_eq!(resumed(&events), usize::from(!person_works));
+        assert_eq!(turn_ends(&events), [TurnStatus::Interrupted, TurnStatus::Completed]);
+        again.shutdown().await;
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
 /// A workbench on `root`'s store again, as a host that starts after a stop.
 fn open(host: &Arc<TestHost>, root: &std::path::Path, resume_cut_turns: bool) -> Workbench {
     let store = Store::open(&root.join("workbench.sqlite3")).unwrap_or_else(|e| panic!("{e}"));
@@ -310,8 +375,8 @@ fn open(host: &Arc<TestHost>, root: &std::path::Path, resume_cut_turns: bool) ->
     Workbench::new(store, host.clone(), config).unwrap_or_else(|e| panic!("{e}"))
 }
 
-/// A message that waited behind a turn when the host stopped is sent after the restart, once. A host that does not
-/// resume cut turns drops it and says so.
+/// A message that waited behind a turn when the host stopped follows the resumed turn after the restart, once. With a
+/// host that does not resume cut turns it waits for the person.
 #[tokio::test]
 async fn a_message_queued_at_a_restart_follows_the_resumed_turn_once() {
     for resume in [true, false] {
@@ -370,9 +435,12 @@ async fn a_message_queued_at_a_restart_follows_the_resumed_turn_once() {
             assert_eq!(logged, 1, "sent again from its row, not logged again");
             assert!(!dropped(&events));
         } else {
-            wait_for(&next, &id, dropped).await;
             tokio::time::sleep(Duration::from_millis(200)).await;
-            assert!(!read(&next.events(&id, 0).expect("events")));
+            let events = next.events(&id, 0).expect("events");
+            assert!(!read(&events) && !dropped(&events));
+            let rows: Vec<_> = events.iter().map(|e| (e.seq, e.at, e.event.clone())).collect();
+            let waiting = nexus_workbench::queued_delivery::Queue::of(&rows).waiting;
+            assert_eq!(waiting, [(seq, "after the restart".to_string())]);
         }
         let before = next.events(&id, 0).expect("events").len();
         next.shutdown().await;
@@ -1758,11 +1826,10 @@ async fn relays_codex_approvals() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
-/// The person queues two messages during a Codex turn and presses Stop: only the turn under way stops, and the first
-/// queued message runs as the next turn. Stop again stops that turn too, and the last queued message then runs to its
-/// end.
+/// The person queues two messages during a Codex turn and presses Stop: both wait. Send now on the first lets it go, a
+/// second Stop ends its turn, and the last one waits still, until a new message goes ahead of it.
 #[tokio::test]
-async fn codex_stop_ends_only_the_turn_under_way_and_the_queued_messages_run_next() {
+async fn codex_stop_keeps_the_queued_messages_until_the_person_goes_on() {
     let s = setup("stop-keeps-queued", &[]);
     let id = create(&s, "slow work", None).await;
     let read = |events: &[StoredEvent], seq: i64| events.iter().any(|event| event.event == WbEvent::Read { seq });
@@ -1780,16 +1847,23 @@ async fn codex_stop_ends_only_the_turn_under_way_and_the_queued_messages_run_nex
     };
     let (second, last) = (seq("slow second"), seq("last one"));
     s.workbench.interrupt(&id).unwrap_or_else(|e| panic!("{e}"));
-    let events = wait_for(&s.workbench, &id, |events| read(events, second)).await;
-    assert_eq!(turn_ends(&events), [TurnStatus::Interrupted]);
+    wait_for(&s.workbench, &id, |events| turn_ends(events).len() == 1).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let events = s.workbench.events(&id, 0).unwrap_or_default();
+    assert!(!read(&events, second) && !read(&events, last), "nothing goes by itself");
+    s.workbench.queue_steer(&id, second).unwrap_or_else(|e| panic!("{e}"));
+    wait_for(&s.workbench, &id, |events| read(events, second)).await;
     s.workbench.interrupt(&id).unwrap_or_else(|e| panic!("{e}"));
-    let events = wait_for(&s.workbench, &id, |events| turn_ends(events).len() == 3).await;
-    assert_eq!(
-        turn_ends(&events),
-        [TurnStatus::Interrupted, TurnStatus::Interrupted, TurnStatus::Completed]
-    );
-    assert!(read(&events, last));
-    assert!(texts(&events).iter().any(|text| text == "Message 3 of this thread."));
+    let events = wait_for(&s.workbench, &id, |events| turn_ends(events).len() == 2).await;
+    assert_eq!(turn_ends(&events), [TurnStatus::Interrupted; 2]);
+    s.workbench.send(&id, "go on").await.unwrap_or_else(|e| panic!("{e}"));
+    let events = wait_for(&s.workbench, &id, |events| turn_ends(events).len() == 4).await;
+    assert_eq!(turn_ends(&events)[2..], [TurnStatus::Completed; 2]);
+    let at = |seq: i64| events.iter().position(|event| event.event == WbEvent::Read { seq });
+    let new = events
+        .iter()
+        .find(|e| matches!(&e.event, WbEvent::User { text, .. } if text == "go on"));
+    assert!(at(new.expect("the new message").seq) < at(last));
     assert_eq!(s.workbench.halt(&id).unwrap_or_else(|e| panic!("{e}")), None);
     assert_eq!(thread(&s.workbench, &id).status, ThreadStatus::Idle);
     assert!(s.workbench.is_live(&id), "neither Stop ends the agent");
@@ -1857,7 +1931,7 @@ fn errors(events: &[StoredEvent]) -> Vec<(&str, Option<&str>)> {
     events
         .iter()
         .filter_map(|e| match &e.event {
-            WbEvent::Error { text, detail } => Some((text.as_str(), detail.as_deref())),
+            WbEvent::Error { text, detail, .. } => Some((text.as_str(), detail.as_deref())),
             _ => None,
         })
         .collect()
@@ -2665,5 +2739,68 @@ async fn a_codex_session_on_the_plan_starts_on_the_active_account_and_keeps_it()
     assert_eq!(last_account_dir(), None);
 
     workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// How often the session said that Codex's own sandbox did not start.
+fn sandbox_notices(events: &[StoredEvent]) -> usize {
+    events
+        .iter()
+        .filter(|row| matches!(&row.event, WbEvent::Notice { text, .. } if text.starts_with("Codex's own sandbox")))
+        .count()
+}
+
+#[tokio::test]
+async fn a_session_says_when_codexs_own_sandbox_cannot_start() {
+    let s = setup("own-sandbox-blocked", &[("OWN_SANDBOX", "blocked")]);
+    let start = async |permission_mode| {
+        let new = NewThread {
+            name: None,
+            project_id: s.project.clone(),
+            agent: SessionAgent::Codex,
+            model: None,
+            permission_mode,
+            effort: None,
+            via: Via::Nexus,
+            provider: None,
+            text: "hello".into(),
+            images: vec![],
+            worktree: None,
+            parent: None,
+            orchestration: false,
+            fast: false,
+        };
+        s.workbench.create_thread(new).await.expect("start Codex").id
+    };
+    let id = start(PermissionMode::Auto).await;
+    wait_for(&s.workbench, &id, |e| {
+        turn_ends(e).len() == 1 && sandbox_notices(e) == 1
+    })
+    .await;
+    s.workbench.send(&id, "again").await.expect("a second turn");
+    let events = wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 2).await;
+    assert_eq!(sandbox_notices(&events), 1, "once per start, not per turn");
+
+    // Without a sandbox by the person's own choice there is nothing to say, until they choose another mode.
+    let id = start(PermissionMode::BypassPermissions).await;
+    let events = wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 1).await;
+    assert_eq!(sandbox_notices(&events), 0);
+    let patch = nexus_workbench::ThreadPatch {
+        permission_mode: Some(PermissionMode::Auto),
+        ..Default::default()
+    };
+    s.workbench.update(&id, patch).expect("change the mode");
+    wait_for(&s.workbench, &id, |e| sandbox_notices(e) == 1).await;
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+#[tokio::test]
+async fn a_session_says_nothing_when_codexs_own_sandbox_starts() {
+    let s = setup("own-sandbox-starts", &[("OWN_SANDBOX", "starts")]);
+    let id = create(&s, "hello", None).await;
+    let events = wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 1).await;
+    assert_eq!(sandbox_notices(&events), 0);
+    s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }

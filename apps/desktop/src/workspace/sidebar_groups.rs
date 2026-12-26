@@ -19,7 +19,7 @@ use super::project_import_view::{
     OnClick, gap_line, local_head, local_head_menu, local_offer_foot, local_projects_more, offer_card,
 };
 use super::sidebar::Sidebar;
-use super::sidebar::{ROW, ROW_TEXT, hint, note, small_button};
+use super::sidebar::{ROW, ROW_TEXT, hint, small_button};
 use super::{SettingsSection, View, Workspace, glyph};
 use crate::code;
 use crate::code::CodeProject;
@@ -33,7 +33,7 @@ use crate::ui::tooltip::Tip as _;
 use crate::workspace::MenuTrigger as _;
 use crate::workspace::menu_item_hover;
 
-/// A plain project's menu row that removes it. Its chats go to Recent. `locales/app.yml` holds
+/// A plain project's menu row that removes it. Its sessions go to Recent. `locales/app.yml` holds
 /// its translations: the scan for untranslated `tr` texts reads literals, not this constant.
 pub(super) const REMOVE_PLAIN: &str = "Remove project";
 
@@ -78,6 +78,9 @@ pub(super) struct GroupsState {
     /// The picks made before the first read, with the organization whose projects were drawn then: they join that
     /// organization's groups once a read of them succeeds, and no other organization's (`take_load`).
     early: Option<(String, Groups)>,
+    /// The groups as this window last read or saved them. A reload compares the groups on screen with them, to keep a
+    /// change whose save failed (`reload_with`).
+    read: Groups,
 }
 
 /// A Code session started for a section, until its runner says what it made. The store can list the session before
@@ -116,6 +119,7 @@ impl Default for GroupsState {
             unread: false,
             unsaved: false,
             early: None,
+            read: Groups::default(),
         };
         state.ensure_default_section();
         state
@@ -129,6 +133,10 @@ pub(super) fn save_file(org: &str, groups: &Groups) -> Result<Groups, String> {
     if FAIL_NEXT_SAVE.with(|fail| fail.replace(false)) {
         return Err("refused by the test".into());
     }
+    #[cfg(test)]
+    if let Some(before) = BEFORE_NEXT_SAVE.with(|before| before.take()) {
+        before();
+    }
     project_groups::save(org, groups)
 }
 
@@ -136,6 +144,8 @@ pub(super) fn save_file(org: &str, groups: &Groups) -> Result<Groups, String> {
 thread_local! {
     /// The next `save_file` on this thread fails, once.
     pub(super) static FAIL_NEXT_SAVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Runs once, just before the next `save_file` on this thread writes: another window's save in between.
+    pub(super) static BEFORE_NEXT_SAVE: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
 }
 
 impl GroupsState {
@@ -152,6 +162,7 @@ impl GroupsState {
         let org = self.org.clone()?;
         match load(&org) {
             Ok(mut groups) => {
+                self.read = groups.clone();
                 // The picks made before a first read that failed are this organization's: they join too.
                 if let Some(early) = self.take_early(&org) {
                     groups.keep_picks(&early);
@@ -191,6 +202,7 @@ impl GroupsState {
         self.section_starts.clear();
         let notice = match read {
             Ok(mut groups) => {
+                self.read = groups.clone();
                 if let Some(early) = self.take_early(org) {
                     groups.keep_picks(&early);
                     self.unsaved = true;
@@ -214,6 +226,7 @@ impl GroupsState {
                 if let Some(since) = since_failed_read.filter(Groups::has_changed_picks) {
                     empty.keep_picks(&since);
                 }
+                self.read = Groups::default();
                 self.groups = empty;
                 self.unread = true;
                 Some(tr("Couldn't read your projects: {error}").replace("{error}", &error.to_string()))
@@ -257,6 +270,7 @@ impl GroupsState {
         if self.unread {
             return match load(&org) {
                 Ok(mut groups) => {
+                    self.read = groups.clone();
                     // The picks made before the first read, which failed, and those made since, are saved now.
                     let early = self.take_early(&org);
                     if let Some(early) = &early {
@@ -272,6 +286,7 @@ impl GroupsState {
                     if early.is_some() || self.groups.has_changed_picks() {
                         match save(&org, &self.groups) {
                             Ok(saved) => {
+                                self.read = saved.clone();
                                 self.groups = saved;
                                 pick_saved = picked_since;
                             }
@@ -294,6 +309,7 @@ impl GroupsState {
         // The groups as saved: the picks another window saved since this one read them come along.
         match save(&org, &self.groups) {
             Ok(saved) => {
+                self.read = saved.clone();
                 self.groups = saved;
                 self.unsaved = false;
                 None
@@ -303,6 +319,50 @@ impl GroupsState {
                 Some(tr("Couldn't save your projects: {error}").replace("{error}", &error))
             }
         }
+    }
+
+    /// Reads the organization's groups again with `load`, after a handle rename moved them (`org_rename.rs`), and saves
+    /// with `save` when a change waits. A change whose save failed while the move held the file
+    /// (`groups_file::SAVE_WAIT`) stays: its sections, pins, hides and orders apply on the moved groups
+    /// (`Groups::keep_changes`), and its folder picks join (`Groups::keep_picks`). When the moved groups don't read,
+    /// the change goes as after any failed read: only its picks wait for the next read that works. Answers a notice.
+    pub(super) fn reload_with(
+        &mut self,
+        org: &str,
+        load: impl FnOnce(&str) -> Result<Groups, String>,
+        save: impl FnOnce(&str, &Groups) -> Result<Groups, String>,
+    ) -> Option<String> {
+        let kept = (self.unsaved && !self.unread && self.org.as_deref() == Some(org))
+            .then(|| (std::mem::take(&mut self.read), self.groups.clone()));
+        if kept.is_some() {
+            // Not the early picks of a first read: `take_load` must not set them aside.
+            self.unsaved = false;
+        }
+        self.org = None;
+        let read = load(org);
+        let read_failed = read.is_err();
+        let notice = self.take_load(org, read, None);
+        if let Some((read, mine)) = kept {
+            if read_failed {
+                // Like a save over groups that didn't read: the picks wait, the rest goes.
+                let mut empty = std::mem::take(&mut self.groups);
+                empty.keep_picks(&mine);
+                self.groups = empty;
+            } else {
+                // The window drew the default section over what it read: that is no change of the person's.
+                let mut read = read;
+                read.ensure_default_section(&tr("General"));
+                self.groups.keep_changes(&read, &mine);
+                self.groups.keep_picks(&mine);
+                self.ensure_default_section();
+                self.unsaved = true;
+            }
+        }
+        if !self.unsaved || self.unread {
+            return notice;
+        }
+        self.save_with(|_| Err("the groups were just read".into()), save)
+            .or(notice)
     }
 }
 
@@ -323,10 +383,12 @@ impl Workspace {
         }
     }
 
-    /// Reads the organization's groups again, after a handle rename moved them (`org_rename.rs`).
+    /// Reads the organization's groups again, after a handle rename moved them (`org_rename.rs`). A change whose save
+    /// failed meanwhile stays and saves now (`GroupsState::reload_with`).
     pub(super) fn reload_groups(&mut self, org: &str) {
-        self.groups.org = None;
-        self.load_groups(org, None);
+        if let Some(notice) = self.groups.reload_with(org, project_groups::load, save_file) {
+            self.notice = Some(notice.into());
+        }
     }
 
     pub(super) fn save_groups(&mut self) {
@@ -887,6 +949,30 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The Gateway list was read again: an open Import sheet plans again from it (#2069 item 2).
+    pub(super) fn refresh_import_sheet(&mut self, cx: &mut Context<Self>) {
+        let Some(sheet) = self.groups.import_sheet.as_ref().map(|(sheet, _)| sheet.clone()) else {
+            return;
+        };
+        let inputs = self.import_inputs(true, cx);
+        sheet.update(cx, |sheet, cx| sheet.refresh(inputs, cx));
+    }
+
+    /// The projects model changed. A rename's answer or a made project changes the loaded list without `Listed`: an
+    /// open sheet in Review plans again when its list is not the loaded one.
+    pub(super) fn follow_list_for_import(&mut self, cx: &mut Context<Self>) {
+        let changed = self.groups.import_sheet.as_ref().is_some_and(|(sheet, _)| {
+            self.org_scope
+                .projects_mode
+                .read(cx)
+                .gateway_projects()
+                .is_some_and(|listed| sheet.read(cx).list_changed(&listed.projects))
+        });
+        if changed {
+            self.refresh_import_sheet(cx);
+        }
+    }
+
     /// How many projects here the one-time offer says can join: online, not dismissed for this account and mode
     /// (`ProjectsMode::offer_scope`), and the linked repositories read (once per account). None: no offer.
     fn import_offer(&self, cx: &App) -> Option<usize> {
@@ -1042,7 +1128,7 @@ impl Workspace {
                 .rounded(px(crate::tokens::radius::CONTROL))
                 .bg(palette.selected)
                 .text_size(px(ROW_TEXT))
-                .child(glyph(Lucide::Folder, palette.icon))
+                .child(crate::ui::buttons::icon_slot(glyph(Lucide::Folder, palette.icon)))
                 .child(
                     div()
                         .flex_1()
@@ -1167,10 +1253,10 @@ impl Workspace {
             )
             // A project just made scrolls the list to its head (sidebar crate, `reveal.rs`).
             .children(sb.reveal.marker(|key| key == project.id, &sb.filter.scroll))
-            .child(glyph(
+            .child(crate::ui::buttons::icon_slot(glyph(
                 if folded { Lucide::Folder } else { Lucide::FolderOpen },
                 palette.icon,
-            ))
+            )))
             .child(div().flex_1().min_w(px(0.)).truncate().child(project.name.clone()))
             // The cloud status chip (`projects_mode.rs`), nothing while projects are off, as on a Code project.
             .children(super::projects_mode::status_slot(
@@ -1185,7 +1271,7 @@ impl Workspace {
                         .min_w(px(16.))
                         .flex_none()
                         .flex()
-                        .justify_end()
+                        .justify_center()
                         .child(hint(chats.len().to_string(), palette)),
                 )
             })
@@ -1218,7 +1304,7 @@ impl Workspace {
             .child(head)
             .children(rows)
             .when(!folded && chats.is_empty(), |column| {
-                column.child(div().pl(px(40.)).child(note(tr("No sessions yet"), palette.faint)))
+                column.child(super::session_hints::empty_project_hint(palette))
             })
             .into_any_element();
         match slot {
@@ -1227,7 +1313,7 @@ impl Workspace {
         }
     }
 
-    /// A plain project's "⋯" menu, as a Code project's (`REMOVE_PLAIN` its one row) (`render_project_actions`): Remove, whose chats go to Recent.
+    /// A plain project's "⋯" menu, as a Code project's (`REMOVE_PLAIN` its one row) (`render_project_actions`): Remove, whose sessions go to Recent.
     fn render_plain_project_menu(
         &self,
         project: &project_groups::PlainProject,
@@ -1384,6 +1470,70 @@ pub(super) fn move_places(plain: &[project_groups::PlainProject], projects: &[co
 mod tests {
     use super::{GroupsState, Home, move_places};
     use crate::project_groups::{Groups, load_at, save_at};
+
+    /// #2374: a save that fails while a rename's move holds the file keeps its section, pin and pick changes through
+    /// the reload of the moved groups, and they save then.
+    #[test]
+    fn a_save_that_failed_during_a_rename_move_keeps_its_changes_through_the_reload() {
+        let dir = std::env::temp_dir().join(format!("nexus-groups-reload-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("project-groups.json");
+        let _ = std::fs::remove_file(&file);
+        let mut state = GroupsState::default();
+        assert_eq!(state.take_load("acme", load_at(&file, "acme"), Some("acme")), None);
+        // The person makes a section, pins a project and puts a folder in one; the save fails behind the move.
+        let work = state.groups.add_section("Work", 10);
+        state.groups.set_gateway_pin("g-pinned", true);
+        state.groups.set_gateway_link("l-web", "prj_web");
+        let failed = state.save_with(|_| unreachable!(), |_, _| Err("the move holds the file".into()));
+        assert!(failed.is_some());
+        assert!(state.unsaved);
+        // The move writes the old handle's groups under the new one.
+        let mut moved = Groups::default();
+        moved.add("Moved project", 1);
+        let moved_section = moved.add_section("Moved", 2);
+        // The old handle had renamed its default section: the window's drawn "General" is no change to keep.
+        moved.ensure_default_section("Inbox");
+        save_at(&file, "acme", &moved).unwrap();
+
+        let notice = state.reload_with(
+            "acme",
+            |org| load_at(&file, org),
+            |org, groups| save_at(&file, org, groups),
+        );
+
+        assert_eq!(notice, None);
+        assert!(!state.unsaved);
+        let saved = load_at(&file, "acme").unwrap();
+        for groups in [&saved, &state.groups] {
+            assert!(
+                groups.sections().iter().any(|section| section.id == work),
+                "the window's section stays"
+            );
+            assert!(
+                groups.sections().iter().any(|section| section.id == moved_section),
+                "the moved section stays"
+            );
+            assert_eq!(groups.projects.len(), 1, "the moved project stays");
+            assert_eq!(groups.gateway_link("l-web"), Some("prj_web"));
+            assert_eq!(groups.gateway_pin("g-pinned"), Some(true));
+            assert_eq!(
+                groups.default_section().map(|section| section.name.as_str()),
+                Some("Inbox")
+            );
+            let order: Vec<&str> = groups.sections().iter().map(|section| section.id.as_str()).collect();
+            assert_eq!(
+                order,
+                [
+                    moved_section.as_str(),
+                    crate::project_groups::DEFAULT_SECTION,
+                    work.as_str()
+                ],
+                "the moved order stays, and the window's new section goes at the end"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_read_that_failed_never_lets_a_save_drop_the_projects() {

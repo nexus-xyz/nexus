@@ -61,7 +61,9 @@ describe("the session server as the links' carrier", () => {
     last().receive({ type: "command.state", id: sent.id, state: "queued" });
     last().receive({ type: "command.state", id: sent.id, state: "expired" });
     await expect(sent.done).resolves.toEqual({ state: "rejected", reason: "expired" });
-    expect(states).toEqual([]);
+    // The phone hears that Gateway holds it, and which computer it waits for.
+    expect(states).toEqual(["queued"]);
+    expect(links.name("mini")).toBe("Mini");
   });
 
   it("gives the control state in the link's words", async () => {
@@ -74,6 +76,21 @@ describe("the session server as the links' carrier", () => {
     last().receive({ type: "control", computerId: "mac", sessionId: "s1", enabled: false, reason: "policy" });
     expect(controls).toEqual([{ threadId: "s1", enabled: false, reason: "policy" }]);
     expect(links.control("mac", "s1")).toEqual({ threadId: "s1", enabled: false, reason: "policy" });
+  });
+
+  it("lets a session of a computer that is away take a message, and follows its control state once it is back", async () => {
+    const { client, links, last } = setup();
+    client.start();
+    await vi.advanceTimersByTimeAsync(0);
+    last().accept();
+    const controls: unknown[] = [];
+    links.watch("mini", "s1", 0, { control: (control) => controls.push(control) });
+    links.watch("mac", "s2", 0, {});
+    expect(links.control("mini", "s1")).toEqual({ threadId: "s1", enabled: true });
+    expect(links.control("mac", "s2"), "a computer that is here says it itself").toBeUndefined();
+    last().receive({ type: "control", computerId: "mini", sessionId: "s1", enabled: false, reason: "Remote control is off" });
+    expect(controls).toEqual([{ threadId: "s1", enabled: false, reason: "Remote control is off" }]);
+    expect(links.control("mini", "s1")).toEqual({ threadId: "s1", enabled: false, reason: "Remote control is off" });
   });
 
   it("says each computer's state, and why Gateway refused this phone", async () => {

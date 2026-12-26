@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use tokio::{sync::broadcast, time::Instant};
 use uuid::Uuid;
 
-use super::{Approvals, LiveResult, LocalEvent, Out, Result, Run, Say, WbEvent, Workbench, now_ms};
+use super::{Approvals, LiveResult, LocalEvent, Out, Result, Run, Say, Shown, WbEvent, Workbench, now_ms};
 use crate::event::{Decision, ThreadStatus, TurnStatus};
 
 pub(super) struct Turns<'a> {
@@ -11,6 +11,7 @@ pub(super) struct Turns<'a> {
     output: &'a broadcast::Sender<LocalEvent>,
     undelivered_text: Vec<WbEvent>,
     pub(super) approvals: &'a Approvals,
+    shown: &'a Shown,
     pending: HashMap<String, String>,
     dispatched: Option<super::DispatchedApproval>,
     pub(super) bound: bool,
@@ -29,6 +30,7 @@ impl<'a> Turns<'a> {
         run: &'a Run,
         output: &'a broadcast::Sender<LocalEvent>,
         approvals: &'a Approvals,
+        shown: &'a Shown,
     ) -> Self {
         Self {
             wb,
@@ -36,6 +38,7 @@ impl<'a> Turns<'a> {
             output,
             undelivered_text: Vec::new(),
             approvals,
+            shown,
             pending: Default::default(),
             dispatched: None,
             bound: false,
@@ -52,10 +55,11 @@ impl<'a> Turns<'a> {
             _ => None,
         };
         self.wb.custom_acp_history().publish_scoped(self.run, || {
-            let send = || self.output.send(event).is_ok();
+            let send = || {
+                let _ = self.output.send(event);
+            };
             if let Some(id) = approval {
-                // Admission and publication are atomic. Take the owner gate before the approval gate.
-                self.approvals.publish(id, send);
+                self.approvals.publish(&id, send);
             } else {
                 send();
             }
@@ -69,9 +73,17 @@ impl<'a> Turns<'a> {
     }
 
     fn save(&self, event: &WbEvent, status: ThreadStatus) -> LiveResult<i64> {
+        let at = now_ms();
         self.wb
             .custom_acp_history()
-            .append_live(self.run, now_ms(), event, status)
+            .append_live_then(self.run, at, event, status, |seq| self.shown.saw(seq, at, event))
+    }
+
+    /// `text` is all the agent wrote of the message so far.
+    pub(super) fn streams(&self, id: String, text: String, parent: Option<String>) {
+        self.shown.streams(&id, parent.as_deref(), &text);
+        self.wb.text_moved(self.run.id());
+        self.emit(LocalEvent::Delta { id, text, parent });
     }
 
     pub(super) fn bind(&mut self, native_id: String, model: Option<String>) -> LiveResult<()> {
@@ -81,9 +93,9 @@ impl<'a> Turns<'a> {
         Ok(())
     }
 
-    pub(super) fn begin(&mut self, text: &str) -> LiveResult<()> {
+    /// Starts turn `id` with the message `text`.
+    pub(super) fn begin(&mut self, id: String, text: &str) -> LiveResult<()> {
         self.approvals.begin_turn();
-        let id = Uuid::new_v4().to_string();
         self.record(WbEvent::TurnStart { turn_id: id.clone() }, ThreadStatus::Running)?;
         self.active = Some(Turn {
             id,
@@ -99,6 +111,11 @@ impl<'a> Turns<'a> {
             },
             ThreadStatus::Running,
         )
+    }
+
+    /// Whether a stop came for turn `id` before it started.
+    pub(super) fn is_stopped(&self, id: &str) -> bool {
+        self.shown.is_stopped(id)
     }
 
     fn status(&self) -> ThreadStatus {
@@ -120,14 +137,23 @@ impl<'a> Turns<'a> {
                 let id = Uuid::new_v4().to_string();
                 let driver_id = std::mem::replace(request_id, id.clone());
                 self.expire(driver_id.clone())?;
-                let seq = self.save(&event, ThreadStatus::Approval)?;
+                let at = now_ms();
+                let seq = self.wb.custom_acp_history().append_live_then(
+                    self.run,
+                    at,
+                    &event,
+                    ThreadStatus::Approval,
+                    |seq| {
+                        self.approvals.register(id.clone());
+                        self.shown.saw(seq, at, &event);
+                    },
+                )?;
                 self.pending.insert(driver_id, id);
                 self.emit(LocalEvent::Recorded { seq, event });
                 Ok(())
             }
             WbEvent::Text { .. } | WbEvent::Thinking { .. } if self.active.is_some() => {
-                let history = self.wb.custom_acp_history();
-                match history.append_live(self.run, now_ms(), &event, self.status()) {
+                match self.save(&event, self.status()) {
                     Ok(seq) => {
                         self.emit(LocalEvent::Recorded { seq, event });
                         Ok(())
@@ -178,7 +204,11 @@ impl<'a> Turns<'a> {
     pub(super) fn complete(&mut self, error: Option<String>, interrupted: bool) -> LiveResult<()> {
         if self.active.is_none() {
             if let Some(text) = error {
-                self.event(WbEvent::Error { text, detail: None })?;
+                self.event(WbEvent::Error {
+                    text,
+                    detail: None,
+                    code: None,
+                })?;
             }
             return Ok(());
         }
@@ -216,6 +246,8 @@ impl<'a> Turns<'a> {
             .append_dispatched_approval(self.run, dispatched, self.status())
             .await?;
         self.dispatched = None;
+        // Without the store: a reader leaves the prompt out since `expire` above.
+        self.shown.saw(seq, now_ms(), &event);
         self.emit(LocalEvent::Recorded { seq, event });
         Ok(())
     }
@@ -249,7 +281,11 @@ impl<'a> Turns<'a> {
         if let Some(turn) = self.active.take() {
             events.push(turn.ended(error, true));
         } else if let Some(text) = error {
-            events.push(WbEvent::Error { text, detail: None });
+            events.push(WbEvent::Error {
+                text,
+                detail: None,
+                code: None,
+            });
         }
         let sequences = self.wb.custom_acp_history().finish_with_events(
             self.run,
@@ -259,6 +295,7 @@ impl<'a> Turns<'a> {
                 dispatched: self.dispatched.as_ref(),
                 events: &events,
             },
+            || self.shown.ends(),
         )?;
         let dispatched = self.dispatched.as_ref().map(super::DispatchedApproval::event);
         for (seq, event) in sequences.into_iter().zip(dispatched.into_iter().chain(events)) {

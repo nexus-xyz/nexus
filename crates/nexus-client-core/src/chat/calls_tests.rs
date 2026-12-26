@@ -5,7 +5,7 @@ use futures::stream::{self, Iter};
 use serde_json::json;
 
 use super::*;
-use crate::error::Error;
+use crate::error::{Error, Transport};
 use crate::http::{Exchange, Streamed};
 
 /// One request as the fake Gateway got it: method, path, extra headers and JSON body.
@@ -111,7 +111,7 @@ fn an_error_status_is_gateways_error_and_a_wrong_shape_is_unreadable() {
         "application/json",
         vec![br#"{"error":{"message":"Budget reached"}}"#],
     );
-    let Err(Error::Core(error)) = block_on(start(&gateway)) else {
+    let Err(Error::Core(error)) = block_on(start(&gateway, None)) else {
         panic!("Gateway's error")
     };
     assert_eq!((error.status, error.message.as_str()), (402, "Budget reached"));

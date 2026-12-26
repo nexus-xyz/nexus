@@ -8,7 +8,7 @@
 //! [`should_resume`] reads the log after any of them and decides. It reads each notice's kind, not its words.
 //!
 //! An agent process that crashes mid-turn resumes the same way, with the same limits ([`should_resume_crash`]): its
-//! turn goes on with Continue, and the person's messages it never read follow as their own turns.
+//! turn goes on with Continue, and the person's messages it never read follow as their own turns ([`crate::kept_line`]).
 //!
 //! Nexus resumes a turn in its own name. The agent reads Continue, and the log keeps the resume's notice in its place
 //! (`SendContext::by_nexus`): the transcript never shows a message the person did not write.
@@ -17,13 +17,14 @@
 //! ([`crate::lease::Work::Starting`]). A cloud machine's first heartbeat says busy, so Gateway does not sleep the
 //! machine that just woke to finish it.
 
-use nexus_task::SpawnBoxed;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use crate::event::notice::legacy;
 use crate::event::{Cut, Decision, NoticeKind, Resumed, StoredEvent, ThreadStatus, TurnStatus, WbEvent};
+use crate::store::ThreadRecord;
 use crate::{ByNexus, CONTINUE, SendContext, UpdateActivity, Workbench, now_ms};
+use nexus_task::SpawnBoxed;
 
 /// What `recover` says on a session that was working when the host died.
 const CLOSED_NOTICE: &str = "Nexus closed while this session was working.";
@@ -191,35 +192,182 @@ fn still_owed(events: &[StoredEvent], owed: &[(i64, i64)]) -> Vec<(i64, i64)> {
     owed.iter().copied().filter(|(seq, _)| !settled.contains(seq)).collect()
 }
 
-/// Whether a restart sends the person's owed messages `owed` (seq, when logged) on by itself: as a cut turn resumes,
-/// only with `resume` on ([`Config::resume_cut_turns`](crate::Config)), in a top-level session that is not dormant (archived or settled)
-/// or `halted`, and for messages younger than [`RESUME_WITHIN`].
-fn requeues_owed(
-    record: &crate::store::ThreadRecord,
-    owed: &[(i64, i64)],
-    resume: bool,
-    halted: bool,
-    now: i64,
-) -> bool {
+/// A turn that a restart cut, found and not resumed yet.
+pub(crate) struct CutTurn {
+    /// Its session.
+    id: String,
+    /// The session's last event that is not a notice, when the turn was found ([`newest_work`]).
+    work: i64,
+}
+
+/// What a scope's cut turns came to.
+#[derive(Default)]
+pub(crate) struct Found {
+    /// Those that wait: for the host's word ([`Workbench::hold_cut_turns`]), or for the person who ran them.
+    turns: Vec<CutTurn>,
+    /// The sessions of those that go on now, until Continue is sent.
+    going_on: HashSet<String>,
+    /// The host's sign-in is not checked yet: nothing goes on.
+    held: bool,
+    /// The last sign-in whose named person this went on for ([`Workbench::person_named`]).
+    named: Option<String>,
+}
+
+/// Keeps session `id` in [`Found::going_on`] while it lives.
+struct GoingOn {
+    workbench: Workbench,
+    scope: String,
+    id: String,
+}
+
+impl Drop for GoingOn {
+    fn drop(&mut self) {
+        if let Some(found) = self.workbench.found_cut_turns().get_mut(&self.scope) {
+            found.going_on.remove(&self.id);
+        }
+    }
+}
+
+/// Whether a turn that a restart cut may still go on by itself ([`Workbench::cut_turn_may_go_on`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MayGoOn {
+    /// Nothing resumes it.
+    No,
+    /// It goes on now, or when the host has checked its sign-in.
+    Soon,
+    /// When the person who ran it is signed in.
+    WhenItsPersonIsBack,
+}
+
+/// The last event in `events` that a person or an agent brought. What a start writes, notices and holds, is not one.
+fn newest_work(events: &[StoredEvent]) -> Option<i64> {
+    let mut work = events.iter().rev().filter(|stored| {
+        !matches!(
+            stored.event,
+            WbEvent::Notice { .. } | WbEvent::QueueNoticeHold { .. } | WbEvent::ApprovalResolved { .. }
+        )
+    });
+    work.next().map(|stored| stored.seq)
+}
+
+/// Whether a restart may have cut the last turn of `record`'s session: its log says if it did ([`should_resume`]).
+fn may_be_cut(record: &ThreadRecord, now: i64) -> bool {
     let summary = &record.summary;
-    resume
-        && !halted
+    summary.status == ThreadStatus::Interrupted
         && !summary.dormant()
         && summary.parent_thread_id.is_none()
-        && owed.iter().all(|(_, at)| now - at <= ms(RESUME_WITHIN))
+        && now - summary.updated_at <= ms(RESUME_WITHIN)
 }
 
 impl Workbench {
     /// At startup, once sessions are recovered: resumes each top-level session whose turn a restart cut, when
     /// [`should_resume`] says so, with [`Config::resume_cut_turns`](crate::Config) on. The person's messages the agent
-    /// was owed ([`crate::queued_turns`]) follow the resumed turn, or start one, under the same rule
-    /// ([`requeues_owed`]). Otherwise they are dropped, and the session says so.
-    pub(crate) fn resume_cut_turns(&self) {
-        let config = self.config();
-        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-            return;
+    /// was owed are kept ([`crate::kept_line`]): they follow a turn that resumes, and else they wait for the person.
+    ///
+    /// It reads the sessions of the current scope, once per run for each scope. The app's background service starts with
+    /// no sign-in, so its host calls this again when the app hands one over. No session of a scope can start before that,
+    /// so every turn it finds cut there was cut by the restart. Those that [`Workbench::hold_cut_turns`] found before go
+    /// on now.
+    ///
+    /// A turn goes on only for the person who ran it ([`crate::work_owner`]). Another person's stays here, for the call
+    /// after they sign in again.
+    pub fn resume_cut_turns(&self) {
+        for (turn, going_on) in self.cut_turns(false) {
+            self.resume_cut_turn(turn, going_on);
+        }
+        // The wake-ups an update kept come in this run (`wake::kept`).
+        crate::wake::kept::follow_all(self);
+    }
+
+    /// The person of the sign-in `identity` is known: what waited for them goes on, once per sign-in, and not while the
+    /// host holds its cut turns ([`Workbench::hold_cut_turns`]).
+    pub(crate) fn person_named(&self, identity: &str) {
+        let scope = self.config().scope;
+        {
+            let mut scopes = self.found_cut_turns();
+            let found = scopes.get_mut(&scope).filter(|found| !found.held);
+            let Some(found) = found.filter(|found| found.named.as_deref() != Some(identity)) else {
+                return;
+            };
+            found.named = Some(identity.to_owned());
+        }
+        self.resume_cut_turns();
+        self.poke_waiting_inboxes();
+    }
+
+    /// Finds what [`Workbench::resume_cut_turns`] would resume in the current scope, and leaves it for that call: the
+    /// host knows whose sessions these are, but its sign-in is not checked yet. The person can work in them meanwhile,
+    /// and a session they worked in does not resume.
+    pub fn hold_cut_turns(&self) {
+        let _ = self.cut_turns(true);
+    }
+
+    fn found_cut_turns(&self) -> std::sync::MutexGuard<'_, HashMap<String, Found>> {
+        let scopes = self.inner.resumed_scopes.lock();
+        scopes.unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// The cut turns of the current scope that go on now, found at the scope's first call and handed out once. The
+    /// others stay for a later call: all of them with `hold`.
+    fn cut_turns(&self, hold: bool) -> Vec<(CutTurn, GoingOn)> {
+        if tokio::runtime::Handle::try_current().is_err() {
+            return Vec::new();
+        }
+        let scope = self.config().scope;
+        // Marked first: the scope is looked at once.
+        let earlier = {
+            let mut scopes = self.found_cut_turns();
+            let known = scopes.contains_key(&scope);
+            let turns = std::mem::take(&mut scopes.entry(scope.clone()).or_default().turns);
+            known.then_some(turns)
         };
-        let now = now_ms();
+        let found = earlier.unwrap_or_else(|| self.find_cut_turns(&scope));
+        // Sorted under the lock: a name that arrives now finds the turns that wait for it ([`Self::person_named`]).
+        let mut scopes = self.found_cut_turns();
+        let (waiting, go_on) = found
+            .into_iter()
+            .partition(|turn: &CutTurn| hold || crate::work_owner::waits(self, &turn.id));
+        let kept = scopes.entry(scope.clone()).or_default();
+        kept.turns.extend::<Vec<_>>(waiting);
+        kept.held = hold;
+        kept.going_on.extend(go_on.iter().map(|turn: &CutTurn| turn.id.clone()));
+        go_on
+            .into_iter()
+            .map(|turn| {
+                let going_on = GoingOn {
+                    workbench: self.clone(),
+                    scope: scope.clone(),
+                    id: turn.id.clone(),
+                };
+                (turn, going_on)
+            })
+            .collect()
+    }
+
+    /// Whether the turn that a restart cut in session `id` may still go on. Ask before you read the session's log: a
+    /// turn that went on in between then has its resume there.
+    pub(crate) fn cut_turn_may_go_on(&self, id: &str) -> MayGoOn {
+        let kept = {
+            let scope = self.config().scope;
+            let scopes = self.found_cut_turns();
+            let found = scopes.get(&scope);
+            if found.is_some_and(|found| found.going_on.contains(id)) {
+                return MayGoOn::Soon;
+            }
+            // A scope that nobody looked at yet may still find it.
+            found.is_none_or(|found| found.turns.iter().any(|turn| turn.id == id))
+        };
+        if !kept || !self.record(id).is_ok_and(|record| may_be_cut(&record, now_ms())) {
+            MayGoOn::No
+        } else if crate::work_owner::waits(self, id) {
+            MayGoOn::WhenItsPersonIsBack
+        } else {
+            MayGoOn::Soon
+        }
+    }
+
+    fn find_cut_turns(&self, scope: &str) -> Vec<CutTurn> {
+        let resumes = self.config().resume_cut_turns;
         let mut owed: HashMap<String, Vec<(i64, i64)>> = match self.store().owed_turns() {
             Ok(owed) => owed.into_iter().collect(),
             Err(error) => {
@@ -227,99 +375,82 @@ impl Workbench {
                 HashMap::new()
             }
         };
-        if !config.resume_cut_turns && owed.is_empty() {
-            return;
+        if !resumes && owed.is_empty() {
+            return Vec::new();
         }
-        let threads = match self.reader().threads(&config.scope) {
+        let threads = match self.reader().threads(scope) {
             Ok(threads) => threads,
             Err(error) => {
                 eprintln!("nexus-workbench: could not read sessions to resume: {error}");
-                return;
+                return Vec::new();
             }
         };
+        let now = now_ms();
+        let mut cut = Vec::new();
         for record in threads {
-            let summary = &record.summary;
-            let id = summary.id.clone();
+            let id = record.summary.id.clone();
             let owed = owed.remove(&id).unwrap_or_default();
-            let may_cut = config.resume_cut_turns
-                && summary.status == ThreadStatus::Interrupted
-                && !summary.dormant()
-                && summary.parent_thread_id.is_none()
-                && now - summary.updated_at <= ms(RESUME_WITHIN);
+            let may_cut = resumes && may_be_cut(&record, now);
             if !may_cut && owed.is_empty() {
                 continue;
             }
             let Ok(events) = self.reader().events_after(&id, 0) else {
                 continue;
             };
-            let halted = crate::linked::Halt::of(&record).is_some();
-            let cut = may_cut && should_resume(&events, halted, now);
-            let mut owed = still_owed(&events, &owed);
-            if !owed.is_empty() && !requeues_owed(&record, &owed, config.resume_cut_turns, halted, now) {
-                let seqs: Vec<i64> = owed.iter().map(|(seq, _)| *seq).collect();
-                let dropped = self.drop_owed(&id, &seqs);
-                let told = dropped.and_then(|count| self.unread(&id, count, "Nexus closed before the agent read"));
-                if let Err(error) = told {
-                    eprintln!("nexus-workbench: {id}: {error}");
-                }
-                owed.clear();
+            let owed: Vec<i64> = still_owed(&events, &owed).into_iter().map(|(seq, _)| seq).collect();
+            if let Err(error) = self.keep(&id, &owed) {
+                eprintln!("nexus-workbench: {id}: {error}");
             }
-            if !cut && owed.is_empty() {
-                continue;
+            if may_cut
+                && should_resume(&events, crate::linked::Halt::of(&record).is_some(), now)
+                && let Some(work) = newest_work(&events)
+            {
+                cut.push(CutTurn { id, work });
             }
-            // Taken now, not in the task: the host's first status and heartbeat already count the resume as work. Held
-            // until the send returns, when the turn's own hold counts it.
-            let Ok(starting) = UpdateActivity::begin(self) else {
-                continue;
-            };
-            // Logged now, before the send waits: a resume after an update sees it at once (`resume_after_update`).
-            let notice = if cut {
-                match self.append(&id, resume_notice(&events)) {
-                    Ok(notice) => Some(notice.seq),
-                    Err(error) => {
-                        eprintln!("nexus-workbench: {id}: {error}");
-                        continue;
-                    }
-                }
-            } else {
-                None
-            };
-            let this = self.clone();
-            runtime.spawn_boxed(async move {
-                let sent = match notice {
-                    Some(notice) => this.continue_by_nexus(&id, ByNexus::Logged(notice)).await,
-                    None => Ok(()),
-                };
-                if let Err(error) = sent {
-                    eprintln!("nexus-workbench: {id}: the cut turn could not resume: {error}");
-                    let _ = this.append(
-                        &id,
-                        WbEvent::Error {
-                            text: "Nexus could not resume the turn.".into(),
-                            detail: Some(error.to_string()),
-                        },
-                    );
-                }
-                // In the order the person sent them: each waits behind the turn before it.
-                for (seq, _) in owed {
-                    match this.send_again(&id, seq).await {
-                        Ok(true) => continue,
-                        Ok(false) => {}
-                        Err(error) => {
-                            eprintln!("nexus-workbench: {id}: message {seq} could not follow the restart: {error}");
-                        }
-                    }
-                    let told = this
-                        .drop_owed(&id, &[seq])
-                        .and_then(|count| this.unread(&id, count, "Nexus closed before the agent read"));
-                    if let Err(error) = told {
-                        eprintln!("nexus-workbench: {id}: {error}");
-                    }
-                }
-                // Let go once the resume and the owed messages are handed over: each turn holds its own from then.
-                drop(starting);
-            });
         }
+        cut
+    }
+
+    /// Resumes `turn`, unless the person worked in its session since it was found, or it is too old by now.
+    fn resume_cut_turn(&self, turn: CutTurn, going_on: GoingOn) {
+        let CutTurn { id, work } = turn;
+        let now = now_ms();
+        let (Ok(record), Ok(events)) = (self.record(&id), self.reader().events_after(&id, 0)) else {
+            return;
+        };
+        let halted = crate::linked::Halt::of(&record).is_some();
+        if !may_be_cut(&record, now) || newest_work(&events) != Some(work) || !should_resume(&events, halted, now) {
+            return;
+        }
+        // Taken now, not in the task: the host's first status and heartbeat already count the resume as work. Held
+        // until the send returns, when the turn's own hold counts it.
+        let Ok(starting) = UpdateActivity::begin(self) else {
+            return;
+        };
+        // Logged now, before the send waits: a resume after an update sees it at once (`resume_after_update`).
+        let notice = match self.append(&id, resume_notice(&events)) {
+            Ok(notice) => notice.seq,
+            Err(error) => {
+                eprintln!("nexus-workbench: {id}: {error}");
+                return;
+            }
+        };
+        let this = self.clone();
+        nexus_task::spawn(async move {
+            if let Err(error) = this.continue_by_nexus(&id, ByNexus::Logged(notice)).await {
+                eprintln!("nexus-workbench: {id}: the cut turn could not resume: {error}");
+                let _ = this.append(
+                    &id,
+                    WbEvent::Error {
+                        text: "Nexus could not resume the turn.".into(),
+                        detail: Some(error.to_string()),
+                        code: None,
+                    },
+                );
+            }
+            // Let go once the resume is handed over: its turn holds its own from then.
+            drop((starting, going_on));
+        });
     }
 
     /// Whether the top-level session whose agent just crashed mid-turn resumes by itself ([`should_resume_crash`]).
@@ -335,22 +466,23 @@ impl Workbench {
             return false;
         };
         should_resume_crash(&events, crate::linked::Halt::of(&record).is_some(), now_ms())
+            && !crate::work_owner::waits(self, thread_id)
     }
 
-    /// Continue to the agent of session `thread_id`, in Nexus's name: `row` stands for it in the log.
+    /// Continue to the agent of session `thread_id`, in Nexus's name: `row` stands for it in the log. The kept messages
+    /// follow its turn ([`crate::kept_line`]).
     pub(crate) async fn continue_by_nexus(&self, thread_id: &str, row: ByNexus) -> crate::Result<()> {
         let context = SendContext {
             by_nexus: Some(row),
+            goes_on: true,
             ..SendContext::default()
         };
         self.send_with(thread_id, CONTINUE, vec![], None, false, context).await
     }
 
     /// After the crashed run ended (its notice is in the log at `notice`): Continue resumes the turn under that notice,
-    /// then `unread`, the person's messages the crashed run never read, follow as they were sent. They are in the log
-    /// already, so the person never sends them again. Only if Continue cannot start does the session show an error and
-    /// count them unread.
-    pub(crate) fn resume_crashed_turn(&self, thread_id: &str, unread: Vec<i64>, notice: i64) {
+    /// and the messages the crashed run never read follow it ([`crate::kept_line`]).
+    pub(crate) fn resume_crashed_turn(&self, thread_id: &str, notice: i64) {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return;
         };
@@ -362,34 +494,20 @@ impl Workbench {
                 this.record(&id)
                     .is_ok_and(|record| crate::linked::Halt::of(&record).is_some())
             };
-            // Messages that will not follow are dropped, so a later restart does not send them either.
-            let held = |this: &Workbench, seqs: &[i64]| {
-                let told = this
-                    .drop_owed(&id, seqs)
-                    .and_then(|_| this.unread(&id, seqs.len(), "The agent stopped before it read"));
-                if let Err(error) = told {
-                    eprintln!("nexus-workbench: {id}: {error}");
-                }
-            };
-            if halted(&this) {
-                held(&this, &unread);
+            // A message the person sent as the agent died starts a run of its own, and that run resumes the
+            // conversation: no Continue then.
+            if halted(&this) || this.live(&id).is_some_and(|live| !live.state().done) {
                 return;
             }
-            // A message the person sent as the agent died starts a run of its own, and that run resumes the
-            // conversation: no Continue then. The messages the crashed run never read still follow.
-            let running = |this: &Workbench| this.live(&id).is_some_and(|live| !live.state().done);
-            let sent = if running(&this) {
-                Ok(())
-            } else {
-                this.continue_by_nexus(&id, ByNexus::Logged(notice)).await
-            };
-            let sent = match sent {
+            let sent = match this.continue_by_nexus(&id, ByNexus::Logged(notice)).await {
                 Err(error) if error == crate::linked::inbox::BUSY => Ok(()),
                 sent => sent,
             };
             if sent.is_ok() && halted(&this) {
-                let _ = this.stop_turn(&id, crate::InterruptSource::Halt);
-                held(&this, &unread);
+                let kept = this.keep_line(&id);
+                if let Err(error) = kept.and(this.stop_turn(&id, crate::InterruptSource::Halt)) {
+                    eprintln!("nexus-workbench: {id}: {error}");
+                }
                 return;
             }
             if let Err(error) = sent {
@@ -399,21 +517,12 @@ impl Workbench {
                     WbEvent::Error {
                         text: "Nexus could not resume the turn.".into(),
                         detail: Some(error.to_string()),
+                        code: None,
                     },
                 );
-                let unread = this
-                    .drop_owed(&id, &unread)
-                    .and_then(|_| this.unread(&id, unread.len(), "The agent stopped before it read"));
                 let status = this.change(&id, |record| record.summary.status = ThreadStatus::Error);
-                if let Err(error) = shown.and(unread).and(status) {
+                if let Err(error) = shown.and(status) {
                     eprintln!("nexus-workbench: {id}: {error}");
-                }
-                return;
-            }
-            for seq in unread {
-                if let Err(error) = this.send_again(&id, seq).await {
-                    eprintln!("nexus-workbench: {id}: message {seq} could not follow the resumed turn: {error}");
-                    let _ = this.drop_owed(&id, &[seq]);
                 }
             }
         });

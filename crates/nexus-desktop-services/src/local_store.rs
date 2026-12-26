@@ -74,6 +74,23 @@ pub fn migrate(data: &Path) {
     }
 }
 
+/// The store in this computer's data folder, for a write while another app owns it: Settings › Schedules turning a
+/// schedule off or deleting it (`nexus_workbench::schedules::elsewhere`). Run it on the background executor only: it
+/// waits for the write lock. None when the store is in the owner's memory, where no other app can reach it.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "a person's Turn off or Delete of a schedule, off the UI thread"
+)]
+pub fn open_writing() -> Result<Option<Store>, String> {
+    let Some(data) = crate::paths::data_dir() else {
+        return Ok(None);
+    };
+    if !crate::managed::local_cache(crate::managed::policy()) {
+        return Ok(None);
+    }
+    nexus_workbench::reader::open_in(&data)
+}
+
 /// [`open_in`] on this computer's data folder.
 pub fn open() -> Result<Option<Store>, String> {
     match crate::paths::data_dir() {

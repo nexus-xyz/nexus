@@ -11,6 +11,7 @@ use futures::future::BoxFuture;
 use super::control_loop::Performer;
 use super::{FailureKind, remote};
 use crate::event::{Decision, WbEvent};
+use crate::hidden_chars::show_hidden;
 use crate::{Result, Workbench};
 
 mod answer;
@@ -197,6 +198,10 @@ pub struct Settings {
     /// Remote control is off.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub asks: Vec<ControlAsk>,
+    /// The person's phones that asked to turn Remote control on, the newest first (`device_link::turn_on`). Empty while
+    /// Remote control is on.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub turn_on_asks: Vec<ControlAsk>,
     /// Where this computer's device link host stands (LINK.md, Reliability). None for a store in memory.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<crate::device_link::LinkState>,
@@ -263,7 +268,7 @@ impl ControlAsk {
         let fallback = if self.browser { "a browser" } else { "a device" };
         format!(
             "Allow {} to control this computer?",
-            self.name.as_deref().unwrap_or(fallback)
+            show_hidden(self.name.as_deref().unwrap_or(fallback))
         )
     }
 }
@@ -430,6 +435,10 @@ impl Workbench {
             .filter(|_| enabled)
             .map(|backend| self.control_ask_list(backend.as_ref()))
             .unwrap_or_default();
+        let turn_on_asks = current
+            .as_ref()
+            .map(|backend| self.turn_on_ask_list(backend.as_ref(), enabled))
+            .unwrap_or_default();
         Ok(Settings {
             available,
             enabled,
@@ -438,6 +447,7 @@ impl Workbench {
             pairing,
             controllers,
             asks,
+            turn_on_asks,
             link: self.link_dir().map(|_| self.link_state()),
             server: current
                 .as_ref()
@@ -626,7 +636,11 @@ impl Workbench {
             return Err(UNAVAILABLE.to_string());
         }
         self.store().set_control_enabled(backend.identity(), enabled)?;
-        if !enabled {
+        // The phone reads the switch from this computer's presence: it goes out now.
+        self.inner.presence_wake.notify_one();
+        if enabled {
+            self.turn_on_answered(backend.as_ref());
+        } else {
             // Turning Remote control off takes back a yes to the session server, here and in Gateway.
             self.withdraw_remote_control(&backend)?;
         }
@@ -735,7 +749,7 @@ impl Workbench {
                 let tool = self
                     .live(local)
                     .and_then(|live| live.state().pending.get(&request_id).map(|asked| asked.tool.clone()))
-                    .ok_or("That request was already answered, or the agent withdrew it.")?;
+                    .ok_or(crate::REQUEST_GONE)?;
                 let remember = match decision {
                     Decision::AllowSession => answer::session_rule(&self.approval_suggestions(local, &request_id)?),
                     _ => None,
@@ -791,7 +805,19 @@ impl Performer for OwnedDesktop {
 
 #[cfg(test)]
 mod tests {
-    use super::{CONTROLLED_RECENTLY_MS, ControlledFrom, ago};
+    use super::{CONTROLLED_RECENTLY_MS, ControlAsk, ControlledFrom, ago};
+
+    #[test]
+    fn a_hidden_character_shows_in_the_name_of_a_device_that_asks() {
+        let ask = ControlAsk {
+            device_id: "dev_1".into(),
+            name: Some("Ana\u{202E}enohP".into()),
+            browser: false,
+            asked_at: 1,
+        };
+        assert_eq!(ask.title(), "Allow Ana⟨U+202E⟩enohP to control this computer?");
+        assert_eq!(ask.turn_on_title(), "Ana⟨U+202E⟩enohP wants to use this computer");
+    }
 
     #[test]
     fn says_how_long_ago_in_minutes_hours_then_days() {

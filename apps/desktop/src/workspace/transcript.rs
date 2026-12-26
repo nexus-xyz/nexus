@@ -1,6 +1,7 @@
 //! The open chat: its messages in one centered column, the composer under them, and the empty state of a new chat.
 
 pub(super) use crate::ui::frost::top_fade;
+pub(super) use chat_message::{near_bottom, over_dock};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
@@ -22,12 +23,9 @@ use super::{Workspace, glyph};
 use crate::model::{Message, Meta, PageBlock, Role, Stored};
 use crate::motion;
 use crate::palette::Palette;
+use crate::ui::chat_message;
 /// Answers draw through the ui crate's `prose`; these paths keep it where it was.
 pub(crate) use crate::ui::prose::prose;
-use crate::ui::tooltip::Tip as _;
-
-/// How close to the bottom still counts as reading the latest.
-const NEAR_BOTTOM: f32 = 48.;
 
 /// The chat's notice: a failure in red, but a managed setting nobody in the app can change as a quiet line with a lock.
 fn render_notice(notice: SharedString, palette: Palette, cx: &App) -> AnyElement {
@@ -324,12 +322,6 @@ fn render_writing_page(palette: Palette) -> impl IntoElement {
         )
 }
 
-/// Whether the transcript shows its end (as of the last frame), or does not scroll at all.
-pub(super) fn near_bottom(scroll: &ScrollHandle) -> bool {
-    let max = scroll.max_offset().y;
-    max <= px(NEAR_BOTTOM) || -scroll.offset().y >= max - px(NEAR_BOTTOM)
-}
-
 impl Workspace {
     /// Copy a message's text as it is now: the question, or the answer so far.
     pub(super) fn copy_entry(&mut self, id: usize, cx: &mut Context<Self>) {
@@ -432,9 +424,9 @@ impl Workspace {
                         .w_full()
                         .max_w(px(self.composer_width()))
                         .mx_auto()
-                        .px(px(24.))
+                        .px(px(chat_message::GUTTER))
                         // The Nexus app keeps its composer about 30px off the window's foot.
-                        .pb(px(28.))
+                        .pb(px(chat_message::FOOT))
                         .children(self.render_move_here(palette, cx))
                         // While a message is edited, the editor is the one place to type.
                         .child(if self.chat_editing() {
@@ -485,8 +477,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let column = v_flex().w_full().max_w(px(self.column_width())).mx_auto().px(px(24.));
-        let top = px(if ix == 0 { 28. } else { 24. });
+        let column = v_flex()
+            .w_full()
+            .max_w(px(self.column_width()))
+            .mx_auto()
+            .px(px(chat_message::GUTTER));
+        let top = chat_message::space_over(ix == 0);
         let item = match entries.get(ix) {
             // An entry of an edited question's version not shown takes no room (`message_versions.rs`).
             Some(_) if self.chat_edits.versions.row(ix).hidden => return div().w_full().into_any_element(),
@@ -511,14 +507,14 @@ impl Workspace {
                 let loading = self.chat_open.loading;
                 let notice = self.notice.clone();
                 // Room for the composer floating over the list's foot.
-                let column = column.pb(px(36.) + self.dock_room());
+                let column = column.pb(px(chat_message::TAIL) + self.dock_room());
                 if !loading && notice.is_none() {
                     column
                 } else {
                     column.pt(top).child(
                         v_flex()
                             .gap(px(24.))
-                            .when(loading, |column| column.child(render_loading(palette)))
+                            .when(loading, |column| column.child(chat_message::loading(palette)))
                             .when_some(notice, |column, notice| {
                                 column.child(render_notice(notice, palette, cx))
                             }),
@@ -694,7 +690,7 @@ impl Workspace {
             .when(!entry.text.is_empty(), |column| {
                 column.child(
                     // `.msg-user`: no ring, the bubble tone, 14/22.
-                    crate::ui::chat_message::question_bubble(palette).child(self.question_text(entry)),
+                    chat_message::question_bubble(palette).child(self.question_text(entry)),
                 )
             })
     }
@@ -714,38 +710,19 @@ impl Workspace {
         let copied = self.copied == Some(entry.id);
         let copy = {
             let id = entry.id;
-            div()
-                .id(("copy", entry.id))
-                .size(px(28.))
-                .rounded(px(8.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .hover(|style| style.bg(palette.hover))
-                .active(|style| style.opacity(0.7))
-                .tip_icon("Copy")
-                // The text is read on click, not copied on every frame for every message.
+            let icon = if copied { IconName::Check } else { IconName::Copy };
+            // The text is read on click, not copied on every frame for every message.
+            chat_message::action_button(("copy", id), icon, "Copy", palette)
                 .on_click(cx.listener(move |this, _, _, cx| this.copy_entry(id, cx)))
-                .child(glyph(
-                    if copied { IconName::Check } else { IconName::Copy },
-                    palette.faint,
-                ))
         };
         // Ask the last question again (`RotateCcw`, "Ask again"), under the latest answer only.
-        let again = div()
-            .id(("again", entry.id))
-            .size(px(28.))
-            .rounded(px(8.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
-            .hover(|style| style.bg(palette.hover))
-            .active(|style| style.opacity(0.7))
-            .tip_icon("Ask again")
-            .on_click(cx.listener(|this, _, _, cx| this.retry(cx)))
-            .child(glyph(gpui_kit::assets::IconName::RotateCcw, palette.faint));
+        let again = chat_message::action_button(
+            ("again", entry.id),
+            gpui_kit::assets::IconName::RotateCcw,
+            "Ask again",
+            palette,
+        )
+        .on_click(cx.listener(|this, _, _, cx| this.retry(cx)));
         // The row of actions under a message shows on hover; under the latest answer it stays.
         let actions = |always: bool| {
             h_flex().gap(px(2.)).when(!always && !copied, |row| {
@@ -788,9 +765,11 @@ impl Workspace {
                     .group(group.clone())
                     .w_full()
                     .gap(px(8.))
-                    .when(thinking, |column| column.child(render_thinking(entry.id, palette)))
+                    .when(thinking, |column| {
+                        column.child(chat_message::thinking(entry.id, palette))
+                    })
                     .when_some(entry.answer.as_ref().filter(|_| !thinking), |column, answer| {
-                        column.child(crate::ui::chat_message::answer(
+                        column.child(chat_message::answer(
                             crate::external_link::text_view(answer)
                                 .markdown_extensions(crate::rich_text::extensions())
                                 .selectable(true)
@@ -960,13 +939,6 @@ impl Workspace {
     }
 }
 
-/// The mark and words an answer shows before its first text ([`motion::thinking`]).
-fn render_thinking(id: usize, palette: Palette) -> impl IntoElement {
-    div()
-        .text_sm()
-        .child(motion::thinking(format!("thinking-{id}"), id as u64, palette))
-}
-
 /// The arrow that brings the chat back to its end, while it is scrolled up (`render_jump`'s, for the list).
 fn render_list_jump(
     list: ListState,
@@ -974,60 +946,11 @@ fn render_list_jump(
     palette: Palette,
     cx: &mut Context<Workspace>,
 ) -> impl IntoElement {
-    let button = div()
-        .id("jump-to-latest")
-        .size(px(32.))
-        .rounded_full()
-        .flex()
-        .items_center()
-        .justify_center()
-        .bg(palette.pop)
-        .border_1()
-        .border_color(palette.border)
-        .shadow_md()
-        .cursor_pointer()
-        .hover(|style| style.bg(palette.hover))
-        .active(|style| style.opacity(0.8))
-        .on_click(cx.listener(move |_, _, _, cx| {
-            list.set_follow_mode(FollowMode::Tail);
-            cx.notify();
-        }))
-        .child(glyph(IconName::ArrowDown, palette.foreground));
-    h_flex()
-        .absolute()
-        .bottom(px(12.))
-        .left_0()
-        .right_0()
-        .justify_center()
-        .child(phase.menu("chat-jump", 6., button))
-}
-
-/// `element`, placed in the transcript area as if the area ended at the floating dock's top, `room` from its foot.
-pub(super) fn over_dock(room: Pixels, element: impl IntoElement) -> impl IntoElement {
-    div().absolute().top_0().left_0().right_0().bottom(room).child(element)
-}
-
-/// Grey lines where a session's messages will be, while they load.
-fn render_loading(palette: Palette) -> impl IntoElement {
-    let line = |width: f32| div().h(px(12.)).w(relative(width)).rounded(px(4.)).bg(palette.selected);
-    v_flex()
-        .gap(px(12.))
-        .child(
-            h_flex()
-                .justify_end()
-                .child(div().h(px(40.)).w(px(260.)).rounded(px(16.)).bg(palette.selected)),
-        )
-        .child(line(0.92))
-        .child(line(0.84))
-        .child(line(0.6))
-        .with_animation(
-            "loading",
-            Animation::new(motion::PULSE)
-                .repeat()
-                .with_max_fps(crate::motion::LOOP_FPS)
-                .with_easing(pulsating_between(0.4, 0.9)),
-            |column, delta| column.opacity(delta),
-        )
+    let button = chat_message::jump_button(palette).on_click(cx.listener(move |_, _, _, cx| {
+        list.set_follow_mode(FollowMode::Tail);
+        cx.notify();
+    }));
+    chat_message::jump_row(phase.menu("chat-jump", 6., button))
 }
 
 #[cfg(test)]

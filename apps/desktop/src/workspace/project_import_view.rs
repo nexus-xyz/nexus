@@ -270,6 +270,8 @@ pub(super) fn gap_line(
 impl Render for ImportSheet {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = crate::pages::palette(cx);
+        // A row that became a new project in a refresh gets its name field (`ImportSheet::refresh`).
+        self.fill_names(window, cx);
         self.render_sheet(palette, window, cx)
     }
 }
@@ -414,9 +416,19 @@ impl ImportSheet {
                             .when(clickable, |pick| {
                                 pick.cursor_pointer().hover(|style| style.bg(palette.hover))
                             })
-                            .child(name)
+                            .child({
+                                let label = name.clone();
+                                div()
+                                    .debug_selector(move || format!("import-pick-label: {label}"))
+                                    .child(name)
+                            })
                             .when(clickable, |pick| {
-                                pick.child(glyph(Lucide::ChevronsUpDown, palette.icon).size(px(12.)))
+                                pick.child(
+                                    div()
+                                        .flex()
+                                        .debug_selector(|| "import-pick-cue".into())
+                                        .child(glyph(Lucide::ChevronsUpDown, palette.icon).size(px(12.))),
+                                )
                             })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();

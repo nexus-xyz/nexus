@@ -10,6 +10,10 @@ repository.workspace = true
 homepage.workspace = true
 readme = "README.md"
 
+[features]
+copilot = []
+vibe = ["nexus-agents/vibe", "dep:nexus-process-tree", "nix/dir"]
+
 [dependencies]
 nexus-task = { path = "../nexus-task" }
 nexus-credentials.workspace = true
@@ -18,6 +22,7 @@ nexus-agents.workspace = true
 nexus-providers.workspace = true
 nexus-agent-memory.workspace = true
 tempfile = "=3.27.0"
+log = "=0.4.35"
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
@@ -28,6 +33,7 @@ uuid.workspace = true
 yaml_serde.workspace = true
 
 [target.'cfg(unix)'.dependencies]
+nexus-process-tree = { path = "../nexus-process-tree", optional = true }
 nix = { version = "=0.31.3", default-features = false, features = ["signal"] }
 
 [lints]

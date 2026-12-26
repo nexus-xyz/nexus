@@ -5,14 +5,15 @@
 //! The service's agents outlive the app, and the app may come back as another process on another port. So the
 //! service binds the socket and hands out the credentials, one per agent run, ended with the run. It passes each
 //! granted call to the app over the app's connection ([`CALL_EVENT`]). The app answers it as a call on its own socket
-//! (`nexus_workbench::app_socket::REPLY_CALL`). With no app connected, the call answers at once that the app is not
-//! open.
+//! (`nexus_workbench::app_socket::REPLY_CALL`). With no app connected, the service answers the pull request tools and
+//! the browser itself ([`crate::alone`]). Any other call answers at once that the app is not open.
 //!
 //! A person's own server and a cloud machine relay their agents' calls the same way, over the app's SSH connection or
 //! Gateway's relay. On a cloud machine, several of the person's apps may be connected: the first answer wins.
 //!
 //! A cloud session's `remember`, `edit` and `forget` go the same way (`MEMORY_TOOLS`): the app writes the person's
-//! notes and sends a fresh copy first. With no app connected, a cloud machine keeps the change for the next connect
+//! notes and sends a fresh copy first. They go only to the app that holds the session ([`crate::session_apps`]), when
+//! one does. While that app is not connected, a cloud machine keeps the change for its next connect
 //! ([`crate::memory_queue`]).
 //!
 //! The agents also get the MCP servers from the app's Settings, with their keychain values, which the app hands the
@@ -36,22 +37,26 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak, mpsc};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use nexus_protocol::hello::Feature;
 use nexus_workbench::app_actions::{WindowCall, window};
 use nexus_workbench::app_socket::{
     self, CALL_EVENT, Checked, Grant, Grants, Launchables, RUN_ENDED_EVENT, Relayed, WINDOW_EVENT, WindowRelayed,
     read_request, relayed,
 };
-use nexus_workbench::app_tools::SECRET_TTL;
+use nexus_workbench::app_tools::{SECRET_MAX_NAME, SECRET_MAX_REASON, SECRET_TOOL_NAME, SECRET_TTL};
+use nexus_workbench::browser_routing;
 use nexus_workbench::event::SessionAgent;
 use nexus_workbench::linked::OrchError;
 use nexus_workbench::mcp_servers::{
     self, BROWSER, BROWSER_WAIT, Handed, MEMORY_TOOLS, MEMORY_WAIT, REPLY_WAIT, SECRET_TOOLS, SECRET_WAIT,
 };
 use nexus_workbench::secret_files;
+use nexus_workbench::ui_prompts::UiAsk;
 use serde_json::{Value, json};
 
 use crate::project_memory::service::{Handled, ProjectMemory};
-use crate::server::Hub;
+use crate::server::{Hub, Server};
+use crate::v2::ui::Unanswered;
 
 pub(crate) async fn launch_saved_provider(
     local: &nexus_workbench::provider::LocalProviders,
@@ -63,7 +68,7 @@ pub(crate) async fn launch_saved_provider(
     check_owner: &(dyn Fn() -> Result<(), String> + Sync),
 ) -> Result<nexus_workbench::Launch, String> {
     let settings = nexus_desktop_core::provider_settings::read_for_launch().await?;
-    let Handed { servers, values, .. } = tools.map(|tools| lock(&tools.servers).clone()).unwrap_or_default();
+    let Handed { servers, values, .. } = tools.map(AppTools::servers).unwrap_or_default();
     let mut native = nexus_workbench::local_provider::NativeMcp::default();
     let mut request = request.clone();
     files.apply_local_mcp(request.agent, &mut request.args, &mut native)?;
@@ -110,6 +115,8 @@ pub struct AppRelay {
     current: Current,
     /// On a cloud machine: the machine's own browser, which answers the browser's calls here ([`AppRelay::browse_here`]).
     browser: std::sync::OnceLock<Arc<crate::cloud_browser::Browsers>>,
+    /// In the app's own service: what it answers itself while no app is connected ([`AppRelay::work_alone`]).
+    alone: std::sync::OnceLock<crate::alone::Alone>,
     /// On a cloud machine: the note changes made while no app is connected ([`AppRelay::keep_memory`]).
     memory: std::sync::OnceLock<Arc<crate::memory_queue::MemoryQueue>>,
     /// On a cloud machine made for a project: its shared memory at Gateway ([`AppRelay::keep_project_memory`]).
@@ -117,6 +124,31 @@ pub struct AppRelay {
     /// The store owner creates and expires files, even while no window is connected.
     secret_files: std::sync::OnceLock<(FileLocation, tokio::runtime::Handle)>,
     written: Arc<secret_files::Grants>,
+    /// The host whose sessions the calls belong to, for the calls that version 2 apps answer ([`AppRelay::serves`]).
+    server: std::sync::OnceLock<(Weak<Server>, tokio::runtime::Handle)>,
+}
+
+/// `request_secret` in the app's own service while no app is connected.
+const NO_APP_FOR_SECRET: &str = "The Nexus app is closed, so nobody can be asked for the secret. Tell the person to \
+                                 open Nexus, then request it again.";
+/// `request_secret` while the connected app is one that cannot answer it.
+const OLDER_APP: &str = "Open or update Nexus Desktop to match the running service, then request the secret again.";
+
+/// `request_secret`'s arguments, when they are ones a person can read.
+fn secret_asked(message: &Value) -> Result<(String, String), &'static str> {
+    let params = &message["params"];
+    let text = |field: &str, most: usize| {
+        let text = params["arguments"][field].as_str().unwrap_or_default().trim();
+        let fits = !text.is_empty() && text.chars().count() <= most;
+        fits.then(|| text.split_whitespace().collect::<Vec<_>>().join(" "))
+    };
+    if params["name"] != SECRET_TOOL_NAME {
+        return Err("No Nexus app that can run this tool is connected.");
+    }
+    let name = text("name", SECRET_MAX_NAME).ok_or("Say what the secret is, in `name`, in a few words.")?;
+    let reason =
+        text("reason", SECRET_MAX_REASON).ok_or("Say why you need the secret, in `reason`, in one sentence.")?;
+    Ok((name, reason))
 }
 
 fn secret_error(message: &Value, text: &str) -> Value {
@@ -139,9 +171,11 @@ impl AppRelay {
             current,
             secret_files: std::sync::OnceLock::new(),
             browser: std::sync::OnceLock::new(),
+            alone: std::sync::OnceLock::new(),
             memory: std::sync::OnceLock::new(),
             project_memory: std::sync::OnceLock::new(),
             written: Arc::default(),
+            server: std::sync::OnceLock::new(),
         });
         let weak: Weak<AppRelay> = Arc::downgrade(&relay);
         std::thread::Builder::new()
@@ -191,8 +225,9 @@ impl AppRelay {
         Some((self.address.to_string(), token))
     }
 
+    /// A run with no Gateway session ended. One that started while Nexus was out of reach has the app's tools too.
     pub(crate) fn end_local_run(&self, run: &str) {
-        lock(&self.grants).end_run(run);
+        self.end_run(run);
     }
 
     /// Initialize once after acquiring the session store.
@@ -205,9 +240,39 @@ impl AppRelay {
         });
     }
 
+    /// The calls belong to the sessions of `server`, on the runtime this is called on. Its version 2 apps can then
+    /// answer a `request_secret` ([`AppRelay::ask_for_secret`]).
+    pub(crate) fn serves(&self, server: &Arc<Server>) {
+        let _ = self
+            .server
+            .set((Arc::downgrade(server), tokio::runtime::Handle::current()));
+    }
+
+    /// Whether the agents can ask for a secret here: this host has a place for its file.
+    pub(crate) fn takes_secrets(&self) -> bool {
+        self.secret_files.get().is_some()
+    }
+
+    /// Whether a version 1 app is connected that asks the person for a secret.
+    pub(crate) fn secrets_go_to_version_1(&self) -> bool {
+        match self.secret_files.get() {
+            Some((FileLocation::Desktop(_), _)) => self.hub.takes_secrets(),
+            _ => self.hub.clients() > 0,
+        }
+    }
+
     /// On a cloud machine: the agents' browser calls run on `browsers`, the machine's own, not in the app.
     pub fn browse_here(&self, browsers: Arc<crate::cloud_browser::Browsers>) {
         let _ = self.browser.set(browsers);
+    }
+
+    /// In the app's own service: `alone` answers the calls that need no app while none is connected.
+    pub(crate) fn work_alone(&self, alone: crate::alone::Alone) {
+        let _ = self.alone.set(alone);
+    }
+
+    pub(crate) fn alone(&self) -> Option<&crate::alone::Alone> {
+        self.alone.get()
     }
 
     /// The machine's own browser, when it has one ([`AppRelay::browse_here`]).
@@ -278,10 +343,24 @@ impl AppRelay {
             // A browser call (no `tools`) on a cloud machine runs on the machine's own browser.
             Checked::Call(grant) => match self.browser.get() {
                 Some(browsers) if input["tools"].is_null() => browsers.answer(&grant.thread, &input["message"]),
-                _ => self.ask(grant, &input),
+                _ if input["tools"].is_null() && self.nobody_answers() && self.hub.v2.offers(&Feature::Browser) => {
+                    self.browse_in_app(&grant, &input["message"])
+                }
+                _ => self
+                    .alone
+                    .get()
+                    .filter(|_| !self.hub.app_here())
+                    .and_then(|alone| alone.answer(&grant.thread, &input))
+                    .unwrap_or_else(|| self.ask(grant, &input)),
             },
         };
         writeln!(stream, "{reply}").map_err(|error| error.to_string())
+    }
+
+    /// Whether no connected client can answer a call for the app. The app's own service also has clients that are no
+    /// app, as the `nexus` CLI: a call sent to them alone would only time out.
+    fn nobody_answers(&self) -> bool {
+        self.hub.clients() == 0 || (self.alone.get().is_some() && !self.hub.app_here())
     }
 
     /// Passes a granted call to the app and waits for its answer, as long as the built-in server waits.
@@ -319,15 +398,27 @@ impl AppRelay {
                                "error": {"code": nexus_workbench::memory::NO_COPY_CODE, "message": "this host keeps no copy of the notes"}}),
             };
         }
+        // A session's write goes to the app that holds it alone: another app of the person's may have memory off, or
+        // another store. While that app is away, the change waits for it.
+        let holder = memory.then(|| self.hub.session_apps.of(&grant.thread)).flatten();
+        let connected = match &holder {
+            Some(app) => self.hub.has_app(app),
+            None => self.hub.clients() > 0,
+        };
         if memory
             && let Some(queue) = self.memory.get()
-            && let Some(kept) = queue.answer(&grant.thread, message, self.hub.clients() > 0)
+            && let Some(kept) = queue.answer(&grant.thread, message, connected)
         {
             return kept;
         }
+        if input["tools"] == SECRET_TOOLS
+            && let Some(reply) = self.ask_for_secret(&grant, input)
+        {
+            return reply;
+        }
         let local_secret =
             input["tools"] == SECRET_TOOLS && matches!(self.secret_files.get(), Some((FileLocation::Desktop(_), _)));
-        if !local_secret && self.hub.clients() == 0 {
+        if !local_secret && (self.nobody_answers() || !connected) {
             if memory {
                 return nexus_workbench::memory::no_app(message);
             }
@@ -356,9 +447,15 @@ impl AppRelay {
                 lock(&self.waiting).remove(&call.id);
                 return secret_error(
                     message,
-                    "Open or update Nexus Desktop to match the running service, then request the secret again.",
+                    if self.nobody_answers() {
+                        NO_APP_FOR_SECRET
+                    } else {
+                        OLDER_APP
+                    },
                 );
             }
+        } else if let Some(app) = &holder {
+            self.hub.push_to(app, CALL_EVENT, &call.payload());
         } else {
             self.hub.push(CALL_EVENT, &call.payload());
         }
@@ -366,16 +463,7 @@ impl AppRelay {
         lock(&self.waiting).remove(&call.id);
         match reply {
             Ok(reply) if reply.get(secret_files::VALUE_FIELD).is_some() => {
-                // Serialize the final consent check and registration with run end.
-                let grants = lock(&self.grants);
-                let (scope, sign_in) = (self.current)();
-                let token = input["token"].as_str().unwrap_or_default();
-                if input["tools"] != SECRET_TOOLS
-                    || grants.authorize(token, &scope, &sign_in).as_ref() != Some(&call.grant)
-                {
-                    return secret_error(message, "The secret request ended.");
-                }
-                self.deliver_for(&call.grant, reply)
+                self.deliver_asked(&call.grant, input, reply)
             }
             Ok(reply) if local_secret && reply["result"]["isError"] == false => secret_error(
                 message,
@@ -384,6 +472,104 @@ impl AppRelay {
             Ok(reply) => reply,
             Err(_) => relayed(message, Err("it took too long".into())),
         }
+    }
+
+    /// Writes the secret in `reply` to its file, while the run that asked still may have it.
+    fn deliver_asked(&self, owner: &Grant, input: &Value, reply: Value) -> Value {
+        // Serialize the final consent check and registration with run end.
+        let grants = lock(&self.grants);
+        let (scope, sign_in) = (self.current)();
+        let token = input["token"].as_str().unwrap_or_default();
+        if input["tools"] != SECRET_TOOLS || grants.authorize(token, &scope, &sign_in).as_ref() != Some(owner) {
+            return secret_error(&input["message"], "The secret request ended.");
+        }
+        self.deliver_for(owner, reply)
+    }
+
+    /// Asks the version 2 apps for the secret: the call waits as an open prompt of its session, for an app that offers
+    /// `secret`. None: it goes the way of version 1, because such an app takes it or because no version 2 app is
+    /// connected.
+    fn ask_for_secret(&self, grant: &Grant, input: &Value) -> Option<Value> {
+        let (server, runtime) = self.server.get()?;
+        let server = server.upgrade()?;
+        if !self.takes_secrets() || self.secrets_go_to_version_1() || self.hub.v2.connected() == 0 {
+            return None;
+        }
+        let message = &input["message"];
+        let (name, reason) = match secret_asked(message) {
+            Ok(asked) => asked,
+            Err(error) => return Some(secret_error(message, error)),
+        };
+        let ask = UiAsk {
+            id: format!("ui_{}", uuid::Uuid::now_v7().simple()),
+            feature: "secret".into(),
+            command: SECRET_TOOL_NAME.into(),
+            summary: format!("Give the agent a secret: {name}"),
+            args: json!({"name": name, "reason": reason}),
+        };
+        // This runs on the socket's own thread, never the runtime's.
+        let asked = self.hub.v2.ask(server.api.workbench(), &grant.thread, ask, SECRET_WAIT);
+        let text = match runtime.block_on(asked) {
+            Ok(answer) => match answer["value"].as_str().filter(|value| !value.is_empty()) {
+                Some(value) => {
+                    let mut reply = json!({"jsonrpc": "2.0", "id": message["id"]});
+                    reply[secret_files::VALUE_FIELD] = json!({"name": name, "value": value});
+                    return Some(self.deliver_asked(grant, input, reply));
+                }
+                None => "The Nexus app sent no secret. Ask again if you still need it.".to_owned(),
+            },
+            Err(Unanswered::Failed(why)) => format!("The Nexus app could not ask for the secret: {why}"),
+            Err(Unanswered::Denied) => {
+                "The person declined to give this secret. Continue without it, or say what you cannot do.".to_owned()
+            }
+            Err(Unanswered::Unavailable) => {
+                "ui_unavailable: nobody answered in a Nexus app in time. Ask the person to open Nexus, then ask again."
+                    .to_owned()
+            }
+            Err(Unanswered::Ended) => "The secret request ended.".to_owned(),
+            Err(Unanswered::Refused(reason)) => reason,
+        };
+        Some(secret_error(message, &text))
+    }
+
+    /// A browser call runs in a version 2 app that offers `browser`, in the session's own tabs. A version 1 app that is
+    /// here goes first.
+    fn browse_in_app(&self, grant: &Grant, message: &Value) -> Value {
+        const GONE: &str = "ui_unavailable: the Nexus app closed before its browser answered. The page may have \
+            changed: read it before you try again.";
+        let Some((server, runtime)) = self
+            .server
+            .get()
+            .and_then(|(server, runtime)| Some((server.upgrade()?, runtime)))
+        else {
+            return relayed(message, Err(GONE.into()));
+        };
+        let ask = |command: String, args: Value| async move {
+            let known = |tool: &Value| tool["name"] == command.as_str();
+            if !browser_routing::tool_definitions().iter().any(known) {
+                return Err("Unknown browser tool.".to_owned());
+            }
+            let ask = UiAsk {
+                id: format!("ui_{}", uuid::Uuid::now_v7().simple()),
+                feature: "browser".into(),
+                summary: command.clone(),
+                command,
+                args,
+            };
+            let asked = self
+                .hub
+                .v2
+                .ask(server.api.workbench(), &grant.thread, ask, BROWSER_WAIT);
+            asked.await.map_err(|why| match why {
+                Unanswered::Failed(why) | Unanswered::Refused(why) => why,
+                Unanswered::Denied => "The person said no.".to_owned(),
+                Unanswered::Unavailable => GONE.to_owned(),
+                Unanswered::Ended => "The run ended.".to_owned(),
+            })
+        };
+        // This runs on the socket's own thread, never the runtime's.
+        let answer = runtime.block_on(browser_routing::server::handle(message, crate::VERSION, ask));
+        answer.unwrap_or(Value::Null)
     }
 
     /// Whether an app is connected now to take a window command.
@@ -509,6 +695,8 @@ pub struct AppTools {
     servers: Mutex<Handed>,
     /// A server's or a cloud machine's saved copy of `servers` (`mcp-servers.json`); None on the app's service.
     saved_servers: Option<PathBuf>,
+    /// The app's service that keeps the list itself; None: an app hands it over.
+    own_servers: Option<Arc<crate::own_mcp::OwnServers>>,
 }
 
 /// What a run starts with: arguments to put before the agent's own, variables for its environment, and the enabled
@@ -536,6 +724,7 @@ impl AppTools {
             relay,
             servers: Mutex::default(),
             saved_servers: None,
+            own_servers: None,
         }
     }
 
@@ -577,11 +766,28 @@ impl AppTools {
     }
 
     pub(crate) fn opencode_allow_mcp_reads(&self) -> bool {
-        lock(&self.servers).opencode_allow_mcp_reads
+        match &self.own_servers {
+            Some(own) => own.opencode_allow_mcp_reads(),
+            None => lock(&self.servers).opencode_allow_mcp_reads,
+        }
+    }
+
+    /// The service keeps the list itself, so what an app hands it does not count.
+    pub(crate) fn with_own_servers(mut self, own: Option<Arc<crate::own_mcp::OwnServers>>) -> Self {
+        self.own_servers = own;
+        self
+    }
+
+    /// What a run that starts now gets.
+    fn servers(&self) -> Handed {
+        match &self.own_servers {
+            Some(own) => own.handed(),
+            None => lock(&self.servers).clone(),
+        }
     }
 
     pub(crate) fn configure_local(&self, launch: &mut nexus_workbench::Launch, agent: SessionAgent) {
-        let Handed { servers, values, .. } = lock(&self.servers).clone();
+        let Handed { servers, values, .. } = self.servers();
         mcp_servers::configure_local(
             launch,
             agent,
@@ -612,10 +818,74 @@ impl AppTools {
         memory: nexus_agent_memory::Sharing,
         fence: &[(String, String)],
     ) -> Launched {
+        let sign_in = nexus_workbench::session_choice::sign_in_identity(token);
+        let key = Some((gateway, tools_key.unwrap_or(token)));
+        self.launch_on(agent, thread, scope, run, &sign_in, key, memory, fence)
+    }
+
+    /// [`AppTools::launch`] for a run whose tools key Gateway refused: the tools that need Nexus are off, and the
+    /// built-in server gets no key. `token` only names whose run it is.
+    #[expect(clippy::too_many_arguments, reason = "each is one fact of the launch")]
+    pub(crate) fn launch_without_key(
+        &self,
+        agent: SessionAgent,
+        thread: &str,
+        scope: &str,
+        run: &str,
+        token: &str,
+        memory: nexus_agent_memory::Sharing,
+        fence: &[(String, String)],
+    ) -> Launched {
+        let sign_in = nexus_workbench::session_choice::sign_in_identity(token);
+        self.launch_on(agent, thread, scope, run, &sign_in, None, memory, fence)
+    }
+
+    /// The tools of a run that started while Nexus could not be reached: [`AppTools::launch`]'s, without the tools
+    /// that need Nexus, and with no key.
+    pub(crate) fn configure_without_nexus(
+        &self,
+        launch: &mut nexus_workbench::Launch,
+        request: &nexus_workbench::LaunchRequest,
+        sign_in: &str,
+    ) {
+        let Some(run) = launch.local_run.clone() else {
+            return;
+        };
+        let launched = self.launch_on(
+            request.agent,
+            &request.thread_id,
+            request.scope.as_str(),
+            &run,
+            sign_in,
+            None,
+            request.memory_sharing,
+            &[],
+        );
+        launch.spawn.args.splice(0..0, launched.args);
+        mcp_servers::install_run_env(&mut launch.spawn.env, launched.env);
+        launch.session_mcp = launched.session;
+    }
+
+    /// `key`: the Gateway and the key of the built-in server. None: a run without the tools that need Nexus.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each is one fact of the launch, as the gateway hands them over"
+    )]
+    fn launch_on(
+        &self,
+        agent: SessionAgent,
+        thread: &str,
+        scope: &str,
+        run: &str,
+        sign_in: &str,
+        key: Option<(&str, &str)>,
+        memory: nexus_agent_memory::Sharing,
+        fence: &[(String, String)],
+    ) -> Launched {
         let Some(relay) = self.relay.as_ref() else {
             let mut launched = Launched::default();
             if agent == SessionAgent::Codex {
-                launched.session = mcp_servers::SessionMcp::without_codex_relay(&lock(&self.servers).servers);
+                launched.session = mcp_servers::SessionMcp::without_codex_relay(&self.servers().servers);
             }
             return launched;
         };
@@ -627,18 +897,19 @@ impl AppTools {
             mut servers,
             mut values,
             ..
-        } = lock(&self.servers).clone();
+        } = self.servers();
         let program = self.program.to_string_lossy();
         let address = relay.address().to_string();
-        let sign_in = nexus_workbench::session_choice::sign_in_identity(token);
         let mut app_servers = mcp_servers::AppServers::default();
-        if let Some((mut server, mut own)) =
-            mcp_servers::builtin(&servers, &program, gateway, tools_key.unwrap_or(token))
-        {
+        let builtin = match key {
+            Some((gateway, key)) => mcp_servers::builtin(&servers, &program, gateway, key),
+            None => mcp_servers::builtin_without_nexus(&servers, &program),
+        };
+        if let Some((mut server, mut own)) = builtin {
             if let Some(directory) = &self.redaction_dir {
                 crate::mcp::with_redaction(&mut server, &mut own, directory);
             }
-            let credential = relay.grant(thread, scope, run, &sign_in);
+            let credential = relay.grant(thread, scope, run, sign_in);
             mcp_servers::with_app_tools(&mut server, &mut own, &address, &credential);
             if mcp_servers::launcher_strips_fence(agent) {
                 mcp_servers::with_fence(&mut server, &mut own, fence);
@@ -653,7 +924,7 @@ impl AppTools {
             values.extend(own);
         }
         if !mcp_servers::named(&servers, BROWSER) {
-            let credential = relay.grant(thread, scope, run, &sign_in);
+            let credential = relay.grant(thread, scope, run, sign_in);
             if let Some((server, own)) = mcp_servers::browser(&servers, &program, &address, &credential) {
                 app_servers.browser = true;
                 servers.push(server);
@@ -663,7 +934,7 @@ impl AppTools {
         // Claude Code starts each local server through the launcher, which keeps the token out of it (`mcp_launch`).
         let launched =
             mcp_servers::through_launcher_or_builtin(agent, &program, &servers, &values, app_servers, |launchable| {
-                let token = relay.grant_launch(thread, scope, run, &sign_in, launchable);
+                let token = relay.grant_launch(thread, scope, run, sign_in, launchable);
                 Some((address.clone(), token))
             });
         let left_out = launched
@@ -676,7 +947,7 @@ impl AppTools {
         };
         let session = match mcp_servers::session(agent, &servers, &values) {
             Some(session) if in_session => {
-                let token = relay.grant_launch(thread, scope, run, &sign_in, session.launchable.clone());
+                let token = relay.grant_launch(thread, scope, run, sign_in, session.launchable.clone());
                 mcp_servers::session_entries(&program, &address, &token, &session).with_app_servers(app_servers)
             }
             // The servers that did not start, for the session's notice.
@@ -843,14 +1114,18 @@ mod tests {
     async fn local_service_secret_files_require_a_relay_and_expire_without_a_window() {
         let tmp = tempfile::tempdir().expect("temp dir");
         let data = tmp.path();
-        let mode = crate::Mode::Local(crate::local::Options {
+        let mode = crate::Mode::Local(Box::new(crate::local::Options {
             data: data.into(),
             socket: data.join("socket"),
             worktrees: None,
             reviews: None,
             idle_exit: Duration::from_secs(60),
             app_program: Some("desktop".into()),
-        });
+            settings: None,
+            closed: Vec::new(),
+            secret_service: false,
+            gateway: None,
+        }));
         let mut features = vec![];
         let custom = data.join("custom-store");
         let stale = secret_files::write(&custom, "session", "old").expect("stale file");

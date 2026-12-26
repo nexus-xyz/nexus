@@ -14,6 +14,7 @@ use nexus_workbench::event::{Decision, Effort, PermissionMode, ThreadSummary};
 use nexus_workbench::{GitState, draft};
 use serde_json::{Map, Value, json};
 
+use crate::code_run::engine_start::{Engine, For, Start};
 use crate::code_run::{CodeEvent, CodeRunner, NewSession};
 use crate::machines::{CallError, Machines};
 
@@ -64,6 +65,11 @@ enum Settled {
     Lost,
     /// Past the wait's limit.
     TimedOut,
+}
+
+/// What call `name` changes about a session. None: it is another call, or its arguments are wrong.
+fn session_changes(name: &str, args: &Value) -> Option<UpdateArgs> {
+    (name == "wb_thread_update").then(|| serde_json::from_value(args.clone()).ok())?
 }
 
 /// What `then` makes of `read`'s answer. An answer already in (an unknown machine, a refused call) goes to `then` here,
@@ -350,7 +356,10 @@ impl Runs {
             return calls(name, args);
         }
         let read = match self {
-            Runs::Here(runner) => runner.git(move |api| async move { api.call(name, args).await }),
+            Runs::Here(runner) => match session_changes(name, &args) {
+                Some(changes) => runner.change_session(changes),
+                None => runner.call(name, args),
+            },
             Runs::There(relay) => relay.machines.call(&relay.machine, name, args),
         };
         settle(read, limit, |answer| match answer {
@@ -391,6 +400,23 @@ impl Runs {
                             .await
                             .map_err(crate::send_once::Failed::not_sent)?;
                         let images = crate::attachments::session_images(&attachments);
+                        if files.is_empty() && images.is_empty() {
+                            let (machines, machine) = (&relay.machines, &relay.machine);
+                            match machines
+                                .send_over_core(machine, &session, &message_id, &text, queued)
+                                .await
+                            {
+                                Ok(false) => {}
+                                Ok(true) => return Ok(Value::Null),
+                                // The machine may have it by now, under another id: the person looks.
+                                Err(crate::machines::Unheard) => {
+                                    return Err(crate::send_once::Failed {
+                                        error: CallError::MaybeApplied("Nexus didn't answer.".into()),
+                                        keeps_ids: false,
+                                    });
+                                }
+                            }
+                        }
                         // An older host must refuse files rather than take the text and drop them (`relayedCall`).
                         let call = if files.is_empty() { "wb_send" } else { "wb_send_files" };
                         // Every send of this message carries its id: a lost answer goes again to a host that keeps
@@ -427,19 +453,44 @@ impl Runs {
         }
     }
 
-    /// Commit everything that changed in the session's folder as `message`: here, or on its server (`wb_commit`, the
-    /// server's own git identity).
+    /// Sends `text` in place of a message that was just taken back, when the server has the session and takes it: that
+    /// server went back, and wakes the machine for the rest. False: it goes to the machine (`wb_send`).
+    pub async fn send_again(&self, thread: &str, text: &str) -> Result<bool, String> {
+        let Runs::There(relay) = self else {
+            return Ok(false);
+        };
+        let id = crate::send_once::new_id();
+        let sent = relay.machines.send_over_core(&relay.machine, thread, &id, text, false);
+        // The server may have it by now, so it does not go out a second time by itself.
+        sent.await
+            .map_err(|_| "Nexus didn't answer. Look at the session before you send it again.".into())
+    }
+
+    /// Whether the session's computer commits only the files that it is given ([`Runs::commit`]). An older one would
+    /// take every change.
+    pub fn picks_files(&self) -> bool {
+        match self {
+            Runs::Here(runner) => runner.picks_files(),
+            Runs::There(relay) => relay
+                .machines
+                .offers(&relay.machine, nexus_workbench::commit_files::FEATURE),
+        }
+    }
+
+    /// Commit `files` as `message`: here, or on the session's server (`wb_commit`, the server's own git identity).
+    /// None: everything that changed in the session's folder.
     pub fn commit(
         &self,
         thread_id: String,
         repo: Option<String>,
         message: String,
+        files: Option<Vec<String>>,
     ) -> oneshot::Receiver<Result<GitState, String>> {
         let relay = match self {
-            Runs::Here(runner) => return runner.commit(thread_id, repo, message),
+            Runs::Here(runner) => return runner.commit(thread_id, repo, message, files),
             Runs::There(relay) => relay,
         };
-        let args = json!({ "threadId": thread_id, "repo": repo, "message": message, "push": false });
+        let args = json!({ "threadId": thread_id, "repo": repo, "message": message, "push": false, "files": files });
         let committed = relay.machines.call(&relay.machine, "wb_commit", args);
         settle(committed, None, |answer| match answer {
             Settled::Answered(Ok(value)) => {
@@ -451,21 +502,29 @@ impl Runs {
     }
 
     /// What "Write it" drafts from (`wb_draft_context`): the change in the session's folder, or `repo` inside it, read
-    /// here or on its server. The Gateway call is this computer's (`write_it.rs`): a server has no token.
+    /// here or on its server. `files`: only what changed in these. The Gateway call is this computer's (`write_it.rs`):
+    /// a server has no token.
     pub fn draft_context(
         &self,
         thread_id: String,
         repo: Option<String>,
         kind: draft::Kind,
+        files: Option<Vec<String>>,
     ) -> oneshot::Receiver<Result<draft::Context, String>> {
         let relay = match self {
             Runs::Here(runner) => {
-                return runner
-                    .git(move |api| async move { api.draft_context(&thread_id, repo.as_deref(), kind).await });
+                let workspace = runner.workspace(&thread_id);
+                return runner.git(move |api| async move {
+                    let args = json!({ "repo": repo, "kind": kind, "files": files });
+                    if let Some(context) = workspace.read("wb_draft_context", args).await {
+                        return Ok(context);
+                    }
+                    api.draft_context(&thread_id, repo.as_deref(), kind, files).await
+                });
             }
             Runs::There(relay) => relay,
         };
-        let args = json!({ "threadId": thread_id, "repo": repo, "kind": kind });
+        let args = json!({ "threadId": thread_id, "repo": repo, "kind": kind, "files": files });
         let read = relay.machines.call(&relay.machine, "wb_draft_context", args);
         settle(read, None, |answer| match answer {
             Settled::Answered(Ok(value)) => {
@@ -521,6 +580,13 @@ impl Runs {
         }
     }
 
+    /// How long an answer to the agent waits for its own answer. None for a cloud machine: it may wake first, which takes
+    /// longer than [`CALL_LIMIT`], and the answer still arrives then. "Timed out" would have the person answer again.
+    fn answer_limit(&self) -> Option<std::time::Duration> {
+        let wakes = matches!(self, Runs::There(relay) if relay.machines.is_cloud(&relay.machine));
+        (!wakes).then_some(CALL_LIMIT)
+    }
+
     pub fn approve_request(
         &self,
         thread: String,
@@ -528,18 +594,20 @@ impl Runs {
         decision: Decision,
         message: Option<String>,
         suggestion: Option<usize>,
+        answers: Option<Map<String, Value>>,
     ) -> oneshot::Receiver<Result<Value, String>> {
         if nexus_workbench::local_acp::is_custom_thread_id(&thread)
             && let Runs::Here(runner) = self
         {
-            return runner.approve_custom_request(thread, request, decision, message, suggestion);
+            return runner.approve_custom_request(thread, request, decision, message, suggestion, answers);
         }
-        self.call(
+        self.call_within(
             "wb_approve",
             json!({
                 "threadId": thread, "requestId": request, "decision": decision,
-                "suggestion": suggestion, "message": message, "answers": null,
+                "suggestion": suggestion, "message": message, "answers": answers,
             }),
+            self.answer_limit(),
         )
     }
 
@@ -727,7 +795,7 @@ impl Runs {
         if let Self::Here(runner) = self
             && nexus_workbench::local_acp::is_custom_thread_id(&args.thread_id)
         {
-            return runner.update_custom_session(args);
+            return runner.change_session(args);
         }
         self.call("wb_thread_update", json!(args))
     }
@@ -862,13 +930,25 @@ impl Runs {
         let prefix = crate::desktop_settings::load().branch_prefix;
         crate::code_run::runtime().spawn_boxed(async move {
             let created = async {
+                if let Some(engine) = machines.server_engine(&machine).await {
+                    let whose = For::Server {
+                        branch_prefix: prefix.clone(),
+                    };
+                    match Engine::Service(engine).start(&new, whose).await? {
+                        Start::Session(id) => {
+                            machines.listed(&machine, &id).await;
+                            return Ok(id);
+                        }
+                        Start::Older(_) | Start::OlderThere => {}
+                    }
+                }
                 if new.worktree && new.review.is_none() && new.base.is_none() {
                     let value = machines
                         .call(&machine, "wb_worktree_bases", json!({ "projectId": new.project_id }))
                         .await
                         .map_err(|_| "The server's answer was lost.".to_string())??;
                     let bases: Vec<String> = serde_json::from_value(value).map_err(|error| error.to_string())?;
-                    new.base = crate::code_run::default_worktree_base(&bases).cloned();
+                    new.base = nexus_workbench::start_resolver::rules::usual_base(&bases).cloned();
                 }
                 // Larger files go up for the session this request makes.
                 let request = uuid::Uuid::new_v4().to_string();
@@ -905,10 +985,11 @@ impl Runs {
                     .call(&machine, call, json!(args))
                     .await
                     .map_err(|_| "The server's answer was lost.".to_string())??;
-                serde_json::from_value::<ThreadSummary>(value).map_err(|error| error.to_string())
+                let thread = serde_json::from_value::<ThreadSummary>(value);
+                thread.map(|thread| thread.id).map_err(|error| error.to_string())
             };
             let event = match created.await {
-                Ok(thread) => CodeEvent::Created { draft, id: thread.id },
+                Ok(id) => CodeEvent::Created { draft, id },
                 Err(error) => CodeEvent::StartFailed {
                     draft,
                     error: crate::machine_view::plain_error(&error),
@@ -977,6 +1058,26 @@ mod tests {
         // No answer at all gives up.
         let silent = (0..1000).map(|_| Err(Error::Network("offline".into()))).collect();
         assert!(wait(silent, Duration::from_millis(100)).await.is_err());
+    }
+
+    #[test]
+    fn an_answer_waits_out_a_cloud_machines_wake_and_no_other_machines() {
+        let machine = |id: &str, kind: &str| nexus_desktop_core::settings::MachineSetting {
+            id: id.into(),
+            name: id.into(),
+            kind: kind.into(),
+            ssh: String::new(),
+            cloud: (kind == "cloud").then(Default::default),
+        };
+        let machines = super::isolated_machines();
+        machines.sync(&nexus_desktop_core::settings::Settings {
+            machines: vec![machine("cm_1", "cloud")],
+            ..Default::default()
+        });
+        let (events, _) = futures::channel::mpsc::unbounded();
+        let runs = |id: &str| Runs::There(super::Relay::new(id.into(), machines.clone(), events.clone()));
+        assert_eq!(runs("cm_1").answer_limit(), None);
+        assert_eq!(runs("box").answer_limit(), Some(super::CALL_LIMIT));
     }
 
     #[test]

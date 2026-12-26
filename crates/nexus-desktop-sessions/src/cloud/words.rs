@@ -10,7 +10,7 @@ use nexus_workbench::cloud_agent::cloud_agent;
 use nexus_workbench::event::{SessionAgent, Via};
 
 use super::RECONNECTING as RETRY_STEP;
-use super::{AUTO_RETRIES, CloudInfo, CloudProgress, CloudRepo, CloudState, CloudStep, WAKING};
+use super::{AUTO_RETRIES, CloudInfo, CloudProgress, CloudRepo, CloudState, CloudStep, STOPPING, WAKING};
 use crate::machine_view::{Action, StatusView, Tone, status_view};
 use crate::machines::CloudView;
 
@@ -216,6 +216,9 @@ pub fn machine_line(machine: &CloudView, now: i64) -> Option<StartLine> {
         Some(progress) if progress.detail.as_deref() == Some(RETRY_STEP) => {
             format!("{} · {RETRY_STEP}", coming.title)
         }
+        Some(progress) if progress.detail.as_deref() == Some(STOPPING) => {
+            format!("{} · {}", coming.title, tr(STOPPING))
+        }
         Some(progress) => format!("{} · {}", coming.title, step_line(progress.step)),
         None => coming.title,
     }))
@@ -375,7 +378,7 @@ use nexus_workbench::linked::cloud::words::start_refusal;
 pub fn start_failure(start: &super::CloudStart, error: &str) -> String {
     use super::{
         Step,
-        project_start::{NOT_STARTED, STOPPED},
+        project_start::{NOT_STARTED, STOPPED, UNCONFIRMED},
         stuck_error,
     };
     if start.thread().is_some() {
@@ -384,19 +387,32 @@ pub fn start_failure(start: &super::CloudStart, error: &str) -> String {
     if let Some(cause) = start.run.local_host_error() {
         return cause.message().into();
     }
+    // Gateway ended the start at its deadline: its reason is written for the person and says where the start stood.
+    if let Some(reason) = start.run.timed_out() {
+        return reason;
+    }
+    // The agent's sign-in failed on a machine that runs: its own words say what to do.
+    if let Some(reason) = start.run.sign_in_failed() {
+        return reason;
+    }
     if error == stuck_error(Step::Booting) || error == stuck_error(Step::Connecting) {
         return error.into();
+    }
+    // The machine is fine: the person did not finish Codex's sign-in on it.
+    if let Some(line) = nexus_cloud::desktop::codex_sign_in::told(error) {
+        return line.into();
     }
     match error {
         NOT_STARTED
         | STOPPED
+        | UNCONFIRMED
         | "The machine for this session was deleted."
         | "Nexus started the session but named no machine for it." => error,
         _ if error.starts_with("The session ended before it started") => {
             "The session ended before it started. Try again."
         }
         _ if start.run.machine().is_some() => "The cloud machine could not start. Try again.",
-        _ => "Nexus could not confirm the start. Check your sessions before you send the message again.",
+        _ => UNCONFIRMED,
     }
     .into()
 }
@@ -409,7 +425,10 @@ pub fn refused(error: &nexus_cloud::Error) -> String {
         nexus_cloud::Error::NotFound => start_refusal(404, None).into(),
         nexus_cloud::Error::Unauthorized(_) => start_refusal(401, None).into(),
         nexus_cloud::Error::RateLimited { .. } => start_refusal(429, None).into(),
-        nexus_cloud::Error::DataExpired | nexus_cloud::Error::LocalHost(_) => error.to_string(),
+        nexus_cloud::Error::AgentModel { .. }
+        | nexus_cloud::Error::DataExpired
+        | nexus_cloud::Error::StillStopping(_)
+        | nexus_cloud::Error::LocalHost(_) => error.to_string(),
         nexus_cloud::Error::Other(line) if line == "Sign in to Nexus to use your cloud machine." => line.clone(),
         nexus_cloud::Error::Network(_) | nexus_cloud::Error::Other(_) => start_refusal(0, None).into(),
     }
@@ -526,6 +545,50 @@ pub enum End {
     Delete,
 }
 
+/// The question before an archive that takes cloud sessions with it: their machines and their conversations are
+/// deleted, with no Undo.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArchiveQuestion {
+    pub title: String,
+    pub text: String,
+    /// The button that goes on.
+    pub action: &'static str,
+}
+
+/// What to ask before `cloud` cloud sessions archive. `title` names the session when it goes alone. `others` archive
+/// with them and can come back.
+pub fn archive_question(title: &str, cloud: usize, others: usize) -> ArchiveQuestion {
+    let deletes = if cloud == 1 {
+        "deletes its cloud machine and its conversation"
+    } else {
+        "deletes their cloud machines and their conversations"
+    };
+    let asked = match (cloud, others) {
+        (1, 0) => format!("Archive \u{201c}{title}\u{201d}?"),
+        (_, 0) => format!("Archive {cloud} cloud sessions?"),
+        _ => format!("Archive {} sessions?", cloud + others),
+    };
+    let what = match (cloud, others) {
+        (_, 0) => format!("This {deletes}, for everyone."),
+        (1, _) => format!("One is a cloud session. This {deletes}, for everyone."),
+        _ => format!("{cloud} are cloud sessions. This {deletes}, for everyone."),
+    };
+    let rest = match others {
+        0 => "",
+        1 => " You can bring the other one back.",
+        _ => " You can bring the others back.",
+    };
+    ArchiveQuestion {
+        title: asked,
+        text: format!("{what} You can\u{2019}t undo it.{rest} Branches and pull requests stay on GitHub."),
+        action: if cloud == 1 {
+            "Archive and delete conversation"
+        } else {
+            "Archive and delete conversations"
+        },
+    }
+}
+
 /// The one question before a machine goes with commits that are on no remote (`unpushedText`, for one session).
 pub fn unpushed_text(title: &str, unpushed: &[String], end: End) -> String {
     let doing = match end {
@@ -536,6 +599,47 @@ pub fn unpushed_text(title: &str, unpushed: &[String], end: End) -> String {
         "\u{201c}{title}\u{201d} has commits that aren\u{2019}t on GitHub: {}. {doing}.",
         unpushed.join("; ")
     )
+}
+
+/// The one question before a machine that could not be checked goes: it may hold work that is on no remote.
+pub fn unchecked_text(title: &str, why: super::Unchecked, end: End) -> String {
+    let because = match why {
+        super::Unchecked::NotRunning => "its machine isn\u{2019}t running",
+        super::Unchecked::NoAnswer => "its machine didn\u{2019}t answer",
+    };
+    let doing = match end {
+        End::Archive => "Archiving deletes its machine and anything on it",
+        End::Delete => "Deleting it deletes its machine and anything on it",
+    };
+    format!(
+        "Couldn\u{2019}t check \u{201c}{title}\u{201d} for commits that aren\u{2019}t on GitHub: {because}. {doing}."
+    )
+}
+
+/// The one question for `count` cloud sessions that may hold work on no remote, asked together: `unpushed` of them
+/// have such commits, the others could not be checked.
+pub fn many_unsure_text(count: usize, unpushed: usize, end: End) -> String {
+    let found = match (unpushed, count - unpushed) {
+        (0, _) => "none could be checked".to_string(),
+        (_, 0) => "all have commits that aren\u{2019}t on GitHub".to_string(),
+        (found, unchecked) => format!(
+            "{found} {} commits that aren\u{2019}t on GitHub, {unchecked} couldn\u{2019}t be checked",
+            if found == 1 { "has" } else { "have" }
+        ),
+    };
+    let doing = match end {
+        End::Archive => "Archiving deletes their machines and anything on them",
+        End::Delete => "Deleting them deletes their machines and anything on them",
+    };
+    format!("{count} cloud sessions may hold work that isn\u{2019}t on GitHub: {found}. {doing}.")
+}
+
+/// The many-session question's action: "Archive all anyway" or "Delete all anyway".
+pub fn all_anyway(end: End) -> &'static str {
+    match end {
+        End::Archive => "Archive all anyway",
+        End::Delete => "Delete all anyway",
+    }
 }
 
 /// The question's action: "Archive anyway" or "Delete anyway".

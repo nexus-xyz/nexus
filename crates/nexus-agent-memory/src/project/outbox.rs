@@ -623,6 +623,10 @@ impl ProjectCache {
 /// was made for, so a purge it never saw can't adopt it.
 fn writable(tx: &Connection) -> io::Result<()> {
     if access(tx)? != Access::Write {
+        // Off takes access away in the same transaction that marks it, so the refusal says which.
+        if meta(tx, "memory_off")?.is_some() {
+            return Err(super::cache::memory_off());
+        }
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "You can't change this project's memory.",

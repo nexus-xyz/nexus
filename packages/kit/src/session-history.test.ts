@@ -25,16 +25,6 @@ describe("one activity-ordered session history", () => {
     expect(second).toMatchObject({ more: false, errors: [] });
   });
 
-  it("reads chats only without computer sessions, the team's included", async () => {
-    const activeSyncedThreads = vi.fn<CoreClient["activeSyncedThreads"]>();
-    const pager = createUnifiedHistory({ chatSessions: async () => ({ sessions: [chat("chat4", 4)] }), activeSyncedThreads }, true, false);
-    const page = await pager.next();
-    expect(page.sessions.map(sessionKey)).toEqual(["chat:chat4"]);
-    expect(page.more).toBe(false);
-    expect(await pager.ahead({ keep: () => true })).toEqual([]);
-    expect(activeSyncedThreads).not.toHaveBeenCalled();
-  });
-
   it("keeps chat and execution IDs distinct even when their strings coincide", async () => {
     const pager = createUnifiedHistory({ chatSessions: async () => ({ sessions: [chat("same", 4)] }), activeSyncedThreads: async () => activity([thread("same", 4)]) });
     expect(new Set((await pager.next()).sessions.map(sessionKey))).toEqual(new Set(["chat:same", "synced:same"]));

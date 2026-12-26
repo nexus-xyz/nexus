@@ -116,13 +116,7 @@ impl Workspace {
         // Share shows on a saved chat with messages; while an answer streams it stays in place, dimmed, so nothing
         // jumps when the answer ends.
         let streaming = self.chat_turns.asking.is_some();
-        h_flex()
-            .flex_1()
-            .min_w(px(0.))
-            .pl(px(16.))
-            .pr(px(4.))
-            .gap(px(4.))
-            .text_size(px(13.))
+        crate::ui::window_head::chat_title()
             .child(title)
             .child(div().flex_1())
             .when(saved && !self.open_chat.entries(cx).is_empty(), |row| {
@@ -194,7 +188,7 @@ impl Workspace {
                         .pt(px(6.))
                         .pb(px(2.))
                         .font_weight(FontWeight::MEDIUM)
-                        .child("Delete this chat and its messages?"),
+                        .child("Delete this session and its messages?"),
                 )
                 .child(
                     div()
@@ -254,7 +248,7 @@ impl Workspace {
                             .on_click(cx.listener(|this, _, _, cx| this.export_chat(true, cx))),
                     )
                     .child(
-                        item("chat-find", Lucide::Search, "Find in this chat", false)
+                        item("chat-find", Lucide::Search, "Find in this session", false)
                             .children(
                                 crate::key_bindings::keystroke("find-in-session").map(|keys| key_text(&keys, palette)),
                             )
@@ -326,7 +320,7 @@ impl Workspace {
                 Ok(markdown) => markdown,
                 Err(error) => {
                     let _ = this.update(cx, |this, cx| {
-                        this.notice = Some(format!("Couldn't export the chat: {error}").into());
+                        this.notice = Some(format!("Couldn't export the session: {error}").into());
                         cx.notify();
                     });
                     return;

@@ -88,6 +88,8 @@ fn kind(claim: &Claim, hold: Option<&Hold>) -> Option<Kind> {
             Some(hold) if hold.by == HeldBy::Agent => Kind::AgentRequest,
             _ => return None,
         },
+        // Only an update waits for it.
+        Work::Review | Work::Install => return None,
     })
 }
 
@@ -131,6 +133,7 @@ fn label(claim: &Claim, title: &dyn Fn(&str) -> String) -> String {
         Work::Schedule => "a scheduled run due soon".into(),
         Work::Command => "a command".into(),
         Work::Watch => "a watched command".into(),
+        Work::Review => "a command waiting for your answer".into(),
         Work::Shell => "a command in your terminal".into(),
         Work::Subagent => "a sub-agent".into(),
         Work::Wakeup => "a wake-up".into(),
@@ -142,6 +145,7 @@ fn label(claim: &Claim, title: &dyn Fn(&str) -> String) -> String {
             Some(session) => format!("{session}: kept awake until you archive it"),
             None => "a session kept awake until you archive it".into(),
         },
+        Work::Install => "an agent's install".into(),
     };
     text.chars().take(MAX_LABEL_CHARS).collect()
 }
@@ -226,10 +230,37 @@ pub fn past_machine_limit(
     now.saturating_sub(from) >= limit
 }
 
-/// The items a heartbeat reports: those that count first, at most [`MAX_REPORTED`].
-pub fn reported(items: &[Running]) -> Vec<&Running> {
-    let (counted, dropped): (Vec<&Running>, Vec<&Running>) = items.iter().partition(|item| item.counted);
-    counted.into_iter().chain(dropped).take(MAX_REPORTED).collect()
+/// One item as the heartbeat sends it (`running`). Gateway refuses the whole heartbeat for one bad item, so it is
+/// always valid: a contract kind, a label of at most [`MAX_LABEL_CHARS`] characters, and `why` only when it does not
+/// count.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Reported {
+    pub kind: Kind,
+    pub label: String,
+    pub counted: bool,
+    pub why: Option<Why>,
+}
+
+/// The items a heartbeat reports, at most [`MAX_REPORTED`]: turns and questions first, then those that count, each
+/// group newest first. The oldest go when there are more. An item nobody saw start counts as new.
+pub fn reported(items: &[Running]) -> Vec<Reported> {
+    let rank = |item: &Running| match item.kind {
+        Kind::Turn | Kind::Question => 0,
+        _ if item.counted => 1,
+        _ => 2,
+    };
+    let mut ranked: Vec<&Running> = items.iter().collect();
+    ranked.sort_by_key(|item| (rank(item), std::cmp::Reverse(item.since.unwrap_or(i64::MAX))));
+    ranked
+        .into_iter()
+        .take(MAX_REPORTED)
+        .map(|item| Reported {
+            kind: item.kind,
+            label: item.label.chars().take(MAX_LABEL_CHARS).collect(),
+            counted: item.counted,
+            why: if item.counted { None } else { item.why },
+        })
+        .collect()
 }
 
 #[cfg(test)]

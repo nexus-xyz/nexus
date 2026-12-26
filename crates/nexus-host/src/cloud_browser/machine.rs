@@ -4,7 +4,7 @@
 //! so the console is kept from the page's start.
 //!
 //! The app's safety rules hold, with nobody to hand the browser to: `browser_type` on a password, card or ID field is
-//! refused, and so is a click that would complete a purchase.
+//! refused, and so is a click that can complete a purchase.
 
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -609,14 +609,15 @@ fn selector(args: &Value) -> Result<&str, String> {
 /// What the agent hears for a password, card or ID field: nobody can fill it on the machine's browser.
 pub(crate) fn secret_refusal(kind: fields::Kind) -> String {
     format!(
-        "This field asks for {}. No agent types a password, card number or ID. This browser runs on the cloud \
-         machine, so the person cannot fill it here. Do not ask for the value in the chat. Tell the person what the \
+        "This field asks for {}. No agent types a password, card number or ID. This browser has no \
+         window, so the person cannot fill it here. Do not ask for the value in the chat. Tell the person what the \
          step needs, and go on without it.",
         kind.noun()
     )
 }
 
-/// What the agent hears for a click that would complete a purchase: nobody can approve it on the machine's browser.
+/// What the agent hears for a click that can complete a purchase: nobody can approve it on the machine's browser, so
+/// the person takes the step.
 pub(crate) fn purchase_refusal(found: &purchase::Purchase) -> String {
     let price = found
         .price
@@ -624,8 +625,9 @@ pub(crate) fn purchase_refusal(found: &purchase::Purchase) -> String {
         .map(|price| format!(" for {price}"))
         .unwrap_or_default();
     format!(
-        "This click would complete a purchase on {}{price}. A purchase needs the person's approval, and nobody can \
-         approve it on the cloud machine's browser. Nothing was bought. Ask the person in the chat.",
+        "This click can complete a purchase on {}{price}. Only the person may approve one, and this browser has no \
+         window to ask them in. Nothing was bought. Do not try the step another way. Hand it to the person: give them \
+         this page's address, and say what is left to do there.",
         found.merchant
     )
 }

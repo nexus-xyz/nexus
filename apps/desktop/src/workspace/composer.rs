@@ -24,7 +24,7 @@ use gpui_kit::*;
 use super::artifact_chip_menu::ArtifactActions;
 use super::{PLACEHOLDER, View, Workspace};
 use crate::attachments::{self, Target};
-use crate::code::{self, Status};
+use crate::code::Status;
 use crate::i18n::tr;
 use crate::motion;
 use crate::palette::Palette;
@@ -126,6 +126,11 @@ impl Workspace {
     /// What the composer asked for (`ComposerEvent`): the window does it, as the composer's own update has ended.
     pub(super) fn on_composer_event(&mut self, event: &ComposerEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
+            // Outside macOS the input already handles Ctrl+Enter as secondary Enter.
+            #[cfg(not(target_os = "macos"))]
+            ComposerEvent::Send { now: true } if matches!(self.view, View::Code(_)) => {
+                self.submit_forced(window, cx);
+            }
             ComposerEvent::Send { now } => self.submit_now(*now, window, cx),
             ComposerEvent::Stop => self.stop(window, cx),
             ComposerEvent::PickModel(row) => self.pick_model_row(row.clone(), window, cx),
@@ -595,13 +600,15 @@ impl Workspace {
         let slash = self.render_slash_menu(below, palette, cx);
         // The "@" and "#" menu (`mention.rs`), in the same place; it stays closed while the slash menu is open.
         let mention = self.render_mention_menu(below, palette, cx);
-        let composer = composer_frame(box_, focused, palette)
-            // Send now (Ctrl+Enter) in a Code session: the message goes next and stops the turn (`send_now.rs`).
-            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if super::send_now::is_force(&event.keystroke) && this.submit_forced(window, cx) {
-                    cx.stop_propagation();
-                }
-            }))
+        let composer = composer_frame(box_, focused, palette);
+        // On macOS secondary Enter is Cmd+Enter. Ctrl+Enter is a separate Code shortcut.
+        #[cfg(target_os = "macos")]
+        let composer = composer.capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+            if super::send_now::is_force(&event.keystroke) && this.submit_forced(window, cx) {
+                cx.stop_propagation();
+            }
+        }));
+        let composer = composer
             // Up, Down, Enter, Tab and Esc go to the slash or mention menu while one is open, before the text takes them.
             // With no menu open, they walk through the session's sent messages (`prompt_history.rs`).
             .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
@@ -685,7 +692,7 @@ impl Workspace {
                 let chat = matches!(self.view, View::Chat);
                 frame.child(drop_overlay(
                     if chat {
-                        tr("Drop images or files to attach them")
+                        tr(nexus_desktop_ui::message_file::DROP_LABEL)
                     } else {
                         tr("Drop files to attach them")
                     },
@@ -772,7 +779,7 @@ impl Workspace {
         }
         match &self.view {
             View::Code(view) => activity_of(
-                code::pending_approval(&view.blocks).is_some(),
+                view.dock.permissions.waiting(&view.blocks).is_some(),
                 self.code_session().map(|session| session.status),
                 Start::of(view.pending.as_ref()),
                 false,
@@ -900,9 +907,12 @@ impl Workspace {
                 PLACEHOLDER.into()
             } else if matches!(self.view, View::Code(_)) {
                 if self.code_running() && self.code_can_steer() {
-                    tr("Enter queues for after this turn · {now} sends now")
-                        .replace("{now}", super::send_now::force_keys())
+                    tr("Enter queues · {now} sends now")
+                        .replace("{now}", &crate::shortcut_label::label("ctrl-enter"))
                         .into()
+                } else if self.open_session_asleep() {
+                    // Only a sent message or Wake starts the machine (`cloud_asleep.rs`).
+                    tr("Reply to the agent. Sending wakes the machine.")
                 } else {
                     tr("Reply to the agent")
                 }
@@ -1231,43 +1241,10 @@ impl Workspace {
         let two_rows = self.composer.state(cx).layout.strip.two_rows;
         // Stacked, the spacer no longer sits beside the where line, so its room says nothing about it.
         let fits = fits && !two_rows;
-        Some(
-            h_flex()
-                .debug_selector(|| "composer-strip".into())
-                .w_full()
-                .min_h(px(28.))
-                .pt(px(6.))
-                .px(px(4.))
-                .gap(px(2.))
-                .when(two_rows, |strip| strip.flex_wrap())
-                // The left half stays in the tree when it is empty, so the chips keep their place as a new chat
-                // becomes an open one.
-                .child(
-                    h_flex()
-                        .debug_selector(|| "composer-strip-where".into())
-                        .min_w_0()
-                        .flex_shrink(1.)
-                        .when(two_rows, |half| half.w_full())
-                        .children(left),
-                )
-                .child(
-                    div()
-                        .relative()
-                        .flex_1()
-                        .min_w(px(super::where_fit::SPACER_MIN))
-                        .when(fits, |spacer| {
-                            spacer.child(self.composer.state(cx).where_fit.clone().measure_spare(cx))
-                        }),
-                )
-                .child(
-                    h_flex()
-                        .debug_selector(|| "composer-strip-who".into())
-                        .flex_none()
-                        .gap(px(2.))
-                        .children(right),
-                )
-                .into_any_element(),
-        )
+        let spacer = div().when(fits, |spacer| {
+            spacer.child(self.composer.state(cx).where_fit.clone().measure_spare(cx))
+        });
+        Some(super::composer_strip::strip_row(left, spacer, right, two_rows).into_any_element())
     }
 
     /// The session's model, effort and mode chips. In a sub-agent's view they are the lead's: shown, not changed from

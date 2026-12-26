@@ -141,7 +141,7 @@ fn nexus_project() -> InProject {
 /// starts answers "not here" at once: the setup is put back as read and done.
 fn pick_cloud(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
     workspace.update_in(cx, |workspace, window, cx| {
-        workspace.run_picked(true, cx);
+        workspace.run_picked(crate::project_groups::RunAt::Cloud, cx);
         workspace.pick_cloud(window, cx);
         workspace.cloud_ui.account = Some(Ok(cloud_account()));
     });

@@ -253,9 +253,9 @@ async fn disabling_cross_agent_subsessions_refuses_another_agent_on_every_route(
 
 #[cfg(feature = "opencode")]
 #[tokio::test]
-async fn an_opencode_subsession_refused_in_auto_lists_modes_under_its_lead() {
+async fn an_opencode_subsession_runs_in_auto_under_an_auto_lead() {
     use nexus_workbench::event::PermissionMode;
-    let s = setup("agents-opencode-no-auto", Limits::default());
+    let s = setup("agents-opencode-auto", Limits::default());
     let lead = root(
         &s,
         NewThread {
@@ -264,24 +264,16 @@ async fn an_opencode_subsession_refused_in_auto_lists_modes_under_its_lead() {
         },
     )
     .await;
-    let refused = s
-        .workbench
-        .start_child(
-            &lead.id,
-            nexus_workbench::StartChild {
-                permission_mode: Some(PermissionMode::Auto),
-                ..child(SessionAgent::Opencode, "Review it")
-            },
-        )
-        .await
-        .err()
-        .unwrap_or_else(|| panic!("an OpenCode subsession ran in Auto"));
-    assert_eq!(refused.code, OrchCode::BadInput);
-    assert_eq!(
-        refused.message,
-        "OpenCode has no Auto mode: it has no reviewer that decides which actions run. \
-         The modes it offers here: permission_mode plan or default or acceptEdits."
-    );
+    let done = finished_child(
+        &s,
+        &lead.id,
+        nexus_workbench::StartChild {
+            permission_mode: Some(PermissionMode::Auto),
+            ..child(SessionAgent::Opencode, "Review it")
+        },
+    )
+    .await;
+    assert_eq!(done.permission_mode, PermissionMode::Auto);
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }
@@ -303,15 +295,6 @@ async fn lowering_a_lead_takes_an_opencode_subsession_to_plan_only() {
     .await;
     let done = finished_child(&s, &lead.id, child(SessionAgent::Opencode, "Review it")).await;
     assert_eq!(done.permission_mode, PermissionMode::Default);
-    let refused = s
-        .workbench
-        .update(&done.id, mode(PermissionMode::Auto))
-        .expect_err("OpenCode has no Auto mode");
-    assert_eq!(
-        refused.to_string(),
-        "OpenCode has no Auto mode: it has no reviewer that decides which actions run. \
-         The modes it offers here: permission_mode plan or default."
-    );
     s.workbench
         .update(&lead.id, mode(PermissionMode::Plan))
         .unwrap_or_else(|e| panic!("{e}"));

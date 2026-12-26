@@ -14,7 +14,6 @@ import type { Provider } from "./app-sign-in";
 import { useAuth } from "./auth";
 import { consentStep, launchPrompt, promptConsent, shouldAsk, turnOff } from "./remote-control-consent";
 import { remoteControlConsent } from "./remote-control-consent-store";
-import { COMPUTER_SESSIONS_ON_PHONE } from "./phone-sessions";
 import { consentHeaders, withdrawConsent } from "./server-consent";
 import { phoneIdentity } from "./server-identity";
 
@@ -63,7 +62,7 @@ function useWakeups() {
   return wakeups;
 }
 
-/** Mounted once: the prompt on its own, after sign-in. Never while the phone shows no computer sessions. */
+/** Mounted once: the prompt on its own, after sign-in. */
 export function useRemoteControlConsent() {
   const { core, gateway } = useAuth();
   const given = useGiven();
@@ -76,7 +75,7 @@ export function useRemoteControlConsent() {
     if (core) void remoteControlConsent.load();
   }, [core]);
   useEffect(() => {
-    if (!COMPUTER_SESSIONS_ON_PHONE || !core || !gateway || given !== false || remoteControlConsent.declined()) return;
+    if (!core || !gateway || given !== false || remoteControlConsent.declined()) return;
     void prompt.run(() => serverConsent(core, gateway), (server) => {
       if (shouldAsk(remoteControlConsent.given(), remoteControlConsent.declined(), server)) ask();
     });
@@ -84,8 +83,7 @@ export function useRemoteControlConsent() {
 }
 
 /**
- * The Remote control row in Settings, shown only when `available`: the phone shows computer sessions, and the account
- * does not keep sessions end to end.
+ * The Remote control row in Settings. `endToEnd`: the account keeps sessions end to end, so the row is not shown.
  * On shows the same prompt. Off keeps no consent here and withdraws it on Gateway; the person stays signed in.
  */
 export function useRemoteControlSetting() {
@@ -94,7 +92,7 @@ export function useRemoteControlSetting() {
   const ask = useAsk();
   const [endToEnd, setEndToEnd] = useState(false);
   useEffect(() => {
-    if (!COMPUTER_SESSIONS_ON_PHONE || !core || !gateway) return;
+    if (!core || !gateway) return;
     let live = true;
     void remoteControlConsent.load();
     void serverConsent(core, gateway).then((server) => { if (live) setEndToEnd(server?.endToEnd === true); }, () => undefined);
@@ -106,5 +104,5 @@ export function useRemoteControlSetting() {
     turnOff(remoteControlConsent, () => withdrawConsent(core, gateway))
       .catch((e: unknown) => Alert.alert("Couldn't turn off Remote control on Gateway", e instanceof Error ? e.message : String(e)));
   }, [ask, core, gateway]);
-  return { on: given === true, available: COMPUTER_SESSIONS_ON_PHONE && !endToEnd, set };
+  return { on: given === true, endToEnd, set };
 }

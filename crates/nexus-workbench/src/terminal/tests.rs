@@ -4,6 +4,11 @@ use crate::store::{Store, ThreadRecord};
 
 pub(super) fn terminal_test_store(scope: &str, mode: &str, threads: &[&str]) -> Store {
     let store = Store::in_memory().expect("fixture store");
+    add_terminal_test_threads(&store, scope, mode, threads);
+    store
+}
+
+fn add_terminal_test_threads(store: &Store, scope: &str, mode: &str, threads: &[&str]) {
     let project = store.add_project(&std::env::temp_dir(), 100).expect("fixture project");
     for thread in threads {
         let summary: ThreadSummary = serde_json::from_value(json!({
@@ -26,7 +31,6 @@ pub(super) fn terminal_test_store(scope: &str, mode: &str, threads: &[&str]) -> 
             })
             .expect("fixture thread");
     }
-    store
 }
 
 pub(super) fn test_terminals(scope: &str, threads: &[&str]) -> Terminals {
@@ -34,6 +38,69 @@ pub(super) fn test_terminals(scope: &str, threads: &[&str]) -> Terminals {
     let terminals = Terminals::with_store(Arc::new(Mutex::new(store))).expect("terminal fixture");
     terminals.context(scope, None);
     terminals
+}
+
+#[test]
+fn a_late_terminal_exit_cannot_reopen_a_recovered_watch() {
+    let root = tempfile::tempdir().expect("fixture folder");
+    let path = root.path().join("workbench.sqlite3");
+    let open = || Store::open(&path).expect("fixture store");
+    let owner = crate::owner::StoreOwner::take(root.path()).expect("first owner");
+    let store = open();
+    add_terminal_test_threads(&store, "scope", "auto", &["thread"]);
+    let old = Terminals::with_store(Arc::new(Mutex::new(store))).expect("first terminals");
+    old.context("scope", None);
+    let entry = old
+        .stage(
+            "scope",
+            "thread",
+            root.path().to_path_buf(),
+            &json!({"command":"echo hello","request_id":"one"}),
+        )
+        .expect("stage terminal");
+    {
+        let mut state = entry.state();
+        state.info.status = "running".into();
+        state.info.watched = true;
+        state.watch.requested = true;
+        entry.persist(&state, "running").expect("record running command");
+    }
+
+    // Keep the execution alive as the exit worker does after clear sends Stop.
+    old.clear();
+    drop(owner);
+    let owner = crate::owner::StoreOwner::take(root.path()).expect("replacement owner");
+    let reopened = Terminals::with_store(Arc::new(Mutex::new(open()))).expect("recover command");
+    assert_eq!(reopened.take_restarted().len(), 1);
+
+    {
+        let mut state = entry.state();
+        state.info.status = "interrupted".into();
+        state.info.exit_code = Some(0);
+        state.info.ended_at = Some(crate::now_ms());
+        entry.persist_result(&state, "ended");
+    }
+
+    reopened.context("scope", None);
+    let recovered = reopened
+        .find("scope", "thread", &entry.info().id)
+        .expect("recovered entry");
+    {
+        let mut state = recovered.state();
+        assert_eq!(
+            state.info.exit_code, None,
+            "the old worker changed the recovered command"
+        );
+        state.info.name = "Reviewed command".into();
+        recovered.persist(&state, "rename").expect("edit recovered command");
+    }
+    drop(owner);
+    let _owner = crate::owner::StoreOwner::take(root.path()).expect("next owner");
+    let again = Terminals::with_store(Arc::new(Mutex::new(open()))).expect("second recovery");
+    assert!(
+        again.take_restarted().is_empty(),
+        "the late exit caused a second restart notice"
+    );
 }
 
 #[test]

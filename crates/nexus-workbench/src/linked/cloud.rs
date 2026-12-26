@@ -128,32 +128,23 @@ pub trait CloudSessions: Send + Sync + 'static {
     fn stop(&self, id: String) -> BoxFuture<'static, Result<CloudSession, CloudRefusal>>;
     /// The latest page of the events the session's machine stored for `thread`, as Gateway answers it.
     fn history(&self, machine: String, thread: String) -> BoxFuture<'static, Result<Value, CloudRefusal>>;
-    /// Archives the session as the person's Archive does: its machine is deleted and its session stops. A machine
-    /// holding commits that are on no remote stays, and the answer names them. Only the Nexus app deletes machines, so
-    /// elsewhere this refuses ([`NO_ARCHIVE`]).
-    fn archive(&self, _id: String) -> BoxFuture<'static, Result<CloudArchive, CloudRefusal>> {
-        Box::pin(async {
-            Err(CloudRefusal {
-                status: 0,
-                code: None,
-                message: NO_ARCHIVE.into(),
-            })
-        })
-    }
 }
 
-/// How archiving a cloud session went ([`CloudSessions::archive`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CloudArchive {
-    /// Its machine is deleted and its session stopped.
-    Archived,
-    /// Its machine holds commits that are on no remote, in these worktrees: nothing changed.
-    Unpushed(Vec<String>),
-}
+/// Why an agent does not archive a cloud session: the archive deletes its machine, and its conversation with it.
+pub(crate) const NO_ARCHIVE: &str = "Only the person can archive a cloud session: that deletes its conversation, and \
+                                     nothing brings it back. If it still runs, stop it with stop_session. The person \
+                                     can archive it from the sidebar when they no longer need the conversation.";
 
-/// Why a cloud session can't be archived here: only the Nexus app deletes the machine it runs on.
-pub(crate) const NO_ARCHIVE: &str = "Only the Nexus app can archive a cloud session: ask the person to archive it \
-                                     from the sidebar.";
+/// The Gateway code of a start that the person's cloud machines leave no place for. Machines that sleep count too.
+const MACHINE_LIMIT: &str = "cloud_machine_limit";
+
+/// What an agent reads then. Only the person can make a place, so it says what to tell them, and to try no more.
+pub(crate) const MACHINE_LIMIT_WORDS: &str = "The person has reached their limit of cloud machines, so no cloud \
+                                              subsession can start. Do not try again: only the person can make a \
+                                              place. Tell them this: in the sidebar, archive or delete cloud sessions \
+                                              that you no longer need. Stopped sessions count too, and their \
+                                              conversation goes with them. Until then, do the work here or in a local \
+                                              subsession.";
 
 /// [`CloudSessions`] over Gateway's HTTP client.
 pub struct GatewaySessions {
@@ -220,6 +211,15 @@ pub(crate) const NO_PARENT_SESSION: &str = "This session has no Nexus session ye
 pub(crate) fn refusal_error(refusal: CloudRefusal) -> OrchError {
     let mut error = OrchError::new(OrchCode::Failed, refusal.message);
     error.gateway_code = refusal.code;
+    error
+}
+
+/// [`refusal_error`] of a cloud child's start. The limit of machines has words for the agent ([`MACHINE_LIMIT_WORDS`]).
+fn start_error(refusal: CloudRefusal) -> OrchError {
+    let mut error = refusal_error(refusal);
+    if error.gateway_code.as_deref() == Some(MACHINE_LIMIT) {
+        error.message = MACHINE_LIMIT_WORDS.into();
+    }
     error
 }
 
@@ -305,6 +305,7 @@ impl Workbench {
         if let Some(refusal) = self.start_refusal(parent_id)? {
             return refuse(OrchCode::Halted, refusal);
         }
+        self.allow_nexus(&parent, child.agent)?;
         let ceiling = self.cloud_parent_checks(&parent)?;
         let key = match &child.key {
             Some(key) if key.is_empty() || key.chars().count() > MAX_KEY => {
@@ -328,7 +329,7 @@ impl Workbench {
         // Gateway derives the session's id from the person and the key: the parent's id keeps two parents' keys apart.
         let wire_key = super::keyed_id(parent_id, &key);
         let start = cloud_start(&child, &project.remotes, started_by, wire_key, ceiling)?;
-        let session = sessions.start(start.clone()).await.map_err(refusal_error)?;
+        let session = sessions.start(start.clone()).await.map_err(start_error)?;
         let row = CloudChild {
             id: session.id,
             parent_id: parent_id.to_string(),
@@ -378,6 +379,18 @@ impl Workbench {
     /// The parent's cloud children, oldest first.
     pub fn cloud_children(&self, parent_id: &str) -> crate::Result<Vec<CloudChild>> {
         self.store().cloud_children(parent_id)
+    }
+
+    /// Forgets cloud child `id` when this computer holds it only as its row: no session in the store has that id.
+    /// The app files that row under its parent (`code::cloud_children::adopt`), so it stays there until it goes.
+    /// The app's Delete and Archive reach this through `wb_thread_delete` once the child's machine is gone. False when
+    /// `id` is a session of the store, or no cloud child.
+    pub(crate) fn forget_cloud_child(&self, id: &str) -> crate::Result<bool> {
+        let store = self.store();
+        if store.thread(id)?.is_some() {
+            return Ok(false);
+        }
+        store.delete_cloud_child(id)
     }
 }
 

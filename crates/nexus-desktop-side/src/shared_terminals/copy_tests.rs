@@ -63,8 +63,11 @@ fn command_text_copies_while_its_shell_has_the_focus(cx: &mut TestAppContext) {
     let probe = probe.downcast::<Probe>().unwrap();
     let cx = &mut VisualTestContext::from_window(window.into(), cx);
     let shell_focused = |window: &Window, cx: &App| probe.read(cx).shell.read(cx).focus_handle().is_focused(window);
+    // Settle the activation first: GPUI Kit 1.0 ends a selection when the window's active state changes, and the test
+    // platform reports it on the next tick, which would land mid-drag.
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
     cx.update(|window, cx| {
-        window.activate_window();
         window.draw(cx).clear(cx);
         assert!(shell_focused(window, cx), "the shell starts with the focus");
     });

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use nexus_link::channel::Accepted;
-use nexus_link::message::{Bye, CommandState, Message};
+use nexus_link::message::{Bye, CommandState, Message, TURN_ON};
 use nexus_link::session::{App, Outbox};
 use tokio::task::AbortHandle;
 
@@ -39,11 +39,20 @@ impl Host {
             return accepted.link.close(Bye::SignedOut).await;
         };
         if !state.enabled {
-            let reason = if state.switch {
+            let reason = if state.switch || !state.allows {
                 Bye::Policy
             } else {
                 Bye::RemoteControlOff
             };
+            // The ask path (LINK.md 10.10): a phone of the person's that asks to turn Remote control on is answered with
+            // a `bye` alone. Nothing it sends is read, and it hears no `hello`.
+            if reason == Bye::RemoteControlOff && state.asks && accepted.auth.ask.as_deref() == Some(TURN_ON) {
+                let asked = self
+                    .computer
+                    .workbench()
+                    .turn_on_asked(state.backend.as_ref(), &accepted.device);
+                return accepted.link.close_asked(asked).await;
+            }
             return accepted.link.close(reason).await;
         }
         let client = accepted.auth.client.clone();

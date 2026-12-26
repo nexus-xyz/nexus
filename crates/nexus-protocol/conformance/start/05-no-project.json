@@ -1,0 +1,21 @@
+{
+  "name": "start-no-project",
+  "about": "An intent with no project starts a session with no project, by the person's settings. Its row has a null project. It has no repository, so a worktree and a review are refused.",
+  "covers": ["start"],
+  "needs": ["start"],
+  "setup": {"start": {"projects": {"pr_app": {"agent": "codex", "worktree": true, "base": "origin/main"}, "pr_notes": {}}, "person": {"where": {"kind": "local"}, "agent": "claude", "model": "opus", "effort": "high", "mode": "acceptEdits"}, "choices": {"where": [{"kind": "local"}, {"kind": "cloud"}], "agent": ["claude", "codex"], "model": {"claude": ["opus", "sonnet"], "codex": ["gpt"]}, "effort": ["low", "high"], "mode": ["plan", "default", "acceptEdits", "bypassPermissions"], "provider": ["acme"], "worktree": [false, true], "base": ["origin/main", "dev"]}}},
+  "steps": [
+    {"send": {"hello": {"protocol": 2, "token": "$var:token", "client": {"name": "conformance", "version": "1"}}}},
+    {"expect": {"hello": {"protocol": 2}}},
+    {"send": {"id": 1, "call": "resolveSessionStart", "args": {"text": ""}}},
+    {"expect": {"id": 1, "ok": {"start": {"agent": {"value": "claude", "from": "person"}, "model": {"value": "opus", "from": "person"}, "worktree": {"value": false, "from": "default"}, "base": {"value": "$absent", "from": "default"}}, "choices": {"worktree": [false], "base": [], "moreBases": false}}}},
+    {"send": {"id": 2, "call": "resolveSessionStart", "args": {"text": "", "worktree": true}}},
+    {"expect": {"id": 2, "error": {"type": "invalid_request_error", "code": "start_refused", "param": "worktree"}}},
+    {"send": {"id": 3, "call": "resolveSessionStart", "args": {"text": "", "review": "https://github.com/acme/web/pull/7"}}},
+    {"expect": {"id": 3, "error": {"type": "invalid_request_error", "code": "start_refused", "param": "review"}}},
+    {"send": {"id": 4, "call": "createSession", "args": {"text": "Plan the trip", "idempotencyKey": "k-1"}}},
+    {"expect": {"id": 4, "ok": {"row": {"id": "$save:session", "kind": "code", "project": null, "agent": "claude"}, "turn": "$string"}}},
+    {"send": {"id": 5, "call": "listSessions", "args": {}}},
+    {"expect": {"id": 5, "ok": {"rows": [{"id": "$var:session", "project": null}]}}}
+  ]
+}

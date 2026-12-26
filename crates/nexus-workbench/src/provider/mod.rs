@@ -18,6 +18,7 @@ pub use byo::{ApiKeyProvider, OpenAiCompatibleProvider, checked_server_base_url,
 pub use nexus_cloud::NexusCloudProvider;
 pub use nexus_providers::InstanceId;
 pub use nexus_providers::KeySource;
+pub use nexus_providers::ProviderSettings;
 pub use subscription::CliSubscriptionProvider;
 
 use std::collections::HashMap;
@@ -27,9 +28,7 @@ use std::sync::Arc;
 use futures::future::BoxFuture;
 use nexus_client::Client;
 use nexus_client::auto_route::Window;
-use nexus_providers::{
-    CatalogModelId, Credential, Health, KindEntry, ModelOffer, ProviderError, ProviderKind, ProviderSettings,
-};
+use nexus_providers::{CatalogModelId, Credential, Health, KindEntry, ModelOffer, ProviderError, ProviderKind};
 
 use crate::LaunchRequest;
 use crate::agent_launch::{AutoContext, SubscriptionAdmission};
@@ -131,6 +130,8 @@ pub struct SessionFacts {
     /// The person turned usage data on (`nexus_desktop_core::usage`): only then is the plan tier sent.
     pub usage_data: bool,
     pub session_key_policy: crate::agent_launch::SessionKeyPolicy,
+    /// How long each Gateway call may take ([`crate::agent_launch::reach::wait_for`]).
+    pub limit: Option<std::time::Duration>,
 }
 
 /// A launch after [`Provider::prepare`]. `args` already carry the model it chose.
@@ -307,7 +308,7 @@ pub(crate) async fn open_gateway_session(
         &gateway.session,
     )
     .await
-    .map_err(ProviderError::Refused)?;
+    .map_err(|error| ProviderError::Refused(error.into()))?;
     Ok(Prepared::Gateway {
         session_id: opened.session_id,
         model: opened.model,

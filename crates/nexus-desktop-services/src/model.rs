@@ -3,30 +3,9 @@
 use nexus_desktop_ui::format::{compact, usd};
 use serde_json::Value;
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct SessionSummary {
-    pub id: String,
-    pub title: String,
-    /// Days since 1970-01-01 (UTC) of its last activity, for the sidebar's groups.
-    pub day: Option<i64>,
-    /// Its last activity in milliseconds since 1970, for the row's age.
-    pub at_ms: Option<i64>,
-}
-
-impl SessionSummary {
-    /// One entry of `GET /v1/chat/sessions`'s `sessions`.
-    pub fn from_json(session: &Value) -> Option<SessionSummary> {
-        let id = text(session, "id").filter(|id| !id.is_empty())?;
-        let title = text(session, "title")
-            .map(|title| title.trim().to_string())
-            .filter(|title| !title.is_empty())
-            .unwrap_or_else(|| "Untitled".into());
-        let updated = text(session, "updatedAt");
-        let day = updated.as_deref().and_then(epoch_day);
-        let at_ms = updated.as_deref().and_then(epoch_ms);
-        Some(SessionSummary { id, title, day, at_ms })
-    }
-}
+/// A chat as the sidebar lists it, and the day helpers it reads, at their old paths: they moved to
+/// `nexus-client-core`, which the browser app shares.
+pub use nexus_client_core::chat::{SessionSummary, epoch_day, epoch_ms};
 
 /// Today, in days since 1970-01-01 (UTC).
 pub fn today() -> i64 {
@@ -34,33 +13,6 @@ pub fn today() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|elapsed| (elapsed.as_secs() / 86_400) as i64)
         .unwrap_or(0)
-}
-
-/// The day of an RFC 3339 time (`2026-11-05T14:03:00Z`), in days since 1970-01-01. The date is read as UTC: a session
-/// near midnight may land in the next or previous group, which is fine for a list's headings.
-pub fn epoch_day(at: &str) -> Option<i64> {
-    let date = at.get(..10)?;
-    let mut parts = date.split('-').map(|part| part.parse::<i64>().ok());
-    let (year, month, day) = (parts.next()??, parts.next()??, parts.next()??);
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
-        return None;
-    }
-    // Howard Hinnant's days_from_civil.
-    let year = if month <= 2 { year - 1 } else { year };
-    let era = year.div_euclid(400);
-    let year_of_era = year - era * 400;
-    let day_of_year = (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + day - 1;
-    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-    Some(era * 146_097 + day_of_era - 719_468)
-}
-
-/// An RFC 3339 time in milliseconds since 1970, read as UTC to the second (`2026-11-05T14:03:00Z`).
-pub fn epoch_ms(at: &str) -> Option<i64> {
-    let day = epoch_day(at)?;
-    let clock = at.get(11..19).unwrap_or("00:00:00");
-    let mut parts = clock.split(':').map(|part| part.parse::<i64>().ok());
-    let (hours, minutes, seconds) = (parts.next()??, parts.next()??, parts.next()??);
-    Some(((day * 86_400) + hours * 3_600 + minutes * 60 + seconds) * 1_000)
 }
 
 /// A chat model of the catalog (`GET /v1/models?status=all`), as the model menu lists it (`model-menu.tsx`).
@@ -180,30 +132,7 @@ pub fn provider_of(model: &str) -> Option<String> {
         .map(|(_, provider)| provider.to_string())
 }
 
-/// A maker's name on the rail and in search (`makerName`).
-pub fn maker_name(maker: &str) -> String {
-    match maker {
-        "anthropic" => "Anthropic".into(),
-        "openai" => "OpenAI".into(),
-        "google" => "Google".into(),
-        "xai" => "xAI".into(),
-        "deepseek" => "DeepSeek".into(),
-        "meta" => "Meta".into(),
-        "mistral" => "Mistral".into(),
-        "alibaba" => "Alibaba".into(),
-        "qwen" => "Qwen".into(),
-        "nvidia" => "NVIDIA".into(),
-        "zai" | "z-ai" => "Z.ai".into(),
-        "zhipu" => "Zhipu".into(),
-        "nexus" => "Nexus".into(),
-        other => {
-            let mut chars = other.chars();
-            chars
-                .next()
-                .map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
-        }
-    }
-}
+pub use nexus_desktop_values::maker_name;
 
 /// Models with a newer pickable version of the same line (`olderModels`), by id and whether each is usable: the Models
 /// catalog folds them under "Older models". A line is the id with its first version number taken out:
@@ -559,26 +488,6 @@ mod tests {
     }
 
     #[test]
-    fn reads_sessions_and_skips_ones_without_an_id() {
-        let named = json!({ "id": "s1", "title": "  Plan the launch " });
-        let untitled = json!({ "id": "s2", "title": "" });
-        assert_eq!(
-            SessionSummary::from_json(&named),
-            Some(SessionSummary {
-                id: "s1".into(),
-                title: "Plan the launch".into(),
-                day: None,
-                at_ms: None,
-            })
-        );
-        assert_eq!(
-            SessionSummary::from_json(&untitled).map(|s| s.title),
-            Some("Untitled".into())
-        );
-        assert_eq!(SessionSummary::from_json(&json!({ "title": "x" })), None);
-    }
-
-    #[test]
     fn reads_user_and_assistant_messages_only() {
         let user = json!({ "role": "user", "content": "hi" });
         let parts = json!({ "role": "assistant", "content": [{ "type": "text", "text": "a" }, { "text": "b" }] });
@@ -599,15 +508,6 @@ mod tests {
         assert_eq!(page.facts(), "Version 2 · Markdown");
         let bare = json!({ "role": "assistant", "content": "x", "page": { "pageId": "" } });
         assert_eq!(Message::from_json(&bare).and_then(|m| m.page), None);
-    }
-
-    #[test]
-    fn reads_days_and_times() {
-        assert_eq!(epoch_day("1970-01-01T00:00:00Z"), Some(0));
-        assert_eq!(epoch_day("2000-03-01T12:00:00Z"), Some(11_017));
-        assert_eq!(epoch_day("2026-11-05"), Some(20_762));
-        assert_eq!(epoch_day("not a date"), None);
-        assert_eq!(epoch_ms("1970-01-02T00:01:02Z"), Some(86_462_000));
     }
 
     #[test]

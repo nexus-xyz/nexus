@@ -24,7 +24,7 @@
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::attached_files::SentFile;
+use super::attached_files;
 use super::drafts::ParkedDraft;
 use super::queue_hold::QueueHold;
 use super::{View, Workspace, message_editor};
@@ -105,7 +105,7 @@ impl Workspace {
         };
         let hold = EditHold::Queued(QueueHold::new(runs, thread, seq));
         if self.open_queued_edit(|| Some((hold, before, draft)), window, cx) {
-            self.attach(files.iter().map(SentFile::incoming).collect(), cx);
+            self.attach(files.iter().map(attached_files::incoming).collect(), cx);
         }
     }
 

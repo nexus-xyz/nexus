@@ -105,7 +105,94 @@ if [ "$(loginctl show-user "$me" --property=Linger --value 2>/dev/null || true)"
   sudo -n loginctl enable-linger "$me"
 fi
 log "systemd user unit enabled, linger on"
+home_watch
+}
 
+# 2b. boat's background restore replaces /home/user after boot: it moves the folder the boot host runs in to
+# /var/lib/ascii-lazy/retired/home (#2327). The host keeps its lock, its database and its working folder there, and
+# its writes never reach the live home. Until boat finishes the swap before user units start, this user unit ends
+# such a host, and nexus-host.service (Restart=on-failure) starts it again in the live home. The check is the one
+# `nexus-host serve` makes at its own start (one_host.rs): the host.lock the host holds open is not the file at the
+# lock's path. SIGKILL, as there: a clean stop removes the socket and the database's -wal by path, and those paths now
+# name the live home's files. A machine whose home is never replaced sees nothing to do, and no host waits for this.
+home_watch() {
+sys="${SYSTEM_ROOT:-}"
+sudo -n mkdir -p "$sys/usr/local/libexec"
+sudo -n tee "$sys/usr/local/libexec/nexus-host-home-watch" >/dev/null <<'WATCH'
+#!/bin/sh
+# Written by Nexus (nexus-cloud image). Ends a `nexus-host serve` whose home folder was replaced under it: the
+# host.lock it holds open is not the file at "$NEXUS_HOST_DIR/run/host.lock" any more. Its unit starts it again.
+dir="${NEXUS_HOST_DIR:-$HOME/.nexus/host}"
+lock="$dir/run/host.lock"
+every="${NEXUS_HOME_WATCH_EVERY_S:-2}"
+# Kills in a row with no host on the live lock in between: past this, the next start is stale too, so stop.
+most=3
+me="$(id -u)"
+id_of() { stat -L -c '%d:%i' "$1" 2>/dev/null; }
+env_of() { tr '\0' '\n' < "/proc/$1/environ" 2>/dev/null | sed -n "s/^$2=//p" | head -n 1; }
+home_was="$(id_of "$HOME")"
+echo "watching $HOME ($home_was) for a swap under nexus-host"
+pending=""
+kills=0
+while :; do
+  home_now="$(id_of "$HOME")"
+  if [ "$home_now" != "$home_was" ]; then
+    echo "the home folder was replaced: $HOME is now $home_now, was $home_was"
+    home_was="$home_now"
+  fi
+  live="$(id_of "$lock")"
+  stale=""
+  for pid in $(pgrep -u "$me" -x nexus-host); do
+    case " $(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null)" in *" serve "*) ;; *) continue ;; esac
+    # Only a host of this folder, as its environment names it: the swap leaves that text as it was.
+    its="$(env_of "$pid" NEXUS_HOST_DIR)"
+    [ -n "$its" ] || its="$(env_of "$pid" HOME)/.nexus/host"
+    [ "$its" = "$dir" ] || continue
+    held=""
+    for fd in /proc/"$pid"/fd/*; do
+      case "$(readlink "$fd" 2>/dev/null)" in
+        */run/host.lock|*"/run/host.lock (deleted)") held="$(id_of "$fd")"; break ;;
+      esac
+    done
+    # A host that has not opened its lock yet is starting, not stale.
+    [ -n "$held" ] || continue
+    if [ "$held" = "$live" ]; then kills=0; continue; fi
+    # Stale on two reads in a row, the same lock against the same live file: never one read alone.
+    key="$pid=$held=$live"
+    stale="$stale $key"
+    case " $pending " in *" $key "*) ;; *) continue ;; esac
+    if [ "$kills" -ge "$most" ]; then
+      echo "error: ended $kills hosts on a replaced home and none started on $lock since: stopping, nothing more is ended. Read journalctl --user -u nexus-host" >&2
+      exit 1
+    fi
+    if kill -KILL "$pid" 2>/dev/null; then
+      kills=$((kills + 1))
+      echo "ended nexus-host $pid: its home folder was replaced (it holds lock $held, $lock is ${live:-missing}); its unit starts it again in the live home"
+    else
+      echo "could not end nexus-host $pid on a replaced home" >&2
+    fi
+  done
+  pending="$stale"
+  sleep "$every"
+done
+WATCH
+sudo -n chmod 755 "$sys/usr/local/libexec/nexus-host-home-watch"
+cat > "$unit_dir/nexus-host-home.service" <<'UNIT'
+[Unit]
+Description=Nexus: start nexus-host again when boat replaces the home folder under it
+
+[Service]
+Environment=NEXUS_HOST_DIR=%h/.nexus/host
+# Not the home folder: the swap would move this unit's own working folder too.
+WorkingDirectory=/
+ExecStart=/usr/local/libexec/nexus-host-home-watch
+SyslogIdentifier=nexus-host-home
+
+[Install]
+WantedBy=default.target
+UNIT
+ln -sf ../nexus-host-home.service "$unit_dir/default.target.wants/nexus-host-home.service"
+log "nexus-host-home watch enabled"
 }
 
 stage_agents() {

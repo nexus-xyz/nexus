@@ -1,4 +1,4 @@
-use chrono::{FixedOffset, TimeZone as _};
+use chrono::FixedOffset;
 use nexus_client::bot_sessions::read_card;
 use serde_json::{Value, json};
 
