@@ -22,6 +22,7 @@
 
 pub mod agent_context;
 pub mod agent_files;
+mod agent_releases;
 pub mod agent_sandbox;
 mod alone;
 pub mod app_relay;
@@ -30,6 +31,7 @@ pub mod client;
 pub mod cloud;
 pub mod cloud_browser;
 pub mod cloud_history;
+mod cloud_projects;
 pub mod cloud_tools;
 pub mod custom_agents;
 mod engine_settings;
@@ -38,6 +40,8 @@ pub mod gateway;
 pub mod git_push;
 pub mod in_app;
 pub mod keep_awake;
+pub mod keeps_nothing;
+mod kept_sign_in;
 pub mod lifetime;
 pub mod local;
 pub mod local_sync;
@@ -48,6 +52,7 @@ pub mod one_host;
 pub mod outputs;
 pub mod own_account;
 mod own_mcp;
+mod own_plans;
 mod owner_key;
 mod person_sandbox;
 pub mod personal_files;
@@ -141,7 +146,7 @@ pub enum Mode {
     #[default]
     Server,
     /// The desktop app's own service on this computer ([`local`]).
-    Local(local::Options),
+    Local(Box<local::Options>),
 }
 
 /// Runs the host until `stop` turns true: one per person (the lock), the sessions of the organization it is signed in
@@ -405,7 +410,7 @@ pub async fn serve_locked(
     #[cfg(not(unix))]
     let token = files::token(&paths.token())?;
     let local = match &mode {
-        Mode::Local(options) => Some(options.clone()),
+        Mode::Local(options) => Some(options.as_ref().clone()),
         Mode::Server => None,
     };
     let credentials = match local {
@@ -414,7 +419,11 @@ pub async fn serve_locked(
     };
     let local_providers_opt_in = match &mode {
         Mode::Local(_) => nexus_workbench::provider::LocalProvidersOptIn::from_env(|| {
-            Arc::new(nexus_desktop_core::provider_keys::OsProviderKeys)
+            use nexus_desktop_core::provider_keys::{EngineProviderKeys, OsProviderKeys};
+            match local::secrets() {
+                Some(nexus_desktop_core::secrets::Vault::Engine(vault)) => Arc::new(EngineProviderKeys(vault.clone())),
+                _ => Arc::new(OsProviderKeys),
+            }
         }),
         Mode::Server => nexus_workbench::provider::LocalProvidersOptIn::Disabled,
     };
@@ -512,6 +521,9 @@ pub async fn serve_locked(
     if let Some(source) = local.as_ref().and_then(|_| local::hooks()) {
         workbench.set_hooks(source);
     }
+    if let Some(gateway) = local.as_ref().and_then(|options| options.gateway.clone()) {
+        host.own_account().set_gateway(gateway);
+    }
     // The settings the person's apps share. The folders of the command line win until one of the apps changes them.
     if let (Some(options), Some(file)) = (local.as_ref(), local::settings()) {
         let settings = engine_settings::EngineSettings::new(file.clone(), home.clone());
@@ -520,7 +532,11 @@ pub async fn serve_locked(
         if let Some(vault) = local::secrets() {
             host.set_own_servers(own_mcp::OwnServers::new(file.clone(), vault.clone()));
         }
+        if let Some(kept) = kept_sign_in::served() {
+            host.own_account().set_kept(kept.clone());
+        }
     }
+    let plans = local.as_ref().and_then(|_| own_plans::follow(workbench.clone()));
     // The person's own shells, which no agent sees.
     let shells = {
         let machine = machine.clone();
@@ -705,6 +721,15 @@ pub async fn serve_locked(
             program,
             memory_copy: paths.memory_copy(),
         });
+    }
+
+    // The person's shells before an update. Not on a server or a cloud machine: a copy of its disk would have their text.
+    let keeps_shells = local.is_some().then(|| (home.clone(), paths.dir.clone()));
+    if let Some((home, data)) = keeps_shells.clone() {
+        let shells = shells.clone();
+        if let Err(error) = nexus_task::spawn_blocking(move || shells.take_over(&home, &data)).await {
+            eprintln!("nexus-host: the shells before this start: {error}");
+        }
     }
 
     // The service's own stop, when it has been idle long enough, joins the caller's.
@@ -927,7 +952,21 @@ pub async fn serve_locked(
 
     let _ = stop.wait_for(|stopped| *stopped).await;
     let _ = accept.await;
+    // Only for an update: the person's quit, a sign-out and an idle stop keep none. First, as what ends the service can
+    // lose patience with the rest.
+    if let Some((home, data)) = keeps_shells.filter(|_| workbench.stops_for_update()) {
+        let (shells, workbench) = (shells.clone(), workbench.clone());
+        let kept = move || shells.keep(&home, &data, |session| workbench.is_the_signed_ins(session));
+        match nexus_task::spawn_blocking(kept).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => eprintln!("nexus-host: the shells do not come back after this update: {error}"),
+            Err(error) => eprintln!("nexus-host: keeping the shells: {error}"),
+        }
+    }
     upkeep.abort();
+    if let Some(plans) = plans {
+        plans.abort();
+    }
     if let Some(own_account) = own_account {
         own_account.abort();
     }
@@ -1076,7 +1115,7 @@ mod tests {
         assert!(host.client().is_some());
         assert_eq!(host.token().as_deref(), Some("nx_newer_machine_token"));
 
-        let local = Mode::Local(local::Options {
+        let local = Mode::Local(Box::new(local::Options {
             data: "data".into(),
             socket: "socket".into(),
             worktrees: None,
@@ -1086,7 +1125,8 @@ mod tests {
             settings: None,
             closed: Vec::new(),
             secret_service: false,
-        });
+            gateway: None,
+        }));
         let app = build_host(
             &local,
             None,
@@ -1107,7 +1147,7 @@ mod tests {
         paths.create().expect("data");
         let legacy = "legacy-token".repeat(3);
         std::fs::write(paths.token(), &legacy).expect("legacy token");
-        let mode = Mode::Local(local::Options {
+        let mode = Mode::Local(Box::new(local::Options {
             data: paths.dir.clone(),
             socket: root.path().join("service.sock"),
             worktrees: None,
@@ -1117,7 +1157,8 @@ mod tests {
             settings: None,
             closed: Vec::new(),
             secret_service: false,
-        });
+            gateway: None,
+        }));
         let (plain, lock) = service_auth(&mode, &mut paths, |_| Ok(None))
             .await
             .expect("standalone local token");
@@ -1201,7 +1242,7 @@ mod tests {
     #[test]
     fn a_server_host_keeps_a_ceiling_and_the_app_service_follows_the_app() {
         use nexus_workbench::event::SessionAgent;
-        let local = Mode::Local(local::Options {
+        let local = Mode::Local(Box::new(local::Options {
             data: "data".into(),
             socket: "socket".into(),
             worktrees: None,
@@ -1211,7 +1252,8 @@ mod tests {
             settings: None,
             closed: Vec::new(),
             secret_service: false,
-        });
+            gateway: None,
+        }));
         assert_eq!(
             subsession_config(&local, None).orchestration,
             nexus_workbench::Limits::loop_guard()

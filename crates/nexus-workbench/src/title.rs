@@ -318,6 +318,10 @@ impl Protocol for Titled {
         self.inner.live_steering()
     }
 
+    fn person_steering(&self) -> Option<bool> {
+        self.inner.person_steering()
+    }
+
     fn wake_at(&self, last_line: tokio::time::Instant) -> Option<tokio::time::Instant> {
         self.inner.wake_at(last_line)
     }

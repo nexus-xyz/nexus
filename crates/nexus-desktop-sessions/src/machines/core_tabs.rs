@@ -6,6 +6,7 @@
 use futures::FutureExt as _;
 use futures::future::BoxFuture;
 use nexus_remote::CallError;
+use nexus_workbench::commit_files;
 use serde_json::Value;
 
 use super::Machines;
@@ -32,11 +33,13 @@ impl Machines {
 
     /// Whether the views of `machine`'s session have what a host names `feature` for, without that host.
     pub(super) fn tabs_cover(&self, machine: &str, feature: &str) -> bool {
-        core_workspace::covers(feature)
+        let picks = feature == commit_files::FEATURE;
+        (picks || core_workspace::covers(feature))
             && self
                 .with_server(machine, |server| server.setting.cloud.as_ref()?.thread_id.clone())
                 .flatten()
-                .is_some_and(|thread| self.core_workspace(machine, &thread).is_some())
+                .and_then(|thread| self.core_workspace(machine, &thread))
+                .is_some_and(|workspace| !picks || workspace.picks_files())
     }
 
     /// `call` with `args` over the protocol, when it is one of those views' and the session comes that way.

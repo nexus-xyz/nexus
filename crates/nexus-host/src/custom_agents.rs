@@ -20,7 +20,7 @@ pub use acp_proposals::{
     AccountBinding, AcpProposalDecline, AcpProposalOrigin, AcpProposalReview, AcpProposalSave, AcpProposalSaveError,
     AcpProposalSavePreview, AcpProposalSurface, Adapter, startup_blocker,
 };
-pub use acp_runs::{AcpProfileStatus, AcpRunner, CustomSession, EXPIRED, NewSession, Runs};
+pub use acp_runs::{AcpProfileStatus, AcpRunner, CustomSession, EXPIRED, NO_PROCESS, NewSession, Runs};
 
 /// Whether what a caller was allowed to do still stands.
 pub type Guard = Arc<dyn Fn() -> bool + Send + Sync>;

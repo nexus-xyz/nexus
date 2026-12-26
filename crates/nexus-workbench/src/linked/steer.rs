@@ -181,7 +181,7 @@ impl Workbench {
             if let Some(turn) = state.turns.front() {
                 return Ok(BusyState::ActiveTurn(turn.id.clone()));
             }
-            return Ok(if state.unsent.is_empty() {
+            return Ok(if state.line_is_empty() {
                 BusyState::Idle
             } else {
                 BusyState::Unavailable

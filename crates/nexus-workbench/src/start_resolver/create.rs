@@ -111,6 +111,8 @@ impl Api {
             intent,
             account: asked_for,
             idempotency_key,
+            // For a cloud session. A session here reads the notes itself.
+            notes: _,
         } = args;
         // Whoever is signed in from here on is who the session is for: the start is checked against it to its end.
         let account = self.workbench().start_authority();
@@ -127,6 +129,9 @@ impl Api {
         let bound = self.workbench().has_thread(&session);
         if bound {
             self.check_named(&session, named.as_ref())?;
+        } else {
+            // Before the attachments are saved for it.
+            crate::new_session::check(self.workbench())?;
         }
         let ask = Ask::to_start(&intent);
         let ResolveSessionStartAnswer { mut start, .. } = self.resolved(&intent, &account, ask, bound).await?;
@@ -152,6 +157,8 @@ impl Api {
                     permission_mode: start.mode.value.clone().unwrap_or_default(),
                     effort: start.effort.value.clone(),
                     fast: None,
+                    owner: None,
+                    message_id: None,
                     via: via.as_str().into(),
                     provider,
                     text: intent.text,

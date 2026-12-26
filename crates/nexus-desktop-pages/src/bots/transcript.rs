@@ -5,7 +5,7 @@
 //! for an older run not read yet. A run the person may not read (a company bot's, one on a computer, one with history
 //! off) shows its outcome line instead, and why its steps are hidden (design "Bot chat: runs you can't read").
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::{Duration, Instant};
 
@@ -14,6 +14,7 @@ use gpui_kit::component::text::TextViewState;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use nexus_client::bot_conversation::LegacyReason;
 use nexus_client::bot_sessions::RunCard;
 use nexus_client::bots::BotOwnerKind;
 use nexus_desktop_code_view::transcript_parts::render_receipt;
@@ -23,7 +24,7 @@ use nexus_desktop_composer::transcript::{
 use nexus_desktop_composer::{row_ids, transcript_lines};
 use nexus_desktop_core::chat_width::GUTTERS;
 use nexus_desktop_models::bots::runs::{RunLog, run_session};
-use nexus_desktop_models::bots_run_state::{Act, Line, Note, Place, Standing, due_ms, stand};
+use nexus_desktop_models::bots_run_state::{Act, Line, Note, Place, Standing, due_ms, in_conversation, stand};
 use nexus_desktop_models::code_blocks::Block;
 use nexus_desktop_services::clock::now_ms;
 use nexus_desktop_sessions::now_line;
@@ -35,7 +36,9 @@ use nexus_workbench::plans::PlanUsage;
 
 use super::BotPage;
 use super::closed_line::closed_line;
-use super::run_blocks::{ChatBlocks, chat_blocks, ms};
+use super::conv_blocks;
+use super::conv_rows::said;
+use super::run_blocks::{ChatBlocks, ms};
 use super::who_pays::PlanFix;
 use crate::palette::Palette;
 use crate::ui;
@@ -51,6 +54,12 @@ pub(super) struct BotChat {
     agent: Option<SessionAgent>,
     /// The runs the person asked to show, and when the chat saw Gateway refuse each.
     asked: HashMap<String, Option<Instant>>,
+    /// The folds of quiet turns the person opened, by their first run.
+    pub(super) folds: HashSet<String>,
+    /// The events whose payload the person opened, by run.
+    pub(super) payloads: HashSet<String>,
+    /// The number of the first row, which draws with room above it.
+    first: Option<i64>,
 }
 
 /// "Show this run" on a run's foot (design board M1).
@@ -88,6 +97,12 @@ struct Foot {
     arriving: bool,
     /// Where the next runs change model after this finished run. The run at work has its marks after its live line.
     marks: Vec<String>,
+    /// A conversation's turn the bot ended with nothing to say: why, or "" when it did not say.
+    quiet: Option<String>,
+    /// Where else the bot's answer went.
+    posted: Vec<String>,
+    /// Why a conversation bot's run ran on its own session.
+    legacy: Option<LegacyReason>,
 }
 
 /// The line of the run at work, at the chat's end.
@@ -138,17 +153,28 @@ impl TranscriptHost for BotPage {
         self.transcript.agent.unwrap_or(SessionAgent::Claude)
     }
 
+    fn key(&self, ix: usize) -> i64 {
+        self.transcript.chat.key(ix)
+    }
+
     fn running(&self, ix: usize) -> bool {
         self.transcript.chat.segment(ix).is_some_and(|segment| segment.live)
     }
 
     /// A run's foot under its last row: it changes the row's height as the run's state does.
     fn extra(&self, ix: usize, cx: &App) -> u64 {
-        let Some(foot) = self.foot_at(ix, cx) else {
+        let head = self.transcript.chat.head(ix);
+        let foot = self.foot_at(ix, cx);
+        if head.is_none() && foot.is_none() {
             return 0;
-        };
+        }
         let mut hasher = DefaultHasher::new();
         foot.hash(&mut hasher);
+        head.hash(&mut hasher);
+        // An event's payload opens without changing its blocks.
+        if let Some(conv_blocks::Head::Event(event)) = head {
+            self.transcript.payloads.contains(&event.run).hash(&mut hasher);
+        }
         hasher.finish()
     }
 
@@ -169,25 +195,47 @@ impl BotPage {
     /// Where `card`'s run stands now. None while the bot is not known.
     pub(super) fn standing(&self, card: &RunCard, cx: &App) -> Option<Standing> {
         let bots = self.bots.read(cx);
-        let cards = &bots.chat(&self.id).ready()?.cards;
-        let read = matches!(bots.run_log(&card.run.id), RunLog::Read(read) if !read.events.is_empty());
-        Some(stand(bots.bot(&self.id)?, card, cards, read, now_ms()))
+        let chat = bots.chat(&self.id).ready()?;
+        let standing = stand(bots.bot(&self.id)?, card, &chat.cards, self.read(card, cx), now_ms());
+        let conversation = chat
+            .session
+            .conversation
+            .as_ref()
+            .filter(|_| bots.is_conversation(&self.id));
+        Some(in_conversation(standing, card, conversation))
+    }
+
+    /// Whether what `card`'s run did shows in the chat: its own session's steps, or its turn's part of the conversation.
+    /// Its outcome line would then say the answer twice.
+    fn read(&self, card: &RunCard, cx: &App) -> bool {
+        let bots = self.bots.read(cx);
+        matches!(bots.run_log(&card.run.id), RunLog::Read(read) if !read.events.is_empty())
+            || !bots.turn_events(&self.id, &card.run.id).is_empty()
     }
 
     /// Bring the chat's blocks, text views and list up to date with the cards and what was read of each run.
     pub(super) fn sync_transcript(&mut self, palette: Palette, cx: &mut Context<Self>) {
         let bots = self.bots.read(cx);
-        let cards = bots
+        let (cards, older) = bots
             .chat(&self.id)
             .ready()
-            .map(|chat| chat.cards.clone())
+            .map(|chat| (chat.cards.clone(), chat.older.count))
             .unwrap_or_default();
         let agent = bots.bot(&self.id).and_then(|bot| SessionAgent::parse(&bot.agent));
         let shown = |card: &RunCard| {
             self.standing(card, cx)
                 .is_none_or(|standing| standing.place == Place::Chat)
         };
-        let fresh = chat_blocks(&cards, shown, |run| bots.run_log(run));
+        let opened = &self.transcript.folds;
+        let fresh = conv_blocks::blocks(
+            bots.is_conversation(&self.id),
+            &cards,
+            older,
+            shown,
+            |run| bots.run_log(run),
+            |card| bots.turn_events(&self.id, &card.run.id),
+            |key| opened.contains(key),
+        );
         let chat = &mut self.transcript;
         chat.agent = agent;
         for (run, refused) in chat.asked.iter_mut() {
@@ -221,6 +269,37 @@ impl BotPage {
             hasher.finish()
         };
         transcript::sync(self, palette, tail, cx);
+        self.measure_old_first();
+        self.load_older_at_top(cx);
+    }
+
+    /// Older runs came in above the first row: it loses the room above it, so the list measures it again.
+    fn measure_old_first(&mut self) {
+        let chat = &mut self.transcript;
+        let first = (!chat.chat.blocks.is_empty()).then(|| chat.chat.key(0));
+        if first == chat.first {
+            return;
+        }
+        let old = std::mem::replace(&mut chat.first, first);
+        if let Some(ix) = old.and_then(|old| (0..chat.chat.blocks.len()).find(|&ix| chat.chat.key(ix) == old)) {
+            chat.list.list.remeasure_items(ix..ix + 1);
+        }
+    }
+
+    /// The person reached the chat's first row: ask for the runs before it, when Gateway may hold older ones.
+    fn load_older_at_top(&self, cx: &mut Context<Self>) {
+        let list = &self.transcript.list.list;
+        let laid_out = list.viewport_bounds().size.height > px(0.);
+        let wanted = self
+            .bots
+            .read(cx)
+            .chat(&self.id)
+            .ready()
+            .is_some_and(|chat| chat.older.wanted());
+        if laid_out && wanted && list.logical_scroll_top().item_ix == 0 {
+            let (bots, id) = (self.bots.clone(), self.id.clone());
+            cx.defer(move |cx| bots.update(cx, |bots, cx| bots.load_older(&id, cx)));
+        }
     }
 
     /// One item of the chat's list in the session's column: a block's row with its run's foot under the last, or the
@@ -243,7 +322,10 @@ impl BotPage {
             .map(|(place, _)| place.clone());
         let column = match place {
             Some(place) => {
-                let row = transcript::item(self, ix, &place, p, cx);
+                let row = match self.transcript.chat.head(ix).cloned() {
+                    Some(head) => self.conv_row(&head, p, cx),
+                    None => transcript::item(self, ix, &place, p, cx),
+                };
                 let foot = self.foot_at(ix, cx).map(|foot| self.render_foot(foot, p, cx));
                 column.child(row).children(foot)
             }
@@ -262,12 +344,13 @@ impl BotPage {
 
     /// The foot of the run whose last row is `ix`. None when there is nothing to say or do.
     fn foot_at(&self, ix: usize, cx: &App) -> Option<Foot> {
-        let run = &self.transcript.chat.foot(ix)?.run;
+        let segment = self.transcript.chat.foot(ix)?;
+        let run = &segment.run;
         let bots = self.bots.read(cx);
         let cards = &bots.chat(&self.id).ready()?.cards;
         let card = cards.iter().find(|card| card.run.id == *run)?;
         let log = bots.run_log(run);
-        let read = matches!(log, RunLog::Read(read) if !read.events.is_empty());
+        let read = self.read(card, cx);
         // The turn's own row says "Stopped" for a run the person ended.
         let note = match self.standing(card, cx)?.line {
             Line::Note(note) if !log.stopped() => Some(note),
@@ -306,8 +389,14 @@ impl BotPage {
             } else {
                 self.model_marks_after(run, cx)
             },
+            quiet: segment.quiet.clone(),
+            posted: segment.posted.clone(),
+            legacy: segment.legacy,
         };
-        let empty = !foot.read_only
+        let empty = foot.quiet.is_none()
+            && foot.posted.is_empty()
+            && foot.legacy.is_none()
+            && !foot.read_only
             && foot.answer.is_none()
             && foot.note.is_none()
             && foot.closed.is_none()
@@ -372,11 +461,14 @@ impl BotPage {
         });
         let note = foot.note.map(|note| self.render_note(&run, note, p, cx));
         let marks = render_marks(&run, foot.marks, p);
+        let lines = BotPage::turn_lines(&run, foot.quiet.as_deref(), &foot.posted, foot.legacy, p, cx);
+        let only_lines = foot.answer.is_none() && note.is_none() && closed.is_none() && row.is_none();
         v_flex()
             .debug_selector(move || format!("bot-run-foot-{run}"))
             .w_full()
-            .pt(px(10.))
+            .when(!only_lines, |foot| foot.pt(px(10.)))
             .gap(px(4.))
+            .children(lines)
             .children(
                 foot.answer
                     .map(|line| div().text_size(px(13.5)).text_color(p.foreground).child(line)),
@@ -445,8 +537,8 @@ impl BotPage {
                     .flex_1()
                     .min_w_0()
                     .text_size(px(13.))
-                    .child(div().text_color(p.foreground).child(note.title))
-                    .children(detail.map(|line| div().text_color(p.muted).child(line))),
+                    .child(div().text_color(p.foreground).child(said(&note.title)))
+                    .children(detail.map(|line| div().text_color(p.muted).child(said(&line)))),
             )
             .children(act)
             .into_any_element()

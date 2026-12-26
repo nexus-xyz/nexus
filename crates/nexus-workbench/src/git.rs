@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 pub mod editor;
 mod force_remove;
 
-pub(crate) use force_remove::force_drop_worktree;
+pub(crate) use force_remove::{force_drop_worktree, own_linked_worktree};
 
 /// The checked-out branch of the repository at `path` (a worktree too), or None for a detached HEAD or no repository.
 pub fn branch(path: &Path) -> Option<String> {
@@ -69,7 +69,7 @@ pub fn in_repo(dir: &Path) -> bool {
 }
 
 /// The index of the repository `dir` is in, a folder deeper in it too.
-fn index_of(dir: &Path) -> Option<PathBuf> {
+pub(crate) fn index_of(dir: &Path) -> Option<PathBuf> {
     let path = PathBuf::from(git(dir, &["rev-parse", "--git-path", "index"]).ok()?);
     Some(if path.is_absolute() { path } else { dir.join(path) })
 }
@@ -106,6 +106,25 @@ const MAX_REMOTES: usize = 16;
 /// (`https://user:token@…`) are taken out: the list goes to the webview. Includes and `insteadOf` are not followed.
 pub fn remotes(path: &Path) -> Vec<String> {
     config_text(path).map(|config| remotes_in(&config)).unwrap_or_default()
+}
+
+/// The name and URL of each remote of the repository that `dir` is in, `origin` first. Unlike [`remotes`] this asks git,
+/// so it takes a folder deeper in the repository too, and follows the config's includes.
+pub fn named_remotes(dir: &Path) -> Vec<(String, String)> {
+    let listed = git(dir, &["config", "--get-regexp", r"^remote\..*\.url$"]).unwrap_or_default();
+    let mut found: Vec<(String, String)> = Vec::new();
+    for line in listed.lines() {
+        let Some((key, url)) = line.split_once(' ') else {
+            continue;
+        };
+        let name = key.strip_prefix("remote.").and_then(|key| key.strip_suffix(".url"));
+        if let Some(name) = name.filter(|name| found.iter().all(|(other, _)| other != name)) {
+            found.push((name.to_owned(), without_credentials(url)));
+        }
+    }
+    found.sort_by_key(|(name, _)| name != "origin");
+    found.truncate(MAX_REMOTES);
+    found
 }
 
 /// Git's own folder of the repository or worktree at `path`, then the one that all its worktrees share: the same one in
@@ -928,7 +947,7 @@ pub fn remove_worktree_beyond(repo: &Path, dir: &Path, pushed: Option<&str>) -> 
 /// The person's confirmed delete uses [`force_drop_worktree`] instead.
 pub fn drop_worktree(repo: &Path, dir: &Path) -> Result<(), String> {
     if !dir.exists() {
-        return changing_worktrees(repo, || git(repo, &["worktree", "prune"])).map(drop);
+        return changing_worktrees(repo, || force_remove::forget(repo, dir));
     }
     let path = dir.to_string_lossy();
     let mut args = vec!["worktree", "remove", path.as_ref()];
@@ -1324,7 +1343,7 @@ pub(crate) fn take_steps(dir: &Path, target: &str, steps: &[RevertStep]) -> Resu
 
 /// Copies the index at `from` to `to`, keeping its modified time: git trusts an entry's stat only when the file is
 /// older than the index, so a fresh time would hide an edit made in the same tick as the last `add`.
-fn seed_index(from: &Path, to: &Path) -> bool {
+pub(crate) fn seed_index(from: &Path, to: &Path) -> bool {
     let copied = (|| -> std::io::Result<()> {
         let modified = std::fs::metadata(from)?.modified()?;
         std::fs::copy(from, to)?;
@@ -1427,7 +1446,7 @@ pub fn cut_at(text: &mut String, max: usize) -> bool {
 /// header is not a line a parser can read, and a `--- ` header without its `+++ ` line is not either, so that goes
 /// too (a removed line that reads `--- ` goes with it: one more line of a hunk already cut). A first line longer than
 /// `max` is cut on a character instead.
-fn cut_patch(text: &mut String, max: usize) -> bool {
+pub(crate) fn cut_patch(text: &mut String, max: usize) -> bool {
     if !cut_at(text, max) {
         return false;
     }
@@ -1526,10 +1545,19 @@ pub const NO_IDENTITY: &str = "Git needs your name and email before it can commi
 /// `marked`: the commit names Nexus as a co-author, as a session's own commits do ([`crate::Host::marks_commits`]).
 /// With no name or email for git, it stages nothing and fails with [`NO_IDENTITY`].
 pub fn commit_all(dir: &Path, message: &str, marked: bool) -> Result<bool, String> {
+    with_trailer(marked, |env| commit_all_with(dir, message, env))
+}
+
+/// [`commit_all`], for only `files` ([`crate::commit_files`]).
+pub fn commit_some(dir: &Path, message: &str, files: &[String], marked: bool) -> Result<(), String> {
+    with_trailer(marked, |env| crate::commit_files::commit(dir, message, files, env)).map_err(plain_identity)
+}
+
+fn with_trailer<T>(marked: bool, commit: impl FnOnce(&[(&str, &str)]) -> T) -> T {
     use nexus_client::commit_trailer::{Surface, VARIABLE, parameters};
     let trailer = marked.then(|| parameters(std::env::var(VARIABLE).ok().as_deref(), Surface::Desktop));
     let env: Vec<(&str, &str)> = trailer.iter().map(|trailer| (VARIABLE, trailer.as_str())).collect();
-    commit_all_with(dir, message, &env)
+    commit(&env)
 }
 
 fn commit_all_with(dir: &Path, message: &str, env: &[(&str, &str)]) -> Result<bool, String> {
@@ -1540,22 +1568,40 @@ fn commit_all_with(dir: &Path, message: &str, env: &[(&str, &str)]) -> Result<bo
         return Err(NO_IDENTITY.to_string());
     }
     git(dir, &["add", "--all"])?;
-    git_with(dir, &["commit", "--quiet", "-m", message], env).map_err(|error| {
-        if is_identity_error(&error) {
-            NO_IDENTITY.to_string()
-        } else {
-            error
-        }
-    })?;
+    git_with(dir, &["commit", "--quiet", "-m", message], env).map_err(plain_identity)?;
     Ok(true)
+}
+
+fn plain_identity(error: String) -> String {
+    match is_identity_error(&error) {
+        true => NO_IDENTITY.to_string(),
+        false => error,
+    }
 }
 
 /// Whether git in `dir` knows who commits. `git var` fails exactly as `git commit` would: no name or email set, and
 /// none git can work out (or `user.useConfigOnly`). Read in `dir`, so a repository's own identity counts.
-fn knows_identity(dir: &Path, env: &[(&str, &str)]) -> bool {
+pub(crate) fn knows_identity(dir: &Path, env: &[(&str, &str)]) -> bool {
     ["GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"]
         .iter()
         .all(|var| git_with(dir, &["var", var], env).is_ok())
+}
+
+/// The name and email a commit in `dir` has: the repository's own, else the computer's. None: git refuses to commit.
+pub(crate) fn identity_with(dir: &Path, env: &[(&str, &str)]) -> Option<(String, String)> {
+    // `Ada Lovelace <ada@example.com> 1700000000 +0000`
+    let line = git_with(dir, &["var", "GIT_AUTHOR_IDENT"], env).ok()?;
+    let (name, rest) = line.rsplit_once('<')?;
+    let (email, _) = rest.split_once('>')?;
+    Some((name.trim().to_owned(), email.to_owned()))
+}
+
+/// Makes a repository of the folder `dir`, with the first branch that the person's git gives one.
+pub fn init(dir: &Path) -> Result<(), String> {
+    if in_repo(dir) {
+        return Err("The folder is in a git repository already.".into());
+    }
+    git(dir, &["init", "--quiet"]).map(drop)
 }
 
 /// git's own words for a missing identity (English), should a commit refuse after [`knows_identity`] passed.
@@ -1576,7 +1622,7 @@ pub fn set_identity(name: &str, email: &str) -> Result<(), String> {
     set_identity_with(name, email, &[])
 }
 
-fn set_identity_with(name: &str, email: &str, env: &[(&str, &str)]) -> Result<(), String> {
+pub(crate) fn set_identity_with(name: &str, email: &str, env: &[(&str, &str)]) -> Result<(), String> {
     let (name, email) = (name.trim(), email.trim());
     if name.is_empty() || name.contains(['\n', '\r']) {
         return Err("Enter your name.".into());
@@ -2750,6 +2796,7 @@ mod tests {
     fn a_saved_identity_lets_the_next_commit_through() {
         let (root, repo) = empty_repo("set-identity");
         let env = no_identity_env(&root);
+        assert_eq!(identity_with(&repo, &pairs(&env)), None);
         std::fs::write(repo.join("a.txt"), "a").unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(
             set_identity_with(" ", "a@b.c", &pairs(&env)).err().as_deref(),
@@ -2761,6 +2808,10 @@ mod tests {
         assert!(
             saved.contains("Ada Lovelace") && saved.contains("ada@example.com"),
             "{saved}"
+        );
+        assert_eq!(
+            identity_with(&repo, &pairs(&env)),
+            Some(("Ada Lovelace".into(), "ada@example.com".into()))
         );
         assert_eq!(commit_all_with(&repo, "add a", &pairs(&env)), Ok(true));
         let author = git(&repo, &["log", "-1", "--format=%an <%ae>"]).unwrap_or_default();

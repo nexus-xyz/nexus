@@ -244,7 +244,7 @@ fn a_sandboxed_command_gets_its_own_pid_namespace_and_proc() {
 }
 
 /// Runs `bwrap <inner_args> -- /bin/echo nested` inside the sandbox of a fresh tree `name`, and checks that it
-/// started.
+/// started, or did not where Nexus tells the person so ([`own_sandbox_starts`]): Ubuntu 26.04 lets none start there.
 #[cfg(target_os = "linux")]
 fn assert_nested_starts(name: &str, inner_args: &[&str]) {
     let tree = Tree::new(name);
@@ -258,7 +258,12 @@ fn assert_nested_starts(name: &str, inner_args: &[&str]) {
         cwd: std::env::temp_dir(),
     };
     let (started, text) = run(&sandboxed(spawn, &plan));
-    assert!(started && text.trim() == "nested", "{inner_args:?}: {text}");
+    let told = own_sandbox_starts(true).expect("this system has bubblewrap");
+    assert_eq!(
+        (started, text.trim()),
+        (told, if told { "nested" } else { "" }),
+        "{inner_args:?}"
+    );
 }
 
 #[cfg(unix)]

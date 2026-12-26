@@ -133,6 +133,12 @@ pub(crate) fn end_run_blocking(mark: RunMark) {
     }
 }
 
+/// Whether a process of the run is still there.
+#[cfg(unix)]
+pub(crate) fn is_left(mark: &RunMark) -> bool {
+    !nexus_process_tree::with_env(RUN_VAR, |found| found == mark.as_str()).is_empty()
+}
+
 /// Ends every process whose environment sets `var` to `value`, wherever its process group or session is, and returns
 /// how many it found. It looks again until none is left: one of them can start another after a look. With a grace,
 /// each gets SIGTERM first, and SIGKILL only if it still runs when the grace is over; without one, SIGKILL at once.

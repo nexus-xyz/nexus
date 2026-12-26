@@ -128,6 +128,10 @@ impl Terminal {
                 view[name] = text.as_str().into();
             }
         }
+        if self.kind == "shell" && self.is_open() {
+            // The fake's shells run nothing, but a command that one was opened for.
+            view["idle"] = self.command.is_none().into();
+        }
         if !self.agent_inputs.is_empty() {
             view["agentInputs"] = self.agent_inputs.len().into();
         }

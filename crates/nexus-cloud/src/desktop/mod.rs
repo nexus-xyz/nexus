@@ -56,6 +56,8 @@
 mod auto_retry;
 pub use auto_retry::AUTO_RETRIES;
 mod bot_plan;
+mod bot_sign_in;
+pub use bot_sign_in::SignInHold;
 pub mod codex_sign_in;
 mod delete_check;
 pub use delete_check::{Deleted, Unchecked};
@@ -504,6 +506,15 @@ pub trait CloudEnv: Send + Sync + 'static {
     ) -> BoxFuture<'a, Result<HashMap<String, String>, CloudError>> {
         Box::pin(provision(target, setup))
     }
+    /// A bot's one-time sign-in on its machine at `target` ([`crate::link::write_bot_agent_env`], over SSH). A test's
+    /// machine in memory answers its own.
+    fn write_bot_env<'a>(
+        &'a self,
+        target: &'a Target,
+        agent_env: &'a str,
+    ) -> BoxFuture<'a, Result<crate::link::BotEnv, CloudError>> {
+        Box::pin(crate::link::write_bot_agent_env(target, agent_env))
+    }
     /// A connect's last step: nexus-host installed, started and reached through `installer` (a server's
     /// [`SshLink`]). A test answers a host in memory.
     fn open_host(&self, installer: Installer) -> BoxFuture<'static, Result<Opened, String>> {
@@ -746,6 +757,8 @@ struct Inner {
     github: Mutex<GithubCache>,
     loops: Mutex<Vec<tokio::task::AbortHandle>>,
     bot_runs: bot_plan::BotRuns,
+    /// The plan bots' one-time sign-ins (`bot_sign_in.rs`).
+    bot_sign_ins: bot_sign_in::BotSignIns,
     /// [`HOST_ONLINE_WAIT`], in milliseconds; shorter in tests ([`Cloud::set_host_online_wait`]).
     host_wait: AtomicU64,
     me: Weak<Inner>,
@@ -1088,6 +1101,7 @@ impl Cloud {
                 github: Mutex::default(),
                 loops: Mutex::new(Vec::new()),
                 bot_runs: bot_plan::BotRuns::default(),
+                bot_sign_ins: bot_sign_in::BotSignIns::default(),
                 host_wait: AtomicU64::new(millis(HOST_ONLINE_WAIT)),
                 me: me.clone(),
             }),
@@ -1119,10 +1133,8 @@ impl Cloud {
             inner.runtime.spawn_boxed(async move {
                 loop {
                     if let Some(inner) = weak.upgrade() {
-                        let _ = inner.sync().await;
-                        if let Err(error) = inner.claim_bot_runs().await {
-                            eprintln!("nexus-desktop: bot runs on the plan: {error}");
-                        }
+                        // The list, the plan bots' sign-ins and, while a run from before conversations waits, claims.
+                        inner.poll_once().await;
                     } else {
                         return;
                     }
@@ -1446,10 +1458,23 @@ impl Cloud {
     /// first lists the worktrees on it holding commits that are on no remote, and deletes nothing when there are any.
     /// The check never wakes the machine: one that does not run now, or does not answer in time, is deleted only when
     /// forced ([`Deleted::Unchecked`]). A machine that never ran (queued, or still being made) holds no work.
+    /// A session that Gateway started (`cs_…`) stops with its machine, so it is not left starting.
     pub async fn delete(&self, id: &str, force: bool) -> Result<Deleted, String> {
+        self.delete_with(id, false, force).await
+    }
+
+    /// Deletes the session of machine `id` with everything stored of it: its machine, its record, its side chats and
+    /// its files. It asks what [`Cloud::delete`] asks. A machine whose session Gateway did not start has only itself to
+    /// delete. A Gateway that cannot delete a session yet deletes the machine and stops the session.
+    pub async fn delete_session(&self, id: &str, force: bool) -> Result<Deleted, String> {
+        self.delete_with(id, true, force).await
+    }
+
+    async fn delete_with(&self, id: &str, whole_session: bool, force: bool) -> Result<Deleted, String> {
         let inner = &self.inner;
         let owner = inner.owner()?;
         let machine = inner.cloud_setting(id)?;
+        let session = machine.session_id.clone().filter(|session| session.starts_with("cs_"));
         let reached = inner
             .live_get(id)
             .is_some_and(|live| live.reached() && !live.asleep.load(Ordering::SeqCst));
@@ -1480,7 +1505,23 @@ impl Cloud {
                 (live, was_asleep)
             })
             .ok_or_else(|| CHANGED.to_string())?;
-        let deleted = async { inner.provider(owner)?.delete(id).await.map_err(String::from) }.await;
+        let deleted = async {
+            let provider = inner.provider(owner)?;
+            if whole_session
+                && let Some(session) = &session
+                && provider.gateway()?.delete_session(session).await?
+            {
+                return Ok(());
+            }
+            provider.delete(id).await?;
+            if let Some(session) = &session
+                && let Err(error) = provider.gateway()?.stop_session(session).await
+            {
+                eprintln!("nexus-cloud: stop {session}: {error}");
+            }
+            Ok::<_, String>(())
+        }
+        .await;
         if let Err(error) = deleted {
             inner.while_owner(owner, || {
                 if !was_asleep {
@@ -2113,6 +2154,7 @@ impl Inner {
     /// for a sign-in that has them.
     fn end(&self, unavailable: Option<Unavailable>) {
         *self.github.lock().unwrap_or_else(PoisonError::into_inner) = GithubCache::default();
+        self.bot_sign_ins.forget_named();
         let lives: Vec<Arc<Live>> = self
             .live
             .lock()
@@ -2502,6 +2544,8 @@ impl Inner {
             self.set_unavailable(Some(Unavailable::SignedOut));
             return Ok(());
         };
+        // The bots' machines are named before the first list of this sign-in is applied (`bot_sign_in.rs`).
+        self.name_bot_machines(owner).await;
         let gateway = self.provider(owner)?;
         let listed = match gateway.list().await {
             Ok(listed) => listed,
@@ -3164,6 +3208,15 @@ impl Inner {
             self.refused(owner, &e);
             self.stop(owner, id, CloudStep::Start, e)
         })?;
+        // Gateway's own view of it says it is a bot's (G42): stop before its SSH access and before any host, even when
+        // no list has marked it here yet.
+        if let Some(by) = &found.managed_by {
+            self.mark_managed(id, by);
+            return Err(OpenError {
+                heals: false,
+                message: managed::MANAGED.into(),
+            });
+        }
         let machine = found.machine();
         self.still(owner)?;
         self.check_state(owner, id, &live, &machine)?;
@@ -3357,6 +3410,10 @@ impl Inner {
         self.still(owner)?;
         if live.asleep.load(Ordering::SeqCst) {
             return Err(ASLEEP.into());
+        }
+        // Only Gateway replaces a bot's host (G42).
+        if self.managed(id) {
+            return Err(managed::MANAGED.into());
         }
         let cloud = self.cloud_setting(id)?;
         let provider = self.provider(owner)?;

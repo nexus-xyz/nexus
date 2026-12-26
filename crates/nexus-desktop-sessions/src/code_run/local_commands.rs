@@ -123,6 +123,12 @@ pub(super) async fn change<O: Operation>(
     }
 }
 
+/// Whether a refusal says that the engine cannot do the call, or does not show the session. Nothing was done, so the
+/// older way may.
+pub(super) fn unserved(code: &str) -> bool {
+    matches!(code, "unknown_call" | "session_not_found" | "engine_signed_out")
+}
+
 /// An act whose refusal the older way says.
 pub(super) fn did<T>(answer: Result<T, Not>) -> Did {
     match answer {
@@ -259,6 +265,7 @@ impl SessionLogs {
             turn: None,
             team: None,
             web_search: None,
+            delivery: None,
             idempotency_key: Client::new_key(),
         };
         let _typed = self.typed(&args.idempotency_key, authority);
@@ -270,7 +277,7 @@ impl SessionLogs {
                 }
                 Some(Ok(()))
             }
-            Err(Not::Done(Some(error))) if !matches!(error.code.as_str(), "unknown_call" | "session_not_found") => {
+            Err(Not::Done(Some(error))) if !unserved(&error.code) => {
                 // The message can be in the log all the same, such as when its agent did not start. Never twice.
                 Some(Err(error.message))
             }

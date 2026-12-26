@@ -109,9 +109,13 @@ pub(super) fn is_watch(name: &str) -> bool {
         ops::WatchSessions::INFO.name,
         ops::WatchSessionChanges::INFO.name,
         ops::WatchTerminal::INFO.name,
+        ops::WatchTerminals::INFO.name,
+        ops::WatchPullRequests::INFO.name,
         ops::WatchSchedules::INFO.name,
         ops::WatchAgents::INFO.name,
         ops::WatchProjects::INFO.name,
+        ops::WatchSharedMemory::INFO.name,
+        ops::WatchEngineUpdate::INFO.name,
     ]
     .contains(&name)
 }
@@ -120,6 +124,9 @@ pub(super) fn is_watch(name: &str) -> bool {
 pub(super) struct Pushes {
     pub(super) sub: SubId,
     outbox: mpsc::Sender<Out>,
+    client: Arc<Client>,
+    /// Whether the service was signed out when the call came.
+    signed_out: bool,
 }
 
 /// The client left, or the subscription ended.
@@ -127,6 +134,7 @@ pub(super) struct Over;
 
 impl Pushes {
     pub(super) async fn answer(&self, id: u64, answer: Answer) -> Result<(), Over> {
+        let answer = self.client.as_known(self.signed_out, answer);
         let ends = answer.is_err().then_some(self.sub);
         let frame = super::answered(id, answer);
         self.outbox.send(Out { frame, ends }).await.map_err(|_| Over)?;
@@ -161,8 +169,13 @@ impl Pushes {
 
 /// Answers a watch call, then runs its subscription until it ends or the client leaves.
 pub(super) async fn run(client: Arc<Client>, call: Call, sub: SubId, outbox: mpsc::Sender<Out>) {
-    let pushes = Pushes { sub, outbox };
     client.knows_whose(&call.call).await;
+    let pushes = Pushes {
+        sub,
+        outbox,
+        client: client.clone(),
+        signed_out: client.signed_out(),
+    };
     // Before the first read, so nothing that moves after it is missed.
     let moves = client.server.hub.moves();
     let _over = if call.call == ops::WatchSession::INFO.name {
@@ -171,12 +184,20 @@ pub(super) async fn run(client: Arc<Client>, call: Call, sub: SubId, outbox: mps
         super::workspace::watch(&client, call, &pushes, moves).await
     } else if call.call == ops::WatchTerminal::INFO.name {
         super::terminals::watch(&client, call, &pushes, moves).await
+    } else if call.call == ops::WatchTerminals::INFO.name {
+        super::terminals::watch_list(&client, call, &pushes, moves).await
+    } else if call.call == ops::WatchPullRequests::INFO.name {
+        super::pull_request_watch::watch(&client, call, &pushes, moves).await
     } else if call.call == ops::WatchSchedules::INFO.name {
         super::schedules::watch(&client, call, &pushes, moves).await
     } else if call.call == ops::WatchAgents::INFO.name {
         super::agents::watch(&client, call, &pushes).await
     } else if call.call == ops::WatchProjects::INFO.name {
         super::projects::watch(&client, call, &pushes, moves).await
+    } else if call.call == ops::WatchSharedMemory::INFO.name {
+        super::shared_memory::watch(&client, call, &pushes).await
+    } else if call.call == ops::WatchEngineUpdate::INFO.name {
+        super::engine_update::watch(&client, call, &pushes, moves).await
     } else {
         sessions(&client, call, &pushes, moves).await
     };
@@ -192,8 +213,13 @@ async fn session(
     let opened = async {
         client.reachable()?;
         let WatchSessionArgs { session, after } = args::<ops::WatchSession>(given)?;
+        let own = client.is_own_session(&session).await?;
         read(client.workbench(), move |workbench| {
-            let feed = workbench.feed_session(&session, after.0).map_err(page_error)?;
+            let feed = match own {
+                true => workbench.custom_acp_history().feed_session(&session, after.0),
+                false => workbench.feed_session(&session, after.0),
+            };
+            let feed = feed.map_err(page_error)?;
             feed.ok_or_else(|| no_session(&session))
         })
         .await
@@ -382,13 +408,15 @@ async fn rows_now(
 
 /// The rows of `ids`, or every row of the list.
 async fn rows(client: &Client, filter: &WatchSessionsArgs, ids: Option<BTreeSet<String>>) -> Answer<Vec<SessionRow>> {
-    let (filter, place) = (filter.clone(), client.place.clone());
+    let (filter, place, own) = (filter.clone(), client.place.clone(), client.own_sessions());
     read(client.workbench(), move |workbench| {
-        let rows = match &ids {
-            Some(ids) => workbench.session_rows_of(ids.iter(), &filter, &place),
-            None => workbench.every_session_row(&filter, &place),
+        let own = own.rows(workbench, ids.as_ref(), &filter, &place)?;
+        let Some(ids) = &ids else {
+            return workbench.every_session_row(&filter, &place, own).map_err(failed);
         };
-        rows.map_err(failed)
+        let mut rows = workbench.session_rows_of(ids.iter(), &filter, &place).map_err(failed)?;
+        rows.extend(own.into_iter().map(|(_, row)| row));
+        Ok(rows)
     })
     .await
 }

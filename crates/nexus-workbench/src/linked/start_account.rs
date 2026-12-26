@@ -90,6 +90,17 @@ impl Workbench {
         self.rotation_of(agent)?.choose(&preferred, gone)
     }
 
+    /// Whether a start uses the session's own account, and not the one for new sessions. A subsession and a fork have
+    /// theirs from the start. Another session has it once its agent worked in it: also when its conversation starts
+    /// again, after a rewind or when the agent cannot open its saved copy.
+    pub(crate) fn keeps_its_account(&self, record: &ThreadRecord) -> crate::Result<bool> {
+        let summary = &record.summary;
+        Ok(record.native_started
+            || summary.parent_thread_id.is_some()
+            || summary.source_thread_id.is_some()
+            || self.reader().agent_worked(&summary.id)?)
+    }
+
     /// Why a session that has not started takes no other account.
     pub(crate) fn starts_on(&self, session: &str) -> crate::Result<String> {
         let on = match self.reader().account_is_pinned(session)? {

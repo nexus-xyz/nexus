@@ -416,13 +416,6 @@ impl<A: Access> Adapter<A> {
         })?
     }
 
-    /// The sessions with a live process.
-    pub fn running(&self) -> Vec<String> {
-        let control = self.control.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let live = control.runs.iter().filter(|(_, process)| !process.is_finished());
-        live.map(|(id, _)| id.clone()).collect()
-    }
-
     /// The owner a launch belongs to ([`nexus_workbench::Host::with_local_acp_owner`]).
     pub fn with_owner<T>(&self, action: impl FnOnce(&str, LocalScope) -> T) -> Result<T, String> {
         let installation = self.checked_installation()?;

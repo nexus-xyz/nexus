@@ -20,9 +20,6 @@ struct FakeGateway {
     history: Mutex<std::collections::HashMap<String, Value>>,
     messages: Mutex<Vec<(String, String)>>,
     stops: Mutex<Vec<String>>,
-    archives: Mutex<Vec<String>>,
-    /// The worktrees with commits on no remote on each session's machine: its archive keeps it.
-    unpushed: Mutex<std::collections::HashMap<String, Vec<String>>>,
 }
 
 impl FakeGateway {
@@ -104,18 +101,6 @@ impl CloudSessions for Arc<FakeGateway> {
                 .get(&thread)
                 .cloned()
                 .unwrap_or_else(|| json!({"enabled": true, "events": []})))
-        })
-    }
-
-    fn archive(&self, id: String) -> BoxFuture<'static, Result<CloudArchive, CloudRefusal>> {
-        let this = self.clone();
-        Box::pin(async move {
-            if let Some(worktrees) = this.unpushed.lock().expect("unpushed").get(&id).cloned() {
-                return Ok(CloudArchive::Unpushed(worktrees));
-            }
-            this.archives.lock().expect("archives").push(id.clone());
-            this.stop(id).await?;
-            Ok(CloudArchive::Archived)
         })
     }
 }
@@ -655,44 +640,58 @@ async fn a_cloud_wait_names_only_its_own_children() {
     assert_eq!(refused.code, OrchCode::NotYourSession);
 }
 
+/// An agent stops a cloud child and never archives one: the archive deletes the conversation.
 #[tokio::test]
-async fn archive_session_archives_a_cloud_child_and_keeps_one_with_unpushed_work() {
+async fn archive_session_refuses_a_cloud_child_and_its_conversation_stays() {
     let s = setup("archive", true, &["ns_1"], "acceptEdits");
     running_child(&s).await;
-
-    // Its machine holds commits on no remote: nothing changes, and the refusal names them.
-    s.gateway
-        .unpushed
-        .lock()
-        .expect("unpushed")
-        .insert("cs_1".into(), vec!["~/nexus".into()]);
-    let kept = tool(&s, "archive_session", json!({"session_id": "cs_1"})).await;
-    assert_eq!(kept["isError"], true, "{kept}");
-    assert!(
-        tool_text(&kept)["message"]
-            .as_str()
-            .is_some_and(|message| message.contains("~/nexus")),
-        "{kept}"
+    s.gateway.history.lock().expect("history").insert(
+        "t_cloud".into(),
+        json!({"enabled": true, "events": turn_end(3, "The build is green.")}),
     );
-    assert!(s.gateway.archives.lock().expect("archives").is_empty());
 
-    // Pushed: Gateway archives it, and the parent's own session stays.
-    s.gateway.unpushed.lock().expect("unpushed").clear();
-    let archived = tool(&s, "archive_session", json!({"session_id": "cs_1"})).await;
-    assert_eq!(
-        tool_text(&archived),
-        json!({"session_id": "cs_1", "status": "archived", "was_running": true})
-    );
-    assert_eq!(s.gateway.archives.lock().expect("archives").clone(), ["cs_1"]);
-    assert!(!s.workbench.record("t_parent").expect("parent").summary.archived);
+    let refused = tool(&s, "archive_session", json!({"session_id": "cs_1"})).await;
+    assert_eq!(refused["isError"], true, "{refused}");
+    assert_eq!(tool_text(&refused), json!({"code": "failed", "message": NO_ARCHIVE}));
+    assert!(NO_ARCHIVE.contains("stop_session"), "it says what to do");
+    assert!(s.gateway.stops.lock().expect("stops").is_empty(), "nothing changed");
+    assert_eq!(s.workbench.cloud_children("t_parent").expect("children").len(), 1);
+
+    // What the refusal says to do ends the session, and what it said is still there to read.
+    let stopped = tool(&s, "stop_session", json!({"session_id": "cs_1"})).await;
+    assert_ne!(stopped["isError"], true, "{stopped}");
+    assert_eq!(s.gateway.stops.lock().expect("stops").clone(), ["cs_1"]);
+    let wait = Wait {
+        session_ids: Some(vec!["cs_1".into()]),
+        mode: WaitMode::All,
+        timeout: Duration::from_secs(5),
+    };
+    let answer = s.workbench.wait_with_cloud("t_parent", wait).await.expect("waited");
+    assert_eq!(answer.results.len(), 1);
+    assert_eq!(answer.results[0].last_message, "The build is green.");
 
     // Another session's cloud child is still not this one's to archive.
-    let refused = s
-        .workbench
-        .archive_cloud_child("t_parent", "cs_other")
-        .await
-        .expect_err("not yours");
+    let refused = s.workbench.archive_cloud_child("t_parent", "cs_other");
     assert_eq!(refused.code, OrchCode::NotYourSession);
+}
+
+/// At the limit of kept machines only the person can make a place. The agent reads what to tell them, not what the
+/// person reads for a start of their own ("Archive a cloud session first"), which it is not allowed to do.
+#[tokio::test]
+async fn a_start_at_the_machine_limit_says_what_to_tell_the_person() {
+    let s = setup("machine-limit", true, &["ns_1"], "acceptEdits");
+    *s.gateway.refuse.lock().expect("refuse") = Some(CloudRefusal {
+        status: 429,
+        code: Some(MACHINE_LIMIT.into()),
+        message: words::start_refusal(429, Some(MACHINE_LIMIT)).into(),
+    });
+    let refused = gateway_start(&s, child("Build it.", None))
+        .await
+        .expect_err("no place left");
+    assert_eq!(refused.gateway_code.as_deref(), Some(MACHINE_LIMIT));
+    assert_eq!(refused.message, MACHINE_LIMIT_WORDS);
+    assert!(refused.message.contains("Do not try again"));
+    assert!(s.gateway.starts.lock().expect("starts").is_empty());
 }
 
 #[tokio::test]
@@ -722,33 +721,6 @@ async fn deleting_a_cloud_child_with_no_machine_removes_its_row() {
         .await
         .expect_err("gone");
     assert_eq!(again, format!("No session {}.", started.id));
-}
-
-#[tokio::test]
-async fn a_host_that_runs_no_machines_refuses_to_archive_a_cloud_child() {
-    struct NoArchive(Arc<FakeGateway>);
-    impl CloudSessions for NoArchive {
-        fn start(&self, start: CloudStart) -> BoxFuture<'static, Result<CloudSession, CloudRefusal>> {
-            self.0.start(start)
-        }
-        fn read(&self, id: String) -> BoxFuture<'static, Result<CloudSession, CloudRefusal>> {
-            self.0.read(id)
-        }
-        fn message(&self, id: String, text: String) -> BoxFuture<'static, Result<CloudSession, CloudRefusal>> {
-            self.0.message(id, text)
-        }
-        fn stop(&self, id: String) -> BoxFuture<'static, Result<CloudSession, CloudRefusal>> {
-            self.0.stop(id)
-        }
-        fn history(&self, machine: String, thread: String) -> BoxFuture<'static, Result<Value, CloudRefusal>> {
-            self.0.history(machine, thread)
-        }
-    }
-    let refused = NoArchive(Arc::default())
-        .archive("cs_1".into())
-        .await
-        .expect_err("no machines here");
-    assert_eq!(refused.message, NO_ARCHIVE);
 }
 
 fn placed(location: placement::Location, device: Option<&str>) -> placement::Placement {

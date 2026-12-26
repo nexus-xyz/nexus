@@ -242,6 +242,7 @@ fn the_view_follows_a_session_store() {
         queue: None,
         requests: None,
         actions: None,
+        first_message: None,
     }));
 
     let mut view = SessionView::default();

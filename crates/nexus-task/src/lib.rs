@@ -28,6 +28,20 @@ pub fn spawn_blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'stat
     Handle::current().spawn_blocking_boxed(work)
 }
 
+/// A boxed future that borrows.
+pub type Boxed<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// The future that `make` builds, in a box from the start.
+///
+/// Without optimization, a function has room on its stack for every future it awaits, twice, also for those in the arms
+/// of a `match` that do not run. In a function that calls one of many large ones, that was several hundred KB for each
+/// call. Here the future is built in this function's own frame, which is gone before the future runs. `Box::pin` at the
+/// call itself does not help: the future is on the caller's stack before it moves into the box.
+#[inline(never)]
+pub fn boxed<'a, T, F: Future<Output = T> + Send + 'a>(make: impl FnOnce() -> F) -> Boxed<'a, T> {
+    Box::pin(make())
+}
+
 /// `spawn` and `spawn_blocking` on a given runtime, boxed.
 pub trait SpawnBoxed {
     fn spawn_boxed<T: Send + 'static>(&self, future: impl Future<Output = T> + Send + 'static) -> JoinHandle<T>;
