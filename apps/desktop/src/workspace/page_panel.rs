@@ -2288,6 +2288,8 @@ impl Workspace {
             orchestration: None,
             name: None,
             fast: None,
+            owner: None,
+            message_id: None,
         };
         serde_json::to_value(args).ok()
     }
