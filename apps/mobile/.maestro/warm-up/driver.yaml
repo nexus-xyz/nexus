@@ -1,0 +1,6 @@
+# Starts Maestro's driver on the iOS Simulator and does one thing with it. apps/mobile/scripts/e2e.sh runs this before
+# the flows, so that the slow first start is in no flow's time. It opens Settings, so it needs neither our app nor Metro.
+appId: com.apple.Preferences
+---
+- launchApp
+- waitForAnimationToEnd
