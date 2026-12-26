@@ -64,6 +64,10 @@ const SKIPPED: &[(&str, &str)] = &[
     ("agent-accounts", "agent_accounts_tests.rs plays the sign-ins"),
     ("agent-installs", "agent_installs_tests.rs plays the installers"),
     (
+        "cloud-projects",
+        "Gateway says which projects the person is in (cloud_projects_tests.rs has a stand-in)",
+    ),
+    (
         "custom-agents",
         "a real agent proposes them (custom_agents_tests.rs plays them)",
     ),
