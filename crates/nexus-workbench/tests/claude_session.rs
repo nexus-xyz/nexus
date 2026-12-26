@@ -2670,8 +2670,6 @@ async fn session_with_a_copy(s: &Setup) -> (String, String) {
         .map(|t| t.id)
         .unwrap_or_else(|e| panic!("{e}"));
     wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 1).await;
-    s.workbench.stop(&id).unwrap_or_else(|e| panic!("{e}"));
-    until_stopped(&s.workbench, &id).await;
     let first = s.host.launches.lock().unwrap_or_else(|p| p.into_inner())[0].clone();
     let native = launch_arg(&first, "--session-id").unwrap_or_else(|| panic!("no --session-id"));
     let copy = s.root.join("transcripts").join(&id).join(format!("{native}.jsonl"));
@@ -2682,7 +2680,22 @@ async fn session_with_a_copy(s: &Setup) -> (String, String) {
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
     assert_eq!(std::fs::read_to_string(&copy).map(|t| t.lines().count()).ok(), Some(1));
+    // The end of the run copies again. It writes nothing now, because the copy is there.
+    s.workbench.stop(&id).unwrap_or_else(|e| panic!("{e}"));
+    until_stopped(&s.workbench, &id).await;
     (id, native)
+}
+
+/// Removes Nexus's copies. A copy that the end of the run still makes can add a file while the folder goes.
+async fn drop_copies(s: &Setup) {
+    let copies = s.root.join("transcripts");
+    for _ in 0..400 {
+        if std::fs::remove_dir_all(&copies).is_ok() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("the copies in {} stay", copies.display());
 }
 
 /// The next message resumes Claude Code's own conversation: its second message, and no notice of a fresh start.
@@ -2721,7 +2734,7 @@ async fn a_transcript_under_another_profile_is_put_back() {
     let s = setup("transcript-profile");
     let first = use_profile(&s, ".claude-work");
     let (id, native) = session_with_a_copy(&s).await;
-    std::fs::remove_dir_all(s.root.join("transcripts")).unwrap_or_else(|e| panic!("{e}"));
+    drop_copies(&s).await;
     // The app now starts Claude Code with the default profile, as one opened from the dock does.
     let second = use_profile(&s, ".claude");
     assert!(transcripts_of(&second, &native).is_empty());
@@ -2774,7 +2787,7 @@ async fn a_transcript_under_an_old_project_folder_is_put_back() {
     let s = setup("transcript-moved");
     let profile = use_profile(&s, ".claude");
     let (id, native) = session_with_a_copy(&s).await;
-    std::fs::remove_dir_all(s.root.join("transcripts")).unwrap_or_else(|e| panic!("{e}"));
+    drop_copies(&s).await;
     // Filed under the folder the session worked in before it moved.
     let old = profile.join("projects").join("-somewhere-else");
     std::fs::create_dir_all(&old).unwrap_or_else(|e| panic!("{e}"));
