@@ -448,3 +448,110 @@ impl Workbench {
         Ok(None)
     }
 }
+
+// A turn's token, lent to one tool call (`turn_token`).
+
+use std::time::Instant;
+
+use crate::turn_token::{NO_TOKEN, POLL, TOKEN_WAIT, TOOL_WAIT, arguments, lock, matching_call};
+
+impl Workbench {
+    /// Keeps `token` for input `message_id` of Gateway-owned session `thread_id`, in place of any it had: Gateway's
+    /// own stream only. Tokens of inputs that ended are dropped.
+    pub fn set_turn_token(&self, thread_id: &str, message_id: &str, token: &str) -> Result<()> {
+        if origin() == Some(Origin::Client) {
+            return Err(GATEWAY_OWNED_REFUSAL.into());
+        }
+        if !self.gateway_owned(thread_id) {
+            return Err(crate::bot_turns::NOT_OWNED_REFUSAL.into());
+        }
+        if self.fenced(thread_id) {
+            return Err(crate::turn_control::FENCED_REFUSAL.into());
+        }
+        let store = self.store();
+        let mut tokens = lock(&self.inner.gateway.tokens.tokens);
+        let held = tokens.entry(thread_id.to_string()).or_default();
+        held.retain(|input, _| {
+            store
+                .receipt(thread_id, input)
+                .ok()
+                .flatten()
+                .is_none_or(|receipt| matches!(receipt.state, ReceiptState::Queued | ReceiptState::Started))
+        });
+        held.insert(message_id.to_string(), token.to_string());
+        Ok(())
+    }
+
+    /// The session is gone, or fenced: its tokens go.
+    pub(crate) fn forget_turn_tokens(&self, thread_id: &str) {
+        lock(&self.inner.gateway.tokens.tokens).remove(thread_id);
+        lock(&self.inner.gateway.tokens.lent).retain(|(thread, _)| thread != thread_id);
+    }
+
+    /// The token for a Gateway call that the host's tool `tool` of MCP server `server` makes for session `thread_id`
+    /// with `args` (module doc). None: no token goes. An error when the call is the turn's but Gateway did not give
+    /// its token in time.
+    pub async fn turn_token_for(
+        &self,
+        thread_id: &str,
+        server: &str,
+        tool: &str,
+        args: Option<&Value>,
+    ) -> Result<Option<String>> {
+        if !self.gateway_owned(thread_id) || self.fenced(thread_id) {
+            return Ok(None);
+        }
+        let name = format!("mcp__{server}__{tool}");
+        let args = arguments(args);
+        let began = Instant::now();
+        let input = loop {
+            if let Some(input) = self.lend_call(thread_id, &name, &args)? {
+                break input;
+            }
+            if began.elapsed() >= TOOL_WAIT {
+                return Ok(None);
+            }
+            tokio::time::sleep(POLL).await;
+        };
+        let began = Instant::now();
+        loop {
+            let token = lock(&self.inner.gateway.tokens.tokens)
+                .get(thread_id)
+                .and_then(|held| held.get(&input).cloned());
+            if token.is_some() {
+                return Ok(token);
+            }
+            if began.elapsed() >= TOKEN_WAIT {
+                return Err(NO_TOKEN.into());
+            }
+            tokio::time::sleep(POLL).await;
+        }
+    }
+
+    /// Lends the token of the turn under way to call `name` with `args` when it is one of that turn's open tool
+    /// calls: the turn's input id, once per `Tool`.
+    fn lend_call(&self, thread_id: &str, name: &str, args: &Value) -> Result<Option<String>> {
+        let Some(live) = self.live(thread_id) else {
+            return Ok(None);
+        };
+        let Some(turn_id) = live.state().turns.front().map(|turn| turn.id.clone()) else {
+            return Ok(None);
+        };
+        let Some(receipt) = self.store().receipt_of_turn(thread_id, &turn_id)?.filter(|r| !r.cut) else {
+            return Ok(None);
+        };
+        let after = receipt.turn_seq.unwrap_or_default().saturating_sub(1);
+        let events = self.reader().events_after(thread_id, after)?;
+        let mut lent = lock(&self.inner.gateway.tokens.lent);
+        let lent_here: HashSet<String> = lent
+            .iter()
+            .filter(|(thread, _)| thread == thread_id)
+            .map(|(_, id)| id.clone())
+            .collect();
+        let Some(tool_id) = matching_call(&events, &turn_id, name, args, &lent_here) else {
+            return Ok(None);
+        };
+        lent.insert((thread_id.to_string(), tool_id));
+        Ok(Some(receipt.message_id))
+    }
+}
