@@ -161,22 +161,23 @@ fn a_message_for_the_running_turn_follows_it() {
 
 #[test]
 fn nexus_does_not_guess() {
-    // An agent whose transcript Nexus cannot read was killed: its last lines may be lost.
-    let sent = || vec![user("Fix it."), start()];
-    let killed = cut(sent(), Cut::Closed);
-    assert_eq!(judged(&killed, true, Transcript::Unreadable), unsure(1, Some(1)));
-    // One that stopped in an orderly way said all it had to say.
-    let stopped = cut(sent(), Cut::Quit);
-    assert_eq!(judged(&stopped, true, Transcript::Unreadable), lost(&[1], Some(1)));
+    // Nexus cannot read this agent's transcript, or it said that it read the message and has no transcript.
+    for by in [Cut::Closed, Cut::Quit, Cut::MachineStop] {
+        let silent = cut(vec![user("Fix it."), start()], by);
+        assert_eq!(
+            judged(&silent, true, Transcript::Unreadable),
+            unsure(1, Some(1)),
+            "{by:?}"
+        );
+        let told = cut(vec![user("Fix it."), start(), read(1)], by);
+        let found = judged(&told, true, Transcript::Missing);
+        assert_eq!((found.unsure, found.unwritten), (vec![1], true), "{by:?}");
+    }
     // The agent makes other words of a command, and a picture has none.
     for text in ["/review", ""] {
         let events = cut(vec![user(text), start()], Cut::Closed);
         assert_eq!(judged(&events, true, texts(&[])), unsure(1, Some(1)), "{text}");
     }
-    // It said that it read it, and has no transcript.
-    let events = cut(vec![user("Fix it."), start(), read(1)], Cut::Closed);
-    let found = judged(&events, true, Transcript::Missing);
-    assert_eq!((found.unsure, found.unwritten), (vec![1], true));
 }
 
 #[test]

@@ -7,8 +7,8 @@
 //! 1. The agent worked on the turn that the message started, or said that it read the message and worked after that.
 //! 2. The agent's own transcript has the message. It is what a resumed agent knows. Claude Code says that it read a
 //!    message some 60 ms before it writes it there, so an agent that only said so may know nothing of it.
-//! 3. Without a transcript that Nexus can read, what the agent said is all there is ([`Took::Unknown`] when Nexus was
-//!    killed, because the agent's last lines may be lost with it).
+//! 3. Without a transcript that Nexus can read, what the agent said is all there is. An agent that said nothing may still
+//!    have the message ([`Took::Unknown`]): a stop does not wait for its last words, however Nexus stops.
 //!
 //! A message that the agent did not take is kept ([`crate::kept_line`]) and goes to it with the turn that resumes. One
 //! that nobody can tell about waits for the person: Nexus never gives the agent the same message twice by itself.
@@ -225,8 +225,9 @@ fn settle(given: &mut Vec<Given>, turn: &Turn) {
     });
 }
 
-/// Whether the agent has `message`, which it did not work on, by what is known after a stop by `by`. `started`: the conversation was open once.
-fn took(message: &Given, by: Cut, started: bool, transcript: &Transcript) -> Took {
+/// Whether the agent has `message`, which it did not work on, by what is known after the stop. `started`: the
+/// conversation was open once.
+fn took(message: &Given, started: bool, transcript: &Transcript) -> Took {
     let words = message.text.trim();
     // An agent turns a command into other words, and a picture has none to look for.
     let named = !words.is_empty() && !words.starts_with('/');
@@ -234,13 +235,11 @@ fn took(message: &Given, by: Cut, started: bool, transcript: &Transcript) -> Too
     match transcript {
         Transcript::Texts(texts) if named && has(texts) => Took::Yes,
         Transcript::Texts(_) if named => Took::No,
-        // It said so and was killed before its transcript was there.
-        Transcript::Missing if message.read && by == Cut::Closed => Took::Unknown,
+        // It said so and ended before its transcript was there.
+        Transcript::Missing if message.read => Took::Unknown,
         _ if message.read => Took::Yes,
         _ if !started => Took::No,
         Transcript::Missing if named => Took::No,
-        // An agent that stopped in an orderly way said all that it had to say.
-        Transcript::Unreadable if named && by != Cut::Closed => Took::No,
         _ => Took::Unknown,
     }
 }
@@ -268,7 +267,7 @@ pub(crate) fn after_stop(
 
 /// [`after_stop`] for `cut`. `transcript` is read only when the log does not settle it.
 fn judge(cut: CutTurn, owed: &[i64], started: bool, transcript: impl FnOnce() -> Transcript) -> Untaken {
-    let CutTurn { by, turn, given, only } = cut;
+    let CutTurn { turn, given, only, .. } = cut;
     let waits = |message: &Given| message.kept || owed.contains(&message.seq);
     let open: Vec<&Given> = given
         .iter()
@@ -280,7 +279,7 @@ fn judge(cut: CutTurn, owed: &[i64], started: bool, transcript: impl FnOnce() ->
         let transcript = transcript();
         missing = started && transcript == Transcript::Missing;
         for message in open {
-            match took(message, by, started, &transcript) {
+            match took(message, started, &transcript) {
                 Took::Yes => {}
                 Took::No => found.lost.push(message.seq),
                 Took::Unknown => found.unsure.push(message.seq),

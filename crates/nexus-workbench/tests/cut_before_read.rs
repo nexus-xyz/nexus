@@ -211,3 +211,23 @@ async fn a_message_the_agent_never_read_in_its_turn_follows_the_turn() {
         .collect();
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+/// The agent said that it read the message, and wrote nothing of it before it ended. Nobody can tell whether it has it,
+/// so the message waits for the person, and nothing runs by itself.
+#[tokio::test]
+async fn a_message_nobody_can_tell_about_waits_for_the_person() {
+    for end in [End::Death, End::Stop] {
+        let mut cut = Cut::new(SessionAgent::Codex, At::Input, "slow").await;
+        let id = cut.id.clone();
+        let read = |events: &[StoredEvent]| events.iter().any(|e| matches!(e.event, WbEvent::Read { .. }));
+        cut.s.wait_for_event(&id, read).await;
+        let again = cut.restart(end).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let events = again.events(&id, 0).expect("events");
+        assert_eq!(turn_ends(&events), [TurnStatus::Interrupted], "{end:?}");
+        assert_eq!((resumed(&events), cut.read("slow")), (0, [1, 0]), "{end:?}");
+        let waits = |e: &StoredEvent| matches!(e.event, WbEvent::QueueNoticeHold { held: true, .. });
+        assert!(events.iter().any(waits), "{end:?}: {events:#?}");
+        cut.end(again).await;
+    }
+}
