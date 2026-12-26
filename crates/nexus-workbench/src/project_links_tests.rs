@@ -246,6 +246,25 @@ fn a_move_in_the_picks_millisecond_from_before_revisions_moves_the_folder() {
     assert_eq!(links(&db, "g1"), vec![pick("p2", 0, 100)]);
 }
 
+#[test]
+fn links_to_a_bots_projects_come_from_every_organization_of_its_gateway_only() {
+    let db = db();
+    let gw = "https://gw.test|person|acme";
+    replace(
+        &db,
+        gw,
+        &[link("p1", "l1", 10), link("p2", "l2", 10), link("p3", "l3", 10)],
+    );
+    replace(&db, "https://gw.test|person|other", &[link("p1", "l4", 10)]);
+    replace(&db, "https://elsewhere.test|person|acme", &[link("p1", "l5", 10)]);
+    let projects = ["p1".to_string(), "p2".to_string()];
+    let found = to_projects(&db, "https://gw.test/", &projects).expect("the links read");
+    assert_eq!(
+        found,
+        [link("p1", "l1", 10), link("p1", "l4", 10), link("p2", "l2", 10)]
+    );
+}
+
 /// #2099 step 3: a drop the window's groups file holds reaches the store with the links. A newer drop takes the pick
 /// away and is kept, so the older pick sent again later is left out; a drop older than the pick changes nothing.
 #[test]
@@ -287,4 +306,60 @@ fn the_same_pick_sent_again_takes_the_repository_that_came_back() {
     assert_eq!(links(&db, "g1"), vec![without]);
     replace(&db, "g1", &[pick("p1", 2, 100)]);
     assert_eq!(links(&db, "g1"), vec![pick("p1", 2, 100)]);
+}
+
+const SCOPE: &str = "https://gw|org_1";
+const KEY: &str = "https://gw|user_1|org_1";
+
+fn to(project: &str) -> CloudChange {
+    CloudChange::Link {
+        scope: SCOPE.into(),
+        person: "user_1".into(),
+        project: project.into(),
+    }
+}
+
+fn changes(db: &Connection, change: &CloudChange, at: i64) {
+    change_cloud(db, "l1", "github.com/acme/web", change, at).expect("the change");
+}
+
+fn shown(db: &Connection, scope: &str) -> Option<String> {
+    cloud_projects(db, scope).expect("the links read").remove("l1")
+}
+
+#[test]
+fn an_engines_link_is_shown_to_its_own_organization_only() {
+    let db = db();
+    replace(&db, KEY, &[link("shares-a-repo", "l1", 10)]);
+    assert_eq!(shown(&db, SCOPE), None, "a shared repository makes no copy");
+    changes(&db, &to("p1"), 20);
+    assert_eq!(shown(&db, SCOPE).as_deref(), Some("p1"));
+    assert_eq!(shown(&db, "https://gw|org_2"), None);
+    assert_eq!(shown(&db, "https://other|org_1"), None);
+}
+
+#[test]
+fn an_engines_link_stays_when_a_window_sends_its_older_pick_and_drop_again() {
+    let db = db();
+    let before = pick("p1", 7, 500);
+    assert!(put_manual(&db, KEY, &before).expect("the pick"));
+    // The clock went back since the window's pick.
+    changes(&db, &to("p2"), 100);
+    assert_eq!(shown(&db, SCOPE).as_deref(), Some("p2"));
+    put_manual(&db, KEY, &before).expect("the pick again");
+    drop_manual(&db, KEY, "l1", 6, 900).expect("an older drop");
+    assert_eq!(shown(&db, SCOPE).as_deref(), Some("p2"));
+}
+
+#[test]
+fn a_folder_taken_out_stays_out_when_a_window_sends_its_pick_again() {
+    let db = db();
+    let before = pick("p1", 7, 500);
+    put_manual(&db, KEY, &before).expect("the pick");
+    changes(&db, &CloudChange::Unlink { scope: SCOPE.into() }, 100);
+    assert_eq!(shown(&db, SCOPE), None);
+    put_manual(&db, KEY, &before).expect("the pick again");
+    assert_eq!(shown(&db, SCOPE), None);
+    changes(&db, &to("p1"), 101);
+    assert_eq!(shown(&db, SCOPE).as_deref(), Some("p1"), "the person can link it again");
 }

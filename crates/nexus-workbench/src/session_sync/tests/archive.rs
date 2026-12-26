@@ -193,7 +193,7 @@ async fn each_comparison_asks_about_a_few_unlisted_sessions_and_the_next_one_goe
     assert!((0..total).all(|n| !f.wb.has_thread(&format!("thread-gone-{n}"))));
 }
 
-fn git(dir: &std::path::Path, args: &[&str]) -> String {
+pub(super) fn git(dir: &std::path::Path, args: &[&str]) -> String {
     let out = crate::process::command("git")
         .args([
             "-c",
@@ -241,6 +241,8 @@ async fn deleted_elsewhere_with_work(f: &Fixture) -> (std::path::PathBuf, std::p
         branch: "nexus/gone".into(),
         base: "main".into(),
         removed: false,
+        borrowed: false,
+        was: None,
         pull_request: None,
         pull_requests: Vec::new(),
         created_pull_requests: Vec::new(),

@@ -46,7 +46,7 @@ impl Workbench {
             return Ok(true);
         };
         if !held {
-            source.interrupt(&live, &turn);
+            source.interrupt(self, thread_id, &live, &turn);
         }
         let this = self.clone();
         let grace = self.config().interrupt_grace;

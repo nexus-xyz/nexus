@@ -57,6 +57,11 @@ impl Workspace {
         let waited = crew_fold::elapsed((now - model::waiting_since(node)).max(0));
         let linked = (node.kind == AgentKind::Linked).then(|| node.id.clone());
         let open = node.id.clone();
+        let in_place = subsession_controls::session_of(node).is_some()
+            && node
+                .needs
+                .first()
+                .is_some_and(|need| crew_fold::answers_in_place(node.provider, need));
         let card = v_flex()
             .id(SharedString::from(format!("needs-card-{id}")))
             .debug_selector({
@@ -93,7 +98,12 @@ impl Workspace {
                 div()
                     .pl(px(24.))
                     .min_w(px(0.))
-                    .truncate()
+                    // What Allow would run shows whole, on as many rows as it takes.
+                    .when(!in_place, |line| line.truncate())
+                    .debug_selector({
+                        let id = id.clone();
+                        move || format!("needs-line-{id}")
+                    })
                     .text_size(px(12.))
                     .text_color(p.muted)
                     .child(model::need_line(node)),

@@ -4,6 +4,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::hello::Feature;
 use crate::open_enum;
 use crate::rows::PlaceKind;
 use crate::wire::Time;
@@ -34,6 +35,10 @@ pub struct Machine {
     pub state: MachineState,
     /// Nexus on the machine is connected to the server now.
     pub online: bool,
+    /// The features of the server's hello that work for the sessions on it. A machine with an older Nexus can lack some.
+    /// Absent: not known, so go by the hello.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub features: Option<Vec<Feature>>,
     /// The session it was made for. Absent for a server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,

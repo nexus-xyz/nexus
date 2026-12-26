@@ -73,7 +73,7 @@ export function useServerThread(served: { server: SessionServer; computerId: str
       })
       .catch((error: unknown) => {
         const message = error instanceof Error ? error.message : String(error);
-        // The events read answers 404 `session_not_found` once Gateway deleted the session.
+        // The events read answers 404 `session_not_found` for a session that it does not show.
         setFailure({ code: error instanceof CoreError && error.code === SESSION_NOT_FOUND ? SESSION_NOT_FOUND : "error", message });
       })
       .finally(() => setLoadingOlder(false));
@@ -83,15 +83,14 @@ export function useServerThread(served: { server: SessionServer; computerId: str
   const thread = useMemo(() => (summary ? serverSyncedThread(summary, "") : undefined), [summary]);
   if (!connection || !computerId) return undefined;
   const ended = failure && failure.code !== "error";
-  // Gateway deletes a session with its events: a watch or a read then ends with `session_not_found`.
-  const gone = failure?.code === SESSION_NOT_FOUND;
   return {
     ...(thread ? { thread } : {}),
     events,
     more: (first.current ?? 0) > 0,
     live: live ? "live" : "reconnecting",
-    deleted: gone,
-    missing: !!ended && !gone,
+    // `session_not_found` does not say why: the session was deleted, or this person cannot see it now.
+    deleted: false,
+    missing: !!ended,
     ...(failure && !ended ? { error: failure.message } : {}),
     loadingOlder,
     loadOlder,

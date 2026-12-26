@@ -75,6 +75,7 @@ impl Workbench {
     /// conversation, as a fork from the latest turn does; while a turn runs there, it starts a new conversation told
     /// what was said up to the last finished turn. Its first message is the person's question, sent separately.
     pub async fn side_chat(&self, session_id: &str) -> Result<ThreadSummary> {
+        crate::new_session::check(self)?;
         let (session, all) = {
             let store = self.store();
             let session = store
@@ -91,14 +92,7 @@ impl Workbench {
         if session.summary.side_chat {
             return Err("A side chat has no side chats of its own. Open one on its session.".into());
         }
-        if session
-            .summary
-            .worktree
-            .as_ref()
-            .is_some_and(|worktree| worktree.removed)
-        {
-            return Err("This session's worktree was removed, so a side chat has no folder to work in.".into());
-        }
+        crate::gone_folder::refuse_gone(self, &session, "a side chat has no folder to work in")?;
         let sync_identity = self.inherited_sync_identity(&session);
         // The session's last finished turn that was not reverted (0: none yet).
         let (kept, rewind) = conversation(&all, session.summary.agent);
@@ -179,14 +173,11 @@ impl Workbench {
             .iter()
             .filter(|stored| matches!(stored.event, WbEvent::TurnEnd { .. }))
             .count();
-        let notice = WbEvent::Notice {
-            kind: None,
-            text: format!(
-                "Side chat on \"{}\" after {turn_count} {}. It reads the session's folder and changes nothing.",
-                s.title,
-                if turn_count == 1 { "turn" } else { "turns" }
-            ),
-        };
+        let notice = WbEvent::notice(format!(
+            "Side chat on \"{}\" after {turn_count} {}. It reads the session's folder and changes nothing.",
+            s.title,
+            if turn_count == 1 { "turn" } else { "turns" }
+        ));
         let copied = events.iter().map(|stored| (stored.at, &stored.event));
         let sync_identity =
             sync_identity.filter(|identity| self.session_sync_identity(&session.scope).as_ref() == Some(identity));

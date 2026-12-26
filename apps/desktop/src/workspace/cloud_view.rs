@@ -1025,7 +1025,7 @@ impl Workspace {
             pending.new.attachments = start.new.attachments.clone();
             pending.cloud = Some(start.clone());
         }
-        self.upload_view();
+        self.upload_view(cx);
         // Try again keeps the plain project it was for.
         let home = match self.cloud_ui.starts.take(&draft) {
             Some(before) => before.home,
@@ -1558,6 +1558,7 @@ impl Workspace {
         place: super::cloud_outgoing::Place,
         cx: &mut Context<Self>,
     ) {
+        self.message_leaves(&id, session, cx);
         let sent = crate::session_model::Sent {
             id,
             session: session.to_string(),
@@ -1929,6 +1930,21 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The title of session `session` on cloud machine `machine`, read or not.
+    pub(super) fn cloud_title(&self, session: &str, machine: &str) -> String {
+        self.session_by_id(session)
+            .map(|session| session.title.clone())
+            .or_else(|| {
+                self.cloud_ui
+                    .sessions
+                    .machines()
+                    .iter()
+                    .find(|candidate| candidate.id == machine)
+                    .and_then(|candidate| candidate.info.title.clone())
+            })
+            .unwrap_or_else(|| "Session".into())
+    }
+
     /// Archive or delete session `session` on cloud machine `machine`: its machine is deleted. When it holds commits
     /// that are on no remote, or could not be checked without waking it, nothing goes, and a question asks first
     /// (`endCloudSessions`).
@@ -1950,18 +1966,7 @@ impl Workspace {
         if self.cloud_ui.ending.holds(machine) {
             return;
         }
-        let title = self
-            .session_by_id(session)
-            .map(|session| session.title.clone())
-            .or_else(|| {
-                self.cloud_ui
-                    .sessions
-                    .machines()
-                    .iter()
-                    .find(|candidate| candidate.id == machine)
-                    .and_then(|candidate| candidate.info.title.clone())
-            })
-            .unwrap_or_else(|| "Session".into());
+        let title = self.cloud_title(session, machine);
         // Only this machine's question goes: another session of the same archive may still be asking.
         self.cloud_ui.questions.answered(machine);
         // The rows leave now, not when the call answers: a running machine is checked for commits first.

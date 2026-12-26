@@ -14,6 +14,7 @@ fn bash(request_id: &str, command: &str) -> Card {
         tool: "Bash".into(),
         summary: command.into(),
         input: json!({ "command": command }),
+        review: Default::default(),
     }
 }
 
@@ -23,6 +24,7 @@ fn question(request_id: &str, text: &str) -> Card {
         tool: "AskUserQuestion".into(),
         summary: text.into(),
         input: json!({ "questions": [{ "question": text }] }),
+        review: Default::default(),
     }
 }
 
@@ -215,6 +217,7 @@ fn a_plan_is_read_back_and_left_for_the_screen() {
         tool: "ExitPlanMode".into(),
         summary: "Plan".into(),
         input: json!({}),
+        review: Default::default(),
     };
     shown(&mut call, &plan);
     call.heard_turn("Approve.", T0 + 1_000);

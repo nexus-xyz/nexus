@@ -335,17 +335,14 @@ enum RowMenu {
     More(String),
 }
 
-/// What a member spent: `$1.41`, and `<$0.01` for the tiny amounts, so the column keeps two decimals.
+/// What a member spent, as Usage writes it: `$1.41`, and `$0.002814` under a cent.
 fn spent_text(value: &Value) -> String {
     let amount = match value {
         Value::String(text) => text.parse::<f64>().ok(),
         Value::Number(number) => number.as_f64(),
         _ => None,
     };
-    match amount {
-        Some(amount) if amount > 0. && amount < 0.01 => "<$0.01".into(),
-        _ => ui::dollars(value),
-    }
+    amount.map_or_else(|| "–".into(), super::usage::spend_text)
 }
 
 /// Await a Gateway call and apply its answer with the window at hand (to clear a field), then redraw.
@@ -1515,7 +1512,9 @@ mod tests {
         assert_eq!(members[1].who(), "Bo");
         assert_eq!(members[2].who(), "zed@acme.com");
         assert!(members[2].spent.is_null());
-        assert_eq!(ui::dollars(&members[1].spent), "$12.30");
+        assert_eq!(spent_text(&members[1].spent), "$12.30");
+        assert_eq!(spent_text(&json!("0.002814")), "$0.002814");
+        assert_eq!(spent_text(&json!(0)), "$0.00");
     }
 
     #[test]

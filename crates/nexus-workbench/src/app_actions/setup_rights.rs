@@ -50,7 +50,8 @@ pub(crate) fn direct_input() -> Option<Authority> {
     DESKTOP_INPUT.try_with(Clone::clone).ok().flatten()
 }
 
-#[derive(PartialEq, Eq)]
+/// The turn that a proposal came from. It is only a record: [`Origin::matches`] checks it against the live turn.
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Origin {
     scope: String,
     run: String,
