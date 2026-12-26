@@ -36,6 +36,8 @@ struct Cut {
     id: String,
     /// The workbench that was killed. Its agent still waits at the gate, and gets nothing more.
     dead: Option<Workbench>,
+    /// Where the store is since the last start.
+    place: PathBuf,
 }
 
 fn resumes(config: Config) -> Config {
@@ -62,7 +64,13 @@ impl Cut {
             ..new_root(&s.project, first)
         };
         let id = s.workbench.create_thread(new).await.expect("start").id;
-        Cut { s, id, dead: None }
+        let place = s.root.clone();
+        Cut {
+            s,
+            id,
+            dead: None,
+            place,
+        }
     }
 
     /// Nexus stops by `end`, and starts again with agents that read at once.
@@ -90,10 +98,16 @@ impl Cut {
         let log = root.join("read-after").to_string_lossy().into_owned();
         extra.insert("FAKE_READ_LOG".into(), log);
         *self.s.host.extra.lock().expect("extra") = extra;
-        let store = Store::open(&file(&place, "")).expect("store");
+        self.place = place;
+        self.open()
+    }
+
+    /// Nexus on the store, as it starts.
+    fn open(&self) -> Workbench {
+        let store = Store::open(&self.place.join("workbench.sqlite3")).expect("store");
         let config = resumes(Config {
             scope: "gw|org".into(),
-            worktrees: Some(root.join("worktrees")),
+            worktrees: Some(self.s.root.join("worktrees")),
             shell: nexus_workbench::process::Shell::sh(),
             ..Config::default()
         });
@@ -228,6 +242,23 @@ async fn a_message_nobody_can_tell_about_waits_for_the_person() {
         assert_eq!((resumed(&events), cut.read("slow")), (0, [1, 0]), "{end:?}");
         let waits = |e: &StoredEvent| matches!(e.event, WbEvent::QueueNoticeHold { held: true, .. });
         assert!(events.iter().any(waits), "{end:?}: {events:#?}");
+
+        // Another start changes nothing.
+        again.shutdown().await;
+        drop(again);
+        let again = cut.open();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(cut.read("slow"), [1, 0], "{end:?}: the second start");
+
+        // The person goes on, and it follows, as every message that waits.
+        again.send(&id, "hello").await.expect("send");
+        for _ in 0..200 {
+            if cut.read("slow") == [1, 1] {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert_eq!((cut.read("hello"), cut.read("slow")), ([0, 1], [1, 1]), "{end:?}");
         cut.end(again).await;
     }
 }

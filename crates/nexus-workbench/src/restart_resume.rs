@@ -428,9 +428,9 @@ impl Workbench {
             };
             let mut owed: Vec<i64> = still_owed(&events, &owed).into_iter().map(|(seq, _)| seq).collect();
             let untaken = untaken::after_stop(self, &record, &events, &owed);
-            let sure = untaken.opener.is_none_or(|seq| !untaken.unsure.contains(&seq));
-            let work = newest_work(&events)
-                .filter(|_| may_cut && sure && should_resume(&events, crate::linked::Halt::of(&record).is_some(), now));
+            let work = newest_work(&events).filter(|_| {
+                may_cut && !untaken.stays && should_resume(&events, crate::linked::Halt::of(&record).is_some(), now)
+            });
             if untaken.unwritten
                 && let Err(error) = self.change_at(&id, false, |record| record.native_started = false)
             {
@@ -442,12 +442,14 @@ impl Workbench {
             let kept = if work.is_none() && gateway_owned {
                 self.drop_owed(&id, &owed).map(drop)
             } else {
-                // One that nobody can tell about goes only when the person says so.
                 let unsure: &[i64] = if gateway_owned { &[] } else { &untaken.unsure };
                 owed.extend(untaken.lost.iter().chain(unsure));
                 owed.sort_unstable();
+                // One that nobody can tell about goes only when the person goes on. The messages that wait follow a
+                // turn that resumes, so there it waits as one that the person holds.
+                let held = if work.is_some() { unsure } else { &[] };
                 let hold = |seq: &i64| self.hold_message(&id, *seq, true).map(drop);
-                self.keep(&id, &owed).and_then(|()| unsure.iter().try_for_each(hold))
+                self.keep(&id, &owed).and_then(|()| held.iter().try_for_each(hold))
             };
             if let Err(error) = kept {
                 eprintln!("nexus-workbench: {id}: {error}");

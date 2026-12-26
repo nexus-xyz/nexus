@@ -38,6 +38,8 @@ struct Given {
     worked: bool,
     /// It waits for the person, and is not with the agent.
     kept: bool,
+    /// A start after the stop kept it: the agent was given it before.
+    given_before: bool,
 }
 
 /// What began a turn.
@@ -97,6 +99,9 @@ pub(crate) struct Untaken {
     pub(crate) opener: Option<i64>,
     /// The agent wrote nothing of the conversation, so it cannot open it again: it starts as a new one.
     pub(crate) unwritten: bool,
+    /// Nobody can tell about [`Self::opener`]: it waits, and the turn does not go on by itself. An earlier start may have
+    /// kept it already.
+    pub(crate) stays: bool,
 }
 
 /// Work of the agent, by the log.
@@ -140,6 +145,7 @@ fn cut_turn(events: &[StoredEvent]) -> Option<CutTurn> {
                     read: false,
                     worked: false,
                     kept: false,
+                    given_before: false,
                 });
                 if open.is_none() {
                     opener = Opener::Message(stored.seq);
@@ -153,7 +159,11 @@ fn cut_turn(events: &[StoredEvent]) -> Option<CutTurn> {
             }
             WbEvent::QueueNoticeHold { seq, held } => {
                 if let Some(message) = find(&mut given, *seq) {
-                    (message.kept, message.read, message.worked, message.at) = (*held, false, false, stored.at);
+                    message.kept = *held;
+                    message.given_before = *held && cut.is_some();
+                    if !message.given_before {
+                        (message.read, message.worked, message.at) = (false, false, stored.at);
+                    }
                 }
                 if !held && open.is_none() {
                     opener = Opener::Message(*seq);
@@ -239,7 +249,7 @@ fn took(message: &Given, started: bool, transcript: &Transcript) -> Took {
         Transcript::Missing if message.read => Took::Unknown,
         _ if message.read => Took::Yes,
         _ if !started => Took::No,
-        Transcript::Missing if named => Took::No,
+        Transcript::Missing => Took::No,
         _ => Took::Unknown,
     }
 }
@@ -271,7 +281,7 @@ fn judge(cut: CutTurn, owed: &[i64], started: bool, transcript: impl FnOnce() ->
     let waits = |message: &Given| message.kept || owed.contains(&message.seq);
     let open: Vec<&Given> = given
         .iter()
-        .filter(|message| !waits(message) && !message.worked)
+        .filter(|message| (!waits(message) || message.given_before) && !message.worked)
         .collect();
     let mut found = Untaken::default();
     let mut missing = false;
@@ -279,7 +289,10 @@ fn judge(cut: CutTurn, owed: &[i64], started: bool, transcript: impl FnOnce() ->
         let transcript = transcript();
         missing = started && transcript == Transcript::Missing;
         for message in open {
-            match took(message, started, &transcript) {
+            let took = took(message, started, &transcript);
+            found.stays |= took == Took::Unknown && turn.opener == Opener::Message(message.seq);
+            match took {
+                _ if waits(message) => {}
                 Took::Yes => {}
                 Took::No => found.lost.push(message.seq),
                 Took::Unknown => found.unsure.push(message.seq),

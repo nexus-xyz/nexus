@@ -78,7 +78,7 @@ fn lost(seqs: &[i64], opener: Option<i64>) -> Untaken {
         lost: seqs.to_vec(),
         unsure: vec![],
         opener,
-        unwritten: false,
+        ..Untaken::default()
     }
 }
 
@@ -88,6 +88,7 @@ fn unsure(seq: i64, opener: Option<i64>) -> Untaken {
         unsure: vec![seq],
         opener,
         unwritten: false,
+        stays: opener.is_some(),
     }
 }
 
@@ -223,6 +224,22 @@ fn a_message_that_waits_already_starts_the_turn() {
     let events = cut(vec![user("Fix it."), start()], Cut::Quit);
     let found = judge(cut_turn(&events).expect("cut"), &[1], true, || panic!("not needed"));
     assert_eq!(found, lost(&[], Some(1)));
+    // An earlier start kept it, and asks the same again: nothing goes by itself when nobody can tell.
+    let kept = |by_agent: Vec<WbEvent>| {
+        let mut events = vec![user("Fix it."), start()];
+        events.extend(by_agent);
+        events.extend([
+            end(TurnStatus::Interrupted),
+            NoticeKind::Cut { by: Cut::Quit }.notice("Nexus closed."),
+            WbEvent::QueueNoticeHold { seq: 1, held: true },
+        ]);
+        let turn = cut_turn(&log(events)).expect("cut");
+        let found = judge(turn, &[1], true, || Transcript::Missing);
+        assert_eq!((&found.lost, &found.unsure), (&vec![], &vec![]), "it is no news");
+        (found.opener, found.stays)
+    };
+    assert_eq!(kept(vec![]), (Some(1), false));
+    assert_eq!(kept(vec![read(1)]), (Some(1), true));
     // The person took it back.
     let mut events: Vec<WbEvent> = events.into_iter().map(|stored| stored.event).collect();
     events.push(WbEvent::QueueCancel { seq: 1 });
