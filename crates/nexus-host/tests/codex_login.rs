@@ -65,7 +65,11 @@ fn gateway() -> (String, Arc<Mutex<Vec<String>>>) {
 fn codex_runs_on_the_login_and_the_caller_sees_only_codex() {
     let dir = tempfile::tempdir().expect("host folder");
     let (gateway, bodies) = gateway();
-    std::fs::write(dir.path().join("cloud.json"), r#"{"machineId":"bx_1"}"#).expect("cloud.json");
+    std::fs::write(
+        dir.path().join("cloud.json"),
+        r#"{"machineId":"bx_1","planLogin":true}"#,
+    )
+    .expect("cloud.json");
     nexus_client::config::write_private(
         &dir.path().join(nexus_credentials::machine_key::CREDENTIALS_FILE),
         json!({ "gateway": gateway, "token": "nx_test", "label": "bx_1" })

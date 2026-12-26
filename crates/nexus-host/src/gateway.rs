@@ -2658,26 +2658,6 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("nh-cloud-plan-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let _ = std::fs::write(dir.join("cloud.json"), r#"{"machineId":"bx_1"}"#);
-        // The machine asks with its own key which login its session names; this server says that it names none.
-        nexus_client::install_tls();
-        let server = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-        let key = json!({
-            "gateway": format!("http://{}", server.local_addr().expect("address")),
-            "token": "nx_test",
-            "label": "bx_1",
-        });
-        nexus_client::config::write_private(
-            &dir.join(nexus_credentials::machine_key::CREDENTIALS_FILE),
-            key.to_string().as_bytes(),
-        )
-        .expect("the machine's key");
-        std::thread::spawn(move || {
-            use std::io::{Read as _, Write as _};
-            for mut stream in server.incoming().flatten() {
-                let _ = stream.read(&mut [0; 16 * 1024]);
-                let _ = stream.write_all(b"HTTP/1.1 404 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}");
-            }
-        });
         let credentials = crate::files::Credentials {
             gateway: "https://gateway.invalid".into(),
             token: "nx_test".into(),
