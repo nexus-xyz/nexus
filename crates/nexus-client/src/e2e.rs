@@ -78,6 +78,10 @@ pub const PASSKEY_SALT: &str = "nexus-passkey-v1";
 pub const PASSKEY_PRF_LABEL: &str = "nexus-passkey-prf-v1";
 /// The first field of HPKE's `info` when an approver seals its trusted list to the device it approves.
 pub const HANDOVER_LABEL: &str = "nexus-device-handover-v1";
+/// The HPKE info label of a plan login that an app seals for a cloud machine.
+pub const PLAN_LOGIN_LABEL: &str = "nexus-plan-login-v1";
+/// The longest plan login that a machine opens, in bytes.
+pub const MAX_PLAN_LOGIN: usize = 4_096;
 /// The longest handover payload a device seals: its sealed form fits Gateway's 65,536 base64url characters.
 pub const MAX_HANDOVER_PAYLOAD: usize = 48_000;
 /// A recovery code's random bytes: 128 bits.
@@ -935,6 +939,59 @@ impl OpenedHandover {
         handover_message(&self.device_id, &self.approver_id, &self.payload)
             .is_ok_and(|message| verify(signing_key, &message, &self.signature))
     }
+}
+
+/// The key a cloud machine makes for one run of its host, so that a person's own app can hand it their plan's login.
+/// Whoever carries the sealed login, Gateway included, cannot open it. The private half never leaves the host's memory.
+pub struct PlanLoginKey {
+    secret: <Kem as hpke::Kem>::PrivateKey,
+    public: [u8; KEY_LEN],
+}
+
+impl PlanLoginKey {
+    pub fn generate() -> PlanLoginKey {
+        let mut secret = Zeroizing::new([0u8; KEY_LEN]);
+        os_rng().fill_bytes(&mut secret[..]);
+        PlanLoginKey::from_secret_bytes(&secret)
+    }
+
+    fn from_secret_bytes(bytes: &[u8; KEY_LEN]) -> PlanLoginKey {
+        let secret = <Kem as hpke::Kem>::PrivateKey::from_bytes(bytes).expect("any 32 bytes are an X25519 private key");
+        let public = Kem::sk_to_pk(&secret).to_bytes().into();
+        PlanLoginKey { secret, public }
+    }
+
+    /// The X25519 key an app seals to: 32 bytes.
+    pub fn public(&self) -> [u8; KEY_LEN] {
+        self.public
+    }
+
+    /// Opens a login sealed to this key for `machine_id` ([`seal_plan_login`]).
+    pub fn open(&self, machine_id: &str, sealed: &[u8]) -> Result<Zeroizing<Vec<u8>>, E2eError> {
+        if sealed.len() <= KEY_LEN + TAG_LEN || sealed.len() > KEY_LEN + MAX_PLAN_LOGIN + TAG_LEN {
+            return Err(E2eError::Open);
+        }
+        let (enc, ciphertext) = sealed.split_at(KEY_LEN);
+        let enc = <Kem as hpke::Kem>::EncappedKey::from_bytes(enc).map_err(|_| E2eError::Open)?;
+        let info = plan_login_info(machine_id);
+        hpke::single_shot_open::<LockAead, Kdf, Kem>(&OpModeR::Base, &self.secret, &enc, &info, ciphertext, &[])
+            .map(Zeroizing::new)
+            .map_err(|_| E2eError::Open)
+    }
+}
+
+/// The HPKE `info` of a plan login: [`PLAN_LOGIN_LABEL`] and the machine's id, length-prefixed.
+fn plan_login_info(machine_id: &str) -> Vec<u8> {
+    length_prefixed(&[PLAN_LOGIN_LABEL.as_bytes(), machine_id.as_bytes()])
+}
+
+/// Seals `login` to `machine_id`'s key ([`PlanLoginKey`]; HPKE base mode, an empty associated data):
+/// `enc (32) || ciphertext || tag (16)`.
+pub fn seal_plan_login(machine_id: &str, key: &[u8; KEY_LEN], login: &[u8]) -> Result<Vec<u8>, E2eError> {
+    if login.is_empty() || login.len() > MAX_PLAN_LOGIN {
+        return Err(E2eError::Seal);
+    }
+    seal_bytes(&plan_login_info(machine_id), login, key, &mut os_rng())
 }
 
 /// Gateway's `keyVersion` for `epoch`: Gateway counts from 1, the epoch from 0.

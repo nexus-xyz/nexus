@@ -394,6 +394,16 @@ pub trait Host: Send + Sync + 'static {
     fn opencode_config_roots(&self, env: &std::collections::HashMap<String, String>) -> opencode_config::Roots {
         opencode_config::Roots::installed(env)
     }
+    /// Whether this host signs the agent of `spawn` in itself, on the person's own plan. The machine then has no
+    /// sign-in of its own for the payer check to read.
+    fn signs_in(&self, _spawn: &Spawn) -> bool {
+        false
+    }
+    /// What a session says when its turn ended with `error` because the maker refused the plan login Nexus gave this
+    /// run. None, the default: the run is on no such login, or the error says something else.
+    fn plan_login_refused(&self, _thread_id: &str, _error: &str) -> Option<String> {
+        None
+    }
     /// Whether this host may poll live plan usage in open sessions.
     fn allows_live_plan_usage(&self) -> bool {
         false
@@ -3659,25 +3669,6 @@ impl Workbench {
         (summary.provider.is_none() && summary.via == Via::Subscription)
             .then(|| harness::harness(summary.agent).accounts())
             .flatten()
-    }
-
-    /// A plan session's turn error, with the agent's "Not logged in" ([`rotate::reads_signed_out`]) said as what to
-    /// do: which account is signed out and where to sign it in again. Other errors, and other sessions, keep theirs.
-    fn signed_out_error(&self, thread_id: &str, error: Option<String>) -> Option<String> {
-        let text = error?;
-        if !rotate::reads_signed_out(&text) {
-            return Some(text);
-        }
-        let Ok(record) = self.record(thread_id) else {
-            return Some(text);
-        };
-        if Self::plan_accounts(&record.summary).is_none() {
-            return Some(text);
-        }
-        Some(
-            self.rotation_of(record.summary.agent)
-                .map_or(text, |rotation| rotation.signed_out(&record.summary.account)),
-        )
     }
 
     /// The rotation state of a plan session that can move between turns.
@@ -7369,6 +7360,11 @@ impl Workbench {
             behavior.refuse_request(request)
         } else if local_run.is_some() && launch.session_mcp.nexus_off.is_none() {
             agent_launch::check_local_subscription(agent, required_payer, &launch.spawn).await
+        } else if self.inner.host.signs_in(&launch.spawn) {
+            match required_payer {
+                None | Some(computer::BillingPayer::Plan) => Ok(()),
+                Some(_) => Err("This session's selected payer no longer matches its route.".into()),
+            }
         } else {
             computer::settings::check_spawn_payer(
                 required_payer,

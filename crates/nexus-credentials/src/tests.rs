@@ -136,6 +136,7 @@ fn guide_matches_the_catalogue() {
         let custody = match definition.custody() {
             Custody::Minted => "minted".into(),
             Custody::DeviceOnly { keychain_account } => format!("device keychain `{keychain_account}`"),
+            Custody::Nexus => "Nexus, sealed for its person".into(),
         };
         let lifetime = match definition.lifetime() {
             Lifetime::UntilRevoked => "until revoked".into(),

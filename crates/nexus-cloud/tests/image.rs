@@ -98,7 +98,14 @@ fn host_answers(home: &Path) {
     std::fs::create_dir_all(&run).unwrap_or_else(|e| panic!("{e}"));
     let _ = std::fs::remove_file(run.join("git.sock"));
     let listener = std::os::unix::net::UnixListener::bind(run.join("git.sock")).unwrap_or_else(|e| panic!("{e}"));
-    std::thread::spawn(move || while listener.accept().is_ok() {});
+    std::thread::spawn(move || {
+        use std::io::{Read as _, Write as _};
+        while let Ok((mut push, _)) = listener.accept() {
+            // As the host: it takes the token whole, then says that it knows it.
+            let _ = push.read_to_end(&mut Vec::new());
+            let _ = push.write_all(&[1]);
+        }
+    });
 }
 
 /// The nexus-host the build installs: a script that says its version, gzipped as the release file is.
@@ -438,6 +445,58 @@ async fn an_image_whose_host_does_not_answer_never_becomes_the_one_new_machines_
     assert_eq!(ids.len(), 4, "every machine is deleted, also after a failed check");
     assert!(ids.iter().all(|id| fake.state(id).is_none()));
     assert!(!said.contains("boat_fake"), "the key is in the log");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_check_can_put_the_machine_to_sleep_and_watch_it_wake_and_still_deletes_it() {
+    let dir = Scratch::new("image-sleep");
+    let (fake, _home) = boat(dir.path()).await;
+    let host = host_file(dir.path());
+    let built = build(&fake, &host, "0.1.0-internal.1").await;
+    assert!(built.status.success(), "{}", text(&built));
+    let output = nexus_workbench::process::async_command("sh")
+        .arg(script_path().with_file_name("cloud-image-check.sh"))
+        .env("BOAT_API_KEY", "boat_fake")
+        .env("BOAT_API_BASE", fake.url())
+        .env("CHECK_IMAGE", "nexus-cloud")
+        .env("CHECK_WAKES", "1")
+        .env("CHECK_ASLEEP_S", "1")
+        .env("CHECK_SECONDS", "3")
+        .env("CHECK_EVERY_S", "0.1")
+        .env("CHECK_GRACE_S", "2")
+        .env("CLOUD_IMAGE_POLL_S", "0.2")
+        .output()
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    let said = text(&output);
+    assert!(output.status.success(), "{said}");
+    for step in ["before sleep 1", "right after wake 1", "kept through the sleep"] {
+        assert!(said.contains(step), "{step}: {said}");
+    }
+    // One per watch: what was open before, and what a new process sees of it.
+    for (line, times) in [
+        ("saw the stop file after", 2),
+        ("sees the other side's new rows: yes", 2),
+        ("the other side's lock kept it out", 2),
+        ("typed: git 0", 2),
+        ("times answers", 2),
+        ("opened again, both.sqlite3: ok", 2),
+        ("LOCKS NOT SHARED", 0),
+        ("FAILED", 0),
+    ] {
+        assert_eq!(said.matches(line).count(), times, "{line}: {said}");
+    }
+    let calls = fake.calls();
+    let stops = calls.iter().filter(|c| c.path.ends_with("/stop")).count();
+    let wakes = calls.iter().filter(|c| c.path.ends_with("/resume")).count();
+    assert_eq!(
+        (stops, wakes),
+        (2, 1),
+        "the builder's stop, then the machine's stop and wake"
+    );
+    let ids = builders(&fake);
+    assert_eq!(ids.len(), 3, "the builder, the build's check and this machine");
+    assert!(ids.iter().all(|id| fake.state(id).is_none()));
 }
 
 #[tokio::test(flavor = "multi_thread")]

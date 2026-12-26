@@ -843,6 +843,20 @@ impl Server {
                     Err(error) => Answer::Error(error),
                 },
             },
+            nexus_workbench::provision::PLAN_KEY_CALL => Reply {
+                id: request.id,
+                answer: match self.plan_host().and_then(|host| host.plan_key()) {
+                    Ok(key) => Answer::Ok(key),
+                    Err(error) => Answer::Error(error),
+                },
+            },
+            nexus_workbench::provision::PLAN_LOGIN_CALL => Reply {
+                id: request.id,
+                answer: match self.plan_host().and_then(|host| host.take_plan_login(&request.args)) {
+                    Ok(()) => Answer::Ok(Value::Null),
+                    Err(error) => Answer::Error(error),
+                },
+            },
             nexus_workbench::provision::MEMORY_CALL => Reply {
                 id: request.id,
                 answer: match self.memory_copy(request.args).await {
@@ -946,6 +960,14 @@ impl Server {
                 (None, None) => Err("Name a session or a project.".into()),
             })
             .await
+    }
+
+    /// The host that takes a plan login from its person's app ([`crate::plan_from_app`]): a cloud machine's.
+    fn plan_host(&self) -> Result<&Arc<crate::gateway::HeadlessHost>, String> {
+        self.tools_host
+            .as_ref()
+            .filter(|_| self.provision.is_some())
+            .ok_or_else(|| "This Nexus host takes no plan sign-in.".into())
     }
 
     /// `host_provision`: a cloud machine's setup from the app ([`crate::provision`]), off the async threads.
