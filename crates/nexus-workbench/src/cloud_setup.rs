@@ -615,6 +615,14 @@ impl Setup {
         inner.path = Some(path.to_path_buf());
         inner.cloned = true;
         inner.handed_over = true;
+        // Only what is there: one that was left out has a saved folder and no clone.
+        let mut there: Vec<PathBuf> = Vec::new();
+        for folder in std::mem::take(&mut inner.sibling_paths) {
+            if folder != path && clone::is_folder(&folder) && !there.contains(&folder) {
+                there.push(folder);
+            }
+        }
+        inner.sibling_paths = there;
         inner.phase = Some(Phase::Setup);
         inner.start.begin(StepKind::Setup, now_ms());
         save(&inner, "setup");
@@ -2268,7 +2276,10 @@ mod tests {
             (setup, start)
         };
         let (first, _) = claimed();
-        first.sibling_at(&api);
+        // Two with one folder, and one that was left out.
+        for folder in [&api, &api, &home.join("left-out")] {
+            first.sibling_at(folder);
+        }
         first.setting_up(&web);
 
         // The host stopped in the middle.

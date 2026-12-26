@@ -664,8 +664,8 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
             "rm -rf .git; chmod 500 .".to_string(),
             beside_without.to_string(),
         ] {
-            let clones = [home.join("cut"), home.join("beside"), home.join("never-cloned")];
-            for clone in &clones[..2] {
+            let clones = [home.join("cut"), home.join("beside")];
+            for clone in &clones {
                 let made = process::command("git")
                     .args(["init", "--quiet"])
                     .arg(clone)
@@ -683,7 +683,7 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
             let taken = take_back_after_cut_setup(&clones, home, path);
             let Ok(TakenBack::SetAside(why)) = taken else {
                 used.push((script, taken));
-                for clone in &clones[..2] {
+                for clone in &clones {
                     remove(clone).unwrap_or_else(|e| panic!("{e}"));
                 }
                 continue;
@@ -696,11 +696,15 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
                 .flatten()
                 .map(|entry| entry.path())
                 .collect();
+            for folder in [&aside, &moved[0]] {
+                let meta = std::fs::symlink_metadata(folder).unwrap_or_else(|e| panic!("{e}"));
+                assert_eq!(meta.permissions().mode() & 0o777, 0o700, "{}", folder.display());
+            }
             assert!(
                 moved.len() == 1 && why.contains(&moved[0].display().to_string()),
                 "{why}"
             );
-            for (clone, name) in clones[..2].iter().zip(["cut", "beside"]) {
+            for (clone, name) in clones.iter().zip(["cut", "beside"]) {
                 assert!(!clone.exists(), "{script}: {name}");
                 let kept = moved[0].join(name);
                 assert_eq!(
@@ -719,5 +723,18 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
             remove(&aside).unwrap_or_else(|e| panic!("{e}"));
         }
         assert!(used.is_empty(), "not moved aside: {used:#?}");
+
+        // One that an earlier try moved, or the script: the others do not go on without it.
+        let clones = [home.join("cut"), home.join("moved")];
+        let made = process::command("git")
+            .args(["init", "--quiet"])
+            .arg(&clones[0])
+            .status()
+            .is_ok_and(|status| status.success());
+        assert!(made, "git init");
+        cut_off(home, &clones[0], path, "true");
+        let taken = take_back_after_cut_setup(&clones, home, path);
+        assert!(matches!(taken, Ok(TakenBack::SetAside(_))), "{taken:?}");
+        assert!(!clones[0].exists());
     }
 }

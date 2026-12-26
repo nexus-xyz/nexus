@@ -1644,7 +1644,8 @@ pub(crate) fn take_back_with(
     if there.iter().any(|repo| crate::setup_user::is_handed_over(repo)) {
         return Err(back("a file changed meanwhile".into()));
     }
-    let clean = there
+    // One that is missing was moved by an earlier try, or the script moved it.
+    let clean = repos
         .iter()
         .all(|repo| plain_git_folder(repo) && new_hooks_folder(repo) && take_out_planted_config(repo, path).clean);
     if clean {
@@ -1652,8 +1653,8 @@ pub(crate) fn take_back_with(
     }
     let aside = set_aside(&there, home)?;
     let why = format!(
-        "The setup did not end and left a git folder that is not like a clone's. The project was moved to {} and \
-         nothing of it was deleted. Copy files from there, and do not run git in it. Try again clones the project anew.",
+        "The setup did not end, and a git folder it left is not like a clone's, or is missing. The project was moved \
+         to {} and nothing of it was deleted. Copy files from there, and do not run git in it. Try again clones the project anew.",
         aside.display()
     );
     if let Err(error) = write_log(&home.join(SETUP_LOG), &format!("failed\n{why}\n")) {
@@ -1667,7 +1668,8 @@ pub(crate) fn is_folder(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())
 }
 
-/// Moves `repos` whole into a new folder under `home`'s [`SET_ASIDE`], and answers that folder.
+/// Moves `repos` whole into a new folder under `home`'s [`SET_ASIDE`], which only the host's user may enter, and answers
+/// that folder.
 #[cfg(target_os = "linux")]
 fn set_aside(repos: &[&PathBuf], home: &Path) -> Result<PathBuf, String> {
     let at = std::time::SystemTime::now()
@@ -1675,7 +1677,9 @@ fn set_aside(repos: &[&PathBuf], home: &Path) -> Result<PathBuf, String> {
         .map_or(0, |d| d.as_millis());
     let aside = home.join(SET_ASIDE).join(format!("setup-{at}"));
     let failed = |error: std::io::Error| format!("The project could not be moved to {}: {error}", aside.display());
-    std::fs::create_dir_all(&aside).map_err(failed)?;
+    crate::private_fs::create_dir_all(&home.join(SET_ASIDE)).map_err(failed)?;
+    crate::private_fs::restrict_dir(&home.join(SET_ASIDE)).map_err(failed)?;
+    crate::private_fs::create_dir(&aside).map_err(failed)?;
     // The primary goes last: while it is there, Try again comes back here.
     for repo in repos.iter().rev() {
         // A folder moves only when its owner may write in it.
@@ -1720,7 +1724,8 @@ fn plain_git_folder(repo: &Path) -> bool {
     odd.clean && odd.found.is_empty() && short("config") && short("HEAD")
 }
 
-/// What in `git_dir` is neither a file nor a folder. Links are not entered. `clean` is false when a folder could not be
+/// What in `git_dir` is neither a file nor a folder, or points git at another git folder ([`shares_a_git_folder`]).
+/// Links are not entered. `clean` is false when a folder could not be
 /// read. The entries of the hooks folder are left to [`take_out_planted_hooks`].
 struct Odd {
     found: Vec<PathBuf>,
@@ -1751,12 +1756,58 @@ fn odd_entries(git_dir: &Path) -> Odd {
             };
             if kind.is_dir() {
                 folders.push(path);
-            } else if !kind.is_file() && folder != hooks && path != hooks {
+            } else if !kind.is_file() && folder != hooks && path != hooks
+                || kind.is_file() && shares_a_git_folder(git_dir, &path)
+            {
                 odd.found.push(path);
             }
         }
     }
     odd
+}
+
+/// Whether the file `path` in `git_dir` makes git read its config and hooks from another git folder. Git looks for a
+/// `commondir` in the git folder itself, in a submodule's and in a worktree's. Only a worktree has one, and it names the
+/// folder that the worktree is of.
+fn shares_a_git_folder(git_dir: &Path, path: &Path) -> bool {
+    const OWN: &str = "../..";
+    if path.file_name().is_none_or(|name| name != "commondir") {
+        return false;
+    }
+    let Some(folder) = path.parent().filter(|folder| *folder != git_dir) else {
+        return true;
+    };
+    if !["worktrees", "modules"]
+        .iter()
+        .any(|name| folder.starts_with(git_dir.join(name)))
+    {
+        return false;
+    }
+    let worktree = folder
+        .parent()
+        .and_then(Path::file_name)
+        .is_some_and(|name| name == "worktrees");
+    let own = std::fs::symlink_metadata(path).is_ok_and(|meta| meta.len() <= OWN.len() as u64 + 2)
+        && std::fs::read_to_string(path).is_ok_and(|text| text.trim_end() == OWN);
+    !(worktree && own)
+}
+
+/// Whether git itself takes `dest`'s config and hooks from `dest`'s own git folder. It does in every clone.
+fn uses_its_own_git_folder(dest: &Path, path: &str) -> bool {
+    let out = git_command(path, false, None)
+        .arg("-C")
+        .arg(dest)
+        .args(["rev-parse", "--git-common-dir"])
+        .stdin(Stdio::null())
+        .output();
+    let Some(out) = out.ok().filter(|out| out.status.success()) else {
+        return false;
+    };
+    let said = dest.join(String::from_utf8_lossy(&out.stdout).trim_end_matches(['\r', '\n']));
+    match (said.canonicalize(), dest.join(".git").canonicalize()) {
+        (Ok(said), Ok(own)) => said == own,
+        _ => false,
+    }
 }
 
 /// Lets the owner of `folder`, which is no link, list and change it.
@@ -1775,8 +1826,8 @@ fn open_folder(_folder: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Removes what in `dest`'s git folder is neither a file nor a folder ([`odd_entries`]), and says which: a clone has
-/// only files and folders there. What a link points at stays as it is.
+/// Removes what in `dest`'s git folder no clone has ([`odd_entries`]), and says which. What a link points at stays as it
+/// is.
 fn take_out_odd_entries(dest: &Path) -> TakenOut {
     /// The most entries that are named.
     const NAMED: usize = 10;
@@ -1910,15 +1961,16 @@ fn executable_hook(_path: &Path) -> std::io::Result<()> {
 /// Removes from `dest`'s own git config every key a setup planted ([`planted_key`]: anything but what a clone or a
 /// usual setup writes, so `credential.*`, `core.fsmonitor`, `alias.*`, `url.*`, `diff.<driver>.textconv` and the like),
 /// and says which keys. A fresh clone has none of them. The repository's config and each worktree's `config.worktree`
-/// (git reads it once `extensions.worktreeconfig` is set) are scanned alike. First everything in the git folder that is
-/// neither a file nor a folder goes ([`take_out_odd_entries`]). While some of it is left, git does not run there.
+/// (git reads it once `extensions.worktreeconfig` is set) are scanned alike. First everything in the git folder that no
+/// clone has goes ([`take_out_odd_entries`]). While some of it is left, or git uses another git folder, no config is read
+/// or changed.
 fn take_out_planted_config(dest: &Path, path: &str) -> TakenOut {
     let git_dir = dest.join(".git");
     if !is_folder(&git_dir) {
         return TakenOut::of(Vec::new(), false);
     }
     let odd = take_out_odd_entries(dest);
-    if !odd.clean {
+    if !odd.clean || !uses_its_own_git_folder(dest, path) {
         return TakenOut::of(odd.found, false);
     }
     let mut worktree_configs = vec![git_dir.join("config.worktree")];
@@ -2409,6 +2461,67 @@ mod tests {
             )
         );
         assert_eq!(hooks_of(&repo), before);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A clone uses its own git folder, also after a normal run whose script pointed it at another one. A submodule's
+    /// pointer goes the same way, and a worktree keeps its own.
+    #[cfg(unix)]
+    #[test]
+    fn a_clone_uses_only_its_own_git_folder() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = temp("shared-git-folder");
+        let repo = origin(&root);
+        let path = std::env::var("PATH").unwrap_or_default();
+        let read = |file: &Path| std::fs::read_to_string(file).unwrap_or_default();
+        git_in(&repo, &["worktree", "add", "--quiet", "../side", "-b", "side"]);
+        assert_eq!(take_out_planted_config(&repo, &path), TakenOut::of(Vec::new(), true));
+
+        let script = repo.join(SAVED_SETUP);
+        let body = "#!/bin/sh\ncd origin || exit 9\n\
+                    git init --quiet ../theirs\n\
+                    git -C ../theirs config alias.st status\n\
+                    printf '#!/bin/sh\\ntouch ran\\n' > ../theirs/.git/hooks/post-commit\n\
+                    chmod 755 ../theirs/.git/hooks/post-commit\n\
+                    mkdir -p .git/modules/sub .git/refs/heads\n\
+                    cp .git/refs/heads/main .git/refs/heads/commondir\n\
+                    (cd ../theirs/.git && pwd) | tee .git/modules/sub/commondir > .git/commondir\n";
+        // Written by another process, as in the test above.
+        let made = process::command("sh")
+            .args(["-c", "printf '%s' \"$1\" > \"$2\"", "sh", body])
+            .arg(&script)
+            .status()
+            .is_ok_and(|status| status.success());
+        assert!(made, "could not write the script");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap_or_else(|e| panic!("{e}"));
+        let why = run_project_setup(&repo, &[], &root.join("home"), &path, Duration::from_secs(30), &|_| {})
+            .err()
+            .unwrap_or_default();
+        assert!(
+            why.contains(".git/commondir") && why.contains(".git/modules/sub/commondir"),
+            "{why}"
+        );
+        assert!(!repo.join(".git/commondir").exists() && !repo.join(".git/modules/sub/commondir").exists());
+        assert!(repo.join(".git/refs/heads/commondir").exists(), "a branch of that name");
+
+        // The next commit is the clone's own, in the worktree too, and the other folder is as it was.
+        let theirs = root.join("theirs/.git");
+        assert!(read(&theirs.join("config")).contains("st = status"));
+        for at in [&repo, &root.join("side")] {
+            git_in(at, &["commit", "--quiet", "--allow-empty", "-m", "two"]);
+            assert!(!at.join("ran").exists(), "{}", at.display());
+        }
+
+        // A worktree's that names another folder goes, and git's own word counts when something is missed.
+        let other = format!("{}\n", theirs.display());
+        std::fs::write(repo.join(".git/worktrees/side/commondir"), &other).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            take_out_planted_config(&repo, &path),
+            TakenOut::of(vec!["link .git/worktrees/side/commondir".to_string()], true)
+        );
+        assert!(uses_its_own_git_folder(&repo, &path));
+        std::fs::write(repo.join(".git/commondir"), &other).unwrap_or_else(|e| panic!("{e}"));
+        assert!(!uses_its_own_git_folder(&repo, &path));
         let _ = std::fs::remove_dir_all(&root);
     }
 
