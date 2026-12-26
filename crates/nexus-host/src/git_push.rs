@@ -544,10 +544,10 @@ fn unregistered(error: &std::io::Error) -> String {
     let why = match error.kind() {
         // A cloud machine's home folder replaced under the host leaves its socket in the old folder.
         ErrorKind::NotFound => {
-            "its socket is missing. The home folder may have been replaced while the host ran. Restart the host"
+            "its socket is missing. The home folder may have been replaced while the host ran. Try again in a minute"
                 .to_string()
         }
-        ErrorKind::ConnectionRefused => "nothing listens on its socket. Restart the host".to_string(),
+        ErrorKind::ConnectionRefused => "nothing listens on its socket. Try again in a minute".to_string(),
         ErrorKind::TimedOut => "it did not answer in time. Try again".to_string(),
         ErrorKind::UnexpectedEof => "it closed the connection without taking the credential".to_string(),
         _ => error.to_string(),
@@ -857,7 +857,7 @@ mod tests {
         let paths = machine(&url, "unregistered");
         paths.create().expect("live run folder");
         let missing = credential_reply(&paths, "acme/web").await.expect_err("no socket");
-        assert!(missing.contains("its socket is missing"), "{missing}");
+        assert!(missing.contains("its socket is missing") && missing.contains("Try again in a minute"), "{missing}");
 
         // A host that was killed leaves a socket nobody listens on.
         drop(std::os::unix::net::UnixListener::bind(paths.run().join("git.sock")).expect("bind"));
