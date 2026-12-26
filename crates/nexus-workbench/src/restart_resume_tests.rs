@@ -331,4 +331,3 @@ fn a_resume_says_what_restarted() {
     let quit = machine.resumed(1).work(1).cut(0, Cut::Quit);
     assert_eq!(after(&quit), Resumed::Restart);
 }
-
