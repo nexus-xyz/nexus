@@ -16,6 +16,7 @@ use nexus_client::bots::BotRunStatus;
 use nexus_desktop_services::gateway_call::Verb;
 use nexus_desktop_services::wakeups;
 
+use super::chat_pages::{Older, merge};
 use super::{Bots, BotsEvent, Call, Load, WriteState};
 
 /// How long the chat waits before it reads a live session again.
@@ -31,8 +32,9 @@ pub const MESSAGE_MAX: usize = 4_000;
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Chat {
     pub session: BotSession,
-    /// Newest first, as Gateway answers.
+    /// Newest first, as Gateway answers, then the older pages the chat asked for.
     pub cards: Vec<RunCard>,
+    pub older: Older,
 }
 
 impl Chat {
@@ -120,6 +122,7 @@ impl Bots {
                                 let detail = bot_sessions::read_detail(&value);
                                 Chat {
                                     session: newer(session, detail.session),
+                                    older: Older::of(&detail.runs),
                                     cards: detail.runs,
                                 }
                             })
@@ -212,7 +215,9 @@ impl Bots {
             let was_live = chat.live();
             // The session says which conversation the turns are in: Start fresh changes it.
             chat.session = newer(std::mem::take(&mut chat.session), detail.session);
-            chat.cards = detail.runs;
+            // The session answers its newest runs: the older ones the chat holds stay.
+            chat.cards = merge(&chat.cards, detail.runs);
+            chat.older.failed = false;
             let ended = was_live && !chat.live();
             if ended {
                 this.load_runs(&key, cx);

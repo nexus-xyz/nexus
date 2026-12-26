@@ -116,6 +116,68 @@ fn an_answer_that_also_went_to_slack_says_where(cx: &mut TestAppContext) {
     );
 }
 
+/// A person's message `n` of the conversation's `generation`, done.
+fn message_card(n: usize, generation: u32) -> Value {
+    let turn = json!({ "kind": "message", "generation": generation, "state": "done" });
+    let at = format!("{:02}:{:02}", n / 60, n % 60);
+    let mut card = turn_card(&format!("brun_{n:03}"), "done", &at, turn, json!([]));
+    card["message"] = json!(format!("message {n}"));
+    card
+}
+
+#[gpui_kit::test]
+fn a_new_generation_opens_under_a_new_conversation_divider(cx: &mut TestAppContext) {
+    let cards = vec![message_card(3, 2), message_card(2, 1), message_card(1, 1)];
+    let (_, _, cx) = conversation(cx, cards);
+    let divider = cx
+        .debug_bounds("bot-new-conversation")
+        .expect("a divider where the generation changes");
+    assert!(divider.size.height > gpui_kit::px(0.));
+}
+
+#[gpui_kit::test]
+fn scrolling_to_the_top_loads_older_runs_and_keeps_the_view_in_place(cx: &mut TestAppContext) {
+    // The session answers its newest 50 runs; 10 older ones wait in the runs list.
+    let cards: Vec<Value> = (11..=60).rev().map(|n| message_card(n, 1)).collect();
+    let (page, gateway, cx) = conversation(cx, cards);
+    let older: Vec<Value> = (1..=10).rev().map(|n| message_card(n, 1)).collect();
+    gateway.set(
+        "/v1/bots/bot_a/runs?limit=50&before=brun_011",
+        json!({ "runs": older, "nextBefore": null }),
+    );
+    let top = |page: &Entity<BotPage>, cx: &mut VisualTestContext| {
+        page.read_with(cx, |page, _| page.transcript.list().list.logical_scroll_top().item_ix)
+    };
+    assert!(top(&page, cx) > 0, "the chat opens at its newest run");
+    let held = |page: &Entity<BotPage>, cx: &mut VisualTestContext| {
+        page.read_with(cx, |page, cx| {
+            page.bots
+                .read(cx)
+                .chat("bot_a")
+                .ready()
+                .map_or(0, |chat| chat.cards.len())
+        })
+    };
+    let column = cx.debug_bounds("bot-chat-column").expect("the chat");
+    for _ in 0..40 {
+        if held(&page, cx) > 50 {
+            break;
+        }
+        cx.simulate_event(gpui_kit::ScrollEvent {
+            position: column.center(),
+            delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(800.))),
+            ..Default::default()
+        });
+        draw(cx);
+    }
+    assert_eq!(held(&page, cx), 60, "the older runs joined the chat");
+    draw(cx);
+    assert!(
+        top(&page, cx) > 0,
+        "the rows that came in sit above the view, which stays where the person was"
+    );
+}
+
 #[gpui_kit::test]
 fn skip_on_a_waiting_event_asks_gateway_to_skip_its_group(cx: &mut TestAppContext) {
     let waiting = json!({ "kind": "event", "generation": 1, "state": "queued", "group": "trg_1",

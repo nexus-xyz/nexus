@@ -55,6 +55,7 @@ impl BotPage {
             Head::Event(event) => self.event_row(event, p, cx),
             Head::Fold(fold) => self.fold_row(fold, p, cx),
             Head::Worker(worker) => self.worker_card(worker, p, cx),
+            Head::Divider(run) => new_conversation(run, p),
         }
     }
 
@@ -391,6 +392,24 @@ fn payload(rows: &[(String, String)], p: Palette) -> AnyElement {
                         .child(value.clone()),
                 )
         }))
+        .into_any_element()
+}
+
+/// The divider over the first turn of a new conversation (Start fresh, another agent, a lost machine, a long idle),
+/// drawn as the session's notices are.
+fn new_conversation(run: &str, p: Palette) -> AnyElement {
+    let mut hasher = std::hash::DefaultHasher::new();
+    std::hash::Hash::hash(run, &mut hasher);
+    let key = std::hash::Hasher::finish(&hasher) as usize;
+    div()
+        .debug_selector(|| "bot-new-conversation".into())
+        .w_full()
+        .py(px(8.))
+        .child(nexus_desktop_composer::transcript_lines::notice_row(
+            key,
+            tr("New conversation").to_string(),
+            p,
+        ))
         .into_any_element()
 }
 

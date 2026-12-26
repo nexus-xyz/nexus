@@ -58,6 +58,8 @@ pub(super) struct BotChat {
     pub(super) folds: HashSet<String>,
     /// The events whose payload the person opened, by run.
     pub(super) payloads: HashSet<String>,
+    /// The number of the first row, which draws with room above it.
+    first: Option<i64>,
 }
 
 /// "Show this run" on a run's foot (design board M1).
@@ -151,6 +153,10 @@ impl TranscriptHost for BotPage {
         self.transcript.agent.unwrap_or(SessionAgent::Claude)
     }
 
+    fn key(&self, ix: usize) -> i64 {
+        self.transcript.chat.key(ix)
+    }
+
     fn running(&self, ix: usize) -> bool {
         self.transcript.chat.segment(ix).is_some_and(|segment| segment.live)
     }
@@ -190,8 +196,7 @@ impl BotPage {
     pub(super) fn standing(&self, card: &RunCard, cx: &App) -> Option<Standing> {
         let bots = self.bots.read(cx);
         let chat = bots.chat(&self.id).ready()?;
-        let read = matches!(bots.run_log(&card.run.id), RunLog::Read(read) if !read.events.is_empty());
-        let standing = stand(bots.bot(&self.id)?, card, &chat.cards, read, now_ms());
+        let standing = stand(bots.bot(&self.id)?, card, &chat.cards, self.read(card, cx), now_ms());
         let conversation = chat
             .session
             .conversation
@@ -200,13 +205,21 @@ impl BotPage {
         Some(in_conversation(standing, card, conversation))
     }
 
+    /// Whether what `card`'s run did shows in the chat: its own session's steps, or its turn's part of the conversation.
+    /// Its outcome line would then say the answer twice.
+    fn read(&self, card: &RunCard, cx: &App) -> bool {
+        let bots = self.bots.read(cx);
+        matches!(bots.run_log(&card.run.id), RunLog::Read(read) if !read.events.is_empty())
+            || !bots.turn_events(&self.id, &card.run.id).is_empty()
+    }
+
     /// Bring the chat's blocks, text views and list up to date with the cards and what was read of each run.
     pub(super) fn sync_transcript(&mut self, palette: Palette, cx: &mut Context<Self>) {
         let bots = self.bots.read(cx);
-        let cards = bots
+        let (cards, older) = bots
             .chat(&self.id)
             .ready()
-            .map(|chat| chat.cards.clone())
+            .map(|chat| (chat.cards.clone(), chat.older.count))
             .unwrap_or_default();
         let agent = bots.bot(&self.id).and_then(|bot| SessionAgent::parse(&bot.agent));
         let shown = |card: &RunCard| {
@@ -217,6 +230,7 @@ impl BotPage {
         let fresh = conv_blocks::blocks(
             bots.is_conversation(&self.id),
             &cards,
+            older,
             shown,
             |run| bots.run_log(run),
             |card| bots.turn_events(&self.id, &card.run.id),
@@ -255,6 +269,37 @@ impl BotPage {
             hasher.finish()
         };
         transcript::sync(self, palette, tail, cx);
+        self.measure_old_first();
+        self.load_older_at_top(cx);
+    }
+
+    /// Older runs came in above the first row: it loses the room above it, so the list measures it again.
+    fn measure_old_first(&mut self) {
+        let chat = &mut self.transcript;
+        let first = (!chat.chat.blocks.is_empty()).then(|| chat.chat.key(0));
+        if first == chat.first {
+            return;
+        }
+        let old = std::mem::replace(&mut chat.first, first);
+        if let Some(ix) = old.and_then(|old| (0..chat.chat.blocks.len()).find(|&ix| chat.chat.key(ix) == old)) {
+            chat.list.list.remeasure_items(ix..ix + 1);
+        }
+    }
+
+    /// The person reached the chat's first row: ask for the runs before it, when Gateway may hold older ones.
+    fn load_older_at_top(&self, cx: &mut Context<Self>) {
+        let list = &self.transcript.list.list;
+        let laid_out = list.viewport_bounds().size.height > px(0.);
+        let wanted = self
+            .bots
+            .read(cx)
+            .chat(&self.id)
+            .ready()
+            .is_some_and(|chat| chat.older.wanted());
+        if laid_out && wanted && list.logical_scroll_top().item_ix == 0 {
+            let (bots, id) = (self.bots.clone(), self.id.clone());
+            cx.defer(move |cx| bots.update(cx, |bots, cx| bots.load_older(&id, cx)));
+        }
     }
 
     /// One item of the chat's list in the session's column: a block's row with its run's foot under the last, or the
@@ -305,7 +350,7 @@ impl BotPage {
         let cards = &bots.chat(&self.id).ready()?.cards;
         let card = cards.iter().find(|card| card.run.id == *run)?;
         let log = bots.run_log(run);
-        let read = matches!(log, RunLog::Read(read) if !read.events.is_empty());
+        let read = self.read(card, cx);
         // The turn's own row says "Stopped" for a run the person ended.
         let note = match self.standing(card, cx)?.line {
             Line::Note(note) if !log.stopped() => Some(note),
