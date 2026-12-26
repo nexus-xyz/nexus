@@ -113,7 +113,7 @@ pub(crate) fn origin(wb: &Workbench, caller: &str, run: &str) -> Option<Origin> 
     let state = live.state();
     let turn = state.turns.front()?;
     let origin = Origin {
-        scope: record.scope,
+        scope: record.scope.scope().to_owned(),
         run: run.into(),
         turn: turn.id.clone(),
         authority: turn.setup_authority.clone()?,

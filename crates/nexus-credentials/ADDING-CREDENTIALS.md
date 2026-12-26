@@ -33,6 +33,13 @@ Desktop provisions the person's GitHub token through GitHub CLI.
 Agents share the host's OS user, so they can read that login and use it through git.
 A person can set `GH_TOKEN` or `GITHUB_TOKEN` in `agent.env` by hand. Desktop writes only the Claude sign-in there.
 
+A person can connect a ChatGPT login to Nexus once.
+The machine that runs their session asks Nexus for that login at each start of the agent.
+Only Codex gets it: an access token on its input, through `nexus-host codex-login`. Nexus keeps the refresh token.
+
+Nexus keeps no Claude login. The person's own app keeps it, and seals it for the machine that runs their session.
+Only that machine's host can open it. The host holds it in memory, so an app gives it again after each start.
+
 Desktop keeps the person's Gateway sign-in under the keychain service `xyz.nexus.desktop`, one entry per Gateway URL.
 On Linux it stays in the owner-only `vault.json`, unless `NEXUS_DESKTOP_LINUX_KEYRING` is on.
 Then it moves to the Secret Service, and the file is used only when no Secret Service answers.
@@ -96,9 +103,16 @@ On macOS the sign-in stays in the Keychain, where macOS asks the person before a
   - Lifetime: set by Anthropic
   - Terms: [terms](https://code.claude.com/docs/en/legal-and-compliance)
   - Device: keychain `cloud-claude`
+  - Host: memory
   - Host: provisioning request
   - Host: file `~/.nexus/host/agent.env` (0600)
   - Agent: env `CLAUDE_CODE_OAUTH_TOKEN`
+- `plan-login-openai`
+  - Custody: Nexus, sealed for its person
+  - Lifetime: set by OpenAI
+  - Terms: [terms](https://openai.com/policies/row-terms-of-use/)
+  - Host: memory
+  - Agent: memory
 - `host-socket`
   - Custody: minted
   - Lifetime: until the host token is removed
