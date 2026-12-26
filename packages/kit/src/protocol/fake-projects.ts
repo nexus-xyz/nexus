@@ -74,7 +74,7 @@ export class FakeProjects {
   private cloudCloneEnds(id: string, clone: JsonObject): void {
     const { source = "", cloud = "" } = clone;
     if (!this.all.some((kept) => kept.project.id === "pr_website")) {
-      this.all.push({ project: { id: "pr_website", name: source, org: null, git: false, cloud }, pinned: false, archived: false, setup: "" });
+      this.all.push({ project: { id: "pr_website", name: source, org: null, git: false, cloud }, pinned: false, archived: false, setup: "", sharedMemory: "shared" });
     }
     const repositories = (clone.repositories as JsonObject[]).map((repository) => ({ ...repository, state: "done" }));
     this.clones.set(id, { id, source, cloud, repositories, state: "done", project: "pr_website" });
