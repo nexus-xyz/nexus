@@ -150,7 +150,7 @@ pub fn profiles(first: &Path, home: Option<&Path>, accounts: Option<&Path>) -> V
 }
 
 /// Every transcript of conversation `id`: in each profile's project folders, and in Nexus's copies.
-fn found(profiles: &[PathBuf], copies: Option<&Path>, id: &str) -> Vec<PathBuf> {
+pub(crate) fn found(profiles: &[PathBuf], copies: Option<&Path>, id: &str) -> Vec<PathBuf> {
     let file = format!("{id}.jsonl");
     let mut dirs: Vec<PathBuf> = profiles.iter().map(|profile| profile.join("projects")).collect();
     dirs.extend(copies.map(Path::to_path_buf));

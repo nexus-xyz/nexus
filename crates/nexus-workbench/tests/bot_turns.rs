@@ -251,7 +251,9 @@ async fn an_input_cancelled_while_unknown_is_refused_when_it_arrives() {
 async fn a_cut_turn_keeps_its_input_id_when_it_resumes() {
     let (s, workbench) = Setup::new("cut-resume");
     let id = s.owned(&workbench).await;
-    send(&workbench, &id, "slow", false, "m_1").await.expect("send");
+    send(&workbench, &id, "slow subagent", false, "m_1")
+        .await
+        .expect("send");
     wait_for(&s, &id, |rows| of_kind(rows, "turnStart").len() == 2).await;
     tokio::time::sleep(Duration::from_millis(200)).await;
     workbench.shutdown_machine().await;
@@ -315,7 +317,9 @@ async fn a_cut_turn_that_does_not_resume_gets_a_last_end() {
 async fn a_cut_turn_waits_for_its_own_scope_to_resume() {
     let (s, workbench) = Setup::new("cut-scope");
     let id = s.owned(&workbench).await;
-    send(&workbench, &id, "slow", false, "m_1").await.expect("send");
+    send(&workbench, &id, "slow subagent", false, "m_1")
+        .await
+        .expect("send");
     wait_for(&s, &id, |rows| of_kind(rows, "turnStart").len() == 2).await;
     tokio::time::sleep(Duration::from_millis(200)).await;
     workbench.shutdown_machine().await;

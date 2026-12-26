@@ -10,7 +10,7 @@
 //! | The turn ends well | The next one starts. |
 //! | The person stops the turn (Stop, Esc) or the agent | Kept, in order. |
 //! | The turn fails, or the agent is at its usage limit | Kept, in order. |
-//! | The agent's process ends, or Nexus or the computer restarts | Kept, in order. |
+//! | The agent's process ends, or Nexus or the computer restarts | Kept, in order. So is one that the agent was given and never took ([`crate::untaken`]). |
 //! | An agent or a spend cap stops an automatic turn | The next one starts: the person did not stop it. |
 //! | The person sends a new message | It goes first when nothing runs. The kept ones follow it. |
 //! | The person presses Resume, or Send now on one | That one goes first. The others follow it. |
@@ -366,23 +366,10 @@ impl Workbench {
         if self.record(thread_id)?.summary.limited.is_some() {
             return Err(AT_THE_LIMIT.into());
         }
-        let Some(kept) = self.kept(thread_id, None)?.into_iter().find(|kept| kept.seq == seq) else {
-            return Ok(());
-        };
-        let words = self.kept_words().get(&(thread_id.to_owned(), seq)).cloned();
-        let (text, images) = match words {
-            Some(Say::User { text, images }) => (text, images),
-            _ => (kept.text, kept.images),
-        };
         let runtime = tokio::runtime::Handle::try_current().map_err(|_| crate::queue_races::NOT_WAITING.to_string())?;
         let (this, id) = (self.clone(), thread_id.to_owned());
         runtime.spawn_boxed(async move {
-            let context = SendContext {
-                typed_by_person: true,
-                kept: Some(seq),
-                ..SendContext::default()
-            };
-            if let Err(error) = this.send_with(&id, &text, images, None, true, context).await {
+            if let Err(error) = this.give_kept(&id, seq, true).await {
                 eprintln!("nexus-workbench: {id}: message {seq} could not go: {error}");
                 let shown = this.append(
                     &id,
@@ -398,6 +385,26 @@ impl Workbench {
             }
         });
         Ok(())
+    }
+
+    /// Kept message `seq` starts a turn, and the others follow it. `by_person`: they let it go themselves. Nothing when
+    /// it is not kept any more.
+    pub(crate) async fn give_kept(&self, thread_id: &str, seq: i64, by_person: bool) -> Result<()> {
+        let Some(kept) = self.kept(thread_id, None)?.into_iter().find(|kept| kept.seq == seq) else {
+            return Ok(());
+        };
+        let words = self.kept_words().get(&(thread_id.to_owned(), seq)).cloned();
+        let (text, images) = match words {
+            Some(Say::User { text, images }) => (text, images),
+            _ => (kept.text, kept.images),
+        };
+        let context = SendContext {
+            typed_by_person: by_person,
+            goes_on: true,
+            kept: Some(seq),
+            ..SendContext::default()
+        };
+        self.send_with(thread_id, &text, images, None, true, context).await
     }
 
     /// The new words of kept message `seq`. Nothing starts.

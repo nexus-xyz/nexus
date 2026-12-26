@@ -95,12 +95,28 @@ pub fn owner_ended(mark: &str) -> bool {
 /// itself, so processes that left their group can outlive a Desktop crash until a host next starts.
 pub fn end_orphaned_runs_in_background() {
     #[cfg(unix)]
-    std::thread::spawn(|| {
+    let sweep = std::thread::spawn(|| {
         let ended = end_orphaned_runs(LEFTOVER_GRACE);
         if ended > 0 {
             eprintln!("nexus-workbench: ended {ended} process(es) that runs of an ended owner left behind");
         }
     });
+    #[cfg(unix)]
+    {
+        *SWEEP.lock().unwrap_or_else(|p| p.into_inner()) = Some(sweep);
+    }
+}
+
+#[cfg(unix)]
+static SWEEP: std::sync::Mutex<Option<std::thread::JoinHandle<()>>> = std::sync::Mutex::new(None);
+
+/// Waits until [`end_orphaned_runs_in_background`] has ended what it found: after that, no agent of an ended owner reads
+/// or writes any more. Blocks for up to its grace and [`LAST_LOOKS`].
+pub(crate) fn wait_for_sweep() {
+    #[cfg(unix)]
+    if let Some(sweep) = SWEEP.lock().unwrap_or_else(|p| p.into_inner()).take() {
+        let _ = sweep.join();
+    }
 }
 
 /// [`end_orphaned_runs_in_background`] on this thread, with its grace: how many processes it found.
