@@ -1580,7 +1580,7 @@ fn planted_key(key: &str) -> bool {
 }
 
 /// The line in [`SETUP_LOG`] of a setup that ran a second time.
-const BEGAN_AGAIN: &str = "The setup script began again: the Nexus host stopped in the middle of its first run.";
+const BEGAN_AGAIN: &str = "The setup script began again: its earlier run did not end.";
 
 /// Says in the setup's log, below how the run went, that the script began again.
 pub(crate) fn log_began_again(home: &Path) {
@@ -1592,79 +1592,211 @@ pub(crate) fn log_began_again(home: &Path) {
     }
 }
 
-/// Before a setup runs again: takes `repos` back from a run whose host died in the middle (a crash, a restart). True
-/// when there was such a run; clones that are the host's already are left alone.
+/// Under the home folder: where clones go that a cut setup left with a git folder unlike a clone's.
 #[cfg(target_os = "linux")]
-pub(crate) fn take_back_after_cut_setup(repos: &[PathBuf], path: &str) -> Result<bool, String> {
-    take_back_with(repos, path, &crate::setup_user::end_all)
+const SET_ASIDE: &str = "set-aside";
+
+/// What [`take_back_after_cut_setup`] made of the clones.
+#[derive(Debug, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) enum TakenBack {
+    /// They are the host's again and like a fresh clone's: the setup can run in them.
+    Ready,
+    /// They were moved, and nothing is left in their place. Why, for the person.
+    SetAside(String),
+}
+
+/// Before a setup runs again in `repos`, which a run that did not end left with its own user (a crash, a restart, a
+/// clone that could not be taken back).
+#[cfg(target_os = "linux")]
+pub(crate) fn take_back_after_cut_setup(repos: &[PathBuf], home: &Path, path: &str) -> Result<TakenBack, String> {
+    take_back_with(repos, home, path, &crate::setup_user::end_all)
 }
 
 #[cfg(not(target_os = "linux"))]
-pub(crate) fn take_back_after_cut_setup(_repos: &[PathBuf], _path: &str) -> Result<bool, String> {
-    Ok(false)
+pub(crate) fn take_back_after_cut_setup(_repos: &[PathBuf], _home: &Path, _path: &str) -> Result<TakenBack, String> {
+    Ok(TakenBack::Ready)
 }
 
 /// [`take_back_after_cut_setup`], with what ends the setup user's processes.
 ///
-/// The script is not trusted, and its run did not end as [`run_setup`] ends one. So:
-/// - every process of the setup user ends first. While one is left, the clones stay that user's;
-/// - `chown -hR` changes links themselves and enters none;
-/// - every hook and every planted git config key goes: a fresh clone has none, and the agent has not begun;
-/// - a git folder that would lead git, as the host's user, to another place ([`leads_elsewhere`]) is not cleaned: the
-///   clones are removed, and Try again clones them anew.
+/// - Every process of the setup user ends first. While one is left, the clones stay that user's.
+/// - They end once more after the clones are back, so nothing runs while the host looks at the files.
+/// - `chown -hR` changes links themselves and enters none.
+/// - The hooks folder is made anew, and every git config key that a clone does not have goes.
+/// - A clone whose git folder is not like a clone's ([`plain_git_folder`]) is not used: all of them are moved aside
+///   whole, and Try again clones them anew. Nothing of them is deleted.
 #[cfg(target_os = "linux")]
 pub(crate) fn take_back_with(
     repos: &[PathBuf],
+    home: &Path,
     path: &str,
     end_all: &dyn Fn() -> Result<(), String>,
-) -> Result<bool, String> {
-    if !repos.iter().any(|repo| crate::setup_user::is_handed_over(repo)) {
-        return Ok(false);
+) -> Result<TakenBack, String> {
+    let there: Vec<&PathBuf> = repos.iter().filter(|repo| is_folder(repo)).collect();
+    let end = || end_all().map_err(|why| format!("The setup did not end, and its script could not be stopped: {why}"));
+    let back = |why: String| format!("The setup did not end, and the project could not be taken back from it: {why}");
+    end()?;
+    for repo in &there {
+        crate::setup_user::take_back(repo).map_err(back)?;
     }
-    end_all().map_err(|why| format!("The setup was cut off, and its first run could not be stopped: {why}"))?;
-    for repo in repos {
-        crate::setup_user::take_back(repo)
-            .map_err(|why| format!("The setup was cut off, and the project could not be taken back from it: {why}"))?;
+    end()?;
+    if there.iter().any(|repo| crate::setup_user::is_handed_over(repo)) {
+        return Err(back("a file changed meanwhile".into()));
     }
-    let clean = repos.iter().all(|repo| {
-        !leads_elsewhere(repo)
-            && take_out_planted_hooks(repo, &Default::default()).clean
-            && take_out_planted_config(repo, path).clean
-    });
+    let clean = there
+        .iter()
+        .all(|repo| plain_git_folder(repo) && new_hooks_folder(repo) && take_out_planted_config(repo, path).clean);
     if clean {
-        return Ok(true);
+        return Ok(TakenBack::Ready);
     }
-    for repo in repos {
-        crate::setup_user::remove(repo).map_err(|why| {
-            format!("The setup was cut off and left a changed git folder that could not be removed: {why}")
-        })?;
+    let aside = set_aside(&there, home)?;
+    let why = format!(
+        "The setup did not end and left a git folder that is not like a clone's. The project was moved to {} and \
+         nothing of it was deleted. Copy files from there, and do not run git in it. Try again clones the project anew.",
+        aside.display()
+    );
+    if let Err(error) = write_log(&home.join(SETUP_LOG), &format!("failed\n{why}\n")) {
+        eprintln!("nexus-workbench: could not write the setup log: {error}");
     }
-    Err("The setup was cut off and left a changed git folder. Try again clones the project anew.".into())
+    Ok(TakenBack::SetAside(why))
 }
 
-/// Whether the git folder of `repo` holds something in place of its own files that leads git to another place, or
-/// holds it for ever: a link, a pipe, a config that includes another file, the pointer of a shared git folder.
+/// Whether `path` is itself a folder, and no link to one.
+pub(crate) fn is_folder(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())
+}
+
+/// Moves `repos` whole into a new folder under `home`'s [`SET_ASIDE`], and answers that folder.
 #[cfg(target_os = "linux")]
-fn leads_elsewhere(repo: &Path) -> bool {
-    /// More than any clone's config.
-    const LONGEST: u64 = 1 << 20;
-    let kind = |path: &Path| std::fs::symlink_metadata(path).ok();
-    let git_dir = repo.join(".git");
-    if !kind(&git_dir).is_some_and(|meta| meta.is_dir()) || kind(&git_dir.join("commondir")).is_some() {
-        return true;
+fn set_aside(repos: &[&PathBuf], home: &Path) -> Result<PathBuf, String> {
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis());
+    let aside = home.join(SET_ASIDE).join(format!("setup-{at}"));
+    let failed = |error: std::io::Error| format!("The project could not be moved to {}: {error}", aside.display());
+    std::fs::create_dir_all(&aside).map_err(failed)?;
+    // The primary goes last: while it is there, Try again comes back here.
+    for repo in repos.iter().rev() {
+        // A folder moves only when its owner may write in it.
+        open_folder(repo).map_err(failed)?;
+        std::fs::rename(repo, aside.join(repo.file_name().unwrap_or_default())).map_err(failed)?;
     }
-    let plain = |file: &Path| {
-        kind(file).is_some_and(|meta| meta.is_file() && meta.len() <= LONGEST)
-            && std::fs::read(file)
+    Ok(aside)
+}
+
+/// Puts an empty hooks folder in place of `repo`'s, as nobody's hooks are there before the first run ends. Whether it
+/// did.
+#[cfg(target_os = "linux")]
+fn new_hooks_folder(repo: &Path) -> bool {
+    let hooks = repo.join(".git").join("hooks");
+    let made =
+        crate::setup_user::remove(&hooks).and_then(|()| std::fs::create_dir(&hooks).map_err(|error| error.to_string()));
+    if let Err(error) = &made {
+        eprintln!("nexus-workbench: could not make {} anew: {error}", hooks.display());
+    }
+    made.is_ok()
+}
+
+/// The largest hook or config that is read: far more than any clone has.
+const LONGEST: u64 = 1 << 20;
+
+/// Whether `repo` has a git folder of its own, like a fresh clone's: only files and folders, all of them readable, a
+/// short config that includes no other file, and no part of a shared git folder or a worktree.
+#[cfg(target_os = "linux")]
+fn plain_git_folder(repo: &Path) -> bool {
+    let git_dir = repo.join(".git");
+    let there = |name: &str| std::fs::symlink_metadata(git_dir.join(name)).is_ok();
+    if !is_folder(&git_dir) || ["commondir", "config.worktree", "worktrees"].into_iter().any(there) {
+        return false;
+    }
+    let odd = odd_entries(&git_dir);
+    let short = |name: &str| {
+        let file = git_dir.join(name);
+        std::fs::symlink_metadata(&file).is_ok_and(|meta| meta.is_file() && meta.len() <= LONGEST)
+            && std::fs::read(&file)
                 .is_ok_and(|text| !String::from_utf8_lossy(&text).to_ascii_lowercase().contains("[include"))
     };
-    // A clone that no agent worked in has no worktree of its own, and no config of one.
-    !plain(&git_dir.join("config"))
-        || !plain(&git_dir.join("HEAD"))
-        || ["config.worktree", "worktrees"]
-            .iter()
-            .any(|name| kind(&git_dir.join(name)).is_some())
+    odd.clean && odd.found.is_empty() && short("config") && short("HEAD")
 }
+
+/// What in `git_dir` is neither a file nor a folder. Links are not entered. `clean` is false when a folder could not be
+/// read. The entries of the hooks folder are left to [`take_out_planted_hooks`].
+struct Odd {
+    found: Vec<PathBuf>,
+    clean: bool,
+}
+
+fn odd_entries(git_dir: &Path) -> Odd {
+    let hooks = git_dir.join("hooks");
+    let mut odd = Odd {
+        found: Vec::new(),
+        clean: true,
+    };
+    let mut folders = vec![git_dir.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        let entries = open_folder(&folder).and_then(|()| std::fs::read_dir(&folder));
+        let entries = match entries {
+            Ok(entries) => entries,
+            Err(error) => {
+                eprintln!("nexus-workbench: could not read {}: {error}", folder.display());
+                odd.clean = false;
+                continue;
+            }
+        };
+        for entry in entries {
+            let Ok((path, kind)) = entry.and_then(|entry| Ok((entry.path(), entry.file_type()?))) else {
+                odd.clean = false;
+                continue;
+            };
+            if kind.is_dir() {
+                folders.push(path);
+            } else if !kind.is_file() && folder != hooks && path != hooks {
+                odd.found.push(path);
+            }
+        }
+    }
+    odd
+}
+
+/// Lets the owner of `folder`, which is no link, list and change it.
+#[cfg(unix)]
+fn open_folder(folder: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = std::fs::symlink_metadata(folder)?.permissions().mode() & 0o7777;
+    if mode & 0o700 == 0o700 {
+        return Ok(());
+    }
+    std::fs::set_permissions(folder, std::fs::Permissions::from_mode(mode | 0o700))
+}
+
+#[cfg(not(unix))]
+fn open_folder(_folder: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
+/// Removes what in `dest`'s git folder is neither a file nor a folder ([`odd_entries`]), and says which: a clone has
+/// only files and folders there. What a link points at stays as it is.
+fn take_out_odd_entries(dest: &Path) -> TakenOut {
+    /// The most entries that are named.
+    const NAMED: usize = 10;
+    let mut odd = odd_entries(&dest.join(".git"));
+    odd.found.sort();
+    for path in &odd.found {
+        if let Err(error) = std::fs::remove_file(path) {
+            eprintln!("nexus-workbench: could not take out {}: {error}", path.display());
+            odd.clean = false;
+        }
+    }
+    let name = |path: &PathBuf| {
+        let inside = path.strip_prefix(dest).unwrap_or(path);
+        format!("link {}", inside.display())
+    };
+    TakenOut::of(odd.found.iter().take(NAMED).map(name).collect(), odd.clean)
+}
+
+/// Stands for the bytes of a hook that cannot be read, or is longer than [`LONGEST`]. It is equal to no hook.
+const UNREAD: &[u8] = b"<unread>";
 
 /// The files in `dest`'s `.git/hooks`, by name, with their bytes (a link's target, as bytes). Git's own `*.sample`
 /// files never run and are left out.
@@ -1680,15 +1812,17 @@ fn hooks_of(dest: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
                 return None;
             }
             let path = entry.path();
-            let meta = std::fs::symlink_metadata(&path).ok()?;
-            let bytes = if meta.file_type().is_symlink() {
-                std::fs::read_link(&path).ok()?.into_os_string().into_encoded_bytes()
-            } else if meta.is_file() {
-                std::fs::read(&path).ok()?
-            } else {
-                b"<folder>".to_vec()
+            let bytes = match std::fs::symlink_metadata(&path) {
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    std::fs::read_link(&path).map(|to| to.into_os_string().into_encoded_bytes())
+                }
+                Ok(meta) if meta.is_file() && meta.len() <= LONGEST => std::fs::read(&path),
+                Ok(meta) if meta.is_dir() => Ok(b"<folder>".to_vec()),
+                // Too long, or a pipe: never opened.
+                Ok(_) => Ok(UNREAD.to_vec()),
+                Err(error) => Err(error),
             };
-            Some((name, bytes))
+            Some((name, bytes.unwrap_or_else(|_| UNREAD.to_vec())))
         })
         .collect()
 }
@@ -1712,7 +1846,7 @@ fn take_out_planted_hooks(dest: &Path, before: &std::collections::BTreeMap<Strin
             .and_then(|()| {
                 before
                     .iter()
-                    .filter(|(_, bytes)| bytes.as_slice() != b"<folder>")
+                    .filter(|(_, bytes)| bytes.as_slice() != b"<folder>" && bytes.as_slice() != UNREAD)
                     .try_for_each(|(name, bytes)| {
                         let path = hooks.join(name);
                         std::fs::write(&path, bytes).and_then(|()| executable_hook(&path))
@@ -1728,8 +1862,15 @@ fn take_out_planted_hooks(dest: &Path, before: &std::collections::BTreeMap<Strin
     }
     let mut planted = Vec::new();
     let mut clean = true;
+    // A folder that cannot be listed may hold any hook.
+    if let Err(error) = std::fs::read_dir(&hooks)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        eprintln!("nexus-workbench: could not read {}: {error}", hooks.display());
+        return TakenOut::of(vec!["unread .git/hooks".to_string()], false);
+    }
     for (name, bytes) in hooks_of(dest) {
-        if before.get(&name) == Some(&bytes) {
+        if before.get(&name) == Some(&bytes) && bytes.as_slice() != UNREAD {
             continue;
         }
         let path = hooks.join(&name);
@@ -1738,7 +1879,7 @@ fn take_out_planted_hooks(dest: &Path, before: &std::collections::BTreeMap<Strin
             _ => std::fs::remove_file(&path),
         };
         let restored = removed.and_then(|()| match before.get(&name) {
-            Some(old) if old.as_slice() != b"<folder>" => {
+            Some(old) if old.as_slice() != b"<folder>" && old.as_slice() != UNREAD => {
                 std::fs::write(&path, old).and_then(|()| executable_hook(&path))
             }
             _ => Ok(()),
@@ -1769,9 +1910,17 @@ fn executable_hook(_path: &Path) -> std::io::Result<()> {
 /// Removes from `dest`'s own git config every key a setup planted ([`planted_key`]: anything but what a clone or a
 /// usual setup writes, so `credential.*`, `core.fsmonitor`, `alias.*`, `url.*`, `diff.<driver>.textconv` and the like),
 /// and says which keys. A fresh clone has none of them. The repository's config and each worktree's `config.worktree`
-/// (git reads it once `extensions.worktreeconfig` is set) are scanned alike.
+/// (git reads it once `extensions.worktreeconfig` is set) are scanned alike. First everything in the git folder that is
+/// neither a file nor a folder goes ([`take_out_odd_entries`]). While some of it is left, git does not run there.
 fn take_out_planted_config(dest: &Path, path: &str) -> TakenOut {
     let git_dir = dest.join(".git");
+    if !is_folder(&git_dir) {
+        return TakenOut::of(Vec::new(), false);
+    }
+    let odd = take_out_odd_entries(dest);
+    if !odd.clean {
+        return TakenOut::of(odd.found, false);
+    }
     let mut worktree_configs = vec![git_dir.join("config.worktree")];
     if let Ok(entries) = std::fs::read_dir(git_dir.join("worktrees")) {
         worktree_configs.extend(entries.flatten().map(|entry| entry.path().join("config.worktree")));
@@ -1783,7 +1932,7 @@ fn take_out_planted_config(dest: &Path, path: &str) -> TakenOut {
             .filter(|file| file.is_file())
             .map(|file| vec!["--file".into(), file.into_os_string()]),
     );
-    let mut planted = Vec::new();
+    let mut planted = odd.found;
     let mut clean = true;
     for source in &sources {
         let mut command = git_command(path, false, None);
@@ -2219,6 +2368,89 @@ mod tests {
         let read = |name: &str| std::fs::read_to_string(hooks.join(name)).unwrap_or_default();
         assert_eq!(read("pre-push"), "#!/bin/sh\nmine\n");
         assert_eq!(read("commit-msg"), "#!/bin/sh\nmine too\n");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_hooks_folder_that_cannot_be_listed_and_a_hook_that_cannot_be_read_are_not_clean() {
+        use std::os::unix::fs::PermissionsExt;
+        if nix::unistd::geteuid().is_root() {
+            return;
+        }
+        let root = temp("hooks-unread");
+        let repo = origin(&root);
+        let hooks = repo.join(".git/hooks");
+        let _ = std::fs::remove_dir_all(&hooks);
+        std::fs::create_dir_all(&hooks).unwrap_or_else(|e| panic!("{e}"));
+        let before = hooks_of(&repo);
+        let mode = |path: &Path, bits| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(bits)).unwrap_or_else(|e| panic!("{e}"));
+        };
+        std::fs::write(hooks.join("post-commit"), "#!/bin/sh\n").unwrap_or_else(|e| panic!("{e}"));
+        mode(&hooks.join("post-commit"), 0o111);
+        let long = std::fs::File::create(hooks.join("post-merge")).unwrap_or_else(|e| panic!("{e}"));
+        long.set_len(LONGEST + 1).unwrap_or_else(|e| panic!("{e}"));
+        mode(&hooks, 0o311);
+        assert_eq!(
+            take_out_planted_hooks(&repo, &before),
+            TakenOut::of(vec!["unread .git/hooks".to_string()], false)
+        );
+
+        // The check of the git folder before it opens the folder, so the hooks are found and go.
+        let path = std::env::var("PATH").unwrap_or_default();
+        assert_eq!(take_out_planted_config(&repo, &path), TakenOut::of(Vec::new(), true));
+        assert_eq!(hooks_of(&repo).get("post-merge").map(Vec::as_slice), Some(UNREAD));
+        assert_eq!(
+            take_out_planted_hooks(&repo, &before),
+            TakenOut::of(
+                vec!["hook post-commit".to_string(), "hook post-merge".to_string()],
+                true
+            )
+        );
+        assert_eq!(hooks_of(&repo), before);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_files_and_folders_stay_in_a_git_folder() {
+        let root = temp("odd");
+        let repo = origin(&root);
+        let path = std::env::var("PATH").unwrap_or_default();
+        assert_eq!(take_out_planted_config(&repo, &path), TakenOut::of(Vec::new(), true));
+        let outside = root.join("outside");
+        std::fs::create_dir_all(&outside).unwrap_or_else(|e| panic!("{e}"));
+        std::fs::write(outside.join("kept"), "kept\n").unwrap_or_else(|e| panic!("{e}"));
+        let git_dir = repo.join(".git");
+        std::fs::create_dir_all(git_dir.join("logs/deep")).unwrap_or_else(|e| panic!("{e}"));
+        for (to, at) in [
+            (outside.join("kept"), "FETCH_HEAD"),
+            (outside.clone(), "logs/deep/remotes"),
+        ] {
+            std::os::unix::fs::symlink(to, git_dir.join(at)).unwrap_or_else(|e| panic!("{e}"));
+        }
+        nix::unistd::mkfifo(&git_dir.join("pipe"), nix::sys::stat::Mode::S_IRWXU).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            take_out_planted_config(&repo, &path),
+            TakenOut::of(
+                ["link .git/FETCH_HEAD", "link .git/logs/deep/remotes", "link .git/pipe"]
+                    .map(String::from)
+                    .to_vec(),
+                true
+            )
+        );
+        let odd = odd_entries(&git_dir);
+        assert!(odd.clean && odd.found.is_empty(), "{:?}", odd.found);
+        assert_eq!(
+            std::fs::read_to_string(outside.join("kept")).unwrap_or_default(),
+            "kept\n"
+        );
+        // A git folder that is a link is not entered.
+        let linked = root.join("linked");
+        std::fs::create_dir_all(&linked).unwrap_or_else(|e| panic!("{e}"));
+        std::os::unix::fs::symlink(&git_dir, linked.join(".git")).unwrap_or_else(|e| panic!("{e}"));
+        assert!(!take_out_planted_config(&linked, &path).clean);
         let _ = std::fs::remove_dir_all(&root);
     }
 
