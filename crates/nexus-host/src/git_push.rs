@@ -857,7 +857,10 @@ mod tests {
         let paths = machine(&url, "unregistered");
         paths.create().expect("live run folder");
         let missing = credential_reply(&paths, "acme/web").await.expect_err("no socket");
-        assert!(missing.contains("its socket is missing") && missing.contains("Try again in a minute"), "{missing}");
+        assert!(
+            missing.contains("its socket is missing") && missing.contains("Try again in a minute"),
+            "{missing}"
+        );
 
         // A host that was killed leaves a socket nobody listens on.
         drop(std::os::unix::net::UnixListener::bind(paths.run().join("git.sock")).expect("bind"));
