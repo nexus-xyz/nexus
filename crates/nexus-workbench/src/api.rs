@@ -451,7 +451,7 @@ impl<'a> Push<'a> {
 #[derive(Clone)]
 pub struct Api {
     pub(crate) wb: Workbench,
-    machine: Arc<dyn Machine>,
+    pub(crate) machine: Arc<dyn Machine>,
     models: Arc<crate::agent_models::Cache>,
     /// Where each running clone stands, by its request id ([`Api::project_clone`]).
     clones: Arc<Mutex<HashMap<String, clone::Progress>>>,
