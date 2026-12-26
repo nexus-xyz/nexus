@@ -234,6 +234,15 @@ async fn builds_the_image_saves_it_twice_keeps_three_versions_and_deletes_every_
         serde_json::from_str(&std::fs::read_to_string(home.join(".claude/settings.json")).unwrap_or_default())
             .unwrap_or_default();
     assert_eq!(settings["env"]["DISABLE_AUTOUPDATER"], json!("1"));
+    // A new Claude Code moves its own defaults: the image holds ours.
+    assert_eq!(
+        settings["env"]["ANTHROPIC_DEFAULT_OPUS_MODEL"],
+        json!("claude-opus-5-5")
+    );
+    assert_eq!(
+        settings["env"]["ANTHROPIC_DEFAULT_SONNET_MODEL"],
+        json!("claude-sonnet-5-5")
+    );
     assert!(
         std::fs::read_to_string(home.join(".npm-global"))
             .unwrap_or_default()
