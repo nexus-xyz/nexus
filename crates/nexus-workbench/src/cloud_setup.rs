@@ -33,6 +33,10 @@
 //! primary's git folder ([`clone::SAVED_SETUP`]), never its working tree. So `git status` stays clean, and the agent
 //! cannot commit it.
 //!
+//! The script runs in copies of the repositories, and what it makes is moved into them (`clone::setup_copy`). What they
+//! did not get, its edits to tracked files above all, is kept ([`Changes`]) and told in the machine's first session, to
+//! its agent and to the person.
+//!
 //! `idle` means the machine has no setup of its own: no `cloud.json` setup (the feature is off, or the person's GitHub
 //! access was not proven), an older host, or Gateway withdrew the grant. The apps then clone as before.
 
@@ -46,7 +50,7 @@ use serde::{Deserialize, Serialize};
 pub use crate::clone::Checkout;
 use crate::clone::{self, GithubAuth, Progress};
 use crate::cloud_start::{Record, StartSteps, StepKind};
-use crate::event::Project;
+use crate::event::{Project, SetupStatus, WbEvent};
 use crate::now_ms;
 use crate::project_env::{self, Secrets};
 
@@ -148,6 +152,69 @@ pub struct LeftOut {
     pub reason: String,
 }
 
+/// What the setup script changed that the repositories did not get, as it is told. Paths start with the repository's
+/// folder.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Changes {
+    /// The files git tracks that it edited.
+    pub files: Vec<String>,
+    /// How they differ, cut when long.
+    pub diff: String,
+    /// The commands that take the edits over, one for each repository.
+    pub apply: Vec<String>,
+    /// What else was left out, each with why.
+    pub left: Vec<String>,
+}
+
+impl Changes {
+    pub fn is_empty(&self) -> bool {
+        self.files.is_empty() && self.left.is_empty()
+    }
+
+    /// For the agent, with its first message.
+    pub(crate) fn for_agent(&self) -> String {
+        let mut text = String::from(
+            "The project's setup script ran in a copy of this folder. The files it made are here, except as said below.",
+        );
+        if !self.files.is_empty() {
+            text.push_str(&format!(
+                "\nIt also changed files that git tracks. Those changes are not applied here:\n{}\nTo take them over, \
+                 when the task needs them, run:\n{}\nThe difference:\n{}",
+                self.files.join("\n"),
+                self.apply.join("\n"),
+                self.diff.trim_end()
+            ));
+        }
+        if !self.left.is_empty() {
+            text.push_str(&format!("\nLeft out:\n{}", self.left.join("\n")));
+        }
+        text
+    }
+
+    /// For the person, in session `thread_id`: a line that says it, and the setup's row with the difference. Nothing
+    /// when only the agent has use for it.
+    pub(crate) fn for_person(&self, thread_id: &str) -> Vec<WbEvent> {
+        if self.files.is_empty() {
+            return Vec::new();
+        }
+        let line = format!(
+            "The setup script changed files that git tracks: {}. These changes are not applied. Ask the agent to apply \
+             them if you want them.",
+            self.files.join(", ")
+        );
+        let row = WbEvent::Setup {
+            id: format!("setup_{thread_id}"),
+            command: "Changes that are not applied".into(),
+            status: SetupStatus::Done,
+            output: self.diff.clone(),
+            exit_code: None,
+            duration_ms: None,
+        };
+        vec![row, WbEvent::notice(line)]
+    }
+}
+
 /// The setup's step.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Phase {
@@ -225,6 +292,11 @@ struct Saved {
     /// The start's steps: a host that replaces this one midway goes on with them.
     #[serde(default, skip_serializing_if = "Record::is_empty")]
     start: Record,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    changes: Option<Changes>,
+    /// Whether a session told `changes`.
+    #[serde(default)]
+    changes_told: bool,
 }
 
 #[derive(Default)]
@@ -260,6 +332,9 @@ struct Inner {
     project_env: Option<Arc<dyn project_env::Source>>,
     failure_report: Option<FailureReport>,
     start: Record,
+    /// What the last run of the script changed that the repositories did not get.
+    changes: Option<Changes>,
+    changes_told: bool,
 }
 
 /// The machine's setup: one per host. Cloned, it is the same.
@@ -307,6 +382,8 @@ impl Setup {
         }
         if let Some(saved) = &saved {
             inner.start = saved.start.clone();
+            inner.changes = saved.changes.clone();
+            inner.changes_told = saved.changes_told;
         }
         let start = match saved {
             Some(Saved {
@@ -593,6 +670,25 @@ impl Setup {
         }
     }
 
+    /// What the script changed that the repositories did not get, until a session told it.
+    pub(crate) fn untold_changes(&self) -> Option<Changes> {
+        let inner = self.inner();
+        inner.changes.clone().filter(|_| !inner.changes_told)
+    }
+
+    /// A session told them.
+    pub(crate) fn changes_told(&self) {
+        let mut inner = self.inner();
+        inner.changes_told = true;
+        let state = match &inner.phase {
+            Some(Phase::Ready { .. }) => "ready",
+            Some(Phase::Failed { .. }) => "failed",
+            // The run that goes on saves its own.
+            _ => return,
+        };
+        save(&inner, state);
+    }
+
     pub fn fail(&self, reason: String) {
         let mut inner = self.inner();
         eprintln!("nexus-workbench: the machine's setup failed: {reason}");
@@ -768,6 +864,8 @@ fn save(inner: &Inner, state: &str) {
         left_out: inner.left_out.clone(),
         cloned_by: inner.cloned_by.clone(),
         start: inner.start.clone(),
+        changes: inner.changes.clone(),
+        changes_told: inner.changes_told,
     };
     let text = serde_json::to_string_pretty(&saved).unwrap_or_default();
     if let Some(folder) = file.parent() {
@@ -897,9 +995,13 @@ pub fn run(
     };
     let agents = |dest: &Path, others: &[PathBuf], name: &str| {
         let secrets = setup_secrets(secrets)?;
-        let mut output = None;
-        let result = clone::project_setup(dest, others, name, home, path, &secrets, &|_| {}, &mut output);
-        setup.inner().failure_report = output;
+        let mut report = clone::RunReport::default();
+        let result = clone::project_setup(dest, others, name, home, path, &secrets, &|_| {}, &mut report);
+        let mut inner = setup.inner();
+        inner.failure_report = report.failure;
+        inner.changes = report.changes;
+        inner.changes_told = false;
+        drop(inner);
         result
     };
     let steps = Steps {
