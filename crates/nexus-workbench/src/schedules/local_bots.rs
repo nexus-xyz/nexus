@@ -16,8 +16,9 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::run_failure;
 use super::to_bots::agent_id;
-use crate::event::{Effort, PermissionMode, SessionAgent, TurnStatus, Via, WbEvent};
+use crate::event::{Effort, LimitStop, PermissionMode, SessionAgent, ThreadSummary, TurnStatus, Via, WbEvent};
 use crate::project_links::ProjectLink;
 use crate::{NewThread, NewWorktree, Workbench};
 
@@ -66,6 +67,67 @@ pub struct HeldRun {
     pub thread_id: Option<String>,
     /// The claim as Gateway answered it: the bot, the trigger and the prompt.
     pub claim: Value,
+    /// The Gateway session its agent spends in (`sess_…`), once its session opened one ([`run_body`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+}
+
+/// The body every call about `run` starts from: its token, and its Gateway session once there is one. Gateway counts
+/// that session's spend against the bot's cap; an older Gateway ignores the field.
+pub fn run_body(run: &HeldRun) -> Value {
+    let mut body = json!({ "token": run.token });
+    if let Some(session) = &run.session_id {
+        body["sessionId"] = json!(session);
+    }
+    body
+}
+
+/// Gateway's refusal of a renew when the run's session spent past the bot's cap: it moved the run to wait for the
+/// person's decision, so the app stops the agent ([`OVER_CAP`]).
+const SPEND_CAP: &str = "spend_cap";
+
+/// What the run's session says when Gateway stopped the run at the bot's spending cap.
+pub const OVER_CAP: &str =
+    "This bot reached its spending cap, so Nexus stopped this run. Its chat asks what to do next.";
+
+/// Gateway's answer when it does not know the run's `sessionId` (stale, raced, or in a form it does not take).
+const NO_SESSION: &str = "no_session";
+
+/// The body to send again when Gateway refused `body` only for its `sessionId`: the same call without it. A session id
+/// Gateway can't place is bookkeeping, not a lost lease, so the run goes on. None for any other answer.
+pub fn without_unknown_session(error: &nexus_client::Error, body: &Value) -> Option<Value> {
+    let unknown = matches!(error, nexus_client::Error::Core(core) if core.status == 404 && core.code.as_deref() == Some(NO_SESSION));
+    let mut body = body.clone();
+    let had = body.as_object_mut()?.remove("sessionId").is_some();
+    (unknown && had).then_some(body)
+}
+
+/// POSTs `body` to the run's `action`, sent once more without `sessionId` when Gateway does not know that session
+/// ([`without_unknown_session`]).
+async fn post_run(
+    gateway: &nexus_client::Client,
+    run_id: &str,
+    action: &str,
+    body: Value,
+) -> nexus_client::Result<Value> {
+    let path = run_path(run_id, action);
+    match gateway.post(&path, body.clone()).await {
+        Err(error) => match without_unknown_session(&error, &body) {
+            Some(body) => {
+                eprintln!(
+                    "nexus-workbench: local bot run {run_id}: {action}: Gateway does not know its session; sent without it"
+                );
+                gateway.post(&path, body).await
+            }
+            None => Err(error),
+        },
+        answer => answer,
+    }
+}
+
+/// Whether `error` is Gateway's refusal of a renew at the bot's spending cap.
+pub fn over_cap(error: &nexus_client::Error) -> bool {
+    matches!(error, nexus_client::Error::Core(core) if core.status == 409 && core.code.as_deref() == Some(SPEND_CAP))
 }
 
 /// What a tick does with a run it holds.
@@ -92,12 +154,22 @@ pub const NEVER_STARTED: &str = "the app stopped as the run's session was starti
 
 /// The step for `run` at `now`: `turn` is its session's first turn's end ([`first_turn`]) and `live` whether its agent
 /// still runs in this app.
-pub fn next_step(run: &HeldRun, turn: Option<(bool, Option<String>)>, live: bool, now: i64) -> Step {
+pub fn next_step(run: &HeldRun, turn: Option<TurnEnded>, live: bool, now: i64) -> Step {
     match (&run.thread_id, turn) {
-        (Some(_), Some((done, last))) => Step::Finish {
-            done,
+        (Some(_), Some(TurnEnded { done: true, last, .. })) => Step::Finish {
+            done: true,
             outcome: last.as_deref().and_then(outcome_of),
             reply: last.map(|last| clip(&last, MAX_REPLY)),
+        },
+        // A failed turn says why in a fixed line, unless the agent wrote its own outcome line. Its last message is
+        // often the error itself, so it is not posted as the bot's reply.
+        (Some(_), Some(TurnEnded { last, failure, .. })) => Step::Finish {
+            done: false,
+            outcome: last
+                .as_deref()
+                .and_then(marked_outcome)
+                .or_else(|| failure.map(str::to_string)),
+            reply: None,
         },
         (Some(_), None) if live => Step::Renew,
         (Some(_), None) => Step::Finish {
@@ -223,32 +295,91 @@ pub fn new_thread(claim: &Value, orchestration: bool, links: &[ProjectLink]) -> 
     })
 }
 
-/// The first turn's end in `events`: whether it completed, and the agent's last message before it.
-pub fn first_turn(events: &[WbEvent]) -> Option<(bool, Option<String>)> {
-    let mut last_text = None;
-    for event in events {
+/// How a run's session's first turn ended ([`first_turn`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TurnEnded {
+    /// It completed.
+    pub done: bool,
+    /// The agent's last message before the end (its own, not a sub-agent's).
+    pub last: Option<String>,
+    /// Why a turn that did not complete ended, as a fixed line ([`run_failure::failure_line`]). None for a completed
+    /// turn.
+    pub failure: Option<&'static str>,
+}
+
+/// What the app knows of a run's session's plan limit, for [`first_turn`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PlanLimit {
+    /// The session runs on the person's plan: Nexus moves a turn the plan refused to another account with room, else
+    /// records a stop.
+    pub plan: bool,
+    /// The stop the app recorded (`ThreadSummary::limited`).
+    pub stop: Option<LimitStop>,
+}
+
+impl PlanLimit {
+    /// What `summary` says of its session's plan limit.
+    pub fn of(summary: &ThreadSummary) -> Self {
+        PlanLimit {
+            plan: summary.via == Via::Subscription && summary.provider.is_none(),
+            stop: summary.limited,
+        }
+    }
+}
+
+/// The first turn's end in `events`, skipping each turn Nexus continues by itself ([`continues`]).
+pub fn first_turn(events: &[WbEvent], limit: PlanLimit) -> Option<TurnEnded> {
+    let mut last = None;
+    for (at, event) in events.iter().enumerate() {
         match event {
-            WbEvent::Text { text, .. } if !text.trim().is_empty() => last_text = Some(text.clone()),
-            WbEvent::TurnEnd { status, .. } => return Some((*status == TurnStatus::Completed, last_text)),
+            WbEvent::Text { text, parent: None, .. } if !text.trim().is_empty() => last = Some(text.clone()),
+            WbEvent::TurnEnd { error: Some(error), .. } if continues(error, &events[at + 1..], limit) => {}
+            WbEvent::TurnEnd { status, .. } => {
+                let done = *status == TurnStatus::Completed;
+                let failure = (!done).then(|| run_failure::failure_line(&events[..=at], limit.stop));
+                return Some(TurnEnded { done, last, failure });
+            }
             _ => {}
         }
     }
     None
 }
 
+/// A turn that ended with `error` and that Nexus continues by itself has not ended; `after` are the events since.
+/// Nexus retries a passing provider fault ([`crate::provider_retry`]). On the plan, a turn refused at its limit with no
+/// stop recorded moves to another account (`Workbench::continue_elsewhere`), unless the move failed; or the
+/// stop is still being recorded, and the next tick reads it. Every wait ends: the retry or the move writes a later
+/// turn's end, a cancelled retry ends the agent ([`AGENT_GONE`]), and a failed move says so.
+pub(super) fn continues(error: &str, after: &[WbEvent], limit: PlanLimit) -> bool {
+    let moved_failed = || {
+        after
+            .iter()
+            .any(|event| matches!(event, WbEvent::Notice { text, .. } if text.starts_with(crate::COULD_NOT_MOVE)))
+    };
+    crate::provider_retry::retrying(error)
+        || (limit.plan && limit.stop.is_none() && run_failure::plan_refused(error) && !moved_failed())
+}
+
 fn clip(text: &str, max: usize) -> String {
     text.chars().take(max).collect()
 }
 
-/// The outcome line in the agent's last message: its last `OUTCOME:` line, else its last non-empty line.
+/// The outcome line in the agent's last message: its own `OUTCOME:` line ([`marked_outcome`]), else its last
+/// non-empty line.
 pub fn outcome_of(text: &str) -> Option<String> {
-    let lines: Vec<&str> = text.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
-    let line = lines
-        .iter()
+    marked_outcome(text).or_else(|| {
+        let line = text.lines().map(str::trim).rfind(|line| !line.is_empty())?;
+        (line.strip_prefix(OUTCOME).is_none()).then(|| clip(line, MAX_OUTCOME))
+    })
+}
+
+/// The agent's own outcome line in `text`: the last `OUTCOME:` line with words after the marker, without it.
+fn marked_outcome(text: &str) -> Option<String> {
+    text.lines()
         .rev()
-        .find_map(|line| line.strip_prefix(OUTCOME).map(str::trim))
-        .or_else(|| lines.last().copied())?;
-    (!line.is_empty()).then(|| clip(line, MAX_OUTCOME))
+        .filter_map(|line| line.trim().strip_prefix(OUTCOME).map(str::trim))
+        .find(|line| !line.is_empty())
+        .map(|line| clip(line, MAX_OUTCOME))
 }
 
 impl Workbench {
@@ -272,6 +403,7 @@ impl Workbench {
                         began: false,
                         thread_id: None,
                         claim,
+                        session_id: None,
                     };
                     self.hold_bot_run(&run);
                     self.start_local_run(&gateway, run).await;
@@ -311,6 +443,7 @@ impl Workbench {
         };
         let now = self.config().schedule_clock.now();
         for mut run in runs {
+            self.note_run_session(&mut run);
             let (turn, live) = match &run.thread_id {
                 Some(thread_id) => {
                     let events: Vec<WbEvent> = self
@@ -318,35 +451,47 @@ impl Workbench {
                         .events_after(thread_id, 0)
                         .map(|events| events.into_iter().map(|stored| stored.event).collect())
                         .unwrap_or_default();
-                    (first_turn(&events), self.live(thread_id).is_some())
+                    let limit = self
+                        .record(thread_id)
+                        .map_or_else(|_| PlanLimit::default(), |record| PlanLimit::of(&record.summary));
+                    (first_turn(&events, limit), self.live(thread_id).is_some())
                 }
                 None => (None, false),
             };
             match next_step(&run, turn, live, now) {
                 Step::Finish { done, outcome, reply } => {
-                    let mut body = json!({ "token": run.token, "done": done });
+                    // The line is a fixed one, or the agent's own outcome line: never its raw error.
+                    if !done {
+                        let why = outcome.as_deref().unwrap_or_default();
+                        eprintln!("nexus-workbench: local bot run {}: ended failed: {why}", run.run_id);
+                    }
+                    let mut body = run_body(&run);
+                    body["done"] = json!(done);
                     if let Some(outcome) = outcome {
                         body["outcome"] = json!(outcome);
                     }
                     if let Some(reply) = reply {
                         body["reply"] = json!(reply);
                     }
-                    if let Err(error) = gateway.post(&run_path(&run.run_id, "finish"), body).await {
+                    if let Err(error) = post_run(gateway, &run.run_id, "finish", body).await {
                         eprintln!("nexus-workbench: local bot run {}: finish: {error}", run.run_id);
                     }
                     self.release_bot_run(&run.run_id);
                 }
                 step @ (Step::Renew | Step::Start) => {
-                    match gateway
-                        .post(&run_path(&run.run_id, "renew"), json!({ "token": run.token }))
-                        .await
-                    {
+                    match post_run(gateway, &run.run_id, "renew", run_body(&run)).await {
                         Ok(lease) => {
                             run.lease_until_ms = lease["leaseUntilMs"].as_i64().unwrap_or(run.lease_until_ms);
                             self.hold_bot_run(&run);
                             if step == Step::Start {
                                 self.start_local_run(gateway, run).await;
                             }
+                        }
+                        // Past the bot's spending cap: Gateway holds the run for the person's decision, and the agent
+                        // stops spending now.
+                        Err(error) if over_cap(&error) => {
+                            self.stop_over_cap(&run);
+                            self.release_bot_run(&run.run_id);
                         }
                         // A lost lease (the run ended, or lapsed) is final: stop holding it.
                         Err(error) => {
@@ -381,11 +526,40 @@ impl Workbench {
             .collect()
     }
 
+    /// Saves the Gateway session `run`'s session opened, the first time a tick sees it: the first of its session's
+    /// Gateway sessions, the one its first turn spends in.
+    fn note_run_session(&self, run: &mut HeldRun) {
+        let Some(thread_id) = run.thread_id.as_deref().filter(|_| run.session_id.is_none()) else {
+            return;
+        };
+        let session = self
+            .record(thread_id)
+            .ok()
+            .and_then(|record| record.summary.nexus_sessions.first().cloned());
+        if session.is_some() {
+            run.session_id = session;
+            self.hold_bot_run(run);
+        }
+    }
+
+    /// Stops the agent of a run Gateway held at the bot's spending cap, saying so in its session.
+    fn stop_over_cap(&self, run: &HeldRun) {
+        let Some(thread_id) = &run.thread_id else { return };
+        if let Err(error) = self.append(thread_id, WbEvent::notice(OVER_CAP.to_string())) {
+            eprintln!("nexus-workbench: {thread_id}: {error}");
+        }
+        if let Err(error) = self.stop(thread_id) {
+            eprintln!("nexus-workbench: local bot run {}: stop: {error}", run.run_id);
+        }
+    }
+
     /// Fails a held run with `why`, and stops holding it.
     async fn fail_local_run(&self, gateway: &nexus_client::Client, run: &HeldRun, why: &str) {
         eprintln!("nexus-workbench: local bot run {}: {why}", run.run_id);
-        let body = json!({ "token": run.token, "done": false, "outcome": clip(why, MAX_OUTCOME) });
-        let _ = gateway.post(&run_path(&run.run_id, "finish"), body).await;
+        let mut body = run_body(run);
+        body["done"] = json!(false);
+        body["outcome"] = json!(clip(why, MAX_OUTCOME));
+        let _ = post_run(gateway, &run.run_id, "finish", body).await;
         self.release_bot_run(&run.run_id);
     }
 
@@ -400,10 +574,7 @@ impl Workbench {
             let why = format!("its project is not on this computer: {why}");
             return self.fail_local_run(gateway, &run, &why).await;
         }
-        if let Err(error) = gateway
-            .post(&run_path(&run.run_id, "begin"), json!({ "token": run.token }))
-            .await
-        {
+        if let Err(error) = post_run(gateway, &run.run_id, "begin", run_body(&run)).await {
             eprintln!("nexus-workbench: local bot run {}: begin: {error}", run.run_id);
             self.release_bot_run(&run.run_id);
             return;

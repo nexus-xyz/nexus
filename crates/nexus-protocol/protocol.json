@@ -165,6 +165,24 @@
       }
     },
     {
+      "name": "cloneCloudProject",
+      "summary": "Clones every repository of a project of the organization into one folder, and links the folder to the project.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "cloudClones",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/CloneCloudProjectArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/CloneProjectAnswer"
+      }
+    },
+    {
       "name": "addProject",
       "summary": "Adds a folder on the engine's computer as a project. A folder that is one already gives that project.",
       "level": "internal",
@@ -220,7 +238,7 @@
     },
     {
       "name": "updateProject",
-      "summary": "Renames a project, pins it, archives it, or changes its setup script or what its agents share.",
+      "summary": "Renames a project, pins it, archives it, links it to a project of the organization, or changes its setup script or what its agents share.",
       "level": "internal",
       "scope": null,
       "servers": [
@@ -4894,6 +4912,30 @@
       ],
       "description": "An app's name and version."
     },
+    "CloneCloudProjectArgs": {
+      "type": "object",
+      "properties": {
+        "cloud": {
+          "type": "string",
+          "description": "The project's id at Gateway."
+        },
+        "into": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The folder that gets the project's folder, as in [`CloneProjectArgs::into`]."
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "cloud",
+        "idempotencyKey"
+      ],
+      "description": "A project of the person's organization, whose repositories the engine clones into one folder. The folder becomes\nthe person's own copy of the project."
+    },
     "CloneProjectAnswer": {
       "type": "object",
       "properties": {
@@ -5775,6 +5817,8 @@
         "agentWork",
         "sessionDetails",
         "projectSettings",
+        "cloudProjects",
+        "cloudClones",
         "folders",
         "schedules",
         "nestedSessions",
@@ -9384,6 +9428,13 @@
         "archived": {
           "type": "boolean",
           "description": "Out of the list. Its sessions and files stay."
+        },
+        "cloud": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The id of the organization's project that this folder is the person's own copy of. An engine with the\n`cloudProjects` feature sends it, for the organization the person is signed in to."
         }
       },
       "required": [
@@ -9411,7 +9462,7 @@
         },
         "source": {
           "type": "string",
-          "description": "The repository as `cloneProject` named it, with no credentials."
+          "description": "The repository as `cloneProject` named it, with no credentials. The project's name for `cloneCloudProject`."
         },
         "state": {
           "$ref": "#/$defs/CloneState"
@@ -9450,6 +9501,31 @@
             }
           ],
           "description": "Why it failed."
+        },
+        "cloud": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The organization's project that `cloneCloudProject` named."
+        },
+        "repositories": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RepositoryClone"
+          },
+          "description": "Each repository of that project, in the project's order."
+        },
+        "setupError": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ErrorObject"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why the setup of that project's folder failed. The project is there all the same."
         }
       },
       "required": [
@@ -9530,6 +9606,16 @@
             "null"
           ],
           "description": "The shell script that runs in each new worktree of the project before the agent's first turn."
+        },
+        "missingSecrets": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "description": "The names of the secrets that [`Project::cloud`] has. A cloud session gets them, and a session here does not.\nEmpty: that project has none of its own. Absent: the folder has no `cloud`, or the engine could not ask."
         },
         "sharedMemory": {
           "anyOf": [
@@ -10724,6 +10810,44 @@
         "path"
       ],
       "description": "A repository inside a session's folder."
+    },
+    "RepositoryClone": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "type": "string",
+          "description": "GitHub's `owner/name`."
+        },
+        "state": {
+          "$ref": "#/$defs/RepositoryCloneState"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ErrorObject"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why it failed."
+        }
+      },
+      "required": [
+        "source",
+        "state"
+      ],
+      "description": "One repository of a project that the engine clones."
+    },
+    "RepositoryCloneState": {
+      "type": "string",
+      "enum": [
+        "waiting",
+        "running",
+        "done",
+        "failed"
+      ],
+      "x-nexus-open": true
     },
     "ResizeTerminalArgs": {
       "type": "object",
@@ -14919,6 +15043,13 @@
             "null"
           ],
           "description": "As in [`ProjectSettings::setup`]. A blank one takes the script away."
+        },
+        "cloud": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Makes the folder the person's own copy of this project of their organization, under the `cloudProjects` feature.\nA blank one takes the folder out of its project."
         },
         "sharedMemory": {
           "anyOf": [

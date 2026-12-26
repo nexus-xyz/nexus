@@ -8,6 +8,7 @@ mod agent_switch;
 mod antigravity_app_tools;
 mod antigravity_session;
 mod api;
+mod bot_turns;
 #[cfg(unix)]
 mod checkpoint_revert;
 mod claude_session;
@@ -19,6 +20,7 @@ mod codex_session;
 #[cfg(unix)]
 mod device_link;
 mod dormant_sessions;
+mod gateway_owned;
 #[cfg(feature = "grok")]
 mod grok_session;
 mod linked;

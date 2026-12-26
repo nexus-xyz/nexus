@@ -608,6 +608,18 @@ export type ClientInfo = {
   version: string;
 };
 
+/**
+ * A project of the person's organization, whose repositories the engine clones into one folder. The folder becomes
+ * the person's own copy of the project.
+ */
+export type CloneCloudProjectArgs = {
+  /** The project's id at Gateway. */
+  cloud: string;
+  /** The folder that gets the project's folder, as in [`CloneProjectArgs::into`]. */
+  into?: string | null;
+  idempotencyKey: string;
+};
+
 export type CloneProjectAnswer = {
   clone: ProjectClone;
 };
@@ -925,7 +937,7 @@ export type ExportNotesArgs = {
   idempotencyKey: string;
 };
 
-export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | "schedules" | "nestedSessions" | "projects" | "noProject" | "pullRequests" | "pullRequestWatch" | "deleteFile" | "machines" | "gitSetup" | "terminalList" | "commitFiles" | "engineSettings" | "mcpServers" | "mergeBack" | "cancelStart" | "agents" | "agentAccounts" | "customAgents" | "agentInstalls" | "planAccount" | "rewindFiles" | "messageDelivery" | "sharedMemory" | "startNotes" | "keepSignIn" | "fixedGateway" | "ownWorktrees" | "queueHeldBy" | "signOutStopsAgents" | "engineUpdate" | (string & {});
+export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "cloudProjects" | "cloudClones" | "folders" | "schedules" | "nestedSessions" | "projects" | "noProject" | "pullRequests" | "pullRequestWatch" | "deleteFile" | "machines" | "gitSetup" | "terminalList" | "commitFiles" | "engineSettings" | "mcpServers" | "mergeBack" | "cancelStart" | "agents" | "agentAccounts" | "customAgents" | "agentInstalls" | "planAccount" | "rewindFiles" | "messageDelivery" | "sharedMemory" | "startNotes" | "keepSignIn" | "fixedGateway" | "ownWorktrees" | "queueHeldBy" | "signOutStopsAgents" | "engineUpdate" | (string & {});
 
 /** One changed file with its hunks. */
 export type FileDiff = {
@@ -2026,6 +2038,11 @@ export type Project = {
   pinned?: boolean;
   /** Out of the list. Its sessions and files stay. */
   archived?: boolean;
+  /**
+   * The id of the organization's project that this folder is the person's own copy of. An engine with the
+   * `cloudProjects` feature sends it, for the organization the person is signed in to.
+   */
+  cloud?: string | null;
 };
 
 export type ProjectAnswer = {
@@ -2035,7 +2052,7 @@ export type ProjectAnswer = {
 /** Where a clone stands. */
 export type ProjectClone = {
   id: string;
-  /** The repository as `cloneProject` named it, with no credentials. */
+  /** The repository as `cloneProject` named it, with no credentials. The project's name for `cloneCloudProject`. */
   source: string;
   state: CloneState;
   /** What git does now, such as `Receiving objects`. Only while it runs. */
@@ -2046,6 +2063,12 @@ export type ProjectClone = {
   project?: string | null;
   /** Why it failed. */
   error?: ErrorObject | null;
+  /** The organization's project that `cloneCloudProject` named. */
+  cloud?: string | null;
+  /** Each repository of that project, in the project's order. */
+  repositories?: RepositoryClone[];
+  /** Why the setup of that project's folder failed. The project is there all the same. */
+  setupError?: ErrorObject | null;
 };
 
 /** A named shell command that a person starts in a session's terminal. The server only keeps it. */
@@ -2073,6 +2096,11 @@ export type ProjectSettings = {
   archived: boolean;
   /** The shell script that runs in each new worktree of the project before the agent's first turn. */
   setup?: string | null;
+  /**
+   * The names of the secrets that [`Project::cloud`] has. A cloud session gets them, and a session here does not.
+   * Empty: that project has none of its own. Absent: the folder has no `cloud`, or the engine could not ask.
+   */
+  missingSecrets?: string[] | null;
   /** Only from a server with the `sharedMemory` feature. */
   sharedMemory?: ProjectMemory | null;
 };
@@ -2431,6 +2459,17 @@ export type Repository = {
   /** What a commit would take. */
   uncommitted?: DiffTotal | null;
 };
+
+/** One repository of a project that the engine clones. */
+export type RepositoryClone = {
+  /** GitHub's `owner/name`. */
+  source: string;
+  state: RepositoryCloneState;
+  /** Why it failed. */
+  error?: ErrorObject | null;
+};
+
+export type RepositoryCloneState = "waiting" | "running" | "done" | "failed" | (string & {});
 
 export type ResizeTerminalArgs = {
   session: string;
@@ -3791,6 +3830,11 @@ export type UpdateProjectArgs = {
   archived?: boolean | null;
   /** As in [`ProjectSettings::setup`]. A blank one takes the script away. */
   setup?: string | null;
+  /**
+   * Makes the folder the person's own copy of this project of their organization, under the `cloudProjects` feature.
+   * A blank one takes the folder out of its project.
+   */
+  cloud?: string | null;
   /** Only for a server with the `sharedMemory` feature. The notes there are stay where they are. */
   sharedMemory?: ProjectMemory | null;
   idempotencyKey: string;
@@ -4078,6 +4122,8 @@ export interface Operations {
   watchProjects: { args: Empty; answer: WatchAnswer };
 
   cloneProject: { args: CloneProjectArgs; answer: CloneProjectAnswer };
+
+  cloneCloudProject: { args: CloneCloudProjectArgs; answer: CloneProjectAnswer };
 
   addProject: { args: AddProjectArgs; answer: ProjectAnswer };
 
@@ -4424,6 +4470,17 @@ export const OPERATIONS = [
       "engine"
     ],
     "feature": "projects",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "cloneCloudProject",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "cloudClones",
     "idempotencyKey": true,
     "pushes": []
   },

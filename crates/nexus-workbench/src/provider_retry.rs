@@ -108,19 +108,34 @@ impl Busy {
     }
 }
 
+/// How a turn's end that a retry follows closes ([`next`]): "… Retrying in 10 s."
+const RETRYING: &str = " Retrying in ";
+/// How a turn's end after the last retry closes ([`next`]).
+const GAVE_UP: &str = "Send a message to try again.";
+
 /// After a turn that a passing fault ended, with `tries` retries made since the person's message: how long the next
 /// one waits (None: no more tries), and what the turn's end says.
 pub(crate) fn next(error: &str, tries: usize) -> (Option<Duration>, String) {
     match WAITS.get(tries) {
-        Some(wait) => (Some(*wait), format!("{error} Retrying in {} s.", wait.as_secs())),
+        Some(wait) => (Some(*wait), format!("{error}{RETRYING}{} s.", wait.as_secs())),
         None => (
             None,
-            format!(
-                "{error} Nexus tried {} more times. Send a message to try again.",
-                WAITS.len()
-            ),
+            format!("{error} Nexus tried {} more times. {GAVE_UP}", WAITS.len()),
         ),
     }
+}
+
+/// Whether a turn's end `error` says a retry follows it ([`next`]): the session goes on by itself.
+pub(crate) fn retrying(error: &str) -> bool {
+    error
+        .rsplit_once(RETRYING)
+        .and_then(|(_, rest)| rest.strip_suffix(" s."))
+        .is_some_and(|secs| !secs.is_empty() && secs.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// Whether a turn's end `error` says the last retry of a passing fault failed too ([`next`]).
+pub(crate) fn gave_up(error: &str) -> bool {
+    error.ends_with(GAVE_UP)
 }
 
 impl Workbench {

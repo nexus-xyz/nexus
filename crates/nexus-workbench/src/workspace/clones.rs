@@ -16,9 +16,11 @@ use crate::session_feed::Moved;
 /// How long a clone that ended stays, for an app that connects again.
 const KEPT: Duration = Duration::from_secs(10 * 60);
 
-struct Kept {
-    clone: ProjectClone,
-    ended: Option<Instant>,
+pub(super) struct Kept {
+    pub(super) clone: ProjectClone,
+    /// Where a project of the organization goes, so another one gets another folder. None: one repository.
+    pub(super) place: Option<super::cloud_clone::Place>,
+    pub(super) ended: Option<Instant>,
 }
 
 /// The clones that run, and those that ended a short time ago.
@@ -26,7 +28,7 @@ struct Kept {
 pub(crate) struct Clones(Mutex<Vec<Kept>>);
 
 impl Clones {
-    fn now(&self) -> MutexGuard<'_, Vec<Kept>> {
+    pub(super) fn now(&self) -> MutexGuard<'_, Vec<Kept>> {
         let mut clones = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         clones.retain(|kept| kept.ended.is_none_or(|at| at.elapsed() < KEPT));
         clones
@@ -46,15 +48,21 @@ fn without_secret(message: &str, source: &str) -> String {
     }
 }
 
+/// The folder that `into` names, as the person wrote it. Blank: the home folder.
+pub(super) fn parent(into: Option<String>) -> Found<String> {
+    let into = into.unwrap_or_default().trim().to_owned();
+    // Any other path would be read from this process's own folder.
+    if !into.is_empty() && !into.starts_with('~') && !std::path::Path::new(&into).is_absolute() {
+        return Err(Problem::argument("into", format!("{into} is not a full path.")));
+    }
+    Ok(into)
+}
+
 impl Api {
     /// `cloneProject`: starts the clone, and answers where it stands.
     pub async fn clone_project(&self, source: String, into: Option<String>) -> Found<ProjectClone> {
         clone::parse(&source).map_err(|reason| Problem::argument("source", reason))?;
-        let into = into.unwrap_or_default().trim().to_owned();
-        // Any other path would be read from this process's own folder.
-        if !into.is_empty() && !into.starts_with('~') && !std::path::Path::new(&into).is_absolute() {
-            return Err(Problem::argument("into", format!("{into} is not a full path.")));
-        }
+        let into = parent(into)?;
         let clone = ProjectClone {
             id: format!("cl_{}", uuid::Uuid::new_v4().simple()),
             source: without_credentials(source.trim()),
@@ -63,9 +71,13 @@ impl Api {
             percent: None,
             project: None,
             error: None,
+            cloud: None,
+            repositories: Vec::new(),
+            setup_error: None,
         };
         self.repository_clones.now().push(Kept {
             clone: clone.clone(),
+            place: None,
             ended: None,
         });
         self.clones_moved();
@@ -103,6 +115,10 @@ impl Api {
             .map(|kept| kept.clone.clone())
             .collect();
         for clone in clones.iter_mut().filter(|clone| clone.state == CloneState::Running) {
+            // `cloud_clone` writes its own.
+            if clone.cloud.is_some() {
+                continue;
+            }
             let progress = self.clone_progress(&clone.id);
             clone.percent = progress.as_ref().and_then(|progress| progress.percent);
             clone.stage = progress.map(|progress| progress.stage);
