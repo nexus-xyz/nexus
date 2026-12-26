@@ -183,12 +183,27 @@ impl ProjectPage {
             )
     }
 
+    /// Where the open tab is among the strip's children (`render_tabs`). The space before Servers is one of them.
+    pub(super) fn tab_index(&self) -> usize {
+        match self.tab {
+            Tab::General => 0,
+            Tab::Members => 1,
+            Tab::Setup => 2,
+            Tab::Secrets => 3,
+            Tab::Instructions => 4,
+            Tab::Servers => 6,
+            Tab::Computer if self.gateway_id().is_some() => 7,
+            Tab::Computer => 6,
+        }
+    }
+
     fn render_tabs(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let tab = |id: &'static str, icon: Lucide, label: &'static str, which: Tab| {
             let on = self.tab == which;
             h_flex()
                 .id(id)
                 .debug_selector(move || id.into())
+                .flex_none()
                 .h(px(34.))
                 .px(px(10.))
                 .gap(px(6.))
@@ -206,6 +221,11 @@ impl ProjectPage {
                 .child(label)
         };
         h_flex()
+            .id("project-tabs")
+            .flex_none()
+            .min_w(px(0.))
+            .overflow_x_scroll()
+            .track_scroll(&self.tabs_scroll)
             .px(px(GUTTER))
             .pt(px(16.))
             .gap(px(4.))
