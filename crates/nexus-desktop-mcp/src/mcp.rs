@@ -5,24 +5,21 @@
 //! never its arguments or a file: Claude Code expands `${NAME}` in `--mcp-config`, Codex reads `env_vars` and
 //! `env_http_headers`. The built-in server's process (`serve`) and the Settings commands are the shell's.
 
-use std::collections::BTreeSet;
-
-use nexus_workbench::{mcp_servers::CustomName, orchestra};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use nexus_desktop_core::secrets::Vault;
-
-/// The keychain entry holding every server's values: `{"<server>": {"<variable or header>": "<value>"}}`.
-pub const VAULT_ACCOUNT: &str = "mcp-servers";
-
+/// The list's rules and its secrets' keychain entry, shared with the engine.
+pub use nexus_desktop_core::mcp_list::{
+    VAULT_ACCOUNT, check, check_credential_claim, for_service, merge, owns_credentials, read_values_strict, saved_for,
+    values,
+};
 /// A relayed call's answer: `nexus_workbench::app_socket`'s, which the background service uses too.
 pub use nexus_workbench::app_socket::relayed;
 /// The servers' formatting for the agents and the built-in server: `nexus_workbench::mcp_servers`, which nexus-host
 /// uses too. `McpServer` is the server in settings.json.
 pub use nexus_workbench::mcp_servers::{
-    APP_ADDRESS_VAR, APP_TOKEN_VAR, Handed, McpServer, PULL_REQUEST_TOOLS, REPLY_WAIT, SERVE_ARG, SERVICE_CALL,
-    TOKEN_VAR, URL_VAR, Values, builtin, launch, with_app_tools,
+    APP_ADDRESS_VAR, APP_TOKEN_VAR, Handed, McpServer, NEXUS_OFF_VAR, PULL_REQUEST_TOOLS, REPLY_WAIT, SERVE_ARG,
+    SERVICE_CALL, TOKEN_VAR, URL_VAR, Values, builtin, builtin_without_nexus, launch, with_app_tools,
 };
 
 /// A server as Settings shows it: which of its secrets have a value saved (never the values).
@@ -32,164 +29,6 @@ pub struct McpServerView {
     #[serde(flatten)]
     pub server: McpServer,
     pub saved: Vec<String>,
-}
-
-pub fn values(vault: &Vault) -> Values {
-    vault
-        .get(VAULT_ACCOUNT)
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default()
-}
-
-/// Read credentials conservatively before a settings write.
-pub fn read_values_strict(vault: &Vault) -> Result<(Option<String>, Values), String> {
-    const UNREADABLE: &str = "Nexus could not read the saved MCP credentials. It stopped the save to preserve them.";
-    let original = vault.try_get(VAULT_ACCOUNT).map_err(|_| UNREADABLE)?;
-    let values = original
-        .as_deref()
-        .map(|text| serde_json::from_str(text).map_err(|_| UNREADABLE))
-        .transpose()?
-        .unwrap_or_default();
-    Ok((original, values))
-}
-
-/// An orphaned credential row belongs to neither the existing Settings servers nor a new server.
-pub fn owns_credentials(servers: &[McpServer], name: &str) -> bool {
-    servers
-        .iter()
-        .any(|server| server.plugin.is_none() && server.name == name)
-}
-
-pub fn check_credential_claim(servers: &[McpServer], saved: &Values, name: &str) -> Result<(), String> {
-    if saved
-        .keys()
-        .any(|key| key.eq_ignore_ascii_case(name) && !owns_credentials(servers, key))
-    {
-        return Err(
-            "Saved credentials already use this name. Restore your settings or choose another server name.".into(),
-        );
-    }
-    Ok(())
-}
-
-/// Settings' `servers` as the app hands them to the background service (nexus-host's `local`), in each sign-in and
-/// after each save: the enabled ones, with their values from the keychain. The keychain is read only when an enabled
-/// server has a secret, as at an agent's start.
-pub fn for_service(servers: &[McpServer], vault: &Vault) -> Handed {
-    nexus_workbench::mcp_servers::handed(servers, &saved_for(servers, vault))
-}
-
-/// The saved values `servers` need: Settings' entry, read only when an enabled Settings server has a secret, and the
-/// plugins' own entry, read only when an enabled plugin has one.
-pub fn saved_for(servers: &[McpServer], vault: &Vault) -> Values {
-    let mut settings = None;
-    let mut plugins = None;
-    let mut saved = Values::new();
-    for server in servers.iter().filter(|s| s.active_custom() && !s.secrets.is_empty()) {
-        let source = match &server.plugin {
-            Some(_) => plugins.get_or_insert_with(|| nexus_desktop_core::plugins::session::values(vault)),
-            None => settings.get_or_insert_with(|| values(vault)),
-        };
-        if let Some((name, own)) = server.declared_values(source) {
-            saved.insert(name, own);
-        }
-    }
-    saved
-}
-
-fn valid_variable(name: &str) -> bool {
-    name.bytes()
-        .next()
-        .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
-        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-}
-
-/// A header name is an HTTP token.
-fn valid_header(name: &str) -> bool {
-    !name.is_empty()
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
-}
-
-/// Why the list cannot be saved, in words for Settings.
-pub fn check(servers: &[McpServer]) -> Result<(), String> {
-    let mut names = BTreeSet::new();
-    for server in servers {
-        let name = CustomName::parse(&server.name)?.as_str();
-        if server.plugin.is_some() {
-            return Err(format!("Settings cannot supply a plugin folder for {name}."));
-        }
-        if !names.insert(name.to_ascii_lowercase()) {
-            return Err(format!("There are two servers named {name}."));
-        }
-        // The app token reaches the agent in this variable: no other server may name it, or expand it.
-        let names_token = |text: &str| text.to_ascii_uppercase().contains(orchestra::TOKEN_VAR);
-        if server.secrets.iter().any(|secret| names_token(secret))
-            || server.args.iter().any(|arg| names_token(arg))
-            || [&server.command, &server.url]
-                .into_iter()
-                .flatten()
-                .any(|text| names_token(text))
-        {
-            return Err(format!(
-                "{name} can't use {}: Nexus keeps it for its own tools.",
-                orchestra::TOKEN_VAR
-            ));
-        }
-        let command = server.command.as_deref().is_some_and(|c| !c.trim().is_empty());
-        let url = server.url.as_deref().is_some_and(|u| !u.trim().is_empty());
-        match (command, url) {
-            (true, true) | (false, false) => return Err(format!("{name} needs a command or a URL, not both.")),
-            (false, true)
-                if !server
-                    .url
-                    .as_deref()
-                    .is_some_and(|u| u.starts_with("https://") || u.starts_with("http://")) =>
-            {
-                return Err(format!("{name}'s URL must start with https:// or http://."));
-            }
-            _ => {}
-        }
-        let mut seen = BTreeSet::new();
-        for secret in &server.secrets {
-            let fits = if command {
-                valid_variable(secret)
-            } else {
-                valid_header(secret)
-            };
-            if !fits {
-                let what = if command { "an environment variable" } else { "a header" };
-                return Err(format!("“{secret}” can't be {what} of {name}."));
-            }
-            if !seen.insert(secret.to_lowercase()) {
-                return Err(format!("{name} names {secret} twice."));
-            }
-        }
-    }
-    Ok(())
-}
-
-/// The values to keep after a save: what was given, else what was saved, for the secrets the servers still name.
-pub fn merge(servers: &[McpServer], saved: &Values, given: &Values) -> Values {
-    let mut kept = Values::new();
-    for server in servers {
-        for secret in &server.secrets {
-            let pick = |values: &Values| {
-                values
-                    .get(&server.name)
-                    .and_then(|v| v.get(secret))
-                    .filter(|v| !v.is_empty())
-                    .cloned()
-            };
-            if let Some(value) = pick(given).or_else(|| pick(saved)) {
-                kept.entry(server.name.clone())
-                    .or_default()
-                    .insert(secret.clone(), value);
-            }
-        }
-    }
-    kept
 }
 
 /// The built-in server's routing, its relay to the app's socket and its loop: `nexus_workbench`'s, which `nexus-host`
@@ -260,7 +99,9 @@ pub fn memory_session(cwd: &std::path::Path) -> Option<nexus_agent_memory::tools
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nexus_desktop_core::secrets::Vault;
     use nexus_workbench::event::SessionAgent;
+    use nexus_workbench::orchestra;
     use std::collections::BTreeMap;
 
     /// A page answer carries the link the app reads back from the agent's reply; any other answer stays as it is.

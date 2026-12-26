@@ -88,6 +88,7 @@ fn undelivered_row_states_the_facts_and_carries_them_in_its_kind() {
         WbEvent::Notice {
             text,
             kind: Some(NoticeKind::Watch(notice)),
+            ..
         } => (text, notice),
         row => panic!("not a watch row: {row:?}"),
     };

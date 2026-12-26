@@ -18,6 +18,7 @@ mod answer_links;
 mod api_keys_view;
 mod approval_keys;
 mod archive;
+mod archive_ask;
 mod artifact_picker;
 mod assistant;
 mod assistant_conversations;
@@ -102,6 +103,7 @@ mod local_mode_tests;
 mod missing_dialog;
 mod missing_view;
 mod new_project;
+pub(crate) use agent_folder_link::for_agent as agent_link_folder;
 pub(crate) use agent_project_create::Reply as AgentReply;
 mod new_project_clone;
 #[cfg(test)]
@@ -2442,6 +2444,10 @@ impl Workspace {
                 self.reload_inbox();
             }
         }
+        // The bots list reads slowly while no window has the focus (`Bots::refresh`).
+        if let Some(bots) = self.org_scope.bots.clone() {
+            bots.update(cx, |bots, cx| bots.catch_up(cx));
+        }
     }
 
     /// A Code session's notification was clicked (`notify.rs`): open its session, or its pull request page for a
@@ -3590,6 +3596,7 @@ impl Render for Workspace {
             .children(self.render_link_menu())
             .children(self.render_feedback())
             .children(self.render_new_bot())
+            .children(archive_ask::ArchiveAsk::render(self, palette, window, cx))
             .children(self.render_project_dialog())
             .children(self.groups.new_project.as_ref().map(|(dialog, _)| dialog.clone()))
             .children(self.groups.import_sheet.as_ref().map(|(sheet, _)| sheet.clone()))
@@ -3675,7 +3682,15 @@ impl Workspace {
             View::Page(_) => match &self.native_page {
                 // The Assistant's views, under the strip that moves between them; the thread without it (`assistant.rs`).
                 Some((id, view)) if self.assistant_strip(*id) => self.render_assistant(*id, view.clone(), palette, cx),
-                Some((_, view)) => div().size_full().child(view.clone()).into_any_element(),
+                Some((id, view)) => div()
+                    .debug_selector(|| "place-page".into())
+                    .size_full()
+                    // Usage draws no gutter of its own, because Settings gives it one.
+                    .when(*id == crate::pages::PageId::Usage, |pane| {
+                        pane.px(px(crate::pages::ui::PAGE_GUTTER))
+                    })
+                    .child(view.clone())
+                    .into_any_element(),
                 None => div().into_any_element(),
             },
         }

@@ -24,7 +24,6 @@ use super::session_menu::{MenuPage, SessionMenu};
 use super::side_pane::Tool;
 use super::sidebar::Sidebar;
 use super::{View, Workspace};
-use crate::cloud::words::End;
 use crate::code::{CodeProject, CodeSession};
 
 actions!(
@@ -367,7 +366,8 @@ impl Workspace {
         }
     }
 
-    /// Mod+Shift+S: archived, or back from the archive, as the row's menu does (a cloud session goes with its machine).
+    /// Mod+Shift+S: archived, or back from the archive, as the row's menu does (a cloud session goes with its machine,
+    /// once the person said yes).
     fn on_archive_session(&mut self, _: &ArchiveSession, window: &mut Window, cx: &mut Context<Self>) {
         if !self.take_code_key(window, cx) {
             return;
@@ -375,10 +375,8 @@ impl Workspace {
         let Some(session) = self.key_session() else {
             return;
         };
-        if !session.archived
-            && let Some(machine) = self.cloud_machine_for(&session.id)
-        {
-            self.end_cloud(&session.id, &machine, End::Archive, false, window, cx);
+        if !session.archived && self.cloud_machine_for(&session.id).is_some() {
+            self.archive_sessions(vec![session.id], window, cx);
             return;
         }
         self.change_session(

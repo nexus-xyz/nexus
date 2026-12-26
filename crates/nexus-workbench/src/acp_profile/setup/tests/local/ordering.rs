@@ -189,7 +189,7 @@ fn live_and_surface_transitions_refuse_a_busy_queue() {
     let review = queue.review(f.owner, ticket).expect("open");
     {
         let _busy = queue.state();
-        assert_eq!(queue.submit(f.owner, f.proposal(), ()), Err(SubmitError::Unavailable));
+        assert_eq!(queue.submit(f.owner, f.proposal(), ()), Err(SubmitError::Busy));
         assert!(matches!(
             queue.reserve_review(f.owner, ticket),
             Err(SaveError::Retryable(_))

@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use nexus_protocol::args::WatchAnswer;
+use nexus_protocol::args::{Empty, WatchAnswer};
 use nexus_protocol::envelope::Call;
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::hello::Limits;
@@ -129,6 +129,17 @@ impl Client {
         ok::<ops::WriteSessionFile>(&written.map_err(refused)?)
     }
 
+    pub(super) async fn delete_file(&self, call: Call) -> Answer {
+        let args = args::<ops::DeleteSessionFile>(call.args)?;
+        self.held(&args.session).await?;
+        let session = args.session.clone();
+        let deleted = self.workbench().delete_session_file(args).await;
+        // As after a write.
+        self.server.hub.moved(Moved::Session(session));
+        deleted.map_err(refused)?;
+        ok::<ops::DeleteSessionFile>(&Empty {})
+    }
+
     pub(super) async fn run_git(&self, call: Call) -> Answer {
         let args = args::<ops::RunSessionGit>(call.args)?;
         self.held(&args.session).await?;
@@ -204,7 +215,7 @@ pub(super) async fn watch(
                 now = moves.recv() => match now {
                     Ok(Moved::Session(id)) => moved |= id == session,
                     Ok(Moved::Every) | Err(RecvError::Lagged(_)) => moved = true,
-                    Ok(Moved::Text(_)) => {}
+                    Ok(Moved::Text(_) | Moved::Projects | Moved::Clone) => {}
                     Err(RecvError::Closed) => return Err(Over),
                 },
             }

@@ -35,11 +35,11 @@ const BEFORE_MATCH: usize = 80;
 /// The hash of a file from this size on is kept, so the pages of one large file do not each read all of it.
 const KEEP_HASH_FROM: u64 = 4 * 1024 * 1024;
 
-fn hex(digest: impl AsRef<[u8]>) -> String {
+pub(super) fn hex(digest: impl AsRef<[u8]>) -> String {
     digest.as_ref().iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-fn unreadable(path: &str, error: &std::io::Error) -> Problem {
+pub(super) fn unreadable(path: &str, error: &std::io::Error) -> Problem {
     match error.kind() {
         // A name after a file, such as `a.rs/b`, is nowhere either.
         ErrorKind::NotFound | ErrorKind::NotADirectory => Problem::no_file(path),
@@ -391,7 +391,7 @@ fn shown(line: &[u8], hit: Range<usize>) -> Shown {
 static LAST_HASH: Mutex<Option<(std::path::PathBuf, u64, SystemTime, String)>> = Mutex::new(None);
 
 /// A file's hash and size. The size is that of the bytes hashed, for the file can grow meanwhile.
-fn hashed(file: &mut File) -> std::io::Result<(String, u64)> {
+pub(super) fn hashed(file: &mut File) -> std::io::Result<(String, u64)> {
     let mut hash = Sha256::new();
     let mut chunk = vec![0u8; 256 * 1024];
     let mut size = 0;

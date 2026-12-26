@@ -1,6 +1,6 @@
 //! Settings' subsession settings on a server or a cloud machine (`host_subsessions`): the app hands them when it
 //! connects and after each save. The host takes the app's switches and watch-notice cap. The limits stay the host's
-//! own, [`crate::SERVER_LIMITS`]: the loop guard only (#1516). An app that still hands saved depth, children, starts,
+//! own, [`crate::SERVER_LIMITS`]: the loop guard only (#1516). It offers the agents of a server ([`crate::server_agents`]). An app that still hands saved depth, children, starts,
 //! automatic-turn or spend limits turns none of them on. Until the app hands them, and after a restart, the host runs
 //! with its own settings.
 
@@ -21,9 +21,11 @@ pub(crate) fn take(workbench: &nexus_workbench::Workbench, on_service: bool, arg
 
 /// The settings the host runs with: the app's, with the host's own limits.
 fn settings(handed: &HandedSubsessions) -> Result<Subsessions, String> {
+    let handed = handed.settings()?;
     Ok(Subsessions {
         limits: crate::SERVER_LIMITS,
-        ..handed.settings()?
+        agents: crate::server_agents::subsessions(handed.agents),
+        ..handed
     })
 }
 
