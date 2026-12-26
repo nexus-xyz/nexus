@@ -21,6 +21,7 @@ pub fn project_row(project: Project) -> rows::Project {
         repositories,
         pinned: project.pinned,
         archived: project.archived,
+        cloud: None,
     }
 }
 
@@ -45,6 +46,15 @@ impl Workbench {
             .filter(|project| !none.contains(&project.id))
             .map(project_row)
             .collect())
+    }
+
+    /// Fills in the project of `scope`'s organization that each folder is the person's own copy of.
+    pub fn show_cloud_projects(&self, scope: &str, projects: &mut [rows::Project]) -> Result<()> {
+        let mut picked = self.store().cloud_projects(scope)?;
+        for project in projects {
+            project.cloud = picked.remove(&project.id);
+        }
+        Ok(())
     }
 }
 

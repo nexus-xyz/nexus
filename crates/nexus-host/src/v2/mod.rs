@@ -27,6 +27,8 @@ mod agents_tests;
 #[cfg(test)]
 mod bare_machine;
 mod calls;
+#[cfg(test)]
+mod cloud_projects_tests;
 mod commands;
 #[cfg(test)]
 mod commands_tests;
@@ -301,6 +303,9 @@ fn hello(first: Option<Frame>, server: &Server, peer: Peer, limits: Limits) -> R
     }
     if engine_settings::offered(server, peer).is_some() {
         ours.features.push(Feature::EngineSettings);
+    }
+    if server.links_projects() {
+        ours.features.extend([Feature::CloudProjects, Feature::CloudClones]);
     }
     if engine_update::offered(server, peer) {
         ours.features.push(Feature::EngineUpdate);

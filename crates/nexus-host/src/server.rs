@@ -618,6 +618,17 @@ impl Server {
             .as_ref()
             .is_some_and(|places| places.root.join(crate::files::CLOUD).exists())
     }
+
+    /// Whether this is an app's own service that says which folder is a copy of an organization's project.
+    pub(crate) fn links_projects(&self) -> bool {
+        self.local.as_ref().is_some_and(|host| host.links_projects())
+    }
+
+    /// The scope whose links the projects show. None: they show none.
+    pub(crate) fn cloud_scope(&self) -> Option<String> {
+        let host = self.local.as_ref().filter(|host| host.links_projects())?;
+        Some(host.scope())
+    }
 }
 
 /// A `host_worktree_roots` call's body: the folders as Settings chose them.

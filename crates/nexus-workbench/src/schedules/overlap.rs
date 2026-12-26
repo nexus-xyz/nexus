@@ -17,6 +17,7 @@ use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
+use super::local_bots::{self, PlanLimit};
 use super::{CUT_RUN_WAITS, RunStatus, Schedule};
 use crate::Workbench;
 use crate::event::{NoticeKind, StoredEvent, TurnStatus, WbEvent};
@@ -137,11 +138,15 @@ struct FirstTurn {
 }
 
 impl FirstTurn {
-    /// A resume opens the ended turn again. Any other message or turn after its end is not the run's.
-    fn of(events: &[StoredEvent]) -> FirstTurn {
+    /// A resume opens the ended turn again. Any other message or turn after its end is not the run's. A turn Nexus
+    /// continues by itself (a busy retry, a move to another plan account) has not ended ([`local_bots::continues`]).
+    fn of(events: &[StoredEvent], limit: PlanLimit) -> FirstTurn {
+        let plain: Vec<WbEvent> = events.iter().map(|stored| stored.event.clone()).collect();
         let mut turn = FirstTurn::default();
-        for stored in events {
+        for (at, stored) in events.iter().enumerate() {
             match &stored.event {
+                WbEvent::TurnEnd { error: Some(error), .. }
+                    if turn.completed.is_none() && local_bots::continues(error, &plain[at + 1..], limit) => {}
                 WbEvent::TurnEnd { status, .. } if turn.completed.is_none() => {
                     turn.completed = Some(*status == TurnStatus::Completed);
                 }
@@ -230,7 +235,12 @@ impl Workbench {
                 let mut changed = false;
                 for mut run in std::mem::take(&mut schedule.active) {
                     let events = self.reader().events_after(&run.thread_id, 0).unwrap_or_default();
-                    let turn = FirstTurn::of(&events);
+                    let record = store.thread(&run.thread_id).ok().flatten();
+                    let limit = record
+                        .as_ref()
+                        .map(|record| PlanLimit::of(&record.summary))
+                        .unwrap_or_default();
+                    let turn = FirstTurn::of(&events, limit);
                     let may = may_go_on.get(&run.thread_id).copied().unwrap_or(MayGoOn::Soon);
                     // Cut and not resumed yet, or resumed and its agent has no Continue yet.
                     let between = turn.cut || (turn.resumed_at.is_some() && turn.completed.is_none());
@@ -242,11 +252,7 @@ impl Workbench {
                         continue;
                     }
                     run.at = run.at.max(turn.resumed_at.unwrap_or(run.at));
-                    let busy = store
-                        .thread(&run.thread_id)
-                        .ok()
-                        .flatten()
-                        .is_some_and(|record| record.summary.status.busy());
+                    let busy = record.as_ref().is_some_and(|record| record.summary.status.busy());
                     match settle(&run, turn.completed, busy || going_on, now, schedule.timeout_minutes) {
                         Settled::Working => schedule.active.push(run),
                         Settled::Ended { completed } => {
