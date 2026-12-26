@@ -940,7 +940,9 @@ impl AppTools {
             let credential = relay.grant(thread, scope, run, sign_in);
             mcp_servers::with_app_tools(&mut server, &mut own, &address, &credential);
             // A session Gateway owns: the server's Gateway tool calls go through the host, which adds the turn token.
-            if relay.bot_turns.launch(thread, run, gateway) {
+            if let Some((gateway, _)) = key
+                && relay.bot_turns.launch(thread, run, gateway)
+            {
                 server.secrets.push(bot_turn::ENV.into());
                 own.entry(server.name.clone())
                     .or_default()
