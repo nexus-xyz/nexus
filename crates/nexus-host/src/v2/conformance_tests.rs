@@ -67,6 +67,7 @@ const SKIPPED: &[(&str, &str)] = &[
         "cloud-projects",
         "Gateway says which projects the person is in (cloud_projects_tests.rs has a stand-in)",
     ),
+    ("cloud-clone", "the same"),
     (
         "custom-agents",
         "a real agent proposes them (custom_agents_tests.rs plays them)",

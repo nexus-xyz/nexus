@@ -486,6 +486,8 @@ fn reason_words(reason: &RunReason) -> Option<String> {
             RunReasonCode::BudgetLimit => "You've reached your monthly limit",
             RunReasonCode::CloudUnavailable => "Cloud machines aren't available right now",
             RunReasonCode::StartFailed => "It did not start",
+            RunReasonCode::DeliveryUncertain => crate::bots_run_state::DELIVERY_UNCERTAIN,
+            RunReasonCode::HistoryOff => crate::bots_run_state::HISTORY_OFF,
             RunReasonCode::Unknown => return None,
         }
         .into(),

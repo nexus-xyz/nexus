@@ -54,14 +54,37 @@ export class FakeProjects {
   /** `cloneProject` answers when the clone starts. The clone ends after the answer. */
   clone({ source }: JsonObject): JsonObject {
     if (!GITHUB.test(String(source))) throw refused(`${String(source)} is no repository.`, "source");
-    const clone = { id: `cl_${this.clones.size + 1}`, source: String(source), state: "running", stage: "Connecting" };
+    return this.cloneStarts({ source: String(source) });
+  }
+
+  private cloneStarts(of: JsonObject): JsonObject {
+    const clone = { id: `cl_${this.clones.size + 1}`, ...of, state: "running", stage: "Connecting" };
     this.clones.set(clone.id, clone);
     return { clone };
   }
 
+  /** `cloneCloudProject`: the fake's organization has one project, with two repositories. */
+  cloneCloud({ cloud }: JsonObject): JsonObject {
+    if (cloud !== CLOUD_PROJECT) throw refused("You are in no such project of your organization.", "cloud");
+    const repositories = ["acme/site", "acme/api"].map((source) => ({ source, state: "waiting" }));
+    return this.cloneStarts({ source: "Website", cloud, repositories });
+  }
+
+  /** The same project again gets the folder it has. */
+  private cloudCloneEnds(id: string, clone: JsonObject): void {
+    const { source = "", cloud = "" } = clone;
+    if (!this.all.some((kept) => kept.project.id === "pr_website")) {
+      this.all.push({ project: { id: "pr_website", name: source, org: null, git: false, cloud }, pinned: false, archived: false, setup: "", sharedMemory: "shared" });
+    }
+    const repositories = (clone.repositories as JsonObject[]).map((repository) => ({ ...repository, state: "done" }));
+    this.clones.set(id, { id, source, cloud, repositories, state: "done", project: "pr_website" });
+  }
+
   /** A clone of a repository that is a project already fails: its folder is there. */
   cloneEnds(id: string): void {
-    const { source } = this.clones.get(id) as { source: string };
+    const clone = this.clones.get(id) as JsonObject;
+    if (clone.cloud) return this.cloudCloneEnds(id, clone);
+    const source = String(clone.source);
     const name = GITHUB.exec(source)?.[1] ?? "";
     const project = `pr_${name}`;
     if (this.all.some((kept) => kept.project.id === project)) {

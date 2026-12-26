@@ -305,7 +305,7 @@ fn hello(first: Option<Frame>, server: &Server, peer: Peer, limits: Limits) -> R
         ours.features.push(Feature::EngineSettings);
     }
     if server.links_projects() {
-        ours.features.push(Feature::CloudProjects);
+        ours.features.extend([Feature::CloudProjects, Feature::CloudClones]);
     }
     if engine_update::offered(server, peer) {
         ours.features.push(Feature::EngineUpdate);
