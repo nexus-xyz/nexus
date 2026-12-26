@@ -165,6 +165,24 @@
       }
     },
     {
+      "name": "cloneCloudProject",
+      "summary": "Clones every repository of a project of the organization into one folder, and links the folder to the project.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "cloudClones",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/CloneCloudProjectArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/CloneProjectAnswer"
+      }
+    },
+    {
       "name": "addProject",
       "summary": "Adds a folder on the engine's computer as a project. A folder that is one already gives that project.",
       "level": "internal",
@@ -4894,6 +4912,30 @@
       ],
       "description": "An app's name and version."
     },
+    "CloneCloudProjectArgs": {
+      "type": "object",
+      "properties": {
+        "cloud": {
+          "type": "string",
+          "description": "The project's id at Gateway."
+        },
+        "into": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The folder that gets the project's folder, as in [`CloneProjectArgs::into`]."
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "cloud",
+        "idempotencyKey"
+      ],
+      "description": "A project of the person's organization, whose repositories the engine clones into one folder. The folder becomes\nthe person's own copy of the project."
+    },
     "CloneProjectAnswer": {
       "type": "object",
       "properties": {
@@ -5776,6 +5818,7 @@
         "sessionDetails",
         "projectSettings",
         "cloudProjects",
+        "cloudClones",
         "folders",
         "schedules",
         "nestedSessions",
@@ -9419,7 +9462,7 @@
         },
         "source": {
           "type": "string",
-          "description": "The repository as `cloneProject` named it, with no credentials."
+          "description": "The repository as `cloneProject` named it, with no credentials. The project's name for `cloneCloudProject`."
         },
         "state": {
           "$ref": "#/$defs/CloneState"
@@ -9458,6 +9501,31 @@
             }
           ],
           "description": "Why it failed."
+        },
+        "cloud": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The organization's project that `cloneCloudProject` named."
+        },
+        "repositories": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RepositoryClone"
+          },
+          "description": "Each repository of that project, in the project's order."
+        },
+        "setupError": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ErrorObject"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why the setup of that project's folder failed. The project is there all the same."
         }
       },
       "required": [
@@ -10742,6 +10810,44 @@
         "path"
       ],
       "description": "A repository inside a session's folder."
+    },
+    "RepositoryClone": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "type": "string",
+          "description": "GitHub's `owner/name`."
+        },
+        "state": {
+          "$ref": "#/$defs/RepositoryCloneState"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ErrorObject"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why it failed."
+        }
+      },
+      "required": [
+        "source",
+        "state"
+      ],
+      "description": "One repository of a project that the engine clones."
+    },
+    "RepositoryCloneState": {
+      "type": "string",
+      "enum": [
+        "waiting",
+        "running",
+        "done",
+        "failed"
+      ],
+      "x-nexus-open": true
     },
     "ResizeTerminalArgs": {
       "type": "object",

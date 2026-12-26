@@ -9,7 +9,7 @@ use crate::FakeServer;
 use crate::calls::{Answer, parse};
 
 /// The one project of the organization that the fake's person is in.
-const CLOUD_PROJECT: &str = "prj_website";
+pub(crate) const CLOUD_PROJECT: &str = "prj_website";
 
 /// What a person set of a project besides its name.
 #[derive(Debug, Default)]
