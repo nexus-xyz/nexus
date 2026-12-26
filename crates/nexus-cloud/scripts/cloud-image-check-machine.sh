@@ -35,6 +35,11 @@ exec 3> "$dir/$mark.open"
 mkdir -p "$HOME/$mark.folder/a/b" && echo x > "$HOME/$mark.folder/one" && echo x > "$HOME/$mark.folder/a/b/two"
 # Everything written from here on, or by nexus-host since the boot, is newer than this moment.
 booted="$(sed -n 's/^btime //p' /proc/stat 2>/dev/null)"
+# Places outside the home folder where the host's data could live instead: are they replaced too?
+outside="/opt /srv /var/lib /usr/local"
+places() { for place in $outside; do printf '%s=%s ' "$place" "$(stat -L -c '%d:%i' "$place" 2>/dev/null)"; done; }
+places_before="$(places)"
+sudo -n sh -c "echo x > /srv/$mark.0" 2>/dev/null
 # written ROOT WHERE: the files under ROOT's .nexus and small folder that were written since the boot, one per line:
 # path, WHERE, size, time. Names only.
 written() {
@@ -100,6 +105,10 @@ under="${dir#"$HOME"/}"
 for n in 0 5 20 40; do where "$mark.$n"; where "$under/$mark.$n"; done
 where "$under/$mark.created"
 echo "  the file kept open: $(cat "$dir/$mark.open" 2>/dev/null | wc -l) of $looks lines at its path"
+echo "outside the home folder, at first: $places_before"
+echo "outside the home folder, at last:  $(places)"
+if [ -e "/srv/$mark.0" ]; then echo "  the early file in /srv is still there"; else echo "  the early file in /srv is gone"; fi
+sudo -n rm -f "/srv/$mark.0"
 if sudo -n ls "$retired" >/dev/null 2>&1; then echo "the retired folder is there and readable"; else echo "no readable retired folder at the end"; fi
 echo "written since the boot (path, folder, size, time):"
 { written "$HOME" home; written "$retired" retired; } | sort | head -n 200 | sed 's/^/  /'
