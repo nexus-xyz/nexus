@@ -1837,6 +1837,9 @@ _version: 2
 "Waiting for your computer":
   es: "Esperando a tu computadora"
   pt-BR: "Aguardando seu computador"
+"New conversation":
+  es: "Nueva conversación"
+  pt-BR: "Nova conversa"
 "A worker finished":
   es: "Terminó un trabajador"
   pt-BR: "Um worker terminou"

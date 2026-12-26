@@ -136,6 +136,52 @@ fn a_run_the_person_may_not_read_shows_its_outcome_line(cx: &mut TestAppContext)
     assert!(cx.debug_bounds("bot-run-show").is_none());
 }
 
+/// A conversation's turn whose reply the chat read shows the reply, not Gateway's outcome line again under it.
+#[gpui_kit::test]
+fn a_turn_whose_reply_shows_has_no_outcome_line_under_it(cx: &mut TestAppContext) {
+    let gateway = Rc::new(Gateway::default());
+    gateway.set(
+        RUN_SESSION,
+        json!({ "id": CS, "state": "idle", "threadId": "t_1", "machine": { "id": "cm_1" } }),
+    );
+    let bodies = [
+        json!({ "kind": "user", "text": "check CI" }),
+        json!({ "kind": "text", "id": "m1", "text": "CI is green.\nOUTCOME: checked CI" }),
+        json!({ "kind": "turnEnd", "turnId": "u1", "status": "completed", "durationMs": 1000 }),
+    ];
+    let events: Vec<Value> = bodies
+        .iter()
+        .enumerate()
+        .map(|(at, body)| json!({ "seq": at + 1, "at": 1000, "body": body.to_string() }))
+        .collect();
+    gateway.set(
+        EVENTS,
+        json!({ "enabled": true, "firstSeq": 1, "lastSeq": 3, "events": events }),
+    );
+    let turn = json!({ "kind": "message", "generation": 1, "state": "done", "sessionId": CS,
+        "startEvent": 1, "endEvent": 3 });
+    let mut turn_card = card("brun_1", "done", "check CI", Some("checked CI"));
+    turn_card["sessions"] = json!([]);
+    turn_card["turn"] = turn;
+    let mut conversation_bot = bot(None);
+    conversation_bot["pays"] = json!("credits");
+    let (page, _, cx) = open_on(cx, gateway, conversation_bot, vec![turn_card]);
+    page.update(cx, |page, cx| {
+        page.bots.update(cx, |bots, cx| bots.set_conversation_served(true, cx))
+    });
+    draw(cx);
+    let (texts, answers) = page.read_with(cx, |page, cx| {
+        let blocks = page.blocks();
+        let texts = blocks.iter().filter(|block| matches!(block, Block::Text(_))).count();
+        let answers: Vec<String> = (0..blocks.len())
+            .filter_map(|ix| page.foot_at(ix, cx).and_then(|foot| foot.answer))
+            .collect();
+        (texts, answers)
+    });
+    assert!(texts > 0, "the bot's reply shows");
+    assert!(answers.is_empty(), "no outcome line repeats it: {answers:?}");
+}
+
 /// The reason line under the foot whose run ends at row `ix`.
 fn closed(page: &gpui_kit::Entity<super::BotPage>, cx: &mut gpui_kit::VisualTestContext, ix: usize) -> Option<String> {
     page.read_with(cx, |page, cx| page.foot_at(ix, cx).and_then(|foot| foot.closed))
