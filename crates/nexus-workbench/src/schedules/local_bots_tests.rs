@@ -700,6 +700,46 @@ fn only_an_unknown_session_sends_a_call_again_and_only_once() {
 }
 
 #[test]
+fn a_claim_offers_every_agent_this_app_runs_and_only_those() {
+    let body = claim_body();
+    let offered: Vec<&str> = body["agents"]
+        .as_array()
+        .expect("agents")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    for id in &offered {
+        assert!(agent_of(id).is_some(), "{id} is offered but does not run here");
+    }
+    for agent in SessionAgent::ALL {
+        if let Some(id) = agent_id(agent) {
+            assert!(offered.contains(&id), "{id} runs here but is not offered");
+        }
+    }
+    // Gateway's bots carry Claude Code under either name.
+    assert!(
+        offered.contains(&"claude") && offered.contains(&"claude-code"),
+        "{offered:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_run_whose_agent_does_not_run_here_is_let_go_unfinished() {
+    let wb = workbench_with_a_run_session();
+    let mut run = held(false, None);
+    run.claim["bot"]["agent"] = json!("an-agent-from-a-newer-app");
+    wb.hold_bot_run(&run);
+    // Any call this app sends is answered and recorded: a finish would end the run for every app.
+    let (gateway, sent, served) = fake_gateway(vec![(200, json!({})), (200, json!({}))]).await;
+    tokio::time::timeout(std::time::Duration::from_secs(5), wb.start_local_run(&gateway, run))
+        .await
+        .expect("the start ends");
+    served.abort();
+    assert_eq!(*sent.lock().expect("lock"), []);
+    assert!(wb.store().held_bot_runs(&wb.config().scope).expect("held").is_empty());
+}
+
+#[test]
 fn a_run_stopped_at_the_spending_cap_says_so_in_its_session() {
     let wb = workbench_with_a_run_session();
     wb.stop_over_cap(&held(true, Some("t_1")));
