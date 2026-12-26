@@ -22,6 +22,9 @@
 //! A machine that cannot copy (a full disk) or mount ([`can_mount`]) hands over the clones themselves, and takes them
 //! back before git reads their config as the host.
 //!
+//! While an agent works beside the script, the user also sees only its own processes ([`MOUNT`]) and reaches only its own
+//! local ports ([`ports`]).
+//!
 //! The host's state (`setup.json`) and the files the preparation waits on stay in `~/.nexus/host`, which the user can
 //! neither read nor write.
 
@@ -30,6 +33,8 @@ use std::time::Duration;
 
 use crate::project_env::{self, Secrets};
 use crate::{git, process};
+
+pub(crate) mod ports;
 
 /// The OS user the setup script runs as.
 pub const USER: &str = "nexus-setup";
@@ -698,6 +703,8 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
             report.changes.map(|changes| changes.files),
             Some(vec!["web/lock.txt".to_string()])
         );
+
+        ports::tests::the_script_reaches_only_its_own_ports_while_an_agent_works(&repo, &home, path);
 
         // One that fails delivers nothing, so the next one starts clean.
         write(

@@ -1146,8 +1146,8 @@ pub(crate) fn run_project_setup_early(
     (result, report)
 }
 
-/// Runs before the script starts, once it has copies of its own and cannot see the host's processes: an agent may work
-/// in the clones from then on. Not called where the machine cannot give that.
+/// Runs before the script starts, once it has copies of its own, cannot see the host's processes and is kept to its own
+/// local ports: an agent may work in the clones from then on. Not called where the machine cannot give that.
 pub type Early<'a> = &'a dyn Fn();
 
 /// The command that runs the setup script of the clone `dest` as a run of ours does, from the folder that holds the
@@ -1166,8 +1166,9 @@ pub(crate) fn setup_command(dest: &Path) -> String {
 pub(crate) fn setup_cut_off(dest: &Path, home: &Path) {
     #[cfg(target_os = "linux")]
     {
-        if let Err(why) = crate::setup_user::end_all() {
-            eprintln!("nexus-workbench: could not stop an earlier setup script: {why}");
+        match crate::setup_user::end_all() {
+            Ok(()) => crate::setup_user::ports::open(),
+            Err(why) => eprintln!("nexus-workbench: could not stop an earlier setup script: {why}"),
         }
         setup_copy::clear_left(home);
     }
@@ -1328,6 +1329,10 @@ fn run_setup(
     // gets what there is.
     #[cfg(target_os = "linux")]
     let ended = ran.is_ok();
+    #[cfg(target_os = "linux")]
+    if hidden && ended {
+        crate::setup_user::ports::open();
+    }
     let (said, why) = match ran {
         Ok(Some(out)) => {
             let why = (!out.success).then(|| {
@@ -1475,13 +1480,14 @@ fn run_setup(
 }
 
 /// The run's own copies of `repos`, handed to its user. None where the machine cannot give them (a full disk, no private
-/// mounts): the setup then runs in the clones, as it did before there were copies. With `hide`, also whether the run can
-/// be kept from the host's processes.
+/// mounts): the setup then runs in the clones, as it did before there were copies. With `hide`, also whether the run is
+/// kept from the host's processes and from others' local ports: an agent may work beside it only then.
 #[cfg(target_os = "linux")]
 fn setup_copies(home: &Path, run_id: &str, repos: &[&Path], hide: bool) -> Option<(setup_copy::Copies, bool)> {
     // A host that was killed leaves its script running, and its copies.
-    if let Err(why) = crate::setup_user::end_all() {
-        eprintln!("nexus-workbench: could not stop an earlier setup script: {why}");
+    match crate::setup_user::end_all() {
+        Ok(()) => crate::setup_user::ports::open(),
+        Err(why) => eprintln!("nexus-workbench: could not stop an earlier setup script: {why}"),
     }
     setup_copy::clear_left(home);
     let started = Instant::now();
@@ -1520,6 +1526,13 @@ fn setup_copies(home: &Path, run_id: &str, repos: &[&Path], hide: bool) -> Optio
                 repos.len(),
                 started.elapsed().as_millis()
             );
+            // Last, so that no rule stays when the copies fail.
+            let hidden = hidden
+                && crate::setup_user::ports::close()
+                    .inspect_err(|why| {
+                        eprintln!("nexus-workbench: setup: its ports could not be kept apart ({why}); the agent waits")
+                    })
+                    .is_ok();
             Some((copies, hidden))
         }
         Err(why) => {
