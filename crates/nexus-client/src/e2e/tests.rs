@@ -931,3 +931,17 @@ fn org_key_messages_and_fingerprints_are_gateways() {
     );
     assert_ne!(org_key_fingerprint(&[7; KEY_LEN]), org_key_fingerprint(&[8; KEY_LEN]));
 }
+
+/// The desktop app and the website seal a login in TypeScript. This text was made there, to the key pair of RFC 7748,
+/// section 6.1: it opens for its machine, and for no other.
+#[test]
+fn a_plan_login_that_an_app_sealed_opens_for_its_machine() {
+    use base64::Engine as _;
+    let secret = hex::decode("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb").expect("hex");
+    let key = PlanLoginKey::from_secret_bytes(&secret.try_into().expect("32 bytes"));
+    let sealed = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode("dejJBnlxXfxNcJMz1KdBKMaAW1f0BypfD5gVMaowkARXuYaC_gxRij1eDvG_e5hOPQS0F2RtEw")
+        .expect("base64url");
+    assert_eq!(key.open("cm_1", &sealed).expect("opens").as_slice(), b"a login");
+    assert_eq!(key.open("cm_2", &sealed).expect_err("another machine"), E2eError::Open);
+}
