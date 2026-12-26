@@ -131,6 +131,7 @@ fn pending(after: &[Block]) -> Option<Card> {
             tool,
             summary,
             input,
+            review,
             answer: None,
             ..
         } => Some(Card {
@@ -138,6 +139,7 @@ fn pending(after: &[Block]) -> Option<Card> {
             tool: tool.clone(),
             summary: summary.clone(),
             input: input.clone(),
+            review: *review,
         }),
         _ => None,
     })

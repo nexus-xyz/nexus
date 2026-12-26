@@ -94,6 +94,15 @@ impl Local {
             ..Self::default()
         }
     }
+
+    /// Session `parent` opened no side chat. When it is the page's own, the next comment starts another. What is kept
+    /// on disk names it until then: the engine can refuse a session that is still there, such as after a change of
+    /// organization.
+    fn refused(&mut self, parent: &str) {
+        if self.session.id() == Some(parent) {
+            self.session.forget();
+        }
+    }
 }
 
 impl PageCommentsRail {
@@ -265,12 +274,7 @@ impl PageCommentsRail {
                     this.run(Some(step), cx);
                 }
                 Err(error) => {
-                    // The page's own session is gone: the next comment starts another.
-                    if this.local.session.id() == Some(parent.as_str()) {
-                        this.local.session.forget();
-                        this.local.kept.session = None;
-                        this.save_kept();
-                    }
+                    this.local.refused(&parent);
                     this.not_opened(&thread, comment, format!("No side chat opened. {error}"), cx);
                 }
             })
@@ -575,4 +579,26 @@ fn newer_version(page_id: &str, shown: Option<u32>, page: &Value) -> Option<Page
             .unwrap_or_else(|| "Untitled".into()),
         format: crate::model::text(page, "format").unwrap_or_default(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Kept, Local};
+    use crate::workspace::page_comment_nexus::{Need, PageSession};
+
+    #[test]
+    fn a_refused_side_chat_keeps_the_pages_session_on_disk_until_another_starts() {
+        let mut local = Local {
+            kept: Kept {
+                session: Some("page-session".into()),
+                ..Kept::default()
+            },
+            session: PageSession::known(Some("page-session".into())),
+            ..Local::default()
+        };
+        local.refused("page-session");
+        assert_eq!(local.kept.session.as_deref(), Some("page-session"));
+        let next = local.session.need("thread".into(), "comment".into(), "Words".into());
+        assert_eq!(next, Need::Start);
+    }
 }

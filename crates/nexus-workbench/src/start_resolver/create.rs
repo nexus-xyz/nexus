@@ -2,10 +2,13 @@
 //! rules, so a session starts as its preview said.
 
 use nexus_protocol::error::ErrorObject;
-use nexus_protocol::start::{CreateSessionArgs, ResolveSessionStartAnswer, SessionStart, StartIntent};
+use nexus_protocol::start::{
+    CreateSessionArgs, ResolveSessionStartAnswer, SessionStart, StartIntent, StartSource, StartText,
+};
 
 use super::gather::{Ask, PersonPicks};
-use super::{refused, resolve};
+use super::{refused, resolve, text};
+use crate::accounts::NamedAccount;
 use crate::api::{Api, CreateArgs, StartAuthority, WorktreeArgs};
 use crate::event::{SessionAgent, Via};
 use crate::provider::InstanceId;
@@ -55,7 +58,7 @@ pub fn request_id(scope: &str, key: &str) -> String {
 }
 
 /// How the engine's own start names who pays.
-fn payer(provider: Option<&str>, agent: SessionAgent) -> (Via, Option<InstanceId>) {
+pub(super) fn payer(provider: Option<&str>, agent: SessionAgent) -> (Via, Option<InstanceId>) {
     let plan = agent.coding().map(InstanceId::subscription_own);
     match provider {
         None => (Via::Nexus, None),
@@ -71,25 +74,31 @@ impl Api {
         &self,
         intent: &StartIntent,
     ) -> std::result::Result<ResolveSessionStartAnswer, NotStarted> {
-        self.resolved(intent, &self.workbench().start_authority(), Ask::ALL)
+        self.resolved(intent, &self.workbench().start_authority(), Ask::ALL, false)
             .await
     }
 
-    /// The start of `intent` for `account`, by what `ask` reads from Gateway.
-    async fn resolved(
+    /// The start of `intent` for `account`, by what `ask` reads from Gateway. `bound`: a session is on the plan account
+    /// that it names already, so that account is not asked to take a new one.
+    pub(super) async fn resolved(
         &self,
         intent: &StartIntent,
         account: &StartAuthority,
         ask: Ask,
+        bound: bool,
     ) -> std::result::Result<ResolveSessionStartAnswer, NotStarted> {
-        self.workbench()
-            .project(&intent.project)
-            .map_err(|reason| refused("project", reason))?;
+        if let Some(project) = &intent.project {
+            let found = self.workbench().project(project);
+            found.map_err(|reason| refused("project", reason))?;
+        }
         let person = PersonPicks {
             cloud: Some(false),
             ..PersonPicks::default()
         };
-        let facts = self.start_facts(intent, person, ask).await?;
+        let mut facts = self.start_facts(intent, person, ask).await?;
+        if bound {
+            facts.bind(intent);
+        }
         Ok(ResolveSessionStartAnswer {
             account: Some(account.account()),
             ..resolve(intent, &facts)?
@@ -102,6 +111,8 @@ impl Api {
             intent,
             account: asked_for,
             idempotency_key,
+            // For a cloud session. A session here reads the notes itself.
+            notes: _,
         } = args;
         // Whoever is signed in from here on is who the session is for: the start is checked against it to its end.
         let account = self.workbench().start_authority();
@@ -111,22 +122,36 @@ impl Api {
         if intent.text.trim().is_empty() && intent.attachments.is_empty() {
             return Err(Refusal::Argument("text", "The message is empty.".into()).into());
         }
-        let ResolveSessionStartAnswer { start, .. } = self.resolved(&intent, &account, Ask::to_start(&intent)).await?;
+        let request = request_id(&account.scope, &idempotency_key);
+        let session = crate::creation_thread_id(&request)?;
+        let named = intent.plan_account.clone();
+        let named = named.map(|id| NamedAccount(Some(id).filter(|id| !id.is_empty())));
+        let bound = self.workbench().has_thread(&session);
+        if bound {
+            self.check_named(&session, named.as_ref())?;
+        } else {
+            // Before the attachments are saved for it.
+            crate::new_session::check(self.workbench())?;
+        }
+        let ask = Ask::to_start(&intent);
+        let ResolveSessionStartAnswer { mut start, .. } = self.resolved(&intent, &account, ask, bound).await?;
         let agent = start.agent.value.as_deref().and_then(SessionAgent::parse);
         let agent = agent.ok_or_else(|| "The start names no agent.".to_owned())?;
         let (via, provider) = payer(start.provider.value.as_deref(), agent);
         let review = start.review.value.as_deref();
         let review = review.and_then(|url| pull_number(url, repo_of_pull(url).as_deref()));
 
-        let request = request_id(&account.scope, &idempotency_key);
-        let session = crate::creation_thread_id(&request)?;
+        let project = match intent.project {
+            Some(project) => project,
+            None => self.no_project().await?.id,
+        };
         self.take_uploads(&session, &intent.attachments)?;
         let (images, files) = self.attached(&session, &intent.attachments)?;
         let made = self
-            .thread_create_at_scope(
+            .thread_create_on_account(
                 CreateArgs {
                     request_id: Some(request),
-                    project_id: intent.project,
+                    project_id: project,
                     agent: agent.as_str().into(),
                     model: start.model.value.clone(),
                     permission_mode: start.mode.value.clone().unwrap_or_default(),
@@ -146,9 +171,12 @@ impl Api {
                     orchestration: None,
                     name: None,
                 },
-                Some(&account),
+                &account,
+                named.as_ref(),
             )
             .await?;
+        self.check_named(&made.id, named.as_ref())?;
+        start.plan_account = Some(self.bound_account(&made.id, start.plan_account)?);
         let messages = self.workbench().reader().person_messages(&made.id)?;
         // The newest comes first, and a retry can find later ones.
         let first = *messages
@@ -159,6 +187,35 @@ impl Api {
             session: made.id,
             start,
         })
+    }
+
+    /// Refuses a start whose key made a session on another plan account than it names now.
+    fn check_named(&self, session: &str, named: Option<&NamedAccount>) -> std::result::Result<(), NotStarted> {
+        let account = self.workbench().record(session)?.summary.account;
+        let pinned = self.workbench().reader().account_is_pinned(session)?;
+        match pinned.then_some(NamedAccount(account)).as_ref() == named {
+            true => Ok(()),
+            false => {
+                let why = "This start already made a session, and that one is not on this account.";
+                Err(refused("planAccount", why).into())
+            }
+        }
+    }
+
+    /// The plan account that `session` is on. One that no start named is only sure once the agent runs, or when the
+    /// agent has no other: until then a limit can still move it.
+    fn bound_account(&self, session: &str, resolved: Option<StartText>) -> std::result::Result<StartText, NotStarted> {
+        let wb = self.workbench();
+        let summary = wb.record(session)?.summary;
+        let from = resolved.map_or(StartSource::Default, |account| account.from);
+        if summary.via != Via::Subscription || summary.provider.is_some() {
+            return Ok(text(None::<&str>, StartSource::Default));
+        }
+        let sure = from == StartSource::Asked
+            || wb.reader().has_spawned_agent(session)?
+            || (summary.account.is_none() && wb.accounts(summary.agent).is_empty());
+        let account = sure.then(|| summary.account.unwrap_or_default());
+        Ok(text(account, from))
     }
 }
 

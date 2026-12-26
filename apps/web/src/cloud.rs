@@ -543,6 +543,7 @@ impl Cloud {
         let args = CreateSessionArgs {
             intent: in_the_cloud(project, text, settings),
             account: None,
+            notes: None,
             idempotency_key: key,
         };
         let started = conversation::change::<CreateSession>(&client, args);
@@ -571,7 +572,7 @@ impl Cloud {
 /// A start in `project`, on a cloud machine of its own. The server picks what `settings` does not name.
 fn in_the_cloud(project: String, text: String, settings: Settings) -> StartIntent {
     StartIntent {
-        project,
+        project: Some(project),
         text,
         place: Some(Place {
             kind: PlaceKind::Cloud,
@@ -584,6 +585,7 @@ fn in_the_cloud(project: String, text: String, settings: Settings) -> StartInten
         effort: settings.effort,
         mode: settings.mode,
         provider: None,
+        plan_account: None,
         worktree: None,
         base: None,
         branch: None,

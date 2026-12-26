@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use nexus_session_types::event::{PermissionSuggestion, QUESTION_TOOL, WbEvent};
 use serde_json::Value;
 
+use crate::facts;
 use crate::turns::{Decision, OpenPrompt, PromptKind, PromptOption};
 
 /// What an answer calls one of a prompt's questions: its `id`, or its text when it has none.
@@ -183,6 +184,7 @@ impl OpenPrompt {
             summary: summary(tool, input, description),
             options,
             feature: None,
+            questions: if question { facts::questions(input) } else { Vec::new() },
         }
     }
 
