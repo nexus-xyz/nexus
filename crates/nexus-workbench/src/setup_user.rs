@@ -60,6 +60,9 @@ const GROUP: &str = "nexus-setup-run-";
 /// The most processes and threads of a script, as systemd counts it: half of what the machine can have.
 const MOST_PROCESSES: &str = "TasksMax=50%";
 
+/// One process that runs out of memory ends alone, as under the host's own service: the script goes on.
+const OUT_OF_MEMORY: &str = "OOMPolicy=continue";
+
 /// How long [`end_all`] tries.
 const END_LIMIT: Duration = Duration::from_secs(10);
 
@@ -150,7 +153,8 @@ fn command(
     command.current_dir(dest).env_clear().env("PATH", SYSTEM_PATH).arg("-n");
     if grouped {
         command
-            .args(["systemd-run", "--scope", "--quiet", "--collect", "-p", MOST_PROCESSES])
+            .args(["systemd-run", "--scope", "--quiet", "--collect"])
+            .args(["-p", MOST_PROCESSES, "-p", OUT_OF_MEMORY])
             .arg(format!("--unit={GROUP}{run_id}"))
             .arg("--");
     }
@@ -183,6 +187,8 @@ fn can_group() -> bool {
                 "--collect",
                 "-p",
                 MOST_PROCESSES,
+                "-p",
+                OUT_OF_MEMORY,
                 "--",
                 "true",
             ]
@@ -347,8 +353,10 @@ fn left(uid: u32) -> Result<usize, String> {
         })
         // One that is gone meanwhile has no files.
         .filter(|entry| {
-            let Ok(status) = std::fs::read_to_string(entry.path().join("status")) else {
-                return false;
+            let status = match std::fs::read_to_string(entry.path().join("status")) {
+                Ok(status) => status,
+                // Not known for another reason: it counts.
+                Err(error) => return !matches!(error.raw_os_error(), Some(nix::libc::ENOENT | nix::libc::ESRCH)),
             };
             let field = |name: &str| status.lines().find_map(|line| line.strip_prefix(name)).map(str::trim);
             let live = field("State:").is_some_and(|state| !state.starts_with('Z') && !state.starts_with('X'));
@@ -632,6 +640,14 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
         // The script had a group of its own, with a limit.
         assert!(read("group.txt").contains(GROUP), "{}", read("group.txt"));
         assert!(read("most.txt").trim().parse::<u32>().is_ok(), "{}", read("most.txt"));
+        // One process out of memory does not end the others.
+        let group = read("group.txt");
+        let unit = group.trim().rsplit('/').next().unwrap_or_default();
+        let policy = process::command("systemctl")
+            .args(["show", "--property=OOMPolicy", "--value", unit])
+            .output()
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(String::from_utf8_lossy(&policy.stdout).trim(), "continue", "{unit}");
 
         end_all().unwrap_or_else(|e| panic!("{e}"));
         assert!(!lives());
