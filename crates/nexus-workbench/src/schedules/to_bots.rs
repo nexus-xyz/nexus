@@ -165,20 +165,19 @@ impl Workbench {
             }
         };
         let timezone = local_timezone();
-        for listed in schedules {
+        for (_, listed) in schedules {
             // Read it again just before its bot is made: one deleted, turned off or changed since the list was read
             // moves as it is now, or not at all.
-            let Some(schedule) = self
+            let Some((owner, schedule)) = self
                 .store()
                 .schedule(&listed.id)
                 .ok()
                 .flatten()
-                .filter(|(at, _)| *at == scope)
-                .map(|(_, schedule)| schedule)
+                .filter(|(at, _)| at.scope() == scope)
             else {
                 continue;
             };
-            if schedule.moved.is_some() || self.schedule_waits(&schedule) {
+            if schedule.moved.is_some() || self.schedule_waits(&owner, &schedule) {
                 continue;
             }
             if schedule.webhook {
@@ -236,7 +235,7 @@ impl Workbench {
                     .schedule(&schedule.id)
                     .ok()
                     .flatten()
-                    .filter(|(at, _)| *at == scope)
+                    .filter(|(at, _)| at.scope() == scope)
                     .map(|(_, current)| current);
                 match still_moves(current.as_ref(), &schedule).map(|()| current) {
                     Err(why) => Err(why),

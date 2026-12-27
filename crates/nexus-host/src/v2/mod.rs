@@ -235,7 +235,7 @@ fn server_hello(server: &Server, limits: Limits) -> ServerHello {
         features.push(Feature::PullRequestWatch);
     }
     if server.api.workbench().sessions_by_person() {
-        features.push(Feature::SessionsByPerson);
+        features.extend([Feature::SessionsByPerson, Feature::SchedulesByPerson]);
     }
     let shares = server.api.workbench().shares_commands();
     if server.shells.is_some() || shares {

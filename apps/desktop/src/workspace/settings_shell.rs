@@ -1526,6 +1526,7 @@ impl Workspace {
                 crate::pages::CodeAccess {
                     open_bot: Some(open_bot),
                     scope: workspace.code_scope.clone(),
+                    sign_in: workspace.gateway.signed_in_as(),
                     schedules: workspace.runner.as_ref().map(|runner| runner.schedules()),
                     projects: workspace.runner.as_ref().map(|runner| runner.projects()),
                     note: workspace.owner.note(),

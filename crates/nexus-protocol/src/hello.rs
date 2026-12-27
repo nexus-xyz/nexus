@@ -134,6 +134,7 @@ open_enum! {
         SignOutStopsAgents = "signOutStopsAgents",
         EngineUpdate = "engineUpdate",
         SessionsByPerson = "sessionsByPerson",
+        SchedulesByPerson = "schedulesByPerson",
     }
 }
 

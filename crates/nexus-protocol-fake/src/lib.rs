@@ -312,6 +312,7 @@ impl FakeServer {
                 Feature::SignOutStopsAgents,
                 Feature::EngineUpdate,
                 Feature::SessionsByPerson,
+                Feature::SchedulesByPerson,
             ],
             limits: self.limits,
             auth: self.token_expires_ms.map(|ms| Auth {

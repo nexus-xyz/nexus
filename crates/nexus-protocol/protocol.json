@@ -5874,7 +5874,8 @@
         "queueHeldBy",
         "signOutStopsAgents",
         "engineUpdate",
-        "sessionsByPerson"
+        "sessionsByPerson",
+        "schedulesByPerson"
       ],
       "x-nexus-open": true
     },
@@ -7427,6 +7428,10 @@
             "$ref": "#/$defs/Schedule"
           },
           "description": "The oldest first."
+        },
+        "personUnknown": {
+          "type": "boolean",
+          "description": "The server has a sign-in and does not know yet whose it is, so schedules of that person can be missing. Only from a\nserver with the `schedulesByPerson` feature."
         }
       },
       "required": [
@@ -11671,6 +11676,10 @@
           },
           "description": "The ids of schedules that are gone.",
           "default": []
+        },
+        "personUnknown": {
+          "type": "boolean",
+          "description": "The server has a sign-in and does not know yet whose it is, so schedules of that person can be missing. Each push\nsays it anew. Only from a server with the `schedulesByPerson` feature."
         }
       },
       "description": "`schedulesChanged`: schedules in the same way as `sessionsChanged`, in one push."

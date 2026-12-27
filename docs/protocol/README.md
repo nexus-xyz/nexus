@@ -167,6 +167,7 @@ The server answers:
   same computer.
 - An engine lists `sessionsByPerson` when it shows each person of an organization their own sessions. See
   [Whose sessions](#whose-sessions).
+- An engine lists `schedulesByPerson` when it does the same for scheduled sessions.
 - An engine lists `schedules` when it offers the operations on scheduled sessions.
 - A server lists `agents` when it offers `watchAgents` and `checkAgents`.
 - A server lists `agentAccounts` when it offers `signInAgent`, `continueAgentSignIn` and `changeAgent`.
@@ -565,7 +566,16 @@ feature shows each of them their own sessions.
   sessions" then. A call for any other session gets `engine_signed_out`. The engine asks again by itself.
 - An app that keeps things for each session must not delete them because a session is not in a list. Delete them only
   after `session_deleted`, or when the person's own full list, without `personUnknown`, does not have the session.
-- This sorts sessions for people who share a computer login. It is not a protection between them.
+- With the `schedulesByPerson` feature, a schedule belongs to the person who made it in the same way. No change to it, and
+  no run, gives it to another person.
+  - Another person's schedule is in no list and no watch, and every call answers as for one that does not exist.
+  - It starts no run while another person is signed in. When its person is back, a run that it missed starts once, or not
+    at all without `catchUp`.
+  - A schedule that names nobody shows to everyone in its organization. It starts by itself only for the person who last
+    saved it or turned it on.
+  - `listSchedules` and each `schedulesChanged` have `personUnknown` too. A call for a schedule that is not shown then gets
+    `engine_signed_out`.
+- This sorts sessions and schedules for people who share a computer login. It is not a protection between them.
 
 ## Session rows
 
