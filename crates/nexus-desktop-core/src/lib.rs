@@ -41,6 +41,7 @@ pub mod notify_buttons;
 pub mod notify_rules;
 pub mod notify_text;
 pub mod org_locks;
+mod os_entries;
 pub mod own_keychain;
 pub use nexus_desktop_values::page_links;
 pub mod pane_layout;

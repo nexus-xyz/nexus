@@ -80,11 +80,13 @@ fn sealed(own: Vault) -> Vault {
         }) {
             log::warn!("keychain: {error}");
         }
-        return Vault::Sealed(Arc::new(nexus_desktop_core::sealed_vault::SealedVault::new(
+        let sealed = Vault::Sealed(Arc::new(nexus_desktop_core::sealed_vault::SealedVault::new(
             dir.join("vault.bin"),
             Box::new(nexus_desktop_core::sealed_vault::Dpapi),
             own,
         )));
+        nexus_host::agent_sandbox::clear_before_agents(sealed.clone());
+        return sealed;
     }
     own
 }

@@ -74,8 +74,15 @@ fn sealed_as(path: &Path, named: Option<&str>, sandbox: bool) -> Result<Vault, S
         .map_err(|error| error.to_string())?;
     }
     let seal = Box::new(nexus_desktop_core::sealed_vault::Dpapi);
-    let vault = EngineVault::open(file, seal, Box::new(CredentialManager { name }))?;
-    Ok(Vault::Engine(std::sync::Arc::new(vault)))
+    let vault = Vault::Engine(std::sync::Arc::new(EngineVault::open(
+        file,
+        seal,
+        Box::new(CredentialManager { name }),
+    )?));
+    if sandbox {
+        crate::agent_sandbox::clear_before_agents(vault.clone());
+    }
+    Ok(vault)
 }
 
 fn refused(param: &str, reason: impl Into<String>) -> ErrorObject {
@@ -297,6 +304,39 @@ mod windows_tests {
             assert_eq!(again.try_get("mcp-servers"), Ok(Some("values".into())));
         }
         assert!(sealed_as(&settings, Some("xyz.nexus.desktop"), true).is_err());
+    }
+
+    /// An entry can be in Credential Manager again after it moved. On GitHub's Windows machine only too.
+    #[test]
+    fn an_entry_that_is_back_never_takes_the_place_of_a_newer_value() {
+        if std::env::var_os("GITHUB_ACTIONS").is_none() {
+            eprintln!("Skipped: it changes the real Credential Manager.");
+            return;
+        }
+        let name = format!("nexus.test.{}", uuid::Uuid::new_v4().simple());
+        let temp = tempfile::tempdir().expect("a folder");
+        let settings = temp.path().join("config").join("settings.json");
+        let store = CredentialManagerEntry(name.clone());
+        let open = || sealed_as(&settings, Some(&name), true).expect("the sealed store");
+        store.save("first");
+        open().set(ACCOUNT, "second").expect("save");
+
+        store.save("first");
+        let vault = open();
+        assert_eq!(vault.try_get(ACCOUNT), Ok(Some("second".into())));
+        assert!(!store.is_there());
+
+        store.save("first");
+        crate::agent_sandbox::clear_moved_secrets().expect("before an agent starts");
+        assert!(!store.is_there());
+
+        vault.delete(ACCOUNT).expect("delete");
+        store.save("first");
+        assert_eq!(open().try_get(ACCOUNT), Ok(None), "it stays deleted");
+        assert!(!store.is_there());
+
+        store.save("third");
+        assert_eq!(open().try_get(ACCOUNT), Ok(Some("third".into())), "saved since");
     }
 
     /// Two other programs have names that the engine's own is a part of. On GitHub's Windows machine only too.

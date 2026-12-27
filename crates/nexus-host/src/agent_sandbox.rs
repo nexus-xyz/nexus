@@ -27,12 +27,13 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 #[cfg(not(target_os = "linux"))]
 use nexus_desktop_core::agent_sandbox::folders::check_reopened;
 use nexus_desktop_core::agent_sandbox::folders::ensure_directory;
 use nexus_desktop_core::agent_sandbox::{self as policy, Os, Plan, this_policy as classify};
+use nexus_desktop_core::secrets::Vault;
 use nexus_desktop_core::{service, settings};
 use nexus_workbench::agent_sandbox::{Policy, Unavailable, Use};
 use nexus_workbench::event::{SessionAgent, SessionKind};
@@ -257,6 +258,7 @@ fn wrap_in_sandbox(
     let Some((home, sandbox)) = launch_decision(policy, home.as_deref(), || tool(deadline))? else {
         return Ok(None);
     };
+    clear_moved_secrets()?;
     #[cfg(target_os = "macos")]
     let mut configured;
     #[cfg(target_os = "macos")]
@@ -285,6 +287,24 @@ fn wrap_in_sandbox(
         nexus_workbench::agent_sandbox::probe_remaining(deadline)?;
     }
     Ok(Some(wrapped))
+}
+
+/// The stores of this process, which [`clear_moved_secrets`] looks at.
+static SECRETS: Mutex<Vec<Vault>> = Mutex::new(Vec::new());
+
+/// Finishes the moves into `vault` before each agent that starts in the sandbox.
+pub fn clear_before_agents(vault: Vault) {
+    SECRETS.lock().unwrap_or_else(PoisonError::into_inner).push(vault);
+}
+
+/// An agent starts in the sandbox only once every saved value has moved.
+pub(crate) fn clear_moved_secrets() -> io::Result<()> {
+    let secrets = SECRETS.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    secrets.iter().try_for_each(Vault::clear_moved).map_err(|error| {
+        io::Error::other(Unavailable(format!(
+            "The agent did not start, because Nexus could not finish moving a saved value. {error}"
+        )))
+    })
 }
 
 fn launch_decision<T>(

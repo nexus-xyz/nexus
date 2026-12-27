@@ -127,6 +127,23 @@ impl Vault {
         }
     }
 
+    /// [`Vault::try_get`] past what this process holds: another program can change the store while this one runs.
+    pub(crate) fn try_get_now(&self, account: &str) -> Result<Option<String>, String> {
+        match self {
+            Vault::Own(own) => own.read_now(account),
+            other => other.try_get(account),
+        }
+    }
+
+    /// Finishes the moves from the old store, before an agent starts in the sandbox.
+    pub fn clear_moved(&self) -> Result<(), String> {
+        match self {
+            Vault::Sealed(sealed) => sealed.clear_moved(),
+            Vault::Engine(engine) => engine.clear_moved(),
+            _ => Ok(()),
+        }
+    }
+
     /// Like [`Vault::get`], but on macOS never from an older Nexus install's items, so it never shows a keychain
     /// dialog. For a secret this app can make again at no cost, such as the notification device token.
     pub fn get_own(&self, account: &str) -> Option<String> {
@@ -156,9 +173,12 @@ impl Vault {
             Vault::Keyring(keyring) => keyring.set(gateway, token),
             Vault::Sealed(sealed) => sealed.set(gateway, token),
             Vault::Engine(engine) => engine.set(gateway, token),
-            Vault::Os => Entry::new(&service(), gateway)
-                .and_then(|entry| entry.set_password(token))
-                .map_err(|error| format!("The keychain did not save the sign-in: {error}")),
+            Vault::Os => crate::os_entries::save(&service(), gateway, token).map_err(|error| {
+                format!(
+                    "The keychain did not save the sign-in: {}",
+                    crate::os_entries::said(&error)
+                )
+            }),
             Vault::Own(own) => own
                 .write(gateway, token)
                 .map_err(|error| format!("The keychain did not save the sign-in: {error}")),
@@ -211,10 +231,12 @@ impl Vault {
             Vault::Keyring(keyring) => keyring.delete(gateway),
             Vault::Sealed(sealed) => sealed.delete(gateway),
             Vault::Engine(engine) => engine.delete(gateway),
-            Vault::Os => match Entry::new(&service(), gateway).and_then(|entry| entry.delete_credential()) {
-                Ok(()) | Err(Error::NoEntry) => Ok(()),
-                Err(error) => Err(format!("The keychain did not delete the sign-in: {error}")),
-            },
+            Vault::Os => crate::os_entries::delete(&service(), gateway).map_err(|error| {
+                format!(
+                    "The keychain did not delete the sign-in: {}",
+                    crate::os_entries::said(&error)
+                )
+            }),
             Vault::Own(own) => own
                 .delete(gateway)
                 .map_err(|error| format!("The keychain did not delete the sign-in: {error}")),
