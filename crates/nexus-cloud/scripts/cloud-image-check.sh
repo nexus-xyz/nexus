@@ -22,7 +22,8 @@
 #                          needs an image whose host may start the agent early
 #   CHECK_WAKES            how many times to stop the machine, start it again and watch it once more (default 0)
 #   CHECK_ASLEEP_S         how long it sleeps each time (default 720): boat usually gives the same machine back, with
-#                          its memory, within ten minutes, and that says nothing about a real wake
+#                          its memory, within ten minutes, and that says nothing about a wake after a longer
+#                          sleep. After each wake the check starts the host as Gateway does
 #   CHECK_GRACE_S          how much longer to watch a host that does not answer at the end (default 60): the home folder
 #                          may have been replaced a moment before, and the host needs some seconds to start again
 #   CLOUD_IMAGE_POLL_S     as in cloud-image.sh
@@ -208,6 +209,11 @@ while [ "$wake" -lt "$wakes" ]; do
   sleep "$asleep"
   api POST "/sandboxes/$machine/resume" '{}' >/dev/null || exit 1
   is_up
+  # What Gateway runs on a machine it wakes. boat stops the host for the sleep, and a machine that came back with its
+  # memory does not boot, so nothing else starts it.
+  run_on "$machine" 'export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+setsid nohup sh -c '\''for try in 1 2 3 4 5 6; do pgrep -u "$(id -u)" -f "[n]exus-host serve$" || systemctl --user start nexus-host.service; sleep 5; done'\'' >/dev/null 2>&1 </dev/null &' 30 >/dev/null \
+    || fail "could not start the host after the wake"
   look "right after wake $wake"
   if [ -n "$session" ]; then person again; else watch; fi
 done
