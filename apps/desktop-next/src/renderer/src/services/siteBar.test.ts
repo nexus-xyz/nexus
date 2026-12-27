@@ -71,3 +71,13 @@ test("the person's cookie goes to no other site", async () => {
     await expect(import('./site')).rejects.toThrow('another site')
   }
 })
+
+test('a root workspace leaves the next organization’s address to the website', async () => {
+  const { bar } = browser('/acme/sessions/cs_1', { ...boot, base: '' })
+  const { orgPath } = await import('./site')
+  const { pathBar } = await import('./siteBar')
+  expect(pathBar.read()).toBe('/session/cs_1')
+  pathBar.say('/library', 'new')
+  expect(bar()).toBe('/acme/library')
+  for (const org of ['beta', 'pricing', 'cloud', 'org_123']) expect(orgPath(org)).toBe(`/app/${org}`)
+})

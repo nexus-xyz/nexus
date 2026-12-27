@@ -75,6 +75,8 @@ The host keeps only the newest files, and a tab may be older. When a part of the
 
 ## Addresses
 
+The website gives each organization its own base, empty or `/app`. Switch through `/app/<organization>` so a reserved name or an id still opens the workspace.
+
 `src/shared/siteAddress.ts` has them all, with tests. Back, Forward and reload work as on any page.
 
 | Address below the organization | View |

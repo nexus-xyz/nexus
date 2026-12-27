@@ -22,8 +22,8 @@ function read(): SiteBoot | undefined {
 /** Undefined in the installed app, and in a browser on the fake. */
 export const site = read()
 
-/** Where the organization's pages are: `/app/acme`. */
-export const orgPath = (org: string) => `${site?.base ?? ''}/${encodeURIComponent(org)}`
+/** Only the current organization knows its base. The website chooses the next one's at /app/<org>. */
+export const orgPath = (org: string) => `${site && org !== site.org ? '/app' : site?.base ?? ''}/${encodeURIComponent(org)}`
 
 /** Leaves the page for another one of the website, in this tab. */
 export const leaveFor = (path: string) => location.assign(path)
