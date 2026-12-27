@@ -8,9 +8,12 @@ use crate::work_owner::{Shared, runs_end, schedule};
 
 const HOUR: i64 = 3_600_000;
 
+/// Which schedules the person sees, by id: two saved in the same millisecond come in either order.
 fn shown(workbench: &Workbench) -> Vec<String> {
     let views = workbench.schedules().expect("schedules");
-    views.into_iter().map(|view| view.schedule.id).collect()
+    let mut ids: Vec<_> = views.into_iter().map(|view| view.schedule.id).collect();
+    ids.sort();
+    ids
 }
 
 fn save(workbench: &Workbench, id: Option<&str>, input: ScheduleInput) -> Schedule {
@@ -50,7 +53,8 @@ async fn each_person_has_their_own_schedules() {
         .expect("on")
         .expect("a token");
     let newer = save(&ada, None, schedule(&shared, "From a newer Nexus")).id;
-    let adas = [timed.id.clone(), hooked.clone(), newer.clone()];
+    let mut adas = [timed.id.clone(), hooked.clone(), newer.clone()];
+    adas.sort();
     assert_eq!(shown(&ada), adas);
     ada.shutdown().await;
     let unknown = "update schedules set body = json_set(body, '$.when', json('{\"kind\":\"cron\"}')) where id = ?1";
