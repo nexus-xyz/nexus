@@ -208,7 +208,7 @@ fn started(log: &impl Log, id: &str, start: i64, offset: u32, units: u32) -> std
 fn fate(reader: &Reader, thread_id: &str, seq: i64, waits: bool) -> Result<Option<Fate>> {
     let rows = reader.events_of_kinds(
         thread_id,
-        &["queueSteer", "queueCancel", "queueDropped", "read"],
+        &["queueSteer", "queueNoticeHold", "queueCancel", "queueDropped", "read"],
         seq,
         i64::MAX,
     )?;
@@ -216,6 +216,8 @@ fn fate(reader: &Reader, thread_id: &str, seq: i64, waits: bool) -> Result<Optio
     for row in &rows {
         match &row.event {
             WbEvent::QueueSteer { seq: of } if *of == seq => steered = Some(row.seq),
+            // The person stopped the turn before the agent had it: it waits again.
+            WbEvent::QueueNoticeHold { seq: of, held: true } if *of == seq => steered = None,
             WbEvent::Read { seq: of } if *of == seq => taken = Some(row.seq),
             WbEvent::QueueCancel { seq: of } | WbEvent::QueueDropped { seq: of } if *of == seq => gone = Some(row.at),
             _ => {}

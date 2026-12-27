@@ -1,0 +1,239 @@
+import { useQuery } from '@tanstack/react-query'
+import { useState } from 'react'
+import { ConnectorActions } from '@/features/connector-actions'
+import { CardTitle, confirm, Loaded, Note, Row, SaveButton, Section, useWeb } from '@/features/settings'
+import { useAccess } from '@/models/access'
+import { call } from '@/services/platform'
+import { Badge, Button, Input, Select, Sheet, Switch } from '@/ui'
+import { ServiceMark } from '@/ui/ServiceMark'
+import type { Availability, ChatPolicy, Connection, Connector } from '@shared/rest/connections'
+import { teamsOf } from '@shared/rest/connectorRules'
+import { groupOf, GROUPS, inOrder } from './connectorWords'
+import { Account, DRAWER, KeyForm, useConnect } from './ConnectorAccounts'
+import { useConnectorFilters } from './ConnectorFilters'
+import { ConnectorRequests } from './ConnectorRequests'
+import { RefreshConnectors, useAccounts, useCatalog } from './Connections'
+import { WriteChoice } from './WriteChoice'
+
+const LEVELS = [
+  { value: 'disabled', label: 'Off' },
+  { value: 'available', label: 'Personal accounts only' },
+  { value: 'enabled_for_all', label: 'Everyone' },
+]
+const TABS = ['all', 'on', 'off', 'preview'] as const
+
+/** What an answer means for the people here. */
+function consequence(rule: Availability, org: string): string {
+  const who = rule.teams.length > 0 ? 'Only these teams can use it' : ''
+  const what =
+    rule.availability === 'available'
+      ? [who, 'Each person connects their own account, and agents use only that'].filter(Boolean).join('. ')
+      : rule.availability === 'enabled_for_all'
+        ? `${who || 'Everyone can use it'}. People without their own account use ${org}'s`
+        : "Nobody can use it. Accounts stay connected but aren't used"
+  return `${what}.${rule.byDefault ? ' This is the default.' : ''}`
+}
+/** "Everyone, only core and platform" */
+const short = (availability: string, teams: string[]) => [LEVELS.find((l) => l.value === availability)?.label ?? availability, availability !== 'disabled' && teams.length > 0 && `only ${teams.join(', ')}`].filter(Boolean).join(', ')
+
+/** What the organization allows. Slack's own page is on the website. */
+export function ConnectorRulesPage() {
+  const access = useAccess()
+  const web = useWeb()
+  const rules = useQuery({ queryKey: ['connections', 'rules'], queryFn: () => call('connections.rules') })
+  const catalog = useCatalog()
+  const accounts = useAccounts()
+  const filters = useConnectorFilters(TABS)
+  const [open, setOpen] = useState<string>()
+  return (
+    <>
+      {access.can('chat_apps.manage') && (
+        <Section>
+          <Row anchor="slack" lead={<ServiceMark id="slack" name="Slack" />} label="Slack" hint="Use Nexus in your organization's Slack." open={() => web.open('/settings/connectors/slack')} away />
+        </Section>
+      )}
+      <ConnectorRequests />
+      <Loaded query={rules} what="the organization's rules">
+        {(data) => {
+          const lines = inOrder(
+            data.connectors.map((rule) => {
+              // A rule for a connector that the catalog does not have: by its name.
+              const known = catalog.data?.find((c) => c.id === rule.name)
+              const connector: Connector = known ?? { id: rule.name, name: rule.name, purpose: '', category: '', oauth: false, offered: rule.offered, usable: 'unknown', connects: [], fields: [], about: '' }
+              return { rule, known, connector, name: connector.name, accounts: (accounts.data ?? []).filter((a) => a.connector === rule.name && a.scope === 'org') }
+            }),
+          )
+          const all = lines.map((line) => line.connector)
+          const places = new Set(lines.map((line) => groupOf(line.rule)))
+          const groups = GROUPS.map((group) => ({ ...group, list: lines.filter((line) => groupOf(line.rule) === group.id && filters.shows(line.connector, group.id, all, places)) })).filter((group) => group.list.length)
+          const first = groups[0]?.list[0]
+          const shown = lines.find((line) => line.rule.name === open)
+          return (
+            <>
+              <Changes policy={data.chat} />
+              <section aria-label="Access" data-anchor="rules" className="mt-8">
+                <CardTitle className="mb-2.5">Access</CardTitle>
+                {filters.bar(all, places, first && (() => setOpen(first.rule.name)), <RefreshConnectors busy={rules.isFetching} />)}
+                {!groups.length && filters.nothing}
+                {groups.map((group) => (
+                  <Section key={group.id} title={group.title} hint={group.note}>
+                    {group.list.map((line) => (
+                      <Line key={line.rule.name} {...line} policy={data.chat} open={() => setOpen(line.rule.name)} />
+                    ))}
+                  </Section>
+                ))}
+              </section>
+              {shown && <Rule key={`${shown.rule.name}:${shown.rule.teams.join()}`} {...shown} policy={data.chat} close={() => setOpen(undefined)} />}
+            </>
+          )
+        }}
+      </Loaded>
+    </>
+  )
+}
+
+function Changes({ policy }: { policy: ChatPolicy | null }) {
+  const web = useWeb()
+  return (
+    <Section title="Write access">
+      <Row label="Write access in sessions" hint={!policy ? "What is allowed didn't load whole, so it can't be changed here. Refresh to try again." : policy.enabled ? 'Nexus can make the changes you allow for each connector below.' : 'Nexus can only read. Bots and automations have their own permissions.'}>
+        {policy && (
+          <Switch
+            label="Write access in sessions"
+            checked={policy.enabled}
+            onCheckedChange={(enabled) => confirm({ title: enabled ? 'Allow write access in sessions?' : 'Turn off write access in sessions?', action: enabled ? 'Allow' : 'Turn off', run: () => call('connections.setChatWrites', { base: policy, enabled }) })}
+          />
+        )}
+      </Row>
+      <Row label="Bots and automations" open={() => web.open('/settings/connectors')} away />
+    </Section>
+  )
+}
+
+/** Asks with what is so now and what will be. The rule on the screen goes with it: another one by then is refused. */
+function useChange(rule: Availability, name: string) {
+  const access = useAccess()
+  return (availability: string, teams: string[]) =>
+    confirm({
+      title: `Change access to ${name}?`,
+      body: `Now: ${short(rule.availability, rule.teams)}. After: ${short(availability, teams)}. ${consequence({ ...rule, availability, teams, byDefault: false }, access.orgName)}`,
+      action: 'Change',
+      run: () => call('connections.setRule', { base: rule, availability, teams }),
+    })
+}
+
+function Level({ rule, name }: { rule: Availability; name: string }) {
+  const change = useChange(rule, name)
+  // Off keeps the teams: turned on again, it is not suddenly for everyone.
+  return <Select label={`Access to ${name}`} value={rule.availability} options={LEVELS} onValueChange={(availability) => change(availability, rule.teams)} />
+}
+
+interface Facts {
+  rule: Availability
+  /** In the catalog. */
+  known?: Connector
+  connector: Connector
+  /** The organization's own. */
+  accounts: Connection[]
+  policy: ChatPolicy | null
+}
+
+const allowed = ({ rule, policy }: Facts) => policy?.writes.filter((w) => w.connector === rule.name).length ?? 0
+
+/** What is wrong with the organization's account, while somebody could use it. */
+const troubleOf = ({ rule, accounts }: Facts) =>
+  rule.availability === 'disabled' ? '' : accounts.some((a) => a.status === 'needs_reconnect') ? 'Reconnect needed' : accounts.some((a) => a.status === 'suspended') ? 'Suspended' : ''
+
+/** One connector in the list. The rest about it opens from here. */
+function Line({ open, ...facts }: Facts & { open(): void }) {
+  const { rule, connector } = facts
+  const count = allowed(facts)
+  const trouble = troubleOf(facts)
+  const says = rule.availability === 'disabled' ? [] : [!rule.offered && LEVELS.find((l) => l.value === rule.availability)?.label, rule.teams.length && `Only ${rule.teams.join(', ')}`, count && `${count} write ${count === 1 ? 'permission' : 'permissions'}`]
+  return (
+    <Row anchor={`rule-${rule.name}`} lead={<ServiceMark id={rule.name} name={connector.name} />} label={connector.name} hint={says.filter(Boolean).join(' · ') || undefined} open={open}>
+      {trouble && <Badge tone="warning">{trouble}</Badge>}
+      {rule.offered && <Level rule={rule} name={connector.name} />}
+    </Row>
+  )
+}
+
+/** One connector's rules, beside the list, which stays where it was. */
+function Rule({ close, ...facts }: Facts & { close(): void }) {
+  const { rule, known, connector, accounts, policy } = facts
+  const access = useAccess()
+  const [typed, setTyped] = useState(rule.teams.join(', '))
+  const [choosing, setChoosing] = useState(false)
+  const { name } = connector
+  const teams = teamsOf(typed)
+  // A team that was deleted is there by its id. It stays as it is until the teams are typed again.
+  const typedNew = typed.trim() !== rule.teams.join(', ')
+  const count = allowed(facts)
+  const change = useChange(rule, name)
+  const on = rule.availability !== 'disabled'
+  return (
+    <Sheet open onOpenChange={(open) => !open && close()} title={name} description={connector.purpose || undefined} className={DRAWER}>
+      {rule.offered ? (
+        <Section foot={consequence(rule, access.orgName)}>
+          <Row label="Access">
+            <Level rule={rule} name={name} />
+          </Row>
+          {on && (
+            <Row label="Teams" hint={typedNew && !teams ? 'Use short names, such as core, platform' : undefined}>
+              <SaveButton aria-label={`Save the teams of ${name}`} disabled={!teams} changed={typedNew && teams?.join() !== rule.teams.join()} onClick={() => teams && change(rule.availability, teams)} />
+              <Input aria-label={`Teams that can use ${name}`} aria-invalid={(typedNew && !teams) || undefined} placeholder="All teams" value={typed} onChange={(e) => setTyped(e.target.value)} className="w-44" />
+            </Row>
+          )}
+        </Section>
+      ) : (
+        // One this Gateway does not offer may only be turned off.
+        <Section>
+          <Row label="In preview, not available here yet" hint={`Current setting: ${short(rule.availability, rule.teams)}`}>
+            <Button size="sm" disabled={!on} onClick={() => change('disabled', rule.teams)}>
+              Turn off
+            </Button>
+          </Row>
+        </Section>
+      )}
+      {/* What was allowed can be taken away from one that is off, too. */}
+      {policy && ((on && rule.offered && known) || count > 0) && (
+        <Section>
+          <Row label="Write permissions" hint={count ? `${count} allowed` : 'None allowed'}>
+            <Button size="sm" aria-label={`Edit write permissions of ${name}`} onClick={() => setChoosing(true)}>
+              Edit
+            </Button>
+          </Row>
+        </Section>
+      )}
+      {choosing && policy && <WriteChoice connector={connector} base={policy} add={on && rule.offered && !!known} close={() => setChoosing(false)} />}
+      {known && ((rule.offered && known.connects.includes('org')) || accounts.length > 0) && <OrganizationAccounts connector={known} accounts={accounts} offered={rule.offered} />}
+      {rule.offered && known && !known.connects.length && <Note>This connector uses your organization&apos;s setup, so there is no account to add here.</Note>}
+      {known && (
+        <Section title="Actions">
+          <ConnectorActions connector={known.id} />
+        </Section>
+      )}
+    </Sheet>
+  )
+}
+
+function OrganizationAccounts({ connector, accounts, offered }: { connector: Connector; accounts: Connection[]; offered: boolean }) {
+  const access = useAccess()
+  const [form, setForm] = useState(false)
+  const connect = useConnect(connector, 'org', () => setForm(!form))
+  return (
+    <Section title={`${access.orgName}'s account`} action={connect.status} foot={offered ? 'Used by people without their own account, when access is set to Everyone.' : undefined}>
+      {accounts.map((account) => (
+        <Account key={account.account} connector={connector} account={account} reconnect={offered ? connect.press : undefined} />
+      ))}
+      {!accounts.length && (
+        <Row label="Not connected">
+          <Button size="sm" disabled={connect.busy} aria-label={`Connect ${access.orgName}'s ${connector.name} account`} aria-expanded={connector.oauth ? undefined : form} onClick={() => connect.press()}>
+            Connect
+          </Button>
+        </Row>
+      )}
+      {form && !connector.oauth && <KeyForm connector={connector} scope="org" done={() => setForm(false)} />}
+    </Section>
+  )
+}

@@ -1,0 +1,313 @@
+# The long checks of the Electron app (apps/desktop-next), once a day on main: the real app on a real desktop, and on the real engine with a made-up agent.
+# Too slow for every pull request, so a pull request runs them only when it changes this file. Anyone can start them by
+# hand on any branch. On Linux, but for the older homes, which are tried on three systems. No secrets, no real account, and nobody gets a message: a red run is on the Actions page.
+name: desktop-next-daily
+run-name: ${{ github.event_name == 'schedule' && 'Every long check of desktop-next on main' || format('Every long check of desktop-next on {0}', github.head_ref || github.ref_name) }}
+
+on:
+  schedule:
+    - cron: '17 4 * * *'
+  workflow_dispatch:
+  pull_request:
+    paths: [.github/workflows/desktop-next-daily.yml]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: desktop-next-daily-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: apps/desktop-next
+
+jobs:
+  # A day on which nothing changed is not checked again.
+  changed:
+    name: did main change?
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      go: ${{ steps.look.outputs.go }}
+    steps:
+      - id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: .
+        run: |
+          go=yes
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            last=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/desktop-next-daily.yml/runs?branch=main&status=completed&per_page=30" \
+              --jq '[.workflow_runs[] | select(.conclusion == "success" or .conclusion == "failure")][0].head_sha // ""')
+            since=$(gh api "repos/$GITHUB_REPOSITORY/commits?path=apps/desktop-next&sha=$GITHUB_SHA&per_page=1" --jq '.[0].sha // ""')
+            if [ -n "$last" ] && [ -n "$since" ]; then
+              # `behind` or `identical`: the last run had the newest change of the app already.
+              state=$(gh api "repos/$GITHUB_REPOSITORY/compare/$last...$since" --jq .status)
+              case "$state" in identical|behind) go=no ;; esac
+            fi
+          fi
+          echo "go=$go" >> "$GITHUB_OUTPUT"
+          [ "$go" = yes ] || echo "The app did not change on main since the last run." >> "$GITHUB_STEP_SUMMARY"
+
+  # The engine, the made-up server and the made-up agent, all in Rust. The first two come from what
+  # desktop-next-engine.yml keeps. Only what is missing is built, once for each commit of the engine.
+  parts:
+    name: engine and fakes
+    needs: changed
+    if: needs.changed.outputs.go == 'yes'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    outputs:
+      key: desktop-next-daily-parts-${{ steps.engine.outputs.commit }}
+      built: ${{ steps.kept.outputs.cache-hit != 'true' }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - id: engine
+        uses: ./.github/actions/desktop-next-engine-commit
+      - name: Are they there already?
+        id: kept
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: apps/desktop-next/.parts
+          key: desktop-next-daily-parts-${{ steps.engine.outputs.commit }}
+          lookup-only: true
+      - uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        if: steps.kept.outputs.cache-hit != 'true'
+        with:
+          path: apps/desktop-next/resources/bin
+          key: desktop-next-engine-linux-x64-${{ steps.engine.outputs.commit }}
+      - uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        if: steps.kept.outputs.cache-hit != 'true'
+        with:
+          path: apps/desktop-next/.fake
+          key: desktop-next-fake-${{ steps.engine.outputs.commit }}
+      - uses: ./.github/actions/desktop-next-engine-source
+        if: steps.kept.outputs.cache-hit != 'true'
+        with:
+          commit: ${{ steps.engine.outputs.commit }}
+      - name: Build what is missing
+        if: steps.kept.outputs.cache-hit != 'true'
+        env:
+          CARGO_PROFILE_DEV_DEBUG: 0
+        run: |
+          mkdir -p .parts
+          cp resources/bin/nexus-host .fake/serve .parts/ || true
+          cd ../../engine && rustup toolchain install --no-self-update
+          cargo build --locked -p nexus-workbench --bin fake-claude && cp target/debug/fake-claude ../apps/desktop-next/.parts/
+          [ -f ../apps/desktop-next/.parts/serve ] || { cargo build --locked -p nexus-protocol-fake --example serve && cp target/debug/examples/serve ../apps/desktop-next/.parts/; }
+          [ -f ../apps/desktop-next/.parts/nexus-host ] || { cargo build --locked --profile host -p nexus-host --bin nexus-host && cp target/host/nexus-host ../apps/desktop-next/.parts/; }
+          cd ../apps/desktop-next/.parts && sha256sum fake-claude nexus-host serve > SHA256SUMS && ls -l
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.kept.outputs.cache-hit != 'true'
+        with:
+          name: desktop-next-daily-parts-${{ steps.engine.outputs.commit }}
+          path: apps/desktop-next/.parts/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+
+  # In a job of its own: the one above ran the engine's code.
+  keep-parts:
+    name: keep the engine and fakes
+    needs: parts
+    if: needs.parts.outputs.built == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/desktop-next-keep
+        with:
+          artifact: ${{ needs.parts.outputs.key }}
+          files: fake-claude nexus-host serve
+          path: apps/desktop-next/.parts
+          key: ${{ needs.parts.outputs.key }}
+
+  checks:
+    name: ${{ matrix.name }}
+    needs: [parts, keep-parts]
+    if: ${{ !cancelled() && needs.parts.result == 'success' && (needs.keep-parts.result == 'success' || needs.keep-parts.result == 'skipped') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: 'desktop, part 1 of 4', run: 'npx tsx dev/desktop/run.ts 1/4' }
+          - { name: 'desktop, part 2 of 4', run: 'npx tsx dev/desktop/run.ts 2/4' }
+          - { name: 'desktop, part 3 of 4', run: 'npx tsx dev/desktop/run.ts 3/4' }
+          - { name: 'desktop, part 4 of 4', run: 'npx tsx dev/desktop/run.ts 4/4' }
+          - { name: 'real engine, everyday work', run: 'npm run core:check' }
+          - { name: 'real engine, stops and crashes', run: 'npx tsx dev/core-stop.ts && npx tsx dev/core-crash.ts && npx tsx --tsconfig tsconfig.web.json dev/core-stop-race.ts 40' }
+          - { name: 'real engine, sidebar and moves', run: 'npx tsx dev/core-shell.ts && npx tsx dev/core-move.ts' }
+          - { name: 'real engine, long conversations', run: 'npx tsx dev/core-walk.ts && npx tsx dev/core-long.ts' }
+          - { name: 'real engine, no account and secrets', run: 'npm run none:check && npm run secrets:check && npm run sign-in:check && npx tsx dev/core-two-people.ts && npx tsx dev/core-sandbox.ts && npx tsx dev/core-not-allowed.ts' }
+          - { name: 'real engine, pull request news', run: 'npx tsx dev/core-pulls.ts' }
+          - { name: 'real engine, own agents', run: 'npx tsx dev/core-own-agents.ts' }
+          - { name: 'real engine, sessions of the installed app', run: 'npx tsx --tsconfig tsconfig.node.json dev/core-carry.ts' }
+          - { name: 'real engine, folders of the installed app', run: 'npx tsx --tsconfig tsconfig.node.json dev/core-borrowed.ts && npx tsx --tsconfig tsconfig.node.json dev/core-own-folders.ts' }
+          - { name: 'faults and voice', run: 'npm run faults && npx tsx dev/voice.ts' }
+          - { name: 'nothing flickers, in all four looks', run: 'npm run flicker' }
+          - { name: 'long sessions', run: 'npm run long && GLIDES=1 npm run long "who scrolls up"' }
+          - { name: 'how much an idle app asks', run: 'npx tsx dev/quiet.ts' }
+          - { name: 'the website on a slow phone', run: 'npm run phone' }
+          # Ten rounds a day, since a rare failure shows only then.
+          - { name: 'snooze, ten times', run: 'npx tsx dev/core-shell.ts x10 renames pins marks snoozes' }
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      NEXUS_FAKE_SERVE: ${{ github.workspace }}/apps/desktop-next/.parts/serve
+      NEXUS_HOST_BINARY: ${{ github.workspace }}/apps/desktop-next/.parts/nexus-host
+      NEXUS_FAKE_CLAUDE: ${{ github.workspace }}/apps/desktop-next/.parts/fake-claude
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: apps/desktop-next/.parts
+          key: ${{ needs.parts.outputs.key }}
+          fail-on-cache-miss: true
+      - uses: ./.github/actions/desktop-next-set-up
+      - name: A desktop, a browser and what the checks play with
+        run: |
+          sudo apt-get update -q && sudo apt-get install -yq xvfb dbus-daemon python3-dbus python3-gi libnotify4 bubblewrap xdotool
+          npx playwright-core install --with-deps chromium
+      # Ubuntu lets no program make a sandbox of its own by default, and Electron's is one.
+      - name: Let Electron make its sandbox
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: npm run build
+      - name: ${{ matrix.name }}
+        run: |
+          set -o pipefail
+          mkdir -p out/smoke
+          { ${{ matrix.run }}; } 2>&1 | tee out/smoke/log.txt
+      - name: Say what failed
+        if: failure()
+        run: |
+          grep -h '^✗' out/smoke/log.txt | while read -r line; do echo "::error title=${{ matrix.name }}::$line"; echo "- $line" >> "$GITHUB_STEP_SUMMARY"; done || true
+      - name: Pictures of what failed
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: failed, ${{ matrix.name }}
+          path: |
+            apps/desktop-next/out/smoke/
+            apps/desktop-next/out/desktop/
+            apps/desktop-next/out/shots/
+            apps/desktop-next/out/walk/
+            apps/desktop-next/out/faults/
+            apps/desktop-next/out/voice/
+            apps/desktop-next/out/long/
+            apps/desktop-next/out/sandbox/
+            apps/desktop-next/out/quiet/
+            apps/desktop-next/out/*.png
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # The page in a browser, behind a made-up website: `npm run site:check`, in each engine that people have.
+  website:
+    name: website, ${{ matrix.browser }}
+    needs: [parts, keep-parts]
+    if: ${{ !cancelled() && needs.parts.result == 'success' && (needs.keep-parts.result == 'success' || needs.keep-parts.result == 'skipped') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox, webkit]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      NEXUS_FAKE_SERVE: ${{ github.workspace }}/apps/desktop-next/.parts/serve
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: apps/desktop-next/.parts
+          key: ${{ needs.parts.outputs.key }}
+          fail-on-cache-miss: true
+      - uses: ./.github/actions/desktop-next-set-up
+      - run: npx playwright-core install --with-deps ${{ matrix.browser }}
+      - run: npm run build:site
+      - name: site:check
+        run: |
+          set -o pipefail
+          mkdir -p out/site-shots
+          npm run site:check -- --built ${{ matrix.browser != 'chromium' && format('--{0}', matrix.browser) || '' }} 2>&1 | tee out/site-shots/log.txt
+      - name: Pictures of what failed
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: failed, website, ${{ matrix.browser }}
+          path: |
+            apps/desktop-next/out/site-shots/log.txt
+            apps/desktop-next/out/site-shots/failed-*
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # A home that an older engine wrote must open in the one that ships now. Take an older one out when it no longer
+  # matters. Each is built once and kept for 90 days, and again after that.
+  engines:
+    name: engine
+    needs: changed
+    if: needs.changed.outputs.go == 'yes'
+    strategy:
+      fail-fast: false
+      matrix:
+        # Empty: the one that ships now. In step with `old` below.
+        commit: ['', 23e98f01100eda32c3f6bcee7194146b0115803b, 295f519d91eddc3c82aaaee69f3854089f566c3a, d9155b9f40d1cf6c4d480e1d6a22679a11094680, a05dca41a52c8da1651e544cb7477b7623286055, 1d0a077fb7bfc8b563fd6fd8a362629cb99b7757]
+    uses: ./.github/workflows/desktop-next-engine.yml
+    with:
+      commit: ${{ matrix.commit }}
+      systems: linux-x64 mac-arm64 windows-x64
+
+  older:
+    name: an older home (${{ matrix.system }}, ${{ matrix.old }})
+    needs: engines
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: linux-x64, runner: ubuntu-latest }
+          - { system: mac-arm64, runner: macos-latest }
+          - { system: windows-x64, runner: windows-latest }
+        system: [linux-x64, mac-arm64, windows-x64]
+        old: [23e98f01100eda32c3f6bcee7194146b0115803b, 295f519d91eddc3c82aaaee69f3854089f566c3a, d9155b9f40d1cf6c4d480e1d6a22679a11094680, a05dca41a52c8da1651e544cb7477b7623286055, 1d0a077fb7bfc8b563fd6fd8a362629cb99b7757]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    env:
+      OLD: ${{ matrix.old }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/desktop-next-set-up
+      - id: engine
+        uses: ./.github/actions/desktop-next-engine-commit
+      - name: Both engines
+        shell: bash
+        env:
+          NEW: ${{ steps.engine.outputs.commit }}
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: |
+          for commit in "$OLD" "$NEW"; do
+            name="desktop-next-parts-${{ matrix.system }}-$commit"
+            run=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$name&per_page=100" \
+              --jq "[.artifacts[] | select(.expired | not) | select(.workflow_run.head_repository_id == .workflow_run.repository_id) | select(.workflow_run.head_branch == \"main\" or .workflow_run.head_branch == env.BRANCH)][0].workflow_run.id // \"\"")
+            [ -n "$run" ] || { echo "::error::There is no $name."; exit 1; }
+            gh run download "$run" --repo "$GITHUB_REPOSITORY" --name "$name" --dir "engines/$commit"
+            chmod +x engines/"$commit"/*
+          done
+          exe=${{ matrix.system == 'windows-x64' && '.exe' || '' }}
+          echo "OLD_HOST=engines/$OLD/nexus-host$exe" >> "$GITHUB_ENV"
+          echo "NEXUS_HOST_BINARY=engines/$NEW/nexus-host$exe" >> "$GITHUB_ENV"
+      - run: npm run upgrade:check
+      # The installed app of those times has its sessions in an older layout: 2, and 1.
+      - name: Its sessions, as those of the installed app
+        if: matrix.system == 'linux-x64' && (matrix.old == '23e98f01100eda32c3f6bcee7194146b0115803b' || matrix.old == '295f519d91eddc3c82aaaee69f3854089f566c3a')
+        run: NEXUS_FAKE_SERVE="$PWD/engines/${{ steps.engine.outputs.commit }}/serve" npx tsx --tsconfig tsconfig.node.json dev/core-carry.ts

@@ -1,6 +1,8 @@
 //! `signInEngine` and `signOutEngine`, for `calls.rs`: an app on the person's own computer says whose service this is.
 //! [`crate::kept_sign_in`] keeps the sign-in when the app asks for it.
 
+use std::sync::Arc;
+
 use nexus_protocol::args::{SignInAnswer, SignInEngineArgs};
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::ops;
@@ -9,7 +11,7 @@ use nexus_workbench::signed_out::{AccountStop, LIMIT};
 use tokio::runtime::Handle;
 
 use super::calls::{Answer, Client, failed, ok, read};
-use crate::kept_sign_in::NotDone;
+use crate::kept_sign_in::{KeptSignIn, NotDone};
 use crate::server::{Peer, Server};
 
 /// Whether a client at `peer` can ask this host to keep a sign-in.
@@ -28,6 +30,19 @@ fn not_done(error: NotDone) -> ErrorObject {
     match error {
         NotDone::Account(reason) => ErrorObject::new("invalid_request", reason),
         NotDone::StillKept(reason) => failed(reason),
+    }
+}
+
+/// What the store did not do, and the code of an error that the person can do something about.
+fn said(error: Option<String>, store: Option<Arc<KeptSignIn>>, still_running: Vec<String>) -> SignInAnswer {
+    let broken = error.is_some() && store.is_some_and(|store| store.store_is_broken());
+    SignInAnswer {
+        store_error: match broken {
+            true => Some(nexus_desktop_core::secrets::BROKEN.to_owned()),
+            false => error,
+        },
+        store_error_code: broken.then(|| "store_unreadable".to_owned()),
+        still_running,
     }
 }
 
@@ -65,6 +80,7 @@ impl Client {
                 }
             };
             let keep = args.keep.then_some((gateway.as_str(), args.token.expose()));
+            let store = kept.clone();
             let store_error = match kept {
                 Some(kept) => kept.change(keep, apply),
                 None => apply().map_err(NotDone::Account).map(|()| {
@@ -76,10 +92,7 @@ impl Client {
             if let Some((host, person)) = host.zip(args.person) {
                 host.own_account().set_person(identity, person);
             }
-            Ok(SignInAnswer {
-                store_error,
-                still_running,
-            })
+            Ok(said(store_error, store, still_running))
         });
         ok::<ops::SignInEngine>(&answer.await?)
     }
@@ -91,14 +104,13 @@ impl Client {
             let kept = host.and_then(|host| host.own_account().kept().cloned());
             let mut still_running = Vec::new();
             let mut apply = || without_agents(&server, &runtime, &mut still_running, || server.sign_out_account());
+            let store = kept.clone();
             let store_error = match kept {
                 Some(kept) => kept.end(apply),
                 None => apply().map_err(NotDone::Account).map(|()| None),
             };
-            Ok(SignInAnswer {
-                store_error: store_error.map_err(not_done)?,
-                still_running,
-            })
+            let store_error = store_error.map_err(not_done)?;
+            Ok(said(store_error, store, still_running))
         });
         ok::<ops::SignOutEngine>(&answer.await?)
     }

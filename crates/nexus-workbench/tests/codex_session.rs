@@ -305,6 +305,61 @@ async fn a_host_that_resumes_cut_turns_continues_one_its_stop_cut_once() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// The person presses Stop as Nexus prepares the agent that goes on with the cut turn. Nothing runs, and that is no
+/// error. The message behind the turn waits for the person.
+#[tokio::test]
+async fn a_stop_after_a_restart_holds_the_turn_that_would_go_on() {
+    let Setup {
+        host,
+        workbench,
+        project,
+        root,
+    } = setup("restart-stop", &[]);
+    let id = create_on(&workbench, &project, "slow subagent").await;
+    until_at_work(&workbench, &id).await;
+    workbench.queue(&id, "behind").await.expect("queue");
+    workbench.shutdown_machine().await;
+    drop(workbench);
+    let config = Config {
+        scope: "gw|org".into(),
+        worktrees: Some(root.join("worktrees")),
+        shell: nexus_workbench::process::Shell::sh(),
+        resume_cut_turns: true,
+        ..Config::default()
+    };
+    let store = Store::open(&root.join("workbench.sqlite3")).expect("store");
+    let on = Workbench::new(store, host.clone(), config).expect("Nexus again");
+    let starting = || {
+        on.lease()
+            .holds("", |work| work == nexus_workbench::lease::Work::Starting)
+    };
+    assert!(starting(), "the turn is about to go on");
+    on.interrupt(&id).expect("stop");
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while starting() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("Nexus lets go of the turn");
+    let events = on.events(&id, 0).expect("events");
+    let count = |of: fn(&WbEvent) -> bool| events.iter().filter(|stored| of(&stored.event)).count();
+    assert_eq!(
+        count(|event| matches!(event, WbEvent::TurnStart { .. })),
+        1,
+        "{events:#?}"
+    );
+    assert_eq!(count(|event| matches!(event, WbEvent::Error { .. })), 0, "{events:#?}");
+    let rows: Vec<_> = events.iter().map(|e| (e.seq, e.at, e.event.clone())).collect();
+    let waiting = nexus_workbench::queued_delivery::Queue::of(&rows).waiting;
+    assert_eq!(
+        waiting.into_iter().map(|(_, text)| text).collect::<Vec<_>>(),
+        ["behind"]
+    );
+    on.shutdown().await;
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// A host that does not know yet whose sessions it may work in finds the cut turns, and resumes them when it knows. A
 /// session the person worked in meanwhile stays as they left it.
 #[tokio::test]

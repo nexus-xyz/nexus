@@ -25,6 +25,7 @@ use sha2::{Digest, Sha256};
 use crate::api::{Api, UpdateArgs, blocking};
 use crate::app_actions;
 use crate::attachments::{self, About, FileInput};
+use crate::driver::Protocol;
 use crate::event::{Decision, Image, SessionAgent, Via, WbEvent};
 use crate::harness::harness;
 use crate::linked::cloud::Location;
@@ -154,6 +155,12 @@ fn before(waiting: &[i64], message: i64, position: u32) -> Option<i64> {
     others.nth((position.max(1) - 1) as usize)
 }
 
+/// Whether `agent`, which speaks `protocol`, takes the person's message in the middle of a turn.
+pub(crate) fn takes_a_steer(agent: SessionAgent, protocol: &dyn Protocol) -> bool {
+    let takes = protocol.person_steering();
+    takes.unwrap_or_else(|| harness(agent).session_features().steers_mid_turn)
+}
+
 impl Workbench {
     /// The seqs of the messages that wait for the running turn, first the next one.
     fn waiting_messages(&self, thread_id: &str) -> Vec<i64> {
@@ -163,9 +170,8 @@ impl Workbench {
 
     /// Whether the session's agent takes the person's message in the middle of a turn.
     fn takes_a_steer(&self, thread_id: &str) -> Result<bool> {
-        let live = self.live(thread_id);
-        if let Some(takes) = live.and_then(|live| live.protocol().person_steering()) {
-            return Ok(takes);
+        if let Some(live) = self.live(thread_id) {
+            return Ok(live.takes_a_steer);
         }
         let agent = self.record(thread_id)?.summary.agent;
         Ok(harness(agent).session_features().steers_mid_turn)

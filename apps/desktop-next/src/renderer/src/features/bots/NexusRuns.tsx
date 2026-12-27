@@ -1,0 +1,48 @@
+import { useQuery } from '@tanstack/react-query'
+import { History } from 'lucide-react'
+import { useAccess } from '@/models/access'
+import { navigate } from '@/models/navigation'
+import { useNexusPaused } from '@/models/nexusState'
+import { now } from '@/services/core'
+import { useTick } from '@/lib/useTick'
+import { ListRow, StatusMark } from '@/ui'
+import { runsQuery, useBots } from './api'
+import { RunButton } from './page/RunButton'
+import { markOf, outcomeOf, whenOf } from './rules/history'
+import { sessionOf } from './rules/runs'
+
+/** What the Nexus page shows of Nexus as a bot, as the website's page of it does: its newest runs, and Run now. */
+export function NexusRuns() {
+  const { features } = useAccess()
+  const nexus = useBots(features.bots).data?.find((bot) => bot.nexus)
+  const { data: runs } = useQuery({ ...runsQuery(nexus?.id ?? ''), enabled: !!nexus })
+  const paused = useNexusPaused()
+  useTick(60_000)
+  if (!nexus || !runs) return null
+  const at = now()
+  return (
+    <section aria-label="Runs" className="flex animate-fade flex-col gap-1.5">
+      <header className="flex items-center gap-3 px-2">
+        <h2 className="flex-1 text-sm font-semibold text-muted-foreground">Runs</h2>
+        <RunButton bot={nexus} held={paused ? 'Resume Nexus to run it.' : undefined} />
+      </header>
+      {runs.length === 0 && <p className="px-2 text-sm text-muted-foreground">No runs yet.</p>}
+      <div className="flex flex-col">
+        {runs.map((run) => {
+          const [mark] = markOf(run)
+          const session = sessionOf(run)
+          const trailing = <span className="text-xs text-faint tabular-nums">{whenOf(run.queuedAt, at)}</span>
+          return (
+            <ListRow
+              key={run.id}
+              icon={History}
+              label={outcomeOf(run).text}
+              onClick={session ? () => navigate('session', { session }) : undefined}
+              trailing={mark === 'running' || mark === 'failed' || mark === 'you' ? <span className="flex items-center gap-2"><StatusMark mark={mark} />{trailing}</span> : trailing}
+            />
+          )
+        })}
+      </div>
+    </section>
+  )
+}

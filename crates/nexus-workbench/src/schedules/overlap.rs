@@ -215,7 +215,7 @@ impl Workbench {
         let active = self.store().schedules(&scope).unwrap_or_default();
         let may_go_on: HashMap<String, MayGoOn> = active
             .into_iter()
-            .flat_map(|schedule| schedule.active)
+            .flat_map(|(_, schedule)| schedule.active)
             .map(|run| {
                 let may = self.cut_turn_may_go_on(&run.thread_id);
                 (run.thread_id, may)
@@ -231,7 +231,7 @@ impl Workbench {
                 }
             };
             let mut stopped = Vec::new();
-            for mut schedule in schedules.into_iter().filter(|schedule| !schedule.active.is_empty()) {
+            for (owner, mut schedule) in schedules.into_iter().filter(|(_, it)| !it.active.is_empty()) {
                 let mut changed = false;
                 for mut run in std::mem::take(&mut schedule.active) {
                     let events = self.reader().events_after(&run.thread_id, 0).unwrap_or_default();
@@ -255,6 +255,8 @@ impl Workbench {
                     let busy = record.as_ref().is_some_and(|record| record.summary.status.busy());
                     match settle(&run, turn.completed, busy || going_on, now, schedule.timeout_minutes) {
                         Settled::Working => schedule.active.push(run),
+                        // Its person hears of it when they are back.
+                        Settled::TimedOut if !self.in_scope(&owner) => schedule.active.push(run),
                         Settled::Ended { completed } => {
                             if !completed {
                                 schedule.fail_run(&run.thread_id, "its turn did not complete");
@@ -294,14 +296,17 @@ impl Workbench {
         let now = self.config().schedule_clock.now();
         let title = {
             let store = self.store();
-            let Ok(Some((scope, mut schedule))) = store.schedule(id) else {
+            let Ok(Some((owner, mut schedule))) = store.schedule(id) else {
                 return;
             };
+            if !self.in_scope(&owner) {
+                return;
+            }
             if schedule.alerted_at.is_some_and(|at| now - at < ALERT_EVERY_MS) {
                 return;
             }
             schedule.alerted_at = Some(now);
-            if let Err(error) = store.save_schedule(&scope, &schedule) {
+            if let Err(error) = store.save_schedule(&owner, &schedule) {
                 eprintln!("nexus-workbench: schedule {id}: {error}");
             }
             schedule.title

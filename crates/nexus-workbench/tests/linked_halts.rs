@@ -672,7 +672,15 @@ async fn restart_and_the_interrupt_escalation_do_not_cascade() {
         .send(&lead.id, "slow stubborn Plan again")
         .await
         .unwrap_or_else(|e| panic!("{e}"));
-    wait_for(&s.workbench, &lead.id, |e| turn_starts(e) == 2).await;
+    // The agent is at work: one that has not got the message yet only loses it, and stays.
+    wait_for(&s.workbench, &lead.id, |events| {
+        let turn = events
+            .iter()
+            .rposition(|e| matches!(e.event, WbEvent::TurnStart { .. }));
+        turn_starts(events) == 2
+            && turn.is_some_and(|at| events[at..].iter().any(|e| matches!(e.event, WbEvent::Text { .. })))
+    })
+    .await;
     s.workbench.interrupt(&lead.id).unwrap_or_else(|e| panic!("{e}"));
     until_stopped(&s.workbench, &lead.id).await;
     assert!(s.workbench.is_live(&c.id), "the escalation does not cascade");

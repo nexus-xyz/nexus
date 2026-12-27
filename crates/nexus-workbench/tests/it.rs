@@ -108,6 +108,7 @@ mod terminal_watch_restart;
 mod terminal_watch_silence;
 mod turn_control;
 mod turn_token;
+mod whose_schedules;
 mod whose_sessions;
 mod work_owner;
 #[cfg(unix)]

@@ -17,6 +17,23 @@ fn store_unavailable(operation: &str) -> ProviderError {
     ProviderError::KeychainUnread(message)
 }
 
+/// Why a key was not saved or deleted.
+#[cfg(not(target_os = "linux"))]
+fn not_changed(operation: &str, error: &keyring::Error) -> ProviderError {
+    match crate::os_entries::comes_back(error) {
+        true => ProviderError::KeychainUnread(format!(
+            "Nexus could not {operation} this provider key. {}",
+            crate::os_entries::said(error)
+        )),
+        false => store_unavailable(operation),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn not_changed(operation: &str, (): &()) -> ProviderError {
+    store_unavailable(operation)
+}
+
 fn check_ref(key: &KeyRef) -> Result<&str, ProviderError> {
     key.as_str()
         .strip_prefix("provider-key/")
@@ -31,11 +48,11 @@ impl KeySource for OsProviderKeys {
     }
 
     fn write(&self, key: &KeyRef, secret: Secret) -> Result<(), ProviderError> {
-        os::write(&service(), check_ref(key)?, &secret).map_err(|_| store_unavailable("save"))
+        os::write(&service(), check_ref(key)?, &secret).map_err(|error| not_changed("save", &error))
     }
 
     fn delete(&self, key: &KeyRef) -> Result<(), ProviderError> {
-        os::delete(&service(), check_ref(key)?).map_err(|_| store_unavailable("delete"))
+        os::delete(&service(), check_ref(key)?).map_err(|error| not_changed("delete", &error))
     }
 }
 
@@ -71,14 +88,11 @@ mod os {
     }
 
     pub fn write(service: &str, key: &str, secret: &Secret) -> keyring::Result<()> {
-        keyring::Entry::new(service, key)?.set_password(secret.expose())
+        crate::os_entries::save(service, key, secret.expose())
     }
 
     pub fn delete(service: &str, key: &str) -> keyring::Result<()> {
-        match keyring::Entry::new(service, key)?.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(error) => Err(error),
-        }
+        crate::os_entries::delete(service, key)
     }
 }
 

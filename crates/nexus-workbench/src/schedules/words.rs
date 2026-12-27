@@ -239,8 +239,16 @@ fn seen_schedule(workbench: &Workbench, view: ScheduleView) -> Found<wire::Sched
 }
 
 fn known_schedule(workbench: &Workbench, id: &str) -> Found<ScheduleView> {
-    let known = workbench.schedule_view_of(id);
-    known.map_err(no_schedule)
+    // Before the read: a name that arrives between the two only makes the answer careful.
+    let person_unknown = workbench.person_unknown();
+    workbench.schedule_view_of(id).map_err(|why| match person_unknown {
+        true => ErrorObject::new(
+            "engine_signed_out",
+            "This Nexus host does not know now whose schedules it shows, so it cannot tell whether it has this one.",
+        )
+        .with_param("schedule"),
+        false => no_schedule(why),
+    })
 }
 
 /// A schedule that this computer may run: not one of a newer Nexus, and not one that runs as a bot.

@@ -587,6 +587,34 @@ fn an_engine_that_restarts_during_the_setup_keeps_the_message_and_finds_the_sess
     let _ = std::fs::remove_dir_all(&b.root);
 }
 
+/// No run has the message yet, so the Stop finds no run.
+#[tokio::test]
+async fn a_stop_during_the_setup_holds_the_message_until_the_person_goes_on() {
+    let b = bench("stopped");
+    b.workbench
+        .set_project_setup(&b.project, Some(UNTIL_TOLD))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let (session, turn) = start(&b.workbench, &b.root, &b.project).await;
+    b.workbench.interrupt(&session).unwrap_or_else(|e| panic!("{e}"));
+    end_setup(&b.root);
+    let held = |e: &StoredEvent| match e.event {
+        WbEvent::QueueNoticeHold { seq, held: true } => Some(seq),
+        _ => None,
+    };
+    let events = wait_for(&b.workbench, &session, |events| {
+        events.iter().any(|e| held(e).is_some())
+    })
+    .await;
+    assert_eq!(said_and_started(&events), (vec!["First"], vec![]));
+    assert_eq!(state(&b.workbench, &session, &turn).await, TurnState::Queued);
+
+    let seq = events.iter().find_map(held).unwrap_or_default();
+    b.workbench.queue_steer(&session, seq).unwrap_or_else(|e| panic!("{e}"));
+    let events = wait_for(&b.workbench, &session, turn_ended).await;
+    assert_eq!(said_and_started(&events), (vec!["First"], vec![turn.as_str()]));
+    let _ = std::fs::remove_dir_all(&b.root);
+}
+
 #[tokio::test]
 async fn a_first_message_that_cannot_go_after_the_setup_is_kept() {
     let b = bench("kept");

@@ -1,0 +1,30 @@
+name: The engine's commit
+description: Which commit of main the engine of apps/desktop-next is built from. It fails for a commit that is not in main's history.
+inputs:
+  commit:
+    description: Another commit than the one that src/shared/nexus-kit was copied from
+    default: ''
+outputs:
+  commit:
+    description: The commit, all 40 letters
+    value: ${{ steps.read.outputs.commit }}
+runs:
+  using: composite
+  steps:
+    # GitHub answers for a commit that only a fork's pull request has, too. So its hash says nothing until it is known
+    # to be in main: what is built from it is kept for main's own runs.
+    - id: read
+      shell: bash
+      working-directory: ${{ github.workspace }}
+      env:
+        ASKED: ${{ inputs.commit }}
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        commit=$ASKED
+        [ -n "$commit" ] || commit=$(grep -oE '[0-9a-f]{40}' apps/desktop-next/src/shared/nexus-kit/README.md | head -1)
+        [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::The engine's commit needs all 40 letters"; exit 1; }
+        status=$(gh api "repos/$GITHUB_REPOSITORY/compare/main...$commit" --jq .status) || { echo "::error::GitHub did not say whether $commit is in main"; exit 1; }
+        case "$status" in
+          behind | identical) echo "commit=$commit" >> "$GITHUB_OUTPUT" ;;
+          *) echo "::error::$commit is not in main's history ($status). The engine is built only from what was merged."; exit 1 ;;
+        esac

@@ -32,7 +32,7 @@ use nexus_workbench::driver::label as agent_label;
 use nexus_workbench::event::{Effort, PermissionMode, SessionAgent, Via};
 use nexus_workbench::schedules::{
     DEFAULT_RUNS_PER_DAY, Overlap, RUNS_WHILE_OPEN, Run, RunStatus, Schedule, ScheduleInput, ScheduleView, Trigger,
-    WebhookSecret, When,
+    WebhookSecret, When, elsewhere,
 };
 
 use super::desktop_app::{off_thread, owned_note};
@@ -354,10 +354,10 @@ impl Draft {
 type FolderRepos = std::collections::HashMap<String, Vec<String>>;
 
 /// The store's open projects (id, name), the repositories of those that are folders of repositories, and, when this
-/// build does not own the store, its schedules for `scope`.
+/// build does not own the store, its schedules in `scope` for the person of `sign_in`.
 type Read = Result<(Vec<(String, String)>, FolderRepos, Option<Vec<Schedule>>), String>;
 
-fn read_store(scope: Option<String>, owned: bool) -> Read {
+fn read_store(scope: Option<String>, sign_in: Option<String>, owned: bool) -> Read {
     let Some(store) = crate::local_store::open()? else {
         return Ok((Vec::new(), FolderRepos::new(), Some(Vec::new())));
     };
@@ -378,7 +378,13 @@ fn read_store(scope: Option<String>, owned: bool) -> Read {
     let projects = open.into_iter().map(|project| (project.id, project.name)).collect();
     let schedules = match (owned, scope) {
         (true, _) => None,
-        (false, Some(scope)) => Some(store.listed_schedules(&scope).map_err(|error| error.to_string())?),
+        (false, Some(scope)) => {
+            let who = elsewhere::Who {
+                scope: &scope,
+                sign_in: sign_in.as_deref(),
+            };
+            Some(elsewhere::list(&store, who).map_err(|error| error.to_string())?)
+        }
         (false, None) => Some(Vec::new()),
     };
     Ok((projects, repos, schedules))
@@ -417,6 +423,8 @@ pub(super) struct SchedulesSection {
     on_machines: Vec<on_machines::OnMachine>,
     /// The store's scope, for Turn off and Delete while another app owns the store.
     scope: Option<String>,
+    /// The sign-in's fingerprint, for the same.
+    sign_in: Option<String>,
     /// This computer's time zone, named beside each next run.
     zone: String,
     /// Opens a bot's page: where a schedule that moved to a local bot runs, and is turned off or deleted, now.
@@ -462,6 +470,7 @@ impl SchedulesSection {
             confirm: None,
             on_machines: Vec::new(),
             scope: None,
+            sign_in: None,
             zone: nexus_workbench::schedules::to_bots::local_timezone(),
             open_bot: None,
             _refresh: refresh,
@@ -485,6 +494,7 @@ impl SchedulesSection {
         let access = (self.ctx.code)(cx);
         self.owned = access.schedules.is_some();
         self.scope = access.scope.clone();
+        self.sign_in = access.sign_in.clone();
         self.open_bot = access.open_bot.clone();
         self.note = (!self.owned).then(|| {
             let who = access.note.unwrap_or_else(|| READ_ONLY.into());
@@ -497,7 +507,7 @@ impl SchedulesSection {
         let (owned, schedules) = (self.owned, access.schedules.clone());
         off_thread(
             cx,
-            move || read_store(access.scope, owned),
+            move || read_store(access.scope, access.sign_in, owned),
             move |this, read, _| match read {
                 Ok((projects, repos, schedules)) => {
                     this.projects = projects;
@@ -587,17 +597,21 @@ impl SchedulesSection {
         self.problem = None;
         self.started = None;
         let target = id.clone();
+        let sign_in = self.sign_in.clone();
         off_thread(
             cx,
             move || {
-                use nexus_workbench::schedules::elsewhere;
                 let store = crate::local_store::open_writing()?.ok_or_else(|| {
                     "The app that runs these schedules keeps them in its memory. Turn it off there.".to_string()
                 })?;
+                let who = elsewhere::Who {
+                    scope: &scope,
+                    sign_in: sign_in.as_deref(),
+                };
                 if delete {
-                    elsewhere::delete(&store, &scope, &target)
+                    elsewhere::delete(&store, who, &target)
                 } else {
-                    elsewhere::pause(&store, &scope, &target)
+                    elsewhere::pause(&store, who, &target)
                 }
             },
             move |this, done, cx| {
