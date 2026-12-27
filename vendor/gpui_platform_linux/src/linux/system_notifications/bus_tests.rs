@@ -12,7 +12,7 @@ use std::{
     time::Duration,
 };
 
-use ashpd::zbus::{self, Connection, connection::Builder, fdo::DBusProxy, zvariant::OwnedValue};
+use ashpd::zbus::{self, Connection, connection::Builder, fdo::DBusProxy, OwnedVariant};
 use futures::{
     Stream, StreamExt as _,
     channel::{mpsc, oneshot},
@@ -54,9 +54,7 @@ async fn fake_server(
 ) -> (Connection, mpsc::UnboundedReceiver<Call>) {
     let (calls, recorded) = mpsc::unbounded();
     let server = Builder::address(address)
-        .unwrap()
         .name(SERVICE)
-        .unwrap()
         .serve_at(
             PATH,
             Notifications {
@@ -66,7 +64,6 @@ async fn fake_server(
                 fail_close: AtomicBool::new(fail_close),
             },
         )
-        .unwrap()
         .build()
         .await
         .unwrap();
@@ -84,7 +81,7 @@ impl Notifications {
         summary: &str,
         body: &str,
         actions: Vec<&str>,
-        hints: HashMap<String, OwnedValue>,
+        hints: HashMap<String, OwnedVariant>,
         expire_timeout: i32,
     ) -> u32 {
         assert_eq!(app_name, "Test App");
@@ -215,7 +212,7 @@ fn private_bus_reuses_connection_and_routes_signals() {
 
 async fn exercise_bus(address: String) {
     let (server, mut recorded) = fake_server(&address, 1, Reply::Immediate, false).await;
-    let observer = Builder::address(address.as_str()).unwrap().build().await.unwrap();
+    let observer = Builder::address(address.as_str()).build().await.unwrap();
     let dbus = DBusProxy::new(&observer).await.unwrap();
     let before = names(&dbus).await;
     let (commands, receiver) = mpsc::unbounded();
@@ -391,7 +388,7 @@ fn reconnects_after_the_private_daemon_exits() {
         };
         let (old_server, mut old_calls) = fake_server(&old_address, 1, Reply::Immediate, false).await;
         let (new_server, mut new_calls) = fake_server(&new_address, 10, Reply::Immediate, false).await;
-        let observer = Builder::address(new_address.as_str()).unwrap().build().await.unwrap();
+        let observer = Builder::address(new_address.as_str()).build().await.unwrap();
         let dbus = DBusProxy::new(&observer).await.unwrap();
         let names_before = names(&dbus).await;
         names(&DBusProxy::new(&old_server).await.unwrap()).await;
@@ -412,13 +409,10 @@ fn reconnects_after_the_private_daemon_exits() {
                 show(&commands, "same-tag");
                 assert_eq!(next(&mut old_calls).await, Call::Notify { replaces_id: 0, id: 1 });
                 let threads_on_old_bus = executor_threads();
-                let old_worker: HashSet<_> = threads_on_old_bus.difference(&threads_before).cloned().collect();
-                assert_eq!(old_worker.len(), 1);
+                // Nexus: zbus 6 drives the connection on the caller's executor, with no thread of its own.
+                assert_eq!(threads_on_old_bus, threads_before, "the bus must not start a thread");
                 drop(old_daemon);
                 address.replace(new_address);
-                while !old_worker.is_disjoint(&executor_threads()) {
-                    smol::Timer::after(Duration::from_millis(5)).await;
-                }
                 assert_eq!(names(&dbus).await, names_before, "reconnect must wait for show");
 
                 show(&commands, "same-tag");

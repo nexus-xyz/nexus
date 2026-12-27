@@ -312,7 +312,17 @@ impl Workbench {
             .and_then(|turn| turn.seq);
         let mut taken = Vec::new();
         let mut words = self.kept_words();
+        let notices = &mut state.steered_notices;
         state.unsent.retain(|input| {
+            // Nexus's own notice goes with the next message instead.
+            if let Say::Steer {
+                text, person: false, ..
+            } = &input.say
+            {
+                notices.take_lined_up(text);
+                self.hold_notice(thread_id, text);
+                return false;
+            }
             let (seq, text, images) = match (input.seq, &input.say) {
                 (
                     Some(seq),

@@ -278,6 +278,10 @@ impl Protocol for Titled {
         self.inner.can_run_unreserved_steer()
     }
 
+    fn withdraw_notices(&mut self) -> Vec<Out> {
+        self.inner.withdraw_notices()
+    }
+
     fn say_with_seq(&mut self, mut say: Say, seq: Option<i64>) -> Vec<Out> {
         if let Say::User { text, .. } = &mut say
             && let Some(marker) = self.ask.take()
