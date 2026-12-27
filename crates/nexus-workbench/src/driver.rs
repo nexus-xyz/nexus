@@ -423,9 +423,14 @@ pub enum Out {
     LinkedSteer { seq: i64, taken: bool },
     /// The provider injected a notice into the running prompt.
     NoticeInjected { text: String },
+    /// The agent gave a notice back before it read it ([`Protocol::withdraw_notices`]).
+    NoticeWithdrawn { text: String },
     /// The turn about to end failed on a passing fault at the agent's provider (`provider_retry`): it runs again by
     /// itself. Comes right before its `Result`.
     Busy(crate::provider_retry::Busy),
+    /// The turn about to end failed because the agent's sign-in failed, as its structured result or error says (an
+    /// API 401, Claude Code's login-required result, Codex's `unauthorized`). Comes right before its `Result`.
+    AuthFailed,
     /// The agent started a turn on its own.
     OwnTurnStarted,
     /// Settle the automatic turn if Workbench opened a row for it. Never closes a turn the person started.
@@ -548,6 +553,11 @@ pub trait Protocol: Send {
     /// This protocol can run a steer as a new prompt without reserving its own turn.
     fn can_run_unreserved_steer(&self) -> bool {
         false
+    }
+    /// Asks the agent for Nexus's notices that it has and did not read. The person is about to stop its turn, and it
+    /// would answer them after that. Each one that comes back is an [`Out::NoticeWithdrawn`].
+    fn withdraw_notices(&mut self) -> Vec<Out> {
+        vec![]
     }
 
     /// Send input that has no stored event sequence.

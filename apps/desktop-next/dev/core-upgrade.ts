@@ -751,6 +751,14 @@ const steps: Record<string, () => Promise<void>> = {
     /** The messages that have an answer, and for each one those that had it when it was sent. */
     const answered: string[] = []
     const follows: [string, string[]][] = []
+    /** What became of a message: from the one before it to the end of the log, and what waits now. */
+    const tell = async (text: string) => {
+      const events = await engine.events(session)
+      const at = events.findIndex(({ event }) => event.kind === 'user' && event.text === text)
+      const near = events.slice(Math.max(0, at - 12)).filter(({ event }) => !['connection', 'commands', 'usage', 'session'].includes(event.kind))
+      console.error(near.map(({ seq, at, turn, event }) => `  ${seq} ${at} ${turn ?? '-'} ${JSON.stringify(event).slice(0, 220)}`).join('\n'))
+      console.error(`  it waits: ${JSON.stringify(await engine.queue(session))}`)
+    }
     for (let round = 1; round <= 12; round++) {
       // A turn keeps the older engine until the new app is open.
       const { turn } = await engine.call('sendSessionMessage', { session, text: `round ${round}, take 1 seconds` })
@@ -795,6 +803,8 @@ const steps: Record<string, () => Promise<void>> = {
         })
       })
       const answers: Promise<unknown>[] = []
+      /** Each message by its turn. */
+      const turns = new Map<string, string>()
       const what = () => `round ${round}: ${JSON.stringify(app.local.view)}`
       const say = () => {
         const text = `m${String(all.length).padStart(3, '0')}.`
@@ -810,7 +820,10 @@ const steps: Record<string, () => Promise<void>> = {
               seen.refused++
               throw error
             }),
-          ).then(() => answered.push(text)),
+          ).then((done) => {
+            answered.push(text)
+            turns.set(done.turn, text)
+          }),
         )
       }
       atOnce = say
@@ -825,9 +838,15 @@ const steps: Record<string, () => Promise<void>> = {
       say()
       await Promise.all(answers)
       seen.again += [...sent.values()].filter((times) => times > 1).length
-      await until('every turn', async () => {
-        const now = await engine.live(session)
-        return !now.turn && !now.queue?.length
+      // What is shown does not tell: between two turns is a moment with no turn and nothing that waits, though the next
+      // message is on its way. An engine that is ended there keeps that message for the person.
+      const open = async () => {
+        for (const { event } of await engine.events(session)) if (event.kind === 'turnEnd') turns.delete(event.turnId as string)
+        return [...turns.values()]
+      }
+      await until('every turn', async () => !(await open()).length).catch(async (error: Error) => {
+        await tell([...turns.values()][0]!)
+        throw new Error(`${error.message} No end of the turn of ${[...turns.values()].join(' ')}`)
       })
       // Back to the older one, for the next round.
       await engine.end()
@@ -840,13 +859,12 @@ const steps: Record<string, () => Promise<void>> = {
     for (const text of all) {
       const times = got.split(text).length - 1
       if (times === 1) continue
-      // What became of it: from the message before it to the end of its turn, and what came after.
-      const events = await engine.events(session)
-      const at = events.findIndex(({ event }) => event.kind === 'user' && event.text === text)
-      const near = events.slice(Math.max(0, at - 12), at + 40).filter(({ event }) => !['connection', 'commands', 'usage', 'session'].includes(event.kind))
-      console.error(near.map(({ seq, at, turn, event }) => `  ${seq} ${at} ${turn ?? '-'} ${JSON.stringify(event).slice(0, 220)}`).join('\n'))
+      await tell(text)
       assert.fail(`the agent got ${text} ${times} times`)
     }
+    // Here no engine is ended before its work. A message that the engine held for the person was left behind by an update.
+    const left = (await engine.events(session)).flatMap(({ event }) => (event.kind === 'queueNoticeHold' && event.held ? [event.seq] : []))
+    assert.deepEqual(left, [], 'an update left messages to the person')
     for (const [text, before] of follows) for (const one of before) assert.ok(log.indexOf(one) < log.indexOf(text), `${text} was sent after the answer to ${one}, and came before it`)
     assert.ok(seen.again >= 10, `only ${seen.again} were on their way`)
     console.log(`  ${all.length} messages, ${seen.again} sent again after the connection dropped, ${seen.refused} refused while the engine made way`)

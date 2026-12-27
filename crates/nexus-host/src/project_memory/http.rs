@@ -105,14 +105,13 @@ impl Gateway for HttpGateway {
         Box::pin(self.send(Method::GET, path, Vec::new(), None))
     }
 
-    fn write<'a>(&'a self, request: &'a WriteRequest) -> BoxFuture<'a, Sent> {
+    fn write<'a>(&'a self, request: &'a WriteRequest, turn: Option<&'a str>) -> BoxFuture<'a, Sent> {
         let method = Method::from_bytes(request.method.as_bytes()).unwrap_or(Method::POST);
-        Box::pin(self.send(
-            method,
-            request.path.clone(),
-            write_headers(request),
-            request.body.as_ref(),
-        ))
+        let mut headers = write_headers(request);
+        if let Some(turn) = turn {
+            headers.push((nexus_client::bot_turn::HEADER.to_string(), turn.to_string()));
+        }
+        Box::pin(self.send(method, request.path.clone(), headers, request.body.as_ref()))
     }
 }
 

@@ -1064,6 +1064,25 @@ async fn a_nexus_notice_steers_codexs_turn_under_way() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
+/// The person stops the turn before Codex read Nexus's notice. Codex starts no turn for it, so the person's next message
+/// goes at once: it does not wait for a turn that never comes.
+#[tokio::test]
+async fn a_message_after_a_stop_does_not_wait_for_an_unread_notice() {
+    let s = setup("notice-then-stop", &[]);
+    let id = create(&s, "queue-probe", None).await;
+    wait_for(&s.workbench, &id, |events| {
+        events.iter().any(|event| matches!(event.event, WbEvent::Tool { .. }))
+    })
+    .await;
+    s.workbench.steer_notice(&id, NOTICE).expect("notice");
+    s.workbench.interrupt(&id).expect("interrupt");
+    s.workbench.send(&id, "Go on").await.expect("send");
+    let events = wait_for(&s.workbench, &id, |events| turn_ends(events).len() == 2).await;
+    assert_eq!(turn_ends(&events), [TurnStatus::Interrupted, TurnStatus::Completed]);
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
 /// Codex refuses the notice's steer (its turn ended first): the notice runs once, as the next turn, and the session
 /// settles idle. Whose turn it reserves is pinned in codex.rs (`a_refused_steer_says_whose_turn_it_reserves`).
 #[tokio::test]

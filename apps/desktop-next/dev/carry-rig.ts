@@ -154,10 +154,10 @@ export async function installed(): Promise<Engine> {
 }
 
 const auth = { engineSignIn: () => signIn, goesWithout: false } as unknown as Auth
-/** This app: it brings the sessions over, and then its engine starts. */
-export async function ours(more: () => void = () => {}, program = host, after: () => void = () => {}): Promise<Engine> {
+/** This app: it brings the sessions over, and then its engine starts. `place`: it took that app's place, and brings the rest too. */
+export async function ours(more: () => void = () => {}, program = host, after: () => void = () => {}, place = false): Promise<Engine> {
   const local = new LocalService(auth, program, { version: '0.0.0', packaged: false })
-  const carry = new Carry(installedDataDir(), dataDir(), () => `${GATEWAY}|org_acme`, more, begin)
+  const carry = new Carry(installedDataDir(), dataDir(), () => `${GATEWAY}|org_acme`, more, begin, place ? async () => ({ whole: true }) : undefined)
   local.before = () => carry.before().then(after)
   await local.start()
   await until('our engine', () => local.view.state === 'ready', 60_000, () => JSON.stringify(local.view))
