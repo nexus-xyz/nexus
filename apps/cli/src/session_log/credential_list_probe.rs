@@ -3,7 +3,7 @@
 
 use std::ffi::c_void;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 #[repr(C)]
@@ -108,90 +108,72 @@ fn unique() -> String {
     format!("probe.{}.{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed))
 }
 
-fn others(stop: impl Fn() -> bool, lists: bool) {
+/// What went wrong, with the time since the start in milliseconds.
+type Notes = Arc<std::sync::Mutex<Vec<String>>>;
+
+/// Until `stop`: write an entry, list, read, delete, read, list. Each line of the answer is something unexpected.
+fn rounds(stop: impl Fn() -> bool, pause: u64, notes: &Notes) {
+    let start = Instant::now();
+    let note = |text: String| {
+        let mut notes = notes.lock().expect("lock");
+        if notes.len() < 60 {
+            notes.push(format!("{} ms: {text}", start.elapsed().as_millis()));
+        }
+    };
+    let timed = |call: &str, name: &str, work: &dyn Fn() -> Result<(u32, bool), i32>| {
+        let before = Instant::now();
+        let answer = work();
+        if before.elapsed() > Duration::from_millis(200) {
+            note(format!(
+                "{name}: {call} took {} ms, {answer:?}",
+                before.elapsed().as_millis()
+            ));
+        }
+        answer
+    };
+    let mut round = 0u64;
     while !stop() {
-        let names = [unique(), unique(), unique()];
-        for name in &names {
-            let _ = write(name);
-        }
-        if lists {
-            let _ = list("none");
-        }
-        for name in &names {
-            let _ = delete(name);
-        }
-        std::thread::sleep(Duration::from_millis(2));
-    }
-}
-
-#[derive(Default, Debug)]
-struct Counts {
-    rounds: u32,
-    write_failed: std::collections::BTreeMap<i32, u32>,
-    list_failed: std::collections::BTreeMap<i32, u32>,
-    not_in_list: u32,
-    in_second_list: u32,
-    fewest: Option<u32>,
-    most: Option<u32>,
-    read_failed: std::collections::BTreeMap<i32, u32>,
-    delete_failed: std::collections::BTreeMap<i32, u32>,
-    there_after_delete: u32,
-    listed_after_delete: u32,
-}
-
-fn measure(time: Duration) -> Counts {
-    let (mut counts, start) = (Counts::default(), Instant::now());
-    while start.elapsed() < time {
-        counts.rounds += 1;
+        round += 1;
         let name = unique();
-        now("write");
-        if let Err(code) = write(&name) {
-            *counts.write_failed.entry(code).or_default() += 1;
+        if let Err(code) = timed("write", &name, &|| write(&name).map(|()| (0, true))) {
+            note(format!("{name}: write failed with {code}"));
+            std::thread::sleep(Duration::from_millis(200));
             continue;
         }
-        now("list");
-        match list(&name) {
-            Err(code) => *counts.list_failed.entry(code).or_default() += 1,
-            Ok((count, found)) => {
-                counts.fewest = Some(counts.fewest.map_or(count, |old| old.min(count)));
-                counts.most = Some(counts.most.map_or(count, |old| old.max(count)));
-                if !found {
-                    counts.not_in_list += 1;
-                    counts.in_second_list += matches!(list(&name), Ok((_, true))) as u32;
-                }
+        let listed = timed("list", &name, &|| list(&name));
+        if !matches!(listed, Ok((_, true))) {
+            let there = read(&name);
+            let mut later = Vec::new();
+            for wait in [0, 1, 5, 20, 100, 500] {
+                std::thread::sleep(Duration::from_millis(wait));
+                later.push(list(&name));
             }
+            note(format!(
+                "{name}: NOT LISTED {listed:?}, read {there:?}, lists after 0 1 5 20 100 500 ms {later:?}"
+            ));
         }
-        now("read");
-        if let Err(code) = read(&name) {
-            *counts.read_failed.entry(code).or_default() += 1;
+        if let Err(code) = timed("read", &name, &|| read(&name).map(|()| (0, true))) {
+            note(format!("{name}: NOT READ {code}, again {:?}", read(&name)));
         }
-        now("delete");
-        if let Err(code) = delete(&name) {
-            *counts.delete_failed.entry(code).or_default() += 1;
+        if let Err(code) = timed("delete", &name, &|| delete(&name).map(|()| (0, true))) {
+            note(format!("{name}: delete failed with {code}, again {:?}", delete(&name)));
         }
-        now("read after delete");
-        counts.there_after_delete += read(&name).is_ok() as u32;
-        now("list after delete");
-        counts.listed_after_delete += matches!(list(&name), Ok((_, true))) as u32;
-        let _ = delete(&name);
+        if read(&name).is_ok() {
+            std::thread::sleep(Duration::from_millis(100));
+            note(format!("{name}: THERE AFTER DELETE, 100 ms later {:?}", read(&name)));
+        }
+        if matches!(list(&name), Ok((_, true))) {
+            note(format!("{name}: LISTED AFTER DELETE"));
+        }
+        std::thread::sleep(Duration::from_millis(pause + round % 7));
     }
-    counts
+    note(format!("{round} rounds"));
 }
 
-/// Runs `work` and gives up on a call that never answers.
-fn within(limit: Duration, work: impl FnOnce() -> Counts + Send + 'static) -> String {
-    let (answer, answered) = std::sync::mpsc::channel();
-    std::thread::spawn(move || answer.send(work()));
-    match answered.recv_timeout(limit) {
-        Ok(counts) => format!("{counts:?}"),
-        Err(_) => format!("no answer; the last call was {:?}", LAST.lock().expect("lock")),
-    }
-}
-
-static LAST: std::sync::Mutex<&str> = std::sync::Mutex::new("none");
-
-fn now(call: &'static str) {
-    *LAST.lock().expect("lock") = call;
+fn report(notes: &Notes) -> String {
+    let notes = notes.lock().expect("lock");
+    let lines: Vec<_> = notes.iter().map(|line| format!("    {line}\n")).collect();
+    lines.concat()
 }
 
 #[test]
@@ -199,43 +181,56 @@ fn credential_list_probe() {
     if std::env::var_os("GITHUB_ACTIONS").is_none() {
         return;
     }
-    let (time, limit) = (Duration::from_secs(8), Duration::from_secs(16));
     const ROLE: &str = "CREDENTIAL_LIST_PROBE_UNTIL";
+    const PAUSE: &str = "CREDENTIAL_LIST_PROBE_PAUSE";
     if let Some(file) = std::env::var_os(ROLE) {
-        let start = Instant::now();
-        others(
-            || !std::path::Path::new(&file).exists() || start.elapsed() > Duration::from_secs(20),
-            true,
-        );
+        let pause = std::env::var(PAUSE).expect("pause").parse().expect("number");
+        let (start, notes) = (Instant::now(), Notes::default());
+        let ends = || !std::path::Path::new(&file).exists() || start.elapsed() > Duration::from_secs(20);
+        rounds(ends, pause, &notes);
+        let out = std::path::PathBuf::from(&file).with_extension(std::process::id().to_string());
+        std::fs::write(out, report(&notes)).expect("notes");
         return;
     }
-    let mut report = format!("alone: {}\n", within(limit, move || measure(time)));
-    for number in [1, 2] {
-        let file = std::env::temp_dir().join(unique());
+    let mut counts = String::new();
+    for (others, pause) in [(0, 0), (1, 100), (1, 30), (1, 5), (2, 5)] {
+        let folder = std::env::temp_dir().join(unique());
+        std::fs::create_dir(&folder).expect("folder");
+        let file = folder.join("run");
         std::fs::write(&file, "").expect("file");
-        let mut children: Vec<_> = (0..number)
+        let children: Vec<_> = (0..others)
             .map(|_| {
                 std::process::Command::new(std::env::current_exe().expect("exe"))
                     .args(["--exact", "session_log::credential_list_probe::credential_list_probe"])
                     .env(ROLE, &file)
+                    .env(PAUSE, pause.to_string())
                     .stdout(std::process::Stdio::null())
                     .stderr(std::process::Stdio::null())
                     .spawn()
                     .expect("another process")
             })
             .collect();
-        report += &format!("{number} processes: {}\n", within(limit, move || measure(time)));
+        let (notes, start) = (Notes::default(), Instant::now());
+        let (own, (done, ended)) = (notes.clone(), std::sync::mpsc::channel());
+        std::thread::spawn(move || {
+            rounds(|| start.elapsed() > Duration::from_secs(12), pause, &own);
+            let _ = done.send(());
+        });
+        let answered = ended.recv_timeout(Duration::from_secs(18)).is_ok();
         std::fs::remove_file(&file).expect("stop");
-        std::thread::sleep(Duration::from_secs(1));
-        for child in &mut children {
-            report += &format!("  the other one: {:?}\n", child.try_wait());
+        std::thread::sleep(Duration::from_secs(2));
+        counts += &format!(
+            "## {others} others, pause {pause}, ended {answered}\n{}",
+            report(&notes)
+        );
+        for mut child in children {
             let _ = child.kill();
+            let text = std::fs::read_to_string(file.with_extension(child.id().to_string()));
+            counts += &format!("  other:\n{}\n", text.unwrap_or_else(|_| "    no answer".into()));
+        }
+        if !answered {
+            break;
         }
     }
-    let stop = Arc::new(AtomicBool::new(false));
-    let other = stop.clone();
-    std::thread::spawn(move || others(|| other.load(Ordering::Relaxed), true));
-    report += &format!("1 thread: {}\n", within(limit, move || measure(time)));
-    stop.store(true, Ordering::Relaxed);
-    panic!("the counts:\n{report}");
+    panic!("the counts:\n{counts}");
 }
