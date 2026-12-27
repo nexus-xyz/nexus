@@ -221,7 +221,7 @@ async function deliver(id: string, first = false): Promise<'sent' | 'waits' | 'r
       setTimeout(() => useOutbox.put(id, undefined), 30_000)
     }
     // The person went on after a Stop: what it held follows.
-    if (stopsOf(session) === before) for (const [other, { state, paused }] of unsentOf(session)) if (state === 'held' && paused && one.at > paused) change(other, { paused: undefined })
+    if (stopsOf(session) === before) letGo(session, one.went ?? one.at)
     await through
     if (queued && !one.now) await sentAfterStop(session, turn)
     return 'sent'
@@ -353,6 +353,30 @@ onStop((session) => {
   // The page can close right after it.
   flushKept()
 })
+
+const isPaused = ({ state, paused }: Unsent) => state === 'held' && !!paused
+/** The person went on at `at`: what a Stop before that held on this device follows, in its order. */
+function letGo(session: string, at: number) {
+  for (const [id, one] of unsentOf(session)) if (isPaused(one) && at > one.paused!) change(id, { paused: undefined })
+}
+/** The person let `message` of the queue go, with Resume or Send now. The session has not seen what waits here, so it goes once that one is on its way. */
+export async function followSent(session: string, message: string) {
+  if (!unsentOf(session).some(([, one]) => isPaused(one))) return
+  const before = stopsOf(session)
+  for (let n = 0; n < 50; n++) {
+    const now = liveNow(session)
+    // Its turn begins a moment after it left the queue. Sent before that, these would show in the transcript first, and then in the queue.
+    if (!now?.queue.some(({ turn }) => turn === message) && (!now || now.turn !== undefined || n >= 10)) break
+    await new Promise((done) => setTimeout(done, 100))
+  }
+  if (stopsOf(session) === before) letGo(session, Date.now())
+}
+/** The first message that waits on this device since a Stop, and how many do. */
+export const pausedHere = (session: string): { first?: string; count: number } => {
+  const all = unsentOf(session).filter(([, one]) => isPaused(one))
+  return { first: all[0]?.[0], count: all.length }
+}
+export const usePausedHere = (session: string) => useOutbox(useShallow(() => pausedHere(session)))
 
 /** The app quits and stops this computer's agents, which is a Stop of each session: no message goes out after it. */
 export const holdAll = async () => {
