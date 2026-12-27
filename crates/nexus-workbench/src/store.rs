@@ -85,6 +85,9 @@ pub(crate) mod layout;
 mod mcp_commands;
 #[path = "store/person.rs"]
 pub(crate) mod person;
+#[path = "store/schedule_person.rs"]
+pub(crate) mod schedule_person;
+pub use schedule_person::Owned as OwnedSchedule;
 #[path = "store/pushed_branches.rs"]
 mod pushed_branches;
 #[path = "store/reach.rs"]
@@ -1393,9 +1396,7 @@ impl Store {
             .map_err(sql)?;
         self.forget_claude_trust(id)?;
         self.forget_memory_sharing(id)?;
-        self.db
-            .execute("delete from schedules where project_id = ?1", [id])
-            .map_err(sql)?;
+        self.delete_schedules("project_id = ?1", id)?;
         self.schedules_moved();
         Ok(())
     }
@@ -1639,54 +1640,27 @@ impl Store {
 
     /// Every schedule of the scope ([`crate::schedules`]), oldest first. A row a newer Nexus wrote, which this build
     /// cannot read, is listed too ([`crate::schedules::newer`]): the person always sees each schedule.
-    pub fn listed_schedules(&self, scope: &str) -> Result<Vec<Schedule>> {
-        let mut statement = self
-            .db
-            .prepare_cached("select id, project_id, body from schedules where scope = ?1")
-            .map_err(sql)?;
-        let rows = statement
-            .query_map([scope], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                ))
-            })
-            .map_err(sql)?;
-        let mut schedules: Vec<Schedule> = rows
-            .collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(sql)?
-            .iter()
-            .map(|(id, project, body)| crate::schedules::newer::read(id, project, body))
-            .collect();
-        schedules.sort_by(|a, b| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
+    pub fn listed_schedules(&self, scope: &str) -> Result<Vec<OwnedSchedule>> {
+        let mut schedules = self.read_schedules("s.scope = ?1", scope)?;
+        schedules.sort_by(|(_, a), (_, b)| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
         Ok(schedules)
     }
 
     /// The scope's schedules this build reads whole, the ones it may run, oldest first. A row a newer Nexus wrote is
     /// only in [`Store::listed_schedules`].
-    pub fn schedules(&self, scope: &str) -> Result<Vec<Schedule>> {
+    pub fn schedules(&self, scope: &str) -> Result<Vec<OwnedSchedule>> {
         let mut schedules = self.listed_schedules(scope)?;
-        schedules.retain(|schedule| !schedule.newer);
+        schedules.retain(|(_, schedule)| !schedule.newer);
         Ok(schedules)
     }
 
-    /// Schedule `id` and its scope, also when a newer Nexus wrote it ([`Schedule::newer`]).
-    pub fn listed_schedule(&self, id: &str) -> Result<Option<(String, Schedule)>> {
-        let row: Option<(String, String, String)> = self
-            .db
-            .query_row(
-                "select scope, project_id, body from schedules where id = ?1",
-                [id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )
-            .optional()
-            .map_err(sql)?;
-        Ok(row.map(|(scope, project, body)| (scope, crate::schedules::newer::read(id, &project, &body))))
+    /// Schedule `id` and whose it is, also when a newer Nexus wrote it ([`Schedule::newer`]).
+    pub fn listed_schedule(&self, id: &str) -> Result<Option<OwnedSchedule>> {
+        Ok(self.read_schedules("s.id = ?1", id)?.pop())
     }
 
-    /// Schedule `id` and its scope, when this build reads it whole.
-    pub fn schedule(&self, id: &str) -> Result<Option<(String, Schedule)>> {
+    /// Schedule `id` and whose it is, when this build reads it whole.
+    pub fn schedule(&self, id: &str) -> Result<Option<OwnedSchedule>> {
         Ok(self.listed_schedule(id)?.filter(|(_, schedule)| !schedule.newer))
     }
 
@@ -1773,9 +1747,7 @@ impl Store {
     }
 
     pub fn delete_schedule(&self, id: &str) -> Result<()> {
-        self.db
-            .execute("delete from schedules where id = ?1", [id])
-            .map_err(sql)?;
+        self.delete_schedules("id = ?1", id)?;
         self.schedules_moved();
         Ok(())
     }

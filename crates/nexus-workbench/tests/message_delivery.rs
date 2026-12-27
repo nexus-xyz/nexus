@@ -1,6 +1,9 @@
 //! One call says when a message reaches the agent: `delivery` of `sendSessionMessage`, over real runs of the stand-ins.
 
-use nexus_protocol::args::{GetTurnArgs, MessageDelivery, SendSessionMessageAnswer, SendSessionMessageArgs};
+use nexus_protocol::args::{
+    ChangeQueuedMessageArgs, GetTurnArgs, MessageDelivery, QueueChange, SendSessionMessageAnswer,
+    SendSessionMessageArgs,
+};
 use nexus_protocol::hello::Limits as ProtocolLimits;
 use nexus_protocol::turns::{Turn, TurnState};
 use nexus_workbench::event::{SessionAgent, StoredEvent, TurnStatus, Via, WbEvent};
@@ -221,6 +224,37 @@ async fn a_steered_message_waits_with_an_agent_that_cannot_take_it() {
         assert_eq!((answer.queued, answer.position), (true, Some(1)), "{name}");
         assert_eq!(waiting(&run.events()), ["change the plan"], "{name}");
         assert_eq!(run.turn(&answer.turn).await.state, TurnState::Queued, "{name}");
+        run.end().await;
+    }
+}
+
+/// The person sends one message into the turn and presses Send now on another. Such an agent takes neither, so both stay
+/// in the queue, and a Stop holds them.
+#[tokio::test]
+async fn a_stop_holds_what_was_sent_now_to_an_agent_that_cannot_take_it() {
+    for (name, agent, prompt) in [
+        ("nexus", SessionAgent::Nexus, "tool"),
+        ("acp", SessionAgent::Antigravity, "please run ls"),
+    ] {
+        let ask = [("FAKE_NEXUS_ASK", "1")];
+        let run = Run::at_work(&format!("delivery-stop-{name}"), agent, prompt, &ask).await;
+        run.s.workbench.send(&run.id, "into the turn").await.expect("send");
+        let message = run.send("now", None).await.turn;
+        let change = ChangeQueuedMessageArgs {
+            session: run.id.clone(),
+            message,
+            change: QueueChange::SendNow,
+            idempotency_key: "send now".into(),
+        };
+        run.api.change_queued_message(change).await.expect("send now");
+        assert_eq!(waiting(&run.events()), ["now", "into the turn"], "{name}");
+
+        run.s.workbench.interrupt(&run.id).expect("stop");
+        run.until(|events| turn_ends(events).len() == 1).await;
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        let events = run.events();
+        assert_eq!(starts(&events), 1, "{name}: nothing starts by itself");
+        assert_eq!(waiting(&events), ["now", "into the turn"], "{name}");
         run.end().await;
     }
 }

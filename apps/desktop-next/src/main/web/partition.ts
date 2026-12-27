@@ -1,0 +1,43 @@
+import { app, session, type Session } from 'electron'
+import { createHash } from 'node:crypto'
+import { person } from '../news'
+import { plainAgent } from './rules'
+
+// Where websites live: a store of their own, apart from the app's, one for each person. It gives a website nothing of
+// the computer: no camera, no place, no USB, no files.
+
+const ready = new Set<string>()
+let refused: (contents: Electron.WebContents, name: string) => void = () => {}
+/** A page wanted to download something. */
+export const onDownload = (listener: typeof refused) => (refused = listener)
+
+export function websites(): Session {
+  // The scope has an email address in it, and the name is a folder on the disk.
+  const name = `persist:web-${createHash('sha256').update(person() ?? 'nobody').digest('hex').slice(0, 32)}`
+  const own = session.fromPartition(name)
+  if (ready.has(name)) return own
+  ready.add(name)
+  const allowed = (permission: string) => permission === 'clipboard-sanitized-write'
+  own.setPermissionRequestHandler((_contents, permission, answer) => answer(allowed(permission)))
+  own.setPermissionCheckHandler((_contents, permission) => allowed(permission))
+  own.setDevicePermissionHandler(() => false)
+  own.setDisplayMediaRequestHandler(null)
+  own.setUserAgent(plainAgent(own.getUserAgent()))
+  own.on('will-download', (event, item, contents) => {
+    event.preventDefault()
+    refused(contents, item.getFilename())
+  })
+  return own
+}
+
+export function startWebsites() {
+  // No website gets a certificate of the person that names them.
+  app.on('select-client-certificate', (event, _contents, _url, _list, answer) => {
+    event.preventDefault()
+    answer()
+  })
+}
+export async function clearWebsites() {
+  const own = websites()
+  await Promise.all([own.clearStorageData(), own.clearCache(), own.clearAuthCache()])
+}

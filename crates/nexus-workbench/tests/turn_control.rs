@@ -96,3 +96,28 @@ async fn a_fenced_session_takes_no_more_input() {
     workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }
+
+/// Gateway stops the input of a turn that a restart cut, just as the turn is about to go on. The input has its last end,
+/// so no turn of it starts.
+#[tokio::test]
+async fn a_stop_for_a_cut_input_holds_the_turn_that_would_go_on() {
+    let (s, workbench) = Setup::new("stop-cut");
+    let id = s.owned(&workbench).await;
+    send(&workbench, &id, "slow subagent", false, "m_1")
+        .await
+        .expect("send");
+    wait_for(&s, &id, |rows| of_kind(rows, "turnStart").len() == 2).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    workbench.shutdown_machine().await;
+    drop(workbench);
+
+    let workbench = s.open(true);
+    assert_eq!(stop(&workbench, &id, "m_1"), "interrupted");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let rows = s.rows(&id);
+    assert_eq!(of_kind(&rows, "turnStart").len(), 2, "{rows:#?}");
+    assert_eq!(of_kind(&rows, "error").len(), 0, "{rows:#?}");
+    assert_eq!(status(&workbench, &id, "m_1")["reason"], "interrupted");
+    workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}

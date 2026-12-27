@@ -4,6 +4,7 @@
   "pub_date": "2026-01-02T03:04:05Z",
   "channel": "beta",
   "commit": "0123abc",
+  "readsNext": true,
   "platforms": {
     "darwin-aarch64-dmg": {
       "url": "https://downloads.example/desktop-oss/beta/1.2.3-beta.4/nexus-desktop-1.2.3-beta.4-macos-arm64.dmg",

@@ -168,7 +168,11 @@ async fn the_read_only_page_turns_off_and_deletes_a_schedule_a_newer_nexus_wrote
         "not read whole"
     );
 
-    elsewhere::pause(&here, &scope, &id).unwrap_or_else(|e| panic!("{e}"));
+    let who = elsewhere::Who {
+        scope: &scope,
+        sign_in: None,
+    };
+    elsewhere::pause(&here, who, &id).unwrap_or_else(|e| panic!("{e}"));
     let paused = body(&s, &id);
     assert_eq!(paused["enabled"], json!(false));
     assert_eq!(
@@ -176,7 +180,7 @@ async fn the_read_only_page_turns_off_and_deletes_a_schedule_a_newer_nexus_wrote
         (&json!({"kind": "cron"}), &turned_on())
     );
 
-    elsewhere::delete(&here, &scope, &id).unwrap_or_else(|e| panic!("{e}"));
+    elsewhere::delete(&here, who, &id).unwrap_or_else(|e| panic!("{e}"));
     assert!(here.listed_schedule(&id).unwrap_or_else(|e| panic!("{e}")).is_none());
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);

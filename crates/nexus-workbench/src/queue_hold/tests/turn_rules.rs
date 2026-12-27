@@ -4,7 +4,7 @@ use super::*;
 use crate::steered_notices::{NoticeKind, TurnCause};
 use crate::turn_state::{Broken, Facts, TurnState, broken_rules, turn_state};
 
-fn now(live: &Live) -> (TurnState, Vec<Broken>) {
+pub(super) fn now(live: &Live) -> (TurnState, Vec<Broken>) {
     let facts = Facts::of(&live.state());
     (turn_state(&facts), broken_rules(&facts))
 }

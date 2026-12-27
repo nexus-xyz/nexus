@@ -394,6 +394,7 @@ impl Workbench {
             ReceiptState::Cancelled | ReceiptState::Queued => Ok(NOT_STARTED),
             ReceiptState::Ended => Ok(ENDED),
             ReceiptState::Started if receipt.cut => {
+                crate::next_login_line::stopped(self, thread_id);
                 self.settle_cut(thread_id, STOPPED);
                 Ok(INTERRUPTED)
             }
@@ -427,6 +428,7 @@ impl Workbench {
         for receipt in queued {
             self.take_out(thread_id, &receipt, FENCED)?;
         }
+        crate::next_login_line::stopped(self, thread_id);
         self.stop_turn(thread_id, InterruptSource::Person)?;
         self.settle_cut(thread_id, FENCED);
         self.emit_summary(thread_id);

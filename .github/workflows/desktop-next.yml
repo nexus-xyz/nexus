@@ -1,0 +1,175 @@
+# The checks of the Electron app (apps/desktop-next): types, lint, unit tests, and the main path in a real window.
+# desktop.yml calls this on a pull request and in the merge queue, only when apps/desktop-next changed, and its required
+# check `desktop (all systems)` waits for it. On main it runs by itself: a release needs a green run on its commit. There are no secrets and no real account: everything runs on fakes.
+name: desktop-next
+
+on:
+  workflow_call:
+    inputs:
+      draft:
+        description: "'true' for a draft pull request: only types and lint run"
+        type: string
+        default: ''
+  push:
+    branches: [main]
+    paths: ['apps/desktop-next/**', '.github/workflows/desktop-next.yml', '.github/actions/desktop-next-*/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: apps/desktop-next
+
+jobs:
+  code:
+    name: types and lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/desktop-next-set-up
+      - run: npm run check -- types lint
+
+  # The made-up server of the core protocol, in Rust. It is built from the commit that src/shared/nexus-kit was copied
+  # from, once for each such commit. desktop-next-engine.yml keeps it on main, so a pull request builds it only when it
+  # moves to another commit.
+  fake:
+    if: ${{ inputs.draft != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    outputs:
+      commit: ${{ steps.engine.outputs.commit }}
+      built: ${{ steps.kept.outputs.cache-hit != 'true' }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - id: engine
+        uses: ./.github/actions/desktop-next-engine-commit
+      - name: Is it there already?
+        id: kept
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: apps/desktop-next/.fake
+          key: desktop-next-fake-${{ steps.engine.outputs.commit }}
+          lookup-only: true
+      - uses: ./.github/actions/desktop-next-engine-source
+        if: steps.kept.outputs.cache-hit != 'true'
+        with:
+          commit: ${{ steps.engine.outputs.commit }}
+      - name: Build
+        if: steps.kept.outputs.cache-hit != 'true'
+        working-directory: engine
+        env:
+          CARGO_PROFILE_DEV_DEBUG: 0
+        run: |
+          rustup toolchain install --no-self-update
+          cargo build --locked -p nexus-protocol-fake --example serve
+          mkdir -p ../fake && cp target/debug/examples/serve ../fake/ && cd ../fake && sha256sum serve > SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.kept.outputs.cache-hit != 'true'
+        with:
+          name: desktop-next-fake-${{ steps.engine.outputs.commit }}
+          path: fake/
+          if-no-files-found: error
+          retention-days: 1
+
+  # In a job of its own: the one above ran the engine's code.
+  keep-fake:
+    needs: fake
+    if: needs.fake.outputs.built == 'true'
+    name: keep the made-up server
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/desktop-next-keep
+        with:
+          artifact: desktop-next-fake-${{ needs.fake.outputs.commit }}
+          files: serve
+          path: apps/desktop-next/.fake
+          key: desktop-next-fake-${{ needs.fake.outputs.commit }}
+
+  works:
+    needs: [fake, keep-fake]
+    # Also when the server was there already, and nothing was kept.
+    if: ${{ !cancelled() && needs.fake.result == 'success' && (needs.keep-fake.result == 'success' || needs.keep-fake.result == 'skipped') }}
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: tests, run: 'npm run check -- tests' }
+          # One after the other: on two processors the pages of the second would starve the start that the first counts.
+          - { name: draws and size, run: 'npm run check -- "website build" draws && npm run check -- "website asks"' }
+          - { name: nothing flickers, run: 'npm run flicker light' }
+          - { name: smoke, run: 'npm run build && npm run smoke' }
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      NEXUS_FAKE_SERVE: ${{ github.workspace }}/apps/desktop-next/.fake/serve
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: apps/desktop-next/.fake
+          key: desktop-next-fake-${{ needs.fake.outputs.commit }}
+          fail-on-cache-miss: true
+      - uses: ./.github/actions/desktop-next-set-up
+      - name: Browser
+        run: npx playwright-core install --with-deps --only-shell chromium
+      # Ubuntu lets no program make a sandbox of its own by default, and Electron's is one.
+      - name: Let Electron make its sandbox
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: ${{ matrix.run }}
+      - name: Pictures of what failed
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-next-failed-${{ matrix.name }}
+          path: |
+            apps/desktop-next/out/smoke/
+            apps/desktop-next/out/shots/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # How long a session takes to open on a real engine. desktop-next-engine.yml keeps one for each commit of the engine.
+  # A commit that has none yet is not measured: the next pull request is.
+  opens:
+    needs: [fake, keep-fake]
+    if: ${{ !cancelled() && needs.fake.result == 'success' && (needs.keep-fake.result == 'success' || needs.keep-fake.result == 'skipped') }}
+    name: opens in time
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      NEXUS_FAKE_SERVE: ${{ github.workspace }}/apps/desktop-next/.fake/serve
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - id: kept
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: apps/desktop-next/resources/bin
+          key: desktop-next-engine-linux-x64-${{ needs.fake.outputs.commit }}
+      - uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: apps/desktop-next/.fake
+          key: desktop-next-fake-${{ needs.fake.outputs.commit }}
+          fail-on-cache-miss: true
+      - uses: ./.github/actions/desktop-next-set-up
+        if: steps.kept.outputs.cache-hit == 'true'
+      - name: Let Electron make its sandbox
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - if: steps.kept.outputs.cache-hit == 'true'
+        run: npm run build && npm run perf engine
+      - if: steps.kept.outputs.cache-hit != 'true'
+        run: echo "::warning::No engine is kept for this commit yet, so nothing was measured."

@@ -57,22 +57,13 @@ pub(super) const COLUMNS: &str = "(select person from session_person where threa
 
 /// Lets this connection read whose a session is, also in a file that has no table for it (yet).
 pub(super) fn install(db: &Connection) -> Result<()> {
-    let from = match has_table(db)? {
+    let from = match SESSIONS.exists(db)? {
         true => "main.session_people",
         false => "(select null as thread_id, null as person, null as sign_in) where false",
     };
     db.execute_batch(&format!(
         "create temp view if not exists session_person as select thread_id, person, sign_in from {from};"
     ))
-    .map_err(sql)
-}
-
-fn has_table(db: &Connection) -> Result<bool> {
-    db.query_row(
-        "select exists (select 1 from main.sqlite_master where type = 'table' and name = 'session_people')",
-        [],
-        |row| row.get(0),
-    )
     .map_err(sql)
 }
 
@@ -86,56 +77,97 @@ pub(super) fn read(scope: String, row: &rusqlite::Row, at: usize) -> rusqlite::R
     Ok(SessionOwner::new(scope, maker))
 }
 
-/// Keeps whose the new session `id` is. Set once: no later run changes it.
-pub(super) fn keep(db: &Connection, id: &str, owner: &SessionOwner) -> Result<()> {
-    let (person, sign_in) = match owner.maker() {
-        Maker::Anyone => return Ok(()),
-        Maker::Person(person) => (Some(person), None),
-        Maker::SignIn(sign_in) => (None, Some(sign_in)),
-    };
-    if !has_table(db)? {
-        return Ok(());
+/// A table of whose each thing of one kind is.
+pub(super) struct People {
+    table: &'static str,
+    /// The column of the thing's own id.
+    id: &'static str,
+}
+
+const SESSIONS: People = People {
+    table: "session_people",
+    id: "thread_id",
+};
+
+impl People {
+    pub(super) const fn new(table: &'static str, id: &'static str) -> People {
+        People { table, id }
     }
-    db.execute(
-        "insert or ignore into session_people (thread_id, person, sign_in) values (?1, ?2, ?3)",
-        params![id, person, sign_in],
-    )
-    .map_err(sql)?;
-    // Gateway can name the sign-in between the start and here.
-    let Some(sign_in) = sign_in else { return Ok(()) };
-    let answer: Option<String> = db
-        .query_row(
-            "select person from sign_in_people where identity = ?1",
-            [sign_in],
-            |row| row.get(0),
+
+    pub(super) fn exists(&self, db: &Connection) -> Result<bool> {
+        db.prepare_cached("select exists (select 1 from main.sqlite_master where type = 'table' and name = ?1)")
+            .and_then(|mut query| query.query_row([self.table], |row| row.get(0)))
+            .map_err(sql)
+    }
+
+    /// Keeps whose the new `id` is. Set once: nothing later changes it.
+    pub(super) fn keep(&self, db: &Connection, id: &str, owner: &SessionOwner) -> Result<()> {
+        let (person, sign_in) = match owner.maker() {
+            Maker::Anyone => return Ok(()),
+            Maker::Person(person) => (Some(person), None),
+            Maker::SignIn(sign_in) => (None, Some(sign_in)),
+        };
+        if !self.exists(db)? {
+            return Ok(());
+        }
+        let People { table, id: column } = self;
+        db.execute(
+            &format!("insert or ignore into {table} ({column}, person, sign_in) values (?1, ?2, ?3)"),
+            params![id, person, sign_in],
         )
-        .optional()
         .map_err(sql)?;
-    match answer {
-        Some(person) => named(db, sign_in, Some(person.as_str()).filter(|person| !person.is_empty())),
-        None => Ok(()),
+        // Gateway can name the sign-in between the start and here.
+        let Some(sign_in) = sign_in else { return Ok(()) };
+        let answer: Option<String> = db
+            .query_row(
+                "select person from sign_in_people where identity = ?1",
+                [sign_in],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(sql)?;
+        match answer {
+            Some(person) => self.named(db, sign_in, Some(person.as_str()).filter(|person| !person.is_empty())),
+            None => Ok(()),
+        }
+    }
+
+    fn named(&self, db: &Connection, sign_in: &str, person: Option<&str>) -> Result<()> {
+        if !self.exists(db)? {
+            return Ok(());
+        }
+        let table = self.table;
+        let change = match person {
+            Some(_) => format!("update {table} set person = ?2, sign_in = null where sign_in = ?1"),
+            None => format!("delete from {table} where sign_in = ?1 and ?2 is null"),
+        };
+        db.execute(&change, params![sign_in, person]).map(drop).map_err(sql)
+    }
+
+    pub(super) fn forget(&self, db: &Connection, id: &str) -> Result<()> {
+        if !self.exists(db)? {
+            return Ok(());
+        }
+        let People { table, id: column } = self;
+        db.execute(&format!("delete from {table} where {column} = ?1"), [id])
+            .map(drop)
+            .map_err(sql)
     }
 }
 
-/// Gateway said whose the sign-in is: its sessions are that person's. None, no person's: they are everyone's.
+/// Keeps whose the new session `id` is.
+pub(super) fn keep(db: &Connection, id: &str, owner: &SessionOwner) -> Result<()> {
+    SESSIONS.keep(db, id, owner)
+}
+
+/// Gateway said whose the sign-in is: what it made is that person's. None, no person's: it is everyone's.
 pub(super) fn named(db: &Connection, sign_in: &str, person: Option<&str>) -> Result<()> {
-    if !has_table(db)? {
-        return Ok(());
-    }
-    let change = match person {
-        Some(_) => "update session_people set person = ?2, sign_in = null where sign_in = ?1",
-        None => "delete from session_people where sign_in = ?1 and ?2 is null",
-    };
-    db.execute(change, params![sign_in, person]).map(drop).map_err(sql)
+    SESSIONS.named(db, sign_in, person)?;
+    super::schedule_person::SCHEDULES.named(db, sign_in, person)
 }
 
 pub(super) fn forget(db: &Connection, id: &str) -> Result<()> {
-    if !has_table(db)? {
-        return Ok(());
-    }
-    db.execute("delete from session_people where thread_id = ?1", [id])
-        .map(drop)
-        .map_err(sql)
+    SESSIONS.forget(db, id)
 }
 
 /// The owner of session `id`. None: no such session.

@@ -358,7 +358,7 @@ async fn a_schedule_runs_with_the_desktop_closed() {
 
     let run = eventually("the run's session ends its turn", Duration::from_secs(20), async || {
         let store = Store::open_reading(&database).ok()?;
-        let schedule = store.schedules(&scope).ok()?.pop()?;
+        let (_, schedule) = store.schedules(&scope).ok()?.pop()?;
         let run = schedule.runs.first()?.clone();
         let events = store.events_after(run.thread_id.as_deref()?, 0).ok()?;
         let end = events.iter().find_map(|stored| match &stored.event {

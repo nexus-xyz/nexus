@@ -329,6 +329,7 @@ impl FakeServer {
             reset: true,
             schedules,
             removed: Vec::new(),
+            person_unknown: false,
         };
         self.send_to(sub, "schedulesChanged", json!(all), None);
     }
@@ -347,6 +348,7 @@ impl FakeServer {
                 reset: false,
                 schedules: now.iter().filter(|new| !told.contains(new)).cloned().collect(),
                 removed: gone.map(|old| old.id.clone()).collect(),
+                person_unknown: false,
             };
             if change != SchedulesChanged::default() {
                 self.send_to(sub, "schedulesChanged", json!(change), None);

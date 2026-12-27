@@ -252,18 +252,24 @@ fn a_messages_id_answers_with_what_became_of_the_message() {
         user("joins"),               // 4
         user("the run ends first"),  // 5
         user("read after the turn"), // 6
+        user("stopped in line"),     // 7
         json!({"kind": "queueCancel", "seq": 3}),
         json!({"kind": "queueSteer", "seq": 4}),
         json!({"kind": "queueSteer", "seq": 6}),
         json!({"kind": "queueDropped", "seq": 5}),
+        json!({"kind": "queueSteer", "seq": 7}),
+        json!({"kind": "queueNoticeHold", "seq": 7, "held": true}),
         text("answer to both"),
         end("turn_a", "completed"),
         json!({"kind": "read", "seq": 6}),
     ]);
-    store.owe_turn("t", 2, 2_000).expect("owed");
+    for seq in [2, 7] {
+        store.owe_turn("t", seq, 2_000).expect("owed");
+    }
     let of = |seq| get(&store, &message_turn_id("t", seq)).expect("the message's turn");
     assert_eq!(of(2).state, TurnState::Queued);
-    for (seq, at) in [(3, 7), (5, 10)] {
+    assert_eq!(of(7).state, TurnState::Queued, "it waits again");
+    for (seq, at) in [(3, 8), (5, 11)] {
         let gone = of(seq);
         assert_eq!((gone.state, gone.result), (TurnState::Interrupted, None));
         assert_eq!(gone.ended_at, Some(wire_time(at * 1_000)));
