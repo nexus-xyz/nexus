@@ -1,0 +1,379 @@
+import { Cloud } from 'lucide-react'
+import { Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
+import { CloudChoiceChips, type Picked, sentWith, useCloudChoices } from '@/features/no-project'
+import { ArtBehind, BackgroundButton } from '@/features/backgrounds'
+import { Chip, Composer, filesOf, NEXUS_NO_FILES, OpensDown, OWN_NO_FILES, sendBox, useFiles } from '@/features/composer'
+import { ProjectChips } from '@/features/ide'
+import { Gauge, LowPlan, type Paying } from '@/features/gauge'
+import { LocalBanner } from '@/features/local-banner'
+import { NeedsAccount } from '@/features/needs-account'
+import { CloudNotYet, useCloudNotYet, useOffline } from '@/features/safety'
+import { useAccess } from '@/models/access'
+import { useSignedIn, useStanding } from '@/models/account'
+import { useCloudToo } from '@/models/cloudPlans'
+import { readDraft } from '@/models/drafts'
+import { useConnection, useLocalReady, useNotAllowed } from '@/models/connection'
+import { focusComposer } from '@/models/ide'
+import { navigate, replaceRoute } from '@/models/navigation'
+import { idle, part } from '@/models/registry'
+import { notify } from '@/models/notices'
+import { readProjects, useLists, useSaved } from '@/models/sessions'
+import { modelName } from '@/lib/format'
+import { platform } from '@/services/platform'
+import { pickRepository, repoGoes, usePickedRepository } from '@/models/repositories'
+import { Slot } from '@/models/registry/Slot'
+import { makeWorkspace, useWorkspace } from '@/models/sessions/noProject'
+import { useSaysProject } from '@/models/workbench/place'
+import { core } from '@/services/core'
+import { LogoMark, Pills, Turning } from '@/ui'
+import { AgentChip, LooksUp, PlaceChip, ProjectChip, providerOn, SectionChip } from './Chips'
+import type { LinkedRepo } from '@shared/rest/projects'
+import { NexusModelChip } from '@/features/nexus'
+import { useNexusOffered } from '@/models/nexus'
+import { NoProjectPlace } from './NoProject'
+import { Recents } from './Recents'
+import { useCloudNotes } from '@/models/sessions/cloudNotes'
+import { PlanHint, Starters } from './Starters'
+import { changed, choicesFor, forgetChoices, type Intent, keepLast, keepLastWithNexus, lastWithNexus, lastWorkedIn, NONE, opensWith, savedProject, useChosen, useLastProject, usePicked } from './start'
+import { hasRepository, isBare, NotSeen, ownMachine, sawPayer, usePay, usePlanQuestion, useSkipped, useStart } from './startWith'
+import type { begin as Begin } from './begin'
+import { readBegin } from './index'
+import { OWN } from '@/models/ownAgents'
+import { NO_BRANCH, NO_FILES, SEE_FILES } from './words'
+import { startWords, useRefused } from '@/models/sessions/starting'
+
+const CloudNeeds = part(() => import('./CloudNeeds').then((m) => m.CloudNeeds))
+const ConnectToStart = part(() => import('./ConnectToStart').then((m) => m.ConnectToStart))
+const Refused = part(() => import('./Refused').then((m) => m.Refused))
+const Waits = part(() => import('./Refused').then((m) => m.Waits))
+const OwnPlanHint = part(() => import('./OwnPlanHint').then((m) => m.OwnPlanHint))
+const RunHere = part(() => import('./RunHere').then((m) => m.RunHere))
+const NotesGo = part(() => import('./NotesGo').then((m) => m.NotesGo))
+const CloudOffer = part(() => import('./CloudOffer').then((m) => m.CloudOffer))
+/** A server without this feature takes no files with the first message of a session, whoever pays. */
+const takesFiles = () => core('cloud').hello()?.features?.includes('noProject') ?? true
+// Only a start that is made again needs it.
+const onceMore = () => import('@/models/sessions/startAgain')
+/** Not in the first load. It is there before anybody has typed something; a send before that waits for it. */
+let starter: typeof Begin | undefined
+const readStarter = () => readBegin().then(async ({ begin, warm }) => (await warm().catch(() => {}), (starter = begin)))
+const begin = (...args: Parameters<typeof Begin>): true | Promise<true> => (starter ? (starter(...args), true) : readStarter().then((go) => (go(...args), true)))
+/** Another choice makes the next send a start of its own. */
+const forgetAgain = () => void onceMore().then((m) => m.keepAgain(undefined), () => {})
+const PLACEHOLDER = 'Build anything, / for skills, @ for context'
+
+/** A new session: what to build, in which project, where, and with which agent. */
+export function Home({ project: asked }: { project?: string }) {
+  const all = useLists((s) => s.projects)
+  // A computer whose service cannot come up has no list to wait for: the line under the box says what is wrong.
+  const coming = useConnection((s) => s.state === 'starting' || s.state === 'ready')
+  // Without Nexus's cloud its list never comes: nothing waits for it, and this computer goes on.
+  const away = useOffline()
+  const loading = useLists((s) => !s.failed.local && !s.failed.cloud && ((!(s.loaded.cloud && s.projectsIn.cloud) && !away) || (platform().has.localEngine && coming && !(s.loaded.local && s.projectsIn.local))))
+  // The empty workspace is where "No project" runs, not a project to pick.
+  const workspace = useWorkspace((s) => s.id)
+  const projects = all.filter(({ id }) => id !== workspace)
+  const [last, setLast] = useLastProject()
+  // A project that is gone, or that another organization has, does not count.
+  // With none picked before: where they worked last, looked up once, so that no session at work changes it meanwhile.
+  const [recent, setRecent] = useState<string>()
+  if (recent === undefined && !loading) setRecent(lastWorkedIn(useLists.getState().sessions.values()) ?? '')
+  // Before the lists are in: the one that it will be, by what was there in the last run. A send waits for the list (`unsure`).
+  const saved = useSaved()
+  const before = loading ? savedProject(saved, asked, last) : undefined
+  /** That one is still to come, so no other stands in its place meanwhile. */
+  const comes = loading && (!!before || !!asked || (last !== NONE && last !== ''))
+  // One with no repository is only there when the person picks it: on its own the page goes on to the next.
+  const [skipped, skip] = useSkipped()
+  const [byHand, setByHand] = useState<string>()
+  const listed = opensWith(projects, { asked, last, before: before?.id, recent, comes, skipped: skipped.filter((id) => id !== byHand) })
+  // A repository that has no project yet stays the choice until the session is sent, which makes one.
+  const kept = usePickedRepository()
+  const madeOf = projects.find(({ id }) => id === kept?.project)
+  const repo = asked || madeOf ? undefined : kept
+  const picked = repo ? undefined : ((!asked && madeOf) || listed)
+  const none = !picked && !repo
+  useSaysProject(picked)
+  const local = platform().has.localEngine
+  const signedIn = useSignedIn() !== null
+  const without = useStanding() === 'none'
+  const notYet = !!useCloudNotYet()
+  /** They reached for the cloud without an account, or in an organization it does not take. The session stays on this computer meanwhile. */
+  const [reached, setReached] = useState(false)
+  const { section, cloud: wantsCloud, nexus: wantsNexus } = usePicked()
+  const offered = useNexusOffered()
+  const withNexus = none && offered && !wantsCloud && (wantsNexus ?? lastWithNexus())
+  const inCloud = none && signedIn && !withNexus && ((wantsCloud && !notYet) || (!local && !comes))
+  // For the cloud a project is only its repositories: agents, models and billing are the same in every one. So another one
+  // tells what there is to pick, and a project that nobody may need is not made for that.
+  const like = repo && projects.find(({ server }) => server === 'cloud')
+  const project = repo ? like : picked ?? (inCloud || withNexus ? undefined : all.find(({ id }) => id === workspace))
+  const chosen = choicesFor(useChosen(), picked?.id)
+  const setChosen = (next: Intent) => useChosen.setState({ ...next, of: picked?.id }, true)
+  // With no project at all the page opens as if "No project" was picked: its folder is there, so the agent's choices are too.
+  const ready = useLocalReady()
+  const notAllowed = useNotAllowed()
+  const made = useRef(false)
+  const bare = none && local && ready && !loading && !inCloud && !withNexus && !workspace && (all.length === 0 || skipped.length > 0)
+  useEffect(() => {
+    if (!bare || made.current) return
+    made.current = true
+    void makeWorkspace()
+  }, [bare])
+  // Who types at once does not wait for a quiet moment.
+  useEffect(() => {
+    const read = () => void readStarter().catch(() => {})
+    window.addEventListener('keydown', read, { once: true, capture: true })
+    void idle().then(read)
+    return () => window.removeEventListener('keydown', read, { capture: true })
+  }, [])
+  // The engine has no watch on its projects: one that an agent or another app added is read now.
+  useEffect(() => void readProjects(), [])
+  const { refused } = useRefused()
+  // A project in the cloud cannot be asked about while the cloud is out of reach.
+  const cut = (away || notYet) && (inCloud || !!repo || project?.server === 'cloud')
+  const awaited = none && !inCloud && !withNexus ? before : undefined
+  // Nothing says yet which project it is, and "No project" would be wrong.
+  const unnamed = none && loading && !awaited && !inCloud && !withNexus && (asked ?? last) !== NONE
+  const start = useStart(cut ? undefined : (project ?? awaited), chosen, !!project)
+  const wrong = listed && listed === picked && listed.id !== asked && listed.id !== byHand && isBare(start.error) ? listed.id : undefined
+  useLayoutEffect(() => void (wrong && skip(wrong)))
+  const byPlan = !inCloud && (!!repo || project?.server === 'cloud')
+  const pay = usePay(byPlan && ownMachine(start.data), start.data?.start.agent.value, chosen.plan)
+  const cloudToo = useCloudToo((s) => s.agents)
+  const offers = pay?.kind === 'connect' || (pay?.kind === 'nexus' && !pay.untaken) ? cloudToo.find((agent) => agent === start.data?.start.agent.value) : undefined
+  const toStart = usePlanQuestion((s) => s.now)
+  // A start on the person's own plan takes none yet.
+  const goes = useCloudNotes(byPlan && !cut && start.data?.start.where.value.kind === 'cloud' && (!pay || pay.kind === 'nexus') ? { project: picked?.id, name: repo?.name } : undefined)
+  // Another choice ends the question: it was about the start that was on the screen.
+  const onScreen = JSON.stringify([picked?.id ?? repo?.key, inCloud, withNexus, chosen])
+  const [asksAbout, setAsksAbout] = useState<{ of: typeof toStart; screen: string }>()
+  if (toStart && asksAbout?.of !== toStart) setAsksAbout({ of: toStart, screen: onScreen })
+  const stale = !!toStart && asksAbout?.of === toStart && asksAbout.screen !== onScreen && !loading
+  useEffect(() => void (stale && usePlanQuestion.setState({ now: undefined })), [stale])
+  // The last project is not in the list, because only the cloud has it: the person is told where a send goes instead.
+  const elsewhere = !repo && (away || notYet) && local && !inCloud && last !== NONE && last !== '' && !projects.some(({ id }) => id === last)
+  const cloudWords = cut && !notYet
+    ? `Nexus's cloud can't be reached. ${local ? 'Pick a project on this computer, or “No project” here, to start now.' : 'You can send when the connection is back.'}`
+    : elsewhere
+      ? `Your last project isn't available. This session starts in ${picked?.name ?? 'no project'}, on this computer.`
+      : undefined
+  // A start that was refused stays said until the person changes something.
+  const stopped = refused ?? start.error
+  const setRefused = (refused?: Error) => useRefused.setState({ refused })
+  const nowhere = none && !local && !signedIn
+  // Until both lists are in, the project the person had last may not be there yet: a send would start elsewhere.
+  // With none before, the one on the screen is it.
+  const unsure = loading && !(repo && start.data) && picked?.id !== (asked ?? last) && (asked !== undefined || (last !== NONE && (last !== '' || !picked)))
+  // An Enter meanwhile is not lost: it goes when they are in and the tray's own answer is, if nothing of it changed.
+  const [early, setEarly] = useState<{ project?: string; words: string; saw: Parameters<typeof sawPayer>[0]; look?: true }>()
+  const tray = { agent: start.data?.start.agent.value, pay }
+  const read = !project || !!start.error || (!!start.data && !start.isPlaceholderData && pay?.kind !== 'reading')
+  const waits = !!early && !early.look
+  /** Who pays now is not what the tray showed at that Enter. */
+  const unseen = useRef(false)
+  useEffect(() => {
+    if (!early || early.look || unsure || !read) return
+    let over = false
+    void Promise.resolve().then(() => {
+      if (over) return
+      const same = early.words === readDraft('home')
+      // The box takes it only once it no longer waits.
+      flushSync(() => setEarly(same && early.project !== picked?.id ? { ...early, look: true } : undefined))
+      if (!same || early.project !== picked?.id) return
+      unseen.current = !sawPayer(early.saw, tray, undefined)
+      void Promise.resolve(sendBox('home')).finally(() => (unseen.current = false))
+    })
+    return () => void (over = true)
+    // `tray` is that of the draw in which all of it is read.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [early, unsure, read, picked?.id])
+  const looks = !!early?.look && early.words === readDraft('home')
+  // The engine did not start, and the send would run here. The card below says why.
+  const broken = useConnection((s) => (s.problem ? "Nexus couldn't start on this computer." : s.state === 'update-waits' ? 'Nexus has to update first.' : undefined))
+  const dead = !!broken && local && !inCloud && !withNexus && !repo && (project?.server ?? 'local') === 'local'
+  // Said before a send, and never after it.
+  const attached = useFiles('home').length > 0
+  const plans = pay?.kind === 'plan' || pay?.kind === 'connect'
+  const own = chosen.own
+  const cannot = own && attached ? OWN_NO_FILES : plans && (chosen.base || chosen.review) ? NO_BRANCH : attached && plans ? `${NO_FILES} ${takesFiles() ? 'Remove them, or pick Nexus credits next to the model.' : 'Remove them to send.'}` : attached && byPlan && ownMachine(start.data) && !takesFiles() ? "A new cloud session can't take files yet. Remove them to send." : undefined
+  /** Its first message goes to the cloud, wherever the project is. */
+  const toCloud = !withNexus && !own && (inCloud || !!repo || (start.data ? start.data.start.where.value.kind !== 'local' : project?.server === 'cloud'))
+  const { personal } = useAccess()
+  const why = dead ? broken : cut ? (notYet ? "You can't start cloud sessions here yet." : "Nexus's cloud can't be reached.") : nowhere ? 'Sign in to start a session with no project.' : waits ? 'Your message goes as soon as your projects have loaded.' : unsure ? 'Your projects are still loading.' : start.error ? 'Finish the step under the message box to send.' : cannot
+  const offeredThere = useCloudChoices()
+  const [pickedThere, setPickedThere] = useState<Picked>({})
+  const cloud = { choices: { picked: pickedThere, offered: offeredThere, onPick: (change: Picked) => setPickedThere((was) => ({ ...was, ...change })) } }
+
+  const pick = (id: string) => {
+    // "No project" on this computer needs its folder before the agent's choices can be read.
+    if (id === NONE && local && !workspace) void makeWorkspace()
+    keepLast(id)
+    setRefused(undefined)
+    forgetAgain()
+    setLast(id)
+    setByHand(id)
+    forgetChoices({ section })
+    if (asked) replaceRoute('home')
+  }
+  const pickRepo = (one: LinkedRepo) => {
+    setRefused(undefined)
+    forgetAgain()
+    pickRepository(one)
+    forgetChoices({ section })
+    if (asked) replaceRoute('home')
+  }
+  const choose = (change: Intent) => {
+    setRefused(undefined)
+    forgetAgain()
+    setChosen(changed(chosen, change))
+  }
+
+  const payWith = useCallback((plan: string) => useChosen.setState({ plan }), [])
+  /** What the person answered to the question who pays. The words go with the next send, which follows at once. */
+  const answered = useRef<{ login: string | null }>(undefined)
+  const answer = useCallback((login: string | null | undefined) => {
+    usePlanQuestion.setState({ now: undefined })
+    if (login === undefined) return
+    answered.current = { login }
+    void sendBox('home').finally(() => (answered.current = undefined))
+  }, [])
+  const no = (words: string) => (notify(words, { tone: 'error' }), false)
+
+  /** False: it did not start, and the words stay in the box. */
+  function send(words: string): boolean | Promise<boolean> {
+    const files = filesOf('home')
+    const lost = files.find(({ error, file }) => error && !file)
+    if (lost) return no(`${lost.name}: ${lost.error}`)
+    const common = { words, section }
+    const text = words || SEE_FILES
+    if (withNexus) {
+      if (files.length > 0) return no(NEXUS_NO_FILES)
+      const sent = begin({ text, server: 'nexus', chat: true }, { way: 'nexus', draft: 'home', ...common })
+      keepLast(NONE)
+      keepLastWithNexus(true)
+      forgetChoices()
+      return sent
+    }
+    if (inCloud) {
+      const { picked, offered } = cloud.choices
+      const sent = begin({ text, server: 'cloud', cloud: true, chat: true }, { way: 'cloud', model: picked.model, more: sentWith(picked, offered), ...common }, { box: 'home' })
+      keepLastWithNexus(false)
+      forgetChoices()
+      return sent
+    }
+    // What the tray shows is what starts. After a change that is not read yet, it is asked for behind the page.
+    const known = start.data && !start.isPlaceholderData ? start.data : undefined
+    const agent = (known ?? start.data)?.start.agent.value
+    const login = answered.current?.login
+    // Who pays is the person's to say, before anything starts.
+    if (login === undefined && byPlan && agent && ownMachine(known) && ((pay?.kind === 'connect' && !pay.other) || pay?.kind === 'off')) {
+      usePlanQuestion.setState({ now: { agent, off: pay.kind === 'off', plan: chosen.plan ?? undefined } })
+      return false
+    }
+    if (own && project) {
+      const sent = begin({ text, server: 'local', project: project.id, agent: OWN, look: { model: own.name } }, { way: 'project', project: { id: project.id, server: 'local' }, none, chosen: { own }, byPlan: false, personal, ...common }, { box: 'home' })
+      keepLast(none ? NONE : project.id)
+      if (none) keepLastWithNexus(false)
+      setRefused(undefined)
+      forgetChoices()
+      return sent
+    }
+    const server = repo ? 'cloud' : (project?.server ?? 'local')
+    const shows = start.data?.start
+    const at = repo ? undefined : project && { id: project.id, server: project.server }
+    const sent = begin(
+      {
+        text,
+        server,
+        cloud: shows ? shows.where.value.kind !== 'local' : server === 'cloud',
+        machine: byPlan && (!start.data || ownMachine(start.data)),
+        project: at?.id ?? repo?.project,
+        agent,
+        model: shows?.model.value,
+        look: shows && { model: start.data!.choices.model.find(({ value }) => value === shows.model.value)?.name ?? (shows.model.value ? modelName(shows.model.value) : undefined), effort: start.data!.choices.effort.find(({ value }) => value === shows.effort.value)?.name },
+      },
+      { way: 'project', project: at, repo, none, chosen, byPlan, login, notes: goes?.repository, personal, ...common },
+      { box: 'home', seen: { start: known, pay: unseen.current ? undefined : pay, said: refused instanceof NotSeen ? refused : undefined } },
+    )
+    if (at) keepLast(none ? NONE : at.id)
+    if (none) keepLastWithNexus(false)
+    setRefused(undefined)
+    forgetChoices()
+    return sent
+  }
+
+  /** Who would pay for a start on a project's agent. */
+  const paying: Paying | undefined =
+    !withNexus && !inCloud && !cut && project && start.data
+      ? { agent: start.data.start.agent.value, here: project.server === 'local' && start.data.start.where.value.kind === 'local', provider: providerOn(start.data.start.agent.value, pay) ?? start.data.start.provider.value, account: chosen.account?.id, model: start.data.start.model.value, checking: pay?.kind === 'reading' || pay?.kind === 'unknown' }
+      : undefined
+  /** The same words, in the project's folder here. A start that waits for a plan is not sent then. */
+  const here = byPlan && platform().has.localEngine && picked && <RunHere key={picked.id} project={picked.id} onPick={(id) => (answer(undefined), pick(id))} />
+  return (
+    <>
+      <ArtBehind />
+      <ProjectChips />
+      <div className="scroll-y relative flex min-h-0 flex-1 flex-col">
+        {/* The message box is in the middle of the window, a little above it as the eye likes: not it and the title together.
+            It stays there: more lines, a word under it or a list go down from it and move nothing. */}
+        <div className="h-[calc(45%-130px)] min-h-12 shrink-0" />
+        <div className="mx-auto flex w-full max-w-[calc(var(--spacing-lane)+48px)] flex-col px-6 pb-12">
+          {/* At a cold start the page is there at once: the mark turns until the sidebar's lists are in. */}
+          <div data-title className="flex flex-col">
+          <Turning turn={loading ? 'animate-spin' : ''} className="self-center text-foreground"><LogoMark className="size-8" /></Turning>
+          <h1 className="mt-2 mb-5 text-center text-lg text-foreground">{withNexus ? 'What can I help you with?' : 'What should we build?'}</h1>
+          </div>
+          <OpensDown>
+          <Composer draft="home" nexus={withNexus} cloud={toCloud && !cannot} blocked={cut || nowhere || unsure || waits || dead || !!start.error || !!cannot} why={why} onBlocked={() => unsure && !dead && !cut && setEarly({ project: (picked ?? awaited)?.id, words: readDraft('home'), saw: tray })} note={toStart ? 'Your message waits here.' : looks ? `Your message wasn't sent yet: your projects have loaded, and this session would now start in ${picked?.name ?? 'no project'}.` : undefined} placeholder={withNexus ? 'Message Nexus' : PLACEHOLDER} onSend={send} where={
+            <>
+              <ProjectChip project={picked ?? awaited} unnamed={unnamed} projects={projects} onPick={pick} onRepo={pickRepo} goes={repoGoes(signedIn, notYet, local)} repo={repo} />
+              {none && !awaited && !unnamed && (local || offered || notAllowed) && (signedIn || without) && <NoProjectPlace place={withNexus ? 'nexus' : inCloud || notAllowed ? 'cloud' : 'here'} nexus={offered} without={without} onPick={(place) => (setRefused(undefined), setReached((without || notYet) && place === 'cloud'), !without && !(notYet && place === 'cloud') && usePicked.setState({ cloud: place === 'cloud', nexus: place === 'nexus' }))} />}
+              {repo && !like && !cut && <Chip icon={Cloud}>Cloud</Chip>}
+              {!cut && (!none || awaited || unnamed) && !own && !(repo && !like) && !(start.error && !start.data) && <PlaceChip start={start.data} onChoose={(change) => (setReached(false), choose(change))} onCloud={without || notYet ? () => setReached(true) : undefined} review={chosen.review ?? undefined} />}
+              <SectionChip section={section} onPick={(section) => usePicked.setState({ section })} />
+            </>
+          }>
+            {withNexus ? <><Suspense><NexusModelChip /></Suspense><Gauge agent={null} /></> : inCloud ? !cut && <><CloudChoiceChips {...cloud.choices} /><Gauge agent={null} /></> : !cut && (project ?? awaited) && !(start.error && !start.data) && <><AgentChip start={start.data} onChoose={choose} project={(project ?? awaited)!} pay={pay} named={chosen.account?.id} own={own} />{paying && !own && <Gauge {...paying} onRoute={() => choose({ provider: undefined, plan: undefined, account: undefined })} />}</>}{unnamed && !cut && <LooksUp />}
+          </Composer>
+          </OpensDown>
+          {(reached || cut || (none && wantsCloud)) && <CloudNotYet look="line" />}
+          {reached && without && <NeedsAccount what="cloud" look="line" className="mt-2" onClose={() => (setReached(false), focusComposer())} onSignedIn={() => none && usePicked.setState({ cloud: true })} />}
+          {picked && !inCloud && start.data?.start.where.value.kind === 'local' && (
+            // Before the first message of a folder: whether its own agent settings may load.
+            <div key={picked.id} className="mt-2 empty:hidden">
+              <Slot name="home.setup" project={picked.id} agent={start.data.start.agent.value ?? 'claude'} />
+            </div>
+          )}
+          {paying && (
+            <Pills className="mt-2">
+              <LowPlan {...paying} />
+            </Pills>
+          )}
+          {/* Each waits in its own place. Without it the page is hidden while one loads, and what is typed goes nowhere. */}
+          <Suspense>{toStart ? <ConnectToStart {...toStart} answer={answer} here={here} /> : offers && <CloudOffer key={offers} agent={offers} onLogin={payWith} />}</Suspense>
+          <Suspense>{byPlan && ownMachine(start.data) && (picked || repo) && !toStart && !offers && !cut && <CloudNeeds key={picked?.id ?? repo?.key} project={picked?.id} here={here} plan={pay?.kind === 'connect' && !pay.other ? start.data?.start.agent.value ?? undefined : undefined} />}</Suspense>
+          <Suspense>{goes && !cannot && <NotesGo {...goes} />}</Suspense>
+          {cloudWords && (
+            <p role="status" className="mt-2 px-3 text-sm text-muted-foreground">
+              {cloudWords}
+            </p>
+          )}
+          <Suspense>{refused instanceof NotSeen && !cannot && <Waits start={refused} />}</Suspense>
+          <Suspense>{stopped && !(stopped instanceof NotSeen) && (
+            <Refused error={stopped} words={startWords(stopped, withNexus ? 'nexus' : (project?.server ?? 'cloud'))} chosen={chosen} onChoose={choose} onReset={() => (setRefused(undefined), setChosen({}))} onRetry={() => (setRefused(undefined), void start.refetch())} onAddRepo={picked ? () => (hasRepository(picked.id), navigate('project', { project: picked.id })) : undefined} onNoProject={() => (pick(NONE), focusComposer())} onHere={here || undefined} />
+          )}</Suspense>
+          {!inCloud && !withNexus && (without ? <Suspense><OwnPlanHint agent={start.data?.start.agent.value} /></Suspense> : <PlanHint />)}
+          <Pills className="mt-4">
+            <LocalBanner />
+          </Pills>
+          <Slot name="home.below" />
+          <Recents />
+          {!withNexus && <Starters inProject={!none} />}
+        </div>
+      </div>
+      <BackgroundButton />
+    </>
+  )
+}

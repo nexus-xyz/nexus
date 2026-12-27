@@ -1,0 +1,707 @@
+/*
+ * Nexus design tokens. The only place colours, radii, type, shadows and motion live (docs/ARCHITECTURE.md
+ * section 6). Colours are those of the design boards, computed to opaque values (docs/VISUAL-SPEC.md). Scales are short on
+ * purpose; do not add one-off sizes here, pick the nearest step.
+ *
+ * Light and dark: every colour is one `light-dark(light, dark)` value. The root follows the system
+ * (`color-scheme: light dark`); `data-theme` on <html> pins a side. Any subtree can pin its own side with
+ * `color-scheme` (the gallery shows both at once that way).
+ *
+ * Tailwind's default palette, radii, type sizes, shadows and easings are reset, so only these tokens exist as
+ * utilities (bg-surface, text-muted-foreground, rounded-md, text-sm, shadow-pop...).
+ */
+
+/* Inter 4, one file per script: only those that a page has words in are loaded. Its shapes follow the size by themselves. */
+@font-face {
+  font-family: "Inter";
+  src: url("./assets/fonts/Inter-cyrillic-ext.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: block;
+  unicode-range: U+0460-052F,U+1C80-1C8A,U+20B4,U+2DE0-2DFF,U+A640-A69F,U+FE2E-FE2F;
+}
+@font-face {
+  font-family: "Inter";
+  src: url("./assets/fonts/Inter-cyrillic.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: block;
+  unicode-range: U+0301,U+0400-045F,U+0490-0491,U+04B0-04B1,U+2116;
+}
+@font-face {
+  font-family: "Inter";
+  src: url("./assets/fonts/Inter-greek-ext.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: block;
+  unicode-range: U+1F00-1FFF;
+}
+@font-face {
+  font-family: "Inter";
+  src: url("./assets/fonts/Inter-greek.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: block;
+  unicode-range: U+0370-0377,U+037A-037F,U+0384-038A,U+038C,U+038E-03A1,U+03A3-03FF;
+}
+@font-face {
+  font-family: "Inter";
+  src: url("./assets/fonts/Inter-vietnamese.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: block;
+  unicode-range: U+0102-0103,U+0110-0111,U+0128-0129,U+0168-0169,U+01A0-01A1,U+01AF-01B0,U+0300-0301,U+0303-0304,U+0308-0309,U+0323,U+0329,U+1EA0-1EF9,U+20AB;
+}
+@font-face {
+  font-family: "Inter";
+  src: url("./assets/fonts/Inter-latin-ext.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: block;
+  unicode-range: U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C4,U+2113,U+2C60-2C7F,U+A720-A7FF;
+}
+@font-face {
+  font-family: "Inter";
+  src: url("./assets/fonts/Inter-latin.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: block;
+  unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;
+}
+@font-face {
+  font-family: "Inter";
+  src: url("./assets/fonts/Inter-latin-ext-italic.woff2") format("woff2");
+  font-style: italic;
+  font-weight: 100 900;
+  font-display: block;
+  unicode-range: U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C4,U+2113,U+2C60-2C7F,U+A720-A7FF;
+}
+@font-face {
+  font-family: "Inter";
+  src: url("./assets/fonts/Inter-latin-italic.woff2") format("woff2");
+  font-style: italic;
+  font-weight: 100 900;
+  font-display: block;
+  unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;
+}
+@font-face {
+  font-family: "Geist Mono";
+  src: url("./assets/fonts/GeistMono-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-display: block;
+}
+@font-face {
+  font-family: "Geist Mono";
+  src: url("./assets/fonts/GeistMono-Medium.ttf") format("truetype");
+  font-weight: 500;
+  font-display: block;
+}
+
+@theme {
+  --color-*: initial;
+  --radius-*: initial;
+  --text-*: initial;
+  --shadow-*: initial;
+  --ease-*: initial;
+  --font-*: initial;
+  --animate-*: initial;
+
+  /* Fonts: ours, and the same on every system. The system's own only for a script that Inter does not have. */
+  --font-sans: "Inter", system-ui, sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, monospace;
+  /* Names of files and branches, commands, ages. */
+  --font-hint: "Geist Mono", ui-monospace, monospace;
+
+  /* Type: 12 / 13 / 14 (body) / 16 / 20 / 24. */
+  --text-xs: 12px;
+  --text-xs--line-height: 16px;
+  --text-hint: 12.5px; /* the line under a setting's name */
+  --text-hint--line-height: 17px;
+  --text-sm: 13px;
+  --text-sm--line-height: 18px;
+  --text-row: 13.5px; /* the sidebar's rows */
+  --text-row--line-height: 18px;
+  --text-base: 14px;
+  --text-base--line-height: 22px;
+  --text-box: 14.5px; /* the words in the message box */
+  --text-box--line-height: 1.5;
+  --text-title: 15px; /* the name of a sidebar's list */
+  --text-title--line-height: 20px;
+  --text-md: 16px;
+  --text-md--line-height: 24px;
+  --text-lg: 20px;
+  --text-lg--line-height: 28px;
+  --text-xl: 24px;
+  --text-xl--line-height: 32px;
+
+  /* Radius: marks and inline code / rows and small buttons / buttons, fields, menu rows / menus, cards, code / the
+     composer, dialogs. What sits in a corner takes the corner less its padding. */
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-control: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-shell: 18px; /* a message box and the tray under it */
+  --radius-tool: 10px; /* a button in the group at its end */
+  --radius-full: 9999px;
+
+  /* Spacing: a 4 px grid (p-2 = 8 px). Fixed layout sizes, from docs/VISUAL-SPEC.md. */
+  --spacing: 4px;
+  --spacing-row: 32px; /* a row of the sidebar: a tab, a project */
+  --spacing-line: 32px; /* a session under its project */
+  --spacing-control: 28px;
+  --spacing-head: 44px;
+  --spacing-bar: 40px; /* a view's own bar */
+  --spacing-lane: 768px; /* 720 transcript lane + 48 gutters */
+
+  --color-black: #000000;
+  --color-white: #ffffff;
+
+  /* Surfaces. One card holds the list, the page and a pane, a step before the window's ground. In light it is white: what
+     lies on it has a line around it or a fill of gray. */
+  --color-ground: light-dark(#f4f4f6, #09090a); /* around the card: the rail and the title bar */
+  --color-background: light-dark(#ffffff, #111112); /* the page */
+  --color-sidebar: var(--color-background); /* behind the sidebar's rows, for what is cut out of it */
+  --color-surface: light-dark(#ffffff, #1e1e20); /* the composer, the permission tray */
+  --color-card: light-dark(#ffffff, #1e1e20);
+  --color-control: light-dark(#ffffff, #2a2a2d); /* a button that lies on the surface */
+  --color-control-hover: light-dark(#fafafb, #323236);
+  --color-control-pressed: light-dark(#f0f0f2, #3b3b40);
+  --color-sunk: light-dark(#f1f1f4, #18181b); /* a search, a track */
+  --color-key: light-dark(#ffffff, #29292c); /* the cap of a drawn key */
+  --color-lid: light-dark(#fafafb, #202022); /* what stays over things that move: a find bar, a toast, the button to the end */
+  --color-menu: light-dark(#fafafb, #202022); /* menus, popovers, dialogs */
+  --color-well: light-dark(#f5f5f7, #161618); /* code, output, exact requests */
+  --color-muted: light-dark(#eeeef1, #272729); /* quiet fill: badges, keys, a tab's track */
+  --color-field: light-dark(#ffffff, #18181a); /* inputs */
+  --color-raised: light-dark(#ffffff, #3a3a3d); /* the picked tab on its track */
+  --color-window: var(--color-ground); /* under everything: what tints the desktop on a see-through window */
+  --color-sidebar-fade: var(--color-sidebar); /* the rows at the card's foot go under it */
+  --color-sheet: var(--color-background); /* the card itself */
+  --color-composer: var(--color-surface);
+  --color-tray: light-dark(#f6f6f8, #171719); /* under the message box: a step from it and from the page */
+  --color-stop: light-dark(#dc4446, #e0504f); /* stops an agent: under a white square, in both themes */
+  --color-cover: var(--color-background); /* hides the text that scrolls under it, or that it lies on */
+  --color-fade: var(--color-background); /* where a list's rows go out at its ends */
+  --color-paper: #ffffff; /* what a page or a picture is drawn on, in both themes */
+  --color-hover: light-dark(rgb(0 0 0 / 0.035), rgb(255 255 255 / 0.05));
+  --color-selected: light-dark(rgb(0 0 0 / 0.06), rgb(255 255 255 / 0.08));
+  --color-pressed: light-dark(rgb(0 0 0 / 0.085), rgb(255 255 255 / 0.12));
+  --color-track: light-dark(#c9c9ce, #48484c); /* a switch that is off */
+  --color-bubble: light-dark(rgb(0 0 0 / 0.05), rgb(255 255 255 / 0.08)); /* the person's message */
+  --color-scrim: light-dark(rgb(0 0 0 / 0.12), rgb(11 11 12 / 0.6));
+
+  /* Text */
+  --color-foreground: light-dark(#1c1c1e, #f2f2f4);
+  --color-secondary: light-dark(#2c2c2e, #e5e5ea); /* sidebar rows */
+  --color-muted-foreground: light-dark(#5c5c60, #a1a1a6);
+  --color-faint: light-dark(#676767, #9a9a9a); /* hints, ages, labels. In dark also 4.5 : 1 on the picked row of a list */
+  --color-icon: light-dark(#6e6e73, #8e8e93);
+  --color-strong: light-dark(#111113, #ffffff);
+
+  /* Lines */
+  --color-border: light-dark(#e4e4e7, #272729);
+  --color-ring-control: light-dark(rgb(0 0 0 / 0.11), rgb(255 255 255 / 0.07));
+  --color-ring-control-hover: light-dark(rgb(0 0 0 / 0.17), rgb(255 255 255 / 0.12));
+  --color-ring-panel: light-dark(rgb(0 0 0 / 0.09), rgb(255 255 255 / 0.07));
+  --color-ring-composer: light-dark(rgb(0 0 0 / 0.1), rgb(255 255 255 / 0.1));
+  --color-ring-composer-focus: light-dark(rgb(0 0 0 / 0.17), rgb(255 255 255 / 0.14)); /* the caret says it: this is on whenever a page opens */
+  --color-ring-menu: light-dark(rgb(0 0 0 / 0.08), #2c2c2f);
+  --color-focus: light-dark(#8a8a90, #85858b); /* the keyboard's ring: seen, and not black. Only for that: it hides (below) */
+  --color-grip: light-dark(#8a8a90, #85858b); /* an edge that is dragged, a box under the pointer, the one of a map that is open */
+  --color-ring-field: light-dark(rgb(0 0 0 / 0.3), rgb(255 255 255 / 0.3)); /* a field with the cursor in it */
+  --color-halo: light-dark(rgb(0 0 0 / 0.05), rgb(255 255 255 / 0.06)); /* and the soft edge around that */
+
+  /* Accent: ink, not a hue */
+  --color-primary: light-dark(#111113, #f2f2f4);
+  --color-primary-foreground: light-dark(#ffffff, #111113);
+
+  /* Status */
+  --color-destructive: light-dark(#961c27, #ff8a84);
+  /* Under white words: the light red of dark mode is for text, not for a button. */
+  --color-destructive-fill: light-dark(#961c27, #b3333d);
+  --color-warning: light-dark(#c79a00, #ffd60a);
+  --color-working: light-dark(#1d8fcb, #68ccf5);
+  --color-waiting: light-dark(#b07800, #ffc53d);
+  --color-success: light-dark(#2f8f5b, #6fd5b0);
+  /* The same three as words: on white the marks' own colours are too light to read. */
+  --text-color-warning: light-dark(#856200, #ffd60a);
+  --text-color-waiting: light-dark(#8f5f00, #ffc53d);
+  --text-color-success: light-dark(#237548, #6fd5b0);
+  --color-failed: light-dark(#d70015, #ff453a);
+  --color-info: light-dark(#0a6fd6, #0a84ff);
+
+  /* Code in the editor */
+  --color-code-keyword: light-dark(#d73a49, #f97583);
+  --color-code-string: light-dark(#032f62, #9ecbff);
+  --color-code-value: light-dark(#005cc5, #79b8ff);
+  --color-code-name: light-dark(#6f42c1, #b392f0);
+  --color-code-type: light-dark(#e36209, #ffab70);
+  --color-code-tag: light-dark(#22863a, #85e89d);
+  --color-code-comment: #6a737d;
+  --color-code-selection: rgb(85 160 252 / 0.4); /* in a terminal */
+
+  /* What lies on a page of a PDF. By the page's paper and not by the app's theme: see [data-paper] below. */
+  --color-page: #ffffff;
+  --color-page-selection: rgb(54 143 250 / 0.36);
+  --color-page-match: rgb(255 205 0 / 0.4);
+  --color-page-current: rgb(255 138 0 / 0.55);
+  --color-page-ink: #111113;
+  /* The colours of notes and highlights: paper, the same on every page and in both themes, with one ink on them. */
+  --color-note-apricot: #f1ad71;
+  --color-note-ice: #68ccf5;
+  --color-note-mint: #6fd5b0;
+  --color-note-iris: #a9b8ff;
+  --color-note-orchid: #dca7ec;
+  --color-note-ink: #111113;
+
+  /* Shadows */
+  --shadow-sm: 0 1px 2px light-dark(rgb(0 0 0 / 0.06), transparent); /* lift: light buttons and cards */
+  /* One light, from above. What can be pressed lies on the surface: a hairline, a lit top edge, a short shadow. What holds
+     something (a search, a track) is pressed into it: a shade under its top edge. */
+  --shadow-raised: 0 0 0 1px light-dark(rgb(0 0 0 / 0.09), rgb(0 0 0 / 0.35)), inset 0 1px 0 light-dark(#ffffff, rgb(255 255 255 / 0.09)), inset 0 0 0 1px light-dark(transparent, rgb(255 255 255 / 0.05)), 0 1px 2px light-dark(rgb(0 0 0 / 0.08), rgb(0 0 0 / 0.3));
+  --shadow-solid: inset 0 1px 0 light-dark(rgb(255 255 255 / 0.22), rgb(255 255 255 / 0.7)), 0 1px 2px light-dark(rgb(0 0 0 / 0.22), rgb(0 0 0 / 0.5)); /* the same on a dark or a coloured fill */
+  --shadow-sunk: inset 0 0 0 1px light-dark(rgb(0 0 0 / 0.045), rgb(255 255 255 / 0.045)), inset 0 1px 2px light-dark(rgb(0 0 0 / 0.05), rgb(0 0 0 / 0.35));
+  --shadow-knob: 0 0 0 0.5px rgb(0 0 0 / 0.06), 0 1px 2px rgb(0 0 0 / 0.2); /* the knob of a switch */
+  --shadow-key: inset 0 0 0 1px light-dark(#d5d5da, #3d3d42), 0 1px 0 light-dark(#d5d5da, #3d3d42); /* the edge of a drawn key */
+  --shadow-panel: 0 0 0 1px var(--color-ring-panel), 0 1px 3px light-dark(rgb(0 0 0 / 0.05), rgb(0 0 0 / 0.15));
+  --shadow-pop: 0 2px 6px -2px light-dark(rgb(0 0 0 / 0.06), rgb(0 0 0 / 0.4)), 0 12px 32px -12px light-dark(rgb(0 0 0 / 0.18), transparent), 0 16px 40px -12px light-dark(transparent, rgb(0 0 0 / 0.7));
+  --shadow-asks: 0 0 0 1px color-mix(in srgb, var(--color-waiting) 55%, transparent), 0 0 0 4px color-mix(in srgb, var(--color-waiting) 10%, transparent), 0 4px 16px -4px light-dark(rgb(0 0 0 / 0.1), rgb(0 0 0 / 0.4)); /* a card that waits for the person */
+  --shadow-field: 0 0 0 3px var(--color-halo); /* around a field with the cursor in it */
+  --shadow-composer: 0 1px 2px light-dark(rgb(0 0 0 / 0.05), rgb(0 0 0 / 0.15)), 0 6px 16px light-dark(rgb(0 0 0 / 0.06), rgb(0 0 0 / 0.18));
+
+  /* What goes on for as long as something lasts. In steps: it makes the window draw again on each tick, and 60 of them
+     a second leave no time for the words that stream (docs/ARCHITECTURE.md, What makes it slow). */
+  --animate-spin: spin 900ms steps(18) infinite; /* a tick of 50 ms, as all of these: they share their pictures */
+  --animate-orbit: spin 2400ms steps(48) infinite;
+  --animate-breathe: breathe 3200ms steps(48) infinite;
+  --animate-shimmer: shimmer 2400ms steps(48) infinite;
+  --animate-facet: spin 14s steps(140) infinite; /* the mark of a bot at work */
+}
+
+/*
+ * Motion, by what it is for. Each is a time and a curve in one word: `transition: opacity var(--pop)`. What leaves is
+ * faster than what arrives, but for a press: it answers at once and lets go softly. From code: `motion()` in ./motion.ts.
+ */
+:root {
+  --press: 60ms ease-out; /* a button under the finger: its fill, never its size */
+  --hover: 100ms ease-out; /* a fill or a colour under the pointer */
+  --hover-out: 80ms ease-out;
+  --pop: 170ms cubic-bezier(0.16, 1, 0.3, 1); /* menus, pickers, tooltips, dialogs, toasts */
+  --seen: 50ms cubic-bezier(0, 0.7, 0.2, 1); /* what opens hides the page under it at once: two texts through each other are a smear */
+  --pop-out: 110ms cubic-bezier(0.4, 0, 1, 1);
+  --quick: 70ms ease-out; /* what a key opens a hundred times a day: the palette */
+  --move: 260ms var(--spring); /* a mark or a row that changes place */
+  --reveal: 200ms cubic-bezier(0.3, 0, 0.2, 1); /* a fold: begins softly, so that the eye sees where the rows go */
+  --reveal-out: 180ms cubic-bezier(0.3, 0, 0.3, 1);
+  --revealed: 0ms linear 200ms; /* once the fold is open */
+  --panel: 320ms var(--spring); /* the sidebar, the side pane, a sheet */
+  --panel-out: 220ms var(--spring);
+  --turn: 170ms cubic-bezier(0.2, 0, 0, 1); /* the window's content into Settings and back (Turn.tsx) */
+  --swap: 150ms ease-out; /* content that takes another's place, and what arrives */
+  --swap-out: 90ms ease-in;
+  --wait: 300ms; /* what is here sooner needs no sign that it was awaited */
+
+  /* A soft spring that does not go past its end: text that swings is hard to read. */
+  --spring: linear(0, 0.062 5%, 0.192 10%, 0.338 15%, 0.477 20%, 0.596 25%, 0.694 30%, 0.785 36%, 0.86 43%, 0.911 50%, 0.955 60%, 0.979 70%, 0.991 80%, 0.997 90%, 1);
+
+  /* How far things travel. */
+  --rise: 6px;
+  --sheet-travel: calc(100% + 24px); /* past the edge, with its shadow */
+  --sheet-seen: 1; /* solid while it moves: text through text cannot be read */
+
+  /* Less motion, for the system's setting and for ours. The one place: nothing travels, and what comes or goes fades. */
+  @variant still {
+    --press: 0ms linear;
+    --hover: 0ms linear;
+    --hover-out: 0ms linear;
+    --pop: 80ms linear;
+    --seen: 80ms linear;
+    --pop-out: 60ms linear;
+    --move: 0ms linear;
+    --reveal: 0ms linear;
+    --reveal-out: 0ms linear;
+    --revealed: 0ms linear;
+    --panel: 80ms linear;
+    --panel-out: 60ms linear;
+    --turn: 0ms linear;
+    --swap: 80ms linear;
+    --swap-out: 0ms linear;
+    --rise: 0px;
+    --sheet-travel: 0px;
+    --sheet-seen: 0;
+    --animate-spin: none;
+    --animate-orbit: none;
+    --animate-breathe: none;
+    --animate-shimmer: none;
+    --animate-facet: none;
+  }
+}
+@custom-variant still {
+  @media (prefers-reduced-motion: reduce) {
+    & {
+      @slot;
+    }
+  }
+  &[data-reduce-motion] {
+    @slot;
+  }
+}
+/* A view that comes back is there at once: nothing in it arrives again (app/Views.tsx). */
+[data-back] {
+  --pop: 0ms linear;
+  --seen: 0ms linear;
+  --swap: 0ms linear;
+  --move: 0ms linear;
+  --hover: 0ms linear;
+  --hover-out: 0ms linear;
+}
+
+:root {
+  color-scheme: light dark;
+  --selection: light-dark(#55a0fc, #1d4ed8);
+  --scrollbar-thumb: light-dark(rgb(0 0 0 / 0.2), rgb(255 255 255 / 0.2));
+  --scrollbar-thumb-hover: light-dark(rgb(0 0 0 / 0.36), rgb(255 255 255 / 0.36));
+
+  /* Names Streamdown's own classes read (bg-muted, text-muted-foreground, border-border are tokens above). */
+  --radius: 10px;
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+}
+
+/*
+ * A see-through window (models/glass.ts, after GPUI's frost.rs). The desktop, blurred by the system, shows through the
+ * window's wash; the card with the list and the page lies on that, and is denser: it holds the words. The alphas and the
+ * strength of `--glass-more` (0 at Frost, 1 at Glass) come from the page's root, light and dark. What floats lies on a
+ * blur of its own, and stays more solid than the page: it covers text. Without `data-glass` nothing here counts, and nothing blurs.
+ */
+:root {
+  --glass-blur: 0px;
+  --glass-more: 0;
+  --backdrop: none;
+}
+:root[data-glass] {
+  --html-ground: transparent;
+  --backdrop: blur(max(16px, var(--glass-blur))); /* also with the blur turned down: it covers text */
+  --color-window: light-dark(rgb(244 244 246 / calc(var(--wash-light) + 0.15)), rgb(9 9 10 / var(--wash-dark)));
+  --color-sheet: light-dark(rgb(255 255 255 / var(--veil-light)), rgb(17 17 18 / var(--veil-dark)));
+  --color-sidebar-fade: light-dark(rgb(255 255 255 / 0.94), rgb(17 17 18 / 0.94));
+  --color-composer: light-dark(rgb(255 255 255 / var(--surface-light)), rgb(30 30 32 / var(--surface-dark)));
+  --color-tray: light-dark(rgb(248 248 250 / var(--surface-light)), rgb(23 23 25 / var(--surface-dark)));
+  --color-cover: light-dark(rgb(255 255 255 / max(0.96, var(--veil-light))), rgb(17 17 18 / max(0.94, var(--veil-dark))));
+  --color-fade: light-dark(rgb(255 255 255 / 0.5), rgb(17 17 18 / 0.9));
+  --color-surface: light-dark(rgb(255 255 255 / calc(0.72 - 0.27 * var(--glass-more))), rgb(255 255 255 / calc(0.06 - 0.01 * var(--glass-more))));
+  --color-card: var(--color-surface);
+  --color-menu: light-dark(rgb(250 250 251 / calc(0.82 - 0.14 * var(--glass-more))), rgb(32 32 34 / calc(0.8 - 0.14 * var(--glass-more))));
+  --color-lid: light-dark(rgb(250 250 251 / 0.97), rgb(32 32 34 / 0.97));
+  --color-well: light-dark(rgb(0 0 0 / 0.035), rgb(255 255 255 / 0.04));
+  --color-muted: light-dark(rgb(0 0 0 / 0.05), rgb(255 255 255 / 0.08));
+  --color-field: light-dark(rgb(255 255 255 / 0.6), rgb(255 255 255 / 0.04));
+  --color-raised: light-dark(#ffffff, rgb(255 255 255 / 0.13));
+  --color-control: light-dark(rgb(255 255 255 / 0.8), rgb(255 255 255 / 0.1));
+  --color-control-hover: light-dark(#ffffff, rgb(255 255 255 / 0.14));
+  --color-control-pressed: light-dark(rgb(236 236 240 / 0.9), rgb(255 255 255 / 0.19));
+  --color-sunk: light-dark(rgb(0 0 0 / 0.05), rgb(0 0 0 / 0.22));
+  --color-border: light-dark(rgb(0 0 0 / 0.1), rgb(255 255 255 / 0.08));
+}
+/* The other papers of a PDF (features/pdf/read/theme.ts has them too, for what is drawn). */
+[data-paper="sepia"] {
+  --color-page: #f4ecd8;
+  --color-page-selection: rgb(25 124 230 / 0.3);
+  --color-page-match: rgb(249 196 6 / 0.38);
+  --color-page-current: rgb(249 130 16 / 0.62);
+  --color-page-ink: #3b2f23;
+}
+[data-paper="dark"] {
+  --color-page: #1c1c1e;
+  --color-page-selection: rgb(37 134 244 / 0.42);
+  --color-page-match: rgb(210 155 45 / 0.34);
+  --color-page-current: rgb(220 118 24 / 0.5);
+  --color-page-ink: #d6d6d8;
+}
+
+/* A stand-in for a blurred desktop, for pictures where nothing blurs. */
+:root[data-wallpaper] body {
+  background:
+    radial-gradient(40vmax circle at 22% 25%, light-dark(#bcc5d6, #4a6a8c), transparent),
+    radial-gradient(36vmax circle at 78% 20%, light-dark(#e9d9cb, #6b4e3a), transparent),
+    radial-gradient(48vmax circle at 62% 82%, light-dark(#7e8c70, #22303f), transparent),
+    linear-gradient(155deg, light-dark(#c9d3e0, #2b3a4e), light-dark(#9aa7b0, #101820));
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes breathe {
+  50% {
+    opacity: 0.55;
+  }
+}
+@keyframes shimmer {
+  from {
+    background-position: 150% 0;
+  }
+  to {
+    background-position: -50% 0;
+  }
+}
+/* A time that runs out (RunDown). */
+@keyframes run-down {
+  to {
+    transform: scaleX(0);
+  }
+}
+/* A row or a card that a link or a search led to. */
+@keyframes found {
+  0%, 45% {
+    opacity: 1;
+  }
+}
+/* How far what opens still has to go (animate-pop). */
+@property --pop-y {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+/* Moves nothing. Radix keeps what closes in the page only while an animation of it runs, and transitions do the look:
+   those turn round from where they are. */
+@keyframes leave {
+  to {
+    --leaving: 1;
+  }
+}
+
+/* Every change under the pointer: fills, colours, and a chevron that turns. Use it on anything interactive. */
+@utility transition-state {
+  transition:
+    color var(--hover-out), background-color var(--hover-out), border-color var(--hover-out), box-shadow var(--hover-out), opacity var(--hover-out),
+    rotate var(--reveal);
+  &:hover {
+    transition:
+      color var(--hover), background-color var(--hover), border-color var(--hover), box-shadow var(--hover), opacity var(--hover),
+      rotate var(--reveal);
+  }
+}
+/* A drawing, or a box around one, that takes another pose or size: the parts of a picture as its answer is picked. */
+@utility turn-pose {
+  transition:
+    translate var(--panel), rotate var(--panel), scale var(--panel), opacity var(--panel), max-width var(--panel);
+}
+/* A button that answers the finger at once, by its fill. With transition-state. Nothing with words or icons in it is ever
+   scaled: they are drawn again at each size on the way, which shows as a flicker (`npm run flicker`). */
+@utility press {
+  &:active:not(:disabled) {
+    transition:
+      background-color var(--press), color var(--press), opacity var(--press);
+  }
+}
+
+/*
+ * What comes, and with Radix what goes. Transitions, so that a menu which closes as it opens turns round from where it
+ * is. A trigger carries data-state="closed" too while it waits, and must not fade out: hence `:not([aria-haspopup])`.
+ */
+/* Menus, popovers, dialogs. */
+/* What opens over the page, on a see-through window: the text under it blurs. Never for what is there while nobody opened
+   anything, or stays while the page scrolls: with one blur on the screen, a Mac draws the whole window again for each
+   picture (docs/ARCHITECTURE.md, What makes it slow). That lies on `bg-lid`. */
+@utility floats {
+  backdrop-filter: var(--backdrop);
+}
+@utility animate-pop {
+  transition:
+    opacity var(--seen), --pop-y var(--pop);
+  /* A menu or a popover also comes a little way, from its button's side, and a dialog from below. In whole pixels:
+     between two of them text and icons are smeared, and sharp again at the end. */
+  &:is([data-side], [data-rises]) {
+    translate: 0 round(var(--pop-y), 1px);
+  }
+  @starting-style {
+    opacity: 0;
+    &[data-side="bottom"] {
+      --pop-y: calc(var(--rise) * -1);
+    }
+    &:is([data-side="top"], [data-rises]) {
+      --pop-y: var(--rise);
+    }
+  }
+  &[data-state="closed"]:not([aria-haspopup]) {
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity var(--pop-out);
+    animation: leave var(--pop-out) forwards;
+  }
+  /* Its content still loads (Comes.tsx): it opens with that. */
+  &:has([data-coming]) {
+    opacity: 0;
+    transition: none;
+  }
+}
+/* Here is what you looked for: a soft fill over it that goes away by itself. */
+@utility flash-found {
+  position: relative;
+  &::after {
+    content: "";
+    position: absolute;
+    inset: var(--found-room, 0);
+    border-radius: var(--found-corner, inherit);
+    background: var(--color-selected);
+    opacity: 0;
+    pointer-events: none;
+    animation: found 1600ms ease-out;
+  }
+}
+/* In place, such as the shade under a dialog or the inside of a card. */
+@utility animate-fade {
+  transition: opacity var(--swap);
+  @starting-style {
+    opacity: 0;
+  }
+  &[data-state="closed"]:not([aria-haspopup]) {
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity var(--pop-out);
+    animation: leave var(--pop-out) forwards;
+  }
+}
+/* The same, only when it lasts: a word that most of the time would flash by. */
+@utility animate-fade-late {
+  transition: opacity var(--swap) 800ms;
+  @starting-style {
+    opacity: 0;
+  }
+}
+/* A sign of waiting: most of what is asked for is here before it shows. */
+@utility animate-wait {
+  transition: opacity var(--swap) var(--wait);
+  @starting-style {
+    opacity: 0;
+  }
+}
+/* A palette or a switcher: here with the key. */
+@utility animate-quick {
+  transition: opacity var(--quick);
+  @starting-style {
+    opacity: 0;
+  }
+  &:has([data-coming]) {
+    opacity: 0;
+    transition: none;
+  }
+}
+/* A card or a line that comes into a view: up into its place. */
+@utility animate-arrive {
+  transition:
+    opacity var(--pop), translate var(--pop);
+  @starting-style {
+    opacity: 0;
+    translate: 0 var(--rise);
+  }
+}
+/* A sheet from the right edge. */
+@utility animate-sheet {
+  transition:
+    translate var(--panel), opacity var(--panel);
+  @starting-style {
+    translate: var(--sheet-travel) 0;
+    opacity: var(--sheet-seen);
+  }
+  &[data-state="closed"] {
+    translate: var(--sheet-travel) 0;
+    opacity: var(--sheet-seen);
+    pointer-events: none;
+    transition:
+      translate var(--panel-out), opacity var(--panel-out);
+    animation: leave var(--panel-out) forwards;
+  }
+  &:has([data-coming]) {
+    translate: var(--sheet-travel) 0;
+    opacity: var(--sheet-seen);
+    transition: none;
+  }
+}
+/* A part of the window that slides in and out, such as the sidebar. */
+@utility slide-panel {
+  transition:
+    translate var(--panel), visibility var(--panel);
+  &:where(.invisible, .slides-out) {
+    transition:
+      translate var(--panel-out), visibility var(--panel-out);
+  }
+}
+/* A mark that moves to another place by its `translate`. Lists and tabs have Highlight for it. */
+@utility slide-mark {
+  transition: translate var(--move);
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    font-size: 14px;
+    background: var(--html-ground, var(--color-ground));
+    color: var(--color-foreground);
+    -webkit-font-smoothing: antialiased;
+  }
+  ::selection {
+    background: var(--selection);
+  }
+  /* The one focus ring, for the keyboard. Outlines follow the corners. A field shows its cursor, and has a ring of its own. */
+  :focus-visible {
+    outline: 2px solid var(--color-focus);
+    outline-offset: 1px;
+  }
+  /* The page moved the focus, not the person (app/typing.ts): no ring until they press Tab or an arrow. */
+  html[data-ring='off'] {
+    --color-focus: transparent;
+  }
+  /* Thin, and there while the pointer is over what scrolls. */
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: transparent;
+    border: 3px solid transparent;
+    background-clip: padding-box;
+    border-radius: 9999px;
+    min-height: 40px;
+    min-width: 40px;
+  }
+  :is(:hover, :focus-visible)::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb) padding-box;
+  }
+  ::-webkit-scrollbar-thumb:is(:hover, :active) {
+    background: var(--scrollbar-thumb-hover) padding-box;
+    border-width: 2px;
+  }
+  ::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+}
+
+/* Conversation width: Wide and Custom grow with the window, from the standard column to their most. */
+:root[data-width='wide'] {
+  --spacing-lane: min(max(768px, 85%), 1280px);
+}
+:root[data-width='custom'] {
+  --spacing-lane: min(max(726px, var(--lane-share)), var(--lane-most));
+}
+
+/* Conversation width: Fit window. */
+:root[data-width='fit'] {
+  --spacing-lane: 100%;
+}
+
+/* Find in a session (features/session/find.ts). */
+::highlight(find) {
+  background-color: color-mix(in srgb, var(--color-waiting) 30%, transparent);
+}
+::highlight(find-here) {
+  background-color: color-mix(in srgb, var(--color-waiting) 70%, transparent);
+}

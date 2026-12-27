@@ -1,4 +1,6 @@
 # The desktop app (apps/desktop): clippy and tests on Linux, macOS and Windows. Unsigned, no secrets.
+# The Electron app (apps/desktop-next) has its own checks, desktop-next.yml. This workflow calls them when that folder
+# changed, so that the one required check, desktop (all systems), covers both apps.
 # The tree carries every logo the app embeds, so the tests that check a real logo's drawing run here.
 name: desktop
 
@@ -69,6 +71,7 @@ jobs:
       run: ${{ steps.paths.outputs.run }}
       draft: ${{ steps.paths.outputs.draft }}
       attempt: ${{ github.run_attempt }}
+      next: ${{ steps.next.outputs.run }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -84,6 +87,23 @@ jobs:
           # A draft asks the API whether the pull request is still one (ci_changed.py).
           CI_DRAFT_TOKEN: ${{ github.event.pull_request.draft && github.token || '' }}
         run: python3 .github/scripts/ci_changed.py "$BASE"
+      # The same question for the Electron app. On a push to main desktop-next.yml starts by its own `paths:`.
+      - id: next
+        if: ${{ github.event_name != 'push' }}
+        env:
+          BASE: ${{ github.event.merge_group.base_sha || 'HEAD^1' }}
+          CI_PATHS: apps/desktop-next/** .github/workflows/desktop-next.yml .github/actions/desktop-next-set-up/**
+          CI_QUEUE_PROOF: ""
+        run: python3 .github/scripts/ci_changed.py "$BASE"
+
+  # The Electron app's checks, only when it changed. A decision that did not come (empty) runs them.
+  desktop-next:
+    name: desktop-next
+    needs: changes
+    if: ${{ !cancelled() && github.event_name != 'push' && needs.changes.outputs.next != 'false' }}
+    uses: ./.github/workflows/desktop-next.yml
+    with:
+      draft: ${{ needs.changes.outputs.draft }}
 
   desktop:
     # Keeps the check names desktop (ubuntu-latest), desktop (macos-latest) and desktop (windows-latest).
@@ -170,7 +190,7 @@ jobs:
   # always reports: it passes when every system passed or the change skipped them, and fails otherwise.
   desktop-all:
     name: desktop (all systems)
-    needs: [changes, desktop]
+    needs: [changes, desktop, desktop-next]
     if: ${{ always() }}
     runs-on: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && (vars.RUNNER_OPEN_XS || vars.RUNNER_OPEN_L) || 'ubuntu-latest' }}
     timeout-minutes: 5
@@ -186,14 +206,21 @@ jobs:
           CHANGES: ${{ needs.changes.result }}
           DESKTOP: ${{ needs.desktop.result }}
           RUN: ${{ needs.changes.outputs.run }}
+          DESKTOP_NEXT: ${{ needs.desktop-next.result }}
+          RUN_NEXT: ${{ needs.changes.outputs.next }}
           DRAFT: ${{ needs.changes.outputs.draft }}
           ATTEMPT: ${{ needs.changes.outputs.attempt }}
         run: |
-          echo "changes: $CHANGES, desktop: $DESKTOP"
+          echo "changes: $CHANGES, desktop: $DESKTOP, desktop-next: $DESKTOP_NEXT"
           # A partial re-run keeps the old draft decision, and the pull request may be ready by now.
           if [[ "$DRAFT" == true && "$ATTEMPT" != "$GITHUB_RUN_ATTEMPT" ]]; then
             echo "::error::This run started on a draft. Use 'Re-run all jobs', which reads the pull request again."
             exit 1
+          fi
+          # A push to main does not ask about the Electron app here: its own workflow runs then.
+          if [[ "$DESKTOP_NEXT" != success ]]; then
+            if [[ "$DESKTOP_NEXT" != skipped || "$CHANGES" != success ]]; then exit 1; fi
+            if [[ "$GITHUB_EVENT_NAME" != push && "$RUN_NEXT" != false ]]; then exit 1; fi
           fi
           if [[ "$DESKTOP" == success ]]; then exit 0; fi
           if [[ "$DESKTOP" == skipped && "$CHANGES" == success && "$RUN" == false ]]; then exit 0; fi

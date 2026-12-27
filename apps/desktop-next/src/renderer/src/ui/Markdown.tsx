@@ -1,0 +1,204 @@
+import { type ComponentProps, createContext, memo, type ReactNode, useContext, useEffect, useState, useSyncExternalStore } from 'react'
+import { type PluginConfig, type StreamdownProps, Streamdown } from 'streamdown/core'
+import { codeReference, type FileLink, fileReference } from '@/lib/fileLinks'
+import { pageLink } from '@/lib/pageLinks'
+import { richText, withoutMarks } from '@/lib/richText'
+import { Button } from './Button'
+import { CodeBlock } from './CodeBlock'
+import { ContextMenu, ContextMenuItem } from './ContextMenu'
+import { Dialog } from './Dialog'
+import { highlighter } from './highlighter'
+import { HoverCard } from './HoverCard'
+import { RemotePicture } from './Picture'
+import { LANGUAGES } from './languages'
+import { Diagram, Formula } from './RichBlock'
+
+// Agent answers. Streamdown reads half-written Markdown while an answer streams. `streamdown/core` shows raw HTML as
+// text, which is what an agent's words need.
+//
+// New words do not fade in. Streamdown can do that, with an element and an animation for each word: in a long answer a
+// key then took 170 ms to show instead of 25 (`npm run perf`).
+
+const controls: StreamdownProps['controls'] = { code: { copy: true, download: false }, table: { copy: true, download: false, fullscreen: false } }
+
+// The first that has the language draws it.
+const RICH = [
+  { language: ['mermaid', 'mmd'], component: Diagram },
+  { language: 'formula', component: Formula },
+  { language: [...LANGUAGES], component: CodeBlock },
+]
+
+// Math is large, so it loads when the first answer that has some shows (diagrams load in their own block).
+let loaded: PluginConfig = { code: highlighter, renderers: RICH }
+const listeners = new Set<() => void>()
+const subscribe = (listener: () => void) => (listeners.add(listener), () => void listeners.delete(listener))
+function add(plugin: PluginConfig) {
+  loaded = { ...loaded, ...plugin }
+  listeners.forEach((listener) => listener())
+}
+const now = () => loaded
+let loading = false
+
+function usePlugins(text: string): PluginConfig {
+  const math = text.includes('$$')
+  useEffect(() => {
+    if (!math || loading) return
+    loading = true
+    // It failed to load: the source shows as it is, and the next answer tries again.
+    void Promise.all([import('@streamdown/math'), import('katex/dist/katex.min.css')]).then(
+      ([m]) => add({ math: m.math }),
+      () => void (loading = false),
+    )
+  }, [math])
+  return useSyncExternalStore(subscribe, now, now)
+}
+
+/** Where a link of an answer can open, besides the system's browser. */
+export interface LinkHost {
+  /** A Nexus page, inside the app. */
+  page(id: string): void
+  /** The app's own Browser, or why it cannot be used. */
+  browser?: ((address: string) => void) | string
+}
+export const Links = createContext<LinkHost | null>(null)
+
+/**
+ * Where a click on a file name goes. Provided around an answer or a file's preview: there, links and code that name a
+ * file open it. `outside`: the person held Mod, for their editor.
+ */
+export const FileOpener = createContext<((file: FileLink, outside: boolean) => void) | null>(null)
+
+/** What shows while the pointer rests on a file name. Without it only the name of the file does. */
+export const FilePeek = createContext<((file: FileLink) => ReactNode) | null>(null)
+
+/** Draws the links that the app itself put into an answer. Undefined for one it did not make. */
+export const Marked = createContext<((href: string, children: ReactNode) => ReactNode | undefined) | null>(null)
+
+const chip = 'selectable cursor-pointer text-left underline decoration-border underline-offset-2 hover:decoration-current'
+const open = (go: (file: FileLink, outside: boolean) => void, file: FileLink) => (e: React.MouseEvent) => go(file, e.metaKey || e.ctrlKey)
+
+/** A file that opens in Files. Outside a session it is only its words. */
+export function FileChip({ file, children }: { file: FileLink; children: ReactNode }) {
+  const go = useContext(FileOpener)
+  const peek = useContext(FilePeek)
+  if (!go) return children
+  const button = (
+    <button type="button" title={peek ? undefined : `Open ${file.path}`} className={chip} onClick={open(go, file)}>
+      {children}
+    </button>
+  )
+  if (!peek) return button
+  return (
+    <HoverCard inline className="w-105 p-0" card={() => peek(file)}>
+      {button}
+    </HoverCard>
+  )
+}
+
+function Code({ children, node: _node, className, ...props }: ComponentProps<'code'> & { node?: unknown }) {
+  const go = useContext(FileOpener)
+  const file = go && typeof children === 'string' ? codeReference(children) : undefined
+  const code = (
+    <code data-streamdown="inline-code" className={`rounded bg-muted px-1.5 py-0.5 font-mono text-sm ${className ?? ''}`} {...props}>
+      {children}
+    </code>
+  )
+  if (!file) return code
+  return <FileChip file={file}>{code}</FileChip>
+}
+
+function Link({ children, href }: ComponentProps<'a'> & { node?: unknown }) {
+  const go = useContext(FileOpener)
+  const mark = useContext(Marked)?.(href ?? '', children)
+  const file = go && href ? fileReference(href) : undefined
+  const [asked, setAsked] = useState(false)
+  if (mark) return mark
+  if (file) return <FileChip file={file}>{children}</FileChip>
+  return (
+    <External href={href ?? ''} asked={asked} setAsked={setAsked}>
+      {children}
+    </External>
+  )
+}
+
+/** An address. A Nexus page opens in the app; any other shows where it goes before it opens. */
+function External({ children, href, asked, setAsked }: { children: ReactNode; href: string; asked: boolean; setAsked(asked: boolean): void }) {
+  const host = useContext(Links)
+  const page = host && pageLink(href)
+  const outside = () => window.open(href, '_blank', 'noopener,noreferrer')
+  const copy = () => void navigator.clipboard.writeText(href)
+  const web = /^https?:\/\/[^/@]+(\/|$)/i.test(href)
+  const inside = typeof host?.browser === 'function' ? host.browser : undefined
+  const why = !web ? 'Use HTTP or HTTPS without a username or password' : typeof host?.browser === 'string' ? host.browser : undefined
+  const button = (
+    <button
+      type="button"
+      data-streamdown="link"
+      title={href}
+      className={`${chip} text-info`}
+      onClick={() => (page ? host.page(page) : setAsked(true))}
+      // Shift, or words that are selected: the system's own menu.
+      onContextMenu={(e) => (e.shiftKey || !getSelection()?.isCollapsed) && e.stopPropagation()}
+    >
+      {children}
+    </button>
+  )
+  return (
+    <>
+      <ContextMenu
+        content={
+          <>
+            {page && <ContextMenuItem onSelect={() => host.page(page)}>Open</ContextMenuItem>}
+            <ContextMenuItem disabled={!inside || !!why} hint={why} onSelect={() => inside?.(href)}>
+              Open in Nexus
+            </ContextMenuItem>
+            <ContextMenuItem disabled={!web} onSelect={outside}>
+              Open in your browser
+            </ContextMenuItem>
+            <ContextMenuItem onSelect={copy}>Copy link</ContextMenuItem>
+          </>
+        }
+      >
+        {button}
+      </ContextMenu>
+      {asked && (
+        <Dialog
+          open
+          onOpenChange={setAsked}
+          title="Open this link?"
+          cancel="Cancel"
+          description={href}
+          footer={
+            <>
+              <Button onClick={() => void navigator.clipboard.writeText(href).then(() => setAsked(false))}>Copy link</Button>
+              <Button variant="primary" onClick={() => (setAsked(false), outside())}>
+                Open link
+              </Button>
+            </>
+          }
+        />
+      )}
+    </>
+  )
+}
+
+// `main.rs:12` and `file:` links read as unknown schemes, which the sanitizer drops.
+const asPaths = (text: string) => text.replace(/\]\((?=[\w.-]+\.\w+:\d)/g, '](./').replace(/\]\(file:\/\/(?=\/)/g, '](')
+
+// Only where files open: elsewhere Streamdown's own links and code are used.
+const COMPONENTS: StreamdownProps['components'] = { a: Link, inlineCode: Code, img: RemotePicture }
+const PLAIN: StreamdownProps['components'] = { img: RemotePicture }
+
+export const Markdown = memo(function Markdown({ text, streaming = false }: { text: string; streaming?: boolean }) {
+  const source = richText(text)
+  const plugins = usePlugins(source)
+  const files = useContext(FileOpener) !== null
+  return (
+    <div className="prose selectable">
+      <Streamdown plugins={plugins} controls={controls} lineNumbers={false} isAnimating={streaming} animated={false} components={files ? COMPONENTS : PLAIN}>
+        {/* Until the math library is here, a formula reads as its words, not as dollar signs. */}
+        {withoutMarks(files ? asPaths(source) : source, !!plugins.math)}
+      </Streamdown>
+    </div>
+  )
+})

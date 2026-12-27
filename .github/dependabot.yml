@@ -1,6 +1,6 @@
 # Version updates, weekly and grouped, so a few PRs a week at most. Security updates are on in the repo settings and
 # are not limited by this file. Actions stay pinned by full SHA; Dependabot keeps the SHA and the version comment.
-# npm has three projects, each with its own lockfile. The root is not an npm workspace.
+# npm has four projects, each with its own lockfile. The root is not an npm workspace.
 version: 2
 updates:
   - package-ecosystem: github-actions
@@ -40,6 +40,22 @@ updates:
       prefix: chore(deps)
     groups:
       npm-minor-patch:
+        update-types: [minor, patch]
+
+  # The Electron desktop app. A major version of Electron changes what the engine and the page can count on: by hand.
+  - package-ecosystem: npm
+    directory: /apps/desktop-next
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: chore(deps)
+    ignore:
+      - dependency-name: electron
+        update-types: [version-update:semver-major]
+    groups:
+      desktop-next-minor-patch:
         update-types: [minor, patch]
 
   # The phone app. Expo SDK upgrades are done by hand, because the SDK sets matching versions of expo-*, react,

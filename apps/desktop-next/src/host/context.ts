@@ -1,0 +1,22 @@
+import type { AuthState, CloudOff } from '@shared/contract'
+import type { Auth } from './auth'
+import type { Documents } from './code/documents'
+import type { Engine } from './code/place'
+import type { LocalService } from './local'
+import type { Plans } from './plans'
+
+/** What every host handler can reach. Built once in index.ts when main sends the config. */
+export interface HostContext {
+  auth: Auth
+  local: LocalService
+  /** The person's plans on cloud machines. */
+  plans: Plans
+  /** The folders of this computer, and the files that language servers have open. */
+  code: { engine: Engine; documents: Documents }
+  /** `checking` until the stored sign-in has been read. */
+  authState(): AuthState
+  /** Whether Gateway said that it has the core protocol switched off. */
+  cloudOff(): CloudOff
+  /** Somebody looks at a window, or it was hidden: the cloud is read on, or not (src/shared/cloud-read). */
+  cloudLooked(looks: boolean): void
+}
