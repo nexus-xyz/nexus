@@ -43,6 +43,7 @@ updates:
         update-types: [minor, patch]
 
   # The Electron desktop app. A major version of Electron changes what the engine and the page can count on: by hand.
+  # So are TypeScript, and Node's types, which follow the Node in Electron.
   - package-ecosystem: npm
     directory: /apps/desktop-next
     schedule:
@@ -53,6 +54,10 @@ updates:
       prefix: chore(deps)
     ignore:
       - dependency-name: electron
+        update-types: [version-update:semver-major]
+      - dependency-name: typescript
+        update-types: [version-update:semver-major]
+      - dependency-name: "@types/node"
         update-types: [version-update:semver-major]
     groups:
       desktop-next-minor-patch:
