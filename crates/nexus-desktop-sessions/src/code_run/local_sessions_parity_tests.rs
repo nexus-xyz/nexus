@@ -96,7 +96,10 @@ async fn check_parity(fixture: &SessionFixture) {
     let local = &outside.sessions;
     let scope = fixture.bound.host.scope();
     assert!(
-        fixture.runner.check_sidebar_admission(local.keep_running.as_ref()),
+        fixture
+            .runner
+            .adapter()
+            .check_sidebar_admission(local.keep_running.as_ref()),
         "initial sidebar admission"
     );
     let sidebar = CodeStore::open_in(fixture.bound.dir.path(), scope)
@@ -148,14 +151,20 @@ async fn check_parity(fixture: &SessionFixture) {
                 );
                 fixture.switch("account B").await;
                 assert!(
-                    fixture.runner.check_sidebar_admission(local.keep_running.as_ref()),
+                    fixture
+                        .runner
+                        .adapter()
+                        .check_sidebar_admission(local.keep_running.as_ref()),
                     "sidebar admission for account B"
                 );
             }
             [Step::ListAfterReturn] => {
                 fixture.switch("account A").await;
                 assert!(
-                    fixture.runner.check_sidebar_admission(local.keep_running.as_ref()),
+                    fixture
+                        .runner
+                        .adapter()
+                        .check_sidebar_admission(local.keep_running.as_ref()),
                     "sidebar admission on return to account A"
                 );
             }

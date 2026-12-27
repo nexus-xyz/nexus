@@ -110,7 +110,8 @@ impl Workspace {
                 .detach();
         }
         match CodeStore::open(scope) {
-            Ok(mut store) => {
+            Ok(store) => {
+                let mut store = store.map(|store| store.seen_by(self.gateway.signed_in_as()));
                 if self.byo_entry()
                     && matches!(self.auth, Auth::SignedIn)
                     && let Some(store) = &mut store
@@ -498,6 +499,7 @@ impl Workspace {
                 // (`outgoing.rs`). The next message held here behind it goes.
                 CodeEvent::Sent { thread_id, message_id } => {
                     let session = thread_id.clone();
+                    super::drafts::left_from(&message_id, cx);
                     self.cloud_event(
                         crate::session_model::Event::Taken {
                             session,
@@ -609,15 +611,16 @@ impl Workspace {
                     let outbox = message_id
                         .as_deref()
                         .is_some_and(|id| self.cloud_ui.sessions.outgoing().waits(id));
+                    let from = message_id.as_deref().and_then(|id| super::drafts::left_from(id, cx));
                     if let Some(id) = message_id {
                         let session = thread_id.clone();
                         self.cloud_event(crate::session_model::Event::Refused { session, id }, cx);
                     }
                     self.code_state.voice.unsent(&thread_id, cx);
                     if outbox {
-                        self.cloud_unsent(&thread_id, text, attachments, error, window, cx);
+                        self.cloud_unsent(&thread_id, from, text, attachments, error, window, cx);
                     } else {
-                        self.unsent(&thread_id, text, attachments, error, window, cx);
+                        self.unsent(&thread_id, from, text, attachments, error, window, cx);
                     }
                     // Those held behind it go on, as they would have had they gone with it.
                     self.flush_held_outgoing(&thread_id, cx);

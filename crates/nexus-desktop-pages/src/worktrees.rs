@@ -30,7 +30,7 @@ use crate::palette::Palette;
 /// Whether the settings nav opens this page here (true) or in the browser.
 pub const NATIVE: bool = true;
 
-/// The Nexus app's defaults (`workbench::worktree_roots`, `worktree-cleanup.ts`).
+/// The Nexus app's defaults (`Settings::worktree_roots`, `worktree-cleanup.ts`).
 const WORKTREES_DEFAULT: &str = "nexus-worktrees";
 const REVIEWS_DEFAULT: &str = "nexus-reviews";
 const IDLE_DAYS_DEFAULT: u32 = 14;

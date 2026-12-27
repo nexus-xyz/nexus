@@ -42,8 +42,10 @@ impl Resend {
         resumes: bool,
         say: Option<Say>,
         seq: i64,
-        turn: StartTurn,
+        mut turn: StartTurn,
     ) -> Option<Resend> {
+        // The launch took the message out of the line between two agents: it goes again as any other.
+        turn.next = None;
         let say = say.filter(|_| resumes && agent == SessionAgent::Claude)?;
         matches!(say, Say::User { .. } | Say::Steer { .. }).then_some(Resend { say, seq, turn })
     }
@@ -108,7 +110,14 @@ impl Workbench {
                     return false;
                 }
                 eprintln!("nexus-workbench: {thread_id}: {text}");
-                let shown = this.append(&thread_id, WbEvent::Error { text, detail: None });
+                let shown = this.append(
+                    &thread_id,
+                    WbEvent::Error {
+                        text,
+                        detail: None,
+                        code: None,
+                    },
+                );
                 let status = this.change(&thread_id, |record| record.summary.status = ThreadStatus::Error);
                 if let Err(error) = shown.and(status) {
                     eprintln!("nexus-workbench: {thread_id}: {error}");

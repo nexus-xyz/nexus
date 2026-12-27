@@ -520,7 +520,7 @@ impl Workspace {
             self.replace_diff_comments(Vec::new(), cx);
             self.start_pending_with_profile(new, profile, submitted.as_ref(), window, cx);
         }
-        self.upload_view();
+        self.upload_view(cx);
         self.composer.edit(cx, |composer, _| composer.note = None);
         self.composer
             .text
@@ -1930,6 +1930,7 @@ impl Workspace {
         let Some(runs) = self.runs(&thread) else {
             return;
         };
+        let from = self.session_home(&thread, cx);
         let rewind = runs.call("wb_rewind_message", serde_json::json!({"threadId": thread, "seq": seq}));
         cx.spawn_in(window, async move |this, cx| {
             let rewind = rewind.await.unwrap_or_else(|_| Err("The rewind was cancelled.".into()));
@@ -1939,12 +1940,18 @@ impl Workspace {
                 Err(error) => Err(error),
             };
             let _ = this.update_in(cx, |this, window, cx| {
-                let View::Code(view) = &mut this.view else {
-                    return;
+                let view = match &mut this.view {
+                    View::Code(view) if view.id == thread => view,
+                    // The message is out of the log, and its session is not open: the new words wait for it.
+                    _ => {
+                        if let Err(error) = answer
+                            && rewound
+                        {
+                            this.put_back_elsewhere(&thread, from, text, draft, &error, window, cx);
+                        }
+                        return;
+                    }
                 };
-                if view.id != thread {
-                    return;
-                }
                 match answer {
                     Ok(_) => {
                         view.editing = None;
@@ -2167,11 +2174,8 @@ impl Workspace {
                 match answer {
                     Ok(restored) => {
                         view.restoring = None;
-                        // The confirmation named the new files that stay. Another one can have come since.
-                        if restored.stayed != asked.stayed
-                            && let Some(leaves) = restore_leaves(&restored)
-                        {
-                            this.show_notice(leaves, None, nexus_desktop_core::notice::NOTICE, cx);
+                        if let Some(news) = restore_news(&asked, &restored) {
+                            this.show_notice(news, None, nexus_desktop_core::notice::NOTICE, cx);
                         }
                         if let Some(prompt) = &prompt {
                             this.put_back(&prompt.text, window, cx);
@@ -3052,10 +3056,10 @@ mod jump_tests;
 
 #[cfg(test)]
 pub(super) use nexus_desktop_sessions::transcript_reading::{
-    AgentAt, MovedFrom, Receipt, older_blocks, place_in_focus, restore_question,
+    AgentAt, MovedFrom, Receipt, older_blocks, place_in_focus, restore_leaves, restore_question, restore_replaces,
 };
 pub(super) use nexus_desktop_sessions::transcript_reading::{
-    MovedOnCall, missing_session, moved_on, prompt_after, receipt_of, restore_leaves, run_offered,
+    MovedOnCall, missing_session, moved_on, prompt_after, receipt_of, restore_news, run_offered,
 };
 
 /// What a sleeping cloud session shows when Gateway holds none of its messages (cloud history off for the

@@ -294,6 +294,15 @@ impl Gateway {
             finished: false,
         }
     }
+    /// Whether requests stay unanswered: only a view test's Gateway ([`Gateway::for_view_test`]).
+    pub(super) fn offline(&self) -> bool {
+        #[cfg(any(test, feature = "test-support"))]
+        let offline = self.inner.offline.load(Ordering::SeqCst);
+        #[cfg(not(any(test, feature = "test-support")))]
+        let offline = false;
+        offline
+    }
+
     pub(super) fn request_result(
         &self,
         verb: Verb,
@@ -326,11 +335,7 @@ impl Gateway {
         let mut call = self.prepare(verb, path, body);
         call.key = key.filter(|_| verb != Verb::Get);
         call.if_match = if_match.filter(|_| call.key.is_some());
-        #[cfg(any(test, feature = "test-support"))]
-        let offline = self.inner.offline.load(Ordering::SeqCst);
-        #[cfg(not(any(test, feature = "test-support")))]
-        let offline = false;
-        let first = (!offline).then(|| self.inner.runtime.spawn_boxed(call.clone().execute()));
+        let first = (!self.offline()).then(|| self.inner.runtime.spawn_boxed(call.clone().execute()));
         let runtime = self.inner.runtime.clone();
         async move {
             let Some(mut task) = first else {

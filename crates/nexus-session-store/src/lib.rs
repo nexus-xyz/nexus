@@ -15,6 +15,7 @@ mod partials;
 mod turns;
 
 use nexus_protocol::error::ErrorObject;
+use nexus_protocol::first_message::FirstMessage;
 use nexus_protocol::requests::{SessionAction, SessionRequest};
 use nexus_protocol::session::{EventBody, QueuedMessage, SessionLive, SessionPush, StoredEvent};
 use nexus_protocol::turn_events;
@@ -62,6 +63,7 @@ pub struct SessionStore {
     queue: Option<Vec<QueuedMessage>>,
     requests: Option<Vec<SessionRequest>>,
     actions: Vec<SessionAction>,
+    first_message: Option<FirstMessage>,
     phase: Phase,
 }
 
@@ -77,6 +79,7 @@ impl SessionStore {
             queue: None,
             requests: None,
             actions: Vec::new(),
+            first_message: None,
             phase: Phase::CatchingUp,
         }
     }
@@ -128,6 +131,11 @@ impl SessionStore {
     /// What the agent changed in the app that can still be undone, the oldest first. An undo is gone after its `until`.
     pub fn actions(&self) -> &[SessionAction] {
         &self.actions
+    }
+
+    /// The message that the session starts with, until its first event is here. None also when the server does not say.
+    pub fn first_message(&self) -> Option<&FirstMessage> {
+        self.first_message.as_ref().filter(|_| self.events.is_empty())
     }
 
     pub fn phase(&self) -> &Phase {
@@ -282,6 +290,7 @@ impl SessionStore {
         self.queue = live.queue;
         self.requests = live.requests;
         self.actions = live.actions.unwrap_or_default();
+        self.first_message = live.first_message.map(|first| *first);
         self.phase = Phase::Live;
         Applied::Changed
     }

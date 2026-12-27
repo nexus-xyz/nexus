@@ -129,6 +129,10 @@ tokio = { version = "=1.53.3", features = ["test-util"] }
 # settings (`pty.rs`) and directory-relative secret cleanup.
 nix = { version = "=0.31.3", default-features = false, features = ["signal", "hostname", "term", "user", "fs", "dir"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# Takes access lists off a clone that a cloud machine's setup user had (`setup_user`); nix has no call for them.
+rustix = { version = "=1.1.6", features = ["fs"] }
+
 [[test]]
 name = "it"
 path = "tests/it.rs"

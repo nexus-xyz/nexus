@@ -3,14 +3,20 @@
 
 use std::sync::Arc;
 
+use nexus_desktop_core::secrets::Vault;
 use nexus_protocol::envelope::Call;
-use nexus_protocol::hello::Limits;
+use nexus_protocol::hello::{Feature, Limits};
+use nexus_protocol::ops;
+use nexus_workbench::core_test::Facts;
 use nexus_workbench::mcp_servers::Handed;
+use nexus_workbench::session_choice::sign_in_identity;
 use serde_json::{Value, json};
 
 use super::calls::Client;
 use super::commands::Running;
 use crate::app_relay::{AppRelay, AppTools};
+use crate::kept_sign_in::KeptSignIn;
+use crate::own_account::Source as _;
 use crate::server::{Peer, Server, SignInBody, tests::local_service};
 
 fn client(server: &Arc<Server>, peer: Peer) -> Client {
@@ -105,4 +111,244 @@ async fn only_an_app_on_the_computer_says_that_the_person_picked_a_folder() {
         let trust = server.api.workbench().claude_trust(id).expect("its trust");
         assert_eq!(trust.trusted, trusted, "{folder:?}");
     }
+}
+
+/// The service of a computer that can keep its sign-in, and the store.
+fn keeps() -> (Arc<Server>, Arc<KeptSignIn>, tempfile::TempDir) {
+    let server = Arc::new(local_service(true));
+    let data = tempfile::tempdir().expect("a folder");
+    let store = Vault::Memory(Default::default());
+    let gateway = "https://gateway.invalid".to_owned();
+    let settings = data.path().join("settings.json");
+    let kept = Arc::new(KeptSignIn::new(store, data.path(), &settings, gateway.clone()));
+    let own = server.local.as_ref().expect("the service").own_account();
+    own.set_gateway(gateway);
+    own.set_kept(kept.clone());
+    (server, kept, data)
+}
+
+fn kept_sign_in(token: &str) -> Call {
+    let mut call = sign_in(token, "acme");
+    call.args.insert("keep".into(), true.into());
+    call
+}
+
+fn sign_out() -> Call {
+    serde_json::from_value(json!({"id": 1, "call": "signOutEngine", "args": {}})).expect("a call")
+}
+
+#[tokio::test]
+async fn an_app_asks_the_engine_to_keep_the_sign_in_and_signs_it_out() {
+    let (server, kept, _data) = keeps();
+    let host = server.local.clone().expect("the service");
+    let app = client(&server, Peer::Local);
+    assert_eq!(app.answer(sign_in("nxc_first", "acme")).await, Ok(Default::default()));
+    assert!(!kept.is_kept(), "nobody asked");
+    assert_eq!(app.answer(kept_sign_in("nxc_first")).await, Ok(Default::default()));
+    let saved = kept.saved().expect("the sign-in");
+    assert_eq!(
+        (saved.gateway.as_str(), saved.token.as_str()),
+        ("https://gateway.invalid", "nxc_first")
+    );
+
+    assert_eq!(app.answer(sign_out()).await, Ok(Default::default()));
+    assert!(!kept.is_kept() && host.client().is_none());
+    // An app can sign it in again.
+    assert_eq!(app.answer(sign_in("nxc_second", "acme")).await, Ok(Default::default()));
+    assert!(!kept.is_kept() && host.client().is_some());
+}
+
+#[tokio::test]
+async fn an_engine_that_was_started_with_a_gateway_takes_no_other() {
+    let (server, kept, _data) = keeps();
+    let host = server.local.clone().expect("the service");
+    let app = client(&server, Peer::Local);
+    assert_eq!(app.answer(kept_sign_in("nxc_first")).await, Ok(Default::default()));
+    let to = |gateway: &str| {
+        let mut call = kept_sign_in("nxc_second");
+        call.args.insert("gateway".into(), gateway.into());
+        call
+    };
+    for other in [
+        "https://other.invalid",
+        "http://gateway.invalid",
+        "https://gateway.invalid:8443",
+        "https://gateway.invalid.other.invalid",
+        "https://gateway.invalid@other.invalid",
+        "gateway.invalid",
+    ] {
+        let refused = app.answer(to(other)).await.expect_err(other);
+        assert_eq!(
+            (refused.code.as_str(), refused.param.as_deref()),
+            ("other_gateway", Some("gateway"))
+        );
+        let older = serde_json::from_value(json!({"gateway": other, "token": "nxc_second", "scope": "x|acme"}));
+        assert!(server.sign_in(&older.expect("a sign-in")).is_err(), "{other}");
+    }
+    assert_eq!(host.scope(), "https://gateway.invalid|acme");
+    assert_eq!(kept.saved().expect("the first").token.as_str(), "nxc_first");
+    assert_eq!(
+        app.answer(to("https://GATEWAY.invalid:443/")).await,
+        Ok(Default::default())
+    );
+}
+
+#[tokio::test]
+async fn a_sign_out_ends_the_account_at_once_also_when_the_kept_one_stays() {
+    let (server, _kept, data) = keeps();
+    let host = server.local.clone().expect("the service");
+    let app = client(&server, Peer::Local);
+    assert_eq!(app.answer(sign_in("nxc_first", "acme")).await, Ok(Default::default()));
+    // Nothing can read or replace it.
+    let file = crate::kept_sign_in::file(data.path(), &data.path().join("settings.json"));
+    std::fs::create_dir(file).expect("a folder in its place");
+    let error = app.answer(sign_out()).await.expect_err("it is said");
+    assert!(error.message.contains("signed you out now"), "{}", error.message);
+    assert!(host.client().is_none());
+}
+
+fn from(person: &str, token: &str, org: &str) -> Call {
+    let mut call = sign_in(token, org);
+    call.args.insert("person".into(), person.into());
+    call
+}
+
+/// What the engine compares before it stops the agents of an earlier sign-in.
+#[tokio::test]
+async fn the_engine_knows_a_person_only_for_the_sign_in_that_named_them() {
+    let (server, _kept, _data) = keeps();
+    let own = server.local.as_ref().expect("the service").own_account();
+    let app = client(&server, Peer::Local);
+    let known = |token: &str, person: &str| own.is_persons(&sign_in_identity(token), person);
+    assert_eq!(
+        app.answer(from("usr_1", "nxc_one", "acme")).await,
+        Ok(Default::default())
+    );
+    assert!(known("nxc_one", "usr_1") && !known("nxc_one", "usr_2") && !known("nxc_two", "usr_1"));
+    assert_eq!(
+        app.answer(from("usr_1", "nxc_two", "other")).await,
+        Ok(Default::default())
+    );
+    assert!(known("nxc_two", "usr_1") && !known("nxc_one", "usr_1"));
+}
+
+/// The person's other devices come through Gateway. An agent has no token of the engine.
+#[tokio::test]
+async fn no_other_device_keeps_or_ends_the_sign_in() {
+    let (server, kept, _data) = keeps();
+    let app = client(&server, Peer::Local);
+    assert_eq!(app.answer(kept_sign_in("nxc_first")).await, Ok(Default::default()));
+    let relayed = client(&server, Peer::Relayed);
+    for call in [kept_sign_in("nxc_theirs"), sign_out()] {
+        let refused = relayed.answer(call).await;
+        assert_eq!(
+            refused.map_err(|error| Value::from(error.code)),
+            Err("unknown_call".into())
+        );
+    }
+    assert_eq!(kept.saved().expect("the sign-in").token.as_str(), "nxc_first");
+    assert!(super::sign_in::offered(&server, Peer::Local));
+    assert!(!super::sign_in::offered(&server, Peer::Relayed));
+}
+
+/// Without `--settings` it has no store. The sign-in still works, and the app can say that it does not last.
+#[tokio::test]
+async fn an_engine_with_no_store_says_that_it_keeps_nothing() {
+    let server = Arc::new(local_service(true));
+    assert!(!super::sign_in::offered(&server, Peer::Local));
+    let app = client(&server, Peer::Local);
+    let answer = app.answer(kept_sign_in("nxc_first")).await.expect("signed in");
+    assert!(answer.contains_key("storeError"), "{answer:?}");
+    assert!(server.local.as_ref().expect("the service").client().is_some());
+}
+
+/// Two people of one organization on one computer: a connection that stays open shows each their own sessions, and says
+/// so while it does not know who is there.
+#[tokio::test(start_paused = true)]
+async fn each_person_sees_their_own_sessions() {
+    let server = Arc::new(local_service(true));
+    let features = super::server_hello(&server, Limits::default()).features;
+    assert!(features.contains(&Feature::SessionsByPerson));
+    let workbench = server.api.workbench().clone();
+    let app = Arc::new(client(&server, Peer::Local));
+    let ask = async |name: &str, args: Value| {
+        let call = serde_json::from_value(json!({"id": 1, "call": name, "args": args})).expect("a call");
+        let changes = ops::find(name).expect("in the table").info.changes_state;
+        let answer = if changes {
+            app.command(call).await
+        } else {
+            app.answer(call).await
+        };
+        answer
+            .map(|answer| json!(answer))
+            .map_err(|error| error.code.to_string())
+    };
+    // The ids, and whether the host says that it does not know whose they are.
+    let list = async || {
+        let answer = ask("listSessions", json!({})).await.expect("a list");
+        let ids: Vec<String> = answer["rows"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .map(|row| row["id"].as_str().expect("an id").into())
+            .collect();
+        (ids, answer["personUnknown"] == true)
+    };
+    let folder = tempfile::tempdir().expect("a folder");
+    let facts = |id: &str| Facts {
+        id: id.into(),
+        title: id.into(),
+        scope: "https://gateway.invalid|acme".into(),
+        parent: None,
+        created_at: 1,
+        updated_at: 1,
+        summary: serde_json::Map::new(),
+        folder: folder.path().into(),
+    };
+
+    assert_eq!(app.answer(sign_in("ada_1", "acme")).await, Ok(Default::default()));
+    assert_eq!(list().await, (vec![], true));
+    let _adas = workbench.play_session(&facts("adas"), &[]).expect("a session");
+    assert_eq!(list().await, (vec!["adas".into()], true), "this sign-in made it");
+    workbench.name_sign_in("ada_1", "Ada").expect("named");
+    assert_eq!(list().await, (vec!["adas".into()], false));
+
+    let (outbox, mut frames) = tokio::sync::mpsc::channel(8);
+    let watch = serde_json::from_value(json!({"id": 1, "call": "watchSessions", "args": {}})).expect("a call");
+    let watching = nexus_task::spawn(super::watch::run(app.clone(), watch, 1, outbox));
+    let mut pushed = async || {
+        let frame = json!(frames.recv().await.expect("a frame").frame);
+        let list = &frame["payload"];
+        let rows = list["rows"].as_array().map_or(0, Vec::len);
+        (rows, list["removed"].clone(), list["personUnknown"] == true)
+    };
+    pushed().await; // The answer.
+    assert_eq!(pushed().await, (1, json!([]), false));
+
+    assert_eq!(app.answer(sign_in("bea_1", "acme")).await, Ok(Default::default()));
+    assert_eq!(pushed().await, (0, json!(["adas"]), true));
+    assert_eq!(list().await, (vec![], true));
+    let there = json!({"session": "adas"});
+    assert_eq!(ask("getSession", there.clone()).await, Err("engine_signed_out".into()));
+    workbench.name_sign_in("bea_1", "Bea").expect("named");
+    assert_eq!(pushed().await, (0, json!([]), false));
+    assert_eq!(list().await, (vec![], false));
+    for (call, args) in [
+        ("getSession", there.clone()),
+        ("listSessionEvents", there.clone()),
+        (
+            "sendSessionMessage",
+            json!({"session": "adas", "text": "Go on", "idempotencyKey": "k1"}),
+        ),
+        ("deleteSession", json!({"session": "adas", "idempotencyKey": "k2"})),
+    ] {
+        assert_eq!(ask(call, args).await, Err("session_not_found".into()), "{call}");
+    }
+
+    // Another sign-in of Ada's.
+    assert_eq!(app.answer(sign_in("ada_2", "acme")).await, Ok(Default::default()));
+    workbench.name_sign_in("ada_2", "Ada").expect("named");
+    assert_eq!(list().await, (vec!["adas".into()], false));
+    assert!(ask("getSession", there).await.is_ok());
+    watching.abort();
 }

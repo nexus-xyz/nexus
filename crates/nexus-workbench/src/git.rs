@@ -13,8 +13,9 @@ use std::time::{Duration, Instant};
 
 pub mod editor;
 mod force_remove;
+mod start_again;
 
-pub(crate) use force_remove::force_drop_worktree;
+pub(crate) use force_remove::{force_drop_worktree, own_linked_worktree};
 
 /// The checked-out branch of the repository at `path` (a worktree too), or None for a detached HEAD or no repository.
 pub fn branch(path: &Path) -> Option<String> {
@@ -69,7 +70,7 @@ pub fn in_repo(dir: &Path) -> bool {
 }
 
 /// The index of the repository `dir` is in, a folder deeper in it too.
-fn index_of(dir: &Path) -> Option<PathBuf> {
+pub(crate) fn index_of(dir: &Path) -> Option<PathBuf> {
     let path = PathBuf::from(git(dir, &["rev-parse", "--git-path", "index"]).ok()?);
     Some(if path.is_absolute() { path } else { dir.join(path) })
 }
@@ -106,6 +107,25 @@ const MAX_REMOTES: usize = 16;
 /// (`https://user:token@…`) are taken out: the list goes to the webview. Includes and `insteadOf` are not followed.
 pub fn remotes(path: &Path) -> Vec<String> {
     config_text(path).map(|config| remotes_in(&config)).unwrap_or_default()
+}
+
+/// The name and URL of each remote of the repository that `dir` is in, `origin` first. Unlike [`remotes`] this asks git,
+/// so it takes a folder deeper in the repository too, and follows the config's includes.
+pub fn named_remotes(dir: &Path) -> Vec<(String, String)> {
+    let listed = git(dir, &["config", "--get-regexp", r"^remote\..*\.url$"]).unwrap_or_default();
+    let mut found: Vec<(String, String)> = Vec::new();
+    for line in listed.lines() {
+        let Some((key, url)) = line.split_once(' ') else {
+            continue;
+        };
+        let name = key.strip_prefix("remote.").and_then(|key| key.strip_suffix(".url"));
+        if let Some(name) = name.filter(|name| found.iter().all(|(other, _)| other != name)) {
+            found.push((name.to_owned(), without_credentials(url)));
+        }
+    }
+    found.sort_by_key(|(name, _)| name != "origin");
+    found.truncate(MAX_REMOTES);
+    found
 }
 
 /// Git's own folder of the repository or worktree at `path`, then the one that all its worktrees share: the same one in
@@ -314,7 +334,7 @@ pub fn default_base(repo: &Path) -> Option<String> {
 
 /// Whether `base` is a full commit id rather than a branch: a pull request can't target it, so it is not recorded as
 /// the branch's `gh-merge-base`.
-fn is_commit_id(base: &str) -> bool {
+pub(crate) fn is_commit_id(base: &str) -> bool {
     base.len() >= 40 && base.chars().all(|c| c.is_ascii_hexdigit())
 }
 
@@ -442,7 +462,53 @@ pub fn add_worktree(repo: &Path, dir: &Path, branch: &str, base: &str) -> Result
     add_worktree_within(repo, dir, branch, base, FETCH_SILENCE)
 }
 
+/// [`add_worktree`] for the new session `session`, in a free folder under `parent`. Returns the folder and the branch: an
+/// earlier start of the session that stopped halfway can still have `branch` ([`start_again`]).
+pub fn add_session_worktree(
+    repo: &Path,
+    parent: &Path,
+    branch: &str,
+    base: &str,
+    session: &str,
+) -> Result<(PathBuf, String), String> {
+    let merge_base = ready_base(repo, branch, base, FETCH_SILENCE)?;
+    std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    changing_worktrees(repo, || {
+        let branch = start_again::make_branch(repo, branch, base, session)?;
+        let name = branch.replace('/', "-");
+        let dir = (1..)
+            .map(|n| parent.join(if n == 1 { name.clone() } else { format!("{name}-{n}") }))
+            .find(|path| !path.exists())
+            .unwrap_or_else(|| parent.join(&name));
+        worktree_add(repo, &["worktree", "add", "--", &dir.to_string_lossy(), &branch])?;
+        record_merge_base(repo, &branch, merge_base);
+        Ok((dir, branch))
+    })
+}
+
 fn add_worktree_within(repo: &Path, dir: &Path, branch: &str, base: &str, silence: Duration) -> Result<(), String> {
+    let merge_base = ready_base(repo, branch, base, silence)?;
+    if let Some(parent) = dir.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    changing_worktrees(repo, || {
+        worktree_add(
+            repo,
+            &["worktree", "add", "-b", branch, "--", &dir.to_string_lossy(), base],
+        )?;
+        record_merge_base(repo, branch, merge_base);
+        Ok(())
+    })
+}
+
+fn record_merge_base(repo: &Path, branch: &str, merge_base: &str) {
+    if !is_commit_id(merge_base) {
+        let _ = git(repo, &["config", &format!("branch.{branch}.gh-merge-base"), merge_base]);
+    }
+}
+
+/// Checks the names, and fetches a remote `base`. Returns the base's name on its remote.
+fn ready_base<'a>(repo: &Path, branch: &str, base: &'a str, silence: Duration) -> Result<&'a str, String> {
     check_ref_arg("branch name", branch)?;
     git(repo, &["check-ref-format", "--branch", branch])
         .map_err(|_| format!("{branch} is not a valid branch name."))?;
@@ -458,19 +524,7 @@ fn add_worktree_within(repo: &Path, dir: &Path, branch: &str, base: &str, silenc
         _ => base,
     };
     has_commits(repo, base)?;
-    if let Some(parent) = dir.parent() {
-        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    }
-    changing_worktrees(repo, || {
-        worktree_add(
-            repo,
-            &["worktree", "add", "-b", branch, "--", &dir.to_string_lossy(), base],
-        )?;
-        if !is_commit_id(merge_base) {
-            let _ = git(repo, &["config", &format!("branch.{branch}.gh-merge-base"), merge_base]);
-        }
-        Ok(())
-    })
+    Ok(merge_base)
 }
 
 /// `git fetch <remote> <name>` in `repo`. A fetch that fails (offline, say) is no error: the copy already here is
@@ -928,7 +982,7 @@ pub fn remove_worktree_beyond(repo: &Path, dir: &Path, pushed: Option<&str>) -> 
 /// The person's confirmed delete uses [`force_drop_worktree`] instead.
 pub fn drop_worktree(repo: &Path, dir: &Path) -> Result<(), String> {
     if !dir.exists() {
-        return changing_worktrees(repo, || git(repo, &["worktree", "prune"])).map(drop);
+        return changing_worktrees(repo, || force_remove::forget(repo, dir));
     }
     let path = dir.to_string_lossy();
     let mut args = vec!["worktree", "remove", path.as_ref()];
@@ -1197,15 +1251,19 @@ pub(crate) struct RevertStep {
 }
 
 impl RevertStep {
+    /// The snapshot of now does not have it: it is gone, or git ignores it, or it is too big.
+    pub fn is_missing(&self) -> bool {
+        self.now.starts_with("000000")
+    }
+
     /// Not a link, and not a repository inside the folder.
     pub fn is_plain_file(&self) -> bool {
         self.now.starts_with("100")
     }
 }
 
-/// What putting `dir`'s files back as they are in the checkpoint `target` would change.
-pub(crate) fn revert_steps(dir: &Path, target: &str) -> Result<Vec<RevertStep>, String> {
-    let now = snapshot(dir)?;
+/// What putting `dir`'s files back as they are in the checkpoint `target` would change. `now`: their [`snapshot`].
+pub(crate) fn revert_steps(dir: &Path, now: &str, target: &str) -> Result<Vec<RevertStep>, String> {
     let listed = git(
         dir,
         &[
@@ -1215,7 +1273,7 @@ pub(crate) fn revert_steps(dir: &Path, target: &str) -> Result<Vec<RevertStep>, 
             "--no-renames",
             "--relative",
             "-z",
-            &now,
+            now,
             target,
             "--",
         ],
@@ -1291,7 +1349,7 @@ pub(crate) fn restore_from<'a>(dir: &Path, target: &str, paths: impl Iterator<It
 /// are written from it, files it lacks are deleted. The index, HEAD and branches are left alone, so what the agent
 /// committed since stays committed and shows as a change. Returns how many files changed.
 pub fn revert_files(dir: &Path, target: &str) -> Result<usize, String> {
-    let steps = revert_steps(dir, target)?;
+    let steps = revert_steps(dir, &snapshot(dir)?, target)?;
     take_steps(dir, target, &steps)?;
     Ok(steps.len())
 }
@@ -1320,7 +1378,7 @@ pub(crate) fn take_steps(dir: &Path, target: &str, steps: &[RevertStep]) -> Resu
 
 /// Copies the index at `from` to `to`, keeping its modified time: git trusts an entry's stat only when the file is
 /// older than the index, so a fresh time would hide an edit made in the same tick as the last `add`.
-fn seed_index(from: &Path, to: &Path) -> bool {
+pub(crate) fn seed_index(from: &Path, to: &Path) -> bool {
     let copied = (|| -> std::io::Result<()> {
         let modified = std::fs::metadata(from)?.modified()?;
         std::fs::copy(from, to)?;
@@ -1423,7 +1481,7 @@ pub fn cut_at(text: &mut String, max: usize) -> bool {
 /// header is not a line a parser can read, and a `--- ` header without its `+++ ` line is not either, so that goes
 /// too (a removed line that reads `--- ` goes with it: one more line of a hunk already cut). A first line longer than
 /// `max` is cut on a character instead.
-fn cut_patch(text: &mut String, max: usize) -> bool {
+pub(crate) fn cut_patch(text: &mut String, max: usize) -> bool {
     if !cut_at(text, max) {
         return false;
     }
@@ -1522,10 +1580,19 @@ pub const NO_IDENTITY: &str = "Git needs your name and email before it can commi
 /// `marked`: the commit names Nexus as a co-author, as a session's own commits do ([`crate::Host::marks_commits`]).
 /// With no name or email for git, it stages nothing and fails with [`NO_IDENTITY`].
 pub fn commit_all(dir: &Path, message: &str, marked: bool) -> Result<bool, String> {
+    with_trailer(marked, |env| commit_all_with(dir, message, env))
+}
+
+/// [`commit_all`], for only `files` ([`crate::commit_files`]).
+pub fn commit_some(dir: &Path, message: &str, files: &[String], marked: bool) -> Result<(), String> {
+    with_trailer(marked, |env| crate::commit_files::commit(dir, message, files, env)).map_err(plain_identity)
+}
+
+fn with_trailer<T>(marked: bool, commit: impl FnOnce(&[(&str, &str)]) -> T) -> T {
     use nexus_client::commit_trailer::{Surface, VARIABLE, parameters};
     let trailer = marked.then(|| parameters(std::env::var(VARIABLE).ok().as_deref(), Surface::Desktop));
     let env: Vec<(&str, &str)> = trailer.iter().map(|trailer| (VARIABLE, trailer.as_str())).collect();
-    commit_all_with(dir, message, &env)
+    commit(&env)
 }
 
 fn commit_all_with(dir: &Path, message: &str, env: &[(&str, &str)]) -> Result<bool, String> {
@@ -1536,22 +1603,40 @@ fn commit_all_with(dir: &Path, message: &str, env: &[(&str, &str)]) -> Result<bo
         return Err(NO_IDENTITY.to_string());
     }
     git(dir, &["add", "--all"])?;
-    git_with(dir, &["commit", "--quiet", "-m", message], env).map_err(|error| {
-        if is_identity_error(&error) {
-            NO_IDENTITY.to_string()
-        } else {
-            error
-        }
-    })?;
+    git_with(dir, &["commit", "--quiet", "-m", message], env).map_err(plain_identity)?;
     Ok(true)
+}
+
+fn plain_identity(error: String) -> String {
+    match is_identity_error(&error) {
+        true => NO_IDENTITY.to_string(),
+        false => error,
+    }
 }
 
 /// Whether git in `dir` knows who commits. `git var` fails exactly as `git commit` would: no name or email set, and
 /// none git can work out (or `user.useConfigOnly`). Read in `dir`, so a repository's own identity counts.
-fn knows_identity(dir: &Path, env: &[(&str, &str)]) -> bool {
+pub(crate) fn knows_identity(dir: &Path, env: &[(&str, &str)]) -> bool {
     ["GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"]
         .iter()
         .all(|var| git_with(dir, &["var", var], env).is_ok())
+}
+
+/// The name and email a commit in `dir` has: the repository's own, else the computer's. None: git refuses to commit.
+pub(crate) fn identity_with(dir: &Path, env: &[(&str, &str)]) -> Option<(String, String)> {
+    // `Ada Lovelace <ada@example.com> 1700000000 +0000`
+    let line = git_with(dir, &["var", "GIT_AUTHOR_IDENT"], env).ok()?;
+    let (name, rest) = line.rsplit_once('<')?;
+    let (email, _) = rest.split_once('>')?;
+    Some((name.trim().to_owned(), email.to_owned()))
+}
+
+/// Makes a repository of the folder `dir`, with the first branch that the person's git gives one.
+pub fn init(dir: &Path) -> Result<(), String> {
+    if in_repo(dir) {
+        return Err("The folder is in a git repository already.".into());
+    }
+    git(dir, &["init", "--quiet"]).map(drop)
 }
 
 /// git's own words for a missing identity (English), should a commit refuse after [`knows_identity`] passed.
@@ -1572,7 +1657,7 @@ pub fn set_identity(name: &str, email: &str) -> Result<(), String> {
     set_identity_with(name, email, &[])
 }
 
-fn set_identity_with(name: &str, email: &str, env: &[(&str, &str)]) -> Result<(), String> {
+pub(crate) fn set_identity_with(name: &str, email: &str, env: &[(&str, &str)]) -> Result<(), String> {
     let (name, email) = (name.trim(), email.trim());
     if name.is_empty() || name.contains(['\n', '\r']) {
         return Err("Enter your name.".into());
@@ -1901,7 +1986,7 @@ pub(crate) fn output_ending_all_until_silent(
 /// [`output_within`], with `input` written to the command's input (on a thread of its own, so a command that writes
 /// before it reads cannot stall on a full pipe). It runs the checkpoint's git listings, so each output is kept to
 /// [`GIT_LISTING_CAP`].
-fn output_within_input(
+pub(crate) fn output_within_input(
     command: std::process::Command,
     input: Option<Vec<u8>>,
     limit: Duration,
@@ -2746,6 +2831,7 @@ mod tests {
     fn a_saved_identity_lets_the_next_commit_through() {
         let (root, repo) = empty_repo("set-identity");
         let env = no_identity_env(&root);
+        assert_eq!(identity_with(&repo, &pairs(&env)), None);
         std::fs::write(repo.join("a.txt"), "a").unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(
             set_identity_with(" ", "a@b.c", &pairs(&env)).err().as_deref(),
@@ -2757,6 +2843,10 @@ mod tests {
         assert!(
             saved.contains("Ada Lovelace") && saved.contains("ada@example.com"),
             "{saved}"
+        );
+        assert_eq!(
+            identity_with(&repo, &pairs(&env)),
+            Some(("Ada Lovelace".into(), "ada@example.com".into()))
         );
         assert_eq!(commit_all_with(&repo, "add a", &pairs(&env)), Ok(true));
         let author = git(&repo, &["log", "-1", "--format=%an <%ae>"]).unwrap_or_default();
@@ -3320,7 +3410,8 @@ esac"#
             git(&clone, args).unwrap_or_else(|e| panic!("{e}"));
         }
 
-        let steps = revert_steps(&root, target).unwrap_or_else(|e| panic!("{e}"));
+        let now = snapshot(&root).unwrap_or_else(|e| panic!("{e}"));
+        let steps = revert_steps(&root, &now, target).unwrap_or_else(|e| panic!("{e}"));
         let mut plan: Vec<_> = steps.into_iter().map(|step| (step.path, step.kept)).collect();
         plan.sort();
         let expected: Vec<(String, bool)> = vec![
@@ -3341,7 +3432,8 @@ esac"#
         // Ignored files are not the session's to revert; the person's staging stays as it was.
         assert_eq!(read("secret").as_deref(), Some("token\n"));
         assert_eq!(run(&["diff", "--cached", "--name-only"]), "a.txt");
-        assert!(revert_steps(&root, target).unwrap_or_else(|e| panic!("{e}")).is_empty());
+        let now = snapshot(&root).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(revert_steps(&root, &now, target), Ok(vec![]));
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -3372,7 +3464,8 @@ esac"#
         write("out/target/debug/next.o", "object\n");
         std::fs::write(root.join("big.bin"), "small\n").unwrap_or_else(|e| panic!("{e}"));
         write("made.txt", "new\n");
-        let steps = revert_steps(&root, target).unwrap_or_else(|e| panic!("{e}"));
+        let now = snapshot(&root).unwrap_or_else(|e| panic!("{e}"));
+        let steps = revert_steps(&root, &now, target).unwrap_or_else(|e| panic!("{e}"));
         let mut plan: Vec<_> = steps.into_iter().map(|step| (step.path, step.kept)).collect();
         plan.sort();
         assert_eq!(plan, [("made.txt".to_string(), false)]);

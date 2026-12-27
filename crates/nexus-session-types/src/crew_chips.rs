@@ -293,7 +293,7 @@ pub fn archive_tree_note(running: usize, cloud: bool) -> Option<String> {
         parts.push(format!("With subsessions stops the {running} still running first."));
     }
     if cloud {
-        parts.push("Cloud sessions are deleted with their machines.".to_string());
+        parts.push("Cloud sessions lose their machine and their conversation.".to_string());
     }
     (!parts.is_empty()).then(|| parts.join(" "))
 }

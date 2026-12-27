@@ -1127,7 +1127,7 @@ impl Gateway {
     /// The start-readiness spend check has its own deadline, below the client's general request timeout.
     pub fn start_budget_snapshot(&self) -> impl std::future::Future<Output = Result<Value, String>> + 'static {
         let client = self.client();
-        let task = self.inner.runtime.spawn_boxed(async move {
+        let check = async move {
             tokio::time::timeout(
                 std::time::Duration::from_secs(25),
                 client.get(nexus_client::spend::SPEND),
@@ -1135,8 +1135,14 @@ impl Gateway {
             .await
             .map_err(|_| "The budget check timed out.".to_string())?
             .map_err(|error| error.to_string())
-        });
-        async move { task.await.map_err(|error| error.to_string())? }
+        };
+        let task = (!self.offline()).then(|| self.inner.runtime.spawn_boxed(check));
+        async move {
+            let Some(task) = task else {
+                return std::future::pending().await;
+            };
+            task.await.map_err(|error| error.to_string())?
+        }
     }
 
     /// Always fresh. Presence must not read an online snapshot from a warm cache.
@@ -1147,7 +1153,7 @@ impl Gateway {
         body: Option<Value>,
     ) -> impl std::future::Future<Output = nexus_client::Result<Value>> + 'static {
         let client = self.client();
-        let task = self.inner.runtime.spawn_boxed(async move {
+        let call = async move {
             let body = body.unwrap_or_else(|| json!({}));
             match verb {
                 Verb::Get => client.get(&path).await,
@@ -1156,8 +1162,12 @@ impl Gateway {
                 Verb::Patch => client.patch(&path, body).await,
                 Verb::Delete => client.delete(&path).await,
             }
-        });
+        };
+        let task = (!self.offline()).then(|| self.inner.runtime.spawn_boxed(call));
         async move {
+            let Some(task) = task else {
+                return std::future::pending().await;
+            };
             task.await
                 .map_err(|error| nexus_client::Error::from(nexus_client::error::Transport::Other(error.to_string())))?
         }
@@ -1580,6 +1590,15 @@ impl Gateway {
     /// A fingerprint of the signed-in credential (`nexus_desktop_core::secrets::marker`): tells two sign-ins apart,
     /// reveals nothing usable. `None` while signed out or when a pinned execution side was revoked.
     pub fn marker(&self) -> Option<String> {
+        self.of_the_key(nexus_desktop_core::secrets::marker)
+    }
+
+    /// The fingerprint that the session engine knows the credential by, as [`Self::marker`].
+    pub fn signed_in_as(&self) -> Option<String> {
+        self.of_the_key(nexus_desktop_core::secrets::sign_in)
+    }
+
+    fn of_the_key(&self, fingerprint: impl FnOnce(&str) -> String) -> Option<String> {
         let client = self.inner.client.lock().expect("client lock");
         if self
             .side
@@ -1588,11 +1607,7 @@ impl Gateway {
         {
             return None;
         }
-        client
-            .options()
-            .api_key
-            .as_deref()
-            .map(nexus_desktop_core::secrets::marker)
+        client.options().api_key.as_deref().map(fingerprint)
     }
 
     fn frozen_session_artifacts(&self) -> FrozenSessionArtifacts {

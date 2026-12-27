@@ -1248,8 +1248,11 @@ export type WbEvent =
    * changed. The turns between it and this event are reverted: the agent no longer has them, and they can't be reverted to.
    */
   | { kind: "revert"; turn: number; files: number }
-  /** Start again before this user message, preserving the files and the dimmed history. */
-  | { kind: "rewind"; before: number }
+  /**
+   * Start again before this user message, preserving the dimmed history. `files`: how many went back too, as they were
+   * when the last turn before that message ended. Absent: they stayed as they were.
+   */
+  | { kind: "rewind"; before: number; files?: number }
   /**
    * Something the app says about the session ("Stopped when Nexus quit", "Agent stopped after 30 idle minutes").
    * `noticeKind` says what it means: decide by it, never by `text`, which may change. Absent: it only says something,
@@ -1263,13 +1266,15 @@ export type WbEvent =
   | ({ kind: "receipt" } & Receipt)
   /** The session's mode changed; it applies to this session alone. Label `mode` in your own words, or show `text`. */
   | { kind: "modeChanged"; agent: Agent; mode: PermissionMode; text: string }
-  | { kind: "error"; text: string; detail: string | null };
+  /** `code` says why, as a stable word: `agent_sandbox_unavailable`. Absent: `text` says it all. */
+  | { kind: "error"; text: string; detail: string | null; code?: string };
 
 /**
  * What a `notice` means. A reader skips a `type` it does not know, and shows the notice's `text`.
  * - `cut`: a stop of the host cut the turn: it died (`closed`), the app quit (`quit`), or the machine shut down.
  * - `resumed`: Nexus resumed the turn by itself, after a restart of Nexus or of the machine, or after a crash.
  * - `agentRestarted`, `backgroundEnded`: the agent's process ended, and its background work with it.
+ * - `signedOut`: the account the agent ran on was signed out. Only the person makes the session go on.
  * - `claudeSandboxDisabled`: Desktop applies its own sandbox to Claude Code.
  * - `moved`: the session moved into a new worktree. `spendStop`: the crew spend cap stopped an automatic turn.
  * - `compacted`: the agent compacted its conversation. `omitted`: Gateway's history did not keep this event.
@@ -1282,6 +1287,7 @@ export type NoticeKind =
   | { type: "cut"; by: "closed" | "quit" | "machineStop" }
   | { type: "resumed"; after: "restart" | "machineRestart" | "crash" }
   | { type: "agentRestarted" }
+  | { type: "signedOut" }
   | { type: "backgroundEnded" }
   | { type: "claudeSandboxDisabled" }
   | { type: "moved" }
@@ -1643,6 +1649,13 @@ export interface Commands {
       worktree: { branch: string | null; base: string | null; review?: number; branchPrefix?: string } | null;
       /** Whether its agent may start subsessions; absent: the computer's switch, on by default. */
       orchestration?: boolean;
+      /**
+       * `"gateway"`: a bot's conversation that only Gateway's own stream changes. Needs `requestId`; other streams are
+       * refused with `gateway_owned:`. Absent: an ordinary session.
+       */
+      owner?: string;
+      /** With `owner`: the first message's id, carried as `inputId` on its `user` row and turn. */
+      messageId?: string;
       /** The session's unique name (ThreadSummary.name); absent or null: none. Refused when invalid or taken. */
       name?: string | null;
     };
@@ -1707,16 +1720,20 @@ export interface Commands {
    * Commits what changed (as `title`), pushes the branch, and opens its pull request with the GitHub CLI against the
    * worktree's base, or finds the open one (the push updated it). Fails while the agent is in a turn.
    */
-  wb_pull_request: { args: { threadId: string; title: string; body: string }; result: ThreadSummary };
+  wb_pull_request: { args: { threadId: string; title: string; body: string; files?: string[] | null }; result: ThreadSummary };
   /** `repo` (in every git command here): a repository inside the session's folder, by the name `GitState.repos` gave. */
   wb_git_state: { args: { threadId: string; repo?: string }; result: GitState };
-  /** Commits everything that changed as `message`, then pushes the branch when `push`; an empty message with `push` only pushes. Fails mid-turn. */
-  wb_commit: { args: { threadId: string; repo?: string; message: string; push: boolean }; result: GitState };
+  /**
+   * Commits everything that changed as `message`, then pushes the branch when `push`; an empty message with `push` only
+   * pushes. Fails mid-turn. `files` (here, in `wb_draft_context` and in `wb_pull_request`): only these, when the core's
+   * features have "commit-files"; an older core ignores it. For a pull request an empty list commits nothing.
+   */
+  wb_commit: { args: { threadId: string; repo?: string; message: string; push: boolean; files?: string[] | null }; result: GitState };
   /**
    * What "Write it" drafts from (`kind`): what isn't committed (a commit, in `repo` as `wb_commit` takes it), or the
    * session's worktree branch against its base (a pull request). Fails when there is nothing to describe.
    */
-  wb_draft_context: { args: { threadId: string; repo?: string; kind: DraftKind }; result: DraftContext };
+  wb_draft_context: { args: { threadId: string; repo?: string; kind: DraftKind; files?: string[] | null }; result: DraftContext };
   /**
    * The app's: one model call through Nexus Gateway with the person's token, drafting the text from `context`. `model`:
    * the session's on Gateway's route; null or `auto` lets Gateway pick (`nexus/auto`). Fails with Gateway's error.
@@ -1886,7 +1903,35 @@ export interface Commands {
    * waits for the turn instead, editable and cancellable, and its own turn starts (`turnStart`) when the one before
    * ends. If the agent stops before reaching it, a `notice` says so and the message has to be sent again.
    */
-  wb_send: { args: { threadId: string; text: string; images: WbImage[]; files?: SentFile[]; queued?: boolean }; result: null };
+  wb_send: {
+    args: {
+      threadId: string;
+      text: string;
+      images: WbImage[];
+      files?: SentFile[];
+      queued?: boolean;
+      /** The sender's id for this message: sent twice, it runs once. */
+      messageId?: string;
+      /** With `messageId`, in a session Gateway owns: its turn's token (`wb_turn_token`). */
+      turnToken?: string;
+    };
+    result: null;
+  };
+  /**
+   * What happened to the input Gateway sent with this message id, in a session Gateway owns. `unknown`: the core never
+   * logged it. With `cancelIfUnknown`, an unknown id is recorded as cancelled, so a later delivery of it is refused.
+   * A session Gateway does not own refuses the call.
+   */
+  wb_message_status: {
+    args: { threadId: string; messageId: string; cancelIfUnknown?: boolean };
+    result: {
+      state: "unknown" | "queued" | "accepted" | "ended" | "cancelled";
+      turnId?: string;
+      status?: string;
+      reason?: string;
+      cut?: boolean;
+    };
+  };
   /**
    * One piece (about 4 MB, `CHUNK_BYTES`) of a file attached in pieces. Pieces go in order, the first at `offset` 0. They are kept
    * in a temporary file; when all `size` bytes are there (and match `sha256`, the whole file's hash in hex, when given) the
@@ -1971,8 +2016,26 @@ export interface Commands {
    */
   wb_queue_hold: { args: { threadId: string; seq: number; on: boolean }; result: null };
   wb_queue_steer: { args: { threadId: string; seq: number }; result: null };
-  /** Stops the current turn; the agent keeps the conversation. */
-  wb_interrupt: { args: { threadId: string }; result: null };
+  /**
+   * Stops the current turn; the agent keeps the conversation. With `messageId`, in a session Gateway owns: stops that
+   * input's turn only, and sets no halt. `interrupted`: its turn ran and stops. `not_started`: it never began, and a
+   * later delivery of it is refused. `ended`: its turn had already ended.
+   */
+  wb_interrupt: {
+    args: { threadId: string; messageId?: string };
+    result: null | { result: "interrupted" | "not_started" | "ended" };
+  };
+  /**
+   * Closes a session Gateway owns for good: every later send, its resume included, is refused with `fenced:`, its
+   * waiting inputs are cancelled, and its running turn stops. Fencing again changes nothing more.
+   */
+  wb_thread_fence: { args: { threadId: string }; result: null };
+  /**
+   * In a session Gateway owns: the token input `messageId`'s turn lends to its own tool calls' Gateway calls
+   * (`x-nexus-bot-turn`), in place of any it had: a renewal, the first input's after its create, or a resumed turn's.
+   * Kept in memory only. `wb_send`'s `turnToken` gives it with the input.
+   */
+  wb_turn_token: { args: { threadId: string; messageId: string; token: string }; result: null };
   /**
    * Stops one sub-agent or background command, when `ThreadSummary.capabilities.stop` lists its kind. Claude Code
    * also stops its foreground sub-agents and commands and lets its background sub-agents run on; Codex ends a child's
@@ -2016,6 +2079,18 @@ export interface Commands {
    * agent", which also puts a notice in the log; the next message's new process reads MCP servers and skills again.
    */
   wb_stop: { args: { threadId: string; restart?: boolean }; result: null };
+  /**
+   * The person picked another plan login for the session. Its agent keeps the login it started on, so it stops once it is
+   * between turns, never during one. `active`: the next message runs on the new login. Otherwise the agent is at work and
+   * stops when that ends. `waitsFor` says at what: after a `turn`, the messages behind it go to the new agent; during
+   * `work` in the background, messages still run on the old login. `now` ends each agent on this machine's login at once,
+   * with its turn and that work. With `old` too, only those still on a login from before the last change: that login is
+   * gone, and the session left it before. A machine that Nexus did not mark for a plan login refuses it.
+   */
+  wb_login_changed: {
+    args: { threadId: string; now?: boolean; old?: boolean };
+    result: { active: boolean; waitsFor: "turn" | "work" | null };
+  };
   /** Stop the old agent and keep this thread and its files while preparing an approved provider handoff. */
   wb_thread_switch_agent: {
     args: {

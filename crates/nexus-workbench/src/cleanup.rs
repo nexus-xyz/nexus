@@ -165,7 +165,7 @@ impl Workbench {
         self.archive_merged_subsessions().await;
         let mut lookups = 0;
         for thread in self.threads()? {
-            let Some(worktree) = thread.worktree.clone().filter(|worktree| !worktree.removed) else {
+            let Some(worktree) = thread.worktree.clone().filter(|worktree| worktree.is_own()) else {
                 continue;
             };
             let local = local_rule(rules, &thread, now);
@@ -202,6 +202,13 @@ impl Workbench {
                     report
                         .kept
                         .push(entry(rule, Some("It is its project's own folder.".into())));
+                }
+                continue;
+            }
+            if crate::workspace::borrower(self, &thread.id, &dir)?.is_some() {
+                if let Some(rule) = local {
+                    let why = "Another session works in it.".into();
+                    report.kept.push(entry(rule, Some(why)));
                 }
                 continue;
             }
@@ -293,12 +300,12 @@ fn worktree_folders(root: &Path) -> Vec<PathBuf> {
 }
 
 /// A path as compared: real when it exists.
-fn real(path: &Path) -> PathBuf {
+pub(crate) fn real(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// The repository whose worktree `dir` is: the folder holding its common git folder (`<repo>/.git`).
-fn repository_of(dir: &Path) -> Result<PathBuf> {
+pub(crate) fn repository_of(dir: &Path) -> Result<PathBuf> {
     let common = git::git(dir, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
     let common = PathBuf::from(common);
     match common.file_name() {
@@ -310,11 +317,12 @@ fn repository_of(dir: &Path) -> Result<PathBuf> {
 }
 
 impl Workbench {
-    /// This scope's sessions' worktrees, then the folders in the worktrees and reviews folders no session names.
+    /// This scope's sessions' own worktrees, then the folders in the worktrees and reviews folders no session names. A
+    /// borrowed one is neither: it is another app's.
     pub fn worktrees(&self) -> Result<Vec<Listed>> {
         let mut listed: Vec<Listed> = Vec::new();
         for thread in self.threads()? {
-            let Some(worktree) = thread.worktree.clone().filter(|worktree| !worktree.removed) else {
+            let Some(worktree) = thread.worktree.clone().filter(|worktree| worktree.is_own()) else {
                 continue;
             };
             let dir = Path::new(&worktree.path);

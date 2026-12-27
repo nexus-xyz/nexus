@@ -43,6 +43,12 @@ impl Workbench {
         registry.played = true;
     }
 
+    /// From now on commands start real processes again, for a test of what the computer tells of them.
+    pub fn start_commands(&self) {
+        let mut registry = self.inner.terminals.0.lock().unwrap_or_else(|p| p.into_inner());
+        registry.played = false;
+    }
+
     /// Command `id` of `session`, whose agent may run commands unasked. It runs, or it waits for the person.
     pub fn play_command(&self, session: &str, id: &str, command: Option<&str>, waits: bool, output: &str) {
         let auto = |record: &mut crate::store::ThreadRecord| record.summary.permission_mode = PermissionMode::Auto;

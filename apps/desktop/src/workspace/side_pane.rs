@@ -235,6 +235,7 @@ pub(crate) struct RetainedPrivateTerminals {
     parked_browsers: Vec<ParkedBrowser>,
     browser_source: Option<crate::side::browser::agent::LocalOrigin>,
     browser_authority: Option<crate::backend::ExecutionAuthority>,
+    browser_sign_in: Option<String>,
     home_browser: String,
     sets: HashMap<PathBuf, RetainedTerminalSet>,
     terminal_factory: TerminalSetFactory,
@@ -310,7 +311,10 @@ impl RetainedPrivateTerminals {
             return false;
         }
         match crate::code::CodeStore::open_in(&origin.data, origin.scope.clone()) {
-            Ok(Some(code)) => code.summary(&key.session).map_or(true, |summary| summary.is_some()),
+            Ok(Some(code)) => code
+                .seen_by(self.browser_sign_in.clone())
+                .summary(&key.session)
+                .map_or(true, |summary| summary.is_some()),
             _ => true,
         }
     }
@@ -838,6 +842,7 @@ impl Workspace {
             parked_browsers,
             browser_source,
             browser_authority: self.gateway_account_authority.clone(),
+            browser_sign_in: self.gateway.signed_in_as(),
             home_browser,
             sets,
             terminal_factory: self.side.terminal_factory,
@@ -1683,7 +1688,8 @@ impl Workspace {
             _ => None,
         };
         // A server's session commits there; this computer's need this build to run the sessions.
-        let can_commit = thread.as_deref().is_some_and(|thread| self.runs(thread).is_some());
+        let runs = thread.as_deref().and_then(|thread| self.runs(thread));
+        let can_commit = runs.is_some();
         // The place reads the store and the folder's git files: only for a tool made now, never on every frame. Where it
         // is (here or a server) was settled with the scope (`self.side.server`).
         if self.side.open && self.side.changes.is_none() {
@@ -1697,6 +1703,7 @@ impl Workspace {
             let reason = self.account_control_reason();
             changes.update(cx, |changes, cx| {
                 changes.set_can_commit(can_commit, cx);
+                changes.set_picks_files(runs.is_some_and(|runs| runs.picks_files()), cx);
                 changes.set_write_refusal(reason, cx);
             });
         }
@@ -1819,16 +1826,16 @@ impl Workspace {
         };
         match event {
             ChangesEvent::Fix(key, fix) => self.run_setup_fix(key.clone(), fix.clone(), window, cx),
-            ChangesEvent::Commit { message, repo } => {
+            ChangesEvent::Commit { message, repo, files } => {
                 let Some((thread, runs)) = thread.and_then(|thread| Some((thread.clone(), self.runs(&thread)?))) else {
                     return;
                 };
-                let answer = runs.commit(thread, repo.clone(), message.clone());
+                let answer = runs.commit(thread, repo.clone(), message.clone(), files.clone());
                 changes.update(cx, |changes, cx| changes.committed(answer, window, cx));
             }
-            ChangesEvent::WriteIt { repo } => {
-                let work = thread
-                    .and_then(|thread| self.write_draft(&thread, repo.clone(), nexus_workbench::draft::Kind::Commit));
+            ChangesEvent::WriteIt { repo, files } => {
+                let kind = nexus_workbench::draft::Kind::Commit;
+                let work = thread.and_then(|thread| self.write_draft(&thread, repo.clone(), kind, files.clone()));
                 changes.update(cx, |changes, cx| changes.drafted(work, window, cx));
             }
             ChangesEvent::Comment(comment) => {

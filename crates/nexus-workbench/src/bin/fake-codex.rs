@@ -10,6 +10,7 @@
 //! - `queue-probe`: completes tools until interrupted and reads steering input at the next tool boundary.
 //! - `crash`: exits with code 3 at once.
 //! - `model`: says the model it runs (`-c model=…`).
+//! - `whichlogin`: says the login it started on (`FAKE_LOGIN`).
 //! - `subagent`: spawns a sub-agent as Codex 0.164.0 reports one (`subAgentActivity`); its own thread answers. After
 //!   the turn's last call it reports a call's tokens of its own and ends, before the turn does.
 //!
@@ -25,6 +26,7 @@
 //! - `relay`: the turn runs until told to end, as a lead waiting on the app's tools does. Each time a file `relay`
 //!   appears in `$FAKE_CODEX_DIR`, it is taken, and its text comes back as a `nexus_app` `wait_sessions` call's
 //!   result (a failed call when it starts with `ERROR `); `END` ends the turn. An interrupt ends it too.
+//!   `OPEN <tool> <arguments>` starts a `nexus_app` call of `tool` with those JSON arguments and leaves it open.
 //!
 //! - `orchestrate`: as a lead given the app's `nexus_app` server (its `-c mcp_servers.nexus_app` override and
 //!   `NEXUS_APP_MCP_TOKEN`), calls it over HTTP within the turn: `initialize`, `tools/list`, `start_session` (a `codex`
@@ -46,16 +48,20 @@
 //! `thread/fork` starts `<thread id>-forked`, which goes on from where that thread was.
 //! `thread/revert` drops a turn and every later one, so the next turn is numbered after the ones kept.
 //!
+//! `FAKE_CODEX_THREAD_GATE`: the thread opens once this file is there.
+//!
 //! `FAKE_CODEX_LATE_TURN`: `turn/start` answers before the turn has an id, and `turn/started` names it a moment later,
 //! as older Codex releases do. It remembers how many turns each thread had in `$FAKE_CODEX_DIR/<thread id>`, so
 //! `thread/resume` can be checked.
 
-use std::io::{BufRead, Write};
+use std::io::Write;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+#[path = "fake/input.rs"]
+mod input;
 #[path = "fake/mcp.rs"]
 mod mcp;
 
@@ -216,17 +222,7 @@ fn main() {
     let late = std::env::var_os("FAKE_CODEX_LATE_TURN").is_some();
     let memory = std::env::var("FAKE_CODEX_DIR").ok().map(std::path::PathBuf::from);
 
-    let (tx, rx) = mpsc::channel::<Value>();
-    std::thread::spawn(move || {
-        for line in std::io::stdin().lock().lines() {
-            let Ok(line) = line else { break };
-            if let Ok(value) = serde_json::from_str::<Value>(&line)
-                && tx.send(value).is_err()
-            {
-                break;
-            }
-        }
-    });
+    let rx = input::lines();
 
     let mut thread = String::new();
     let mut count: u64 = 0;
@@ -402,6 +398,12 @@ fn main() {
                         .expect("developer instructions");
                     std::fs::write(capture, text).expect("capture prompt");
                 }
+                if let Some(gate) = std::env::var_os("FAKE_CODEX_THREAD_GATE").map(std::path::PathBuf::from) {
+                    let deadline = Instant::now() + Duration::from_secs(60);
+                    while !gate.exists() && Instant::now() < deadline {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                }
                 if let Some(ms) = std::env::var("FAKE_CODEX_THREAD_MS")
                     .ok()
                     .and_then(|ms| ms.parse().ok())
@@ -527,6 +529,10 @@ fn main() {
                 let mut reply = format!("Message {count} of this thread.");
                 if text.contains("model") {
                     reply.push_str(&format!(" Running {model}."));
+                }
+                if text.contains("whichlogin") {
+                    let login = std::env::var("FAKE_LOGIN").unwrap_or_default();
+                    reply.push_str(&format!(" Signed in as {login}."));
                 }
                 let mut interrupted = false;
                 if let Some(steer) = carried_steer.take() {
@@ -694,6 +700,18 @@ fn main() {
                         let _ = std::fs::remove_file(relay);
                         if body == "END" {
                             break;
+                        }
+                        // `OPEN <tool> <arguments>`: a `nexus_app` call that starts and stays open.
+                        if let Some(open) = body.strip_prefix("OPEN ") {
+                            let (tool, arguments) = open.split_once(' ').unwrap_or((open, "{}"));
+                            calls += 1;
+                            let arguments: Value = serde_json::from_str(arguments).unwrap_or_else(|_| json!({}));
+                            let item = json!({"type": "mcpToolCall", "id": format!("mcp-{count}-{calls}"),
+                                "server": "nexus_app", "tool": tool, "arguments": arguments, "status": "inProgress"});
+                            out(
+                                json!({"method": "item/started", "params": {"item": item, "threadId": thread, "turnId": turn}}),
+                            );
+                            continue;
                         }
                         if body == "USAGE" {
                             out(json!({"method": "thread/tokenUsage/updated", "params": {

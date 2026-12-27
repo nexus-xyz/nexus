@@ -68,7 +68,7 @@ pub(crate) async fn launch_saved_provider(
     check_owner: &(dyn Fn() -> Result<(), String> + Sync),
 ) -> Result<nexus_workbench::Launch, String> {
     let settings = nexus_desktop_core::provider_settings::read_for_launch().await?;
-    let Handed { servers, values, .. } = tools.map(|tools| lock(&tools.servers).clone()).unwrap_or_default();
+    let Handed { servers, values, .. } = tools.map(AppTools::servers).unwrap_or_default();
     let mut native = nexus_workbench::local_provider::NativeMcp::default();
     let mut request = request.clone();
     files.apply_local_mcp(request.agent, &mut request.args, &mut native)?;
@@ -424,6 +424,11 @@ impl AppRelay {
             }
             return relayed(message, Err("no Nexus app is connected to this machine".into()));
         }
+        // The agent starts only after its browser server answered. So the host answers what needs no browser, and an
+        // app that is connected but silent holds up a browser call alone, never the agent's start.
+        if input["tools"].is_null() && !browser_routing::server::is_call(message) {
+            return browser_routing::server::about(message, crate::VERSION);
+        }
         let wait = if memory {
             MEMORY_WAIT
         } else if input["tools"] == SECRET_TOOLS {
@@ -695,6 +700,8 @@ pub struct AppTools {
     servers: Mutex<Handed>,
     /// A server's or a cloud machine's saved copy of `servers` (`mcp-servers.json`); None on the app's service.
     saved_servers: Option<PathBuf>,
+    /// The app's service that keeps the list itself; None: an app hands it over.
+    own_servers: Option<Arc<crate::own_mcp::OwnServers>>,
 }
 
 /// What a run starts with: arguments to put before the agent's own, variables for its environment, and the enabled
@@ -722,6 +729,7 @@ impl AppTools {
             relay,
             servers: Mutex::default(),
             saved_servers: None,
+            own_servers: None,
         }
     }
 
@@ -763,11 +771,28 @@ impl AppTools {
     }
 
     pub(crate) fn opencode_allow_mcp_reads(&self) -> bool {
-        lock(&self.servers).opencode_allow_mcp_reads
+        match &self.own_servers {
+            Some(own) => own.opencode_allow_mcp_reads(),
+            None => lock(&self.servers).opencode_allow_mcp_reads,
+        }
+    }
+
+    /// The service keeps the list itself, so what an app hands it does not count.
+    pub(crate) fn with_own_servers(mut self, own: Option<Arc<crate::own_mcp::OwnServers>>) -> Self {
+        self.own_servers = own;
+        self
+    }
+
+    /// What a run that starts now gets.
+    fn servers(&self) -> Handed {
+        match &self.own_servers {
+            Some(own) => own.handed(),
+            None => lock(&self.servers).clone(),
+        }
     }
 
     pub(crate) fn configure_local(&self, launch: &mut nexus_workbench::Launch, agent: SessionAgent) {
-        let Handed { servers, values, .. } = lock(&self.servers).clone();
+        let Handed { servers, values, .. } = self.servers();
         mcp_servers::configure_local(
             launch,
             agent,
@@ -865,7 +890,7 @@ impl AppTools {
         let Some(relay) = self.relay.as_ref() else {
             let mut launched = Launched::default();
             if agent == SessionAgent::Codex {
-                launched.session = mcp_servers::SessionMcp::without_codex_relay(&lock(&self.servers).servers);
+                launched.session = mcp_servers::SessionMcp::without_codex_relay(&self.servers().servers);
             }
             return launched;
         };
@@ -877,7 +902,7 @@ impl AppTools {
             mut servers,
             mut values,
             ..
-        } = lock(&self.servers).clone();
+        } = self.servers();
         let program = self.program.to_string_lossy();
         let address = relay.address().to_string();
         let mut app_servers = mcp_servers::AppServers::default();
@@ -1094,14 +1119,18 @@ mod tests {
     async fn local_service_secret_files_require_a_relay_and_expire_without_a_window() {
         let tmp = tempfile::tempdir().expect("temp dir");
         let data = tmp.path();
-        let mode = crate::Mode::Local(crate::local::Options {
+        let mode = crate::Mode::Local(Box::new(crate::local::Options {
             data: data.into(),
             socket: data.join("socket"),
             worktrees: None,
             reviews: None,
             idle_exit: Duration::from_secs(60),
             app_program: Some("desktop".into()),
-        });
+            settings: None,
+            closed: Vec::new(),
+            secret_service: false,
+            gateway: None,
+        }));
         let mut features = vec![];
         let custom = data.join("custom-store");
         let stale = secret_files::write(&custom, "session", "old").expect("stale file");
@@ -1210,6 +1239,35 @@ mod tests {
         assert_eq!(answer["result"]["isError"], true);
         let text = answer["result"]["content"][0]["text"].as_str().unwrap_or_default();
         assert!(text.contains("no Nexus app is connected"), "{text}");
+    }
+
+    /// An agent asks its browser server these before it calls its model, and waits 30 s for a silent one. An app that
+    /// is connected and never answers must not cost the agent that time.
+    #[test]
+    fn a_silent_app_does_not_hold_up_an_agents_start() {
+        let hub = Hub::new();
+        let mut pushes = hub.subscribe();
+        let relay = AppRelay::bind(hub, signed_in("gw|acme", "me")).expect("bind");
+        let token = relay.grant("t1", "gw|acme", "ns_1", "me");
+        let ask = |message: Value| {
+            let request = json!({"token": token, "message": message});
+            let reply =
+                app_socket::relay(&relay.address(), &request, Duration::from_secs(5)).expect("an answer at once");
+            serde_json::from_str::<Value>(reply.trim()).expect("json")
+        };
+        let hello = ask(json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                               "params": {"protocolVersion": "2025-06-18"}}));
+        assert_eq!(hello["result"]["protocolVersion"], "2025-06-18");
+        // The bridge reads the next message only after this one's answer.
+        ask(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+        let tools = ask(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}));
+        assert!(
+            tools["result"]["tools"]
+                .as_array()
+                .is_some_and(|tools| !tools.is_empty()),
+            "{tools}"
+        );
+        assert!(pushes.try_recv().is_err(), "the app is asked only for browser calls");
     }
 
     /// A cloud session's note write with no app connected says at once that the note was not saved, and why.
@@ -1844,7 +1902,8 @@ mod tests {
         // A browser call names no tools: it goes to the app as one, and the app's answer comes back.
         let address = relay.address();
         let caller = std::thread::spawn(move || {
-            let request = json!({"token": credential, "message": {"jsonrpc": "2.0", "id": 9, "method": "tools/list"}});
+            let request = json!({"token": credential, "message": {"jsonrpc": "2.0", "id": 9, "method": "tools/call",
+                "params": {"name": "browser_tabs", "arguments": {}}}});
             let reply = app_socket::relay(&address, &request, REPLY_WAIT).expect("a reply");
             serde_json::from_str::<Value>(reply.trim()).expect("json")
         });
@@ -1864,9 +1923,9 @@ mod tests {
         assert!(call.input["tools"].is_null(), "{}", call.input);
         assert_eq!((call.grant.thread.as_str(), call.grant.run.as_str()), ("t1", "ns_1"));
         relay
-            .answered(&call.reply(json!({"jsonrpc": "2.0", "id": 9, "result": {"tools": []}})))
+            .answered(&call.reply(json!({"jsonrpc": "2.0", "id": 9, "result": {"content": []}})))
             .expect("answered");
-        assert_eq!(caller.join().expect("caller")["result"]["tools"], json!([]));
+        assert_eq!(caller.join().expect("caller")["result"]["content"], json!([]));
 
         // An older app cannot replace the browser server.
         tools.set_servers(handed(

@@ -313,6 +313,7 @@ async fn installs_reaches_and_updates_a_host_over_a_local_sshd() {
     let start = nexus_protocol::start::CreateSessionArgs {
         intent: serde_json::from_value(intent).expect("an intent"),
         account: None,
+        notes: None,
         idempotency_key: "sshd-1".into(),
     };
     let refused = engine.call::<nexus_protocol::ops::CreateSession>(&start).await;

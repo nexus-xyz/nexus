@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use crate::{Error, ExecOutput, Machine, Provider, Result, Size, Spec, SshAccess, State};
 use futures::future::BoxFuture;
+use nexus_client::bot_conversation as bc;
 use nexus_client::connectors::{self, Connection, Connections, GithubRepositories};
 use nexus_client::{Client, CoreError, Error as ClientError, Transport};
 use nexus_remote::relay::RelayLink;
@@ -23,7 +24,7 @@ use super::history::{HistoryPage, Page};
 use super::{CloudRepo, MACHINE_ONLY_FOR_A_SESSION, bot_plan};
 
 /// Gateway's machine (`{id, name, sessionId, title, provider, size, state, error, createdAt, sleepingSince, queuedUntil,
-/// stopReason, hostOnline}`).
+/// stopReason, hostOnline, managedBy}`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct GatewayMachine {
     pub id: String,
@@ -50,6 +51,9 @@ pub struct GatewayMachine {
     /// Whether its host's line to Gateway is up (the relay), so the app reaches it through Gateway.
     /// None from a Gateway that does not say (before the relay): the app reaches it over SSH at once.
     pub host_online: Option<bool>,
+    /// The bot it runs for (`managedBy`: `bot_conversation`, `bot_worker`); None for the person's own machine. The app
+    /// never connects to a bot's machine in the ordinary way (`managed.rs`).
+    pub managed_by: Option<String>,
 }
 
 /// Whether cloud machines can be used at all, as Gateway answered: the screens' `CloudAvailability`.
@@ -130,6 +134,17 @@ fn text(value: &Value, key: &str) -> Option<String> {
     value.get(key).and_then(Value::as_str).map(str::to_string)
 }
 
+/// Gateway's `managedBy`. Anything but absent, null, `false` or empty marks a bot's machine, so a value this app does
+/// not know yet still keeps the person's setup off it.
+fn managed_by(value: Option<&Value>) -> Option<String> {
+    match value? {
+        Value::Null | Value::Bool(false) => None,
+        Value::String(text) if text.trim().is_empty() => None,
+        Value::String(text) => Some(text.trim().to_string()),
+        _ => Some("unknown".into()),
+    }
+}
+
 impl GatewayMachine {
     pub fn from_json(value: &Value) -> Option<GatewayMachine> {
         let id = text(value, "id").filter(|id| valid_machine_id(id))?;
@@ -152,6 +167,7 @@ impl GatewayMachine {
             stop_reason: text(value, "stopReason").filter(|r| !r.is_empty()),
             // Present: a bool, and anything else counts as false.
             host_online: value.get("hostOnline").map(|online| online.as_bool().unwrap_or(false)),
+            managed_by: managed_by(value.get("managedBy")),
             id,
         })
     }
@@ -436,6 +452,44 @@ impl GatewayCloud {
         serde_json::from_value(answer)
             .map(Some)
             .map_err(|_| Error::Other("Nexus's answer about the bot run did not read.".into()))
+    }
+
+    /// What this computer must sign in for its owner's plan bots (`GET /v1/bots/plan/sign-ins`). The read also tells
+    /// Gateway this computer is here. None: this Gateway has no such route, so its plan bots still run per message.
+    pub(super) async fn plan_sign_ins(&self, computer: &str, claude: bool) -> Result<Option<bc::SignIns>> {
+        match self.client.get(&bc::sign_ins(computer, claude)).await.map_err(error) {
+            Ok(answer) => Ok(Some(bc::read_sign_ins(&answer))),
+            Err(Error::NotFound | Error::Api { status: 404 | 405, .. }) => Ok(None),
+            Err(other) => Err(other),
+        }
+    }
+
+    /// Reserves bot `bot`'s conversation machine for `body`'s account (`POST …/conversation/sign-in`).
+    pub(super) async fn bot_sign_in(&self, bot: &str, body: &bc::SignInRequest) -> Result<bc::SignInAnswer> {
+        let body = serde_json::to_value(body).map_err(|e| Error::Other(e.to_string()))?;
+        let answer = self.client.post(&bc::sign_in(bot), body).await.map_err(error)?;
+        bc::read_sign_in(&answer)
+            .ok_or_else(|| Error::Other("Nexus's answer about the bot's sign-in did not read.".into()))
+    }
+
+    /// Tells Gateway bot `bot`'s machine holds the sign-in now (`POST …/conversation/signed-in`).
+    pub(super) async fn bot_signed_in(&self, bot: &str, body: &bc::SignedIn) -> Result<()> {
+        let body = serde_json::to_value(body).map_err(|e| Error::Other(e.to_string()))?;
+        self.client
+            .post(&bc::signed_in(bot), body)
+            .await
+            .map_err(error)
+            .map(drop)
+    }
+
+    /// Tells Gateway plan worker `session` of bot `bot` holds the sign-in now (`POST …/workers/{cs}/signed-in`).
+    pub(super) async fn worker_signed_in(&self, bot: &str, session: &str, body: &bc::WorkerSignedIn) -> Result<()> {
+        let body = serde_json::to_value(body).map_err(|e| Error::Other(e.to_string()))?;
+        self.client
+            .post(&bc::worker_signed_in(bot, session), body)
+            .await
+            .map_err(error)
+            .map(drop)
     }
 
     pub async fn machine(&self, id: &str) -> Result<GatewayMachine> {

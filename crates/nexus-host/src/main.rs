@@ -55,8 +55,11 @@ const USAGE: &str = "Usage: nexus-host <command>
                            Git's credential helper for a cloud session's push: Gateway's
                            token for the repository git asks about, on standard output.
   local --data <dir> --socket <path> [--worktrees <dir>] [--reviews <dir>] [--idle-exit <secs>]
+        [--close <dir>]... [--secret-service]
                            The desktop app's own background service on this computer, in
                            the app's data folder (the app starts it; not for servers).
+                           With the agent sandbox on, agents cannot open a --close folder.
+                           --secret-service: a sign-in is in the Secret Service (Linux).
 
 NEXUS_HOST_DIR moves ~/.nexus/host.";
 
@@ -74,6 +77,10 @@ fn flag(args: &[String], name: &str) -> Option<String> {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let command = args.first().map(String::as_str).unwrap_or("");
+    // An agent in the sandbox starts through this binary on Windows.
+    if let Some(code) = nexus_host::agent_sandbox::launcher() {
+        std::process::exit(code);
+    }
     // A server's agents start this binary for the app's tools (`--mcp`, `--browser-mcp`, `--mcp-launch=`).
     if let Some(code) = nexus_host::mcp::serve(&args) {
         std::process::exit(code);
@@ -113,6 +120,12 @@ fn main() {
             let action = args.get(1).map(String::as_str).unwrap_or("");
             runtime.block_on(nexus_host::git_push::credential(&paths, action))
         }
+        // The host's own: Codex on the ChatGPT login of a cloud machine's session.
+        nexus_host::codex_login::COMMAND => match runtime.block_on(nexus_host::codex_login::command(&args[1..])) {
+            // Now, and not after the runtime ends: a read of standard input could hold it.
+            Ok(code) => std::process::exit(code),
+            Err(error) => fail(&error),
+        },
         "version" | "--version" | "-V" => {
             println!("nexus-host {VERSION}");
             Ok(())

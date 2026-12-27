@@ -1,22 +1,31 @@
 //! Commands beyond the shared scenarios: the queue, files and questions.
 
+use std::sync::Arc;
+
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use futures::FutureExt;
 use nexus_protocol::conformance::{AsyncTarget, Received};
+use nexus_protocol::ops::{self, Level};
+use nexus_workbench::core_test::Facts;
 use serde_json::{Value, json};
 
 use super::commands::{Lanes, Running};
-use super::conformance_tests::{Host, on_a_still_clock};
+use super::conformance_tests::{Host, SCOPE, on_a_still_clock};
 use super::watch_tests::{call, frame, host};
+use crate::app_relay::AppRelay;
 
-async fn command(host: &mut Host, name: &str, mut args: Value) -> Value {
+async fn command(host: &mut Host, name: &str, args: Value) -> Value {
+    call(host, name, keyed(args)).await
+}
+
+fn keyed(mut args: Value) -> Value {
     static KEYS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     args["idempotencyKey"] = KEYS
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         .to_string()
         .into();
-    call(host, name, args).await
+    args
 }
 
 /// The session's events after its first two, of one kind.
@@ -141,6 +150,26 @@ async fn queue(host: &mut Host) -> Value {
     }
 }
 
+/// Sends a message that waits: its turn, and the queue then. A message can wait for its agent to start, so the pushes do
+/// not wait for its answer: either comes first.
+async fn waits(host: &mut Host, text: &str) -> (Value, Value) {
+    let args = keyed(json!({"session": "a", "text": text}));
+    host.send(json!({"id": 1, "call": "sendSessionMessage", "args": args}))
+        .await;
+    let (mut turn, mut now) = (None, None);
+    while turn.is_none() || now.is_none() {
+        let mut next = frame(host).await;
+        if next["id"] == 1 {
+            turn = Some(next["ok"]["turn"].take());
+        } else if next["event"] == "sessionQueue" {
+            now = Some(next["payload"]["queue"].take());
+        } else {
+            assert_eq!(next["event"], "sessionEvents", "{next}");
+        }
+    }
+    turn.zip(now).expect("both came")
+}
+
 /// An app that starts again has the words of what waits. It gets the whole list after each change, and only then.
 #[test]
 fn an_app_gets_the_words_of_the_messages_that_wait() {
@@ -153,7 +182,10 @@ fn an_app_gets_the_words_of_the_messages_that_wait() {
         assert!(frame(&mut host).await["hello"].is_object());
         let watched = call(&mut host, "watchSession", json!({"session": "a", "after": 3})).await;
         assert_eq!(watched["ok"]["head"], 3, "{watched}");
-        let said = |turn: &Value, text: &str, held: bool| json!({"turn": turn, "text": text, "held": held});
+        let said = |turn: &Value, text: &str, held: bool| match held {
+            true => json!({"turn": turn, "text": text, "held": true, "heldBy": "person"}),
+            false => json!({"turn": turn, "text": text, "held": false}),
+        };
         let live = frame(&mut host).await;
         assert_eq!(
             live["payload"]["queue"],
@@ -161,10 +193,9 @@ fn an_app_gets_the_words_of_the_messages_that_wait() {
             "{live}"
         );
 
-        let send = json!({"session": "a", "text": "Then a swim"});
-        let two = command(&mut host, "sendSessionMessage", send).await["ok"]["turn"].take();
+        let (two, now) = waits(&mut host, "Then a swim").await;
         let both = json!([said(&one, "Add a run", false), said(&two, "Then a swim", false)]);
-        assert_eq!(queue(&mut host).await, both);
+        assert_eq!(now, both);
 
         let changes = [
             (
@@ -234,6 +265,57 @@ fn a_message_takes_the_uploads_it_names() {
         let args = json!({"session": "a", "text": "Read", "attachments": ["none"]});
         let missing = command(&mut host, "sendSessionMessage", args).await;
         assert_eq!(missing["error"]["param"], "attachments");
+    });
+}
+
+/// Another app made the session's folder and removes it while an app watches the list. An app shows these words as they
+/// are, and nothing but the message tells the list.
+#[test]
+fn a_message_to_a_session_whose_folder_is_gone_says_so_and_so_does_the_list() {
+    on_a_still_clock(async {
+        let mut host = host(&[], json!({})).await;
+        let folder = host.folder().join("theirs");
+        std::fs::create_dir(&folder).expect("the other app's folder");
+        let path = folder.to_string_lossy().into_owned();
+        let worktree = json!({"path": &path, "branch": "theirs", "base": "main", "borrowed": true});
+        let Value::Object(summary) = json!({"agent": "claude", "worktree": worktree}) else {
+            unreachable!()
+        };
+        let facts = Facts {
+            id: "b".into(),
+            title: "b".into(),
+            scope: SCOPE.into(),
+            summary,
+            folder: host.folder().to_path_buf(),
+            ..Facts::default()
+        };
+        let workbench = host.server.api.workbench().clone();
+        let _agent = workbench.play_session(&facts, &[]).expect("a session");
+        assert!(
+            call(&mut host, "watchSessions", json!({"details": true})).await["ok"].is_object(),
+            "the list"
+        );
+        let page = frame(&mut host).await["payload"].take();
+        let before = &page["rows"][0]["details"]["worktree"];
+        assert_eq!(before["borrowed"], true, "{page}");
+        assert_ne!(before["removed"], true, "{page}");
+
+        std::fs::remove_dir(&folder).expect("the other app removes it");
+        let args = json!({"session": "b", "text": "Go on"});
+        // The answer and the change of the list come in either order.
+        let mut refused = command(&mut host, "sendSessionMessage", args).await;
+        let mut change = frame(&mut host).await;
+        if refused["error"].is_null() {
+            std::mem::swap(&mut refused, &mut change);
+        }
+        assert_eq!(refused["error"]["code"], "invalid_request", "{refused}");
+        let words = format!(
+            "Another app made this session's folder, and {path} is not there any more, so it can't run any more."
+        );
+        assert_eq!(refused["error"]["message"], words);
+        let row = &change["payload"]["rows"][0];
+        assert_eq!(row["id"], "b", "{change}");
+        assert_eq!(row["details"]["worktree"]["removed"], true, "{change}");
     });
 }
 
@@ -491,4 +573,23 @@ fn a_session_changes_who_pays_only_with_its_agent() {
         let summary = host.server.api.workbench().threads().expect("sessions").remove(0);
         assert!(!summary.orchestration, "{summary:?}");
     });
+}
+
+/// Only the person's app merges a session's branch. What an agent holds is the credential of its tools, which opens no
+/// connection of an app, and no third-party token can have the operation.
+#[test]
+fn an_agent_cannot_merge_a_session_back() {
+    on_a_still_clock(async {
+        let mut host = host(&["a"], json!({})).await;
+        let relay = AppRelay::bind(host.server.hub.clone(), Arc::new(Default::default)).expect("the agents' socket");
+        let held = relay.grant("a", SCOPE, "run", "me");
+        host.connect().await;
+        host.send(json!({"hello": {"protocol": 2, "token": held}})).await;
+        let refused = frame(&mut host).await;
+        assert_eq!(refused["error"]["code"], "invalid_token", "{refused}");
+        relay.close();
+    });
+    let finish = ops::TABLE.iter().find(|entry| entry.info.name == "finishSession");
+    let info = &finish.expect("finishSession").info;
+    assert_eq!((info.level, info.scope), (Level::Internal, None));
 }

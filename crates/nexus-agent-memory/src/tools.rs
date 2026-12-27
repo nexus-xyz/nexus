@@ -266,7 +266,8 @@ pub struct Session {
 }
 
 impl Session {
-    /// Set a deadline for a call on a store pinned to an enable generation. An in-progress filesystem operation can finish.
+    /// Set a deadline for a call on a store pinned to an enable generation. It bounds the reads of the notes and the wait
+    /// for the project's cache. A local note's own write can take longer, and is saved.
     /// A session with local memory off touches no local note, so its store needs no pin: it carries the deadline and
     /// the write guard to the project's notes.
     pub fn call_bounded(
@@ -281,7 +282,7 @@ impl Session {
         }
         let mut scoped = self.clone();
         scoped.store.deadline = Some(
-            std::time::Instant::now()
+            crate::clock()
                 .checked_add(budget)
                 .ok_or("Invalid memory call deadline.")?,
         );
@@ -706,7 +707,7 @@ fn between_steps() {
     }
 }
 
-fn matches_query(entry: &Entry, query: &str) -> bool {
+pub(crate) fn matches_query(entry: &Entry, query: &str) -> bool {
     let name = entry
         .name
         .as_deref()

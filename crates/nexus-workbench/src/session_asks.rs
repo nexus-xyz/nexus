@@ -27,8 +27,9 @@ impl Workbench {
     pub(crate) fn session_asks(&self, thread_id: &str) -> Asks {
         let starts = self.pending_session_choices(thread_id).into_iter().map(start);
         let actions = self.app_action_requests(thread_id).into_iter().map(action);
+        let agent = self.inner.host.custom_agent_request(thread_id).map(custom_agent);
         Asks {
-            requests: starts.chain(actions).collect(),
+            requests: starts.chain(actions).chain(agent).collect(),
             actions: self.undoable_actions(thread_id),
         }
     }
@@ -56,6 +57,16 @@ fn start(choice: StartChoice) -> SessionRequest {
             can_remember: choice.can_remember,
             review: choice.review,
         }),
+        action: None,
+    }
+}
+
+/// The app reads all of it with `reviewCustomAgent`.
+fn custom_agent(id: String) -> SessionRequest {
+    SessionRequest {
+        id,
+        kind: SessionRequestKind::CustomAgent,
+        start: None,
         action: None,
     }
 }

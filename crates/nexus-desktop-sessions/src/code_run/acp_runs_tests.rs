@@ -1,18 +1,20 @@
-use std::{future::Future, time::Duration};
+use std::{collections::BTreeMap, future::Future, path::Path, sync::Arc, time::Duration};
 
 use nexus_desktop_mcp::outside::Host as _;
+use nexus_host::custom_agents::NewSession;
 use nexus_remote::engine::Engine;
 use nexus_workbench::{
-    acp_profile::{LocalProfile, LocalScope, Profile},
+    acp_profile::{LocalProfile, LocalScope, Profile, ProfileId, Profiles},
     api::Api,
     event::{Decision, TurnStatus, WbEvent},
-    local_acp::install_launch_setup,
+    local_acp::{LocalEvent, install_launch_setup},
     store::custom::CustomEventBody,
 };
+use uuid::Uuid;
 
 use super::*;
 use crate::{
-    code_run::{GpuiMachine, acp_proposals::runtime_owner::tests::Fixture},
+    code_run::{GpuiMachine, acp_account::owner_tests::Fixture},
     outside::GpuiOutside,
 };
 
@@ -20,6 +22,7 @@ pub(in crate::code_run) struct SessionFixture {
     pub(in crate::code_run) bound: Fixture,
     pub(in crate::code_run) runner: AcpRunner,
     pub(in crate::code_run) project: String,
+    runtime: Handle,
 }
 
 impl SessionFixture {
@@ -33,15 +36,12 @@ impl SessionFixture {
         install_launch_setup(|| Ok(()), || None);
         let bound = Fixture::with_host(wrap).await;
         let project = bound.wb.add_project(bound.dir.path()).expect("add project");
-        let runner = AcpRunner {
-            adapter: bound.adapter().clone(),
-            wb: bound.wb.clone(),
-            runtime: Handle::current(),
-        };
+        let runner = AcpRunner::new(bound.adapter().clone(), bound.wb.clone(), Handle::current());
         Self {
             bound,
             runner,
             project: project.id,
+            runtime: Handle::current(),
         }
     }
 
@@ -50,7 +50,7 @@ impl SessionFixture {
             host: self.bound.host.clone(),
             home: self.bound.dir.path().into(),
         });
-        let api = Engine::here(Arc::new(Api::new(self.runner.wb.clone(), machine)));
+        let api = Engine::here(Arc::new(Api::new(self.runner.workbench().clone(), machine)));
         GpuiOutside {
             sessions: super::super::LocalSessions::new(
                 api.clone(),
@@ -58,7 +58,7 @@ impl SessionFixture {
                 Arc::new(move || keep_running),
             ),
             api,
-            runtime: self.runner.runtime.clone(),
+            runtime: self.runtime.clone(),
             org: Arc::new(String::new),
             client: Arc::new(|| None),
             local_plans: Default::default(),
@@ -82,9 +82,9 @@ impl SessionFixture {
         change: impl FnOnce(LocalScope, &mut Profiles) -> Result<T, String> + Send + 'static,
     ) -> T {
         self.runner
-            .adapter
+            .adapter()
             .use_profiles(
-                &self.runner.runtime,
+                &self.runtime,
                 |_, _| BTreeMap::new(),
                 move |_, _, owner, profiles| change(owner, profiles),
             )
@@ -94,9 +94,19 @@ impl SessionFixture {
 
     pub(in crate::code_run) async fn start(&self, profile: ProfileId, prompt: &str) -> String {
         self.runner
-            .start(profile, self.project.clone(), prompt.into())
+            .start(self.new_session(profile, prompt), None, None)
             .await
             .expect("start custom session")
+            .id
+    }
+
+    fn new_session(&self, profile: ProfileId, prompt: &str) -> NewSession {
+        NewSession {
+            profile,
+            project: self.project.clone(),
+            title: prompt.into(),
+            prompt: prompt.into(),
+        }
     }
 
     async fn event<T>(&self, id: &str, predicate: impl Fn(&WbEvent) -> Option<T>) -> T {
@@ -135,8 +145,8 @@ impl SessionFixture {
         wait_until(|| async {
             let id = id.to_owned();
             self.runner
-                .adapter
-                .run_operation(&self.runner.runtime, move |adapter, epoch, _| {
+                .adapter()
+                .run_operation(&self.runtime, move |adapter, epoch, _| {
                     adapter.with_runs(epoch, |runs| {
                         let process = runs.get_mut(&id).expect("fixture process remains live");
                         while let Ok(event) = process.events().try_recv() {
@@ -161,8 +171,8 @@ impl SessionFixture {
         wait_until(|| async {
             let id = id.to_owned();
             self.runner
-                .adapter
-                .run_operation(&self.runner.runtime, move |adapter, epoch, _| {
+                .adapter()
+                .run_operation(&self.runtime, move |adapter, epoch, _| {
                     adapter.with_runs(epoch, |runs| Ok((!runs.contains_key(&id)).then_some(())))
                 })
                 .await
@@ -250,7 +260,7 @@ async fn a_live_peer_accepts_a_second_prompt_and_records_one_approval_answer() {
             matches!(event, WbEvent::Tool { id, .. } if id == "read-2").then_some(())
         })
         .await;
-    fixture.runner.wb.drain_local_acp().await;
+    fixture.runner.workbench().drain_local_acp().await;
 }
 
 #[tokio::test]
@@ -279,7 +289,7 @@ async fn an_ended_peer_resumes_only_if_it_supports_load() {
         fixture.runner.threads().await.expect("persisted custom threads").len(),
         2
     );
-    fixture.runner.wb.drain_local_acp().await;
+    fixture.runner.workbench().drain_local_acp().await;
 }
 
 #[tokio::test]
@@ -354,7 +364,7 @@ async fn lists_approved_profiles_with_environment_as_unlaunchable() {
     assert_eq!(
         fixture
             .runner
-            .start(blocked, fixture.project, "session-id".into())
+            .start(fixture.new_session(blocked, "session-id"), None, None)
             .await
             .expect_err("refuse missing values"),
         reason,
