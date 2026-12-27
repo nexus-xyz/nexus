@@ -242,6 +242,7 @@ pub(crate) fn hand_over(dest: &Path) -> Result<(), String> {
 /// its home, and the run's mark. Nothing else of the host's environment. With the project's secrets (`exports`), a shell first exports
 /// them from its input ([`project_env::EXPORT`]) and then runs the script: on the command line, which `sudo` keeps
 /// for the whole run, any user could read them.
+#[allow(clippy::too_many_arguments)]
 fn command(
     script: &Path,
     dest: &Path,
