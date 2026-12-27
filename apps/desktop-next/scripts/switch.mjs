@@ -208,7 +208,7 @@ const items = () =>
 function mayRead(apps) {
   if (!mac) return
   const codes = apps.flatMap((app) => [app, ...readdirSync(join(app, 'Contents', 'Frameworks')).filter((name) => name.endsWith('.app')).map((name) => join(app, 'Contents', 'Frameworks', name))])
-  const hashes = codes.map((path) => /^CDHash=(\w+)$/m.exec(execFileSync('sh', ['-c', 'codesign --display --verbose=4 "$1" 2>&1', 'sh', path], { encoding: 'utf8' }))[1])
+  const hashes = codes.map((path) => /^CDHash=(\w+)$/m.exec(spawnSync('codesign', ['--display', '--verbose=4', path], { encoding: 'utf8' }).stderr)[1])
   say(`the keychain has ${items().map((one) => one.join(' ')).join(', ')}`)
   for (const [service, account] of items()) execFileSync('security', ['set-generic-password-partition-list', '-s', service, '-a', account, '-S', ['apple-tool:', 'apple:', ...hashes.map((hash) => `cdhash:${hash}`)].join(','), '-k', env.TRIAL_KEYCHAIN_PASSWORD, 'trial.keychain-db'], { stdio: 'ignore' })
 }
