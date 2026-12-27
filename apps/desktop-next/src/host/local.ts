@@ -211,6 +211,8 @@ export class LocalService {
   #left = false
   /** How many sessions of the account before have an agent that did not end yet. The engine goes on trying. */
   #still = 0
+  /** The installed app's sessions could not be read (./carry). It holds until the next start. */
+  #misses = false
 
   constructor(
     private readonly auth: Auth,
@@ -233,10 +235,16 @@ export class LocalService {
   }
 
   #set(state: LocalView['state'], error: string | null = null, problem?: LocalProblem, update?: LocalUpdate) {
-    const [left, still] = [this.#left, this.#still]
-    if (state === this.view.state && error === this.view.error && problem === this.view.problem && left === !!this.view.signInLeft && still === (this.view.stillRunning ?? 0) && JSON.stringify(update) === JSON.stringify(this.view.update)) return
-    this.view = { state, error, ...(problem && { problem }), ...(update && { update }), ...(left && { signInLeft: true }), ...(still && { stillRunning: still }) }
+    const [left, still, misses] = [this.#left, this.#still, this.#misses]
+    if (state === this.view.state && error === this.view.error && problem === this.view.problem && left === !!this.view.signInLeft && still === (this.view.stillRunning ?? 0) && misses === !!this.view.missesInstalled && JSON.stringify(update) === JSON.stringify(this.view.update)) return
+    this.view = { state, error, ...(problem && { problem }), ...(update && { update }), ...(left && { signInLeft: true }), ...(still && { stillRunning: still }), ...(misses && { missesInstalled: true }) }
     for (const listener of [...this.#listeners]) listener(this.view)
+  }
+
+  missesInstalled() {
+    this.#misses = true
+    const { state, error, problem, update } = this.view
+    this.#set(state, error, problem, update)
   }
 
   /** The program and arguments that run the service: our own engine, else the one inside the installed Nexus app. */

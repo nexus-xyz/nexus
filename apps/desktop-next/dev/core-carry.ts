@@ -196,7 +196,7 @@ const steps: Record<string, () => Promise<void>> = {
     // One that this cannot read is left alone, and said so. The next start brings it, once it can be read.
     for (const [spoil, mend, why] of [
       ['alter table threads rename column via to via2', 'alter table threads rename column via2 to via', 'no via'],
-      ['pragma user_version = 2', 'pragma user_version = 1', 'layout 2'],
+      ['pragma user_version = 3; create table if not exists store_layout (id integer primary key check (id = 1), min_writer integer not null); insert or replace into store_layout values (1, 3)', 'pragma user_version = 1; update store_layout set min_writer = 1', 'layout 3'],
     ] as const) {
       change(spoil)
       let mine = await ours()
@@ -220,6 +220,26 @@ const steps: Record<string, () => Promise<void>> = {
     // Not of the store's making: signed in to that organization it is there.
     await mine.client.call('signInEngine', { ...signIn, org: 'org_other' })
     assert.equal((await mine.rows()).length, 1)
+    assert.equal((await find()).length, 1)
+    await mine.end()
+  },
+  'another person of the organization sees their own sessions only': async () => {
+    await closedApp('two', 'the cake of two')
+    // An engine from before layout 2 names nobody, so everyone sees all.
+    if (!ask(other, "select 1 from sqlite_master where name = 'session_people'").length) return
+    const [made] = ask<{ person: string | null; sign_in: string | null }>(other, 'select person, sign_in from session_people')
+    assert.ok(made?.person ?? made?.sign_in, 'the other engine did not say whose it is')
+    change("update session_people set person = 'u_ana', sign_in = null")
+    let mine = await ours()
+    const find = () => searchMessages((call, args) => mine.local!.v1(call, args), 'cake of two')
+    assert.deepEqual([await mine.rows(), await find()], [[], []])
+    await mine.end()
+    // Not lost: it shows to its person.
+    const db = new DatabaseSync(join(dataDir(), 'workbench.sqlite3'))
+    assert.equal(db.prepare("update session_people set person = ?, sign_in = ? where person = 'u_ana'").run(made!.person, made!.sign_in).changes, 1)
+    db.close()
+    mine = await ours()
+    await mine.one('Closed')
     assert.equal((await find()).length, 1)
     await mine.end()
   },

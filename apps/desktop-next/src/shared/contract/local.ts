@@ -48,6 +48,8 @@ export interface LocalView {
   signInLeft?: boolean
   /** So many sessions of the account that was signed in before have an agent that did not stop yet. The engine tries on. */
   stillRunning?: number
+  /** The installed Nexus app saves its sessions in a way that this app is too old to read. They stay there. */
+  missesInstalled?: boolean
 }
 
 export type EngineProblem =

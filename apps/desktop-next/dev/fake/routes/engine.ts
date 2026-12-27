@@ -3,7 +3,7 @@ import type { Routes } from '../routes'
 // What the real engine asks Gateway for when it starts sessions (`npm run core:check`). No agent talks to a model
 // here: `fake-claude` answers by itself.
 export default {
-  'GET /v1/auth/whoami': () => ({ user: { id: 'u_sam', name: 'Sam Example' }, tenant: { id: 'org_acme', slug: 'acme', name: 'Acme' } }),
+  'GET /v1/auth/whoami': () => ({ kind: 'person', userId: 'u_sam', user: { id: 'u_sam', name: 'Sam Example' }, tenant: { id: 'org_acme', slug: 'acme', name: 'Acme' } }),
   'POST /v1/agents/check': () => ({ allowed: true, model: 'anthropic/claude-opus-5.5', providerModel: 'claude-opus-5-5' }),
   'GET /v1/agents/sessions': ({ query }) => {
     const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString()

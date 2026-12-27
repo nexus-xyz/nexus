@@ -121,6 +121,7 @@ async function start({ appVersion, hostBinary, packaged, replaces }: Extract<Mai
     () => endAll('local'),
   )
   local.before = carry.before
+  carry.unknown = () => local.missesInstalled()
 
   auth.device = (device) => broadcast('auth.device', device)
   auth.onChange((state) => {
