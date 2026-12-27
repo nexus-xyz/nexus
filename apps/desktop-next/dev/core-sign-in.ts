@@ -243,7 +243,7 @@ const isNamed = () => until('whose the sign-in is', async () => !(await sees()).
 async function hidden({ session, seen }: Awaited<ReturnType<typeof atWork>>, terminal: string) {
   await isNamed()
   assert.ok(!(await sees()).ids.includes(session), 'it is in the list')
-  const refused = async (what: Promise<unknown>) => assert.equal(await what.then(() => 'an answer', (error: { code?: string }) => error.code), 'session_not_found')
+  const refused = async (what: Promise<unknown>) => assert.equal(await what.then(() => 'an answer', (error: { code?: string }) => error.code), who ? 'session_not_found' : 'engine_signed_out')
   await refused(call('getSession', { session }))
   await refused(call('listSessionEvents', { session, after: 0, limit: 10 }))
   await refused(call('listTerminals', { session }))
@@ -252,9 +252,11 @@ async function hidden({ session, seen }: Awaited<ReturnType<typeof atWork>>, ter
   await refused(call('updateSession', { session, title: 'Not mine' }))
   await refused(call('deleteSession', { session }))
   // The watch of before, and a new one.
-  await until('the end of the watch', () => seen.ended === 'session_not_found')
   const again = follow(session)
-  await until('the end of a new watch', () => again.ended === 'session_not_found')
+  if (who) await until('the end of both watches', () => [seen, again].every(({ ended }) => ended === 'session_not_found'))
+  // With no account a watch waits for a sign-in.
+  else await wait(1_500)
+  again.end()
   assert.deepEqual([again.events, again.waits], [[], []])
 }
 /** What the session does now. */
@@ -386,13 +388,13 @@ const steps: Record<string, () => Promise<void>> = {
       const { terminal } = await call('openTerminal', { session: work.session, cols: 80, rows: 24 })
       return { ...work, terminal: terminal.id }
     }
-    const back = async (who: Parameters<typeof signIn>[0], { session, name, terminal }: Awaited<ReturnType<typeof begin>>) => {
+    const back = async (who: Parameters<typeof signIn>[0], { session, name, terminal }: Awaited<ReturnType<typeof begin>>, open = true) => {
       await signIn(who)
       await isNamed()
       const { queue } = await live(session)
       assert.deepEqual(queue!.map(({ text, held }) => [text, held]), [[`${name} next`, true]])
       const { terminals } = await call('listTerminals', { session })
-      assert.ok(terminals.some(({ id }) => id === terminal), 'the terminal is gone')
+      assert.equal(terminals.some(({ id }) => id === terminal), open)
     }
     const hers = await begin(ada())
     // With no sign-out between, and with one.
@@ -404,7 +406,7 @@ const steps: Record<string, () => Promise<void>> = {
     await signOut()
     await back(bob, theirs)
     await hidden(hers, hers.terminal)
-    // With no account neither shows, and what is made there shows to neither.
+    // With no account neither shows. What is made there belongs to nobody, so it shows to both.
     await signOut(true)
     await hidden(hers, hers.terminal)
     await hidden(theirs, theirs.terminal)
@@ -415,11 +417,11 @@ const steps: Record<string, () => Promise<void>> = {
     for (const one of [bob, ada()]) {
       await signIn(one)
       await isNamed()
-      assert.ok(!(await sees()).ids.includes(row.id))
+      assert.ok((await sees()).ids.includes(row.id))
     }
-    // The same after a restart of the computer.
+    // The same after a restart of the computer, which ends the terminals.
     await restart()
-    await back(ada(), hers)
+    await back(ada(), hers, false)
     await hidden(theirs, theirs.terminal)
     await signOut(true)
     assert.ok((await sees()).ids.includes(row.id))

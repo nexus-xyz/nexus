@@ -392,14 +392,15 @@ const steps: Record<string, () => Promise<void>> = {
     await as(before!, 'ada', 'market', open('ada there'))
     await as(before!, 'bob', 'market', open('bob there'))
     await as(before!, undefined, undefined, open('no account'))
-    const all = Object.values(made)
     const shows = async (who: string | undefined, where: string | undefined, names: string[]) =>
       as(after!, who, where, async (engine) => {
         const ids = await rows(engine)
-        assert.deepEqual(all.filter((id) => ids.includes(id)).toSorted(), names.map((name) => made[name]!).toSorted(), `${who} in ${where}`)
+        assert.deepEqual(Object.keys(made).filter((name) => ids.includes(made[name]!)).toSorted(), names.toSorted(), `${who} in ${where}`)
         for (const name of names) assert.ok((await engine.events(made[name]!)).length > 0)
       })
-    await shows('ada', 'mill', ['hers alone'])
+    // What was made with no account belongs to nobody, so it shows to everyone here.
+    await shows('ada', 'mill', ['hers alone', 'no account'])
+    await shows('bob', 'mill', ['no account'])
     // What a session of before says of its person decides, and with any doubt it stays in both lists: none is lost.
     for (const who of ['ada', 'bob']) await as(after!, who, 'market', async (engine) => {
       const ids = await rows(engine)
