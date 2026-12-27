@@ -83,3 +83,12 @@ fn the_manifest_lists_a_signed_host_for_each_linux_arch() {
         );
     }
 }
+
+/// The switch adds `next` only to the feed of a version that reads it, and `feed.py` says so with `readsNext`. A release
+/// itself offers no app after it.
+#[test]
+fn a_release_says_that_it_reads_the_app_after_it_and_names_none() {
+    let raw: serde_json::Value = serde_json::from_str(SAMPLE).expect("json");
+    assert_eq!(raw["readsNext"], true);
+    assert!(Manifest::parse(SAMPLE).expect("parses").next.is_empty());
+}

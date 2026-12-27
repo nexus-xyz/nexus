@@ -6,7 +6,7 @@ import { ArtBehind, BackgroundButton } from '@/features/backgrounds'
 import { Chip, Composer, filesOf, NEXUS_NO_FILES, OpensDown, OWN_NO_FILES, sendBox, useFiles } from '@/features/composer'
 import { ProjectChips } from '@/features/ide'
 import { Gauge, LowPlan, type Paying } from '@/features/gauge'
-import { LocalBanner } from '@/features/local-banner'
+import { LocalBanner, MissesInstalled } from '@/features/local-banner'
 import { NeedsAccount } from '@/features/needs-account'
 import { CloudNotYet, useCloudNotYet, useOffline } from '@/features/safety'
 import { useAccess } from '@/models/access'
@@ -367,6 +367,7 @@ export function Home({ project: asked }: { project?: string }) {
           {!inCloud && !withNexus && (without ? <Suspense><OwnPlanHint agent={start.data?.start.agent.value} /></Suspense> : <PlanHint />)}
           <Pills className="mt-4">
             <LocalBanner />
+            <MissesInstalled />
           </Pills>
           <Slot name="home.below" />
           <Recents />

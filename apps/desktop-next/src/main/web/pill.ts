@@ -1,6 +1,7 @@
 import { app, BrowserWindow, screen } from 'electron'
 import type { PillState } from '@shared/contract'
 import { sessions } from '../news'
+import { goingAway } from '../quit'
 import { isDev, trust } from '../security'
 import { lookingAt, pagePreferences, send } from '../windows'
 import type { Browser } from './browser'
@@ -56,7 +57,7 @@ function make() {
 export function redrawPill() {
   const browser = find()
   const seen = browser && (lookingAt(browser.session) || (browser.detached && browser.holder?.isFocused()))
-  if (!browser || seen) {
+  if (!browser || seen || goingAway()) {
     state = undefined
     pill?.destroy()
     return

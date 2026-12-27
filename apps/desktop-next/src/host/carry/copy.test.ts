@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { carry, idHere } from './copy'
+import { carry, idHere, UnknownStore } from './copy'
 import { carryPoints } from './points'
 
 // What the other store knows of a session's origin comes along in our own list, and nowhere else. All made up.
@@ -144,4 +144,69 @@ it('leaves a repository that the system asks about alone, until the person opens
   expect(points()).toBe(3)
   expect(carryPoints(from, to)).toBe(1)
   expect(points()).toBe(4)
+})
+
+// Layout 2 of the store also names the person of a session (crates/nexus-workbench/src/store/person.rs).
+const WHOSE = `create table session_people (thread_id text primary key, person text, sign_in text);
+  create index session_people_sign_in on session_people (sign_in) where sign_in is not null;`
+const layout = (number: number, atLeast: number) => `create table if not exists store_layout (id integer primary key check (id = 1), min_writer integer not null); insert or replace into store_layout values (1, ${atLeast}); pragma user_version = ${number};`
+const whose = (id: string) => inside(to, (db) => ({ ...db.prepare('select person, sign_in from session_people where thread_id = ?').get(idHere(id)) }))
+
+it('each session of layout 2 keeps its person, and one without stays without', () => {
+  old(FIRST + WHOSE + layout(2, 1))
+  for (const id of ['ada', 'bob', 'unnamed', 'plain']) session(id)
+  old("insert into session_people values ('ada', 'usr_ada', null), ('bob', 'usr_bob', null), ('unnamed', null, 'mark-1')")
+  bring()
+  expect(whose('ada')).toEqual({ person: 'usr_ada', sign_in: null })
+  expect(whose('bob')).toEqual({ person: 'usr_bob', sign_in: null })
+  expect(whose('unnamed')).toEqual({ person: null, sign_in: 'mark-1' })
+  expect(whose('plain')).toEqual({})
+  // The engine that opens it next must not make the table a second time, and finds its index.
+  inside(to, (db) => {
+    expect(db.prepare('pragma user_version').get()).toEqual({ user_version: 2 })
+    expect(db.prepare('select min_writer from store_layout').get()).toEqual({ min_writer: 1 })
+    expect(db.prepare("select name from sqlite_master where name = 'session_people_sign_in'").all()).toHaveLength(1)
+  })
+  // The server says later whose the sign-in is. A person that is named already does not change.
+  old("update session_people set person = 'usr_eve', sign_in = null where thread_id in ('unnamed', 'ada')")
+  bring()
+  expect([whose('unnamed'), whose('ada')]).toEqual([{ person: 'usr_eve', sign_in: null }, { person: 'usr_ada', sign_in: null }])
+})
+
+it('goes on when the installed app moves from layout 1 to 2: what is new comes, and nothing twice', () => {
+  old(FIRST + layout(1, 1))
+  session('one')
+  session('two')
+  bring()
+  // Both apps are updated: the engine makes the table here, and names nobody.
+  inside(to, (db) => db.exec(WHOSE + layout(2, 1)))
+  old(`${WHOSE + layout(2, 1)} insert into session_people values ('one', 'usr_ada', null), ('three', 'usr_bob', null); update threads set title = 'changed', updated_at = 2 where id = 'two'`)
+  session('three')
+  bring()
+  bring()
+  expect(inside(to, (db) => db.prepare('select id, title from threads order by title').all().map((row) => ({ ...row })))).toEqual([{ id: idHere('two'), title: 'changed' }, { id: idHere('one'), title: 'one' }, { id: idHere('three'), title: 'three' }])
+  expect([whose('one'), whose('two'), whose('three')]).toEqual([{ person: 'usr_ada', sign_in: null }, {}, { person: 'usr_bob', sign_in: null }])
+})
+
+it('from an installed app of layout 1, names the people that its next version would, and nobody in doubt', () => {
+  old(FIRST + MARKS + PEOPLE + SYNCED)
+  bring()
+  inside(to, (db) => db.exec(WHOSE + layout(2, 1)))
+  // One person alone in org_a, two in org_b, and one of org_c who never got a name.
+  const made = { a1: ['org_a', 'ada'], a2: ['org_a', 'ada-2'], b1: ['org_b', 'ada'], b2: ['org_b', 'bob'], b3: ['org_b', 'ada'], c1: ['org_c', 'ada'], c2: ['org_c', 'new'] }
+  for (const [id, [org, mark]] of Object.entries(made)) session(id, { scope: `gw|${org}`, owner_identity: mark! })
+  session('signed out', { scope: '', owner_identity: 'ada' })
+  old("insert into sign_in_people values ('ada', 'usr_ada'), ('ada-2', 'usr_ada'), ('bob', 'usr_bob'); insert into session_sync_threads values ('b3', 'gw|org_b', 'usr_bob', 's1')")
+  bring()
+  const names = Object.fromEntries([...Object.keys(made), 'signed out'].map((id) => [id, whose(id).person]))
+  expect(names).toEqual({ a1: 'usr_ada', a2: 'usr_ada', b1: undefined, b2: undefined, b3: 'usr_bob', c1: undefined, c2: undefined, 'signed out': undefined })
+})
+
+it('a layout from after this app comes only when it says that this app may read it', () => {
+  old(FIRST + layout(3, 3))
+  session('one')
+  expect(() => carry(from, to, { spare: 0 })).toThrow(UnknownStore)
+  expect(inside(to, (db) => db.prepare("select name from sqlite_master where type = 'table'").all())).toEqual([])
+  old(layout(3, 2))
+  expect(carry(from, to, { spare: 0 })).toMatchObject({ added: 1, newer: 3 })
 })

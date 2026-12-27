@@ -1844,6 +1844,24 @@
       }
     },
     {
+      "name": "startFreshStore",
+      "summary": "Starts a new store of saved sign-ins and keys, when the engine's own never opens again. Only on the person's yes.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "freshStore",
+      "idempotencyKey": false,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/Empty"
+      },
+      "answer": {
+        "$ref": "#/$defs/Empty"
+      }
+    },
+    {
       "name": "listSessionFiles",
       "summary": "A page of the entries in a folder.",
       "level": "beta",
@@ -2755,6 +2773,11 @@
       "code": "engine_signed_out",
       "type": "authentication_error",
       "meaning": "The local engine has no sign-in."
+    },
+    {
+      "code": "store_unreadable",
+      "type": "server_error",
+      "meaning": "The engine's store of saved sign-ins and keys does not open. Nothing changed. `startFreshStore` starts a new one."
     },
     {
       "code": "other_gateway",
@@ -5845,6 +5868,7 @@
         "sharedMemory",
         "startNotes",
         "keepSignIn",
+        "freshStore",
         "fixedGateway",
         "ownWorktrees",
         "queueHeldBy",
@@ -13474,6 +13498,13 @@
             "null"
           ],
           "description": "What the store did not do, for the person. Absent: everything was done. The call itself had its effect."
+        },
+        "storeErrorCode": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The error code that goes with `storeError`, when there is something to do about it: `store_unreadable`."
         },
         "stillRunning": {
           "type": "array",

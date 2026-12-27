@@ -9,13 +9,21 @@ const list = (sessions: SessionNews[], local = true, cloud = true): News => ({ l
 
 it('says which sessions were deleted, of a server that is here', () => {
   const deleted = new Deleted()
-  deleted.read(list([session('a'), session('b'), cloud]))
-  expect(deleted.read(list([cloud], false))).toEqual([])
+  deleted.read(list([session('a'), session('b'), cloud]), 'ana')
+  expect(deleted.read(list([cloud], false), 'ana')).toEqual([])
   // It was deleted while the engine was away.
-  expect(deleted.read(list([session('a'), cloud]))).toEqual(['b'])
+  expect(deleted.read(list([session('a'), cloud]), 'ana')).toEqual(['b'])
   // The last one of its server too.
-  expect(deleted.read(list([cloud]))).toEqual(['a'])
-  expect(deleted.read(list([]))).toEqual(['c'])
+  expect(deleted.read(list([cloud]), 'ana')).toEqual(['a'])
+  expect(deleted.read(list([]), 'ana')).toEqual(['c'])
+})
+
+it('takes no session for deleted that another person does not see', () => {
+  const deleted = new Deleted()
+  deleted.read(list([session('a')]), 'ana')
+  expect(deleted.read(list([session('b')]), 'bob')).toEqual([])
+  expect(deleted.read(list([session('a')]), 'ana')).toEqual([])
+  expect(deleted.read(list([]), 'ana')).toEqual(['a'])
 })
 
 it('tells of a request once, and of a new one after the engine was away', () => {

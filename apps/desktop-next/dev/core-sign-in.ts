@@ -26,6 +26,8 @@ const tokens = new Map([
 ])
 /** Whether Gateway says whose a token is, and what happens as it does. */
 let names = true
+/** Each sign-in is an organization's key, and no person's. */
+let keys = false
 let named = () => {}
 /** The same person signs in anew, after their sign-in ended. The engine knows them once Gateway has said whose it is. */
 const anew = () => {
@@ -44,7 +46,7 @@ async function serve() {
     // What an agent on the person's own plan needs: the organization allows plans, and Gateway opens a session.
     const says: Record<string, unknown> = { '/v1/orgs/settings': { agentSubscriptions: true }, '/v1/agents/sessions': { id: `ses_${asked.length}` }, '/v1/models?status=all': { data: [] } }
     // The engine takes nobody's word but Gateway's for whose an earlier sign-in was.
-    says['/v1/auth/whoami'] = { kind: 'person', userId: token.split('-')[2] }
+    says['/v1/auth/whoami'] = keys ? { kind: 'api_key' } : { kind: 'person', userId: token.split('-')[2] }
     if (!names) delete says['/v1/auth/whoami']
     if (names && org && request.url === '/v1/auth/whoami') answer.on('finish', () => named())
     if (org && says[request.url!]) return answer.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(says[request.url!]))
@@ -232,6 +234,33 @@ const queued = (session: string) =>
       }
     })
   })
+/** What the person signed in now sees: the ids of their sessions, and whether the engine knows who they are. */
+async function sees() {
+  const { rows, personUnknown } = await call('listSessions', { limit: 200 })
+  return { ids: rows.map(({ id }) => id), unknown: !!personUnknown }
+}
+/** Once Gateway has said whose the sign-in is, which is a moment after it. */
+const isNamed = () => until('whose the sign-in is', async () => !(await sees()).unknown)
+/** Nothing of the session is there for the person signed in now. */
+async function hidden({ session, seen }: Awaited<ReturnType<typeof atWork>>, terminal: string) {
+  await isNamed()
+  assert.ok(!(await sees()).ids.includes(session), 'it is in the list')
+  const refused = async (what: Promise<unknown>) => assert.equal(await what.then(() => 'an answer', (error: { code?: string }) => error.code), who ? 'session_not_found' : 'engine_signed_out')
+  await refused(call('getSession', { session }))
+  await refused(call('listSessionEvents', { session, after: 0, limit: 10 }))
+  await refused(call('listTerminals', { session }))
+  await refused(call('writeTerminal', { session, terminal, data: '' } as never))
+  await refused(call('sendSessionMessage', { session, text: 'not mine', delivery: 'wait' }))
+  await refused(call('updateSession', { session, title: 'Not mine' }))
+  await refused(call('deleteSession', { session }))
+  // The watch of before, and a new one.
+  const again = follow(session)
+  if (who) await until('the end of both watches', () => [seen, again].every(({ ended }) => ended === 'session_not_found'))
+  // With no account a watch waits for a sign-in.
+  else await wait(1_500)
+  again.end()
+  assert.deepEqual([again.events, again.waits], [[], []])
+}
 /** What the session does now. */
 const live = (session: string) =>
   new Promise<Extract<SessionPush, { event: 'sessionLive' }>['payload']>((done) => {
@@ -354,6 +383,71 @@ const steps: Record<string, () => Promise<void>> = {
       await signOut()
     }
   },
+  'two people of one organization, one after the other: each finds their own sessions, waiting messages and terminals, and nothing of the other': async () => {
+    const begin = async (who: Parameters<typeof signIn>[0]) => {
+      await signIn(who)
+      const work = await atWork(60)
+      const { terminal } = await call('openTerminal', { session: work.session, cols: 80, rows: 24 })
+      return { ...work, terminal: terminal.id }
+    }
+    const back = async (who: Parameters<typeof signIn>[0], { session, name, terminal }: Awaited<ReturnType<typeof begin>>, open = true) => {
+      await signIn(who)
+      await isNamed()
+      const { queue } = await live(session)
+      assert.deepEqual(queue!.map(({ text, held }) => [text, held]), [[`${name} next`, true]])
+      const { terminals } = await call('listTerminals', { session })
+      assert.equal(terminals.some(({ id }) => id === terminal), open)
+    }
+    const hers = await begin(ada())
+    // With no sign-out between, and with one.
+    const theirs = await begin(bob)
+    await hidden(hers, hers.terminal)
+    await signOut()
+    await back(ada(), hers)
+    await hidden(theirs, theirs.terminal)
+    await signOut()
+    await back(bob, theirs)
+    await hidden(hers, hers.terminal)
+    // With no account neither shows. What is made there belongs to nobody, so it shows to both.
+    await signOut(true)
+    await hidden(hers, hers.terminal)
+    await hidden(theirs, theirs.terminal)
+    const folder = join(home, 'no-account')
+    await mkdir(folder)
+    const { project } = await call('addProject', { folder, picked: true })
+    const { row } = await call('createSession', { project: project.id, text: 'hello', agent: 'claude', provider: 'subscription:claude:own', worktree: false })
+    for (const one of [bob, ada()]) {
+      await signIn(one)
+      await isNamed()
+      assert.ok((await sees()).ids.includes(row.id))
+    }
+    // The same after a restart of the computer, which ends the terminals.
+    await restart()
+    await back(ada(), hers, false)
+    await hidden(theirs, theirs.terminal)
+    await signOut(true)
+    assert.ok((await sees()).ids.includes(row.id))
+    await signOut()
+  },
+  'Gateway does not say whose the sign-in is: the engine says that sessions can be missing, and shows them once it knows': async () => {
+    await signIn(ada())
+    const work = await atWork(60)
+    await isNamed()
+    await restart()
+    names = false
+    try {
+      await signIn(anew())
+      assert.deepEqual([(await sees()).unknown, (await sees()).ids.includes(work.session)], [true, false])
+      names = true
+      await until('the session', async () => (await sees()).ids.includes(work.session), 90_000)
+      assert.equal((await sees()).unknown, false)
+    } finally {
+      names = true
+      tokens.set('made-up-ada', 'bakery')
+    }
+    work.seen.end()
+    await signOut()
+  },
   'work that a quit cut goes on for its own person only': async () => {
     await signIn(ada())
     const work = await atWork(20)
@@ -402,8 +496,13 @@ const steps: Record<string, () => Promise<void>> = {
     await signOut()
   },
   'a cut turn that waits: Resume goes on with it, then with what waited, each once, and leaves what the person paused': async () => {
+    // The engine goes on by itself only where it knows that it is the same person.
+    keys = true
     for (const more of [[], ['next', 'after that', 'mine']]) {
-      await signIn(ada())
+      // New ones: the engine remembers whose each sign-in is.
+      const key = `made-up-key-${newIdempotencyKey()}`
+      tokens.set(key, 'bakery')
+      await signIn(ada(one, key))
       const work = await atWork(60)
       const queue = async () => (await live(work.session)).queue ?? []
       if (more.length) {
@@ -412,7 +511,8 @@ const steps: Record<string, () => Promise<void>> = {
         await call('changeQueuedMessage', { session: work.session, message: (await queue())[2]!.turn, change: { kind: 'hold', held: true } })
       } else await call('changeQueuedMessage', { session: work.session, message: await queued(work.session), change: { kind: 'cancel' } })
       await restart()
-      names = false
+      // It ended meanwhile. Else the engine signs itself in with it, and goes on.
+      tokens.delete(key)
       const before = got(CONTINUE)
       try {
         await signIn(anew())
@@ -427,7 +527,6 @@ const steps: Record<string, () => Promise<void>> = {
         await until('the turns', () => work.turns().length === (more.length ? 4 : 2))
         await wait(2_000)
       } finally {
-        names = true
         tokens.set('made-up-ada', 'bakery')
       }
       assert.equal(got(CONTINUE), before + 1)
@@ -439,6 +538,7 @@ const steps: Record<string, () => Promise<void>> = {
       work.seen.end()
       await signOut()
     }
+    keys = false
   },
   'Resume in the moment in which the engine goes on by itself: one turn': async () => {
     // It goes on when Gateway has said whose the new sign-in is.
@@ -520,6 +620,7 @@ const chosen = process.argv.slice(2)
 let failed = 0
 for (const [name, step] of Object.entries(steps)) {
   if (chosen.length && !chosen.some((words) => name.includes(words))) continue
+  keys = false
   try {
     await step()
     console.log(`✓ ${name}`)

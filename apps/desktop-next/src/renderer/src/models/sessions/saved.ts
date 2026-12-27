@@ -66,7 +66,7 @@ export function startSaved() {
     timer = undefined
     const lists = useLists.getState()
     for (const server of ['local', 'cloud', 'nexus'] as const) {
-      if (!isListed(lists, server)) continue
+      if (!isListed(lists, server) || (server === 'local' && lists.unsure)) continue
       const next = savedOf(server, lists)
       if (heard.getState()[server] === undefined) hear()
       if (JSON.stringify(next) !== JSON.stringify(store.getState()[server])) store.put(server, next)

@@ -28,16 +28,19 @@ interface Lists {
   orgs: readonly Org[]
   /** Whether a server's whole list arrived. Before that, empty does not mean "none". */
   loaded: Record<CoreServerName, boolean>
+  /** The engine on this computer does not know yet whose its sign-in is: sessions of that person can be missing. */
+  unsure: boolean
   /** The same for its projects. They come on their own, before the sessions or after them. */
   projectsIn: Record<CoreServerName, boolean>
   /** The server refused or ended the watch of its list: nothing more comes until the person asks again. */
   failed: Partial<Record<CoreServerName, boolean>>
 }
 
-export const useLists = scopedStore<Lists>(() => ({ sessions: new Map(), beside: new Map(), projects: [], orgs: [], loaded: { local: false, cloud: false, nexus: false }, projectsIn: { local: false, cloud: false, nexus: false }, failed: {} }))
+export const useLists = scopedStore<Lists>(() => ({ sessions: new Map(), beside: new Map(), projects: [], orgs: [], loaded: { local: false, cloud: false, nexus: false }, unsure: false, projectsIn: { local: false, cloud: false, nexus: false }, failed: {} }))
 
 interface Source {
   sessions: SessionList
+  unsure: boolean
   projects: readonly Project[]
   /** They were read, or cannot be: there is nothing to wait for. */
   projectsIn: boolean
@@ -119,6 +122,7 @@ function publish() {
   // Those that no server has named yet.
   for (const [id, one] of Object.entries(useStarts.getState())) if (one && !one.session) sessions.set(id, once(begun, one, () => ({ row: rowOf(id, one), server: one.server })))
   useLists.setState({
+    unsure: !!sources.get('local')?.unsure,
     sessions: sameItems(was.sessions.values(), sessions.values()) ? was.sessions : sessions,
     projects: sameItems(was.projects, projects.values()) ? was.projects : [...projects.values()],
     loaded: was.loaded.local === loaded.local && was.loaded.cloud === loaded.cloud && was.loaded.nexus === loaded.nexus ? was.loaded : loaded,
@@ -128,13 +132,17 @@ function publish() {
 
 function start(server: CoreServerName) {
   const client = core(server)
-  const source: Source = { sessions: new SessionList(), projects: [], projectsIn: false, watches: [] }
+  const source: Source = { sessions: new SessionList(), unsure: false, projects: [], projectsIn: false, watches: [] }
   sources.set(server, source)
   source.watches.push(
     client.watchSessions({ details: true }, (item: WatchItem<SessionsChanged>) => {
       if (item.kind === 'ended') useLists.setState(({ failed }) => ({ failed: { ...failed, [server]: true } }))
       else if (item.kind === 'started') source.sessions.watchAgain()
-      else if (item.kind === 'push' && source.sessions.apply(item.push)) publishSoon()
+      else if (item.kind === 'push') {
+        const was = source.unsure
+        source.unsure = !!item.push.personUnknown
+        if (source.sessions.apply(item.push) || was !== source.unsure) publishSoon()
+      }
       if (item.kind === 'started' && server === 'local') void readProjects()
       // An engine from before the watch on projects: a session in an unknown one says there is a new one.
       if (item.kind === 'push' && server === 'local' && item.push.rows?.some((row) => row.project && !source.projects.some(({ id }) => id === row.project))) void readProjects()

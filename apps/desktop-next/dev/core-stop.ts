@@ -24,6 +24,8 @@ const launched = await launch(fake.at('empty'), '/', async (home) => {
   // Quitting asks what the agents should do, as it does for a person who has not chosen.
   await writeFile(join(home, 'electron', 'desktop.json'), JSON.stringify({ shortcut: null, keepAgents: false, onboarding: 'done' }))
   await writeFile(join(home, 'bin', 'claude'), `#!/bin/sh\nexec '${process.execPath}' '${join(import.meta.dirname, 'core-agent.mjs')}' '${agent}' "$@"\n`, { mode: 0o755 })
+  // `slow-git` in the home folder: each call of git takes longer.
+  await writeFile(join(home, 'bin', 'git'), `#!/bin/sh\n[ -e '${join(home, 'slow-git')}' ] && sleep 0.1\nexec /usr/bin/git "$@"\n`, { mode: 0o755 })
   // A socket's path has a length limit, which a long TMPDIR passes. A socket takes no room.
   sockets = await mkdtemp('/tmp/ne-')
   return { NEXUS_HOST_BINARY: host, PATH: `${join(home, 'bin')}:/usr/bin:/bin`, XDG_RUNTIME_DIR: sockets }
@@ -53,6 +55,33 @@ const later = async (t: string) => { await box().fill(t); await box().press('Con
 const log = () => page.getByRole('log')
 const list = () => page.getByRole('list', { name: 'Queued messages' })
 const stop = () => page.getByRole('button', { name: 'Stop', exact: true })
+/** What the app says of a quit: how many agents the engine named, whether the person was asked, what was stopped. */
+const told = (from: typeof app) => {
+  for (const out of [from.process().stdout, from.process().stderr]) out?.on('data', (data) => { for (const line of String(data).split('\n')) if (line.includes('] quit: ')) console.log(`  ${line}`) })
+}
+/** Quits under a running turn with `waits` in line, answers "stop them", and looks again after a while. */
+async function quitAndStop(waits: string) {
+  await later(waits); await list().getByText(waits).waitFor()
+  told(app)
+  await app.evaluate(({ dialog }) => { dialog.showMessageBox = (() => Promise.resolve({ response: 1, checkboxChecked: false })) as never })
+  const gone = app.waitForEvent('close')
+  await app.evaluate(({ app }) => void setTimeout(() => app.quit(), 50))
+  await gone
+  await new Promise((done) => setTimeout(done, 6000))
+  await reopen()
+  await page.getByRole('link', { name: /^slow/ }).or(page.getByRole('button', { name: 'slow', exact: true })).or(page.getByRole('navigation').getByText('slow', { exact: true })).first().click()
+  // The message before it waits too, when the agent did not have it yet.
+  await page.getByText(/^\d messages? paused$/).waitFor()
+  assert.equal(await stop().count(), 0, 'the agent works on')
+  await list().getByText(waits).waitFor()
+  assert.equal(await log().getByText(waits, { exact: true }).count(), 0, 'sent by the quit')
+}
+async function goOn() {
+  await page.getByRole('button', { name: 'Resume' }).click()
+  await list().waitFor({ state: 'detached' })
+  await page.waitForTimeout(1500)
+  if (await stop().count()) { await box().press('Escape'); await stop().waitFor({ state: 'detached' }) }
+}
 let ok = true
 try {
   await page.getByText('What should we build?').waitFor()
@@ -206,19 +235,23 @@ try {
   // Quit, and stop the agents: the host stops them, the way the Browser's bar does.
   await say('slow before quitting')
   await stop().waitFor()
-  await later('kept over a quit'); await list().getByText('kept over a quit').waitFor()
-  await app.evaluate(({ dialog }) => { dialog.showMessageBox = (() => Promise.resolve({ response: 1, checkboxChecked: false })) as never })
-  const gone = app.waitForEvent('close')
-  await app.evaluate(({ app }) => void setTimeout(() => app.quit(), 50))
-  await gone
-  await new Promise((done) => setTimeout(done, 6000))
-  await reopen()
-  await page.getByRole('link', { name: /^slow/ }).or(page.getByRole('button', { name: 'slow', exact: true })).or(page.getByRole('navigation').getByText('slow', { exact: true })).first().click()
-  await page.getByText('1 message paused').waitFor()
-  assert.equal(await log().getByText('kept over a quit', { exact: true }).count(), 0, 'sent by the quit')
+  await quitAndStop('kept over a quit')
   console.log('✓ quitting with "stop them" holds what waits')
-  await page.getByRole('button', { name: 'Resume' }).click()
-  await list().waitFor({ state: 'detached' })
+  await goOn()
+  // The same right after a short turn, on a computer where git is slow: the engine still writes down what that turn
+  // changed, and has the next message without having given it to the agent.
+  await writeFile(join(home, 'slow-git'), '')
+  await say('slow and then a short one')
+  await stop().waitFor()
+  await page.waitForTimeout(1500)
+  await say('a short one')
+  await log().getByText('a short one', { exact: true }).waitFor()
+  await say('slow after the short one')
+  await stop().waitFor()
+  await quitAndStop('kept between two turns')
+  console.log('✓ and between two turns')
+  await rm(join(home, 'slow-git'))
+  await goOn()
   }
   // The engine restarts under a running turn with a message waiting, which nobody stopped.
   await say('slow before the restart')

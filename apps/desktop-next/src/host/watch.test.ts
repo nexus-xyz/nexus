@@ -45,6 +45,6 @@ it('takes no session as deleted, and tells of nothing again, when the engine sta
   expect(told.slice(before).some(({ loaded, sessions }) => loaded.cloud && !loaded.local && sessions.length > 0)).toBe(true)
   const deleted = new Deleted()
   const moments = new Moments()
-  expect(told.flatMap((news) => deleted.read(news))).toEqual([])
+  expect(told.flatMap((news) => deleted.read(news, 'ana'))).toEqual([])
   expect(told.flatMap((news) => moments.read(news, 'ana', 0).map(({ kind, session }) => `${kind} ${session.id}`))).toEqual([])
 })

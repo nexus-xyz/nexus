@@ -314,7 +314,7 @@ fn hello(first: Option<Frame>, server: &Server, peer: Peer, limits: Limits) -> R
         ours.features.push(Feature::EngineUpdate);
     }
     if mcp_servers::offered(server, peer).is_some() {
-        ours.features.push(Feature::McpServers);
+        ours.features.extend([Feature::McpServers, Feature::FreshStore]);
     }
     if own_worktrees::offered(server, peer) {
         ours.features.push(Feature::OwnWorktrees);

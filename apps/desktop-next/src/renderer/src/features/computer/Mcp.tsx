@@ -2,9 +2,11 @@ import { Compass, PackageOpen, Plug, Plus, SquarePen, Trash2, Wrench } from 'luc
 import { type ReactNode, useState } from 'react'
 import { confirm, Loaded, Row, Section, Status, useSave } from '@/features/settings'
 import { useAccess } from '@/models/access'
+import { useOffered } from '@/models/engineSettings'
+import { askForFreshStore, isLost } from '@/models/freshStore'
 import { changeMcpServer, missingOf, runsOf, useMcpServers } from '@/models/mcpServers'
 import { navigate } from '@/models/navigation'
-import { Button, IconButton, Switch } from '@/ui'
+import { Button, EmptyState, IconButton, Switch } from '@/ui'
 import type { McpServer } from '@shared/nexus-kit/protocol/types'
 import { useDesktopData } from './data'
 import { Kept } from './EngineSettings'
@@ -16,6 +18,8 @@ const FOOT = "A change applies the next time a session's agent starts."
 
 export function McpServers() {
   const { signedIn } = useAccess()
+  const servers = useMcpServers()
+  const lost = !!useOffered('freshStore') && isLost(servers.error)
   return (
     <>
       <Section title="Included with Nexus">
@@ -24,9 +28,13 @@ export function McpServers() {
         </Row>
         <Row icon={Plug} label="Connectors" open={() => navigate('settings', { section: 'connections' })} />
       </Section>
-      <Kept feature="mcpServers" query={useMcpServers()} what="your servers" old={<ReadOnly />}>
-        {({ servers }) => <Mine servers={servers} />}
-      </Kept>
+      {lost ? (
+        <EmptyState title="Couldn't load your servers" description={servers.error?.message} action={<Button size="sm" onClick={askForFreshStore}>Start fresh</Button>} />
+      ) : (
+        <Kept feature="mcpServers" query={servers} what="your servers" old={<ReadOnly />}>
+          {(list) => <Mine servers={list.servers} />}
+        </Kept>
+      )}
       <Section title="More servers">
         <Row icon={PackageOpen} label="Import settings" hint="From Claude Code, Cursor or Codex on this computer." open={() => navigate('settings', { section: 'bring-setup' })} />
         {signedIn && <Row icon={Compass} label="Browse the catalog" hint="Servers that others published." open={() => navigate('settings', { section: 'catalog', row: 'mcp' })} />}

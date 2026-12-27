@@ -99,6 +99,8 @@ async function start({ appVersion, hostBinary, packaged, replaces }: Extract<Mai
     const { account } = auth
     const scope = account && [account.gateway, account.org, account.email].join('|')
     if (scope === was) return
+    // Its list comes back once the engine is signed in as them: main takes nothing of the one before for theirs.
+    news.stop('local')
     toMain({ kind: 'account', scope, fresh: was === null && scope !== null })
     was = scope
     nexus.turnTo(scope)
@@ -121,6 +123,7 @@ async function start({ appVersion, hostBinary, packaged, replaces }: Extract<Mai
     () => endAll('local'),
   )
   local.before = carry.before
+  carry.unknown = () => local.missesInstalled()
 
   auth.device = (device) => broadcast('auth.device', device)
   auth.onChange((state) => {
@@ -220,6 +223,8 @@ process.parentPort.on('message', ({ data, ports: [port] }) => {
       return port && attach(message.windowId, port)
     case 'woke':
       return void ready.then(({ news }) => news.woke())
+    case 'at-work':
+      return void ready.then(({ news }) => news.atWork()).catch(() => null).then((count) => toMain({ kind: 'at-work', count }))
     case 'stop-agents':
       return void ready.then(({ news }) => news.stopAgents()).finally(() => toMain({ kind: 'agents-stopped' }))
     case 'tool-answer':

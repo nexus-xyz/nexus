@@ -211,6 +211,10 @@ export class LocalService {
   #left = false
   /** How many sessions of the account before have an agent that did not end yet. The engine goes on trying. */
   #still = 0
+  /** Its store of sign-ins and keys never opens again. */
+  #broken = false
+  /** The installed app's sessions could not be read (./carry). It holds until the next start. */
+  #misses = false
 
   constructor(
     private readonly auth: Auth,
@@ -233,10 +237,16 @@ export class LocalService {
   }
 
   #set(state: LocalView['state'], error: string | null = null, problem?: LocalProblem, update?: LocalUpdate) {
-    const [left, still] = [this.#left, this.#still]
-    if (state === this.view.state && error === this.view.error && problem === this.view.problem && left === !!this.view.signInLeft && still === (this.view.stillRunning ?? 0) && JSON.stringify(update) === JSON.stringify(this.view.update)) return
-    this.view = { state, error, ...(problem && { problem }), ...(update && { update }), ...(left && { signInLeft: true }), ...(still && { stillRunning: still }) }
+    const [left, still, broken, misses] = [this.#left, this.#still, this.#broken, this.#misses]
+    if (state === this.view.state && error === this.view.error && problem === this.view.problem && left === !!this.view.signInLeft && still === (this.view.stillRunning ?? 0) && broken === !!this.view.storeBroken && misses === !!this.view.missesInstalled && JSON.stringify(update) === JSON.stringify(this.view.update)) return
+    this.view = { state, error, ...(problem && { problem }), ...(update && { update }), ...(left && { signInLeft: true }), ...(still && { stillRunning: still }), ...(broken && { storeBroken: true }), ...(misses && { missesInstalled: true }) }
     for (const listener of [...this.#listeners]) listener(this.view)
+  }
+
+  missesInstalled() {
+    this.#misses = true
+    const { state, error, problem, update } = this.view
+    this.#set(state, error, problem, update)
   }
 
   /** The program and arguments that run the service: our own engine, else the one inside the installed Nexus app. */
@@ -456,12 +466,14 @@ export class LocalService {
     const said = engine?.free ? undefined : await this.#leave(client, '')
     let answered = false
     try {
-      const { storeError, stillRunning } = await client.call('signOutEngine', {}).catch((error: unknown) => {
+      const { storeError, storeErrorCode, stillRunning } = await client.call('signOutEngine', {}).catch((error: unknown) => {
         answered = error instanceof CallError && error.kind === 'refused'
         throw error
       })
       answered = true
       if (storeError) log('warn', `the service's sign-out: ${storeError}`)
+      // Signed out, the page has no engine to ask. The next sign-in says it again.
+      if (this.auth.goesWithout) this.#broken = isBroken(client, storeErrorCode)
       this.#stillRuns(stillRunning)
       keepsNoMore()
     } finally {
@@ -588,6 +600,7 @@ export class LocalService {
     if (this.#devEngine) return this.#set('ready')
     this.#left = false
     this.#still = 0
+    this.#broken = false
     // First of all: the windows show nothing of the account from here on.
     if (signedIn || this.auth.goesWithout) this.#set('starting', null, this.view.problem)
     else this.#set('signed-out')
@@ -843,13 +856,14 @@ export class LocalService {
         const said = await this.#leave(client, `${signIn.gateway}|${signIn.org}`)
         if (this.#client !== client) return said(false)
         const keep = keeps(client)
-        const { storeError, stillRunning } = await client.call('signInEngine', { ...account, ...(keep && { keep }), ...(stopsAgents(client) && { person }) }).catch((error: unknown) => {
+        const { storeError, storeErrorCode, stillRunning } = await client.call('signInEngine', { ...account, ...(keep && { keep }), ...(stopsAgents(client) && { person }) }).catch((error: unknown) => {
           // A dropped connection leaves it open whether the engine did.
           if (error instanceof CallError && error.kind === 'refused') said(false)
           throw error
         })
         said(true)
         this.#stillRuns(stillRunning)
+        this.#broken = isBroken(client, storeErrorCode)
         this.#moved = false
         // It counts all the same: only the next start of the engine alone has none.
         if (storeError) log('warn', `the service's sign-in: ${storeError}`)
@@ -888,6 +902,8 @@ export class LocalService {
 }
 
 const has = (client: Client, feature: string) => !!client.hello()?.features?.includes(feature)
+/** Its store of sign-ins and keys never opens again, and it can start a new one. */
+const isBroken = (client: Client, code?: string | null) => code === 'store_unreadable' && has(client, 'freshStore')
 /** Its sign-out, and its sign-in of somebody else, stop the agents of the account before. */
 const stopsAgents = (client: Client) => has(client, 'signOutStopsAgents')
 /** Whether the engine shall keep the sign-in, so that schedules and what a restart cut go on without the app. Noted first. */

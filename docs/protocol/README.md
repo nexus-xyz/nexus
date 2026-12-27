@@ -158,6 +158,7 @@ The server answers:
 - An engine lists `ownWorktrees` when it offers `ownSessionWorktrees`, to the same app.
 - An engine lists `mcpServers` when it offers `listMcpServers` and `changeMcpServer`, to the same app.
 - An engine lists `keepSignIn` when `signInEngine` takes `keep` and it offers `signOutEngine`, to the same app.
+- An engine lists `freshStore` when it offers `startFreshStore`, to the same app.
 - An engine lists `signOutStopsAgents` when `signOutEngine`, and a `signInEngine` for another person, stop the agents
   that run on an account, to the same app.
 - An engine lists `fixedGateway` when it was started with the one Gateway that it signs in to (`--gateway`), to the
@@ -228,6 +229,15 @@ Local engine:
     (a 401 with the code `invalid_credential`).
   - `storeError` in the answer says what the store did not do, for the person. The sign-in or the sign-out still counts.
   - An app never writes into the engine's store. The engine shows no dialog for it.
+- On Windows, the engine's store can be a file that only that person's Windows account opens. It can stop opening for good,
+  such as after an administrator sets a new Windows password. The engine still starts then.
+  - `listMcpServers` and `changeMcpServer` answer `store_unreadable` when they need the store. `signInEngine` still signs
+    in, and has `storeErrorCode` beside its `storeError`.
+  - With `freshStore`, the app then offers the person to start again, and calls `startFreshStore` on their yes. What the
+    old file had is gone for Nexus: the person signs in and types the keys of their MCP servers and providers again. The
+    engine keeps the old file under another name.
+  - The engine sets no file aside that may still open. It answers `server_error` then, and the message says what to do.
+    A store that opens stays as it is, and the answer is `ok`.
 - With `signOutStopsAgents`, `signOutEngine` first stops every running or starting agent of a session that belongs to an
   account, with the processes of its run. So does a `signInEngine` whose `person` is not the one before.
   - The answer comes when they ended, or after 12 seconds. `stillRunning` then names the sessions whose agent did not end.
@@ -412,6 +422,7 @@ New with this protocol: `sessions.decide`, `actions.use` and `workspace.read`.
 | `answerUiRequest` | Answers a request that the server sent to this app. | both | none | internal |
 | `signInEngine` | Signs the local engine in to an account. | engine | none | internal |
 | `signOutEngine` | Signs the local engine out, and forgets the sign-in that it kept. The agents that run on the account stop first. | engine | none | internal |
+| `startFreshStore` | Starts a new store of saved sign-ins and keys, when the engine's own never opens again. Only on the person's yes. | engine | none | internal |
 | `deleteSessionFile` | Deletes a file, if it still has the `sha256` the app read. So a person discards a new one. | both | none | internal |
 | `listAgentInputs` | What the agent typed in a shared shell, as the engine recorded it. | both | none | internal |
 
@@ -1680,6 +1691,7 @@ An error is the object that Gateway's REST API returns under `error`:
 | `start_refused` | The caller may not use this value for a new session. `param` names the field. |
 | `name_taken` | Another session has this name. |
 | `engine_signed_out` | The local engine has no sign-in. |
+| `store_unreadable` | The engine's store of saved sign-ins and keys does not open. Nothing changed. `startFreshStore` starts a new one. |
 | `other_gateway` | The local engine was started for another Gateway. Nothing changed. |
 | `access_revoked` | The person lost access to the session, or remote control went off. It ends a subscription. |
 | `session_deleted` | The session was deleted. It ends a subscription. |

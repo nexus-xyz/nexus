@@ -4,7 +4,7 @@ import type { HostToMain } from '@shared/ipc'
 import { tell } from '../host'
 import type { Handlers } from '../ipc'
 import { log } from '../log'
-import { onNews } from '../news'
+import { onNews, person } from '../news'
 import { Deleted } from '../news-rules'
 import { quitting } from '../quit'
 import { surfaceFor } from '../security'
@@ -316,7 +316,7 @@ export function startBrowsers() {
   })
   const deleted = new Deleted()
   onNews((news) =>
-    deleted.read(news).forEach((session) => {
+    deleted.read(news, person()).forEach((session) => {
       savePages(session, undefined)
       end(session)
     }),
