@@ -1942,7 +1942,7 @@ impl Gateway {
             }
             self.set_token(Some(token.clone()));
         }
-        crate::keychain::save_token(&self.inner.url, &token);
+        crate::keychain::save_new_sign_in(&self.inner.url, &token);
         crate::paths::set_sign_in_minted(&self.inner.url, true);
         self.allow_future_restore();
         // "Enable Remote control on this computer?" asks for a recent sign-in.
@@ -2069,7 +2069,7 @@ impl Gateway {
             match me {
                 Ok(_) => {
                     let _write = gateway.inner.credential_writes.lock().await;
-                    crate::keychain::save_token(&gateway.inner.url, &key);
+                    crate::keychain::save_new_sign_in(&gateway.inner.url, &key);
                     // The person's own key: sign-out forgets it here and never revokes it.
                     crate::paths::set_sign_in_minted(&gateway.inner.url, false);
                     gateway.allow_future_restore();

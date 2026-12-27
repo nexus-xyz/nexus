@@ -85,6 +85,7 @@ const INTERNAL = new Set([
   "setScheduleWebhook",
   "signInEngine",
   "signOutEngine",
+  "startFreshStore",
   "watchMachines",
   "changeMachine",
   "watchAgents",
@@ -302,6 +303,7 @@ const REQUIRED: Record<string, string[]> = {
   setScheduleWebhook: ["schedule", "on"],
   signInEngine: ["gateway", "token", "org"],
   signOutEngine: [],
+  startFreshStore: [],
   listSessions: [],
   watchSessions: [],
   getSession: ["session"],
@@ -851,7 +853,7 @@ export class FakeServer implements Target {
         connection: `co_${this.connections}`,
         ...(this.connectsOut ? { machine: "fake-computer" } : {}),
       },
-      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "cloudProjects", "cloudClones", "folders", "nestedSessions", "machines", "projects", "noProject", "engineSettings", "mcpServers", "schedules", "mergeBack", "agents", "agentAccounts", "customAgents", "agentInstalls", "planAccount", "pullRequests", "deleteFile", "rewindFiles", "messageDelivery", "sharedMemory", "startNotes", "ownWorktrees", "pullRequestWatch", "gitSetup", "terminalList", "commitFiles", "cancelStart", "keepSignIn", "queueHeldBy", "signOutStopsAgents", "engineUpdate", "sessionsByPerson"],
+      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "cloudProjects", "cloudClones", "folders", "nestedSessions", "machines", "projects", "noProject", "engineSettings", "mcpServers", "schedules", "mergeBack", "agents", "agentAccounts", "customAgents", "agentInstalls", "planAccount", "pullRequests", "deleteFile", "rewindFiles", "messageDelivery", "sharedMemory", "startNotes", "ownWorktrees", "pullRequestWatch", "gitSetup", "terminalList", "commitFiles", "cancelStart", "keepSignIn", "freshStore", "queueHeldBy", "signOutStopsAgents", "engineUpdate", "sessionsByPerson"],
       limits: this.limits,
       now: this.now(),
     };
@@ -1113,6 +1115,7 @@ export class FakeServer implements Target {
         }
         return {};
       case "signOutEngine":
+      case "startFreshStore":
         return {};
       case "listSessionTools": {
         const tools = this.session(args.session).tools.map(({ name: tool, server, requires = [] }): JsonObject => ({

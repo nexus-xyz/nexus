@@ -8,6 +8,8 @@
 //!   so an old value that is back is deleted again, at the engine's next start and before an agent starts in the
 //!   sandbox. A value that did not move before was saved since, and it is the newest.
 //! - **A failure is an error.** The engine never goes on with the old store.
+//! - **A file that does not open stops no engine.** Every read and change is an error then, until the person starts a new
+//!   file ([`EngineVault::start_fresh`]).
 
 use std::path::PathBuf;
 
@@ -53,15 +55,36 @@ impl EngineVault {
     /// Opens the file and moves the old entries in. Close its folder to agents first.
     pub fn open(file: PathBuf, seal: Box<dyn Seal>, old: Box<dyn OldStore>) -> Result<Self, String> {
         let vault = Self {
-            sealed: SealedFile { file, seal },
+            sealed: SealedFile::new(file, seal),
             old,
         };
-        vault.clear_moved()?;
-        Ok(vault)
+        match vault.clear_moved() {
+            Err(error) if !vault.is_broken() => Err(error),
+            _ => Ok(vault),
+        }
     }
 
-    /// Moves every entry of the old store into the file, and deletes again what moved before and is back.
+    /// Whether the file is there and does not open: it is damaged, or Windows lost the key to it.
+    pub fn is_broken(&self) -> bool {
+        self.sealed.is_broken()
+    }
+
+    /// Sets a file that never opens again aside, and starts one with what the old store has. An `Err` says for the person
+    /// why not.
+    pub fn start_fresh(&self) -> Result<(), String> {
+        self.sealed.start_fresh()?;
+        self.clear_moved()
+    }
+
+    /// Moves every entry of the old store into the file, and deletes again what moved before and is back. A file that
+    /// does not open takes nothing, so it is an `Err` while the old store has an entry.
     pub(crate) fn clear_moved(&self) -> Result<(), String> {
+        if self.is_broken() {
+            return match self.old.accounts()?.is_empty() {
+                true => Ok(()),
+                false => Err(crate::secrets::BROKEN.into()),
+            };
+        }
         let map = self.sealed.read()?;
         let mut accounts = self.old.accounts()?;
         accounts.extend(SealedFile::open_accounts(&map));
@@ -266,14 +289,50 @@ mod tests {
     }
 
     #[test]
-    fn a_file_that_does_not_open_stops_the_engine_and_moves_nothing() {
+    fn with_a_file_that_does_not_open_the_engine_starts_and_saves_nothing() {
         let dir = tempfile::tempdir().expect("a folder");
         let old = Before::default();
-        old.put("a", "value");
         std::fs::write(dir.path().join(FILE), "damaged").expect("write");
-        assert!(open(dir.path(), &old, Mirror).is_err());
+        let vault = open(dir.path(), &old, Mirror).expect("the engine starts");
+        assert!(vault.is_broken());
+        assert_eq!(
+            vault.clear_moved(),
+            Ok(()),
+            "the old store is empty, so an agent can start"
+        );
+        old.put("a", "value");
+        assert!(vault.clear_moved().is_err(), "no agent starts beside a value");
+        assert!(vault.try_get("a").is_err());
+        assert!(vault.set("a", "new").is_err() && vault.delete("a").is_err());
         assert_eq!(old.has(), ["a"]);
+        assert!(
+            open(dir.path(), &old, Mirror).is_ok(),
+            "nor does an entry stop the engine"
+        );
         assert_eq!(std::fs::read(dir.path().join(FILE)).expect("read"), b"damaged");
+    }
+
+    #[test]
+    fn a_new_file_has_what_the_old_store_has() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let old = Before::default();
+        std::fs::write(dir.path().join(FILE), "damaged").expect("write");
+        old.put("a", "value");
+        let vault = open(dir.path(), &old, Mirror).expect("open");
+        vault.start_fresh().expect("start fresh");
+        assert!(!vault.is_broken() && old.has().is_empty());
+        assert_eq!(vault.try_get("a"), Ok(Some("value".into())));
+        vault.set("b", "new").expect("save");
+        vault.start_fresh().expect("a second call changes nothing");
+        assert_eq!(vault.try_get("b"), Ok(Some("new".into())));
+        assert_eq!(std::fs::read_dir(dir.path()).expect("the folder").count(), 2);
+    }
+
+    #[test]
+    fn a_file_that_does_not_read_still_stops_the_engine() {
+        let dir = tempfile::tempdir().expect("a folder");
+        std::fs::create_dir(dir.path().join(FILE)).expect("a folder in its place");
+        assert!(open(dir.path(), &Before::default(), Mirror).is_err());
     }
 
     #[test]

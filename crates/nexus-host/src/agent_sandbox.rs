@@ -300,10 +300,15 @@ pub fn clear_before_agents(vault: Vault) {
 /// An agent starts in the sandbox only once every saved value has moved.
 pub(crate) fn clear_moved_secrets() -> io::Result<()> {
     let secrets = SECRETS.lock().unwrap_or_else(PoisonError::into_inner).clone();
-    secrets.iter().try_for_each(Vault::clear_moved).map_err(|error| {
-        io::Error::other(Unavailable(format!(
-            "The agent did not start, because Nexus could not finish moving a saved value. {error}"
-        )))
+    secrets.iter().try_for_each(|vault| {
+        vault.clear_moved().map_err(|error| {
+            io::Error::other(Unavailable(match vault.is_broken() {
+                true => format!("The agent did not start. {error}"),
+                false => {
+                    format!("The agent did not start, because Nexus could not finish moving a saved value. {error}")
+                }
+            }))
+        })
     })
 }
 

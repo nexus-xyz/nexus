@@ -10,7 +10,7 @@ const { readPrefs, USUAL } = await import('./prefs')
 const { fit } = await import('./window-state')
 const { nextStep } = await import('./recover')
 const { pause } = await import('./host')
-const { mayQuit } = await import('./quit')
+const { mayQuit, quitQuestion } = await import('./quit')
 const { trayRows } = await import('./tray')
 const { placePanel } = await import('./panel')
 const { execArg } = await import('./login')
@@ -118,10 +118,15 @@ it('starts the host process again at once, then with longer pauses', () => {
 
 it('asks before it quits only while agents work', async () => {
   const ask = vi.fn().mockResolvedValue('stop')
-  expect(await mayQuit(0, false, ask)).toBe('keep')
-  expect(await mayQuit(2, true, ask)).toBe('keep')
+  const work = (count: number, sure = true) => () => Promise.resolve({ count, sure })
+  expect(await mayQuit(work(0), false, ask)).toBe('keep')
+  expect(await mayQuit(work(2), true, ask)).toBe('keep')
   expect(ask).not.toHaveBeenCalled()
-  expect(await mayQuit(2, false, ask)).toBe('stop')
+  expect(await mayQuit(work(2), false, ask)).toBe('stop')
+  // The engine did not answer: that is not "nobody works".
+  expect(await mayQuit(work(0, false), false, ask)).toBe('stop')
+  expect(ask.mock.calls).toEqual([[2], [0]])
+  expect(quitQuestion(0, false)).toMatchObject({ message: 'Agents may still be working', buttons: ['Quit, let them finish', 'Stop them and quit', 'Cancel'] })
 })
 
 it('shows the newest sessions in the tray', () => {

@@ -1,7 +1,7 @@
 import { app, BrowserWindow, dialog, powerMonitor } from 'electron'
 import { stopHost } from './host'
 import { log } from './log'
-import { localAtWork, stopAgents } from './news'
+import { countAtWork, stopAgents } from './news'
 import { prefs } from './prefs'
 import { surfaceFor } from './security'
 import { frontWindow, letWindowsClose, unsavedNow, unsavedQuestion } from './windows'
@@ -21,17 +21,25 @@ let limit: NodeJS.Timeout | undefined
 
 export type Choice = 'keep' | 'stop' | 'cancel'
 
-/** Whether to end now, and what the agents do. */
-export async function mayQuit(count: number, keepAgents: boolean, ask: (count: number) => Promise<Choice>): Promise<Choice> {
-  return count === 0 || keepAgents ? 'keep' : ask(count)
+/** This computer's agents at work. `sure`: the engine said so just now. If not, it is the last that the app knew. */
+type AtWork = { count: number; sure: boolean }
+
+/** Whether to end now, and what the agents do. Without an answer of the engine nobody knows that none works: the person is asked. */
+export async function mayQuit(atWork: () => Promise<AtWork>, keepAgents: boolean, ask: (count: number) => Promise<Choice>): Promise<Choice> {
+  if (keepAgents) return 'keep'
+  const { count, sure } = await atWork()
+  const choice = count === 0 && sure ? 'keep' : await ask(count)
+  log('info', `quit: ${count} agents at work (${sure ? 'the engine says' : 'the engine did not answer, last known'}), ${count === 0 && sure ? 'not asked' : `asked: ${choice}`}`)
+  return choice
 }
 
+/** `count` 0: agents may work, and the app doesn't know of any. */
 export function quitQuestion(count: number, restarting: boolean) {
   const one = count === 1
   return {
     type: 'question',
-    message: restarting ? `Restart with ${count} ${one ? 'agent' : 'agents'} running?` : `${one ? 'An agent is' : `${count} agents are`} still working`,
-    detail: `${one ? 'It' : 'They'} can continue in the background${restarting ? ' while Nexus restarts' : ''}, and ${one ? 'its session shows' : 'their sessions show'} the result when you open Nexus again.`,
+    message: !count ? 'Agents may still be working' : restarting ? `Restart with ${count} ${one ? 'agent' : 'agents'} running?` : `${one ? 'An agent is' : `${count} agents are`} still working`,
+    detail: `${count ? '' : "Nexus couldn't check. "}${one ? 'It' : 'They'} can continue in the background${restarting ? ' while Nexus restarts' : ''}, and ${one ? 'its session shows' : 'their sessions show'} the result when you open Nexus again.`,
     buttons: [`${restarting ? 'Restart' : 'Quit'}, let ${one ? 'it' : 'them'} finish`, restarting ? (one ? 'Stop it and restart' : 'Stop them and restart') : one ? 'Stop it and quit' : 'Stop them and quit', 'Cancel'],
     defaultId: 0,
     cancelId: 2,
@@ -62,7 +70,7 @@ export async function quit(then?: () => void): Promise<boolean> {
     if (count) {
       if ((await box(unsavedQuestion(count, kept, then ? 'Restart' : 'Quit'))) !== 0) return false
     }
-    const choice = await mayQuit(localAtWork().length, prefs().keepAgents, (count) => ask(count, !!then))
+    const choice = await mayQuit(countAtWork, prefs().keepAgents, (count) => ask(count, !!then))
     if (choice === 'cancel') return false
     if (choice === 'stop') await stopAgents()
   } finally {

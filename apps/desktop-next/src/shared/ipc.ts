@@ -28,6 +28,8 @@ export type MainToHost =
   | { kind: 'policy'; localSessions: boolean }
   /** The computer woke from sleep: a connection that looks open may be dead. */
   | { kind: 'woke' }
+  /** The person quits: how many agents of this computer work? `at-work` answers it. */
+  | { kind: 'at-work' }
   /** The person quits, and wants the agents of this computer to stop. `agents-stopped` answers it. */
   | { kind: 'stop-agents' }
   /** What a browser tool gives back to the agent that asked (`tool`). */
@@ -48,6 +50,8 @@ export type HostToMain =
   /** Who is signed in: `scope` names them without a secret. Null: nobody. `fresh`: they signed in just now. */
   | { kind: 'account'; scope: string | null; fresh: boolean }
   | { kind: 'agents-stopped' }
+  /** Null: the engine did not say. */
+  | { kind: 'at-work'; count: number | null }
   /** Something broke here. */
   | { kind: 'error'; seen: ErrorSeen }
   /** A session's agent uses the Browser (src/main/web). */

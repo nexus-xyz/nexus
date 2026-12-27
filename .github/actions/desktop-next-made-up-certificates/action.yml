@@ -1,0 +1,50 @@
+name: Made-up certificates
+description: Certificates for a trial of the updates, made here. They live and end with this computer.
+runs:
+  using: composite
+  steps:
+    - name: Two made-up certificates (Mac)
+      if: runner.os == 'macOS'
+      shell: bash
+      run: |
+        cd "$RUNNER_TEMP"
+        password=$(uuidgen)
+        security create-keychain -p "$password" trial.keychain-db
+        security set-keychain-settings -lut 7200 trial.keychain-db
+        security unlock-keychain -p "$password" trial.keychain-db
+        for name in 'Nexus trial' 'Somebody else'; do
+          /usr/bin/openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj "/CN=$name" -keyout key.pem -out cert.pem \
+            -addext basicConstraints=critical,CA:false -addext keyUsage=critical,digitalSignature -addext extendedKeyUsage=critical,codeSigning
+          /usr/bin/openssl pkcs12 -export -inkey key.pem -in cert.pem -name "$name" -passout "pass:$password" -out both.p12
+          security import both.p12 -k trial.keychain-db -P "$password" -T /usr/bin/codesign
+          sudo security add-trusted-cert -d -r trustRoot -p codeSign -k /Library/Keychains/System.keychain cert.pem
+          rm key.pem both.p12
+        done
+        security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" trial.keychain-db > /dev/null
+        security list-keychains -d user -s trial.keychain-db login.keychain-db
+        # The app keeps its sign-in in this one too. The password ends with this computer.
+        security default-keychain -d user -s trial.keychain-db
+        echo "TRIAL_KEYCHAIN_PASSWORD=$password" >> "$GITHUB_ENV"
+        security find-identity -v -p codesigning
+        echo 'CSC_NAME=Nexus trial' >> "$GITHUB_ENV"
+        # Without it the packager signs nothing for a pull request.
+        echo 'CSC_FOR_PULL_REQUEST=true' >> "$GITHUB_ENV"
+    - name: Three made-up certificates (Windows)
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        $password = [guid]::NewGuid().ToString()
+        $secure = ConvertTo-SecureString $password -AsPlainText -Force
+        function Make($name, $file, $known) {
+          $made = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=$name" -CertStoreLocation Cert:\CurrentUser\My -NotAfter (Get-Date).AddDays(30)
+          Export-PfxCertificate -Cert $made -FilePath "$env:RUNNER_TEMP\$file.pfx" -Password $secure | Out-Null
+          if ($known) {
+            Export-Certificate -Cert $made -FilePath "$env:RUNNER_TEMP\$file.cer" | Out-Null
+            Import-Certificate -FilePath "$env:RUNNER_TEMP\$file.cer" -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
+          }
+        }
+        Make 'Nexus trial' ours $true
+        Make 'Somebody else' other $true
+        Make 'Nexus trial' copied $false
+        $signtool = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe' | Sort-Object FullName | Select-Object -Last 1
+        @("WIN_CSC_LINK=$env:RUNNER_TEMP\ours.pfx", "WIN_CSC_KEY_PASSWORD=$password", "OTHER_PFX=$env:RUNNER_TEMP\other.pfx", "COPIED_PFX=$env:RUNNER_TEMP\copied.pfx", "SIGNTOOL=$signtool", 'CSC_FOR_PULL_REQUEST=true') | Add-Content $env:GITHUB_ENV
