@@ -2332,7 +2332,7 @@ impl Api {
         let siblings = self.setup.siblings();
         let sibling_auths = match start {
             cloud_setup::Start::SetupAt(_) | cloud_setup::Start::CutOff(_) => Vec::new(),
-            cloud_setup::Start::Clone => cloud_setup::sibling_auths(&siblings).await,
+            cloud_setup::Start::Clone => cloud_setup::sibling_auths(&siblings, &tokio::runtime::Handle::current()),
         };
         let auth = match start {
             cloud_setup::Start::SetupAt(_) | cloud_setup::Start::CutOff(_) => None,
@@ -2391,7 +2391,7 @@ impl Api {
                 start,
                 &home,
                 &path,
-                auth.as_ref(),
+                auth,
                 &known,
                 &secrets,
                 &|dest| {

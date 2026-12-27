@@ -72,7 +72,7 @@ fn a_folder_asks_the_token_of_the_repository_that_cloned_into_it() {
         sibling("acme/api", Checkout::default(), Ok(auth())),
         sibling("other/api", Checkout::default(), Ok(auth())),
     ];
-    siblings::clone_siblings(&setup, &wanted, "~", &home, "", &fetch);
+    siblings::tests::clone_siblings(&setup, &wanted, "~", &home, "", &fetch);
     let api = home.join("api");
     assert_eq!(whose(&setup, &api).as_deref(), Some("other"));
     assert_eq!(whose(&setup, &primary).as_deref(), Some("primary"));

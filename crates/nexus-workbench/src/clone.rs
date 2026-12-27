@@ -20,6 +20,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
@@ -122,7 +123,6 @@ static AFTER_SETUP: Mutex<Vec<Deferred>> = Mutex::new(Vec::new());
 struct Deferred {
     dest: PathBuf,
     github_https: bool,
-    auth: Option<GithubAuth>,
     /// `origin` when the fetch was put off. None: it did not read, and the fetch does not run.
     origin: Option<Origin>,
 }
@@ -240,7 +240,7 @@ impl Drop for HistoryAfterSetup {
             if !waits {
                 continue;
             }
-            // A new token of the repository that cloned into the folder ([`history`]); without a source, the clone's own.
+            // A new token of the repository that cloned into the folder ([`history`]).
             let token = self.tokens.of(repo);
             match deferred {
                 Some(deferred) if deferred.origin.is_none() || origin_of(repo, &self.path) != deferred.origin => {
@@ -254,10 +254,9 @@ impl Drop for HistoryAfterSetup {
                         deferred.dest,
                         self.path.clone(),
                         deferred.github_https,
-                        deferred.auth,
                         token.source.clone(),
                     ),
-                    None => spawn_deepen(deferred.dest, self.path.clone(), deferred.github_https, deferred.auth),
+                    None => spawn_deepen(deferred.dest, self.path.clone(), deferred.github_https, None),
                 },
                 None => {
                     // Nothing waits after a restart: a machine token goes only to the repository's own GitHub remote.
@@ -271,7 +270,6 @@ impl Drop for HistoryAfterSetup {
                             repo.clone(),
                             self.path.clone(),
                             github_https,
-                            None,
                             token.source.clone(),
                         ),
                         None => spawn_deepen(repo.clone(), self.path.clone(), github_https, None),
@@ -440,7 +438,8 @@ fn git_command_with(path: &str, github_https: bool, auth: Option<&GithubAuth>, l
 /// After a shallow clone at `dest`: `origin`'s other branches are tracked now, so a fetch of a base branch or a switch
 /// to another branch finds them, and the history is fetched in the background. The session never waits for it, and a
 /// failure is only logged: the clone works without it. A clone signed in with `auth` is a machine's own setup's
-/// ([`clone_with`], [`warm`]): its history waits until that setup ends ([`HistoryAfterSetup`]).
+/// ([`clone_with`], [`warm`]): its history waits until that setup ends ([`HistoryAfterSetup`]), and then asks for a
+/// token of its own. The clone's token is not kept for it.
 pub(crate) fn deepen_in_background(dest: PathBuf, path: String, github_https: bool, auth: Option<GithubAuth>) {
     if let Err(error) = track_all_branches(&dest, &path) {
         eprintln!("nexus-workbench: clone {}: {error}", dest.display());
@@ -454,7 +453,6 @@ pub(crate) fn deepen_in_background(dest: PathBuf, path: String, github_https: bo
         waiting.push(Deferred {
             dest,
             github_https,
-            auth,
             origin,
         });
         return;
@@ -2588,18 +2586,20 @@ fn executable(file: &Path) -> bool {
 /// Clones `plan` into `dest` (a [`destination`]), with `path` as git's `PATH`, telling `progress` where it stands. A
 /// failed attempt leaves nothing at `dest`.
 pub fn clone(plan: &Plan, dest: &Path, path: &str, progress: &dyn Fn(Progress)) -> Result<(), String> {
-    clone_within(plan, dest, path, STALL_LIMIT, None, progress)
+    clone_within(plan, dest, path, STALL_LIMIT, None, &AtomicBool::new(false), progress)
 }
 
 /// [`clone`], signed in to GitHub with `auth` instead of the person's GitHub CLI: a cloud machine's own setup at boot.
+/// Once `stop` is true, git is killed and the folder goes.
 pub fn clone_with(
     plan: &Plan,
     dest: &Path,
     path: &str,
     auth: &GithubAuth,
+    stop: &AtomicBool,
     progress: &dyn Fn(Progress),
 ) -> Result<(), String> {
-    clone_within(plan, dest, path, STALL_LIMIT, Some(auth), progress)
+    clone_within(plan, dest, path, STALL_LIMIT, Some(auth), stop, progress)
 }
 
 fn clone_within(
@@ -2608,6 +2608,7 @@ fn clone_within(
     path: &str,
     stall: Duration,
     auth: Option<&GithubAuth>,
+    stop: &AtomicBool,
     progress: &dyn Fn(Progress),
 ) -> Result<(), String> {
     let blobless = blobless();
@@ -2620,7 +2621,18 @@ fn clone_within(
             progress(Progress::stage("The SSH key was refused: cloning over HTTPS"));
         }
         let github_https = plan.gh && url.starts_with("https://github.com/");
-        let failed = match run(url, branch, dest, path, github_https, auth, blobless, stall, progress) {
+        let failed = match run(
+            url,
+            branch,
+            dest,
+            path,
+            github_https,
+            auth,
+            blobless,
+            stall,
+            stop,
+            progress,
+        ) {
             Outcome::Done => {
                 // A new clone in the folder: a hold an earlier setup left on it is not this clone's.
                 release_history(dest);
@@ -2640,9 +2652,10 @@ fn clone_within(
                  try again.",
                 git::seconds(stall)
             )),
+            Outcome::Stopped => Some(STOPPED.into()),
             Outcome::NotRun(error) => Some(format!("Could not run git: {error}")),
         };
-        let _ = std::fs::remove_dir_all(dest);
+        remove_clone(dest);
         if let Some(error) = failed {
             return Err(error);
         }
@@ -2650,16 +2663,33 @@ fn clone_within(
     Err(SOURCE_HELP.into())
 }
 
+/// Why a clone that was stopped ([`clone_with`]) did not finish.
+const STOPPED: &str = "The clone was stopped.";
+
+/// Removes a clone's folder. A process of a killed git may write in it for a moment more, so it tries again until the
+/// folder is gone, at most for two seconds.
+pub(crate) fn remove_clone(dest: &Path) {
+    for _ in 0..40 {
+        let _ = std::fs::remove_dir_all(dest);
+        if std::fs::symlink_metadata(dest).is_err() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 enum Outcome {
     Done,
     /// What git said (its lines that were not progress).
     Failed(String),
     Stalled,
+    Stopped,
     NotRun(std::io::Error),
 }
 
 /// One `git clone`. Its stderr is read as it comes: each line (git ends progress lines with `\r`) goes to `progress`
-/// when it is progress, and is kept otherwise. Past `stall` without a line, git is killed with what it started.
+/// when it is progress, and is kept otherwise. Past `stall` without a line, or once `stop` is true, git is killed with
+/// what it started.
 #[allow(clippy::too_many_arguments)]
 fn run(
     url: &str,
@@ -2670,8 +2700,12 @@ fn run(
     auth: Option<&GithubAuth>,
     blobless: bool,
     stall: Duration,
+    stop: &AtomicBool,
     progress: &dyn Fn(Progress),
 ) -> Outcome {
+    if stop.load(Ordering::SeqCst) {
+        return Outcome::Stopped;
+    }
     let mut command = git_command(path, github_https, auth);
     command
         .args(clone_args(url, blobless, branch))
@@ -2723,6 +2757,12 @@ fn run(
     let mut heard = Instant::now();
     let mut open = true;
     let status = loop {
+        if stop.load(Ordering::SeqCst) {
+            process::kill(Some(child.id()));
+            let _ = child.kill();
+            let _ = child.wait();
+            return Outcome::Stopped;
+        }
         if open {
             match lines.recv_timeout(Duration::from_millis(100)) {
                 Ok(line) => {
@@ -4173,6 +4213,7 @@ mod tests {
             &path,
             Duration::from_millis(500),
             None,
+            &AtomicBool::new(false),
             &|_| {},
         )
         .err()
