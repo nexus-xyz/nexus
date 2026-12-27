@@ -1,5 +1,5 @@
 import type { CoreServerName } from '@shared/core'
-import { Client, type Status } from '@shared/nexus-kit/protocol/client'
+import type { Client, Status } from '@shared/nexus-kit/protocol/client'
 import { Limits, PatientClient } from './limits'
 import { platform } from './platform'
 
@@ -76,6 +76,6 @@ const aheads = new Map<CoreServerName, number>()
 export const now = (of?: CoreServerName) => Date.now() + ((of && aheads.get(of)) ?? (of === 'nexus' ? 0 : skew))
 
 /** A new idempotency key. Keep it with the change it names, and send the change again with the same one. */
-export const newKey = () => Client.newKey()
+export const newKey = () => crypto.randomUUID()
 
 export type { CoreServerName, Status }

@@ -61,12 +61,13 @@ jobs:
     timeout-minutes: 60
     outputs:
       key: desktop-next-daily-parts-${{ steps.engine.outputs.commit }}
+      built: ${{ steps.kept.outputs.cache-hit != 'true' }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
       - id: engine
-        run: echo "commit=$(grep -oE '[0-9a-f]{40}' src/shared/nexus-kit/README.md | head -1)" >> "$GITHUB_OUTPUT"
+        uses: ./.github/actions/desktop-next-engine-commit
       - name: Are they there already?
         id: kept
         uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
@@ -84,12 +85,10 @@ jobs:
         with:
           path: apps/desktop-next/.fake
           key: desktop-next-fake-${{ steps.engine.outputs.commit }}
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: ./.github/actions/desktop-next-engine-source
         if: steps.kept.outputs.cache-hit != 'true'
         with:
-          ref: ${{ steps.engine.outputs.commit }}
-          path: engine
-          persist-credentials: false
+          commit: ${{ steps.engine.outputs.commit }}
       - name: Build what is missing
         if: steps.kept.outputs.cache-hit != 'true'
         env:
@@ -101,16 +100,38 @@ jobs:
           cargo build --locked -p nexus-workbench --bin fake-claude && cp target/debug/fake-claude ../apps/desktop-next/.parts/
           [ -f ../apps/desktop-next/.parts/serve ] || { cargo build --locked -p nexus-protocol-fake --example serve && cp target/debug/examples/serve ../apps/desktop-next/.parts/; }
           [ -f ../apps/desktop-next/.parts/nexus-host ] || { cargo build --locked --profile host -p nexus-host --bin nexus-host && cp target/host/nexus-host ../apps/desktop-next/.parts/; }
-          ls -l ../apps/desktop-next/.parts
-      - uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+          cd ../apps/desktop-next/.parts && sha256sum fake-claude nexus-host serve > SHA256SUMS && ls -l
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.kept.outputs.cache-hit != 'true'
         with:
+          name: desktop-next-daily-parts-${{ steps.engine.outputs.commit }}
+          path: apps/desktop-next/.parts/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+
+  # In a job of its own: the one above ran the engine's code.
+  keep-parts:
+    name: keep the engine and fakes
+    needs: parts
+    if: needs.parts.outputs.built == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/desktop-next-keep
+        with:
+          artifact: ${{ needs.parts.outputs.key }}
+          files: fake-claude nexus-host serve
           path: apps/desktop-next/.parts
-          key: desktop-next-daily-parts-${{ steps.engine.outputs.commit }}
+          key: ${{ needs.parts.outputs.key }}
 
   checks:
     name: ${{ matrix.name }}
-    needs: parts
+    needs: [parts, keep-parts]
+    if: ${{ !cancelled() && needs.parts.result == 'success' && (needs.keep-parts.result == 'success' || needs.keep-parts.result == 'skipped') }}
     strategy:
       fail-fast: false
       matrix:
@@ -190,7 +211,8 @@ jobs:
   # The page in a browser, behind a made-up website: `npm run site:check`, in each engine that people have.
   website:
     name: website, ${{ matrix.browser }}
-    needs: parts
+    needs: [parts, keep-parts]
+    if: ${{ !cancelled() && needs.parts.result == 'success' && (needs.keep-parts.result == 'success' || needs.keep-parts.result == 'skipped') }}
     strategy:
       fail-fast: false
       matrix:
@@ -264,14 +286,16 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/desktop-next-set-up
+      - id: engine
+        uses: ./.github/actions/desktop-next-engine-commit
       - name: Both engines
         shell: bash
         env:
+          NEW: ${{ steps.engine.outputs.commit }}
           GH_TOKEN: ${{ github.token }}
           BRANCH: ${{ github.head_ref || github.ref_name }}
         run: |
-          new=$(grep -oE '[0-9a-f]{40}' src/shared/nexus-kit/README.md | head -1)
-          for commit in "$OLD" "$new"; do
+          for commit in "$OLD" "$NEW"; do
             name="desktop-next-parts-${{ matrix.system }}-$commit"
             run=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$name&per_page=100" \
               --jq "[.artifacts[] | select(.expired | not) | select(.workflow_run.head_repository_id == .workflow_run.repository_id) | select(.workflow_run.head_branch == \"main\" or .workflow_run.head_branch == env.BRANCH)][0].workflow_run.id // \"\"")
@@ -281,5 +305,5 @@ jobs:
           done
           exe=${{ matrix.system == 'windows-x64' && '.exe' || '' }}
           echo "OLD_HOST=engines/$OLD/nexus-host$exe" >> "$GITHUB_ENV"
-          echo "NEXUS_HOST_BINARY=engines/$new/nexus-host$exe" >> "$GITHUB_ENV"
+          echo "NEXUS_HOST_BINARY=engines/$NEW/nexus-host$exe" >> "$GITHUB_ENV"
       - run: npm run upgrade:check

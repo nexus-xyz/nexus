@@ -8,7 +8,7 @@ name: desktop-next-build
 on:
   push:
     branches: [main]
-    paths: ['apps/desktop-next/**', '!apps/desktop-next/docs/**', '!apps/desktop-next/**.md', '!apps/desktop-next/dev/**', '.github/workflows/desktop-next-build.yml', '.github/workflows/desktop-next-engine.yml', '.github/actions/desktop-next-set-up/**']
+    paths: ['apps/desktop-next/**', '!apps/desktop-next/docs/**', '!apps/desktop-next/**.md', '!apps/desktop-next/dev/**', '.github/workflows/desktop-next-build.yml', '.github/workflows/desktop-next-engine.yml', '.github/actions/desktop-next-*/**']
   workflow_dispatch:
 
 permissions:

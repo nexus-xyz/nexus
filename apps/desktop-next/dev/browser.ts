@@ -21,7 +21,7 @@ export function openBrowser(args: string[] = []): Promise<Browser> {
 /** Firefox, or Safari's engine: what a website also gets. Each fits one version of Playwright: PLAYWRIGHT_DRIVER is the folder of that playwright-core. */
 export async function openOther(name: 'firefox' | 'webkit'): Promise<Browser> {
   const cache = process.env.PLAYWRIGHT_BROWSERS_PATH ?? join(homedir(), '.cache', 'ms-playwright')
-  const build = (existsSync(cache) ? readdirSync(cache) : []).filter((one) => new RegExp(`^${name}-\\d+$`).test(one)).sort().at(-1)
+  const build = (existsSync(cache) ? readdirSync(cache) : []).filter((one) => one.startsWith(`${name}-`) && /^\d+$/.test(one.slice(name.length + 1))).sort().at(-1)
   if (!build) throw new Error(`${name} is not in ${cache}`)
   const driver = (await import(process.env.PLAYWRIGHT_DRIVER ? join(process.env.PLAYWRIGHT_DRIVER, 'index.mjs') : 'playwright-core')) as { firefox: typeof firefox; webkit: typeof webkit }
   return driver[name].launch({ executablePath: join(cache, build, name === 'firefox' ? 'firefox/firefox' : 'pw_run.sh') })

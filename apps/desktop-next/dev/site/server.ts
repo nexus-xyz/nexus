@@ -189,6 +189,12 @@ const leaves = (person: string) => `document.querySelector('button').onclick = a
 
 const TYPES: Record<string, string> = { '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.ttf': 'font/ttf', '.woff2': 'font/woff2', '.wasm': 'application/wasm', '.json': 'application/json' }
 
+/** An address of this site. A browser drops tabs from an address, so `/<tab>/elsewhere` would leave it too. */
+function inside(address: string): string | undefined {
+  const at = URL.canParse(address, 'http://here') ? new URL(address, 'http://here') : undefined
+  const path = at?.origin === 'http://here' ? at.pathname + at.search + at.hash : undefined
+  return path?.startsWith('//') ? undefined : path
+}
 const bodyOf = async (request: IncomingMessage) => {
   const chunks: Buffer[] = []
   for await (const chunk of request) chunks.push(chunk as Buffer)
@@ -230,7 +236,7 @@ export async function startSite({ fake, files, world = 'default', port = 0, owns
       const id = randomUUID()
       const who: Who = String(await bodyOf(request)) === 'who=bo' ? 'bo' : 'sam'
       people.set(id, { who, world: `${world}@${id.slice(0, 6)}`, token: `tok_${randomUUID()}` })
-      return void response.writeHead(303, { location: /^\/(?![/\\])/.test(back) ? back : '/app/acme', 'set-cookie': `${COOKIE}=${id}; HttpOnly; SameSite=Lax; Path=/` }).end()
+      return void response.writeHead(303, { location: inside(back) ?? '/app/acme', 'set-cookie': `${COOKIE}=${id}; HttpOnly; SameSite=Lax; Path=/` }).end()
     }
     if (pathname === '/app/sign-out') return go('/app/sign-in', { 'set-cookie': `${COOKIE}=; Path=/; Max-Age=0` })
 

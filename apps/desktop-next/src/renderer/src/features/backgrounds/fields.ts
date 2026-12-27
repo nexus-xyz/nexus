@@ -361,6 +361,7 @@ const ARTS: Record<Art, (grid: Grid) => Parts> = { eclipse, lattice, orbits, con
 
 /** Draws `art` over `grid`: how much ink each dot has at `seconds`, 0 to 255. The answer is written over by the next. */
 export function drawer(art: Art, grid: Grid): (seconds: number) => Uint8Array {
+  if (!Object.hasOwn(ARTS, art)) throw new Error('There is no such picture.')
   const { base, move, stars } = ARTS[art](grid)
   const count = base.length
   const field = new Float32Array(count)

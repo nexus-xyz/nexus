@@ -92,7 +92,7 @@ jobs:
         if: ${{ github.event_name != 'push' }}
         env:
           BASE: ${{ github.event.merge_group.base_sha || 'HEAD^1' }}
-          CI_PATHS: apps/desktop-next/** .github/workflows/desktop-next.yml .github/actions/desktop-next-set-up/**
+          CI_PATHS: apps/desktop-next/** .github/workflows/desktop-next.yml .github/actions/desktop-next-*/**
           CI_QUEUE_PROOF: ""
         run: python3 .github/scripts/ci_changed.py "$BASE"
 
