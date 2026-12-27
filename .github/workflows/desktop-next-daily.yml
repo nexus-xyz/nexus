@@ -307,3 +307,7 @@ jobs:
           echo "OLD_HOST=engines/$OLD/nexus-host$exe" >> "$GITHUB_ENV"
           echo "NEXUS_HOST_BINARY=engines/$NEW/nexus-host$exe" >> "$GITHUB_ENV"
       - run: npm run upgrade:check
+      # The installed app of that time has its sessions in the layout before the one of now.
+      - name: Its sessions, as those of the installed app
+        if: matrix.system == 'linux-x64' && matrix.old == '295f519d91eddc3c82aaaee69f3854089f566c3a'
+        run: NEXUS_FAKE_SERVE="$PWD/engines/${{ steps.engine.outputs.commit }}/serve" npx tsx --tsconfig tsconfig.node.json dev/core-carry.ts
