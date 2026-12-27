@@ -16,7 +16,10 @@ import { pathToFileURL } from 'node:url'
 
 const STORE = 'workbench.sqlite3'
 /** The layout of the store that this knows (crates/nexus-workbench/src/store/layout.rs). */
-const LAYOUT = 1
+const LAYOUT = 2
+
+/** The other store is not one that this app can read. Its sessions stay where they are, and the person hears of it. */
+export class UnknownStore extends Error {}
 /** Left free on the disk. */
 const SPARE = 1024 ** 3
 /** The most that an agent is told of an earlier conversation, as the engine's own forks do. */
@@ -36,7 +39,7 @@ const INSTEAD: Record<string, string> = { listed_at: 'updated_at', acted_at: 'cr
 
 /**
  * What the other store knows about the origin of a session, each from its own place there. Only kept, in our list of what
- * came over: nothing reads it yet. It is never shown, logged or sent, and the engine's own columns do not get it.
+ * came over, and for `#surely`. It is never shown, logged or sent, and the engine's own columns do not get it.
  */
 const ORIGIN = {
   /** `threads.owner_identity`: the mark of the sign-in that ran it last. Never the sign-in itself. */
@@ -63,6 +66,8 @@ export interface Carried {
   bytes: number
   /** Files that could not be read. Their sessions are here without them. */
   missing: number
+  /** A layout from after this app. It says that this app may read it, so its sessions came. */
+  newer?: number
 }
 
 export interface Options {
@@ -101,7 +106,7 @@ export function attachOld(db: DatabaseSync, from: string) {
   const has = columns(db, 'threads', 'old')
   if (!has.length) return
   const lost = ALWAYS.filter((name) => !has.includes(name))
-  if (lost.length) throw new Error(`the installed app's store is of a kind this app does not know (no ${lost.join(', ')})`)
+  if (lost.length) throw new UnknownStore(`the installed app's store is of a kind this app does not know (no ${lost.join(', ')})`)
   const missing = Object.keys(LATER).filter((name) => !has.includes(name))
   db.exec(`create temp view theirs as select ${['*', ...missing.map((name) => `${INSTEAD[name] ?? 'null'} as ${name}`)].join(', ')} from old.threads`)
 }
@@ -161,6 +166,7 @@ class Copy {
     this.#projects()
     this.#wentOn()
     this.#origins()
+    this.#whose()
     if (mayUpdate()) this.#markAgain()
     this.so.left = old.length
     if (!this.#room()) return this.so
@@ -178,6 +184,7 @@ class Copy {
         if (full(error)) break
       }
     }
+    this.#whose()
     return this.so
   }
 
@@ -186,7 +193,12 @@ class Copy {
     const { user_version: layout } = this.db.prepare('pragma old.user_version').get() as { user_version: number }
     const has = (name: string) => !!this.db.prepare('select 1 from old.sqlite_master where name = ?').get(name)
     if (!['projects', 'threads', 'events'].every(has)) return false
-    if (layout > LAYOUT) throw new Error(`the installed app's store has layout ${layout}, and this app knows ${LAYOUT}`)
+    if (layout > LAYOUT) {
+      // The engine asks the same of a newer store: which layout must an app know at least?
+      const needs = this.#has('store_layout', 'min_writer') ? (this.db.prepare('select min_writer from old.store_layout').get() as { min_writer: number } | undefined)?.min_writer : undefined
+      if (needs === undefined || needs > LAYOUT) throw new UnknownStore(`the installed app's store has layout ${layout}, and this app knows ${LAYOUT}`)
+      this.so.newer = layout
+    }
     return true
   }
 
@@ -196,11 +208,13 @@ class Copy {
    */
   #makeTables() {
     this.#within(() => {
+      const fresh = !this.db.prepare("select 1 from main.sqlite_master where name = 'threads'").get()
       for (const name of ['projects', 'threads', 'events', 'project_defaults', 'events_fts']) {
         if (this.db.prepare('select 1 from main.sqlite_master where name = ?').get(name)) continue
         const made = this.db.prepare("select sql from old.sqlite_master where name = ? and type = 'table'").get(name) as { sql: string } | undefined
         if (made) this.db.exec(made.sql)
       }
+      if (fresh) this.#makePeople()
       const has = columns(this.db, 'threads', 'main')
       for (const [name, kind] of Object.entries(LATER)) if (!has.includes(name)) this.db.exec(`alter table main.threads add column ${name} ${kind}`)
       // The list of what came over, also for the day when this app replaces the other one: which session is a copy of which,
@@ -215,6 +229,65 @@ class Copy {
       this.#columns[name] = columns(this.db, name, 'main').filter((column) => theirs.has(column))
     }
     this.#columns.threads = columns(this.db, 'threads', 'main')
+  }
+
+  /**
+   * The table of each session's person (crates/nexus-workbench/src/store/person.rs), which is layout 2. The engine makes
+   * it when it opens a store of an earlier layout, so it is made here with the layout's number, as the engine writes it.
+   * Only in a new store: in any other the engine names the people of what is there already.
+   */
+  #makePeople() {
+    if (!this.#has('session_people', 'thread_id', 'person', 'sign_in')) return
+    const made = this.db.prepare("select sql from old.sqlite_master where tbl_name = 'session_people' and sql is not null order by type = 'index'").all() as { sql: string }[]
+    for (const { sql } of made) this.db.exec(sql)
+    this.db.exec('create table main.store_layout (id integer primary key check (id = 1), min_writer integer not null); insert into main.store_layout (id, min_writer) values (1, 1); pragma main.user_version = 2')
+  }
+
+  /**
+   * The person of each session is the one that the other store names, or the mark of a sign-in whose person is not known
+   * yet. So the engine shows a session here to whom that app shows it. One that names nobody is everyone's in its
+   * organization, there and here.
+   */
+  #whose(id?: string) {
+    if (!columns(this.db, 'session_people', 'main').length) return
+    if (!this.#has('session_people', 'thread_id', 'person', 'sign_in')) return id === undefined ? this.#surely() : undefined
+    this.db
+      .prepare(
+        `insert into main.session_people (thread_id, person, sign_in)
+           select c.here, p.person, p.sign_in from main.electron_carried c join old.session_people p on p.thread_id = c.id
+           where c.kind = 'session' ${id === undefined ? '' : 'and c.id = ?'} and exists (select 1 from main.threads t where t.id = c.here)
+           on conflict (thread_id) do update set person = excluded.person, sign_in = excluded.sign_in
+           where session_people.person is null and excluded.person is not null`,
+      )
+      .run(...(id === undefined ? [] : [id]))
+  }
+
+  /**
+   * An installed app of layout 1 names nobody. The engine names the people of such a store once, when it makes the table
+   * (`FILL` in crates/nexus-workbench/src/store/person.rs). What comes over after that gets its person here by the same
+   * rule: the one it was stored on the server for, or the only one who can have made it. Any doubt leaves it without.
+   */
+  #surely() {
+    this.db.exec(
+      `insert or ignore into main.session_people (thread_id, person)
+         select c.here, c.synced_person from main.electron_carried c join main.threads t on t.id = c.here
+         where c.kind = 'session' and c.synced_person is not null and t.scope not in ('', '|')`,
+    )
+    if (!this.#has('sign_in_people', 'identity', 'person')) return
+    const synced = this.#has('session_sync_threads', 'thread_id', 'scope', 'owner')
+    this.db.exec(
+      `insert or ignore into main.session_people (thread_id, person)
+         select c.here, one.person from main.electron_carried c join main.threads t on t.id = c.here join (
+           select other.scope, min(ran.person) as person from theirs other
+             left join old.sign_in_people ran on ran.identity = other.owner_identity
+             ${synced ? "left join old.session_sync_threads made on made.thread_id = other.id and made.scope = other.scope and made.owner <> ''" : ''}
+           where other.scope not in ('', '|')
+           group by other.scope
+           having count(ran.person) = count(*) and min(ran.person) <> '' and min(ran.person) = max(ran.person)
+             ${synced ? 'and total(made.owner <> ran.person) = 0' : ''}
+         ) one on one.scope = t.scope
+         where c.kind = 'session'`,
+    )
   }
 
   #within(work: () => void) {
@@ -326,6 +399,7 @@ class Copy {
     this.#insert('threads', { ...next, delivered_seq: own })
     this.#keep('session', id, here, seq, own, this.#mark(id), folderOf(next))
     this.#origin(id)
+    this.#whose(id)
   }
 
   /** What was said there since. Not to a session that the person went on with here, or deleted. */

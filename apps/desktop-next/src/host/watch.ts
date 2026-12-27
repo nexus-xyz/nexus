@@ -17,6 +17,8 @@ type Name = SessionNews['server']
 interface Source {
   client: Client
   sessions: SessionList
+  /** The engine does not know yet whose sign-in it has, so sessions can be missing. */
+  unsure: boolean
   projects: readonly Project[]
   watches: Watch[]
   prompts: Map<string, { waiting: number; list: SessionNews['prompts']; known: boolean }>
@@ -52,14 +54,17 @@ export class NewsWatch {
       return token
     })
     const client = new Client({ client: { name: 'nexus-desktop-electron-news', version: this.version }, tokens, screenWork: { browser: (request) => this.#asked(source, request) } }, away ? heldTransport(away, this.transport(() => away.open())) : (server as Transport))
-    const source: Source = { client, sessions: new SessionList(), projects: [], watches: [], prompts: new Map(), busy: new Set(), ending: new Set(), ends: new Map() }
+    const source: Source = { client, sessions: new SessionList(), unsure: false, projects: [], watches: [], prompts: new Map(), busy: new Set(), ending: new Set(), ends: new Map() }
     this.#sources.set(name, source)
     source.watches.push(
       client.watchSessions({ details: true }, (item: WatchItem<SessionsChanged>) => {
         if (item.kind === 'started') {
           source.sessions.watchAgain()
           if (name === 'local') void this.#projects(source)
-        } else if (item.kind === 'push' && source.sessions.apply(item.push)) {
+        } else if (item.kind === 'push') {
+          const [was, now] = [source.unsure, !!item.push.personUnknown]
+          source.unsure = now
+          if (!source.sessions.apply(item.push) && was === now) return
           this.#readEnds(source)
           this.#readPrompts(source)
           this.#soon()
@@ -232,7 +237,10 @@ export class NewsWatch {
       const source = this.#sources.get(name)
       for (const row of source?.sessions.rows ?? []) sessions.set(row.id, newsOf(row, name, source!))
     }
-    const loaded = (name: Name) => this.#sources.get(name)?.sessions.loaded ?? false
+    const loaded = (name: Name) => {
+      const source = this.#sources.get(name)
+      return !!source?.sessions.loaded && !source.unsure
+    }
     return { loaded: { local: loaded('local'), cloud: loaded('cloud'), nexus: loaded('nexus') }, sessions: [...sessions.values()] }
   }
 }

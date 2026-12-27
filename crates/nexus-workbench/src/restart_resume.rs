@@ -570,7 +570,7 @@ impl Workbench {
                 sent => sent,
             };
             if sent.is_ok() && halted(&this) {
-                let kept = this.keep_line(&id);
+                let kept = this.stop_line(&id);
                 if let Err(error) = kept.and(this.stop_turn(&id, crate::InterruptSource::Halt)) {
                     eprintln!("nexus-workbench: {id}: {error}");
                 }

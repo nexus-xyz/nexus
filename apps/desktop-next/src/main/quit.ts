@@ -4,7 +4,7 @@ import { log } from './log'
 import { countAtWork, stopAgents } from './news'
 import { prefs } from './prefs'
 import { surfaceFor } from './security'
-import { frontWindow, letWindowsClose, unsavedNow, unsavedQuestion } from './windows'
+import { frontWindow, hideWindow, letWindowsClose, unsavedNow, unsavedQuestion } from './windows'
 
 // The engine is a program of its own: it and its agents outlive the app. So quitting asks what should happen with
 // agents that work, unless the person chose once in the settings.
@@ -61,6 +61,21 @@ async function ask(count: number, restarting: boolean): Promise<Choice> {
 /** The app is on its way out: what closes now was not closed by the person. */
 export const quitting = () => agreed
 
+let away = false
+/** The person chose to quit, and the agents are still being stopped. No window comes up by itself. */
+export const goingAway = () => away
+
+/** The windows go at once, as the person asked, and the stop goes on behind them. It ends the app also when it fails. Their pages live on, and write what was typed when they close. */
+export async function stopBehind(windows: readonly BrowserWindow[], stop: () => Promise<void>) {
+  away = true
+  try {
+    for (const win of windows) if (!win.isDestroyed() && win.isVisible()) hideWindow(win)
+    await stop()
+  } catch (error) {
+    log('error', `quit: the agents were not stopped: ${(error as Error).message}`)
+  }
+}
+
 /** The one way out. `then` runs in place of the usual end. Answers false when the person stays. */
 export async function quit(then?: () => void): Promise<boolean> {
   if (asking) return false
@@ -72,7 +87,7 @@ export async function quit(then?: () => void): Promise<boolean> {
     }
     const choice = await mayQuit(countAtWork, prefs().keepAgents, (count) => ask(count, !!then))
     if (choice === 'cancel') return false
-    if (choice === 'stop') await stopAgents()
+    if (choice === 'stop') await stopBehind(BrowserWindow.getAllWindows(), stopAgents)
   } finally {
     asking = false
   }

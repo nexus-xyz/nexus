@@ -304,6 +304,8 @@ export interface Ask {
   run(): Promise<unknown>
   /** A second way to go on, beside the first. */
   other?: { label: string; run(): Promise<unknown> }
+  /** What leaves it as it is says, instead of "Cancel". */
+  cancel?: string
 }
 /** Asks before a change of money, of who may do what, or one that cannot be undone. */
 export const confirm = (ask: Ask) => openOverlay('confirm', { ask })

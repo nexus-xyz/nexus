@@ -389,3 +389,21 @@ fn several_apps_that_start_at_once_update_the_file_once() {
     assert_eq!(number(&db, "select count(*) from events"), 5);
     assert_eq!(copies(&file).expect("copies").len(), 1);
 }
+
+/// The Electron app brings the sessions of an installed Nexus app into its own store. It leaves a file alone when it does
+/// not know its layout, and the person's sessions are then missing there.
+#[test]
+fn the_electron_app_knows_the_newest_layout() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/desktop-next/src/host/carry/copy.ts");
+    let copy = std::fs::read_to_string(&path).expect("the file that brings the sessions over");
+    let known = copy
+        .lines()
+        .find_map(|line| line.strip_prefix("const LAYOUT = "))
+        .and_then(|number| number.trim().parse::<i64>().ok());
+    assert_eq!(
+        known,
+        Some(newest(crate::store::layout::STEPS)),
+        "decide what the new layout means for {}, then change LAYOUT there",
+        path.display()
+    );
+}

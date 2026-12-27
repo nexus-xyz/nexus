@@ -275,6 +275,16 @@ impl Workbench {
         })
     }
 
+    /// The person stopped the session while message `seq` was on its way to a run: it waits. `say`: what the agent
+    /// would have read.
+    pub(crate) fn keep_sent(&self, thread_id: &str, seq: i64, say: Say) -> Result<()> {
+        if let Say::User { text, images } | Say::Steer { text, images, .. } = say {
+            self.kept_words()
+                .insert((thread_id.to_owned(), seq), Say::User { text, images });
+        }
+        self.keep(thread_id, &[seq])
+    }
+
     /// Takes the person's waiting messages out of the run: nothing starts them but the person. The caller logs them
     /// with [`Workbench::keep`].
     pub(crate) fn take_line(&self, thread_id: &str, state: &mut LiveState) -> Vec<i64> {
@@ -284,6 +294,61 @@ impl Workbench {
         state.turns = turns.into();
         self.remember_words(thread_id, kept.iter());
         kept.iter().filter_map(|turn| turn.seq).collect()
+    }
+
+    /// Takes the person's messages out of the line to the agent (`LiveState::unsent`), which has nothing of them: one
+    /// sent into the turn, and one whose own turn began and that waits for the last turn's checkpoint. Answers them, and
+    /// the id of the turn that one of them began: the caller logs its end. A launch that the Stop cancels keeps its own
+    /// (`Workbench::finish`).
+    fn take_unsent(&self, thread_id: &str, state: &mut LiveState) -> (Vec<i64>, Option<String>) {
+        if !state.spawned {
+            return (Vec::new(), None);
+        }
+        let begins = |turn: &Turn| turn.person_input && turn.held.is_none() && turn.phase == TurnPhase::Waiting;
+        let begun = state
+            .turns
+            .front()
+            .filter(|turn| begins(turn))
+            .and_then(|turn| turn.seq);
+        let mut taken = Vec::new();
+        let mut words = self.kept_words();
+        state.unsent.retain(|input| {
+            let (seq, text, images) = match (input.seq, &input.say) {
+                (
+                    Some(seq),
+                    Say::Steer {
+                        text,
+                        images,
+                        person: true,
+                        ..
+                    },
+                ) => (seq, text, images),
+                (Some(seq), Say::User { text, images }) if begun == Some(seq) => (seq, text, images),
+                _ => return true,
+            };
+            let (text, images) = (text.clone(), images.clone());
+            words.insert((thread_id.to_owned(), seq), Say::User { text, images });
+            // One that was getting a turn of its own is in line twice (`Workbench::start_late_steer`).
+            if !taken.contains(&seq) {
+                taken.push(seq);
+            }
+            false
+        });
+        drop(words);
+        for seq in &taken {
+            state.steering.remove(seq);
+        }
+        let opened = begun
+            .filter(|seq| taken.contains(seq))
+            .and_then(|_| state.turns.pop_front())
+            .map(|turn| turn.id);
+        if opened.is_some() {
+            state.line.release_queued = false;
+            state.interrupt_after_release = None;
+        }
+        state.releasing &= !state.unsent.is_empty();
+        state.line.release_queued &= state.releasing;
+        (taken, opened)
     }
 
     /// Remembers what the agent reads for the person's messages in `turns` that wait, for as long as Nexus runs: the
@@ -315,16 +380,19 @@ impl Workbench {
         }
     }
 
-    /// The person stopped the turn: what waits behind it is kept, and so is a message that was about to start. A bot's
+    /// The person stopped the turn: every message that the agent has not received is kept, those behind the turn and
+    /// those already in line for the agent. One that no run has yet is held where it is (`next_login_line`). A bot's
     /// conversation keeps nothing: its line is Gateway's inputs, each a turn of its own (`gateway_owned`).
-    pub(crate) fn keep_line(&self, thread_id: &str) -> Result<()> {
+    ///
+    /// Whether messages left the run. It shows nothing: see [`Self::stop_line`].
+    pub(crate) fn keep_line(&self, thread_id: &str) -> Result<bool> {
         if self.gateway_owned(thread_id) {
-            return Ok(());
+            return Ok(false);
         }
         // Before the look for a run: one that starts meanwhile asks this under the lock it registers with.
         next_login_line::hold(self, thread_id);
         let Some(live) = self.live(thread_id) else {
-            return Ok(());
+            return Ok(false);
         };
         let _order = live.turn_order();
         let (kept, opened) = {
@@ -332,13 +400,13 @@ impl Workbench {
             // Again, for a run that ended since; and its own, when it stops for a new login.
             state.login.next = None;
             next_login_line::hold(self, thread_id);
-            let opened = close_unread(&mut state);
-            let kept = self.take_line(thread_id, &mut state);
-            state.paused &= !state.turns.is_empty();
+            let (mut kept, opened) = self.take_unsent(thread_id, &mut state);
+            kept.extend(self.take_line(thread_id, &mut state));
+            state.paused = state.turns.front().is_some_and(|turn| turn.held.is_some());
             (kept, opened)
         };
         if kept.is_empty() {
-            return Ok(());
+            return Ok(false);
         }
         self.keep(thread_id, &kept)?;
         if let Some(turn_id) = opened {
@@ -355,7 +423,21 @@ impl Workbench {
                 },
             )?;
         }
-        self.refresh_status(thread_id, &live)
+        Ok(true)
+    }
+
+    /// [`Self::keep_line`], for a run that goes on without those messages: its status is written. A Stop that also ends
+    /// the run does not wait for that: the run's end writes it, and another write can be under way.
+    pub(crate) fn stop_line(&self, thread_id: &str) -> Result<()> {
+        if !self.keep_line(thread_id)? {
+            return Ok(());
+        }
+        let Some(live) = self.live(thread_id) else {
+            return Ok(());
+        };
+        self.refresh_status(thread_id, &live)?;
+        // A notice's turn behind the ones taken out: nothing else would start it, and the halt ends it.
+        self.resume_queue(thread_id, &live, false)
     }
 
     /// Puts the kept messages back in the run's line, as the person goes on. Those the person holds stay kept. So does
@@ -404,13 +486,14 @@ impl Workbench {
     /// [`Self::send_kept`], or with `next` the message that goes to an agent on a new login by itself
     /// (`next_login_line`).
     pub(crate) fn send_kept_as(&self, thread_id: &str, seq: i64, next: Option<Next>) -> Result<()> {
+        let stops = next_login_line::stops(self, thread_id);
         if self.record(thread_id)?.summary.limited.is_some() {
             return Err(AT_THE_LIMIT.into());
         }
         let runtime = tokio::runtime::Handle::try_current().map_err(|_| crate::queue_races::NOT_WAITING.to_string())?;
         let (this, id) = (self.clone(), thread_id.to_owned());
         runtime.spawn_boxed(async move {
-            if let Err(error) = this.give_kept_as(&id, seq, true, next).await {
+            if let Err(error) = this.give_kept_as(&id, seq, true, next, stops).await {
                 eprintln!("nexus-workbench: {id}: message {seq} could not go: {error}");
                 let shown = this.append(
                     &id,
@@ -431,11 +514,19 @@ impl Workbench {
     /// Kept message `seq` starts a turn, and the others follow it. `by_person`: they let it go themselves. Nothing when
     /// it is not kept any more.
     pub(crate) async fn give_kept(&self, thread_id: &str, seq: i64, by_person: bool) -> Result<()> {
-        self.give_kept_as(thread_id, seq, by_person, None).await
+        let stops = next_login_line::stops(self, thread_id);
+        self.give_kept_as(thread_id, seq, by_person, None, stops).await
     }
 
-    /// [`Self::give_kept`], or with `next` as [`Self::send_kept_as`] says.
-    async fn give_kept_as(&self, thread_id: &str, seq: i64, by_person: bool, next: Option<Next>) -> Result<()> {
+    /// [`Self::give_kept`], or with `next` as [`Self::send_kept_as`] says. `stops`: as it was let go.
+    async fn give_kept_as(
+        &self,
+        thread_id: &str,
+        seq: i64,
+        by_person: bool,
+        next: Option<Next>,
+        stops: u64,
+    ) -> Result<()> {
         let Some(kept) = self.kept(thread_id, None)?.into_iter().find(|kept| kept.seq == seq) else {
             return Ok(());
         };
@@ -449,6 +540,7 @@ impl Workbench {
             goes_on: true,
             kept: Some(seq),
             next,
+            stops: Some(stops),
             ..SendContext::default()
         };
         let sent = self.send_with(thread_id, &text, images, None, true, context).await;
@@ -537,23 +629,6 @@ pub(crate) struct KeptLine {
     words: Mutex<KeptWords>,
     /// What waits for an agent on a new login ([`next_login_line`]).
     pub(crate) next_login: Mutex<next_login_line::Line>,
-}
-
-/// A queued message whose turn began, and which still waits for the last turn's checkpoint, waits in the line again:
-/// the agent has nothing of it. Answers its turn's id.
-fn close_unread(state: &mut LiveState) -> Option<String> {
-    if !(state.spawned && state.releasing && state.line.release_queued && state.unsent.len() == 1) {
-        return None;
-    }
-    let turn = state
-        .turns
-        .front_mut()
-        .filter(|turn| turn.person_input && turn.seq.is_some())?;
-    let input = state.unsent.pop_front_if(|input| input.seq == turn.seq)?;
-    turn.held = Some(input.say);
-    state.releasing = false;
-    state.line.release_queued = false;
-    Some(turn.id.clone())
 }
 
 #[cfg(test)]

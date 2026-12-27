@@ -1,4 +1,4 @@
-import { MutationObserver, onlineManager, QueryObserver } from '@tanstack/react-query'
+import { MutationObserver, notifyManager, onlineManager, QueryObserver } from '@tanstack/react-query'
 import { expect, test, vi } from 'vitest'
 import { askAgain, queryClient, readAgain } from './query'
 
@@ -48,4 +48,17 @@ test('a change during the first read is not lost', async () => {
   await again
   expect([queryClient.getQueryData(queryKey), reads]).toEqual(['one file', 2])
   end()
+})
+
+test('who waits for a read goes on after the page has its answer', async () => {
+  let name = 'bakery'
+  const queryKey = ['name of a project']
+  let shown: string | undefined
+  // As useQuery listens.
+  const stop = new QueryObserver(queryClient, { queryKey, queryFn: async () => name }).subscribe(notifyManager.batchCalls(({ data }) => void (shown = data)))
+  await vi.waitFor(() => expect(shown).toBe('bakery'))
+  name = 'Bakery shop'
+  await queryClient.invalidateQueries({ queryKey })
+  expect(shown).toBe('Bakery shop')
+  stop()
 })

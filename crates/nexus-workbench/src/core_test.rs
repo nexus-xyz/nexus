@@ -233,7 +233,7 @@ impl PlayedSession {
         let keeps = matches!(&event, WbEvent::TurnEnd { status, .. } if *status != crate::event::TurnStatus::Completed);
         self.workbench.append_from(&self.id, &self.live, event)?;
         if keeps {
-            self.workbench.keep_line(&self.id)?;
+            self.workbench.stop_line(&self.id)?;
         }
         if moves {
             self.workbench.refresh_status(&self.id, &self.live)?;

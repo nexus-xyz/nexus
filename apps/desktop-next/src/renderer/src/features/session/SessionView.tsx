@@ -66,7 +66,7 @@ export function SessionView({ session, message, compact }: { session: string; me
   // A start that a server has named: an address of before leads to it.
   const real = arrivedAs(session)
   const known = useSessionRow(session) !== undefined
-  const settled = useLists((s) => s.loaded.local || s.loaded.cloud)
+  const settled = useLists((s) => (s.loaded.local || s.loaded.cloud) && !s.unsure)
   const away = useLists((s) => !!s.failed.cloud || !!s.failed.local)
   // Until the app knows who the person is, it reads nothing that this device keeps for them, and a start is one of those.
   const checking = useStanding() === 'checking'

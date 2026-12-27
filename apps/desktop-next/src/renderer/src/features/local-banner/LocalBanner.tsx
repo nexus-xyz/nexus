@@ -50,3 +50,9 @@ export function LocalBanner() {
     </Pill>
   )
 }
+
+/** Where the list would have the installed app's sessions: this app is too old to read them. */
+export function MissesInstalled() {
+  const misses = useConnection((s) => s.missesInstalled && s.state === 'ready')
+  return misses ? <Pill role="status">Your earlier sessions are safe, but this version of Nexus can&apos;t show them. Update Nexus to see them.</Pill> : null
+}

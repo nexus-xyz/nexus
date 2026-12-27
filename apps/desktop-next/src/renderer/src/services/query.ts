@@ -1,4 +1,4 @@
-import { QueryClient, type QueryFilters } from '@tanstack/react-query'
+import { notifyManager, QueryClient, type QueryFilters } from '@tanstack/react-query'
 
 /** When a failed read goes once more: as late as the server said and never sooner, and with a spread, so that the tabs
  *  that failed together don't ask together. */
@@ -6,6 +6,10 @@ export const retryAfter = (error: unknown, random = Math.random()) => ((error as
 
 // Data from Gateway's REST API lives in TanStack Query. A feature keeps its keys and queries in its api.ts.
 // Sessions, files, changes, git and terminals are not here: they come over the core protocol (models/sessions).
+
+// Who waits for a read goes on once the page has its answer. The library tells the page in a timer, which can come after
+// that, and a button that is free again then shows beside the old value for a moment.
+notifyManager.setScheduler(queueMicrotask)
 
 export const queryClient = new QueryClient({
   defaultOptions: {

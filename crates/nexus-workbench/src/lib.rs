@@ -337,6 +337,8 @@ pub(crate) struct SendContext<'a> {
     kept: Option<i64>,
     /// It goes by itself to an agent on a new login, unless the person says otherwise until then (`next_login_line`).
     next: Option<next_login_line::Next>,
+    /// The session's Stops when the person sent it, if that was before this call (`next_login_line::stops`).
+    stops: Option<u64>,
     /// The first message, whose `User` row was logged when its setup script started ([`setup`]).
     after_setup: Option<setup::First>,
 }
@@ -1090,6 +1092,9 @@ struct StartTurn {
     goes_on: bool,
     /// It starts only while this still goes (`next_login_line`).
     next: Option<next_login_line::Next>,
+    /// The session's Stops when the person sent its message: it starts only while there is no other
+    /// (`next_login_line`).
+    stops: Option<u64>,
     setup_authority: Option<app_actions::setup_rights::Authority>,
 }
 
@@ -1105,6 +1110,7 @@ impl StartTurn {
             kind,
             goes_on: false,
             next: None,
+            stops: None,
             setup_authority: None,
         }
     }
@@ -5630,8 +5636,10 @@ impl Workbench {
             goes_on,
             kept,
             next,
+            stops,
             after_setup,
         } = context;
+        let stops = stops.unwrap_or_else(|| next_login_line::stops(self, thread_id));
         // A bot's conversation (`gateway_owned`): only Gateway starts its turns, and each input is a turn of its own.
         let gateway = self.gateway_owned(thread_id);
         if gateway {
@@ -5892,13 +5900,22 @@ impl Workbench {
         let mut turn = turn.with_setup(setup_authority);
         turn.goes_on = typed_by_person || goes_on;
         turn.next = next;
-        let started = nexus_task::boxed(|| self.start(record, say, user_seq, turn, 0, admitted_execution))
-            .await
-            .inspect_err(|_| {
+        // A Stop ends a bot's input for good, so none of them waits (`cancel_if_stopped`).
+        turn.stops = (owed && !gateway).then_some(stops);
+        let words = (owed && kept.is_none()).then(|| say.clone());
+        let started = nexus_task::boxed(|| self.start(record, say, user_seq, turn, 0, admitted_execution)).await;
+        let started = match (started, words) {
+            // It waits as one that the Stop found in the line does, and the results in front of it with it.
+            (Err(error), Some(words)) if error == next_login_line::HELD => {
+                self.keep_sent(thread_id, user_seq, words)?;
+                true
+            }
+            (started, _) => started.inspect_err(|_| {
                 if owed && !after_a_setup {
                     self.settle_refused(thread_id, user_seq, kept.is_some());
                 }
-            })?;
+            })?,
+        };
         if let Some(admission) = &mut inbox_delivery {
             if !started {
                 return Err(linked::inbox::BUSY.into());
@@ -6070,8 +6087,16 @@ impl Workbench {
             TurnCause::QueuedNotice,
         );
         let prompt = Say::User { text, images };
-        let begun = self.begin_turn_if(thread_id, live, true, Some(prompt), seq, person, |_| true, cause);
+        let in_line = |state: &LiveState| {
+            let first = state.unsent.front();
+            first.is_some_and(|first| first.seq == seq && matches!(first.say, Say::Steer { .. }))
+        };
+        let begun = self.begin_turn_if(thread_id, live, true, Some(prompt), seq, person, in_line, cause);
         let mut state = live.state();
+        // The person's Stop took it (`kept_line`). The line goes on without it.
+        if !in_line(&state) {
+            return line_owner::HandOver::Given(begun.map(drop));
+        }
         // Only the person's: another session's stays in its inbox.
         let left_out = seq.filter(|&seq| person && !state.turns.iter().any(|turn| turn.seq == Some(seq)));
         match (begun, left_out) {
@@ -6081,9 +6106,7 @@ impl Workbench {
                 line_owner::HandOver::Stays(Err(error))
             }
             (begun, _) => {
-                state
-                    .unsent
-                    .pop_front_if(|first| first.seq == seq && matches!(first.say, Say::Steer { .. }));
+                state.unsent.pop_front();
                 line_owner::HandOver::Given(begun.map(drop))
             }
         }
@@ -6321,11 +6344,14 @@ impl Workbench {
             return self.steer_left(thread_id, seq);
         };
         // Out of the queue and in line in one hold of the lock: a turn end can't slip the next message in between.
+        // A Stop comes before both, or after the log says it (`kept_line`).
+        let turn_order = live.turn_order();
         let owner = {
             let mut state = live.state();
             // The run's clean-up began: the queue it had never goes (`finish`).
             if state.done {
                 drop(state);
+                drop(turn_order);
                 return self.steer_left(thread_id, seq);
             }
             if !state.can_send_input() {
@@ -6341,6 +6367,7 @@ impl Workbench {
                 let before = state.turns.iter().skip(1).find_map(|turn| turn.seq);
                 queue_hold::to_next(&mut state, at);
                 drop(state);
+                drop(turn_order);
                 self.hold_message(thread_id, seq, false)?;
                 if before != Some(seq) {
                     self.append(thread_id, WbEvent::QueueMove { seq, before })?;
@@ -6352,6 +6379,7 @@ impl Workbench {
             if state.paused {
                 queue_hold::to_front(&mut state, at);
                 drop(state);
+                drop(turn_order);
                 self.hold_message(thread_id, seq, false)?;
                 return self.resume_queue(thread_id, &live, true);
             }
@@ -6378,6 +6406,7 @@ impl Workbench {
         // Sent even when the log write fails: left at the front of the line, it would hold every later message back.
         let logged = self.hold_message(thread_id, seq, false);
         let logged = logged.and_then(|_| self.append(thread_id, WbEvent::QueueSteer { seq }));
+        drop(turn_order);
         let sent = owner.map_or(Ok(()), |owner| self.send_lined_up(thread_id, &live, owner));
         logged?;
         sent
@@ -6474,12 +6503,6 @@ impl Workbench {
         while let Some(existing) = self.live(&thread_id) {
             if idle_result {
                 return Ok(false);
-            }
-            if turn
-                .next
-                .is_some_and(|next| !next_login_line::goes(self, &thread_id, next))
-            {
-                return Err(next_login_line::HELD.into());
             }
             // Another session's message never waits in the person's queue: it starts a turn only on an idle run, and
             // otherwise stays in the inbox (`linked::inbox`).
@@ -6838,10 +6861,7 @@ impl Workbench {
                     return Err(linked::inbox::QUIT.into());
                 }
                 // Under the lock a Stop looks for the run with: it holds the message here, or finds the run.
-                if turn
-                    .next
-                    .is_some_and(|next| !next_login_line::goes(self, &thread_id, next))
-                {
+                if next_login_line::held(self, &thread_id, &turn) {
                     return Err(next_login_line::HELD.into());
                 }
                 let existing = lives.get(&thread_id).cloned();
@@ -9523,7 +9543,7 @@ impl Workbench {
         self.admit_control(thread_id)?;
         // The turn is interrupted whether or not the halt could be saved; that error is said after.
         let halted = self.halt_for_interrupt(thread_id);
-        let kept = self.keep_line(thread_id);
+        let kept = self.stop_line(thread_id);
         self.stop_turn(thread_id, InterruptSource::Person)?;
         self.emit_summary(thread_id);
         halted.and(kept)
@@ -9700,7 +9720,7 @@ impl Workbench {
         let stopped = self.stop_tree(thread_id, Some(linked::Halt::Person));
         // Each halt shows on its session's chip: one that was not running changes no status, so nothing else shows it.
         self.emit_tree(thread_id);
-        stopped.and(kept)
+        stopped.and(kept).map(drop)
     }
 
     /// Restarts the agent: ends its process as [`Self::stop`] does, so the next message starts a new one that resumes
