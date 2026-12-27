@@ -1,0 +1,129 @@
+# Does the app that people have today (GPUI) become this one by its own updater, with everything in it? It starts from
+# the released packages, and brings two throwaway versions with a key and certificates that are made here, from a feed on
+# the same computer: nothing real is signed, and nothing is published (apps/desktop-next/scripts/switch.mjs).
+name: desktop-next-switch
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/desktop-next-switch.yml
+      - .github/actions/desktop-next-made-up-certificates/**
+      - apps/desktop-next/electron-builder*
+      - apps/desktop-next/packaging/**
+      - apps/desktop-next/scripts/after-pack.cjs
+      - apps/desktop-next/scripts/packed.mjs
+      - apps/desktop-next/scripts/release/**
+      - apps/desktop-next/scripts/switch.mjs
+      - apps/desktop-next/scripts/switch/**
+      - apps/desktop-next/src/host/carry/**
+      - apps/desktop-next/src/main/earlier.ts
+      - apps/desktop-next/src/main/updates.ts
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: desktop-next-switch-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  engine:
+    uses: ./.github/workflows/desktop-next-engine.yml
+
+  switch:
+    needs: engine
+    if: ${{ !cancelled() && needs.engine.result == 'success' }}
+    name: switch (${{ matrix.system }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: linux-x64, runner: ubuntu-latest, arch: x64, end: linux-x86_64.tar.xz }
+          - { system: windows-x64, runner: windows-latest, arch: x64, end: windows-x86_64.exe }
+          - { system: mac-arm64, runner: macos-latest, arch: arm64, end: macos-arm64.dmg }
+          - { system: mac-x64, runner: macos-15-intel, arch: x64, end: macos-x86_64.dmg }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: apps/desktop-next
+    env:
+      END: ${{ matrix.end }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: apps/desktop-next/resources/bin
+          key: desktop-next-engine-${{ matrix.system }}-${{ needs.engine.outputs.commit }}
+          fail-on-cache-miss: true
+      - uses: ./.github/actions/desktop-next-set-up
+      - run: npm run build
+      - if: runner.os == 'macOS'
+        uses: ./.github/actions/desktop-next-made-up-certificates
+      - name: The program that makes the installer (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: test -f '/c/Program Files (x86)/NSIS/makensis.exe' || choco install nsis -y --no-progress
+      - name: A screen, and a hand for it (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq xvfb fuse3 xdotool imagemagick dbus-x11 mesa-vulkan-drivers libxkbcommon-x11-0 libxcb-cursor0
+          # Ubuntu lets no program make a sandbox of its own by default, and both apps have one.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: The two versions that take the place
+        timeout-minutes: 15
+        run: node scripts/switch/pack.mjs ${{ matrix.arch }}
+      # What a person has just before the switch: the version that each feed offers now. It must look at the system before
+      # it takes the next app (`readsNext`). Until such a version is out there is no switch to prove.
+      - name: Today's app, as each channel has it
+        id: today
+        shell: bash
+        run: |
+          for one in beta:desktop-oss/beta stable:desktop/stable; do
+            channel="${one%%:*}" folder="${one#*:}"
+            feed="$(curl --fail --silent --show-error --retry 3 "https://downloads.nexus.inc/$folder/latest.json")"
+            version="$(jq -r .version <<< "$feed")"
+            if [ "$(jq -r '.readsNext // false' <<< "$feed")" != true ]; then
+              echo "::warning::$channel is at $version, which does not look at the system first. Its switch was not tried."
+              continue
+            fi
+            curl --fail --silent --show-error --retry 3 -O "https://downloads.nexus.inc/$folder/$version/nexus-desktop-$version-$END"
+            echo "$channel=$version" >> "$GITHUB_OUTPUT"
+          done
+      - name: On a run by hand, both must be there
+        if: github.event_name == 'workflow_dispatch' && !(steps.today.outputs.beta && steps.today.outputs.stable)
+        shell: bash
+        run: |
+          echo "::error::The switch is not proven for every channel."
+          exit 1
+
+      - name: From the beta
+        if: ${{ !cancelled() && steps.today.outputs.beta }}
+        timeout-minutes: 20
+        shell: bash
+        env:
+          VERSION: ${{ steps.today.outputs.beta }}
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then on=(dbus-run-session -- xvfb-run -a -s '-screen 0 1280x800x24'); fi
+          ${on[@]+"${on[@]}"} node scripts/switch.mjs "nexus-desktop-$VERSION-$END" "$VERSION"
+      - name: From the stable one
+        if: ${{ !cancelled() && steps.today.outputs.stable }}
+        timeout-minutes: 20
+        shell: bash
+        env:
+          VERSION: ${{ steps.today.outputs.stable }}
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then on=(dbus-run-session -- xvfb-run -a -s '-screen 0 1280x800x24'); fi
+          ${on[@]+"${on[@]}"} node scripts/switch.mjs "nexus-desktop-$VERSION-$END" "$VERSION"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: desktop-next-switch-${{ matrix.system }}
+          path: apps/desktop-next/switched/pictures
+          if-no-files-found: ignore
+          retention-days: 7

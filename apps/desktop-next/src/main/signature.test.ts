@@ -14,15 +14,16 @@ const REAL = {
 
 const folder = mkdtempSync(join(tmpdir(), 'nexus-signature-'))
 afterAll(() => rmSync(folder, { recursive: true, force: true }))
-const file = 'nexus-electron-0.1.0-beta.2-win-x64.exe'
+const file = 'nexus-desktop-0.16.0-beta.2-windows-x86_64.exe'
 const path = join(folder, file)
 writeFileSync(path, 'the new app')
 const ours = madeUpKey()
 
-test("the release and the app read the same lines, and the keys of today's app are keys", () => {
+test("the release and the app read the same lines, and the installed app's keys are keys", () => {
   expect(statement('1', 'a', 'b')).toBe(said('1', 'a', 'b'))
   const keys = (name: string) => readFileSync(join('build', name), 'utf8').split('\n').filter((line) => line && !line.startsWith('#'))
   expect(keys('updater-keys.txt').map((line) => keyOf(line)?.id.length)).toEqual([16, 16])
+  expect(keys('updater-keys-stable.txt').map((line) => keyOf(line)?.id.length)).toEqual([16])
 })
 
 test('it reads what minisign writes', () => {
@@ -32,23 +33,23 @@ test('it reads what minisign writes', () => {
 
 test('only exactly what we signed may be installed', async () => {
   const sha512 = await sum(path, 'sha512', 'base64')
-  const row = (signature?: string, more = {}) => [{ url: 'other.deb', sha512: 'x' }, { url: `../0.1.0-beta.2/${file}`, sha512, signature, ...more }]
-  const good = signWith(ours.secret, statement('0.1.0-beta.2', file, sha512))
-  const ask = (files: unknown[], version = '0.1.0-beta.2', keys = [ours.public], at = path) => notSigned(at, version, files, keys)
+  const row = (signature?: string, more = {}) => [{ url: 'other.deb', sha512: 'x' }, { url: `../0.16.0-beta.2/${file}`, sha512, signature, ...more }]
+  const good = signWith(ours.secret, statement('0.16.0-beta.2', file, sha512))
+  const ask = (files: unknown[], version = '0.16.0-beta.2', keys = [ours.public], at = path) => notSigned(at, version, files, keys)
   expect(await ask(row(good))).toBeNull()
   expect(await ask(row(good), undefined, [madeUpKey().public, ours.public])).toBeNull()
 
   expect(await ask(row())).toMatch(/no signature/)
   expect(await ask(row(good), undefined, [])).toMatch(/not ours/)
   expect(await ask(row(good), undefined, [madeUpKey().public])).toMatch(/not ours/)
-  expect(await ask(row(signWith(madeUpKey().secret, statement('0.1.0-beta.2', file, sha512))))).toMatch(/not ours/)
+  expect(await ask(row(signWith(madeUpKey().secret, statement('0.16.0-beta.2', file, sha512))))).toMatch(/not ours/)
   // An older version of ours, offered as a new one, and one file in the place of another.
-  expect(await ask(row(good), '0.1.0-beta.3')).toMatch(/not ours/)
-  expect(await ask(row(good, { url: '../0.1.0-beta.2/other.exe' }))).toMatch(/not ours/)
+  expect(await ask(row(good), '0.17.0')).toMatch(/not ours/)
+  expect(await ask(row(good, { url: '../0.16.0-beta.2/other.exe' }))).toMatch(/not ours/)
   expect(await ask([{ url: file, sha512: 'x', signature: good }])).toMatch(/another file/)
   expect(await ask(row('!'))).toMatch(/not ours/)
   expect(await ask(row(good), undefined, undefined, `${path}.gone`)).toMatch(/could not be checked/)
   // The words beside the signature are signed too.
   const changed = Buffer.from(Buffer.from(good, 'base64').toString().replace('\ntrusted comment: made up', '\ntrusted comment: other')).toString('base64')
-  expect(signedBy([ours.public], statement('0.1.0-beta.2', file, sha512), changed)).toBe(false)
+  expect(signedBy([ours.public], statement('0.16.0-beta.2', file, sha512), changed)).toBe(false)
 })

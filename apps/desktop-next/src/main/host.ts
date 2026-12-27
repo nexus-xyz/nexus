@@ -2,7 +2,9 @@ import { app, clipboard, MessageChannelMain, safeStorage, utilityProcess, type B
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import type { HostToMain, MainToHost } from '@shared/ipc'
+import { answerOldSecret } from './earlier'
 import { noteError } from './errors'
+import { leaveAgents } from './leftovers'
 import { log } from './log'
 import { policy } from './policy'
 import { openOutside } from './security'
@@ -48,6 +50,8 @@ function open() {
     else if (message.kind === 'stood-still') noteLate(message.late)
     else if (message.kind === 'read-copied-token') void takeCopiedToken().then((text) => tell({ kind: 'copied-token', text }))
     else if (message.kind === 'seal') void (process.platform === 'darwin' ? sealedByMac(message) : Promise.resolve(sealed(message))).then((answer) => tell(answer))
+    else if (message.kind === 'old-secret') void answerOldSecret(message.id, message.account, !!replaces()).then((answer) => tell(answer))
+    else if (message.kind === 'agents-stopped-there') leaveAgents(message.sessions)
     else hear(message)
   })
   made.on('exit', (code) => {

@@ -14,6 +14,8 @@ import { sum } from './statement.mjs'
 import { parts } from './versions.mjs'
 
 export const FEEDS = { 'latest-mac.yml': /\.zip$/, 'latest.yml': /\.exe$/, 'latest-linux.yml': /\.(AppImage|deb)$/ }
+/** The app beside today's, and the one that takes its place, whose files have the names of today's. */
+const NAMES = ['nexus-electron', 'nexus-desktop']
 /** The first file is the one for an updater that knows only one. */
 const first = (name) => (/\.(AppImage|exe)$/.test(name) || /(x64|x86_64)\.zip$/.test(name) ? 0 : 1)
 
@@ -29,8 +31,8 @@ const signatureOf = (path) => (existsSync(`${path}.update.sig`) ? readFileSync(`
 
 export async function writeFeed(folder, version, notes = '', date = new Date()) {
   parts(version)
-  const files = readdirSync(folder).filter((name) => !(name in FEEDS) && name !== 'SHA256SUMS').sort()
-  const wrong = files.filter((name) => !name.startsWith(`nexus-electron-${version}-`))
+  const files = readdirSync(folder).filter((name) => !(name in FEEDS) && name !== 'SHA256SUMS' && name !== 'next.json').sort()
+  const wrong = files.filter((name) => !NAMES.some((one) => name.startsWith(`${one}-${version}-`)))
   if (wrong.length) throw new Error(`Not of ${version}: ${wrong.join(', ')}`)
   const written = []
   for (const [feed, shape] of Object.entries(FEEDS)) {
@@ -54,7 +56,7 @@ export async function writeFeed(folder, version, notes = '', date = new Date()) 
     written.push(feed)
   }
   if (!written.length) throw new Error(`No file for any system in ${folder}`)
-  const all = [...files.filter((name) => !name.endsWith('.update.sig')), ...written]
+  const all = [...files.filter((name) => !name.endsWith('.sig')), ...written]
   const sums = await Promise.all(all.map(async (name) => `${await sum(join(folder, name), 'sha256', 'hex')}  ${name}`))
   writeFileSync(join(folder, 'SHA256SUMS'), `${sums.join('\n')}\n`)
   return written

@@ -215,6 +215,7 @@ export function browserPlatform(): Platform {
     'app.takeErrors': () => [],
     'app.earlierReports': () => null,
     'app.takeResumable': () => null,
+    'app.takeEarlierLook': () => null,
     'app.serverNotice': () => null,
     // Connecting one is ./plansPage.ts, and only the dev page does as if.
     'plans.state': () => plansNow(),

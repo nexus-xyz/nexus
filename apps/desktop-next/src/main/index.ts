@@ -2,6 +2,7 @@ import { app, Menu, powerMonitor } from 'electron'
 import { join } from 'node:path'
 import { errorSeen } from '@shared/errorReport'
 import { startAwake } from './awake'
+import { takeEarlierPrefs } from './earlier'
 import { noteError } from './errors'
 import { connect, startHost, tell } from './host'
 import { registerAppHandlers, tellState } from './ipc'
@@ -19,16 +20,16 @@ import { recordNow, recordStart, recordThisStart, stopRecording } from './record
 import { claimScheme, guardContents, hardenSession, readPageEarly, serveRenderer } from './security'
 import { startStoodStill } from './stoodStill'
 import { hasTray, redrawTray, startTray, type TrayActions } from './tray'
-import { rememberCrash } from './leftovers'
-import { checkForUpdates, restartToUpdate, signed, startUpdates, updateState } from './updates'
+import { expectAgents, rememberCrash } from './leftovers'
+import { checkForUpdates, replaces, restartToUpdate, signed, startUpdates, updateState } from './updates'
 import { endBrowsers, endTool, runTool, startBrowsers } from './web'
 import { ask, frontWindow, newWindow, pageWindows, sendAll, showApp, startWindows } from './windows'
 
 // Starts the app. Each part of it lives in its own file; this only puts them together.
 
 const NAME = 'Nexus Electron'
-// Its own id, so the experiment installs beside the GPUI app (xyz.nexus.desktop-gpui) and never takes its updates.
-app.setAppUserModelId('xyz.nexus.desktop-electron')
+// Its own id beside the older Nexus app. In its place it has that app's, so that a pinned button stays one with its window.
+app.setAppUserModelId(replaces() ? 'xyz.nexus.desktop-gpui' : 'xyz.nexus.desktop-electron')
 // Its own name too, and the folder of its settings.
 app.setName(NAME)
 app.setPath('userData', join(app.getPath('appData'), NAME))
@@ -36,6 +37,9 @@ app.setPath('userData', join(app.getPath('appData'), NAME))
 // build with no maker's name are two apps to the system, so each has an item of its own: with one for both, the first
 // release would ask for a password on every computer that had such a build.
 if (process.platform === 'darwin' && signed()) app.setName(`${NAME} Release`)
+// Windows starts it in its own folder, and moves no folder that a program works in. The engine and an editor that it
+// starts live on, so they must not work there: an update could not take the folder's place.
+if (process.platform === 'win32' && app.isPackaged) process.chdir(app.getPath('home'))
 // Seen, not handled: what happens on a crash stays as it was.
 process.on('uncaughtExceptionMonitor', (error) => {
   rememberCrash(error.name, error.message, errorSeen(error, { folder: __dirname, fatal: true, kind: 'crash' }))
@@ -66,6 +70,10 @@ function start() {
   keepLog(join(app.getPath('userData'), 'logs'))
   log('info', `started ${app.getVersion()} on ${process.platform}`)
   void policy()
+  if (replaces()) {
+    takeEarlierPrefs()
+    expectAgents()
+  }
   guardContents()
   startQuit()
 

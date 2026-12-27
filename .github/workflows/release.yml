@@ -94,16 +94,22 @@ on:
   workflow_call:
     inputs:
       next:
-        description: "`release` publishes a version, `back` moves its feed back."
+        description: "`release` publishes a version, `back` moves its feed back, `switch` offers it to today's app, `off` ends that."
         type: string
         required: true
       channel:
         type: string
         required: true
-      version:
+      place:
         type: string
         required: true
+      version:
+        type: string
+        default: ""
       commit:
+        type: string
+        default: ""
+      systems:
         type: string
         default: ""
 
@@ -1528,9 +1534,9 @@ jobs:
             echo "::warning title=No Slack notice::Slack did not take the notice (${error:-no answer}). The release is not affected."
           fi
 
-  # Publishes a beta of the Electron app, or moves its feed back. It reads no signing secret. It takes the folder names
-  # and the file names from here and from apps/desktop-next/scripts/release/check.mjs, never from the run, and has no way
-  # to `latest.json`, the feed of the app above.
+  # Publishes the Electron app, moves its feed back, or makes the switch. It reads no signing secret. It takes the folder
+  # names and the file names from here and from apps/desktop-next/scripts/release/check.mjs, never from the run.
+  # In `latest.json`, the feed of the app above, it touches only `next`: the switch, and its end.
   next:
     if: ${{ inputs.next }}
     runs-on: ubuntu-latest
@@ -1549,11 +1555,11 @@ jobs:
         shell: bash
     env:
       WHAT: ${{ inputs.next }}
+      CHANNEL: ${{ inputs.channel }}
+      PLACE: ${{ inputs.place }}
       VERSION: ${{ inputs.version }}
+      SYSTEMS: ${{ inputs.systems }}
       COMMIT: ${{ inputs.commit }}
-      # The feed is in the folder of a version that no app ever had: the downloads server serves no other name there.
-      FOLDER: desktop-oss/beta
-      FEED: 0.0.0-beta.1
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -1565,14 +1571,30 @@ jobs:
           stop() { echo "::error::$1 Nothing was published."; exit 1; }
           [[ "$GITHUB_REF" == refs/heads/main ]] || stop "This runs from main."
           [[ -n "$BUCKET" ]] || stop "The release environment lacks DOWNLOADS_BUCKET."
-          # Its numbers are never those of the app above, whose versions are in the same folder.
-          [[ "$VERSION" =~ ^0\.1\.[0-9]+-beta\.[0-9]+$ ]] || stop "\"$VERSION\" is no beta of the Electron app."
+          case "$CHANNEL/$PLACE" in
+            beta/beside) folder=desktop-oss/beta feed=0.0.0-beta.1 keys=updater-keys.txt tag="desktop-next-v$VERSION" ;;
+            beta/installed) folder=desktop-oss/beta feed=0.0.0-beta.2 keys=updater-keys.txt tag="v$VERSION" ;;
+            stable/installed) folder=desktop/stable feed=0.0.0 keys=updater-keys-stable.txt tag="v$VERSION" ;;
+            *) stop "$CHANNEL and $PLACE do not go together." ;;
+          esac
+          shape='^[0-9]+\.[0-9]+\.[0-9]+-beta\.[0-9]+$'
+          [[ "$CHANNEL" == beta ]] || shape='^[0-9]+\.[0-9]+\.[0-9]+$'
+          [[ "$WHAT/$PLACE/$VERSION" == off/installed/ ]] || [[ "$VERSION" =~ $shape && "$VERSION" != 0.0.0* ]] || stop "\"$VERSION\" is no version of $CHANNEL."
+          # Two rows of numbers in one folder. The app beside today's has only 0.1.x, which was never a beta of today's.
+          [[ "$PLACE" == beside && "$VERSION" == 0.1.* || "$PLACE" == installed && "$VERSION" != 0.1.* ]] || stop "\"$VERSION\" is not a number of the app that is $PLACE."
           case "$WHAT" in
             release) [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || stop "No commit." ;;
-            back) ;;
-            *) stop "\"$WHAT\" is release or back." ;;
+            switch) [[ "$PLACE" == installed && "$SYSTEMS" =~ ^(mac-arm64|mac-x64|windows|linux)(,(mac-arm64|mac-x64|windows|linux))*$ ]] || stop "The switch needs the systems, with commas and without spaces." ;;
+            back | off) ;;
+            *) stop "\"$WHAT\" is release, back, switch or off." ;;
           esac
-          { echo "TO=gs://$BUCKET/$FOLDER"; echo "PUBLIC=https://downloads.nexus.inc/$FOLDER"; echo "TAG=desktop-next-v$VERSION"; } >> "$GITHUB_ENV"
+          {
+            echo "TO=gs://$BUCKET/$folder"
+            echo "FEED=$feed"
+            echo "PUBLIC=https://downloads.nexus.inc/$folder"
+            echo "TRUSTED=apps/desktop/packaging/$keys"
+            echo "TAG=$tag"
+          } >> "$GITHUB_ENV"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: inputs.next == 'release'
         with:
@@ -1580,11 +1602,11 @@ jobs:
           path: ${{ runner.temp }}/next
       - name: Are these exactly the files that we signed?
         if: inputs.next == 'release'
-        run: node apps/desktop-next/scripts/release/check.mjs "$RUNNER_TEMP/next" "$VERSION" apps/desktop/packaging/updater-keys.txt
+        run: node apps/desktop-next/scripts/release/check.mjs "$RUNNER_TEMP/next" "$VERSION" "$PLACE" "$TRUSTED"
       - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
         with:
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
-          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+          service_account: ${{ inputs.channel == 'stable' && vars.GCP_STABLE_SERVICE_ACCOUNT || vars.GCP_SERVICE_ACCOUNT }}
       - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
       # First, so that no other release takes the number.
       - name: Create the tag
@@ -1601,6 +1623,28 @@ jobs:
       - name: Move its feed back
         if: inputs.next == 'back'
         run: node apps/desktop-next/scripts/release/bucket.mjs back "$TO" "$FEED" "$VERSION" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: THE SWITCH
+        if: inputs.next == 'switch'
+        run: node apps/desktop-next/scripts/release/bucket.mjs offer "$TO" "$VERSION" "$SYSTEMS" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: The end of the switch
+        if: inputs.next == 'off'
+        run: node apps/desktop-next/scripts/release/bucket.mjs off "$TO" | tee -a "$GITHUB_STEP_SUMMARY"
+      # Today's app gives a download ten minutes. After three that failed, a beta sends its person to this repository's
+      # releases, to install by hand.
+      - name: On the releases page, for people whose download fails (beta)
+        if: inputs.next == 'switch' && inputs.channel == 'beta'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then exit 0; fi
+          {
+            echo "To install it by hand:"
+            echo
+            for one in 'Mac with Apple chip|macos-arm64.dmg' 'Mac with Intel|macos-x86_64.dmg' 'Windows|windows-x86_64.exe' 'Linux|linux-x86_64.tar.xz'; do
+              echo "- [${one%%|*}]($PUBLIC/$VERSION/nexus-desktop-$VERSION-${one##*|})"
+            done
+          } > "$RUNNER_TEMP/notes.md"
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease --title "Nexus $VERSION" --notes-file "$RUNNER_TEMP/notes.md"
       - name: Do people get what was written?
         run: |
           look() { curl -fsS --proto '=https' --retry 5 --retry-all-errors --retry-delay 10 "$1"; }
@@ -1608,5 +1652,7 @@ jobs:
             release)
               for feed in latest-mac.yml latest.yml latest-linux.yml; do look "$PUBLIC/$FEED/$feed" | diff - "$RUNNER_TEMP/next/$feed"; done
               while read -r _ name; do curl -fsSI --proto '=https' --retry 5 "$PUBLIC/$VERSION/$name" > /dev/null; done < "$RUNNER_TEMP/next/SHA256SUMS" ;;
+            switch) [[ "$(look "$PUBLIC/latest.json" | jq -r '[.next[].version] | unique | join(" ")')" == "$VERSION" ]] ;;
+            off) [[ "$(look "$PUBLIC/latest.json" | jq 'has("next")')" == false ]] ;;
             back) look "$PUBLIC/$FEED/latest-mac.yml" | grep '^version: ' ;;
           esac

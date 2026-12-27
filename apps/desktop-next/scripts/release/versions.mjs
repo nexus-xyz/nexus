@@ -25,3 +25,11 @@ export function nextBeta(base, tags, asked = '') {
   if (later) throw new Error(`${later} is out already, and ${next} doesn't come after it. No app would take it. Raise the version in package.json.`)
   return next
 }
+
+/** The version itself, once its betas are done. */
+export function nextStable(base, tags) {
+  if (!/^\d+\.\d+\.\d+$/.test(base)) throw new Error(`package.json has the version ${base}. A release needs x.y.z there.`)
+  const later = tags.filter((version) => SHAPE.test(version)).find((version) => !newer(base, version))
+  if (later) throw new Error(`${later} is out already, and ${base} doesn't come after it. No app would take it. Raise the version in package.json.`)
+  return base
+}

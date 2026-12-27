@@ -8,6 +8,7 @@ import { createHash, createPrivateKey, generateKeyPairSync, randomBytes, sign } 
 import { createReadStream, writeFileSync } from 'node:fs'
 import { basename } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { words } from './systems.mjs'
 
 export const statement = (version, file, sha512) => `nexus-desktop-update\n${version}\n${file}\n${sha512}\n`
 export async function sum(path, kind, as) {
@@ -27,14 +28,15 @@ export function madeUpKey() {
     secret: b64(id, privateKey.export({ format: 'der', type: 'pkcs8' })),
   }
 }
-export function signWith(secret, text) {
-  const comment = 'made up'
-
+export const signWith = (secret, text, comment = 'made up') => signature(secret, 'Ed', Buffer.from(text), comment)
+/** As `minisign -S` signs a file for today's app: of its hash, with the words of a release. */
+export const signFile = async (secret, path, version, said = words(basename(path), version)) => signature(secret, 'ED', await sum(path, 'blake2b512'), said)
+function signature(secret, kind, content, comment) {
   const bytes = Buffer.from(secret, 'base64')
   const key = createPrivateKey({ key: bytes.subarray(8), format: 'der', type: 'pkcs8' })
-  const mine = sign(null, Buffer.from(text), key)
+  const mine = sign(null, content, key)
   const whole = sign(null, Buffer.concat([mine, Buffer.from(comment)]), key)
-  return Buffer.from(`untrusted comment: made up\n${Buffer.concat([Buffer.from('Ed'), bytes.subarray(0, 8), mine]).toString('base64')}\ntrusted comment: ${comment}\n${whole.toString('base64')}\n`).toString('base64')
+  return Buffer.from(`untrusted comment: made up\n${Buffer.concat([Buffer.from(kind), bytes.subarray(0, 8), mine]).toString('base64')}\ntrusted comment: ${comment}\n${whole.toString('base64')}\n`).toString('base64')
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {

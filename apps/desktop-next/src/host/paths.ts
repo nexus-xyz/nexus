@@ -1,5 +1,5 @@
-import { join, isAbsolute } from 'node:path'
-import { chmodSync, existsSync, lstatSync, readFileSync, statSync } from 'node:fs'
+import { dirname, join, isAbsolute } from 'node:path'
+import { chmodSync, existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { homedir, tmpdir } from 'node:os'
 
@@ -71,7 +71,8 @@ export function installedDataDir(env: NodeJS.ProcessEnv = process.env, platform 
 
 /**
  * Whether the installed Nexus app can still be opened on this computer: its program is in one of its places, on the
- * PATH, or where its menu entry says. A place that cannot be looked at counts as yes.
+ * PATH, or where its menu entry says. A place that cannot be looked at counts as yes. A build that took its place lies
+ * there under the same name, and is not it.
  */
 export function installedAppThere(env: NodeJS.ProcessEnv = process.env, platform = process.platform, home = homedir()): boolean {
   const program = 'nexus-desktop-gpui'
@@ -85,13 +86,19 @@ export function installedAppThere(env: NodeJS.ProcessEnv = process.env, platform
     return !named || !isAbsolute(named) || mayBeThere(named)
   })
 }
-function mayBeThere(path: string, and: (path: string) => boolean = () => true): boolean {
+function mayBeThere(path: string, and: (path: string) => boolean = (program) => !isThisApp(program)): boolean {
   try {
     lstatSync(path)
     return and(path)
   } catch (error) {
     return !['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')
   }
+}
+
+/** By what lies beside the program: on a Mac `Contents/MacOS/x`, on Linux a starter beside the AppImage (docs/RELEASE.md). */
+export function isThisApp(program: string): boolean {
+  const folder = dirname(realpathSync(program))
+  return [join(folder, '..', 'Resources', 'app.asar'), join(folder, 'resources', 'app.asar'), join(folder, 'Nexus.AppImage')].some((path) => existsSync(path))
 }
 
 /** What a socket's path may take, in bytes: a Mac stops at 103, Linux at 107. */
@@ -172,5 +179,5 @@ export function installedGpuiBinary(): string | null {
         : process.platform === 'win32'
           ? [join(process.env.LOCALAPPDATA ?? join(home, 'AppData', 'Local'), 'Programs', 'Nexus', 'nexus-desktop-gpui.exe')]
           : []
-  return candidates.find((p) => existsSync(p)) ?? null
+  return candidates.find((p) => existsSync(p) && !isThisApp(p)) ?? null
 }

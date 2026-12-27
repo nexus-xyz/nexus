@@ -1,17 +1,18 @@
 #!/usr/bin/env bash
-# From the packed, unsigned app to what people get: signed, known to Apple, as a disk image (to
-# install) and as a .zip (what the app updates to). Nothing from npm runs here.
+# From the packed, unsigned app to what people get: signed, known to Apple, as a disk image (to install, and what today's
+# app updates to) and as a .zip (what the new app updates to). Nothing from npm runs here.
 #
-#   pack.sh <the app> <version> <arm64 or x86_64> <out folder>
+#   pack.sh <Nexus.app> <version> <arm64 or x86_64> <out folder>
 #
 #   SIGN_AS                           the identity
 #   SIGN_KEYCHAIN                     where it is, else the usual ones
 #   APPLE_API_KEY_PATH, APPLE_API_KEY, APPLE_API_ISSUER   the key that asks Apple. Without them nothing is asked
 #   MAKE_DMG                          a program that makes the image: <folder> <out>. Without it, a plain one
+#   NAME                              the start of the files' names: nexus-desktop
 set -euo pipefail
 app="$1" version="$2" arch="$3" out="$4"
 here="$(cd "$(dirname "$0")" && pwd)"
-name="nexus-electron-$version-macos-$arch"
+name="${NAME:-nexus-desktop}-$version-macos-$arch"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 known() { # <file to send> <what gets the answer>

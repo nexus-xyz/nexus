@@ -3,16 +3,17 @@ import { accessSync, chmodSync, closeSync, constants, copyFileSync, existsSync, 
 import { join } from 'node:path'
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite'
 import { pathToFileURL } from 'node:url'
+import { bringCustom, bringSchedules, bringWaiting, type Beside } from './rest'
 
 // Brings the sessions and projects of the installed Nexus app (GPUI) into this app's own store. The other app's store is
 // opened for reading only, also while that app runs, and none of its files is ever written.
 //
 // What comes over is named here, column by column: nothing else of that store does. It also holds tokens, trust
-// decisions, schedules, waiting messages and the marks by which an engine goes on with its work, and a second engine
-// that has those would act on them. A session here is a copy with an id of its own: deleting it takes nothing of the
+// decisions and the marks by which an engine goes on with its work, and a second engine that has those would act on
+// them. Its schedules and waiting messages come only once this app has taken that one's place (./rest.ts). A session here is a copy with an id of its own: deleting it takes nothing of the
 // other app's from the repository, and going on with it branches the agent's conversation.
 //
-// This file runs in a worker (./worker.ts) and imports nothing but Node, so that the worker is one file.
+// This file runs in a worker (./worker.ts) and imports nothing but Node and ./rest.ts, so that the worker is one file.
 
 const STORE = 'workbench.sqlite3'
 /** The layout of the store that this knows (crates/nexus-workbench/src/store/layout.rs). */
@@ -68,6 +69,9 @@ export interface Carried {
   missing: number
   /** A layout from after this app. It says that this app may read it, so its sessions came. */
   newer?: number
+  /** Only with `whole`. */
+  schedules: number
+  custom: number
 }
 
 export interface Options {
@@ -77,6 +81,10 @@ export interface Options {
   goOn?(so: Carried): boolean
   /** Whether sessions that are here already may change. Not while an engine works with them. */
   mayUpdate?(): boolean
+  /** This app took the other one's place, and nothing of that one runs any more: also what only one of two may have. */
+  whole?: boolean
+  /** With `whole`: that app is also installed in a second place (./rest.ts). */
+  second?: boolean
   /** A disk with less room than this and the copy is left as it is. For tests. */
   spare?: number
 }
@@ -120,8 +128,8 @@ function canWrite(folder: string): boolean {
   }
 }
 
-export function carry(from: string, to: string, { scope = '', goOn = () => true, mayUpdate = () => true, spare = SPARE }: Options = {}): Carried {
-  const so: Carried = { added: 0, updated: 0, left: 0, failed: 0, files: 0, bytes: 0, missing: 0 }
+export function carry(from: string, to: string, { scope = '', goOn = () => true, mayUpdate = () => true, whole = false, second = false, spare = SPARE }: Options = {}): Carried {
+  const so: Carried = { added: 0, updated: 0, left: 0, failed: 0, files: 0, bytes: 0, missing: 0, schedules: 0, custom: 0 }
   const source = join(from, STORE)
   if (!existsSync(source)) return so
   if (existsSync(to) && realpathSync(from) === realpathSync(to)) return so
@@ -133,7 +141,7 @@ export function carry(from: string, to: string, { scope = '', goOn = () => true,
   try {
     db.exec('pragma busy_timeout = 5000; pragma journal_mode = wal; pragma synchronous = normal')
     attachOld(db, from)
-    return new Copy(db, from, to, so, spare).run(scope, goOn, mayUpdate)
+    return new Copy(db, from, to, so, spare, whole, second).run(scope, goOn, mayUpdate)
   } finally {
     db.close()
   }
@@ -148,6 +156,8 @@ class Copy {
     private readonly to: string,
     private readonly so: Carried,
     private readonly spare: number,
+    private readonly whole: boolean,
+    private readonly second: boolean,
   ) {
     this.#columns = {}
   }
@@ -160,7 +170,7 @@ class Copy {
         `select t.id, json_array(t.updated_at, t.title, t.archived, t.pinned) as mark, c.mark as known
          from theirs t left join main.electron_carried c on c.id = t.id
          where t.agent <> 'acp' and (c.id is null or c.mark <> json_array(t.updated_at, t.title, t.archived, t.pinned))
-         order by c.id is null, t.scope <> ?, t.updated_at desc`,
+         order by ${this.whole && this.#has('queued_turns', 'thread_id') ? 'not exists (select 1 from old.queued_turns q where q.thread_id = t.id), ' : ''}c.id is null, t.scope <> ?, t.updated_at desc`,
       )
       .all(scope) as { id: string; mark: string; known: string | null }[]
     this.#projects()
@@ -168,6 +178,7 @@ class Copy {
     this.#origins()
     this.#whose()
     if (mayUpdate()) this.#markAgain()
+    if (this.whole) this.#rest()
     this.so.left = old.length
     if (!this.#room()) return this.so
     for (const { id, known } of old) {
@@ -341,6 +352,53 @@ class Copy {
     if (agent) this.#insert('project_defaults', { project_id: here, defaults_json: JSON.stringify({ agent, model, workspace }) })
   }
 
+  /** Before the sessions, and also on a full disk: a schedule that is in neither app would not run. */
+  #rest() {
+    this.so.schedules = bringSchedules(this.#beside, this.second)
+    // A session that came while both apps were there: what waits in it comes now.
+    const before = this.db.prepare("select c.id, c.here, c.seq, c.own_seq as own from main.electron_carried c join main.threads m on m.id = c.here where c.kind = 'session' and not exists (select 1 from main.electron_carried w where w.id = 'waiting:' || c.id)").all() as { id: string; here: string; seq: number; own: number }[]
+    for (const { id, here, seq, own } of before) {
+      this.#within(() => {
+        const last = this.#last(here)
+        const now = this.#waiting(id, here, seq, last)
+        if (last !== own || now === last) return
+        this.db.prepare("update main.electron_carried set own_seq = ? where id = ? and kind = 'session'").run(now, id)
+        this.db.prepare('update main.threads set delivered_seq = ? where id = ?').run(now, here)
+      })
+    }
+    try {
+      this.so.custom = bringCustom(this.#beside)
+    } catch (error) {
+      // The others come all the same, and the next start tries these again.
+      this.so.failed++
+      if (full(error)) throw error
+    }
+  }
+
+  #waiting(id: string, here: string, upTo: number, last: number): number {
+    if (!this.whole) return last
+    this.#keep('waiting', `waiting:${id}`, here)
+    return bringWaiting(this.#beside, id, here, upTo, last)
+  }
+
+  get #beside(): Beside {
+    return {
+      db: this.db,
+      from: this.from,
+      to: this.to,
+      project: (id) => this.#carried('project', id)?.here,
+      has: this.#has,
+      shared: (table) => {
+        const theirs = new Set(columns(this.db, table, 'old'))
+        return columns(this.db, table, 'main').filter((name) => theirs.has(name))
+      },
+      within: (work) => this.#within(work),
+      keep: (kind, id, here) => this.#keep(kind, id, here),
+      files: (id, here) => this.#files(id, here),
+      idHere,
+    }
+  }
+
   /** Writes down which sessions the person went on with here: from their first turn on. */
   #wentOn() {
     this.db.exec(
@@ -388,13 +446,12 @@ class Copy {
     )
   }
 
-  #add(id: string) {
+  #add(id: string, here = idHere(id)) {
     const row = this.db.prepare('select * from theirs where id = ?').get(id) as Row
-    const here = idHere(id)
     if (this.db.prepare('select 1 from main.threads where id = ?').get(here)) throw new Error('its id is taken')
     this.#files(id, here)
     const seq = this.#events(id, here, 0)
-    const own = this.#close(here, seq, row.status as string)
+    const own = this.#waiting(id, here, seq, this.#close(here, seq, row.status as string))
     const next = this.#thread(row, here)
     this.#insert('threads', { ...next, delivered_seq: own })
     this.#keep('session', id, here, seq, own, this.#mark(id), folderOf(next))
@@ -406,14 +463,18 @@ class Copy {
   #update(id: string, known: string) {
     const { here, seq: was, own_seq: own } = this.#carried('session', id)!
     const mine = this.db.prepare('select native_started, title, archived, pinned, (select coalesce(max(seq), 0) from main.events where thread_id = ?1) as seq from main.threads where id = ?1').get(here) as Row | undefined
-    if (!mine || mine.native_started !== 0 || mine.seq !== own) return void this.#keep('session', id, here, was, own, this.#mark(id))
-    // The end that this app gave a turn that was still going.
+    if (!mine || mine.native_started !== 0 || mine.seq !== own) {
+      if (mine && this.whole && this.#saidSince(id, was)) return this.#again(id, was)
+      return void this.#keep('session', id, here, was, own, this.#mark(id))
+    }
+    // The end that this app gave a turn that was still going, and what it put in the line.
+    if (this.whole && this.#mainHas('queued_turns')) this.db.prepare('delete from main.queued_turns where thread_id = ?').run(here)
     this.db.prepare('delete from main.events where thread_id = ? and seq > ?').run(here, was)
     this.#files(id, here)
     const row = this.db.prepare('select * from theirs where id = ?').get(id) as Row
     const seq = this.#events(id, here, was)
     const next = this.#thread(row, here)
-    const now = this.#close(here, seq, row.status as string)
+    const now = this.#waiting(id, here, seq, this.#close(here, seq, row.status as string))
     // A name, a pin or an archive that the person changed here stays.
     const [, title, archived, pinned] = JSON.parse(known) as SQLInputValue[]
     if (mine.title !== title) delete next.title
@@ -425,6 +486,20 @@ class Copy {
     this.db.prepare(`update main.threads set ${names.map((name) => `${named(name)} = ?`).join(', ')} where id = ?`).run(...names.map((name) => next[name]!), here)
     this.#keep('session', id, here, seq, now, this.#mark(id), folderOf(next))
     this.#origin(id)
+  }
+
+  #mainHas = (table: string) => !!this.db.prepare('select 1 from main.sqlite_master where name = ?').get(table)
+
+  #saidSince = (id: string, was: number) =>
+    !!this.db.prepare("select 1 from old.events where thread_id = ? and seq > ? and json_extract(body, '$.kind') = 'user' and json_extract(body, '$.from') is null limit 1").get(id, was)
+
+  /**
+   * The person went on with it in both apps. The other one is gone, so what they said there comes as a session of its
+   * own, beside the one that went on here.
+   */
+  #again(id: string, was: number) {
+    this.db.prepare("delete from main.electron_carried where id in (?, 'waiting:' || ?)").run(id, id)
+    this.#add(id, idHere(`${id}:${was}`))
   }
 
   /** Another session of that store, by its id here. One that does not come over is none. */

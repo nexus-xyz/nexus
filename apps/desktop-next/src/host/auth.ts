@@ -48,6 +48,8 @@ export class Auth {
   private without: Without | undefined
   /** Gateway says, some time after the start or the sign-in, that it is over or in another organization. */
   corrected?: () => void
+  /** The sign-in of the app whose place this one took, the first time (./carry/takeOver.ts). */
+  earlier?: (gateway: string) => Promise<string | null>
   private checking = false
 
   constructor(private readonly client: string) {
@@ -132,7 +134,7 @@ export class Auth {
     const out = this.without === 'out' && !process.env.NEXUS_API_KEY
     if (out) await deleteToken(base).catch((error: Error) => log('warn', `the sign-out: ${error.message}`))
     // Also with a sign-in kept that Gateway did not take (403): the person chose to go on without it.
-    const token = this.without === 'none' || out ? null : await getToken(base)
+    const token = this.without === 'none' || out ? null : ((await getToken(base)) ?? (await this.takeEarlier(base)))
     this.gateway = this.connect(base, token)
     if (!token) return this.state()
     // Whose it was when Gateway last said it, at once: a network that does not answer holds nobody's sessions back.
@@ -145,6 +147,13 @@ export class Auth {
       if (this.gateway.token !== token || this.account?.org !== kept.org || this.account?.user !== kept.user) this.corrected?.()
     })
     return this.state()
+  }
+
+  private async takeEarlier(base: string): Promise<string | null> {
+    const token = this.without ? null : ((await this.earlier?.(base)) ?? null)
+    // Not kept, it is good for this run. The person signs in at the next one.
+    if (token) await setToken(base, token).catch((error: Error) => log('warn', `the older app's sign-in was not kept: ${error.message}`))
+    return token
   }
 
   /** Asks Gateway whose the kept token is, and signs out when it no longer knows. */

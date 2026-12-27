@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process'
 import { madeUpKey } from '../../scripts/release/statement.mjs'
 import { debIn, nameIn, notOurs, replacesOf, sourceOf } from './updateSource'
 
-const feed = 'https://downloads.nexus.inc/desktop-oss/beta/0.0.0-beta.1'
+const feed = 'https://downloads.nexus.inc/desktop-oss/beta/0.0.0-beta.2'
 const key = madeUpKey().public
 const beta = (more = {}) => ({ nexusUpdates: { channels: { beta: { feed, keys: [key], ...more } } } })
 
@@ -47,20 +47,26 @@ test('a download on Windows passes only with a valid signature of ours', async (
   expect(await notOurs('a.exe', 'Nexus', () => Promise.reject(new Error('blocked')))).toMatch(/could not be checked/)
 })
 
-test("a release beside the installed app takes nobody's place, and reads a feed of its own", () => {
+test('only a build for the place of the installed app says so, and each channel has its own feed and keys', () => {
   expect([replacesOf(null), replacesOf({ version: '0.1.0' }), replacesOf(beta()), replacesOf({ nexusUpdates: { replaces: true } })]).toEqual([null, null, null, null])
   const release = (more: Record<string, string>) => {
-    const { stdout, stderr } = spawnSync(process.execPath, ['-p', "const c = require('./electron-builder.release.cjs'); JSON.stringify([c.appId, c.extraMetadata])"], { encoding: 'utf8', env: { ...process.env, NEXUS_BUILD_VERSION: '0.1.0-beta.1', NEXUS_SIGNING: 'later', ...more } })
+    const { stdout, stderr } = spawnSync(process.execPath, ['-p', "const c = require('./electron-builder.release.cjs'); JSON.stringify([c.appId, c.extraMetadata])"], { encoding: 'utf8', env: { ...process.env, NEXUS_BUILD_VERSION: '0.1.0-beta.1', NEXUS_SIGNING: 'nexus', NEXUS_PLACE: 'beside', ...more } })
     if (!stdout) throw new Error(stderr)
     const [id, pack] = JSON.parse(stdout) as [string, unknown]
     return { id, replaces: replacesOf(pack), source: sourceOf(pack, 'linux') }
   }
   const beside = release({})
-  expect([beside.id, beside.replaces]).toEqual(['xyz.nexus.desktop-electron', null])
-  expect(Object.keys(beside.source!.channels)).toEqual(['beta'])
-  // The downloads server serves the folders of versions, and nothing else.
-  expect(beside.source!.channels.beta!.feed).toMatch(/\/desktop-oss\/beta\/0\.0\.0-beta\.1$/)
-  expect(beside.source!.channels.beta!.keys).toHaveLength(2)
+  const installed = release({ NEXUS_PLACE: 'installed', NEXUS_BUILD_VERSION: '0.16.0-beta.1' })
+  const stable = release({ NEXUS_PLACE: 'installed', NEXUS_BUILD_VERSION: '0.16.0' })
+  expect([beside.replaces, installed.replaces, stable.replaces]).toEqual([null, 'xyz.nexus.desktop', 'xyz.nexus.desktop'])
+  expect([beside.id, installed.id]).toEqual(['xyz.nexus.desktop-electron', 'xyz.nexus.desktop-gpui'])
+  expect(Object.keys(stable.source!.channels)).toEqual(['stable'])
+  const feeds = [beside.source!.channels.beta!, installed.source!.channels.beta!, stable.source!.channels.stable!]
+  expect(new Set(feeds.map((one) => one.feed)).size).toBe(3)
+  // The downloads server serves a version's folder and nothing else.
+  for (const one of feeds) expect(one.feed).toMatch(/\/(desktop-oss\/beta\/0\.0\.0-beta\.\d|desktop\/stable\/0\.0\.0)$/)
+  expect(feeds[2]!.keys).not.toEqual(feeds[1]!.keys)
   expect(release({ NEXUS_SIGNING: 'none' }).source).toBeNull()
+  // The one beside is only for the team.
   expect(() => release({ NEXUS_BUILD_VERSION: '0.1.0' })).toThrow(/beta/)
 })

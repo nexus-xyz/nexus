@@ -28,6 +28,12 @@ app() {
     signed "$one" "${one#"$app/"}"
     codesign --display --verbose=2 "$one" 2>&1 | grep -qE 'flags=0x[0-9a-f]+\([a-z,-]*runtime' || stop "${one#"$app/"} is without the hardened runtime."
   done < <(find "$app" -type f -perm +111 -exec sh -c 'file -b "$1" | grep -q "Mach-O.*executable" && echo "$1"' _ {} \;)
+  # The one that takes the place of today's app reads what that app kept in the keychain. A Mac asks for no password only
+  # when the program meets the rule that today's app wrote on each entry: its id, and our team.
+  if [[ "$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")" == xyz.nexus.desktop-gpui ]]; then
+    codesign --verify --strict -R "=identifier \"xyz.nexus.desktop-gpui\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"$team\"" "$app" \
+      || stop "This build could not read the older app's sign-in without a question."
+  fi
   # Agents run in the engine. As in today's app they may ask to control other apps, and nothing more.
   codesign --verify --strict "$engine"
   one="$(codesign --display --entitlements - --xml "$engine" 2> /dev/null | plutil -convert json -o - - | jq -c keys)"

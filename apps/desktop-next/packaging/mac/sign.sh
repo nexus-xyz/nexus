@@ -3,7 +3,7 @@
 # certificate runs nothing from npm. Two programs get other rights than the rest: the app itself, and the engine, in
 # which agents run and not Chromium (scripts/sign-mac.cjs does the same in a trial).
 #
-#   sign.sh <the app> <signing identity> [keychain]
+#   sign.sh <Nexus.app> <signing identity> [keychain]
 set -euo pipefail
 app="$1" who="$2" keychain="${3:-}"
 build="$(cd "$(dirname "$0")/../../build" && pwd)"

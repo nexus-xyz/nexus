@@ -42,6 +42,8 @@ export type MainToHost =
   | { kind: 'copied-token'; text: string | null }
   /** Answers `seal`. No text: these bytes are not ours to open. `off`: this computer cannot seal now. */
   | { kind: 'sealed'; id: number; text: string | null; off?: boolean }
+  /** Answers `old-secret`. */
+  | { kind: 'old-secret'; id: number; text: string | null }
 
 /** Host → main. */
 export type HostToMain =
@@ -62,6 +64,10 @@ export type HostToMain =
   | { kind: 'read-copied-token' }
   /** Seals the sign-in for this person, or opens it again. Only Electron's main process can (src/host/tokens.ts). */
   | { kind: 'seal'; id: number; open: boolean; text: string }
+  /** Reads an item of the app whose place this one took. On a Mac only main has that app's name (src/main/earlier.ts). */
+  | { kind: 'old-secret'; id: number; account: string }
+  /** The sessions whose agents that app had at work when this one took its place. Said once for each start, also with none. */
+  | { kind: 'agents-stopped-there'; sessions: { id: string; title: string; project: string | null }[] }
   | { kind: 'log'; level: 'info' | 'warn' | 'error'; message: string }
   /** This process did nothing for over 2 s (src/shared/stoodStill.ts). */
   | { kind: 'stood-still'; late: Late }

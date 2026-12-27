@@ -2,9 +2,11 @@ import { Suspense, useEffect, useState } from 'react'
 import { cn } from '@/lib/cn'
 import { useSignedIn } from '@/models/account'
 import { part } from '@/models/registry'
+import { deviceStore } from '@/models/scope'
 import { useLists } from '@/models/sessions'
 import { call } from '@/services/platform'
 import type { CrashSeen, Resumable } from '@shared/contract'
+import { stands } from './reach'
 import { useNotices } from './state'
 
 const AfterCrash = part(() => import('./AfterCrash').then((m) => m.AfterCrash))
@@ -41,19 +43,23 @@ function Notice() {
 }
 
 /** The agents an update stopped: each goes on only when the person says so. */
+const useLeft = deviceStore<{ sessions: Resumable['sessions'] }>(() => ({ sessions: [] }))
+/** It can be told only once, and the page is drawn anew when the sign-in comes: so it is kept beside the page. */
+let asked = false
+const askOnce = () => {
+  if (asked) return
+  asked = true
+  void call('app.takeResumable').then((found) => found && useLeft.setState({ sessions: found.sessions }), () => {})
+}
 function Resume() {
-  const [left, setLeft] = useState<Resumable['sessions']>([])
+  const left = useLeft((s) => s.sessions)
   const lists = useLists((s) => s.sessions)
-  useEffect(() => void call('app.takeResumable').then((found) => found && setLeft(found.sessions), () => {}), [])
-  // One that goes on already, or is gone, needs nothing.
-  const waiting = left.filter(({ id }) => {
-    const row = lists.get(id)?.row
-    return row && !row.archived && row.state !== 'running' && row.state !== 'starting'
-  })
+  useEffect(askOnce, [])
+  const waiting = left.filter(({ id }) => stands(lists.get(id)?.row))
   if (waiting.length === 0) return null
   return (
     <Suspense>
-      <ContinueAgents waiting={waiting} onGone={(ids) => setLeft((all) => all.filter(({ id }) => !ids.includes(id)))} />
+      <ContinueAgents waiting={waiting} onGone={(ids) => useLeft.setState({ sessions: left.filter(({ id }) => !ids.includes(id)) })} />
     </Suspense>
   )
 }

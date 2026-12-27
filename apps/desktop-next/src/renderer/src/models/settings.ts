@@ -144,6 +144,8 @@ export function applySettings() {
     if (now.reduceMotion !== was?.reduceMotion) document.documentElement.toggleAttribute('data-reduce-motion', now.reduceMotion)
   }
   apply(useSettings.getState())
+  // The app that this one took the place of, once.
+  void call('app.takeEarlierLook').then((look) => look && useSettings.setState(look), () => {})
   useSettings.subscribe(apply)
   // Another window changed them. Its sidebar and widths stay its own.
   window.addEventListener('storage', ({ key }) => {

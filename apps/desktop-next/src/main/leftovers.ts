@@ -38,8 +38,19 @@ export const takeCrash = () => take<CrashSeen>('last-crash.json')
 export function rememberAgents(sessions: Resumable['sessions']) {
   if (sessions.length) write('restart.json', { version: app.getVersion(), sessions } satisfies Resumable)
 }
+/** The host looks for agents of the app whose place this one took. The first start brings its sessions first. */
+const LOOKS_MS = 120_000
+let found = () => {}
+let looking: Promise<unknown> | undefined
+export const expectAgents = () => void (looking = Promise.race([new Promise<void>((resolve) => (found = resolve)), new Promise((resolve) => setTimeout(resolve, LOOKS_MS).unref())]))
+export function leaveAgents(sessions: Resumable['sessions']) {
+  if (sessions.length) write('restart.json', { version: 'older', sessions } satisfies Resumable)
+  found()
+}
+
 /** Only once the update is in: the same version means the restart did not happen yet. */
-export function takeAgents(): Resumable | null {
+export async function takeAgents(): Promise<Resumable | null> {
+  await looking
   const left = take<Resumable>('restart.json')
   return left && left.version !== app.getVersion() ? left : null
 }

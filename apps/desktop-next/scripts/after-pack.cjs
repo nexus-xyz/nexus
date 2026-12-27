@@ -1,8 +1,16 @@
 // Flips Electron's fuses on the packed binary: no ELECTRON_RUN_AS_NODE, no NODE_OPTIONS, no --inspect, the app
 // loads only from its asar, and the asar is checked against the hash baked in at build time.
 const { flipFuses, FuseVersion, FuseV1Options } = require('@electron/fuses')
-const { existsSync } = require('node:fs')
+const { execFileSync } = require('node:child_process')
+const { existsSync, renameSync } = require('node:fs')
 const path = require('node:path')
+
+/** Today's app takes an update only when the program in it has the name of its own. The packager has one name for the
+ * program and its bundle, so here the program gets the other one. */
+function nameOfToday(app, program) {
+  renameSync(path.join(app, 'Contents', 'MacOS', path.basename(app, '.app')), path.join(app, 'Contents', 'MacOS', program))
+  execFileSync('/usr/libexec/PlistBuddy', ['-c', `Set :CFBundleExecutable ${program}`, path.join(app, 'Contents', 'Info.plist')])
+}
 
 exports.default = async function afterPack(context) {
   const { electronPlatformName, appOutDir, packager } = context
@@ -16,6 +24,8 @@ exports.default = async function afterPack(context) {
       : electronPlatformName === 'win32'
         ? path.join(appOutDir, `${name}.exe`)
         : path.join(appOutDir, packager.executableName)
+  const program = packager.config.extraMetadata?.nexusProgram
+  if (electronPlatformName === 'darwin' && program) nameOfToday(exe, program)
   await flipFuses(exe, {
     version: FuseVersion.V1,
     resetAdHocDarwinSignature: electronPlatformName === 'darwin' && process.arch === 'arm64',

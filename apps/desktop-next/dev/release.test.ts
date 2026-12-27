@@ -5,13 +5,21 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, test } from 'vitest'
 import { writeFeed } from '../scripts/release/feed.mjs'
-import { newer, nextBeta } from '../scripts/release/versions.mjs'
+import { madeUpKey, signFile, signWith, statement } from '../scripts/release/statement.mjs'
+import { SYSTEMS } from '../scripts/release/systems.mjs'
+import { type Today, writeNext } from '../scripts/release/today.mjs'
+import { newer, nextBeta, nextStable } from '../scripts/release/versions.mjs'
 
 const { load } = createRequire(import.meta.url)('js-yaml') as { load(text: string): unknown }
 
 // How a release gets its number and reaches the apps, with a bucket that is a folder.
 
 describe('the version', () => {
+  test('of the app that takes the place of today’s comes after every version of it', () => {
+    expect(nextBeta('0.16.0', ['0.15.1', '0.15.3-beta.7'])).toBe('0.16.0-beta.1')
+    expect(nextStable('0.16.0', ['0.15.1', '0.16.0-beta.4'])).toBe('0.16.0')
+    for (const out of ['0.16.0', '0.16.1-beta.1']) expect(() => nextStable('0.16.0', [out])).toThrow(/is out already/)
+  })
   test('is the next beta of what package.json works on', () => {
     expect(nextBeta('0.1.0', [])).toBe('0.1.0-beta.1')
     expect(nextBeta('0.1.0', ['v0.1.0-beta.2', 'v0.1.0-beta.10', 'other'])).toBe('0.1.0-beta.11')
@@ -126,6 +134,67 @@ describe.skipIf(process.platform === 'win32')('the bucket', () => {
     run(['publish', FOLDER, FEED, '0.1.0-beta.2', await made('0.1.0-beta.2')])
     expect(run(['back', FOLDER, FEED, '0.1.0-beta.1'])).toMatchObject({ ok: false, said: expect.stringMatching(/Windows: 0\.1\.0-beta\.1 has nothing for it/) })
     expect([at('latest-mac.yml'), at('latest.yml')]).toEqual(['0.1.0-beta.1', '0.1.0-beta.2'])
+  })
+  test("today's app hears of a version only by the switch, for the systems that are named, and never before it looks at the system", async () => {
+    const version = '0.16.0-beta.1'
+    const folder = join(home, 'installed')
+    mkdirSync(folder)
+    const key = madeUpKey()
+    const files = Object.values(SYSTEMS).map(([, end]) => `nexus-desktop-${version}-${end}`)
+    for (const file of [...files, `nexus-desktop-${version}-linux-x86_64.AppImage`, `nexus-desktop-${version}-macos-arm64.zip`]) {
+      writeFileSync(join(folder, file), file)
+      writeFileSync(join(folder, `${file}.sig`), await signFile(key.secret, join(folder, file), version))
+      writeFileSync(join(folder, `${file}.update.sig`), signWith(key.secret, statement(version, file, 'x')))
+    }
+    const base = `https://downloads.nexus.inc/desktop-oss/beta/${version}`
+    expect(() => writeNext(folder, version, 'https://downloads.nexus.inc/desktop/stable/0.16.0-beta.1')).toThrow(/is not the folder/)
+    writeNext(folder, version, base)
+    await writeFeed(folder, version)
+
+    const platforms = Object.fromEntries(Object.values(SYSTEMS).map(([one]) => [one, { url: 'old', signature: 's' }]))
+    const todays = { version: '0.15.4-beta.1', readsNext: true, platforms, thin: { some: 'thing' }, downloads: { 'linux-x86_64-tarball': { url: 'old linux' }, 'linux-x86_64-nexus-host': { url: 'host' } } }
+    const feed = () => JSON.parse(readFileSync(there('latest.json'), 'utf8')) as Today
+    const put = (content: object) => writeFileSync(there('latest.json'), JSON.stringify(content))
+    mkdirSync(join(home, 'bucket/desktop-oss/beta'), { recursive: true })
+    put(todays)
+    writeFileSync(there('latest.json@'), '7')
+    expect(run(['offer', FOLDER, version, 'mac-arm64']).ok).toBe(false)
+    expect(run(['publish', FOLDER, FEED, version, folder])).toMatchObject({ ok: true })
+    // Published for whoever has the new app already. The older one still knows nothing of it.
+    expect(feed()).toEqual(todays)
+    expect(at('latest-linux.yml')).toBe(version)
+    expect(existsSync(there(`${version}/${files[0]}.sig`))).toBe(true)
+    // Nor can the move back of today's feed, which copies this file of a version, ever bring it.
+    expect(existsSync(there(`${version}/latest.json`))).toBe(false)
+    expect(order().some((line) => /update\.sig|statement/.test(line))).toBe(false)
+
+    for (const wrong of ['', 'linux,amiga']) expect(run(['offer', FOLDER, version, wrong]).ok).toBe(false)
+    for (const [now, why] of [
+      [{ ...todays, readsNext: undefined }, /does not look at the system first/],
+      [{ ...todays, version: '0.16.0' }, /does not come after it/],
+      [{ ...todays, platforms: {} }, /nobody there would get it first/],
+    ] as const) {
+      put(now)
+      expect(run(['offer', FOLDER, version, 'linux'])).toMatchObject({ ok: false, said: expect.stringMatching(why) })
+      expect(feed()).toEqual(JSON.parse(JSON.stringify(now)))
+    }
+    put(todays)
+    expect(run(['off', FOLDER])).toMatchObject({ ok: false, said: expect.stringMatching(/offered nothing/) })
+
+    expect(run(['offer', FOLDER, version, 'mac-arm64, windows'])).toMatchObject({ ok: true })
+    const { next, ...rest } = feed()
+    expect(rest).toEqual(todays)
+    expect(Object.keys(next!)).toEqual(['darwin-aarch64-dmg', 'windows-x86_64-exe'])
+    expect(next!['darwin-aarch64-dmg']).toMatchObject({ version, url: `${base}/nexus-desktop-${version}-macos-arm64.dmg`, minimumSystem: '13.0' })
+    expect(order().at(-1)).toBe('latest.json private, no-store, max-age=0')
+    // Only the systems of the last time.
+    expect(run(['offer', FOLDER, version, 'linux']).ok).toBe(true)
+    expect(Object.keys(feed().next!)).toEqual(['linux-x86_64-tarball'])
+    expect(run(['off', FOLDER])).toMatchObject({ ok: true })
+    expect(feed()).toEqual(todays)
+    // A version that is beside today's app has no such entries.
+    run(['publish', FOLDER, FEED, '0.16.0-beta.2', await made('0.16.0-beta.2')])
+    expect(run(['offer', FOLDER, '0.16.0-beta.2', 'linux'])).toMatchObject({ ok: false, said: expect.stringMatching(/not made for the place/) })
   })
   test('a feed has a folder of its own, and never the one of a version', async () => {
     for (const wrong of ['0.1.0-beta.1', 'feed', '.']) expect(run(['publish', FOLDER, wrong, '0.1.0-beta.1', await made('0.1.0-beta.1', ALL, wrong.length.toString())]).ok).toBe(false)

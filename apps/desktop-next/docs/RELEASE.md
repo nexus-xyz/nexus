@@ -1,24 +1,59 @@
 # Releases
 
-A release is a signed beta that people install, and that updates itself. It installs beside today's app (`apps/desktop`), with a name, sessions and a feed of its own.
+A release is a signed app that people install, and that updates itself. It is made for one of two places:
+
+| Place | What it is | Versions | Tags |
+| --- | --- | --- | --- |
+| `beside` | An app beside today's (`apps/desktop`), with a name, sessions and a feed of its own. Only a beta, for the team | `version` in `package.json`: 0.1.0-beta.1 | `desktop-next-v…` |
+| `installed` | The next version of today's app: its id, its file names and its folder. Beta and stable | `versionInstalled`: 0.16.0-beta.1, 0.16.0 | `v…`, as today's app has |
+
+Publishing an `installed` version offers it to nobody who has today's app. That is [the switch](#the-switch).
 
 | Workflow | What it makes | Signed | Updates itself |
 | --- | --- | --- | --- |
 | [desktop-next-build](../../../.github/workflows/desktop-next-build.yml) | The app after every push to main, for trying it, kept a week | No | No, and its settings say so |
-| [desktop-next-release](../../../.github/workflows/desktop-next-release.yml) | A beta | Yes | Yes |
+| [desktop-next-release](../../../.github/workflows/desktop-next-release.yml) | A release | Yes | Yes |
+| [desktop-next-switch](../../../.github/workflows/desktop-next-switch.yml) | Nothing to keep. It proves the switch, from published packages of today's app | With a made-up key | From the same computer |
 
-## Release a beta
+## Release a version
 
 Actions › desktop-next-release › Run workflow, on main. **Dry run** is ticked: it builds, signs, asks Apple and opens the final files, and publishes nothing. The files are on the page of the run for three days.
 
 1. It takes the newest commit on main whose checks and long checks (`desktop-next-daily`) are green. If the newest long check is old, run that by hand on main first. A dry run takes any commit.
-2. The version is the one in `package.json` with the next number: `0.1.0-beta.1`, `0.1.0-beta.2`. The tags `desktop-next-v…` say which are taken.
+2. A beta is the version of its place with the next number. The tags say which are taken. A stable one is the version itself.
 3. One job for each system packs the app. It runs code from npm and crates, so it holds no secret.
 4. One job signs, with the secrets of the `release` environment. It runs nothing from npm, and cannot publish.
 5. The final files are opened on each system, and a session runs.
 6. A job in [release.yml](../../../.github/workflows/release.yml) checks every name, hash and signature again, sets the tag, uploads the files, and last moves the feed. The bucket gives its identity to that file on main only. This job holds no signing secret.
 
 If it breaks while it uploads, the feed has not moved and nobody got anything: run it again for the next number.
+
+## The switch
+
+People who have today's app get this one through the updater they have. It puts the new files in the place of the old ones and starts them. So nobody installs anything, and the icon, the `nexus://` links and, on a Mac, the permissions stay.
+
+Today's app opens on macOS 11 and 12, and this one does not. So it goes in two steps, which can follow each other the same day:
+
+- First everybody gets a version of today's app that looks at the system. Its feed says so with `readsNext`.
+- That version reads one more entry of `latest.json`, `next`: this app, for each system with a version, a signature and the oldest system it opens on. It takes it only if the computer has that, and on a Mac the downloaded app itself must say the same. Earlier versions ignore the entry, so they always get the first step first. On a system that is too old, today's app stays and its settings say why.
+
+Its files have a signature that says `next` and for which system. Today's app takes nothing else from that entry, and refuses such a file as an update of its own.
+
+1. `desktop-next-switch` is green for every system that is switched.
+2. The feed of the channel has a version of today's app with `readsNext`.
+3. Release a version of this app with **place** `installed`. Its files are opened on each system. Nobody hears of it yet. Install it on a computer that has today's app and look.
+4. Run the workflow with **place** `installed`, **switch_to** that version, **systems** that take part, and without the dry run tick. It builds nothing, and writes `next` for these systems and for no other. It stops if the feed's version does not look at the system first.
+5. Do beta first, and stable as a run of its own on another day.
+
+**After a release of today's app**, or when its feed was moved back, `next` is gone and nobody else is switched. Run step 4 again.
+
+**A newer version of this app** is offered to today's people only by step 4 with that version. Whoever has switched gets it by this app's own feed.
+
+**Stop it**: step 4 with **switch_to** `off`. Whoever has not switched stays on today's app, and whoever has keeps the new one. Today's app can be installed over it again and has everything as it was before the switch, since the new one never writes in its folders.
+
+**A slow connection.** Today's app gives a download ten minutes, about 2 Mbit/s for these files, and starts again from the beginning after 1, 2, 4 minutes and so on, at most an hour. It works on meanwhile. After three failures its settings offer a download by hand: the beta on this repository's releases page, where the switch puts the links, and stable on nexus.inc/download.
+
+Today's app takes no download over 512 MB, and `check.mjs` stops a release that has one. [ARCHITECTURE.md](ARCHITECTURE.md) says what comes over ("Taking the older app's place").
 
 ## Go back
 
@@ -28,16 +63,19 @@ Run the same workflow with **move_back_to** and a version that was published, wi
 
 ```text
 https://downloads.nexus.inc/desktop-oss/beta/
-    0.0.0-beta.1/latest-mac.yml  latest.yml  latest-linux.yml   the feed: which version is the newest. Never cached
+    latest.json                                                 the feed of today's app. Only the switch writes in it from here, and only `next`
+    0.0.0-beta.1/latest-mac.yml  latest.yml  latest-linux.yml   the feed of `beside`: which version is the newest. Never cached
+    0.0.0-beta.2/…                                              the feed of `installed`, beta. Stable: /desktop/stable/0.0.0/
     0.1.0-beta.1/                                               its files, written once, never changed
         nexus-electron-0.1.0-beta.1-macos-arm64.dmg             to install
         nexus-electron-0.1.0-beta.1-macos-arm64.zip             what a Mac updates from
         …
         latest-mac.yml …                                        for the way back
+        next.json                                               only `installed`: what the switch puts into latest.json
         SHA256SUMS                                              written last: all the files are there
 ```
 
-The downloads server serves only the folders of versions and a few names. So the feed is in the folder of a version that no app ever had. Today's app reads `latest.json` in the folder above, which nothing here writes, so neither app gets the other's update.
+The downloads server serves only the folders of versions and a few names. So the feed is in the folder of a version that no app ever had. Today's app reads `latest.json` in the folder above, where this one is only under `next`, so neither app gets the other's update by accident.
 
 **A folder with a proper name later.** The address is built into each app, so the old one must stay for as long as somebody has an app that reads it:
 
@@ -53,9 +91,9 @@ It downloads by itself, and the person chooses when to restart. The engine is a 
 | --- | --- | --- |
 | Mac | The system compares the signature with the app's own | By itself on restart |
 | Windows | Our updater signature | By itself on restart |
-| Linux, AppImage | Our updater signature | By itself on restart |
-| Linux, `.deb` | It installs nothing | The app shows Download. The person opens the file |
+| Linux, AppImage, and the folder that today's app has | Our updater signature | By itself on restart |
+| Linux, `.deb` (only `beside`) | It installs nothing | The app shows Download. The person opens the file |
 
-The updater signature is made with the key that also signs today's app (minisign). It covers the version, the name and the hash of a file (`scripts/release/statement.mjs`), and is in the feed. The app has the public keys (`build/updater-keys.txt`, the same list as `apps/desktop/packaging/updater-keys.txt`; the release stops when they differ). It asks before anything may be installed, and also before an install on quit (`src/main/signature.ts`). Without a signature that fits, the download is deleted. A build without a key has no updates at all.
+The updater signature is made with the key that also signs today's app (minisign). It covers the version, the name and the hash of a file (`scripts/release/statement.mjs`), and is in the feed. The app has the public keys of its channel (`build/updater-keys*.txt`, the same lists as in `apps/desktop/packaging/`; the release stops when they differ). An `installed` file has a second signature beside it (`.sig`), of the whole file, which today's app reads. It asks before anything may be installed, and also before an install on quit (`src/main/signature.ts`). Without a signature that fits, the download is deleted. A build without a key has no updates at all.
 
 Nexus has no certificate for Windows yet, so Windows warns when a person first opens the installer, as with today's app.

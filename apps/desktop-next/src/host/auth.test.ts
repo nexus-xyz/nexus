@@ -9,12 +9,17 @@ import type { AuthState } from '@shared/contract'
 // Signing in and changing the organization, with a Gateway that fails or answers late.
 
 const stored = new Map<string, string>()
+/** Nothing can be kept. */
+let full = false
 const deleted: string[] = []
 const toMain = vi.hoisted(() => vi.fn<(message: { kind: string; url?: string }) => void>())
 vi.mock('./log', () => ({ toMain, log() {} }))
 vi.mock('./tokens', () => ({
   getToken: async (gateway: string) => stored.get(gateway) ?? null,
-  setToken: async (gateway: string, token: string) => void stored.set(gateway, token),
+  setToken: async (gateway: string, token: string) => {
+    if (full) throw new Error('no place for it')
+    stored.set(gateway, token)
+  },
   deleteToken: async (gateway: string) => (deleted.push(gateway), void stored.delete(gateway)),
 }))
 const home = mkdtempSync(join(tmpdir(), 'nexus-auth-'))
@@ -309,4 +314,20 @@ it('names the person to the engine: the same one in each organization, and for o
   }
   const [one, again, other] = [await unknown('C'), await unknown('C'), await unknown('D')]
   expect([one === again, one === other, one.includes('C')]).toEqual([true, false, false])
+})
+
+it('the sign-in of the older app: one that cannot be kept is good for this run, and none asks the person to sign in', async () => {
+  gateway = () => [200, { tenant: { id: 't_1', slug: 'one', name: 'One' }, user: { id: 'u_1' } }]
+  full = true
+  try {
+    const auth = new Auth('test')
+    auth.earlier = async () => 'old'
+    expect(orgOf(await auth.restore())).toBe('t_1')
+    expect(stored.size).toBe(0)
+  } finally {
+    full = false
+  }
+  const none = new Auth('test')
+  none.earlier = async () => null
+  expect(await none.restore()).toEqual({ status: 'signed-out' })
 })

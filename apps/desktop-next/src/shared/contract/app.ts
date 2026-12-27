@@ -39,6 +39,9 @@ export interface Resumable {
   sessions: { id: string; title: string; project: string | null }[]
 }
 
+/** How the app looked whose place this one took. Only what the person had set. */
+export type EarlierLook = Partial<{ theme: 'light' | 'dark'; zoom: number; reduceMotion: boolean; pinPrompt: boolean; team: boolean }>
+
 export interface AppApi extends DesktopApi, ContactsApi, MicrophoneApi, WebApi {
   'app.info': { params: void; result: AppInfo }
   /** Null: the person picked nothing. */
@@ -80,6 +83,7 @@ export interface AppApi extends DesktopApi, ContactsApi, MicrophoneApi, WebApi {
   'app.earlierReports': { params: void; result: boolean | null }
   /** What an update stopped, once, after it was installed. */
   'app.takeResumable': { params: void; result: Resumable | null }
+  'app.takeEarlierLook': { params: void; result: EarlierLook | null }
   /** The notice in the downloads bucket, as this build shows it. */
   'app.serverNotice': { params: void; result: ServerNotice | null }
   /** `data` is base64. A file of any kind, such as one posted in a channel. */

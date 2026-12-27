@@ -18,6 +18,7 @@ import { pointIn } from './pointing'
 import { policy } from './policy'
 import { onPrefs, prefs, setPrefs } from './prefs'
 import { quit } from './quit'
+import { takeEarlierLook } from './earlier'
 import { takeAgents, takeCrash } from './leftovers'
 import { readServerNotice } from './serverNotice'
 import { pickSave, saveFile, saveImage, saveText } from './save'
@@ -131,6 +132,7 @@ const handlers: Handlers = {
   // "Play user interface sound effects" of the Mac. A Mac that never changed it has no such word, and it is on.
   'app.quiet': () => process.platform === 'darwin' && systemPreferences.getUserDefault('com.apple.sound.uiaudio.enabled', 'string') === '0',
   'app.takeResumable': () => takeAgents(),
+  'app.takeEarlierLook': () => takeEarlierLook(),
   'app.serverNotice': () => readServerNotice(),
   'app.setTheme': ({ theme }) => {
     if (theme !== 'system' && theme !== 'light' && theme !== 'dark') return
