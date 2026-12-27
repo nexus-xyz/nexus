@@ -109,6 +109,14 @@ pub(super) fn after_setup(home: &Path, repo: &Path) -> std::io::Result<bool> {
     Ok(note.held.is_some())
 }
 
+/// Compares it after a run that was cut off and is not run again: the person's or an agent's next change counts.
+pub(super) fn cut_off(home: &Path, repo: &Path) -> std::io::Result<()> {
+    if note(home, repo)?.is_some_and(|note| note.running) {
+        after_setup(home, repo)?;
+    }
+    Ok(())
+}
+
 /// Why the script of `repo` may not run, when it may not. A note that cannot be read holds it too.
 pub(super) fn held(home: &Path, repo: &Path) -> Option<String> {
     let held = match note(home, repo) {

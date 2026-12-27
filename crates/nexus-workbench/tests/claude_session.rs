@@ -3656,12 +3656,11 @@ async fn a_nexus_notice_reaches_claude_at_its_next_step() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
-/// Nexus's notice reached the turn under way, and the person stopped that turn before the agent took it in. The agent
-/// answers it after the stop, in a turn of its own that is not the person's: the stop's halt holds and ends that turn.
-/// The person's message would run on and lift the halt
-/// (`a_message_sent_into_a_turn_is_answered_after_the_person_stops_it`).
+/// The person stops the turn before the agent read Nexus's notice. The agent would answer it after the Stop, in a turn
+/// of its own, and the person's next message would wait for that turn. So Nexus takes it back: the session stays
+/// stopped, and the notice goes with the person's next message, once.
 #[tokio::test]
-async fn a_nexus_notice_answered_after_a_stop_is_not_the_persons_turn() {
+async fn a_nexus_notice_the_agent_did_not_read_waits_for_the_person_after_a_stop() {
     let s = setup("notice-then-stop");
     let id = s
         .workbench
@@ -3672,17 +3671,29 @@ async fn a_nexus_notice_answered_after_a_stop_is_not_the_persons_turn() {
     wait_for(&s.workbench, &id, |events| !texts(events).is_empty()).await;
     s.workbench.steer_notice(&id, NOTICE).expect("notice");
     s.workbench.interrupt(&id).expect("interrupt");
-    let events = wait_for(&s.workbench, &id, |events| turn_ends(events).len() == 2).await;
-    assert!(
-        texts(&events).contains(&format!("Heard next turn: {NOTICE}")),
-        "{:?}",
-        texts(&events)
-    );
-    assert_eq!(turn_ends(&events), [TurnStatus::Interrupted, TurnStatus::Interrupted]);
+    wait_for(&s.workbench, &id, |events| turn_ends(events).len() == 1).await;
     assert!(
         s.workbench.halt(&id).expect("halt").is_some(),
         "the notice lifted the halt"
     );
+
+    for (text, ends) in [("Go on", 2), ("And then", 3)] {
+        s.workbench.send(&id, text).await.expect("send");
+        wait_for(&s.workbench, &id, |events| turn_ends(events).len() == ends).await;
+    }
+    let events = s.workbench.events(&id, 0).expect("events");
+    assert_eq!(
+        turn_ends(&events),
+        [TurnStatus::Interrupted, TurnStatus::Completed, TurnStatus::Completed]
+    );
+    let prompts = prompts_of(&s, &id);
+    let told: Vec<_> = prompts.lines().filter(|line| line.contains(NOTICE)).collect();
+    assert!(
+        matches!(told.as_slice(), [line] if line.starts_with("Go on")),
+        "{prompts}"
+    );
+    let rows = notices(&events).into_iter().filter(|text| text == NOTICE);
+    assert_eq!(rows.count(), 1, "the log shows it once");
     assert!(!events.iter().any(|event| is_user(event, NOTICE)));
     assert_turns_nest(&events);
     s.workbench.shutdown().await;
