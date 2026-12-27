@@ -71,7 +71,9 @@ The page uses scripts and styles from the site itself, inline styles, `blob:` fo
 
 ## A new build
 
-The host keeps only the newest files, and a tab may be older. When a part of the app is gone, the page loads again by itself, at most once a minute and never without a network. Unsent words are kept. Safari remembers a file that failed for as long as the tab lives, also over a reload, so the failed files are asked for afresh first (`services/newBuild.ts`).
+For a release, follow [Release the web app](WEB-RELEASE.md).
+The next build keeps the hashed files from the current dev and production builds.
+A tab can still outlive those files, or open before a rollback. When a part of the app is gone, the page loads again by itself, at most once a minute and never without a network. Unsent words are kept. Safari remembers a file that failed for as long as the tab lives, also over a reload, so the failed files are asked for afresh first (`services/newBuild.ts`).
 
 ## Addresses
 
