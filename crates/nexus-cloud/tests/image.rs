@@ -651,12 +651,26 @@ fn the_stand_in_github_refuses_a_push_without_the_credential() {
     let mut standin = nexus_workbench::process::command("python3")
         .arg(script_path().with_file_name("cloud-image-check-standin.py"))
         .arg(&folder)
+        .arg("any")
         .spawn()
         .unwrap_or_else(|e| panic!("{e}"));
+    // It listens before it writes its ports, so the file means that this program answers there and no other.
     let end = std::time::Instant::now() + Duration::from_secs(20);
-    while std::net::TcpStream::connect("127.0.0.1:47801").is_err() && std::time::Instant::now() < end {
+    let ports = loop {
+        if let Ok(ports) = std::fs::read_to_string(folder.join("ports")) {
+            break ports;
+        }
+        if std::time::Instant::now() >= end {
+            let _ = standin.kill();
+            let _ = standin.wait();
+            panic!("the stand-in did not start");
+        }
         std::thread::sleep(Duration::from_millis(100));
-    }
+    };
+    let proxy = format!(
+        "http.proxy=http://127.0.0.1:{}",
+        ports.split_whitespace().nth(1).unwrap_or("")
+    );
     let project = dir.path().join("project");
     std::fs::create_dir_all(&project).unwrap_or_else(|e| panic!("{e}"));
     git(&project, &["init", "-q", "-b", "main"]);
@@ -668,7 +682,7 @@ fn the_stand_in_github_refuses_a_push_without_the_credential() {
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_TERMINAL_PROMPT", "0")
-            .args(["-c", "http.proxy=http://127.0.0.1:47801", "-c"])
+            .args(["-c", &proxy, "-c"])
             .arg(format!("http.sslCAInfo={}", folder.join("cert.pem").display()))
             .arg("-c")
             .arg(format!("credential.helper={helper}"))

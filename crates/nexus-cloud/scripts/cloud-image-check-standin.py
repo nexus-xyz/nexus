@@ -26,7 +26,8 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 FOLDER = os.path.abspath(sys.argv[1])
-GATEWAY, GITHUB = 47800, 47801
+# `any` as the second argument: free ports, for a computer that runs other programs too. Both go to the file `ports`.
+GATEWAY, GITHUB = (0, 0) if sys.argv[2:] == ["any"] else (47800, 47801)
 TERMINAL = "mcp__nexus_app__terminal_run"
 
 
@@ -205,5 +206,9 @@ class Server(ThreadingHTTPServer):
 
 if __name__ == "__main__":
     log("started")
-    threading.Thread(target=Server(("127.0.0.1", GITHUB), GitHub).serve_forever, daemon=True).start()
-    Server(("127.0.0.1", GATEWAY), Gateway).serve_forever()
+    github, gateway = Server(("127.0.0.1", GITHUB), GitHub), Server(("127.0.0.1", GATEWAY), Gateway)
+    with open(at("ports.part"), "w") as file:
+        file.write(f"{gateway.server_port} {github.server_port}\n")
+    os.replace(at("ports.part"), at("ports"))
+    threading.Thread(target=github.serve_forever, daemon=True).start()
+    gateway.serve_forever()
