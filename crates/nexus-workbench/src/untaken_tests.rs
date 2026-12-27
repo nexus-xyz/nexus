@@ -111,6 +111,52 @@ fn a_turn_whose_message_the_agent_lacks_starts_again() {
     }
 }
 
+/// The turn of a message that waited begins before the agent gets the message: only the turn's id says whose it is.
+#[test]
+fn a_waiting_message_whose_turn_was_cut_starts_again() {
+    let begins = |seq| WbEvent::TurnStart {
+        turn_id: message_turn_id("t", seq),
+    };
+    let done = || end(TurnStatus::Completed);
+    // Two messages wait behind the first turn. The second turn answers the first of them, and the third is cut.
+    let mut events = vec![user("one"), start(), work(), user("two"), user("three"), done()];
+    events.extend([begins(4), WbEvent::QueueDelivered { seq: 4 }, work(), done(), begins(5)]);
+    let events = cut(events, Cut::Quit);
+    let judge = |owed: &[i64]| judge(cut_turn(&events).expect("cut"), owed, true, || texts(&[]));
+    assert_eq!(judge(&[5]), lost(&[], Some(5)));
+    // One that the agent is not owed is not given again.
+    assert_eq!(judge(&[]), Untaken::default());
+}
+
+/// A message that waited reaches the agent's input long after it was sent. A stop before the agent read it loses it as
+/// any other.
+#[test]
+fn an_older_message_that_was_given_last_is_not_forgotten() {
+    let done = || end(TurnStatus::Completed);
+    let hold = |held| WbEvent::QueueNoticeHold { seq: 4, held };
+    let first = || vec![user("one"), start(), work(), user("two")];
+    // A stop kept it, and the person or Nexus let it go.
+    let mut let_go = first();
+    let_go.extend([
+        done(),
+        start(),
+        hold(true),
+        end(TurnStatus::Interrupted),
+        hold(false),
+        start(),
+    ]);
+    let events = cut(let_go, Cut::Closed);
+    assert_eq!(judged(&events, true, texts(&[])), lost(&[4], Some(4)));
+    assert_eq!(judged(&events, true, texts(&[(10, "two")])), Untaken::default());
+    // It waited through a turn that another message began.
+    let mut waited = first();
+    waited.extend([user("three"), done(), start(), work(), done(), start()]);
+    waited.push(WbEvent::QueueDelivered { seq: 5 });
+    let events = cut(waited, Cut::Closed);
+    assert_eq!(judged(&events, true, texts(&[])), lost(&[5], Some(5)));
+    assert_eq!(judged(&events, true, texts(&[(12, "three")])), Untaken::default());
+}
+
 #[test]
 fn a_message_the_agent_has_does_not_go_twice() {
     // Not answered yet, and in the transcript: the turn goes on with Continue, whether the agent said that it read it or not.

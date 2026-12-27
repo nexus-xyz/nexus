@@ -8992,7 +8992,14 @@ impl Workbench {
         let mut reseeded = false;
         // A turn can be in the log while its input waits for a checkpoint. End it below and count its unread input.
         let sent_turn = spawned && had_turn && turns.first().is_some_and(|turn| turn.phase != TurnPhase::Waiting);
-        let mid_turn = sent_turn || (spawned && cut_short);
+        // Nexus stops after the turn of the person's message began and before the agent has the message, as while the last
+        // turn's checkpoint is written. That cuts the turn too: the next start goes on with it, and gives the message.
+        let cut_unread = stop == Some(StopReason::Quit)
+            && had_turn
+            && turns
+                .first()
+                .is_some_and(|turn| turn.phase == TurnPhase::Waiting && turn.person_input && turn.seq.is_some());
+        let mid_turn = sent_turn || (spawned && cut_short) || cut_unread;
         // The person's messages sent behind the turn under way: they show in the session but the agent never answered
         // them. Only the person's wait there: another session's wait in the inbox, which keeps them for the next run.
         // A run that never spawned may hold another session's turn first: that message is not the person's to resend.
