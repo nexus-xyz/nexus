@@ -27,6 +27,7 @@ use crate::event::notice::{WakeupNotice, WakeupStep};
 use crate::event::{NoticeKind, StoredEvent, Wake, WbEvent};
 use crate::lease::{Claim, wake_claim};
 use crate::linked::{Halt, inbox};
+use crate::next_login_line::HELD;
 use crate::store::ThreadRecord;
 use crate::{ByNexus, CONTINUE, Live, SendContext, StopReason, Workbench, now_ms};
 
@@ -339,8 +340,12 @@ async fn start(wb: &Workbench, id: &str, kept: Kept, row: Option<i64>) -> bool {
         show(wb, id);
         return true;
     };
-    // Another turn or a stop of Nexus came between: the wake-up waits. Every other look says what else holds it.
-    if error == inbox::BUSY || error == inbox::NOT_QUEUED || wb.shutting_down() || wb.admission_closed().is_some() {
+    // Another turn or a stop of Nexus came between: the wake-up waits. Every other look says what else holds it, such
+    // as the person's Stop.
+    if [inbox::BUSY, inbox::NOT_QUEUED, HELD].contains(&error.as_str())
+        || wb.shutting_down()
+        || wb.admission_closed().is_some()
+    {
         return false;
     }
     eprintln!("nexus-workbench: {id}: the wake-up could not start the agent: {error}");

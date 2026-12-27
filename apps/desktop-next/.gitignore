@@ -1,0 +1,8 @@
+*.log
+.fake/
+dist/
+node_modules/
+out/
+resources/bin/
+tsconfig.*.tsbuildinfo
+switched/

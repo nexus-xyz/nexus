@@ -1,0 +1,78 @@
+import type { Page } from 'playwright-core'
+import type { Shots } from './shots'
+
+const open = async (page: Page, text = '') => {
+  await page.getByRole('button', { name: /^Limit sign-ups/ }).first().waitFor()
+  await page.keyboard.press('Control+k')
+  const field = page.getByRole('combobox', { name: 'Search or jump to' })
+  await field.fill(text)
+  return { field, list: page.getByRole('listbox', { name: 'Results' }) }
+}
+
+export default {
+  open: {
+    run: async (page) => {
+      const { list } = await open(page)
+      await list.getByRole('option', { name: /^New session/ }).first().waitFor()
+    },
+  },
+  // Gateway's hits, under what the device has.
+  found: {
+    run: async (page) => {
+      const { list } = await open(page, 'la')
+      await list.getByRole('option', { name: /Launch checklist/ }).waitFor()
+    },
+  },
+  // The open session's own actions.
+  session: {
+    path: '/session/cs_dark',
+    run: async (page) => {
+      await page.getByRole('log').waitFor()
+      await page.keyboard.press('Control+k')
+      await page.getByRole('combobox', { name: 'Search or jump to' }).fill('>')
+      await page.getByRole('option', { name: /^Archive/ }).waitFor()
+    },
+  },
+  pages: {
+    run: async (page) => {
+      const { list, field } = await open(page, '/')
+      await field.press('Tab')
+      await list.getByRole('option', { selected: true }).waitFor()
+      await field.fill('/theme')
+      await list.getByRole('option', { name: /Appearance|Theme/ }).first().waitFor()
+    },
+  },
+  nothing: { run: async (page) => void (await (await open(page, 'qqqqzz')).field.page().getByText('Nothing matches “qqqqzz”.').waitFor()) },
+  /** The same in the cloud: Gateway says which words it found, and the app goes to them. */
+  'message-cloud': {
+    world: 'older-cloud',
+    path: '/session/cs_hello',
+    run: async (page) => {
+      await page.getByRole('log').getByText('Hi there.').waitFor()
+      await page.keyboard.press('Control+k')
+      await page.getByRole('combobox', { name: 'Search or jump to' }).fill('place 41 is')
+      await page.getByRole('option', { name: /Plan the offsite.*price for place 41 is/ }).click({ timeout: 40_000 })
+      const found = page.getByRole('log').getByText('The price for place 41 is 941 euros.')
+      await found.waitFor({ timeout: 20_000 })
+      await page.waitForFunction(() => (CSS.highlights as unknown as Map<string, unknown>).has('find-here'), undefined, { timeout: 10_000 })
+      await page.waitForTimeout(400)
+      if (!(await found.evaluate((one) => one.getBoundingClientRect().top > 0 && one.getBoundingClientRect().bottom < innerHeight))) throw new Error('The found words are not on the screen')
+    },
+  },
+  /** Words said long ago: the session opens there, not at its end. */
+  message: {
+    world: 'older',
+    path: '/session/cs_short',
+    run: async (page) => {
+      await page.getByRole('log').getByText('Hi there.').waitFor()
+      await page.keyboard.press('Control+k')
+      await page.getByRole('combobox', { name: 'Search or jump to' }).fill('END-37.')
+      await page.getByRole('option', { name: /Move every module/ }).click({ timeout: 40_000 })
+      const found = page.getByRole('log').getByText('END-37.', { exact: true })
+      await found.waitFor({ timeout: 20_000 })
+      await page.waitForFunction(() => (CSS.highlights as unknown as Map<string, unknown>).has('find-here'), undefined, { timeout: 10_000 })
+      await page.waitForTimeout(400)
+      if (!(await found.evaluate((one) => one.getBoundingClientRect().top > 0 && one.getBoundingClientRect().bottom < innerHeight))) throw new Error('The found words are not on the screen')
+    },
+  },
+} satisfies Shots

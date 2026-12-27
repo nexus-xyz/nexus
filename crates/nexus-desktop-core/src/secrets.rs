@@ -27,6 +27,10 @@ fn service() -> String {
         .unwrap_or_else(|| SERVICE.to_string())
 }
 
+/// For the person, when the sealed file of an engine does not open.
+pub const BROKEN: &str =
+    "Nexus could not open its file of saved sign-ins and keys. Start a new file, then enter them again.";
+
 /// Where tokens live: the OS store, or memory (tests, and `NEXUS_DESKTOP_KEYCHAIN=memory` for measurements that must
 /// not touch the person's keychain).
 #[derive(Debug, Clone)]
@@ -127,6 +131,42 @@ impl Vault {
         }
     }
 
+    /// [`Vault::try_get`] past what this process holds: another program can change the store while this one runs.
+    pub(crate) fn try_get_now(&self, account: &str) -> Result<Option<String>, String> {
+        match self {
+            Vault::Own(own) => own.read_now(account),
+            other => other.try_get(account),
+        }
+    }
+
+    /// Finishes the moves from the old store, before an agent starts in the sandbox.
+    pub fn clear_moved(&self) -> Result<(), String> {
+        match self {
+            Vault::Sealed(sealed) => sealed.clear_moved(),
+            Vault::Engine(engine) => engine.clear_moved(),
+            _ => Ok(()),
+        }
+    }
+
+    /// Whether the store is a sealed file that is there and does not open. Every read and save is an `Err` then.
+    pub fn is_broken(&self) -> bool {
+        match self {
+            Vault::Sealed(sealed) => sealed.is_broken(),
+            Vault::Engine(engine) => engine.is_broken(),
+            _ => false,
+        }
+    }
+
+    /// Sets a sealed file that never opens again aside, and starts a new one. It changes no other store, and no file that
+    /// opens. Only on the person's action.
+    pub fn start_fresh(&self) -> Result<(), String> {
+        match self {
+            Vault::Sealed(sealed) => sealed.start_fresh(),
+            Vault::Engine(engine) => engine.start_fresh(),
+            _ => Ok(()),
+        }
+    }
+
     /// Like [`Vault::get`], but on macOS never from an older Nexus install's items, so it never shows a keychain
     /// dialog. For a secret this app can make again at no cost, such as the notification device token.
     pub fn get_own(&self, account: &str) -> Option<String> {
@@ -156,9 +196,12 @@ impl Vault {
             Vault::Keyring(keyring) => keyring.set(gateway, token),
             Vault::Sealed(sealed) => sealed.set(gateway, token),
             Vault::Engine(engine) => engine.set(gateway, token),
-            Vault::Os => Entry::new(&service(), gateway)
-                .and_then(|entry| entry.set_password(token))
-                .map_err(|error| format!("The keychain did not save the sign-in: {error}")),
+            Vault::Os => crate::os_entries::save(&service(), gateway, token).map_err(|error| {
+                format!(
+                    "The keychain did not save the sign-in: {}",
+                    crate::os_entries::said(&error)
+                )
+            }),
             Vault::Own(own) => own
                 .write(gateway, token)
                 .map_err(|error| format!("The keychain did not save the sign-in: {error}")),
@@ -211,10 +254,12 @@ impl Vault {
             Vault::Keyring(keyring) => keyring.delete(gateway),
             Vault::Sealed(sealed) => sealed.delete(gateway),
             Vault::Engine(engine) => engine.delete(gateway),
-            Vault::Os => match Entry::new(&service(), gateway).and_then(|entry| entry.delete_credential()) {
-                Ok(()) | Err(Error::NoEntry) => Ok(()),
-                Err(error) => Err(format!("The keychain did not delete the sign-in: {error}")),
-            },
+            Vault::Os => crate::os_entries::delete(&service(), gateway).map_err(|error| {
+                format!(
+                    "The keychain did not delete the sign-in: {}",
+                    crate::os_entries::said(&error)
+                )
+            }),
             Vault::Own(own) => own
                 .delete(gateway)
                 .map_err(|error| format!("The keychain did not delete the sign-in: {error}")),

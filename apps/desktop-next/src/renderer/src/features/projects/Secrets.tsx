@@ -1,0 +1,82 @@
+import { useQuery } from '@tanstack/react-query'
+import { type FormEvent, useRef, useState } from 'react'
+import type { GatewayProject } from '@shared/rest/projects'
+import { confirm, FormRow, Loaded, Row, Section, useSave } from '@/features/settings'
+import { now } from '@/services/core'
+import { call } from '@/services/platform'
+import { age } from '@/lib/format'
+import { Button, Input } from '@/ui'
+import { secretNameOf, secretNameOk, who } from './words'
+
+/** Names only: no route gives a value back. */
+export function Secrets({ project }: { project: GatewayProject }) {
+  const secrets = useQuery({ queryKey: ['project-secrets', project.id], queryFn: () => call('projects.secrets', { project: project.id }), retry: false })
+  const people = useQuery({ queryKey: ['project-candidates'], queryFn: () => call('projects.candidates'), retry: false }).data
+  const [editing, setEditing] = useState<string>()
+  return (
+    <Loaded query={secrets} what="the secrets">
+      {(rows) => (
+        <Section
+          title={rows.length === 1 ? '1 secret' : `${rows.length} secrets`}
+          hint="Sessions get them as environment variables. No one can view a saved value, not even admins."
+          action={project.admin && editing === undefined && <Button size="sm" onClick={() => setEditing('')}>Add a secret</Button>}
+        >
+          {editing !== undefined && <Edit key={editing} project={project.id} name={editing} onDone={() => setEditing(undefined)} />}
+          {rows.map(({ name, by, at }) => (
+            <Row key={name} label={<span className="font-hint">{name}</span>} hint={[by && `Changed by ${who(people?.find(({ id }) => id === by), { id: by })}`, at !== undefined && age(at, now())].filter(Boolean).join(' · ')}>
+              {project.admin && (
+                <>
+                  <Button size="sm" aria-label={`Replace ${name}`} onClick={() => setEditing(name)}>
+                    Replace
+                  </Button>
+                  <Button
+                    size="sm"
+                    aria-label={`Delete ${name}`}
+                    onClick={() => confirm({ title: `Delete ${name}?`, body: `New sessions in ${project.name} won't get it. If the project's setup uses it, the next setup check will fail. This can't be undone.`, action: 'Delete', danger: true, run: () => call('projects.removeSecret', { project: project.id, name }) })}
+                  >
+                    Delete
+                  </Button>
+                </>
+              )}
+            </Row>
+          ))}
+          {rows.length === 0 && editing === undefined && <Row label={`No secrets in ${project.name} yet`} />}
+        </Section>
+      )}
+    </Loaded>
+  )
+}
+
+/** The value lives in the field alone: not in state, a draft or a cache. It is gone from the page once it is sent. */
+function Edit({ project, name: replaces, onDone }: { project: string; name: string; onDone(): void }) {
+  const [name, setName] = useState(replaces)
+  const [error, setError] = useState('')
+  const value = useRef<HTMLInputElement>(null)
+  const { save, status, busy } = useSave(['project-secrets', project])
+  const submit = async (event: FormEvent) => {
+    event.preventDefault()
+    const secret = value.current?.value ?? ''
+    if (!secretNameOk(name)) return setError("Use upper case letters, digits and _. It can't start with a digit.")
+    if (!secret) return setError('A secret needs a value.')
+    setError('')
+    value.current!.value = ''
+    if (await save(() => call('projects.setSecret', { project, name, value: secret }))) onDone()
+  }
+  return (
+    <form onSubmit={(event) => void submit(event)} className="py-2">
+      <FormRow label="Name">{(id) => <Input id={id} autoFocus={!replaces} disabled={!!replaces} value={name} placeholder="SENTRY_DSN" onChange={(event) => setName(secretNameOf(event.target.value))} />}</FormRow>
+      <FormRow label="Value" hint={replaces ? 'New sessions use this value. Sessions that are already running keep the old one.' : 'Encrypted when you save. No one can view it again.'} error={error}>
+        {(id) => <Input id={id} ref={value} autoFocus={!!replaces} type="password" autoComplete="off" spellCheck={false} placeholder="Paste the value" />}
+      </FormRow>
+      <div className="flex items-center justify-end gap-2 pb-2">
+        {status}
+        <Button size="sm" type="button" onClick={onDone}>
+          Cancel
+        </Button>
+        <Button size="sm" variant="primary" type="submit" loading={busy}>
+          Save
+        </Button>
+      </div>
+    </form>
+  )
+}
