@@ -38,7 +38,7 @@ impl Fixture {
                 summary,
                 native_id: "native".into(),
                 native_started: false,
-                scope: String::new(),
+                scope: String::new().into(),
                 fork_from: None,
                 seed: None,
                 automatic_title: false,

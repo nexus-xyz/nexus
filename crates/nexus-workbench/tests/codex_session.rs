@@ -241,11 +241,8 @@ async fn a_host_that_resumes_cut_turns_continues_one_its_stop_cut_once() {
         project,
         root,
     } = setup("restart-resume", &[]);
-    let id = create_on(&workbench, &project, "slow").await;
-    wait_for(&workbench, &id, |events| {
-        events.iter().any(|event| matches!(event.event, WbEvent::Read { .. }))
-    })
-    .await;
+    let id = create_on(&workbench, &project, "slow subagent").await;
+    until_at_work(&workbench, &id).await;
     // The machine stops cleanly mid-turn, and the session says the machine stopped, not Nexus.
     workbench.shutdown_machine().await;
     drop(workbench);
@@ -319,11 +316,8 @@ async fn a_held_cut_turn_resumes_later_unless_the_person_worked_in_its_session()
             project,
             root,
         } = setup(&format!("held-resume-{person_works}"), &[]);
-        let id = create_on(&workbench, &project, "slow").await;
-        wait_for(&workbench, &id, |events| {
-            events.iter().any(|event| matches!(event.event, WbEvent::Read { .. }))
-        })
-        .await;
+        let id = create_on(&workbench, &project, "slow subagent").await;
+        until_at_work(&workbench, &id).await;
         workbench.shutdown_machine().await;
         drop(workbench);
 
@@ -362,6 +356,15 @@ async fn a_held_cut_turn_resumes_later_unless_the_person_worked_in_its_session()
     }
 }
 
+/// Until the agent did something in its turn: a stop from here on leaves no doubt that it took the message.
+async fn until_at_work(workbench: &Workbench, id: &str) {
+    wait_for(workbench, id, |events| {
+        let work = |event: &WbEvent| matches!(event, WbEvent::Tool { .. } | WbEvent::Task { .. });
+        events.iter().any(|stored| work(&stored.event))
+    })
+    .await;
+}
+
 /// A workbench on `root`'s store again, as a host that starts after a stop.
 fn open(host: &Arc<TestHost>, root: &std::path::Path, resume_cut_turns: bool) -> Workbench {
     let store = Store::open(&root.join("workbench.sqlite3")).unwrap_or_else(|e| panic!("{e}"));
@@ -389,11 +392,8 @@ async fn a_message_queued_at_a_restart_follows_the_resumed_turn_once() {
         workbench.shutdown().await;
         drop(workbench);
         let workbench = open(&host, &root, resume);
-        let id = create_on(&workbench, &project, "slow").await;
-        wait_for(&workbench, &id, |events| {
-            events.iter().any(|event| matches!(event.event, WbEvent::Read { .. }))
-        })
-        .await;
+        let id = create_on(&workbench, &project, "slow subagent").await;
+        until_at_work(&workbench, &id).await;
         // Queued, as the app's queue sends it: it waits for the turn to end instead of joining it.
         workbench
             .queue_message(&id, "after the restart", vec![])
@@ -2283,11 +2283,8 @@ async fn an_update_restart_resumes_the_cut_turn_at_the_next_start_once() {
         project,
         root,
     } = setup("update-resume", &[]);
-    let id = create_on(&workbench, &project, "slow").await;
-    wait_for(&workbench, &id, |events| {
-        events.iter().any(|event| matches!(event.event, WbEvent::Read { .. }))
-    })
-    .await;
+    let id = create_on(&workbench, &project, "slow subagent").await;
+    until_at_work(&workbench, &id).await;
     let saved = workbench.update_restart_sessions().expect("snapshot");
     workbench.reserve_confirmed_update_restart(&saved).expect("reserve");
     workbench.shutdown_for_update().await;

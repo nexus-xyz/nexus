@@ -10,21 +10,31 @@ const TOKEN: &str = "CLAUDE_CODE_OAUTH_TOKEN";
 
 /// A Gateway that allows personal plans and opens agent sessions.
 async fn gateway() -> String {
+    gateway_with(|_, _| None).await
+}
+
+/// [`gateway`], where `more` answers a path first, given the path and the whole request.
+pub(super) async fn gateway_with(
+    more: impl Fn(&str, &str) -> Option<(u16, serde_json::Value)> + Send + Sync + 'static,
+) -> String {
+    let more = Arc::new(more);
     nexus_client::install_tls();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let url = format!("http://{}", listener.local_addr().expect("address"));
     nexus_task::spawn(async move {
         while let Ok((mut stream, _)) = listener.accept().await {
+            let more = more.clone();
             nexus_task::spawn(async move {
                 let mut request = vec![0u8; 64 * 1024];
                 let read = stream.read(&mut request).await.unwrap_or(0);
                 let head = String::from_utf8_lossy(&request[..read]).into_owned();
-                let (status, body) = match head.split_whitespace().nth(1).unwrap_or("/") {
+                let path = head.split_whitespace().nth(1).unwrap_or("/");
+                let (status, body) = more(path, &head).unwrap_or_else(|| match path {
                     "/v1/orgs/settings" => (200, json!({ "agentSubscriptions": true })),
                     "/v1/agents/sessions" => (200, json!({ "id": "ses_1" })),
                     "/v1/models?status=all" => (200, json!({ "data": [] })),
                     _ => (404, json!({})),
-                };
+                });
                 let body = body.to_string();
                 let answer = format!(
                     "HTTP/1.1 {status} OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
@@ -39,6 +49,11 @@ async fn gateway() -> String {
 
 /// The machine once its setup is ready: `cloud.json`, and no `agent.env` yet.
 async fn machine(wait: Duration) -> (tempfile::TempDir, Arc<HeadlessHost>, String) {
+    machine_on(gateway().await, wait)
+}
+
+/// [`machine`], on a Gateway that runs already.
+pub(super) fn machine_on(gateway: String, wait: Duration) -> (tempfile::TempDir, Arc<HeadlessHost>, String) {
     let dir = tempfile::tempdir().expect("host folder");
     std::fs::write(
         dir.path().join("cloud.json"),
@@ -48,7 +63,6 @@ async fn machine(wait: Duration) -> (tempfile::TempDir, Arc<HeadlessHost>, Strin
     std::fs::write(dir.path().join("setup.json"), r#"{"repo":"acme/web","state":"ready"}"#).expect("setup.json");
     let claude = dir.path().join("claude");
     nexus_workbench::process::write_fake_script(&claude, "#!/bin/sh\nexit 0\n");
-    let gateway = gateway().await;
     // The machine's own key: the launch asks for the project's secrets with it, and the fake answers none (404).
     let key = json!({ "gateway": gateway, "token": "nx_test", "label": "bx_1" }).to_string();
     nexus_client::config::write_private(
@@ -77,7 +91,7 @@ async fn machine(wait: Duration) -> (tempfile::TempDir, Arc<HeadlessHost>, Strin
     (dir, Arc::new(host), gateway)
 }
 
-fn request(gateway: &str, dir: &Path, via: Via) -> LaunchRequest {
+pub(super) fn request(gateway: &str, dir: &Path, via: Via) -> LaunchRequest {
     LaunchRequest {
         thread_id: "t".into(),
         agent: SessionAgent::Claude,

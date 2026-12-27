@@ -50,14 +50,14 @@ fn home() -> Option<PathBuf> {
 /// Where this engine's own things are, Desktop's, and what the app named.
 fn places(options: &Options, home: Option<PathBuf>) -> Places {
     let env = |name: &str| std::env::var_os(name).map(PathBuf::from);
-    let mut files = Vec::new();
+    let mut files = vec![options.paths().token()];
     if cfg!(unix) {
-        files.extend([options.paths().token(), options.socket.clone()]);
+        files.push(options.socket.clone());
         // Elsewhere its folder is closed. On a Mac the settings' folder stays open.
         files.extend(options.kept_sign_in().filter(|_| cfg!(target_os = "macos")));
-        if let Some(data) = accounts::desktop_data_dir(home.as_deref(), &env) {
-            files.extend(desktop_service_files(&data));
-        }
+    }
+    if let Some(data) = accounts::desktop_data_dir(home.as_deref(), &env) {
+        files.extend(desktop_service_files(&data));
     }
     let mut closed = options.closed.clone();
     closed.extend(options.settings_folder().map(Path::to_path_buf));
@@ -111,9 +111,9 @@ mod tests {
         // Linux keeps the values of the person's MCP servers beside the settings.
         closed.extend(cfg!(target_os = "linux").then(|| at("config")));
         assert_eq!(places.closed, closed);
-        for file in [options.paths().token(), at("s.sock")] {
-            assert_eq!(places.files.contains(&file), cfg!(unix), "{}", file.display());
-        }
+        assert!(places.files.contains(&options.paths().token()));
+        // On Windows the engine listens on a port, and only the token opens it.
+        assert_eq!(places.files.contains(&at("s.sock")), cfg!(unix));
         let kept = options.kept_sign_in().expect("beside the settings");
         let closed = places.closed.iter().any(|folder| kept.starts_with(folder)) || places.files.contains(&kept);
         assert_eq!(closed, cfg!(unix), "Windows closes it when the sandbox is on");

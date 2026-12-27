@@ -55,6 +55,26 @@ fn a_host_that_restarts_says_the_setup_was_cut_off_and_never_runs_it_again() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// Its sessions hear that it failed at once. The sign-ins wait until its last process is gone.
+#[test]
+fn a_setup_whose_processes_live_on_holds_the_sign_ins_back() {
+    let home = dir("behind-held");
+    let (setup, _, file) = behind(&home);
+    let state = || {
+        let text = std::fs::read_to_string(&file).unwrap_or_default();
+        serde_json::from_str::<serde_json::Value>(&text).unwrap_or_default()["state"].clone()
+    };
+    let ended = setup.ended_behind_held(Some("it could not be stopped".into()), String::new(), true);
+    assert_eq!(ended.map(|(_, sessions)| sessions), Some(vec!["t1".to_string()]));
+    assert_eq!(state(), "setup");
+    assert!(setup.take_resume().is_none());
+    assert!(!setup.let_go(&|| false));
+    assert_eq!(state(), "setup");
+    assert!(setup.let_go(&|| true));
+    assert_eq!(state(), "ready");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 /// A cut-off setup that no session heard of is still told after one more restart.
 #[test]
 fn a_failure_behind_no_session_waits_for_the_first_one() {

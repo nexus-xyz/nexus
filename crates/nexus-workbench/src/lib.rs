@@ -145,6 +145,8 @@ pub mod page;
 pub mod personal_files;
 pub mod phone_push;
 pub use nexus_session_types::picker_values;
+pub mod new_login;
+mod next_login_line;
 mod no_project;
 mod own_sandbox;
 pub mod plan_book;
@@ -211,6 +213,7 @@ pub mod session_feed;
 mod session_log;
 mod session_marks;
 pub mod session_notices;
+pub mod session_owner;
 pub mod session_pulls;
 pub mod session_results;
 pub mod session_rows;
@@ -252,6 +255,7 @@ mod turn_state;
 mod turn_stop;
 pub mod turn_token;
 pub mod ui_prompts;
+mod untaken;
 pub mod update_restart;
 pub mod usage;
 mod voice_call;
@@ -297,6 +301,7 @@ pub use crate::linked::{Halt, Limits, Link, OrchCode, OrchError, StartChild, Sub
 use crate::plans::PlanUsage;
 use crate::process::Spawn;
 use crate::rotate::Accounts;
+use crate::session_owner::{Maker, SessionOwner, Viewer};
 use crate::store::{Reader, Store, ThreadRecord};
 pub use crate::terminal::WatchNoticeLimit;
 
@@ -330,6 +335,8 @@ pub(crate) struct SendContext<'a> {
     goes_on: bool,
     /// The kept message this sends again: its `User` row is in the log already (`kept_line`).
     kept: Option<i64>,
+    /// It goes by itself to an agent on a new login, unless the person says otherwise until then (`next_login_line`).
+    next: Option<next_login_line::Next>,
     /// The first message, whose `User` row was logged when its setup script started ([`setup`]).
     after_setup: Option<setup::First>,
 }
@@ -391,6 +398,29 @@ pub trait Host: Send + Sync + 'static {
     fn opencode_config_roots(&self, env: &std::collections::HashMap<String, String>) -> opencode_config::Roots {
         opencode_config::Roots::installed(env)
     }
+    /// Whether this host signs the agent of `spawn` in itself, on the person's own plan. The machine then has no
+    /// sign-in of its own for the payer check to read.
+    fn signs_in(&self, _spawn: &Spawn) -> bool {
+        false
+    }
+    /// What a session says when its turn ended with `error` because the maker refused the plan login Nexus gave this
+    /// run. None, the default: the run is on no such login, or the error says something else.
+    fn plan_login_refused(&self, _thread_id: &str, _error: &str) -> Option<String> {
+        None
+    }
+    /// What each row of a session's log goes through before it is written, also those of a stopped agent's last words.
+    /// None, the default: a row is kept as it came.
+    fn row_cleaner(&self) -> Option<store::RowCleaner> {
+        None
+    }
+    /// Whether this machine's sessions run on a plan login that this host is given ([`new_login`]). Only then does a
+    /// changed login count here.
+    fn takes_plan_login(&self) -> bool {
+        false
+    }
+    /// The plan login of this machine's sessions is gone: its person disconnected it, or the session ended. The host
+    /// drops what it holds of it. The agents that ran on it end right after this.
+    fn plan_login_gone(&self) {}
     /// Whether this host may poll live plan usage in open sessions.
     fn allows_live_plan_usage(&self) -> bool {
         false
@@ -1058,6 +1088,8 @@ struct StartTurn {
     kind: StartKind,
     /// The kept messages follow this turn (`kept_line`).
     goes_on: bool,
+    /// It starts only while this still goes (`next_login_line`).
+    next: Option<next_login_line::Next>,
     setup_authority: Option<app_actions::setup_rights::Authority>,
 }
 
@@ -1072,6 +1104,7 @@ impl StartTurn {
         Self {
             kind,
             goes_on: false,
+            next: None,
             setup_authority: None,
         }
     }
@@ -1475,9 +1508,6 @@ struct LiveState {
     busy: Option<provider_retry::Busy>,
     /// The turns run again after a passing provider fault since the person's last turn (`provider_retry`).
     busy_retries: usize,
-    /// The login folder this run started on (`LaunchRequest::account_dir`), so the plan it reports is kept for that
-    /// login (`plan_tier`).
-    account_dir: Option<PathBuf>,
     /// The run's bypasses of the Nexus browser, and the outside browser tools already noted ([`browser_routing`]).
     browser: browser_routing::RunState,
     /// A resume launch's message, sent again to a fresh conversation if the agent can't reopen this one
@@ -1489,6 +1519,8 @@ struct LiveState {
     wake: Option<wake::Pending>,
     /// The MCP tool calls this run has in flight ([`mcp_calls`]).
     mcp_calls: mcp_calls::Calls,
+    /// The login this run started on, and whether the person picked another one since ([`new_login`]).
+    login: new_login::RunLogin,
 }
 
 impl LiveState {
@@ -1594,9 +1626,9 @@ struct Live {
     started_mode: PermissionMode,
     antigravity_launch: Option<harness::antigravity::LaunchSettings>,
     recovery_identity: String,
-    /// The session's scope (`ThreadRecord::scope`), which never changes: read once at the start, so showing each event
+    /// Whose the session is (`ThreadRecord::scope`), which never changes: read once at the start, so showing each event
     /// and delta needs no store query.
-    scope: String,
+    scope: SessionOwner,
     tx: mpsc::UnboundedSender<Input>,
     state: Mutex<LiveState>,
     exited: watch::Receiver<bool>,
@@ -1738,7 +1770,7 @@ struct Inner {
     session_sync_wake: tokio::sync::Notify,
     /// Wakes the pass that learns whose the sign-in is and deletes Gateway's copies of deleted sessions
     /// (`deleted_copies`).
-    deleted_copies: tokio::sync::Notify,
+    deleted_copies: deleted_copies::SignIns,
     /// A CLI run logged a notice or an approval: the next upload pass waits for no thread's `UPLOAD_GAP`.
     session_sync_urgent: std::sync::atomic::AtomicBool,
     /// Forwarding's queue, apart from the upload pass's lock (`session_sync::forwarding`).
@@ -1827,8 +1859,8 @@ struct Inner {
     /// Whether agy offers its `auto` mode on this computer's sign-in, as its last run said ([`Out::AutoOffered`]);
     /// None until a run says. agy's arguments depend on it ([`harness::antigravity::args`]).
     agy_auto: Mutex<HashMap<Option<String>, bool>>,
-    /// What the agent reads for each message that waits outside a run ([`kept_line`]).
-    kept_words: Mutex<kept_line::KeptWords>,
+    /// The messages that wait outside a run ([`kept_line`]).
+    kept_line: kept_line::KeptLine,
 }
 
 /// Protect session preparation, setup scripts, and messages before they register a live agent. Each one is a
@@ -2614,6 +2646,7 @@ impl Workbench {
         owner: bool,
         agent_models: Option<Arc<agent_models::Cache>>,
     ) -> Result<Workbench> {
+        let store = store.cleaned_by(host.row_cleaner());
         let reader = store.reader();
         let gateway = gateway_owned::Owned::load(&store)?;
         let store = Arc::new(Mutex::new(store));
@@ -2632,7 +2665,7 @@ impl Workbench {
                 session_sync_threads: Mutex::new(HashMap::new()),
                 session_sync_stop: watch::channel(false).0,
                 session_sync_wake: tokio::sync::Notify::new(),
-                deleted_copies: tokio::sync::Notify::new(),
+                deleted_copies: Default::default(),
                 session_sync_urgent: std::sync::atomic::AtomicBool::new(false),
                 session_forwarding: tokio::sync::Mutex::new(session_sync::Forwarding::default()),
                 control_policy: Mutex::new(None),
@@ -2687,7 +2720,7 @@ impl Workbench {
                 hooks: Mutex::new(None),
                 first_action: Mutex::default(),
                 agy_auto: Mutex::default(),
-                kept_words: Mutex::default(),
+                kept_line: kept_line::KeptLine::default(),
             }),
         };
         // A shared-terminal command that starts or ends changes what its session left running: show it again.
@@ -2825,7 +2858,7 @@ impl Workbench {
             self.inner.host.moved(session_feed::Moved::Every);
         }
         // A new sign-in: whose it is, and whose deletions may go now.
-        self.inner.deleted_copies.notify_one();
+        self.inner.deleted_copies.changed.notify_one();
         if !SessionScope::decode(scope).is_local() {
             for (_, live) in self.all_live().into_iter().filter(|(_, live)| live.saved_provider) {
                 self.stop_live(&live, StopReason::Stop, None);
@@ -3098,19 +3131,68 @@ impl Workbench {
             return self.emits_scope(&live.scope);
         }
         self.reader()
-            .scope_of(thread_id)
+            .owner_of(thread_id)
             .ok()
             .flatten()
-            .is_some_and(|scope| self.emits_scope(&scope))
+            .is_some_and(|owner| self.emits_scope(&owner))
     }
 
-    fn emits_scope(&self, scope: &str) -> bool {
-        self.in_scope(scope)
-            || (SessionScope::decode(scope).is_local() && self.inner.host.shows_account_free_sessions())
+    /// [`Self::in_scope`], or a session without an account that this host shows.
+    fn emits_scope(&self, owner: &SessionOwner) -> bool {
+        self.in_scope(owner)
+            || (SessionScope::decode(owner).is_local() && self.inner.host.shows_account_free_sessions())
     }
 
-    /// Whether `scope` is the current one, without copying the config.
-    fn in_scope(&self, scope: &str) -> bool {
+    /// The one rule for whose a session is ([`session_owner`]): of the current organization, and of the person signed
+    /// in or of nobody in particular.
+    fn in_scope(&self, owner: &SessionOwner) -> bool {
+        self.in_org(owner) && (*owner.maker() == Maker::Anyone || self.sees(&self.viewer(), owner))
+    }
+
+    fn sees(&self, viewer: &Viewer, owner: &SessionOwner) -> bool {
+        self.reader().sees(viewer, owner)
+    }
+
+    /// Who is signed in now.
+    fn viewer(&self) -> Viewer {
+        let host = &self.inner.host;
+        if !host.signs_in_a_person() {
+            return Viewer::Whoever;
+        }
+        let Some(sign_in) = host.session_choice_identity() else {
+            return Viewer::Nobody;
+        };
+        // Gateway's answer for a sign-in never changes, and each event asks.
+        let mut kept = self
+            .inner
+            .deleted_copies
+            .viewer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some((_, viewer)) = kept.as_ref().filter(|(of, _)| *of == sign_in) {
+            return viewer.clone();
+        }
+        let viewer = self.reader().viewer(Some(&sign_in));
+        if viewer.unnamed().is_none() {
+            *kept = Some((sign_in, viewer.clone()));
+        }
+        viewer
+    }
+
+    /// Whether this host shows each person of an organization their own sessions.
+    pub fn sessions_by_person(&self) -> bool {
+        self.inner.host.signs_in_a_person()
+    }
+
+    /// Whether an organization is signed in here, and Gateway has not said yet as whom. The person's sessions are then
+    /// not all shown.
+    pub fn person_unknown(&self) -> bool {
+        !SessionScope::decode(&self.config().scope).is_local() && self.viewer().unnamed().is_some()
+    }
+
+    /// Whether `scope` is the current organization's, without copying the config. For what is not a session: see
+    /// [`Self::in_scope`].
+    fn in_org(&self, scope: &str) -> bool {
         self.inner
             .config
             .lock()
@@ -3609,25 +3691,6 @@ impl Workbench {
             .flatten()
     }
 
-    /// A plan session's turn error, with the agent's "Not logged in" ([`rotate::reads_signed_out`]) said as what to
-    /// do: which account is signed out and where to sign it in again. Other errors, and other sessions, keep theirs.
-    fn signed_out_error(&self, thread_id: &str, error: Option<String>) -> Option<String> {
-        let text = error?;
-        if !rotate::reads_signed_out(&text) {
-            return Some(text);
-        }
-        let Ok(record) = self.record(thread_id) else {
-            return Some(text);
-        };
-        if Self::plan_accounts(&record.summary).is_none() {
-            return Some(text);
-        }
-        Some(
-            self.rotation_of(record.summary.agent)
-                .map_or(text, |rotation| rotation.signed_out(&record.summary.account)),
-        )
-    }
-
     /// The rotation state of a plan session that can move between turns.
     fn live_plan_rotation(&self, summary: &ThreadSummary) -> Option<MutexGuard<'_, Accounts>> {
         Self::plan_accounts(summary).filter(|folders| folders.moves_running_session)?;
@@ -3718,16 +3781,11 @@ impl Workbench {
     /// has room.
     fn must_move(&self, summary: &ThreadSummary, live: &Live) -> bool {
         Self::between_turns(live)
-            && (Self::picked_elsewhere(summary, live)
+            && (live.state().login.picked
+                || new_login::other_account(summary, live)
                 || self.live_plan_rotation(summary).is_some_and(|rotation| {
                     rotation.choose_for(&summary.account, false, summary.model.as_deref()) != summary.account
                 }))
-    }
-
-    /// The person picked another account for the session ([`ThreadPatch::account`]) than the one its agent runs on.
-    fn picked_elsewhere(summary: &ThreadSummary, live: &Live) -> bool {
-        Self::plan_accounts(summary).is_some_and(|folders| folders.moves_running_session)
-            && live.state().connection.selected_account != summary.account
     }
 
     /// A pick for this session ([`ThreadPatch::account`]): a plan session whose agent can move once started, onto an
@@ -3910,8 +3968,10 @@ impl Workbench {
     pub fn threads(&self) -> Result<Vec<ThreadSummary>> {
         let scope = self.config().scope;
         let records = self.store().threads(&scope)?;
+        let viewer = self.viewer();
         Ok(records
             .into_iter()
+            .filter(|record| self.sees(&viewer, &record.scope))
             .map(|record| {
                 let mut summary = ThreadSummary {
                     pending: self.pending(&record.summary.id),
@@ -3951,7 +4011,8 @@ impl Workbench {
 
     /// The current scope's sessions whose messages match `query` (`Reader::search`). Reads without taking the store.
     pub fn search(&self, query: &str, limit: usize) -> Result<Vec<store::SearchHit>> {
-        self.reader().search(&self.config().scope, query, limit)
+        self.reader()
+            .search_scopes(&self.config().scope, None, &self.viewer(), query, limit)
     }
 
     /// Creates a session and starts its agent with the first message.
@@ -4204,7 +4265,7 @@ impl Workbench {
     }
 
     pub fn check_start_scope(&self, source: &api::StartAuthority) -> Result<()> {
-        if self.in_scope(&source.scope) && self.inner.host.session_choice_identity() == source.identity {
+        if self.in_org(&source.scope) && self.inner.host.session_choice_identity() == source.identity {
             Ok(())
         } else {
             Err("The account changed before the session could start.".into())
@@ -4266,6 +4327,12 @@ impl Workbench {
             .ok_or_else(|| "That project is no longer open.".to_string())?;
         let id = id.unwrap_or_else(|| format!("t_{}", short_id()));
         start_timing::name(&id);
+        // A subsession is its parent's person's. One without an account names nobody.
+        let maker = match &new.parent {
+            _ if SessionScope::decode(&scope).is_local() => Maker::Anyone,
+            Some(link) => self.record(&link.thread_id)?.scope.maker().clone(),
+            None => self.viewer().maker(),
+        };
         // A crew's lead starting it: one level below the lead.
         let depth = match &new.parent {
             Some(link) => self.record(&link.thread_id)?.summary.depth + 1,
@@ -4337,7 +4404,7 @@ impl Workbench {
             },
             native_id: uuid::Uuid::new_v4().to_string(),
             native_started: false,
-            scope,
+            scope: SessionOwner::new(scope, maker),
             fork_from: None,
             seed: None,
             automatic_title: true,
@@ -4699,7 +4766,7 @@ impl Workbench {
         self.inner
             .host
             .moved(session_feed::Moved::Session(thread_id.to_owned()));
-        self.inner.deleted_copies.notify_one();
+        self.inner.deleted_copies.changed.notify_one();
         self.forget_transcripts(thread_id);
         self.forget_links(thread_id);
         self.forget_words(thread_id);
@@ -4988,7 +5055,7 @@ impl Workbench {
         let source = self
             .reader()
             .thread(&source_id)?
-            .filter(|source| self.in_scope(&source.scope))
+            .filter(|source| self.in_org(&source.scope))
             .ok_or_else(|| "The session this was forked from is gone.".to_string())?;
         let events = self.reader().events_after(fork_id, 0)?;
         // An answer from a reverted turn was taken back.
@@ -5562,12 +5629,15 @@ impl Workbench {
             by_nexus,
             goes_on,
             kept,
+            next,
             after_setup,
         } = context;
         // A bot's conversation (`gateway_owned`): only Gateway starts its turns, and each input is a turn of its own.
         let gateway = self.gateway_owned(thread_id);
         if gateway {
-            self.admit_send(thread_id, creating, by_nexus.is_some())?;
+            // A kept input that no one lets go is the host's own resume of it (`untaken`).
+            let resumes = by_nexus.is_some() || (kept.is_some() && !typed_by_person);
+            self.admit_send(thread_id, creating, resumes)?;
         }
         let queued = queued || gateway;
         let first_input = creating.then(|| self.take_first_input(thread_id)).flatten();
@@ -5636,7 +5706,7 @@ impl Workbench {
                 || self.opencode_rules_changed(&live)
             {
                 // A pick moves the session where the person said: the log says so, as a rotation's move does.
-                if Self::between_turns(&live) && Self::picked_elsewhere(&summary, &live) {
+                if Self::between_turns(&live) && new_login::other_account(&summary, &live) {
                     self.append(thread_id, WbEvent::notice(self.picked_notice(&summary)))?;
                 }
                 self.stop_live(&live, StopReason::Move, None);
@@ -5727,6 +5797,9 @@ impl Workbench {
         let user_seq = match (by_nexus, kept) {
             (Some(ByNexus::Logged(seq)), _) => seq,
             (Some(ByNexus::Notice(row)), _) => self.append(thread_id, *row)?.seq,
+            (None, Some(_)) if next.is_some_and(|next| !next_login_line::goes(self, thread_id, next)) => {
+                return Err(next_login_line::HELD.into());
+            }
             (None, Some(seq)) if self.take_kept(thread_id, seq)? => seq,
             (None, Some(_)) => return Ok(None),
             (None, None) if let Some(first) = &after_setup => first.seq,
@@ -5813,6 +5886,7 @@ impl Workbench {
         };
         let mut turn = turn.with_setup(setup_authority);
         turn.goes_on = typed_by_person || goes_on;
+        turn.next = next;
         let started = nexus_task::boxed(|| self.start(record, say, user_seq, turn, 0, admitted_execution))
             .await
             .inspect_err(|_| {
@@ -6396,6 +6470,12 @@ impl Workbench {
             if idle_result {
                 return Ok(false);
             }
+            if turn
+                .next
+                .is_some_and(|next| !next_login_line::goes(self, &thread_id, next))
+            {
+                return Err(next_login_line::HELD.into());
+            }
             // Another session's message never waits in the person's queue: it starts a turn only on an idle run, and
             // otherwise stays in the inbox (`linked::inbox`).
             let linked = turn.linked();
@@ -6723,11 +6803,11 @@ impl Workbench {
                 owed_since: Instant::now(),
                 steered_notices: Default::default(),
                 notice_due: None,
+                login: Default::default(),
                 grant: Some(orchestra::Grant::new()),
                 refused: None,
                 busy: None,
                 busy_retries: 0,
-                account_dir: None,
                 browser: Default::default(),
                 resend: resume_recovery::Resend::keep(agent, resumed || fork.is_some(), sent, seq, turn.clone()),
                 transcript: None,
@@ -6751,6 +6831,13 @@ impl Workbench {
                 }
                 if self.shutting_down() || !self.inbox_turn_admitted(&thread_id, seq, &turn) {
                     return Err(linked::inbox::QUIT.into());
+                }
+                // Under the lock a Stop looks for the run with: it holds the message here, or finds the run.
+                if turn
+                    .next
+                    .is_some_and(|next| !next_login_line::goes(self, &thread_id, next))
+                {
+                    return Err(next_login_line::HELD.into());
                 }
                 let existing = lives.get(&thread_id).cloned();
                 if existing.is_none() {
@@ -6817,7 +6904,7 @@ impl Workbench {
             provider: record.summary.provider.clone(),
             account_dir: None,
             args,
-            scope: record.scope.clone().into(),
+            scope: record.scope.scope().into(),
             prompt_counts,
             memory_sharing,
         };
@@ -7041,7 +7128,7 @@ impl Workbench {
             }
         }
         start_timing::mark("account");
-        live.state().account_dir = request.account_dir.clone();
+        live.state().login.folder = request.account_dir.clone();
         // The Desktop host requests an MCP key before it checks the launch route.
         #[cfg(feature = "vibe")]
         if agent == SessionAgent::Vibe
@@ -7301,6 +7388,11 @@ impl Workbench {
             behavior.refuse_request(request)
         } else if local_run.is_some() && launch.session_mcp.nexus_off.is_none() {
             agent_launch::check_local_subscription(agent, required_payer, &launch.spawn).await
+        } else if self.inner.host.signs_in(&launch.spawn) {
+            match required_payer {
+                None | Some(computer::BillingPayer::Plan) => Ok(()),
+                Some(_) => Err("This session's selected payer no longer matches its route.".into()),
+            }
         } else {
             computer::settings::check_spawn_payer(
                 required_payer,
@@ -7427,6 +7519,7 @@ impl Workbench {
         start_timing::mark("spawn");
         let mut child = match spawned {
             Ok(child) => {
+                self.note_agent_spawned(&thread_id);
                 if live.saved_provider
                     && let Some(spawned) = Gated::gate(self).saved_provider_starts.get_mut(&thread_id)
                 {
@@ -7640,6 +7733,9 @@ impl Workbench {
                             last_line = tokio::time::Instant::now();
                         }
                         for out in outs {
+                            if matches!(out, Out::Init { .. }) {
+                                this.note_agent_ready(&thread_id);
+                            }
                             if matches!(out, Out::Init { .. })
                                 && !stopped(&live)
                                 && let Some((reset, show_notice)) = context_reset.take()
@@ -8120,7 +8216,7 @@ impl Workbench {
                     }
                     connection::apply(&mut state.connection, live.agent, &observation);
                     if !live.saved_provider {
-                        let folder = state.account_dir.as_deref();
+                        let folder = state.login.folder.as_deref();
                         match harness::harness(live.agent).observed_plan(&observation) {
                             harness::PlanSeen::Remember(plan) => plan_tier::remember(live.agent, folder, Some(&plan)),
                             harness::PlanSeen::Forget => plan_tier::forget(live.agent, folder),
@@ -8338,7 +8434,7 @@ impl Workbench {
                     } else {
                         Vec::new()
                     };
-                    let next = if parks {
+                    let next = if parks || new_login::leaves_next(&mut state) {
                         None
                     } else {
                         state
@@ -8409,6 +8505,7 @@ impl Workbench {
                         kept,
                     )
                 };
+                let moves_login = new_login::hand_over(self, thread_id, live);
                 self.decline_unanswered_steers(thread_id, live, &turn.id);
                 if cleared_halt {
                     self.arm_live_result_resume(thread_id, live);
@@ -8421,7 +8518,7 @@ impl Workbench {
                     TurnStatus::Completed
                 };
                 // No message waits to run next: the agent is about to go idle, so what it left running is its to clean up.
-                let settles = next.is_none();
+                let settles = next.is_none() && !moves_login;
                 // The plan refused the turn at its usage limit, and no message waits to run next: it stops there. Taken:
                 // a refused call says so again in the next turn, so a later failure is not read as this limit.
                 let refused = live.state().refused.take();
@@ -8567,6 +8664,7 @@ impl Workbench {
                     if settles && status == TurnStatus::Completed {
                         self.remind_leftover_commands(thread_id, live);
                     }
+                    new_login::stop_idle(self, thread_id, live);
                 }
                 recorded?;
                 sent?;
@@ -8863,6 +8961,7 @@ impl Workbench {
             .find(|turn| turn.after_stop && turn.held.is_some())
             .and_then(|turn| turn.seq)
             .filter(|_| stop == Some(StopReason::Stop));
+        next_login_line::leave(self, thread_id, live, stop, &turns);
         let resent_seq = resend.as_ref().map(resume_recovery::Resend::seq);
         // A resume that exits before initialization can lose the prompt after it left the input queue.
         let retry_unread = usize::from(
@@ -9120,6 +9219,7 @@ impl Workbench {
         {
             eprintln!("nexus-workbench: {thread_id}: {error}");
         }
+        next_login_line::send(self, thread_id);
         if crash_resume && let Some(notice) = crash_notice {
             self.resume_crashed_turn(thread_id, notice);
         }
@@ -9644,6 +9744,7 @@ impl Workbench {
             if reason == StopReason::Idle && (state.reaped || !state.idle()) {
                 return None;
             }
+            state.login.stops_for(reason);
             // No call from this run is taken from here on, even if shutdown is already under way.
             state.grant = None;
             let busy = state.has_open_turn();
@@ -10155,7 +10256,7 @@ impl Workbench {
     pub fn live_scopes(&self) -> BTreeSet<String> {
         self.all_live()
             .into_iter()
-            .map(|(_, live)| live.scope.clone())
+            .map(|(_, live)| live.scope.scope().to_owned())
             .collect()
     }
 

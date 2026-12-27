@@ -106,6 +106,19 @@ pub(crate) fn settle(store: &Store, thread_id: &str, receipt: &Receipt, reason: 
     Ok(row)
 }
 
+/// Logs the last end of input `cut`, whose cut turn does not resume. One that was kept to go again (`untaken`) is
+/// dropped with it: an input that has its last end never runs.
+fn settle_cut_input(store: &Store, thread_id: &str, cut: &Receipt, reason: &str, at: i64) -> Result<Vec<StoredEvent>> {
+    let mut rows = Vec::new();
+    if let Some(seq) = cut.turn_seq
+        && store.settle_turn(thread_id, seq)?
+    {
+        rows.push(store.append(thread_id, at, &WbEvent::QueueDropped { seq })?);
+    }
+    rows.push(settle(store, thread_id, cut, reason, at)?);
+    Ok(rows)
+}
+
 /// Appends `event` to session `thread_id`, with its input's marks and receipt change when Gateway owns the session.
 /// The rows written, in order: a settling end the event makes due first, then the event. Run it outside any other
 /// store transaction: for a Gateway-owned session's turn event it opens its own.
@@ -129,7 +142,7 @@ pub(crate) fn append(
                     // Another input begins: the cut turn never resumes.
                     Some(input) => {
                         if let Some(cut) = cut.filter(|cut| cut.message_id != input.message_id) {
-                            rows.push(settle(store, thread_id, &cut, NOT_RESUMED, at)?);
+                            rows.extend(settle_cut_input(store, thread_id, &cut, NOT_RESUMED, at)?);
                         }
                         Some(input)
                     }
@@ -259,7 +272,7 @@ impl Workbench {
     /// The cut turn of session `thread_id` does not resume: its input gets its last end, for `reason`.
     pub(crate) fn settle_cut(&self, thread_id: &str, reason: &str) {
         let settled = self.append_atomic(|store| match store.cut_receipt(thread_id)? {
-            Some(cut) => Ok(((), vec![settle(store, thread_id, &cut, reason, now_ms())?])),
+            Some(cut) => Ok(((), settle_cut_input(store, thread_id, &cut, reason, now_ms())?)),
             None => Ok(((), Vec::new())),
         });
         if let Err(error) = settled {

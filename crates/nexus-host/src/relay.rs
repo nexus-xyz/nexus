@@ -111,6 +111,8 @@ fn headers(token: &str) -> Vec<(String, String)> {
     vec![
         ("authorization".into(), format!("Bearer {token}")),
         ("x-nexus-client".into(), format!("desktop-host/{}", crate::VERSION)),
+        // This host runs no `.agents/resume` for a session on a plan login (`cloud.rs`), as Nexus asks before it gives one.
+        ("x-nexus-host-knows".into(), "plan-login".into()),
         ("user-agent".into(), format!("nexus-host/{}", crate::VERSION)),
     ]
 }
