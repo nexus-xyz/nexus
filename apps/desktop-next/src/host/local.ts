@@ -458,12 +458,14 @@ export class LocalService {
     const said = engine?.free ? undefined : await this.#leave(client, '')
     let answered = false
     try {
-      const { storeError, stillRunning } = await client.call('signOutEngine', {}).catch((error: unknown) => {
+      const { storeError, storeErrorCode, stillRunning } = await client.call('signOutEngine', {}).catch((error: unknown) => {
         answered = error instanceof CallError && error.kind === 'refused'
         throw error
       })
       answered = true
       if (storeError) log('warn', `the service's sign-out: ${storeError}`)
+      // Signed out, the page has no engine to ask. The next sign-in says it again.
+      if (this.auth.goesWithout) this.#broken = isBroken(client, storeErrorCode)
       this.#stillRuns(stillRunning)
       keepsNoMore()
     } finally {
@@ -853,7 +855,7 @@ export class LocalService {
         })
         said(true)
         this.#stillRuns(stillRunning)
-        this.#broken = storeErrorCode === 'store_unreadable' && has(client, 'freshStore')
+        this.#broken = isBroken(client, storeErrorCode)
         this.#moved = false
         // It counts all the same: only the next start of the engine alone has none.
         if (storeError) log('warn', `the service's sign-in: ${storeError}`)
@@ -892,6 +894,8 @@ export class LocalService {
 }
 
 const has = (client: Client, feature: string) => !!client.hello()?.features?.includes(feature)
+/** Its store of sign-ins and keys never opens again, and it can start a new one. */
+const isBroken = (client: Client, code?: string | null) => code === 'store_unreadable' && has(client, 'freshStore')
 /** Its sign-out, and its sign-in of somebody else, stop the agents of the account before. */
 const stopsAgents = (client: Client) => has(client, 'signOutStopsAgents')
 /** Whether the engine shall keep the sign-in, so that schedules and what a restart cut go on without the app. Noted first. */
