@@ -1,0 +1,64 @@
+import { type ReactNode, useEffect, useState } from 'react'
+import { isConnected } from '@/features/plans'
+import { Corner, useJoined } from '@/features/stage'
+import { useSignedIn, useStanding } from '@/models/account'
+import { lookAtAgents } from '@/models/agents'
+import { usePlans } from '@/models/plans'
+import { orgName, pickOrg, useOrgs, useStayPinned } from '@/models/orgs'
+import { setSetupLeft, useSettings } from '@/models/settings'
+import { Button, Select } from '@/ui'
+import { Github } from './Github'
+import { Plans } from './Plans'
+import { Start } from './Start'
+import { finish } from './StepFrame'
+import { stepsNow } from './state'
+import { at, owed, type Step } from './steps'
+import { useGithub } from './useGithub'
+
+/** The first run after the first card. "Set up Nexus" in the person's menu opens it again. */
+export function Onboarding({ step: saved }: { step: Step }) {
+  useStanding()
+  const steps = stepsNow()
+  const step = at(steps, saved)
+  const Body = BODIES[step]
+  useConnected(step)
+  return (
+    <>
+      <Body key={step} />
+      <Corner>
+        <Organization />
+        <Button size="sm" onClick={() => (setSetupLeft(owed(steps, step, useSettings.getState().setupLeft)), finish())}>
+          Set up later
+        </Button>
+      </Corner>
+    </>
+  )
+}
+
+/** What the person has connected stands around the mark, on every step. */
+function useConnected(step: Step) {
+  // The engine reads the agents while somebody looks.
+  useEffect(() => {
+    lookAtAgents()
+    const again = setInterval(lookAtAgents, 60_000)
+    return () => clearInterval(again)
+  }, [])
+  const makers = usePlans()
+  // GitHub joins on its own step, where its row is, and then stays.
+  const [came, setCame] = useState(step !== 'plan')
+  if (!came && step !== 'plan') setCame(true)
+  const github = useGithub(came)
+  const has = came && (!!github.own || !!github.app.data?.repositories.length)
+  useJoined([...(makers ?? []).filter(isConnected).map(({ agent }) => agent), ...(has ? ['github'] : [])])
+}
+
+/** Which organization the person starts in: the browser's sign-in picked one. Nothing for somebody with one. */
+function Organization() {
+  const account = useSignedIn()
+  const { data: orgs } = useOrgs()
+  useStayPinned()
+  if (!account || !orgs || orgs.length < 2) return null
+  return <Select label="Organization" className="max-w-48" value={account.org ?? ''} options={orgs.map((org) => ({ value: org.id, label: orgName(org) }))} onValueChange={(org) => org !== account.org && pickOrg(org)} />
+}
+
+const BODIES: Record<Step, () => ReactNode> = { plan: Plans, github: Github, project: Start }

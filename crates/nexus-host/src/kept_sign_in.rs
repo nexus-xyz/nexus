@@ -133,6 +133,11 @@ impl KeptSignIn {
         crate::own_account::same_origin(&self.gateway, &which.gateway)
     }
 
+    /// Whether the store is a file that does not open, so it keeps nothing until the person starts a new one.
+    pub(crate) fn store_is_broken(&self) -> bool {
+        self.vault.is_broken()
+    }
+
     /// Whether the engine has a sign-in for its next start.
     pub(crate) fn is_kept(&self) -> bool {
         matches!(self.which(), Ok(Some(which)) if which.in_use && self.is_ours(&which))

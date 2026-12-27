@@ -133,13 +133,19 @@ pub struct ScheduleWebhook {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct ListSchedulesAnswer {
     /// The oldest first.
     pub schedules: Vec<Schedule>,
+    /// The server has a sign-in and does not know yet whose it is, so schedules of that person can be missing. Only from a
+    /// server with the `schedulesByPerson` feature.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub person_unknown: bool,
 }
 
 /// `schedulesChanged`: schedules in the same way as `sessionsChanged`, in one push.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct SchedulesChanged {
     #[serde(default)]
     pub reset: bool,
@@ -148,6 +154,10 @@ pub struct SchedulesChanged {
     /// The ids of schedules that are gone.
     #[serde(default)]
     pub removed: Vec<String>,
+    /// The server has a sign-in and does not know yet whose it is, so schedules of that person can be missing. Each push
+    /// says it anew. Only from a server with the `schedulesByPerson` feature.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub person_unknown: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

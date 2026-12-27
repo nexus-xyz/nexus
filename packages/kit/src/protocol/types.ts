@@ -937,7 +937,7 @@ export type ExportNotesArgs = {
   idempotencyKey: string;
 };
 
-export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "cloudProjects" | "cloudClones" | "folders" | "schedules" | "nestedSessions" | "projects" | "noProject" | "pullRequests" | "pullRequestWatch" | "deleteFile" | "machines" | "gitSetup" | "terminalList" | "commitFiles" | "engineSettings" | "mcpServers" | "mergeBack" | "cancelStart" | "agents" | "agentAccounts" | "customAgents" | "agentInstalls" | "planAccount" | "rewindFiles" | "messageDelivery" | "sharedMemory" | "startNotes" | "keepSignIn" | "fixedGateway" | "ownWorktrees" | "queueHeldBy" | "signOutStopsAgents" | "engineUpdate" | "sessionsByPerson" | (string & {});
+export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "cloudProjects" | "cloudClones" | "folders" | "schedules" | "nestedSessions" | "projects" | "noProject" | "pullRequests" | "pullRequestWatch" | "deleteFile" | "machines" | "gitSetup" | "terminalList" | "commitFiles" | "engineSettings" | "mcpServers" | "mergeBack" | "cancelStart" | "agents" | "agentAccounts" | "customAgents" | "agentInstalls" | "planAccount" | "rewindFiles" | "messageDelivery" | "sharedMemory" | "startNotes" | "keepSignIn" | "freshStore" | "fixedGateway" | "ownWorktrees" | "queueHeldBy" | "signOutStopsAgents" | "engineUpdate" | "sessionsByPerson" | "schedulesByPerson" | (string & {});
 
 /** One changed file with its hunks. */
 export type FileDiff = {
@@ -1426,6 +1426,11 @@ export type ListProjectsArgs = {
 export type ListSchedulesAnswer = {
   /** The oldest first. */
   schedules: Schedule[];
+  /**
+   * The server has a sign-in and does not know yet whose it is, so schedules of that person can be missing. Only from a
+   * server with the `schedulesByPerson` feature.
+   */
+  personUnknown?: boolean;
 };
 
 /** The changed files with their hunks. `getSessionChanges` gives the totals. */
@@ -2732,6 +2737,11 @@ export type SchedulesChanged = {
   schedules?: Schedule[];
   /** The ids of schedules that are gone. */
   removed?: string[];
+  /**
+   * The server has a sign-in and does not know yet whose it is, so schedules of that person can be missing. Each push
+   * says it anew. Only from a server with the `schedulesByPerson` feature.
+   */
+  personUnknown?: boolean;
 };
 
 export type SearchBy = "name" | "text" | (string & {});
@@ -3341,6 +3351,8 @@ export type SignInAgentArgs = {
 export type SignInAnswer = {
   /** What the store did not do, for the person. Absent: everything was done. The call itself had its effect. */
   storeError?: string | null;
+  /** The error code that goes with `storeError`, when there is something to do about it: `store_unreadable`. */
+  storeErrorCode?: string | null;
   /**
    * The sessions whose agent, or something it left running, did not end in time. The call still had its
    * effect, and the engine goes on trying.
@@ -4311,6 +4323,8 @@ export interface Operations {
   signInEngine: { args: SignInEngineArgs; answer: SignInAnswer };
 
   signOutEngine: { args: Empty; answer: SignInAnswer };
+
+  startFreshStore: { args: Empty; answer: Empty };
 
   listSessionFiles: { args: ListSessionFilesArgs; answer: ListSessionFilesAnswer };
 
@@ -5541,6 +5555,17 @@ export const OPERATIONS = [
     "pushes": []
   },
   {
+    "name": "startFreshStore",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "freshStore",
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
     "name": "listSessionFiles",
     "level": "beta",
     "scope": "workspace.read",
@@ -6125,6 +6150,11 @@ export const ERROR_CODES = [
     "code": "engine_signed_out",
     "type": "authentication_error",
     "meaning": "The local engine has no sign-in."
+  },
+  {
+    "code": "store_unreadable",
+    "type": "server_error",
+    "meaning": "The engine's store of saved sign-ins and keys does not open. Nothing changed. `startFreshStore` starts a new one."
   },
   {
     "code": "other_gateway",

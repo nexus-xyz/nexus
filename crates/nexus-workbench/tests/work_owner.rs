@@ -86,6 +86,7 @@ impl Shared {
             orchestration: bounded(),
             shell: nexus_workbench::process::Shell::sh(),
             resume_cut_turns: true,
+            trigger_port: Some(0),
             ..Config::default()
         };
         let store = Store::open(&self.s.root.join("workbench.sqlite3")).expect("store");
@@ -108,8 +109,14 @@ impl Shared {
         rusqlite::Connection::open(self.s.root.join("workbench.sqlite3")).expect("database")
     }
 
-    fn launches(&self) -> usize {
+    pub(crate) fn launches(&self) -> usize {
         self.s.host.launches.lock().expect("launches").len()
+    }
+
+    /// Schedule `id` is from before a schedule named its person.
+    fn names_nobody(&self, id: &str) {
+        let forget = "delete from schedule_people where schedule_id = ?1";
+        assert_eq!(self.db().execute(forget, [id]).expect("forgets"), 1);
     }
 
     /// Nexus's credits pay `text`'s session, whose turn is under way when this returns.
@@ -333,6 +340,7 @@ async fn continue_at_reset_waits_for_its_person() {
     ada.shutdown().await;
 }
 
+/// The schedules here are from before a schedule named its person.
 #[tokio::test]
 async fn a_timed_schedule_runs_for_the_person_who_keeps_it() {
     let shared = Shared::new("owner-schedule").await;
@@ -347,11 +355,13 @@ async fn a_timed_schedule_runs_for_the_person_who_keeps_it() {
     let ada = shared.start("ada_1").await;
     let kept = ada.save_schedule(None, input(), None).expect("saved").schedule;
     let earlier = ada.save_schedule(None, input(), None).expect("saved").schedule;
-    let unnamed = "update schedules set body = json_remove(body, '$.keptBy') where id = ?1";
-    shared
-        .db()
-        .execute(unnamed, [&earlier.id])
-        .expect("an earlier version's row");
+    shared.names_nobody(&kept.id);
+    let unnamed = |id: &str| {
+        shared.names_nobody(id);
+        let forget = "update schedules set body = json_remove(body, '$.keptBy') where id = ?1";
+        shared.db().execute(forget, [id]).expect("an earlier version's row");
+    };
+    unnamed(&earlier.id);
     let due = earlier.next_run_at.expect("a time");
 
     // One person uses this computer: a schedule from before Nexus kept that runs on.
@@ -372,10 +382,7 @@ async fn a_timed_schedule_runs_for_the_person_who_keeps_it() {
     );
     // Nobody known keeps this one, and two people use this computer: it waits until Bea saves it.
     let taken = bea.save_schedule(None, input(), None).expect("saved").schedule;
-    shared
-        .db()
-        .execute(unnamed, [&taken.id])
-        .expect("an earlier version's row");
+    unnamed(&taken.id);
     bea.run_schedules(due + 7_200_000).await;
     assert_eq!(ran(&bea, &taken.id), (0, 1));
     let saved = bea
@@ -390,10 +397,7 @@ async fn a_timed_schedule_runs_for_the_person_who_keeps_it() {
         let kept_by = "select json_extract(body, '$.keptBy') from schedules where id = ?1";
         shared.db().query_row(kept_by, [id], |row| row.get(0)).expect("reads")
     };
-    shared
-        .db()
-        .execute(unnamed, [&pressed.id])
-        .expect("an earlier version's row");
+    unnamed(&pressed.id);
     let adas = keeper(&kept.id);
     for id in [&pressed.id, &kept.id] {
         bea.run_schedule_now(id).await.expect("runs now");
@@ -426,6 +430,10 @@ async fn a_cut_scheduled_run_ends_with_the_turn_that_goes_on() {
             .schedule
     };
     let (goes_on, taken) = (save(), save());
+    // Bea sees both.
+    for id in [&goes_on.id, &taken.id] {
+        shared.names_nobody(id);
+    }
     let due = taken.next_run_at.expect("a time");
     ada.run_schedules(due).await;
     let session = |id: &str| {

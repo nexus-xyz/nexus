@@ -1,0 +1,129 @@
+import { type Route, useNavigation } from './navigation'
+import { kept } from './kept'
+import { RAIL, useSidebarOver } from './settings'
+import { closePane, openTool, setMaximized, showsElsewhere, toolShown, usePane } from './pane'
+import { scopedStore } from './scope'
+import { sessionOf } from './sessions/sidebar'
+import { isStart } from './sessions/starts'
+import { bringBack, isElsewhere, useElsewhere } from './workbench/detach'
+import { filesView, setFilesView } from './workbench/files'
+import { useWindowWidth } from './workbench/panel'
+import { isProjectPlace, placeOfProject, useHomeProject } from './workbench/place'
+
+// The IDE: the files and the editor take the page, with the session beside them (GPUI workspace/ide.rs). Which places
+// have it open, and the widths, stay on this device.
+
+export interface IdeSizes {
+  /** The session is beside the editor. */
+  session: boolean
+  /** Its width. Absent: a share of the window. */
+  width?: number
+  files: boolean
+  filesWidth?: number
+}
+const USUAL: IdeSizes = { session: true, files: true }
+
+/** Adds what is selected to the message box. */
+export const ADD_KEYS = 'Add+L'
+
+const SESSION_MIN = 240
+const EDITOR_MIN = 300
+export const FILES_MIN = 140
+const between = (low: number, value: number, high: number) => Math.min(Math.max(value, low), high)
+
+/** The window's width without the ground at the sides of its card. */
+export function useIdeRoom(): number {
+  const window = useWindowWidth()
+  return useSidebarOver() ? window : window - RAIL - 8
+}
+
+/** How wide the session is beside an editor in `room`. The editor and the files keep their least width first. */
+export function sessionWidth(room: number, wanted?: number, files = true): number {
+  const usual = Math.min(between(280, room * 0.32, 420), room * 0.46)
+  const [least, share] = files ? [EDITOR_MIN + FILES_MIN, 0.42] : [EDITOR_MIN, 0.58]
+  const most = Math.min(Math.max(room - least, room * share), room * 0.72)
+  return Math.round(between(Math.min(SESSION_MIN, room * 0.34), wanted ?? usual, most))
+}
+/** How wide the files are in the room that the session leaves. */
+export function filesWidth(room: number, wanted?: number): number {
+  const most = room * 0.4
+  return Math.round(wanted === undefined ? Math.min(room * 0.32, 224) : between(Math.min(FILES_MIN, most), wanted, most))
+}
+
+const open = kept<true>('ide', { session: (place) => (isProjectPlace(place) ? undefined : place) })
+const sizes = kept<IdeSizes>('ide-sizes')
+const ALL = 'all'
+export const ideSizes = () => sizes.getState()[ALL] ?? USUAL
+export const useIdeSizes = () => sizes((all) => all[ALL]) ?? USUAL
+export const setIdeSizes = (change: Partial<IdeSizes>) => sizes.put(ALL, { ...ideSizes(), ...change })
+
+export const isIde = (place: string | undefined) => place !== undefined && !!open.getState()[place]
+export const useIsIde = (place: string | undefined) => open((all) => place !== undefined && !!all[place])
+
+/** The place on screen: the open session, or the project that New session starts in. */
+/** New session, or the page of one that starts there: no session's own folder yet. */
+const begins = ({ name, params }: Route) => name === 'home' || isStart((params as { session?: string }).session)
+export function placeNow(): string | undefined {
+  const { route } = useNavigation.getState()
+  const project = begins(route) ? useHomeProject.getState().project : undefined
+  return sessionOf(route) ?? (project && placeOfProject(project.id))
+}
+export function usePlace(): string | undefined {
+  const session = useNavigation((s) => sessionOf(s.route))
+  const home = useNavigation((s) => begins(s.route))
+  const project = useHomeProject((s) => s.project?.id)
+  return session ?? (home && project ? placeOfProject(project) : undefined)
+}
+/** The IDE is on screen now. */
+export const ideShown = () => isIde(placeNow())
+
+/** The pane as it was when the IDE opened. */
+const before = scopedStore<Record<string, { tool: string; max: boolean } | undefined>>(() => ({}))
+/** Who wants the cursor once it is drawn. */
+export const useIdeFocus = scopedStore<{ asked: number }>(() => ({ asked: -Infinity }))
+export const focusEditor = () => useIdeFocus.setState({ asked: performance.now() })
+export function focusComposer() {
+  if (typeof document === 'undefined') return
+  setTimeout(() => document.querySelector<HTMLElement>('[data-view]:not([inert]) textarea[data-composer]')?.focus(), 50)
+}
+
+export function enterIde(place: string) {
+  if (isIde(place)) return
+  const tool = toolShown(place)
+  before.setState({ [place]: tool ? { tool, max: !!usePane.getState().max[place] } : undefined })
+  if (tool) closePane(place)
+  // The editor is Files: one that has a window of its own comes back.
+  if (isElsewhere(useElsewhere.getState(), place, 'files')) bringBack(place, 'files')
+  open.put(place, true)
+  focusEditor()
+}
+export function leaveIde(place: string) {
+  if (!isIde(place)) return
+  open.put(place, undefined)
+  const was = before.getState()[place]
+  before.setState({ [place]: undefined })
+  if (was && !toolShown(place)) {
+    openTool(place, was.tool)
+    if (was.max) setMaximized(place, true)
+  }
+  focusComposer()
+}
+export const toggleIde = (place: string) => (isIde(place) ? leaveIde(place) : enterIde(place))
+
+/** A project's IDE goes on in the session that starts there, with the files that were open. */
+export function handOver(project: string, session: string) {
+  if (!isIde(placeOfProject(project))) return
+  const { tabs, path, expanded } = filesView(placeOfProject(project))
+  setFilesView(session, () => ({ tabs, path, expanded }))
+  open.putAll({ [placeOfProject(project)]: undefined, [session]: true })
+}
+export const toggleIdeFiles = () => setIdeSizes({ files: !ideSizes().files })
+export function toggleIdeSession() {
+  const { session } = ideSizes()
+  setIdeSizes({ session: !session })
+  if (session) focusEditor()
+}
+
+// In the IDE the editor is the Files tool, so what opens Files goes to it.
+// The cursor stays where it is: following the agent opens files too. Who wants it there asks (`focusFile`).
+showsElsewhere('files', isIde)

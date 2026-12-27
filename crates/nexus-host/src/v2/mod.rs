@@ -235,7 +235,7 @@ fn server_hello(server: &Server, limits: Limits) -> ServerHello {
         features.push(Feature::PullRequestWatch);
     }
     if server.api.workbench().sessions_by_person() {
-        features.push(Feature::SessionsByPerson);
+        features.extend([Feature::SessionsByPerson, Feature::SchedulesByPerson]);
     }
     let shares = server.api.workbench().shares_commands();
     if server.shells.is_some() || shares {
@@ -314,7 +314,7 @@ fn hello(first: Option<Frame>, server: &Server, peer: Peer, limits: Limits) -> R
         ours.features.push(Feature::EngineUpdate);
     }
     if mcp_servers::offered(server, peer).is_some() {
-        ours.features.push(Feature::McpServers);
+        ours.features.extend([Feature::McpServers, Feature::FreshStore]);
     }
     if own_worktrees::offered(server, peer) {
         ours.features.push(Feature::OwnWorktrees);

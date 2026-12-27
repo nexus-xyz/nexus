@@ -236,6 +236,8 @@ impl std::ops::Deref for Ctx {
 pub struct CodeAccess {
     /// The store's scope (`<gateway>|<org>`); None before the organization is known.
     pub scope: Option<String>,
+    /// The fingerprint of the sign-in, for what the store has of each person. None: nobody is signed in.
+    pub sign_in: Option<String>,
     /// The schedules' commands, only while this build owns the store.
     pub schedules: Option<crate::code_run::Schedules>,
     /// The projects' commands (setup, commands, pin, session-start choice, Clean up now), only while this build owns the

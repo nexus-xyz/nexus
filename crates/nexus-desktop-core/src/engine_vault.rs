@@ -4,18 +4,20 @@
 //!
 //! - **What the engine saved in Credential Manager before moves in** when the engine starts.
 //! - **It leaves the old store last**, once the file reads back with it.
+//! - **An entry moves once.** Windows can put a deleted entry back (`crate::os_entries`). The file remembers what moved,
+//!   so an old value that is back is deleted again, at the engine's next start and before an agent starts in the
+//!   sandbox. A value that did not move before was saved since, and it is the newest.
 //! - **A failure is an error.** The engine never goes on with the old store.
+//! - **A file that does not open stops no engine.** Every read and change is an error then, until the person starts a new
+//!   file ([`EngineVault::start_fresh`]).
 
 use std::path::PathBuf;
 
-use crate::sealed_vault::{Seal, SealedFile};
+use crate::sealed_vault::{Old, Seal, SealedFile};
 
 /// The store that the engine used before, with its entries under the engine's name only.
-pub trait OldStore: Send + Sync {
+pub trait OldStore: Old {
     fn accounts(&self) -> Result<Vec<String>, String>;
-    fn read(&self, account: &str) -> Result<Option<String>, String>;
-    /// Deletes the entry; one that is not there is fine.
-    fn delete(&self, account: &str) -> Result<(), String>;
 }
 
 /// The file's name, beside the settings.
@@ -53,35 +55,42 @@ impl EngineVault {
     /// Opens the file and moves the old entries in. Close its folder to agents first.
     pub fn open(file: PathBuf, seal: Box<dyn Seal>, old: Box<dyn OldStore>) -> Result<Self, String> {
         let vault = Self {
-            sealed: SealedFile { file, seal },
+            sealed: SealedFile::new(file, seal),
             old,
         };
-        vault.sealed.read()?;
-        vault.move_in()?;
-        Ok(vault)
+        match vault.clear_moved() {
+            Err(error) if !vault.is_broken() => Err(error),
+            _ => Ok(vault),
+        }
     }
 
-    /// Moves every entry of the old store into the file.
-    fn move_in(&self) -> Result<(), String> {
-        for account in self.old.accounts()? {
-            let Some(secret) = self.old.read(&account)? else {
-                continue;
+    /// Whether the file is there and does not open: it is damaged, or Windows lost the key to it.
+    pub fn is_broken(&self) -> bool {
+        self.sealed.is_broken()
+    }
+
+    /// Sets a file that never opens again aside, and starts one with what the old store has. An `Err` says for the person
+    /// why not.
+    pub fn start_fresh(&self) -> Result<(), String> {
+        self.sealed.start_fresh()?;
+        self.clear_moved()
+    }
+
+    /// Moves every entry of the old store into the file, and deletes again what moved before and is back. A file that
+    /// does not open takes nothing, so it is an `Err` while the old store has an entry.
+    pub(crate) fn clear_moved(&self) -> Result<(), String> {
+        if self.is_broken() {
+            return match self.old.accounts()?.is_empty() {
+                true => Ok(()),
+                false => Err(crate::secrets::BROKEN.into()),
             };
-            self.write(&account, &secret)?;
-            self.old.delete(&account)?;
         }
-        Ok(())
-    }
-
-    /// Writes the entry, and reads the file again to see that it is there.
-    fn write(&self, account: &str, secret: &str) -> Result<(), String> {
-        self.sealed.edit(|map| {
-            map.insert(account.to_string(), secret.to_string());
-        })?;
-        match self.sealed.read()?.get(account) {
-            Some(saved) if saved == secret => Ok(()),
-            _ => Err("Nexus could not read back what it saved.".into()),
-        }
+        let map = self.sealed.read()?;
+        let mut accounts = self.old.accounts()?;
+        accounts.extend(SealedFile::open_accounts(&map));
+        accounts
+            .iter()
+            .try_for_each(|account| self.sealed.move_in(&map, account, &*self.old))
     }
 
     pub fn try_get(&self, account: &str) -> Result<Option<String>, String> {
@@ -89,13 +98,15 @@ impl EngineVault {
     }
 
     pub fn set(&self, account: &str, secret: &str) -> Result<(), String> {
-        self.write(account, secret)
+        if let Err(error) = self.sealed.change(account, Some(secret), &*self.old)? {
+            eprintln!("nexus-host: the old entry was not removed: {error}");
+        }
+        Ok(())
     }
 
+    /// Deletes the entry in the file, and in the old store when it is back there.
     pub fn delete(&self, account: &str) -> Result<(), String> {
-        self.sealed.edit(|map| {
-            map.remove(account);
-        })
+        self.sealed.change(account, None, &*self.old)?
     }
 }
 
@@ -134,7 +145,10 @@ impl OldStore for CredentialManager {
         }
         Ok(accounts)
     }
+}
 
+#[cfg(windows)]
+impl Old for CredentialManager {
     fn read(&self, account: &str) -> Result<Option<String>, String> {
         use crate::own_keychain::Store as _;
         crate::own_keychain::OsStore
@@ -160,9 +174,9 @@ mod tests {
     use crate::sealed_vault::tests::Mirror;
 
     #[derive(Clone, Default)]
-    struct Old(Arc<Mutex<BTreeMap<String, String>>>);
+    struct Before(Arc<Mutex<BTreeMap<String, String>>>);
 
-    impl Old {
+    impl Before {
         fn put(&self, account: &str, secret: &str) {
             self.0.lock().expect("lock").insert(account.into(), secret.into());
         }
@@ -172,11 +186,13 @@ mod tests {
         }
     }
 
-    impl OldStore for Old {
+    impl OldStore for Before {
         fn accounts(&self) -> Result<Vec<String>, String> {
             Ok(self.has())
         }
+    }
 
+    impl Old for Before {
         fn read(&self, account: &str) -> Result<Option<String>, String> {
             Ok(self.0.lock().expect("lock").get(account).cloned())
         }
@@ -187,14 +203,14 @@ mod tests {
         }
     }
 
-    fn open(dir: &Path, old: &Old, seal: impl Seal + 'static) -> Result<EngineVault, String> {
+    fn open(dir: &Path, old: &Before, seal: impl Seal + 'static) -> Result<EngineVault, String> {
         EngineVault::open(dir.join(FILE), Box::new(seal), Box::new(old.clone()))
     }
 
     #[test]
     fn every_old_entry_moves_and_a_change_is_saved() {
         let dir = tempfile::tempdir().expect("a folder");
-        let old = Old::default();
+        let old = Before::default();
         old.put("mcp-servers", "values");
         old.put("provider-key", "first");
         let vault = open(dir.path(), &old, Mirror).expect("open");
@@ -210,6 +226,50 @@ mod tests {
     }
 
     #[test]
+    fn an_old_entry_that_is_back_never_takes_the_place_of_a_newer_value() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let old = Before::default();
+        old.put("provider-key", "first");
+        let vault = open(dir.path(), &old, Mirror).expect("open");
+        vault.set("provider-key", "second").expect("save");
+        old.put("provider-key", "first");
+        let vault = open(dir.path(), &old, Mirror).expect("open again");
+        assert_eq!(vault.try_get("provider-key"), Ok(Some("second".into())));
+        assert!(old.has().is_empty());
+
+        vault.delete("provider-key").expect("delete");
+        old.put("provider-key", "first");
+        let vault = open(dir.path(), &old, Mirror).expect("open again");
+        assert_eq!(vault.try_get("provider-key"), Ok(None), "it stays deleted");
+        assert!(old.has().is_empty());
+
+        // A value that did not move before was saved since.
+        for newer in ["third", "fourth"] {
+            old.put("provider-key", newer);
+            let vault = open(dir.path(), &old, Mirror).expect("open again");
+            assert_eq!(vault.try_get("provider-key"), Ok(Some(newer.into())));
+            assert!(old.has().is_empty());
+        }
+    }
+
+    #[test]
+    fn an_old_entry_that_is_back_goes_while_the_engine_runs() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let old = Before::default();
+        old.put("a", "first");
+        old.put("b", "first");
+        let vault = open(dir.path(), &old, Mirror).expect("open");
+        old.put("a", "first");
+        vault.clear_moved().expect("clear");
+        assert!(old.has().is_empty());
+        old.put("b", "first");
+        vault.delete("b").expect("delete");
+        assert!(old.has().is_empty());
+        assert_eq!(vault.try_get("a"), Ok(Some("first".into())));
+        assert_eq!(vault.try_get("b"), Ok(None));
+    }
+
+    #[test]
     fn an_entry_stays_in_the_old_store_until_the_file_reads_back() {
         /// Writes a file that opens as an empty map.
         struct Forgets;
@@ -222,21 +282,57 @@ mod tests {
             }
         }
         let dir = tempfile::tempdir().expect("a folder");
-        let old = Old::default();
+        let old = Before::default();
         old.put("a", "value");
         assert!(open(dir.path(), &old, Forgets).is_err());
         assert_eq!(old.has(), ["a"]);
     }
 
     #[test]
-    fn a_file_that_does_not_open_stops_the_engine_and_moves_nothing() {
+    fn with_a_file_that_does_not_open_the_engine_starts_and_saves_nothing() {
         let dir = tempfile::tempdir().expect("a folder");
-        let old = Old::default();
-        old.put("a", "value");
+        let old = Before::default();
         std::fs::write(dir.path().join(FILE), "damaged").expect("write");
-        assert!(open(dir.path(), &old, Mirror).is_err());
+        let vault = open(dir.path(), &old, Mirror).expect("the engine starts");
+        assert!(vault.is_broken());
+        assert_eq!(
+            vault.clear_moved(),
+            Ok(()),
+            "the old store is empty, so an agent can start"
+        );
+        old.put("a", "value");
+        assert!(vault.clear_moved().is_err(), "no agent starts beside a value");
+        assert!(vault.try_get("a").is_err());
+        assert!(vault.set("a", "new").is_err() && vault.delete("a").is_err());
         assert_eq!(old.has(), ["a"]);
+        assert!(
+            open(dir.path(), &old, Mirror).is_ok(),
+            "nor does an entry stop the engine"
+        );
         assert_eq!(std::fs::read(dir.path().join(FILE)).expect("read"), b"damaged");
+    }
+
+    #[test]
+    fn a_new_file_has_what_the_old_store_has() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let old = Before::default();
+        std::fs::write(dir.path().join(FILE), "damaged").expect("write");
+        old.put("a", "value");
+        let vault = open(dir.path(), &old, Mirror).expect("open");
+        vault.start_fresh().expect("start fresh");
+        assert!(!vault.is_broken() && old.has().is_empty());
+        assert_eq!(vault.try_get("a"), Ok(Some("value".into())));
+        vault.set("b", "new").expect("save");
+        vault.start_fresh().expect("a second call changes nothing");
+        assert_eq!(vault.try_get("b"), Ok(Some("new".into())));
+        assert_eq!(std::fs::read_dir(dir.path()).expect("the folder").count(), 2);
+    }
+
+    #[test]
+    fn a_file_that_does_not_read_still_stops_the_engine() {
+        let dir = tempfile::tempdir().expect("a folder");
+        std::fs::create_dir(dir.path().join(FILE)).expect("a folder in its place");
+        assert!(open(dir.path(), &Before::default(), Mirror).is_err());
     }
 
     #[test]

@@ -8,10 +8,10 @@ use serde_json::{Value, json};
 
 use super::conformance_tests::{Host, SCOPE, on_a_still_clock};
 
-/// A running session with a turn under way.
+/// A running session of Claude Code with a turn under way.
 fn session(id: &str) -> Value {
     json!({
-        "row": {"id": id, "title": id, "parent": null, "createdAt": "2026-12-21T06:30:00Z",
+        "row": {"id": id, "title": id, "parent": null, "agent": "claude", "createdAt": "2026-12-21T06:30:00Z",
             "updatedAt": "2026-12-21T06:59:00Z"},
         "events": [{"kind": "user", "text": "Go"}, {"kind": "turnStart", "turnId": "tu_1"}],
     })

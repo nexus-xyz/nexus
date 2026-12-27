@@ -15,6 +15,7 @@ use nexus_session_types::subagent::{self, Nest, Slot};
 use serde_json::Value;
 
 mod account_moves;
+mod app_undos;
 mod inbox_fold;
 #[cfg(test)]
 mod passes_tests;
@@ -280,6 +281,7 @@ pub fn read_blocks_for_agent(
     // The bypass codes whose notice is already shown.
     let mut bypasses: HashSet<String> = HashSet::new();
     let mut turn_notices: HashSet<String> = HashSet::new();
+    let mut app_undos = app_undos::AppUndos::default();
     // The error the last turn ended with, while only notices follow it: an error event with its words joins it.
     let mut turn_error: Option<Slot> = None;
     for (seq, at, event) in events {
@@ -632,13 +634,16 @@ pub fn read_blocks_for_agent(
                     .is_some_and(|(code, _)| !bypasses.insert(code.to_string())) => {}
             WbEvent::Notice { text, .. } if !text.trim().is_empty() => {
                 turn_notices.insert(text.trim().to_owned());
-                // A watched command's end reads as its step, not as the sentence the agent got.
-                let block = match notice_kind {
-                    Some(NoticeKind::Watch(watch)) => Block::Watched(Box::new(watch)),
-                    _ => Block::Notice(text.clone()),
+                // A watched command's end reads as its step, and an app action as what it did: not as the sentence
+                // the agent got. An undo marks the change it took back instead (`read/app_undos.rs`).
+                let slot = match notice_kind {
+                    Some(NoticeKind::Watch(watch)) => Some(blocks.place((seq, Block::Watched(Box::new(watch))), None)),
+                    Some(NoticeKind::AppAction(notice)) => app_undos.place(seq, notice, &mut blocks),
+                    _ => Some(blocks.place((seq, Block::Notice(text.clone())), None)),
                 };
-                let slot = blocks.place((seq, block), None);
-                account.notice(&text, slot);
+                if let Some(slot) = slot {
+                    account.notice(&text, slot);
+                }
             }
             WbEvent::AgentSwitched { text, .. } if !text.trim().is_empty() => {
                 blocks.place((seq, Block::Notice(text)), None);

@@ -1,0 +1,67 @@
+import { Ellipsis, FolderCog, Laptop, Shield } from 'lucide-react'
+import type { GatewayProject } from '@shared/rest/projects'
+import { Row, Section } from '@/features/settings'
+import { canClone } from '@/models/clones'
+import { navigate } from '@/models/navigation'
+import { openOverlay } from '@/models/overlay'
+import { addProject, useLists } from '@/models/sessions'
+import { call, platform } from '@/services/platform'
+import { Button, IconButton, Menu, MenuContent, MenuItem, MenuTrigger } from '@/ui'
+import { copiesOf } from './words'
+
+/** The project's repositories on this computer. The person's own, admin or not. */
+export function Here({ project }: { project: GatewayProject }) {
+  const local = useLists((s) => s.projects).filter(({ server }) => server === 'local')
+  const folder = async () => {
+    const picked = await call('app.pickFolder')
+    if (picked) await addProject(picked)
+  }
+  return (
+    <Section
+      title="On this computer"
+      hint="Sessions in these folders run on this computer, with your own files."
+      foot="Sessions on this computer don't use the project's secrets, instructions or setup script yet."
+      action={
+        platform().has.folderPicker && (
+          <Button size="sm" onClick={() => void folder()}>
+            Add a folder
+          </Button>
+        )
+      }
+    >
+      {project.repos.map((repo) => {
+        const copies = copiesOf(repo.name, local)
+        return copies.length ? (
+          copies.map((copy) => (
+            <Row key={copy.id} icon={Laptop} label={copy.name} hint={repo.name}>
+              <Button size="sm" aria-label={`New session in ${copy.name}`} onClick={() => navigate('home', { project: copy.id })}>
+                New session
+              </Button>
+              <Menu>
+                <MenuTrigger asChild>
+                  <IconButton size="sm" icon={Ellipsis} label={`More for ${copy.name}`} />
+                </MenuTrigger>
+                <MenuContent align="end">
+                  <MenuItem icon={Shield} movesFocus onSelect={() => openOverlay('folder-settings', { project: copy.id })}>
+                    Trust and memory…
+                  </MenuItem>
+                  <MenuItem icon={FolderCog} onSelect={() => navigate('settings', { section: 'projects' })}>
+                    Setup and commands
+                  </MenuItem>
+                </MenuContent>
+              </Menu>
+            </Row>
+          ))
+        ) : (
+          <Row key={repo.key} label={repo.name} hint="Not on this computer">
+            <Button size="sm" aria-label={`Clone ${repo.name}`} onClick={() => openOverlay('clone-project', { source: repo.name, onFolder: () => void folder(), onDone: () => {} })}>
+              Clone
+            </Button>
+          </Row>
+        )
+      })}
+      {project.repos.length === 0 && <Row label="No repositories yet" hint="Add one in General, then clone it here." />}
+      {project.repos.length > 0 && !canClone() && <Row label="Can't find this project's folders" hint="The background service on this computer is too old. Update Nexus." />}
+    </Section>
+  )
+}

@@ -1,0 +1,43 @@
+import { dollarsOf } from '@/lib/format'
+import type { PersonBudget, Spend } from '@shared/rest/usage'
+
+// The person's own Nexus budget in words, as GPUI's `nexus_budget.rs` says it: never the organization's, which owners
+// and admins read in Usage.
+
+export interface Budget {
+  /** "$37.50" */
+  figure: string
+  /** "left of your $50" */
+  rest: string
+  /** The share that is left, 0 to 100. Undefined: there is no limit to take a share of. */
+  left?: number
+  caption: string
+  /** "Jan 1", of a budget with a limit. */
+  resets?: string
+}
+
+const day = (at: string | Date) => new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric', timeZone: 'UTC' }).format(new Date(at))
+/** "$50", and "$12.50". */
+const limitText = (usd: number) => (Math.round(usd * 100) % 100 === 0 ? `$${Math.round(usd)}` : dollarsOf(usd))
+
+/** Undefined while a part of it is still read: it never says a number it does not have. */
+export function budgetOf(spend: Spend | undefined, own: PersonBudget | undefined, now = new Date()): Budget | undefined {
+  if (!spend) return undefined
+  // A member is told only what is left for them.
+  if (spend.budgetUsd === null) {
+    if (spend.remainingUsd === null) return { figure: dollarsOf(spend.spentUsd), rest: 'spent this month', caption: 'No personal limit' }
+    return { figure: limitText(Math.max(0, spend.remainingUsd)), rest: 'left for you', caption: `Your budget${spend.resetsAt ? ` · resets ${day(spend.resetsAt)}` : ''}`, ...(spend.resetsAt && { resets: day(spend.resetsAt) }) }
+  }
+  if (!own) return undefined
+  const next = day(new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1)))
+  const resets = `resets ${next}`
+  if (own.limitUsd === null) return { figure: dollarsOf(own.spentUsd), rest: 'spent this month', caption: `No personal limit · ${resets}` }
+  const left = Math.max(0, own.limitUsd - own.spentUsd - own.reservedUsd)
+  return {
+    figure: limitText(left),
+    rest: `left of your ${limitText(own.limitUsd)}`,
+    left: own.limitUsd > 0 ? Math.round((left / own.limitUsd) * 100) : 0,
+    caption: `Your budget · ${resets}`,
+    resets: next,
+  }
+}

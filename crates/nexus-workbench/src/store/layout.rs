@@ -33,7 +33,7 @@ pub(crate) struct Step {
 }
 
 /// The changes since layout 1, oldest first: the first one makes layout 2. Released steps never change or move.
-pub(crate) const STEPS: &[Step] = &[super::person::STEP];
+pub(crate) const STEPS: &[Step] = &[super::person::STEP, super::schedule_person::STEP];
 
 const FIRST: i64 = 1;
 /// The copies kept beside the file.
