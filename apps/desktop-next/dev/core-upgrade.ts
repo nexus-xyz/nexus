@@ -13,6 +13,7 @@ import type { Work } from '../src/host/carry/worker'
 import type { SessionPush, WatchItem } from '../src/shared/nexus-kit/protocol/client'
 import type { Operations, OperationName, QueuedMessage, SessionLive } from '../src/shared/nexus-kit/protocol/types'
 import { fakeEnv } from './env'
+import { withoutTitles } from './titles'
 
 // `npm run upgrade:check`: a home that an older engine wrote, opened by the one we ship. No window: the app's own code
 // starts both engines, and `steps-agent.mjs` plays Claude Code, so no account and no model is used. Run it before each
@@ -284,18 +285,19 @@ async function openShell(engine: Engine, session: string) {
     if (more.includes('\x1b[6n')) void write('\x1b[1;1R')
   })
   const write = (data: string) => engine.call('writeTerminal', { session, terminal: terminal.id, data: Buffer.from(data).toString('base64') } as never)
+  const shown = () => withoutTitles(text)
   /** The words come from the command, and not from what was typed. */
   const says = async (word: string) => {
     const command = windows ? `echo said ^${word}` : `echo said ""${word}`
     await write(`${command}\r`)
-    await until(`${word} in the terminal`, () => text.includes(`said ${word}`), 20_000, () => text)
+    await until(`${word} in the terminal`, () => shown().includes(`said ${word}`), 20_000, () => text)
   }
   /** A program that runs for so long. It is there when it has said something: Windows has no `sleep` of its own. */
   const runs = async (seconds: number) => {
     await write(windows ? `ping -n ${seconds + 1} 127.0.0.1\r` : `sh -c 'echo ru""ns; sleep ${seconds}'\r`)
-    await until('the program', () => (windows ? /127\.0\.0\.1:/ : /runs/).test(text), 20_000, () => text)
+    await until('the program', () => (windows ? /127\.0\.0\.1:/ : /runs/).test(shown()), 20_000, () => text)
   }
-  return { id: terminal.id, text: () => text, says, runs, close: () => watch.end() }
+  return { id: terminal.id, text: shown, says, runs, close: () => watch.end() }
 }
 /** Nothing of these turns was cut. */
 async function whole(engine: Engine, session: string, turns: number) {
