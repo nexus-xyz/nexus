@@ -24,6 +24,9 @@ const ALLOWED: &[&str] = &[
     "nexus-desktop-core",
     "nexus-desktop-updates",
     "nexus-desktop-values",
+    // The OS keychain stores nexus-desktop-core reads (keyring-core with the Secret Service store on zbus 6): client
+    // code with no Nexus dependencies.
+    "nexus-keyring",
     "nexus-pull-requests",
     // The device link's wire (handshake, framing, transports): client code with no Nexus dependencies.
     "nexus-link",
