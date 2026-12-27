@@ -115,7 +115,7 @@ class Engine {
     const client = (page.client = new Client({ client: { name: 'upgrade', version: '0' }, tokens: async () => (await core.token()) ?? '' }, through(wsTransport(() => core.open() as never))))
     return (Engine.last = new Engine(local, client))
   }
-  static pid = () => (JSON.parse(readFileSync(join(home, 'nexus', 'run', 'engine.json'), 'utf8')) as { pid: number }).pid
+  static pid = () => (JSON.parse(readFileSync(join(dataDir(), 'run', 'engine.json'), 'utf8')) as { pid: number }).pid
   /** Ends it as a restart of the computer does (`SIGTERM`), or as a crash. */
   async end(signal: 'SIGTERM' | 'SIGKILL' = 'SIGTERM') {
     this.client.close()
@@ -313,7 +313,7 @@ function files(folder: string): Record<string, string> {
 const free = () =>
   until('the files of the engine are free', () => {
     try {
-      return !!files(join(home, 'nexus'))
+      return !!files(dataDir())
     } catch {
       return false
     }
@@ -380,6 +380,8 @@ const steps: Record<string, () => Promise<void>> = {
       await engine.end()
       await free()
     }
+    // A home of its own: only the first start of the new engine names the sessions from before.
+    process.env.NEXUS_DESKTOP_DATA_DIR = join(home, 'people')
     const made: Record<string, string> = {}
     const open = (name: string) => async (engine: Engine) => {
       const session = (made[name] = await engine.open(await bakery(engine, `people-${name}`), 'hello'))
@@ -423,6 +425,7 @@ const steps: Record<string, () => Promise<void>> = {
       assert.deepEqual([ids.includes(made['ada after']!), ids.includes(made['bob after']!)], [true, false])
     })
     person = org = undefined
+    process.env.NEXUS_DESKTOP_DATA_DIR = join(home, 'nexus')
   },
   'messages that waited in an older home, after a Stop: none goes by itself, and none is lost': async () => {
     let engine = await Engine.start(before!)
@@ -1089,6 +1092,7 @@ for (const [name, step] of Object.entries(steps)) {
   if (chosen.length && !chosen.some((words) => name.includes(words))) continue
   // Where a step that failed left it is not where the next one begins.
   org = person = undefined
+  process.env.NEXUS_DESKTOP_DATA_DIR = join(home, 'nexus')
   try {
     await step()
     console.log(`✓ ${name}`)
