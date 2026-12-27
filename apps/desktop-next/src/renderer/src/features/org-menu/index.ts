@@ -1,1 +1,1 @@
-export { OrgMark, OrgMenuContent } from './OrgMenu'
+export { OrgMark, OrgMenuContent, PublicPage } from './OrgMenu'

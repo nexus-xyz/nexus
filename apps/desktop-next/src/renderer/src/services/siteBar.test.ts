@@ -81,3 +81,8 @@ test('a root workspace leaves the next organization’s address to the website',
   expect(bar()).toBe('/acme/library')
   for (const org of ['beta', 'pricing', 'cloud', 'org_123']) expect(orgPath(org)).toBe(`/app/${org}`)
 })
+
+test('the public page stays on the website', async () => {
+  browser('/acme', { ...boot, base: '', publicPage: '//elsewhere.test' })
+  await expect(import('./site')).rejects.toThrow('another site')
+})

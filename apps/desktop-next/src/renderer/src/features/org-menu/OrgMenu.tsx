@@ -1,7 +1,9 @@
-import { UserRound } from 'lucide-react'
+import { call } from '@/services/platform'
+import { site } from '@/services/site'
+import { ArrowUpRight, UserRound } from 'lucide-react'
 import { useSignedIn } from '@/models/account'
 import { type OrgChoice, orgName, pickOrg, useOrgs } from '@/models/orgs'
-import { Avatar, Icon, MenuCheckItem, MenuContent } from '@/ui'
+import { Avatar, Icon, MenuCheckItem, MenuContent, MenuItem } from '@/ui'
 
 /** 20 px in the place of an icon, so that the names begin where the other rows' do. The name beside it is what a screen reader says. */
 export function OrgMark({ org }: { org: OrgChoice }) {
@@ -30,6 +32,17 @@ export function OrgMenuContent() {
           {orgName(one)}
         </MenuCheckItem>
       ))}
+      <PublicPage />
     </MenuContent>
+  )
+}
+
+export function PublicPage() {
+  const page = site?.publicPage
+  if (!page) return null
+  return (
+    <MenuItem icon={ArrowUpRight} onSelect={() => void call('app.openExternal', { url: location.origin + page })}>
+      View public page
+    </MenuItem>
   )
 }

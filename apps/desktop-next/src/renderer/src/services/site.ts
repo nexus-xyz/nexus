@@ -15,7 +15,7 @@ function read(): SiteBoot | undefined {
   const boot = JSON.parse(text) as SiteBoot
   if (boot.v !== 1 || !boot.org || !boot.person) throw new Error("There's a new version of Nexus. Reload the page to use it.")
   // The person's cookie goes with each call, so none may go anywhere else.
-  for (const path of [boot.gateway, boot.core, boot.signIn, boot.signOut, ...(boot.board ? [boot.board] : []), ...(boot.agent ? [boot.agent] : []), ...(boot.links ?? []).map(({ path }) => path)]) if (!/^\/(?!\/)[^\\]*$/.test(path)) throw new Error('The website named an address of another site.')
+  for (const path of [boot.gateway, boot.core, boot.signIn, boot.signOut, ...(boot.publicPage ? [boot.publicPage] : []), ...(boot.board ? [boot.board] : []), ...(boot.agent ? [boot.agent] : []), ...(boot.links ?? []).map(({ path }) => path)]) if (!/^\/(?!\/)[^\\]*$/.test(path)) throw new Error('The website named an address of another site.')
   return boot
 }
 

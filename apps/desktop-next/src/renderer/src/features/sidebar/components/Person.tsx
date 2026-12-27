@@ -2,7 +2,7 @@ import { KeyRound, Monitor, Moon, Palette, Plus, Sun } from 'lucide-react'
 import { EntryItems } from '@/features/menus'
 import { NeedsAccount } from '@/features/needs-account'
 import { useSignedIn, useStanding } from '@/models/account'
-import { OrgMark } from '@/features/org-menu'
+import { OrgMark, PublicPage } from '@/features/org-menu'
 import { ONE_ORG, orgName, pickOrg, useOrgs, useStayPinned } from '@/models/orgs'
 import { setTheme, useSettings } from '@/models/settings'
 import { call } from '@/services/platform'
@@ -74,6 +74,7 @@ function Menued() {
                 {orgName(one)}
               </MenuCheckItem>
             ))}
+            <PublicPage />
             {switching ? (
               <MenuItem icon={Plus} onSelect={() => openWeb('/app/select-org')}>
                 Add an organization

@@ -23,6 +23,8 @@ export interface SiteBoot {
   agent?: string
   /** Pages that stay on the website, for the app to lead to: only those this person can open now. */
   links?: readonly SiteLink[]
+  /** The public page of this organization, when the website offers one. */
+  publicPage?: string
   signIn: string
   signOut: string
   /** The pages this app draws, below the organization. Any other address is a page of the website. */
