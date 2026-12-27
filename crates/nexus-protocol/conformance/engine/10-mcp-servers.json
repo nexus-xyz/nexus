@@ -1,6 +1,6 @@
 {
   "name": "mcp-servers",
-  "about": "The person adds, changes, turns off and removes an MCP server on their computer, one at a time. An answer says which secrets have a saved value, and never has a value. A secret with no value keeps the saved one. A server with another name, or one that was removed, starts with none.",
+  "about": "The person adds, changes, turns off and removes an MCP server on their computer, one at a time. An answer says which secrets have a saved value, and never has a value. A secret with no value keeps the saved one. A server with another name, or one that was removed, starts with none. A new store is started only for one that does not open, so here it changes nothing.",
   "covers": ["settings", "idempotency", "errors"],
   "needs": ["ownComputer"],
   "steps": [
@@ -47,6 +47,10 @@
     {"send": {"id": 20, "call": "listMcpServers", "args": {}}},
     {"expect": {"id": 20, "ok": {"servers": [{"name": "data", "on": false}, {"name": "web", "on": true}]}}},
     {"send": {"id": 21, "call": "changeMcpServer", "args": {"change": {"kind": "remove", "name": "web"}}}},
-    {"expect": {"id": 21, "error": {"type": "invalid_request_error", "code": "idempotency_key_required", "param": "idempotencyKey"}}}
+    {"expect": {"id": 21, "error": {"type": "invalid_request_error", "code": "idempotency_key_required", "param": "idempotencyKey"}}},
+    {"send": {"id": 22, "call": "startFreshStore", "args": {}}},
+    {"expect": {"id": 22, "ok": {}}},
+    {"send": {"id": 23, "call": "listMcpServers", "args": {}}},
+    {"expect": {"id": 23, "ok": {"servers": [{"name": "data", "on": false}, {"name": "web", "on": true}]}}}
   ]
 }

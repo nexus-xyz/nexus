@@ -81,8 +81,7 @@ fn sealed_in(
     own: Vault,
 ) -> Vault {
     let file = dir.join("vault.bin");
-    // A file that Windows does not let us look for counts as there: its reads then fail, and nothing goes past it.
-    let there = file.try_exists().unwrap_or(true);
+    let there = nexus_desktop_core::sealed_vault::in_use(&file);
     if !sandbox && !there {
         return own;
     }
@@ -110,9 +109,30 @@ fn sealed_in(
     sealed
 }
 
-/// The plain sentence for a sealed file that does not open. Until it does, nothing is saved.
+/// The plain sentence for a sealed file that does not open now, and may later. Until it does, nothing is saved.
 const SEALED_SENTENCE: &str = "Nexus could not open its file of saved sign-ins, so it cannot save a new one. \
                                You can sign in now, but Nexus will ask again at the next start.";
+
+/// The plain sentence for a sealed file that never opens again: the next sign-in starts a new one ([`save_new_sign_in`]).
+const LOST_SENTENCE: &str = "Nexus could not open your saved sign-in on this computer. Sign in again to continue.";
+/// The same for a person whose MCP servers have saved keys, which were in the file too.
+const LOST_WITH_KEYS_SENTENCE: &str = "Nexus could not open the saved sign-in and MCP server keys on this computer. \
+                                       Sign in again, then enter the keys again in Settings.";
+
+fn sealed_sentence(sealed: &nexus_desktop_core::sealed_vault::SealedVault) -> &'static str {
+    let has_keys = || {
+        let settings = crate::desktop_settings::load();
+        settings
+            .mcp_servers
+            .iter()
+            .any(nexus_desktop_core::mcp_list::shows_saved_fields)
+    };
+    match sealed.is_lost() {
+        false => SEALED_SENTENCE,
+        true if has_keys() => LOST_WITH_KEYS_SENTENCE,
+        true => LOST_SENTENCE,
+    }
+}
 
 /// The plain sentence for a sign-in that could not be read.
 fn sign_in_sentence(unread: &Unread) -> Option<String> {
@@ -150,7 +170,7 @@ fn token_in(vault: Vault, gateway: &str) -> Result<Option<String>, String> {
             Ok(secret) => Ok(secret),
             Err(unread) => sign_in_sentence(&unread).map_or(Ok(None), Err),
         },
-        Vault::Sealed(sealed) if !sealed.opens() => Err(SEALED_SENTENCE.into()),
+        Vault::Sealed(sealed) if !sealed.opens() => Err(sealed_sentence(&sealed).into()),
         other => Ok(other.get(gateway)),
     }
 }
@@ -173,7 +193,7 @@ pub fn sign_in_notice(gateway: &str) -> Option<String> {
 fn sign_in_notice_in(vault: Vault, gateway: &str) -> Option<String> {
     match vault {
         Vault::Own(own) => own.held(gateway)?.err().and_then(|unread| sign_in_sentence(&unread)),
-        Vault::Sealed(sealed) => (!sealed.opens()).then(|| SEALED_SENTENCE.into()),
+        Vault::Sealed(sealed) => (!sealed.opens()).then(|| sealed_sentence(&sealed).into()),
         _ => None,
     }
 }
@@ -181,6 +201,21 @@ fn sign_in_notice_in(vault: Vault, gateway: &str) -> Option<String> {
 /// Keep `token` as `gateway`'s sign-in. A failure is logged: the window stays signed in, the next start does not.
 pub fn save_token(gateway: &str, token: &str) {
     save_token_in(vault(), gateway, token);
+}
+
+/// [`save_token`] after the person signed in, in the browser or with a key: a sealed file that never opens again makes
+/// place for a new one first. A switch of organization is no sign-in, and never does that.
+pub fn save_new_sign_in(gateway: &str, token: &str) {
+    save_new_sign_in_in(vault(), gateway, token);
+}
+
+fn save_new_sign_in_in(vault: Vault, gateway: &str, token: &str) {
+    if vault.is_broken()
+        && let Err(error) = vault.start_fresh()
+    {
+        eprintln!("nexus-desktop-gpui: keychain: {error}");
+    }
+    save_token_in(vault, gateway, token);
 }
 
 fn save_token_in(vault: Vault, gateway: &str, token: &str) {
@@ -330,6 +365,46 @@ mod tests {
     }
 
     #[test]
+    fn a_new_sign_in_starts_a_new_sealed_file_when_the_old_one_never_opens() {
+        for sandbox in [false, true] {
+            let computer = Computer::new();
+            save_token_in(computer.start(true), GATEWAY, "first");
+            let file = computer.dir.path().join("vault.bin");
+            std::fs::write(&file, "damaged").expect("damage it");
+
+            let vault = computer.start(sandbox);
+            save_token_in(vault.clone(), GATEWAY, "another organization");
+            assert_eq!(std::fs::read(&file).expect("the file"), b"damaged", "no sign-in");
+            save_new_sign_in_in(vault.clone(), GATEWAY, "second");
+            assert_eq!(sign_in_notice_in(vault, GATEWAY), None);
+            assert_eq!(token_in(computer.start(sandbox), GATEWAY), Ok(Some("second".into())));
+            assert_eq!(std::fs::read_dir(computer.dir.path()).expect("folder").count(), 2);
+
+            // Without the new file, the one that was set aside still says that the sealed file is the store.
+            std::fs::remove_file(&file).expect("remove");
+            save_new_sign_in_in(computer.start(false), GATEWAY, "third");
+            assert_eq!(computer.old.get(GATEWAY), None);
+            assert!(file.exists());
+        }
+    }
+
+    #[test]
+    fn a_sign_in_never_sets_aside_a_sealed_file_that_opened_at_the_start() {
+        let computer = Computer::new();
+        let vault = computer.start(true);
+        save_token_in(vault.clone(), GATEWAY, "first");
+        let file = computer.dir.path().join("vault.bin");
+        std::fs::write(&file, "damaged").expect("damage it");
+        assert_eq!(
+            sign_in_notice_in(vault.clone(), GATEWAY).as_deref(),
+            Some(SEALED_SENTENCE)
+        );
+        save_new_sign_in_in(vault, GATEWAY, "second");
+        assert_eq!(std::fs::read(&file).expect("the file"), b"damaged");
+        assert_eq!(computer.old.get(GATEWAY), None);
+    }
+
+    #[test]
     fn a_sealed_file_that_does_not_open_is_said_and_nothing_goes_past_it() {
         for sandbox in [false, true] {
             let computer = Computer::new();
@@ -340,10 +415,10 @@ mod tests {
             computer.old.set("other", "value").expect("save");
 
             let vault = computer.start(sandbox);
-            assert_eq!(token_in(vault.clone(), GATEWAY), Err(SEALED_SENTENCE.into()));
+            assert_eq!(token_in(vault.clone(), GATEWAY), Err(LOST_SENTENCE.into()));
             assert_eq!(
                 sign_in_notice_in(vault.clone(), GATEWAY).as_deref(),
-                Some(SEALED_SENTENCE)
+                Some(LOST_SENTENCE)
             );
             assert!(vault.set(GATEWAY, "new").is_err());
             assert!(vault.delete(GATEWAY).is_err());

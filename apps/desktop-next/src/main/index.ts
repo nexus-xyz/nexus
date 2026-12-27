@@ -20,16 +20,22 @@ import { claimScheme, guardContents, hardenSession, readPageEarly, serveRenderer
 import { startStoodStill } from './stoodStill'
 import { hasTray, redrawTray, startTray, type TrayActions } from './tray'
 import { rememberCrash } from './leftovers'
-import { checkForUpdates, restartToUpdate, startUpdates, updateState } from './updates'
+import { checkForUpdates, restartToUpdate, signed, startUpdates, updateState } from './updates'
 import { endBrowsers, endTool, runTool, startBrowsers } from './web'
 import { ask, frontWindow, newWindow, pageWindows, sendAll, showApp, startWindows } from './windows'
 
 // Starts the app. Each part of it lives in its own file; this only puts them together.
 
+const NAME = 'Nexus Electron'
 // Its own id, so the experiment installs beside the GPUI app (xyz.nexus.desktop-gpui) and never takes its updates.
 app.setAppUserModelId('xyz.nexus.desktop-electron')
-// Its own name too: the folder of its settings and, on a Mac, its Keychain item for cookies follow from it.
-app.setName('Nexus Electron')
+// Its own name too, and the folder of its settings.
+app.setName(NAME)
+app.setPath('userData', join(app.getPath('appData'), NAME))
+// On a Mac, Chromium names the app's one item in the Keychain after the name of now ("… Safe Storage"). A release and a
+// build with no maker's name are two apps to the system, so each has an item of its own: with one for both, the first
+// release would ask for a password on every computer that had such a build.
+if (process.platform === 'darwin' && signed()) app.setName(`${NAME} Release`)
 // Seen, not handled: what happens on a crash stays as it was.
 process.on('uncaughtExceptionMonitor', (error) => {
   rememberCrash(error.name, error.message, errorSeen(error, { folder: __dirname, fatal: true, kind: 'crash' }))
@@ -79,6 +85,7 @@ function start() {
   app.on('window-all-closed', () => process.platform !== 'darwin' && !hasTray() && app.quit())
 
   void app.whenReady().then(async () => {
+    app.setName(NAME)
     startStoodStill()
     serveRenderer()
     hardenSession()

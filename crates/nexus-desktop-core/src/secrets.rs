@@ -27,6 +27,10 @@ fn service() -> String {
         .unwrap_or_else(|| SERVICE.to_string())
 }
 
+/// For the person, when the sealed file of an engine does not open.
+pub const BROKEN: &str =
+    "Nexus could not open its file of saved sign-ins and keys. Start a new file, then enter them again.";
+
 /// Where tokens live: the OS store, or memory (tests, and `NEXUS_DESKTOP_KEYCHAIN=memory` for measurements that must
 /// not touch the person's keychain).
 #[derive(Debug, Clone)]
@@ -140,6 +144,25 @@ impl Vault {
         match self {
             Vault::Sealed(sealed) => sealed.clear_moved(),
             Vault::Engine(engine) => engine.clear_moved(),
+            _ => Ok(()),
+        }
+    }
+
+    /// Whether the store is a sealed file that is there and does not open. Every read and save is an `Err` then.
+    pub fn is_broken(&self) -> bool {
+        match self {
+            Vault::Sealed(sealed) => sealed.is_broken(),
+            Vault::Engine(engine) => engine.is_broken(),
+            _ => false,
+        }
+    }
+
+    /// Sets a sealed file that never opens again aside, and starts a new one. It changes no other store, and no file that
+    /// opens. Only on the person's action.
+    pub fn start_fresh(&self) -> Result<(), String> {
+        match self {
+            Vault::Sealed(sealed) => sealed.start_fresh(),
+            Vault::Engine(engine) => engine.start_fresh(),
             _ => Ok(()),
         }
     }

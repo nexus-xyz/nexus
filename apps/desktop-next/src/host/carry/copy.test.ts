@@ -1,9 +1,11 @@
+import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { carry, idHere } from './copy'
+import { carryPoints } from './points'
 
 // What the other store knows of a session's origin comes along in our own list, and nowhere else. All made up.
 
@@ -117,4 +119,29 @@ it('no mark and no person is in what is said to the log', () => {
   old("insert into sign_in_people values ('mark-1', 'usr_ada')")
   const so = carry(from, to, { spare: 0 })
   expect(JSON.stringify([so, said.map((one) => one.mock.calls)])).not.toMatch(/mark-1|usr_ada/)
+})
+
+it('leaves a repository that the system asks about alone, until the person opens a session in it', () => {
+  const shop = join(from, '..', 'Documents', 'shop')
+  mkdirSync(shop, { recursive: true })
+  const git = (...words: string[]) => execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.com', ...words], { cwd: shop, encoding: 'utf8' })
+  git('init', '-q')
+  git('commit', '-q', '--allow-empty', '-m', 'First')
+  for (const id of ['one', 'two']) git('update-ref', `refs/nexus/checkpoints/${id}/1`, 'HEAD')
+  old(FIRST)
+  old(`update projects set path = '${shop}'`)
+  session('one', { updated_at: String(Date.now()) })
+  session('two', { updated_at: '1' })
+  bring()
+  const points = () => git('for-each-ref', '--format=%(refname)', 'refs/nexus/checkpoints').trim().split('\n').length
+  const asked: string[] = []
+  expect(carryPoints(from, to, { skip: (place) => asked.push(place) > 0 })).toBe(0)
+  expect(asked).toEqual([shop])
+  expect(points()).toBe(2)
+  // An old one too, when it is opened, and no other.
+  expect(carryPoints(from, to, { opened: idHere('two') })).toBe(1)
+  expect(carryPoints(from, to, { opened: idHere('two') })).toBe(0)
+  expect(points()).toBe(3)
+  expect(carryPoints(from, to)).toBe(1)
+  expect(points()).toBe(4)
 })

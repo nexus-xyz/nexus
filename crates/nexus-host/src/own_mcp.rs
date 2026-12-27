@@ -28,8 +28,8 @@ pub(crate) struct OwnServers {
 
 /// The store that keeps the values, for the service on the settings at `path`. On Linux it is the file beside the
 /// settings, as for every Nexus app there. On Windows with the agent sandbox on it is a sealed file beside them
-/// ([`nexus_desktop_core::engine_vault`]), and an engine that cannot use it does not start. This process never shows an
-/// unlock dialog.
+/// ([`nexus_desktop_core::engine_vault`]), and an engine that cannot use it does not start. One whose file is there and does
+/// not open does start: what needs the file answers `store_unreadable`. This process never shows an unlock dialog.
 pub(crate) fn vault(path: &Path) -> Result<Vault, String> {
     match Vault::native().unasked() {
         Vault::File(_) => Ok(Vault::File(path.with_file_name("vault.json"))),
@@ -58,9 +58,10 @@ fn sealed(path: &Path) -> Result<Vault, String> {
 fn sealed_as(path: &Path, named: Option<&str>, sandbox: bool) -> Result<Vault, String> {
     use nexus_desktop_core::agent_sandbox::Plan;
     use nexus_desktop_core::engine_vault::{CredentialManager, EngineVault, FILE, own_name};
+    use nexus_desktop_core::sealed_vault::in_use;
 
     let file = path.with_file_name(FILE);
-    if !sandbox && !file.exists() {
+    if !sandbox && !in_use(&file) {
         return Ok(Vault::Os);
     }
     let name = own_name(named)?;
@@ -95,6 +96,19 @@ fn failed(reason: impl Into<String>) -> ErrorObject {
 }
 
 impl OwnServers {
+    /// A fault of the store, or [`failed`] when it is another one.
+    fn store_failed(&self, reason: String) -> ErrorObject {
+        match self.vault.is_broken() {
+            true => ErrorObject::new("store_unreadable", nexus_desktop_core::secrets::BROKEN),
+            false => failed(reason),
+        }
+    }
+
+    /// The person's yes to a new file, when the store's never opens again. A store that opens stays as it is.
+    pub fn start_fresh(&self) -> Answer<()> {
+        self.vault.start_fresh().map_err(failed)
+    }
+
     pub fn new(file: SettingsFile, vault: Vault) -> OwnServers {
         OwnServers { file, vault }
     }
@@ -121,7 +135,11 @@ impl OwnServers {
         // The defaults of a file that does not read are not the person's list.
         let settings = settings::read_for_update(&self.file.path).map_err(failed)?;
         let values = match settings.mcp_servers.iter().any(mcp_list::shows_saved_fields) {
-            true => mcp_list::read_values_strict(&self.vault).map_err(failed)?.1,
+            true => {
+                mcp_list::read_values_strict(&self.vault)
+                    .map_err(|reason| self.store_failed(reason))?
+                    .1
+            }
             false => Values::new(),
         };
         Ok(shown(&settings, &values))
@@ -140,7 +158,7 @@ impl OwnServers {
             let expected = current;
             mcp_list::save(settings, Change::Edit { expected, updated }, &given, &self.vault)
         });
-        let (settings, values) = changed.map_err(|reason| refusal.unwrap_or_else(|| failed(reason)))?;
+        let (settings, values) = changed.map_err(|reason| refusal.unwrap_or_else(|| self.store_failed(reason)))?;
         Ok(shown(&settings, &values))
     }
 
@@ -181,7 +199,7 @@ impl OwnServers {
             return Err(refused("change.server.name", reason));
         }
         if !mcp_list::owns_credentials(current, &server.name) {
-            let (_, saved) = mcp_list::read_values_strict(&self.vault).map_err(failed)?;
+            let (_, saved) = mcp_list::read_values_strict(&self.vault).map_err(|reason| self.store_failed(reason))?;
             mcp_list::check_credential_claim(current, &saved, &server.name)
                 .map_err(|reason| refused("change.server.name", reason))?;
         }
@@ -337,6 +355,32 @@ mod windows_tests {
 
         store.save("third");
         assert_eq!(open().try_get(ACCOUNT), Ok(Some("third".into())), "saved since");
+    }
+
+    /// The real DPAPI, on GitHub's Windows machine only too.
+    #[test]
+    fn a_file_that_never_opens_makes_place_for_a_new_one() {
+        if std::env::var_os("GITHUB_ACTIONS").is_none() {
+            eprintln!("Skipped: it reads the real Credential Manager.");
+            return;
+        }
+        let name = format!("nexus.test.{}", uuid::Uuid::new_v4().simple());
+        let temp = tempfile::tempdir().expect("a folder");
+        let settings = temp.path().join("config").join("settings.json");
+        let file = settings.with_file_name(nexus_desktop_core::engine_vault::FILE);
+        std::fs::create_dir_all(settings.parent().expect("a folder")).expect("make it");
+        std::fs::write(&file, "damaged").expect("write");
+        let vault = sealed_as(&settings, Some(&name), true).expect("the engine starts");
+        assert!(vault.is_broken() && vault.set(ACCOUNT, "value").is_err());
+        vault.start_fresh().expect("start fresh");
+        vault.set(ACCOUNT, "value").expect("save");
+        let again = sealed_as(&settings, Some(&name), true).expect("open again");
+        assert_eq!(again.try_get(ACCOUNT), Ok(Some("value".into())));
+
+        // The one that was set aside counts as the sealed file.
+        std::fs::remove_file(&file).expect("remove");
+        let off = sealed_as(&settings, Some(&name), false).expect("the sandbox is off");
+        assert!(matches!(off, Vault::Engine(_)));
     }
 
     /// Two other programs have names that the engine's own is a part of. On GitHub's Windows machine only too.

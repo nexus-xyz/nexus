@@ -1,14 +1,14 @@
 import { focusManager, QueryObserver } from '@tanstack/react-query'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { askAgain, queryClient } from '@/services/query'
-import { followTerminals, isListed, terminalsQuery } from './terminals'
+import { closeTerminal, followTerminals, isListed, terminalsQuery } from './terminals'
 
 // How soon a command that waits for the person shows, and how rarely the list is read when nothing happens.
 
 // The library reads by the clock only where there is a window.
 vi.hoisted(() => void Object.assign(globalThis, { window: { addEventListener() {}, removeEventListener() {} } }))
-const server = vi.hoisted(() => ({ reads: 0, terminals: [] as object[], row: { busy: false } as { busy: boolean; background?: object }, tell: new Set<() => void>(), pushes: false, watches: [] as ((item: object) => void)[], ended: 0 }))
-vi.mock('../change', () => ({ inSession: async () => (server.reads++, { terminals: server.terminals }) }))
+const server = vi.hoisted(() => ({ reads: 0, refuses: undefined as object | undefined, terminals: [] as object[], row: { busy: false } as { busy: boolean; background?: object }, tell: new Set<() => void>(), pushes: false, watches: [] as ((item: object) => void)[], ended: 0 }))
+vi.mock('../change', () => ({ inSession: async (_: string, call: string) => (call === 'closeTerminal' ? server.refuses && Promise.reject(server.refuses) : (server.reads++, { terminals: server.terminals })) }))
 vi.mock('../sessions/lists', () => ({
   knownSession: () => ({ server: 'cloud', row: server.row }),
   useLists: { subscribe: (tell: () => void) => (server.tell.add(tell), () => server.tell.delete(tell)) },
@@ -178,4 +178,17 @@ test('a pushed list counts as the one of now once the server said it, so the fir
   end()
   expect(listed()).toBe(false)
   server.pushes = false
+})
+
+test('a terminal that went with the older engine before its answer came is closed, and any other refusal is said', async () => {
+  server.terminals = [ask]
+  await wait(30)
+  expect(shown()).toBe(1)
+  server.refuses = { code: 'terminal_not_found' }
+  server.terminals = []
+  await closeTerminal('s', 't')
+  expect(shown()).toBe(0)
+  server.refuses = { code: 'server_error' }
+  await expect(closeTerminal('s', 't')).rejects.toBe(server.refuses)
+  server.refuses = undefined
 })

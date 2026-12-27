@@ -37,12 +37,28 @@ afterEach(() => {
   vi.unstubAllEnvs()
 })
 
+const SEAL = {
+  seal: (text: string) => Promise.resolve(Buffer.from(text).toString('base64')),
+  open: (sealed: string) => Promise.resolve(sealed.includes('!') ? null : Buffer.from(sealed, 'base64').toString()),
+}
+/** As at the next start of the app. */
+const fresh = async (seal: Partial<typeof SEAL> = {}) => {
+  vi.resetModules()
+  const { sealWith } = await import('./sealed')
+  sealWith({ ...SEAL, ...seal })
+  return import('./tokens')
+}
+/** The key of the app is not to be had: on a Mac, the person pressed Deny. */
+const denied = async () => {
+  const no = async () => Promise.reject(new (await import('./sealed')).SealOff())
+  return fresh({ seal: no, open: no })
+}
+
 const round = async () => {
-  const { getToken, setToken, deleteToken } = await import('./tokens')
+  const { getToken, setToken, deleteToken } = await fresh()
   expect(await getToken(GATEWAY)).toBeNull()
   await setToken(GATEWAY, 'ours')
-  vi.resetModules()
-  const later = await import('./tokens')
+  const later = await fresh()
   expect(await later.getToken(GATEWAY)).toBe('ours')
   await deleteToken(GATEWAY)
 }
@@ -64,7 +80,8 @@ it.each(['darwin', 'win32'])('opens no item of the installed app on %s', async (
   // A name from the installed app's environment changes nothing.
   vi.stubEnv('NEXUS_DESKTOP_KEYCHAIN_SERVICE', 'xyz.nexus.desktop')
   await round()
-  expect([...touched]).toEqual(['xyz.nexus.desktop-electron'])
+  // A Mac asks for a password before it gives an item to another build of ours: there the app has none of its own.
+  expect([...touched]).toEqual(value === 'darwin' ? [] : ['xyz.nexus.desktop-electron'])
   expect(theirs.map((key) => store.get(key))).toEqual(['theirs', 'theirs'])
 })
 
@@ -113,15 +130,6 @@ it.each(['darwin', 'win32', 'linux'])('closes the sign-in and the Browser to age
 describe('Windows with the agent sandbox on', () => {
   const file = () => join(home, 'roaming', 'xyz.nexus.desktop-electron', 'vault.bin')
   const item = `xyz.nexus.desktop-electron|${GATEWAY}`
-  const fresh = async () => {
-    vi.resetModules()
-    const tokens = await import('./tokens')
-    tokens.sealWith({
-      seal: (text) => Promise.resolve(Buffer.from(text).toString('base64')),
-      open: (sealed) => Promise.resolve(sealed.includes('!') ? null : Buffer.from(sealed, 'base64').toString()),
-    })
-    return tokens
-  }
   beforeEach(() => {
     Object.defineProperty(process, 'platform', { value: 'win32' })
     vi.stubEnv('APPDATA', join(home, 'roaming'))
@@ -137,8 +145,7 @@ describe('Windows with the agent sandbox on', () => {
   })
   it('keeps the sign-in where it was when the file cannot be written', async () => {
     store.set(item, 'secret')
-    const tokens = await fresh()
-    tokens.sealWith({ seal: () => Promise.reject(new Error('no')), open: () => Promise.resolve('{}') })
+    const tokens = await fresh({ seal: () => Promise.reject(new Error('no')) })
     expect(await tokens.getToken(GATEWAY)).toBe('secret')
     expect(store.get(item)).toBe('secret')
   })
@@ -158,6 +165,53 @@ describe('Windows with the agent sandbox on', () => {
     expect(await tokens.getToken(GATEWAY)).toBeNull()
     await tokens.setToken(GATEWAY, 'new')
     expect(readFileSync(`${file()}.broken`, 'utf8')).toBe('!')
+  })
+})
+
+describe('a Mac', () => {
+  const folder = () => join(home, 'Library', 'Application Support', 'xyz.nexus.desktop-electron')
+  beforeEach(() => Object.defineProperty(process, 'platform', { value: 'darwin' }))
+
+  it('keeps the sign-in sealed, and opens no item of the keychain for it', async () => {
+    store.set(`xyz.nexus.desktop-electron|${GATEWAY}`, 'of an earlier build')
+    const tokens = await fresh()
+    expect(await tokens.getToken(GATEWAY)).toBeNull()
+    await tokens.setToken(GATEWAY, 'secret')
+    expect(readFileSync(join(folder(), 'vault.bin'), 'utf8')).not.toContain('secret')
+    expect(await (await fresh()).getToken(GATEWAY)).toBe('secret')
+    expect([...touched]).toEqual([])
+  })
+  it('after a Deny nobody is signed in, and the next start has the sign-in again', async () => {
+    await (await fresh()).setToken(GATEWAY, 'secret')
+    const tokens = await denied()
+    expect(await tokens.getToken(GATEWAY)).toBeNull()
+    expect(await (await fresh()).getToken(GATEWAY)).toBe('secret')
+  })
+  it('after a Deny a new sign-in is for this run, and brings no older one back', async () => {
+    await (await fresh()).setToken(GATEWAY, 'older')
+    const tokens = await denied()
+    await tokens.setToken(GATEWAY, 'newer')
+    expect(await tokens.getToken(GATEWAY)).toBe('newer')
+    expect(await (await fresh()).getToken(GATEWAY)).toBeNull()
+  })
+  it('after a Deny a sign-out holds', async () => {
+    await (await fresh()).setToken(GATEWAY, 'secret')
+    await (await denied()).deleteToken(GATEWAY)
+    expect(await (await fresh()).getToken(GATEWAY)).toBeNull()
+  })
+  it('keeps the plans sealed beside it, and says why it cannot', async () => {
+    const { PlanToken } = await import('@shared/planToken')
+    const token = PlanToken.of(`sk-ant-oat01-${'x'.repeat(40)}`)!
+    await fresh()
+    await (await import('./plans/keychain')).keychain().set('one', token)
+    expect(readFileSync(join(folder(), 'plans.bin'), 'utf8')).not.toContain('sk-ant')
+    await fresh()
+    expect((await (await import('./plans/keychain')).keychain().get('one'))?.reveal()).toBe(token.reveal())
+    await denied()
+    const plans = (await import('./plans/keychain')).keychain()
+    expect(await plans.get('one')).toBeUndefined()
+    await expect(plans.set('one', token)).rejects.toThrow(/Always Allow/)
+    expect([...touched]).toEqual([])
   })
 })
 

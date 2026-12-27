@@ -306,6 +306,7 @@ impl FakeServer {
                 Feature::SharedMemory,
                 Feature::StartNotes,
                 Feature::KeepSignIn,
+                Feature::FreshStore,
                 Feature::OwnWorktrees,
                 Feature::QueueHeldBy,
                 Feature::SignOutStopsAgents,

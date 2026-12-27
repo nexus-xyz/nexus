@@ -1,9 +1,12 @@
-import { APP_ID } from '../paths'
+import { join } from 'node:path'
+import { APP_ID, configDir } from '../paths'
+import { SealedMap, SealOff } from '../sealed'
 import { PlanToken } from '@shared/planToken'
 
-// The one place that a plan's token is kept: the system's keychain, under this app's id. Never a file, also not on a
-// Linux without a keychain, where the sign-in to Nexus has one (../tokens.ts): a year of somebody's Claude plan is
-// worth more than that. Such a computer says that it cannot.
+// The one place that a plan's token is kept: the system's keychain, under this app's id. On a Mac, `plans.bin`, sealed
+// with the app's one key in the keychain (../sealed.ts), so that the system asks about one item and not about each plan.
+// Never a file that others can read, also not on a Linux without a keychain, where the sign-in to Nexus has one
+// (../tokens.ts): a year of somebody's Claude plan is worth more than that. Such a computer says that it cannot.
 //
 // In the fakes (`NEXUS_DESKTOP_KEYCHAIN=file`) it is this process's memory, so no test reaches the real one.
 
@@ -14,8 +17,8 @@ export interface Keychain {
   delete(id: string): Promise<void>
 }
 export class NoKeychain extends Error {
-  constructor() {
-    super("Nexus found no keychain on this computer, so it can't store your plan sign-in for the cloud. On Linux, install and unlock GNOME Keyring or KWallet, then try again.")
+  constructor(why?: string) {
+    super(why ?? "Nexus found no keychain on this computer, so it can't store your plan sign-in for the cloud. On Linux, install and unlock GNOME Keyring or KWallet, then try again.")
   }
 }
 
@@ -52,6 +55,17 @@ const system: Keychain = {
   },
 }
 
+const file = new SealedMap(() => join(configDir(), 'plans.bin'), 'plans')
+const sealed: Keychain = {
+  get: async (id) => PlanToken.of((await file.get(id).catch(() => undefined)) ?? ''),
+  set: (id, token) =>
+    file.set(id, token.reveal()).catch((error: unknown) => {
+      throw error instanceof SealOff ? new NoKeychain(error.message) : new NoKeychain()
+    }),
+  // With no key none can be taken out alone.
+  delete: (id) => file.delete(id).catch((error: unknown) => (error instanceof SealOff ? file.drop() : undefined)),
+}
+
 export function memoryKeychain(): Keychain {
   const kept = new Map<string, PlanToken>()
   return {
@@ -62,4 +76,4 @@ export function memoryKeychain(): Keychain {
 }
 const none: Keychain = { get: async () => undefined, set: () => Promise.reject(new NoKeychain()), delete: async () => {} }
 
-export const keychain = (kind = process.env.NEXUS_DESKTOP_KEYCHAIN): Keychain => (kind === 'none' ? none : kind === 'file' || kind === 'memory' ? memoryKeychain() : system)
+export const keychain = (kind = process.env.NEXUS_DESKTOP_KEYCHAIN): Keychain => (kind === 'none' ? none : kind === 'file' || kind === 'memory' ? memoryKeychain() : process.platform === 'darwin' ? sealed : system)
