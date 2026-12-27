@@ -203,10 +203,10 @@ it('from an installed app of layout 1, names the people that its next version wo
 })
 
 it('a layout from after this app comes only when it says that this app may read it', () => {
-  old(FIRST + layout(3, 3))
+  old(FIRST + layout(4, 4))
   session('one')
   expect(() => carry(from, to, { spare: 0 })).toThrow(UnknownStore)
   expect(inside(to, (db) => db.prepare("select name from sqlite_master where type = 'table'").all())).toEqual([])
-  old(layout(3, 2))
-  expect(carry(from, to, { spare: 0 })).toMatchObject({ added: 1, newer: 3 })
+  old(layout(4, 3))
+  expect(carry(from, to, { spare: 0 })).toMatchObject({ added: 1, newer: 4 })
 })

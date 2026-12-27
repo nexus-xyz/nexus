@@ -15,8 +15,11 @@ import { pathToFileURL } from 'node:url'
 // This file runs in a worker (./worker.ts) and imports nothing but Node, so that the worker is one file.
 
 const STORE = 'workbench.sqlite3'
-/** The layout of the store that this knows (crates/nexus-workbench/src/store/layout.rs). */
-const LAYOUT = 2
+/**
+ * The layout of the store that this knows (crates/nexus-workbench/src/store/layout.rs). Layout 3 names the person of a
+ * schedule, and no schedule comes over.
+ */
+const LAYOUT = 3
 
 /** The other store is not one that this app can read. Its sessions stay where they are, and the person hears of it. */
 export class UnknownStore extends Error {}

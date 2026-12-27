@@ -196,7 +196,7 @@ const steps: Record<string, () => Promise<void>> = {
     // One that this cannot read is left alone, and said so. The next start brings it, once it can be read.
     for (const [spoil, mend, why] of [
       ['alter table threads rename column via to via2', 'alter table threads rename column via2 to via', 'no via'],
-      ['pragma user_version = 3; create table if not exists store_layout (id integer primary key check (id = 1), min_writer integer not null); insert or replace into store_layout values (1, 3)', 'pragma user_version = 1; update store_layout set min_writer = 1', 'layout 3'],
+      ['pragma user_version = 4; create table if not exists store_layout (id integer primary key check (id = 1), min_writer integer not null); insert or replace into store_layout values (1, 4)', 'pragma user_version = 1; update store_layout set min_writer = 1', 'layout 4'],
     ] as const) {
       change(spoil)
       let mine = await ours()
