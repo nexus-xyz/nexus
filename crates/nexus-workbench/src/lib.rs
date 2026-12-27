@@ -5928,6 +5928,10 @@ impl Workbench {
         if let Some(batch) = batch {
             batch.keep();
         }
+        // One that waited has its row from before: the notices went with it now.
+        if started {
+            taken.logged();
+        }
         Ok(Some(user_seq))
     }
 
