@@ -4,6 +4,7 @@ import { call, on, platform } from '@/services/platform'
 import { routeOf, showRoute, useNavigation } from './navigation'
 import { failed, notify } from './notices'
 import { commands } from './registry'
+import { holdAll } from './sessions/outbox'
 import { sessionOf } from './sessions/sidebar'
 import { surface } from './surface'
 import { deviceStore } from './scope'
@@ -55,6 +56,7 @@ export function startDesktop() {
   on('app.desktop.changed', take)
   if (surface !== 'app') return
   on('app.desktop.open', doRequest)
+  on('app.desktop.stopping', () => void holdAll().finally(() => call('app.desktop.held')))
   void call('app.desktop.ready').then((waiting) => waiting.forEach(doRequest))
   let told: string | null | undefined
   const tell = () => {

@@ -429,18 +429,48 @@ const steps: Record<string, () => Promise<void>> = {
     assert.ok((await sees()).ids.includes(row.id))
     await signOut()
   },
-  'Gateway does not say whose the sign-in is: the engine says that sessions can be missing, and shows them once it knows': async () => {
+  'two people of one organization: a schedule shows to its own person, and nobody else can run it': async () => {
+    await signIn(ada())
+    await isNamed()
+    const folder = join(home, 'schedules')
+    await mkdir(folder)
+    const { project } = await call('addProject', { folder, picked: true })
+    await call('addSchedule', { project: project.id, prompt: 'made by ada', when: { kind: 'interval', minutes: 60 }, agent: 'claude', provider: 'subscription:claude:own', worktree: false })
+    const { schedules: [hers] } = await call('listSchedules', {})
+    await signIn(bob)
+    await isNamed()
+    assert.deepEqual((await call('listSchedules', {})).schedules, [])
+    await assert.rejects(call('runSchedule', { schedule: hers!.id }))
+    await wait(2_000)
+    assert.equal(got('made by ada'), 0)
+    await signOut(true)
+    assert.deepEqual((await call('listSchedules', {})).schedules, [])
+    await signOut()
+    await signIn(ada())
+    await isNamed()
+    assert.deepEqual((await call('listSchedules', {})).schedules.map(({ id }) => id), [hers!.id])
+    await signOut()
+  },
+  'Gateway does not say whose the sign-in is: the engine says that sessions and schedules can be missing, and shows them once it knows': async () => {
     await signIn(ada())
     const work = await atWork(60)
     await isNamed()
+    const { projects } = await call('listProjects', {})
+    const { schedule } = await call('addSchedule', { project: projects[0]!.id, prompt: 'later', when: { kind: 'interval', minutes: 60 }, agent: 'claude', provider: 'subscription:claude:own', worktree: false })
     await restart()
     names = false
     try {
       await signIn(anew())
       assert.deepEqual([(await sees()).unknown, (await sees()).ids.includes(work.session)], [true, false])
+      const { schedules, personUnknown } = await call('listSchedules', {})
+      assert.deepEqual([personUnknown, schedules], [true, []])
+      assert.equal(await call('runSchedule', { schedule: schedule.id }).then(() => 'an answer', (error: { code?: string }) => error.code), 'engine_signed_out')
       names = true
       await until('the session', async () => (await sees()).ids.includes(work.session), 90_000)
       assert.equal((await sees()).unknown, false)
+      const now = await call('listSchedules', {})
+      assert.deepEqual([!!now.personUnknown, now.schedules.some(({ id }) => id === schedule.id)], [false, true])
+      await call('deleteSchedule', { schedule: schedule.id })
     } finally {
       names = true
       tokens.set('made-up-ada', 'bakery')

@@ -16,7 +16,7 @@ import { knownSession } from './lists'
 import { sessionOf } from './sidebar'
 import { lastSeen, liveNow } from './live'
 import { keepWaited, of as waitedOf } from './waited'
-import { afterStop, onStop, sentAfterStop, stopsOf, tracked } from './stopHold'
+import { afterStop, onStop, sentAfterStop, stopComes, stopsOf, tracked } from './stopHold'
 
 // Messages on their way to a session. One is kept on this device before it goes out, until the session has it: closing
 // the view, a reload or a quit loses nothing. It keeps its key while no answer came, so it never arrives twice.
@@ -95,6 +95,17 @@ export function withoutGoing<T extends { turn: string; text: string }>(session: 
 
 /** Messages for the turn under way whose agent takes none before the turn ends. The queue says so. */
 export const useMustWait = scopedStore<Readonly<Record<string, true>>>(() => ({}))
+
+/** After "Send now" on `message`: such an agent leaves it first in the queue, and no answer says so. */
+export function seeMustWait(session: string, message: string) {
+  const turn = liveNow(session)?.turn
+  if (turn === undefined) return
+  // The queue without it can come after the answer.
+  setTimeout(() => {
+    const now = liveNow(session)
+    if (now?.turn === turn && now.queue.some((one) => one.turn === message && !one.held)) useMustWait.setState({ [message]: true })
+  }, 2_000)
+}
 
 /** Whether one call says when a message is read (`delivery`). An older server queues it first (`intoTurn`). */
 const saysWhen = (server: CoreServerName) => !!core(server).hello()?.features?.includes('messageDelivery')
@@ -342,6 +353,12 @@ onStop((session) => {
   // The page can close right after it.
   flushKept()
 })
+
+/** The app quits and stops this computer's agents, which is a Stop of each session: no message goes out after it. */
+export const holdAll = async () => {
+  const here = Object.values(useOutbox.getState()).flatMap((one) => (one?.server === 'local' ? [one.session] : []))
+  await Promise.all([...new Set(here)].map(stopComes))
+}
 
 /** The messages to `session` that wait on this device, in their order. */
 export const useHeldBack = (session: string): readonly string[] => useOutbox(useShallow(() => unsentOf(session).flatMap(([id, { state }]) => (state === 'held' ? [id] : []))))
