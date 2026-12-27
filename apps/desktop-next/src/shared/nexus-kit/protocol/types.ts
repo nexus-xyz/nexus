@@ -937,7 +937,7 @@ export type ExportNotesArgs = {
   idempotencyKey: string;
 };
 
-export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "cloudProjects" | "cloudClones" | "folders" | "schedules" | "nestedSessions" | "projects" | "noProject" | "pullRequests" | "pullRequestWatch" | "deleteFile" | "machines" | "gitSetup" | "terminalList" | "commitFiles" | "engineSettings" | "mcpServers" | "mergeBack" | "cancelStart" | "agents" | "agentAccounts" | "customAgents" | "agentInstalls" | "planAccount" | "rewindFiles" | "messageDelivery" | "sharedMemory" | "startNotes" | "keepSignIn" | "freshStore" | "fixedGateway" | "ownWorktrees" | "queueHeldBy" | "signOutStopsAgents" | "engineUpdate" | "sessionsByPerson" | (string & {});
+export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "cloudProjects" | "cloudClones" | "folders" | "schedules" | "nestedSessions" | "projects" | "noProject" | "pullRequests" | "pullRequestWatch" | "deleteFile" | "machines" | "gitSetup" | "terminalList" | "commitFiles" | "engineSettings" | "mcpServers" | "mergeBack" | "cancelStart" | "agents" | "agentAccounts" | "customAgents" | "agentInstalls" | "planAccount" | "rewindFiles" | "messageDelivery" | "sharedMemory" | "startNotes" | "keepSignIn" | "freshStore" | "fixedGateway" | "ownWorktrees" | "queueHeldBy" | "signOutStopsAgents" | "engineUpdate" | "sessionsByPerson" | "schedulesByPerson" | (string & {});
 
 /** One changed file with its hunks. */
 export type FileDiff = {
@@ -1426,6 +1426,11 @@ export type ListProjectsArgs = {
 export type ListSchedulesAnswer = {
   /** The oldest first. */
   schedules: Schedule[];
+  /**
+   * The server has a sign-in and does not know yet whose it is, so schedules of that person can be missing. Only from a
+   * server with the `schedulesByPerson` feature.
+   */
+  personUnknown?: boolean;
 };
 
 /** The changed files with their hunks. `getSessionChanges` gives the totals. */
@@ -2732,6 +2737,11 @@ export type SchedulesChanged = {
   schedules?: Schedule[];
   /** The ids of schedules that are gone. */
   removed?: string[];
+  /**
+   * The server has a sign-in and does not know yet whose it is, so schedules of that person can be missing. Each push
+   * says it anew. Only from a server with the `schedulesByPerson` feature.
+   */
+  personUnknown?: boolean;
 };
 
 export type SearchBy = "name" | "text" | (string & {});

@@ -4,7 +4,7 @@ import { log } from './log'
 import { countAtWork, stopAgents } from './news'
 import { prefs } from './prefs'
 import { surfaceFor } from './security'
-import { frontWindow, hideWindow, letWindowsClose, unsavedNow, unsavedQuestion } from './windows'
+import { frontWindow, hideWindow, holdMessages, letWindowsClose, unsavedNow, unsavedQuestion } from './windows'
 
 // The engine is a program of its own: it and its agents outlive the app. So quitting asks what should happen with
 // agents that work, unless the person chose once in the settings.
@@ -87,7 +87,7 @@ export async function quit(then?: () => void): Promise<boolean> {
     }
     const choice = await mayQuit(countAtWork, prefs().keepAgents, (count) => ask(count, !!then))
     if (choice === 'cancel') return false
-    if (choice === 'stop') await stopBehind(BrowserWindow.getAllWindows(), stopAgents)
+    if (choice === 'stop') await stopBehind(BrowserWindow.getAllWindows(), () => holdMessages().then(stopAgents))
   } finally {
     asking = false
   }
