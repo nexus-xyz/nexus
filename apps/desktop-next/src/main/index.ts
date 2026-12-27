@@ -9,7 +9,7 @@ import { flushLog, keepLog, log } from './log'
 import { linksIn, openLinks } from './links'
 import { AUTOSTART, startLogin } from './login'
 import { buildMenu } from './menu'
-import { agentsStopped, setPerson, takeNews } from './news'
+import { agentsStopped, atWorkSaid, setPerson, takeNews } from './news'
 import { dropNotices, startNotify } from './notify'
 import { dropPanel, startPanel, togglePanel } from './panel'
 import { policy } from './policy'
@@ -98,6 +98,7 @@ function start() {
       hear(message) {
         if (message.kind === 'news') takeNews(message.news)
         else if (message.kind === 'agents-stopped') agentsStopped()
+        else if (message.kind === 'at-work') atWorkSaid(message.count)
         else if (message.kind === 'tool') runTool(message)
         else if (message.kind === 'tool-over') endTool(message.id)
         else if (message.kind === 'account') {
