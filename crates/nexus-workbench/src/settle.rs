@@ -206,6 +206,9 @@ impl Workbench {
         let turn_order = live.turn_order();
         let (first, first_in_line, steering, parked) = {
             let mut state = live.state();
+            if user && matches!(cause, TurnCause::Message(turn) if next_login_line::held(self, thread_id, turn)) {
+                return Err(next_login_line::HELD.into());
+            }
             // It was let in when it was sent into the turn before: its own turn is only another way to the agent.
             let let_in = matches!(cause, TurnCause::DeferredInput(_) | TurnCause::QueuedNotice(_));
             // While its agent is replaced it stays in line too: the process that runs is the old one.
@@ -428,6 +431,9 @@ impl Workbench {
                 crate::bot_turns::TurnHint::Start { seq },
             )
         });
+        // Before a Stop can take it out of the line again (`kept_line`): its row that says it waits comes after this one.
+        let steering =
+            steering.map(|(seq, first_in_line)| (self.append(thread_id, WbEvent::QueueSteer { seq }), first_in_line));
         drop(turn_order);
         if notice_text.is_some() {
             self.arm_notice_expiry(thread_id, live);
@@ -435,8 +441,7 @@ impl Workbench {
         if cleared_halt {
             self.arm_live_result_resume(thread_id, live);
         }
-        if let Some((seq, first_in_line)) = steering {
-            let logged = self.append(thread_id, WbEvent::QueueSteer { seq });
+        if let Some((logged, first_in_line)) = steering {
             let sent = first_in_line.map_or(Ok(()), |owner| self.send_lined_up(thread_id, live, owner));
             logged?;
             sent?;

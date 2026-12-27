@@ -329,6 +329,8 @@ pub(crate) struct First {
     pub(crate) seq: i64,
     /// Its [`place`], ahead of every message sent later.
     pub(crate) place: BoxFuture<'static, Option<OwnedMutexGuard<()>>>,
+    /// The session's Stops before it ([`crate::next_login_line`]).
+    pub(crate) stops: u64,
 }
 
 /// The script a new worktree of a project runs: a plain local project's saved one. A Gateway project's own copy has no
@@ -476,6 +478,7 @@ impl Workbench {
             creating: true,
             typed_by_person: true,
             admitted_execution,
+            stops: after_setup.as_ref().map(|first| first.stops),
             after_setup,
             ..SendContext::default()
         };
@@ -500,11 +503,13 @@ impl Workbench {
             from: None,
             inbox_ids: vec![],
         };
+        let stops = crate::next_login_line::stops(self, &thread_id);
         let logged = self.log_person(&thread_id, None, user)?;
         let seq = logged.ok_or("The first message was not logged.")?.seq;
         let after_setup = Some(First {
             seq,
             place: place(&thread_id),
+            stops,
         });
         let wb = self.clone();
         // The start's timing goes on in the spawned task: its line is written once the first message reached the agent.

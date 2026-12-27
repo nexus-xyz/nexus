@@ -93,6 +93,7 @@ impl Workbench {
         Box::pin(async move {
             let Resend { say, seq, turn } = resend;
             let idle_result = turn.kind == crate::StartKind::IdleResult;
+            let words = say.clone();
             let started = match this.record(&thread_id) {
                 Ok(record) => this.start(record, say, seq, turn, retry_unread, None).await,
                 Err(error) => Err(error),
@@ -100,6 +101,13 @@ impl Workbench {
             if idle_result && !matches!(started, Ok(true)) {
                 this.cancel_result_resume(&thread_id, seq);
             }
+            // The person stopped the session meanwhile: the message waits.
+            let started = match started {
+                Err(error) if error == crate::next_login_line::HELD => {
+                    this.keep_sent(&thread_id, seq, words).map(|()| false)
+                }
+                started => started,
+            };
             let took_prompt = matches!(started, Ok(true));
             if let Err(text) = started {
                 let again = (retry_unread > 0).then_some(seq);

@@ -1,13 +1,18 @@
-//! What waits while an agent stops for a new login ([`crate::new_login`]) and the next one starts: the message that the
-//! next agent begins with, and the messages the person rewrites. The run that had them is gone by then, and the next one
-//! is not there yet, so they are here:
+//! What a Stop finds outside a run.
+//!
+//! A message can be on its way with no run that has it: the setup script runs, the first checkpoint is written, the last
+//! agent still leaves, or the next one is prepared. So the person's Stops are counted for each session, and a message
+//! that was sent before the last one waits for the person ([`held`]).
+//!
+//! While an agent stops for a new login ([`crate::new_login`]) and the next one starts, two things wait here: the
+//! message that the next agent begins with, and the messages the person rewrites.
 //!
 //! - The person's Stop holds the message, until the next run is registered. From then on that run's own rules hold it.
 //! - A message being rewritten never goes. Once the person is done, what waited for it goes.
 
 use std::collections::{HashMap, HashSet};
 
-use crate::{Live, StopReason, Turn, Workbench};
+use crate::{Live, StartTurn, StopReason, Turn, Workbench};
 
 /// The message does not go now: the person stopped the session, or rewrites it. Nothing is said about it.
 pub(crate) const HELD: &str = "The message waits for the person.";
@@ -28,21 +33,37 @@ pub(crate) struct Next {
     saved: u32,
 }
 
-/// The sessions between two agents.
 #[derive(Default)]
-pub(crate) struct Line(HashMap<String, Between>);
+pub(crate) struct Line {
+    /// The sessions between two agents.
+    between: HashMap<String, Between>,
+    /// How often each session was stopped since Nexus started.
+    stops: HashMap<String, u64>,
+}
+
+fn line(wb: &Workbench) -> std::sync::MutexGuard<'_, Line> {
+    let line = wb.inner.kept_line.next_login.lock();
+    line.unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 fn between<T>(wb: &Workbench, change: impl FnOnce(&mut HashMap<String, Between>) -> T) -> T {
-    let mut line = wb
-        .inner
-        .kept_line
-        .next_login
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let answer = change(&mut line.0);
-    line.0
+    let mut line = line(wb);
+    let answer = change(&mut line.between);
+    line.between
         .retain(|_, between| between.next.is_some() || !between.rewriting.is_empty());
     answer
+}
+
+/// How often the session was stopped so far. A message has the count from when it was sent.
+pub(crate) fn stops(wb: &Workbench, thread_id: &str) -> u64 {
+    line(wb).stops.get(thread_id).copied().unwrap_or_default()
+}
+
+/// Whether the message of `turn` waits for the person instead of going to the agent. Ask it under the lock that a Stop
+/// takes next: the message is held here, or the Stop finds it.
+pub(crate) fn held(wb: &Workbench, thread_id: &str, turn: &StartTurn) -> bool {
+    turn.stops.is_some_and(|sent| sent != stops(wb, thread_id))
+        || turn.next.is_some_and(|next| !goes(wb, thread_id, next))
 }
 
 /// The run `live` ended because of `reason`, with `turns` left: what waits for the next agent is kept here.
@@ -64,8 +85,9 @@ pub(crate) fn leave(wb: &Workbench, thread_id: &str, live: &Live, reason: Option
     between(wb, |line| line.insert(thread_id.to_owned(), left));
 }
 
-/// The person stopped the session: nothing goes to the next agent by itself.
+/// The person stopped the session: nothing that was sent before goes to an agent by itself.
 pub(crate) fn hold(wb: &Workbench, thread_id: &str) {
+    *line(wb).stops.entry(thread_id.to_owned()).or_default() += 1;
     between(wb, |line| {
         if let Some(between) = line.get_mut(thread_id) {
             between.next = None;
