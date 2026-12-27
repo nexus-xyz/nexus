@@ -73,8 +73,8 @@ winreg = "=0.56.0"
 nexus-process-tree = { path = "../nexus-process-tree" }
 # The list of the entries in Credential Manager (src/engine_vault.rs): the version `keyring` uses.
 keyring-core = "=1.0.1"
-# The sealed vault's DPAPI (src/dpapi.rs), with the agent sandbox on.
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
+# The sealed vault's DPAPI (src/dpapi.rs), with the agent sandbox on, and the system's version (src/crash.rs).
+windows-sys = { version = "0.61", features = ["Wdk_System_SystemServices", "Win32_Foundation", "Win32_Security_Cryptography", "Win32_System_SystemInformation"] }
 
 [dev-dependencies]
 # src/path_notices.rs's and src/signals.rs's tests run against a fake Gateway on a local port.

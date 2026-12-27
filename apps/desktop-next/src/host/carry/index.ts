@@ -29,6 +29,9 @@ export class Carry {
     private readonly platform: string = process.platform,
   ) {}
 
+  /** The other app's sessions stay where they are: this app is too old to read them. */
+  unknown: () => void = () => {}
+
   /** Never fails: without the other app's sessions this app works as before. */
   before = (): Promise<void> => (this.#under ??= this.#run())
 
@@ -65,10 +68,14 @@ export class Carry {
         const worker = this.begin({ from, to, scope: this.scope(), first: FIRST_MS })
         worker.on('message', (said: Said) => {
           if (said.kind === 'go') return go()
-          if (said.kind === 'failed') return log('warn', `sessions of the installed app: ${said.why}`)
+          if (said.kind === 'failed') {
+            if (said.unknown) this.unknown()
+            return log('warn', `sessions of the installed app: ${said.why}`)
+          }
           if (said.kind === 'points') return said.named ? log('info', `saved points of the installed app: ${said.named}`) : undefined
           const { added, updated, left, failed, files, bytes, missing, late, ms } = said
           if (added || updated || failed) log('info', `sessions of the installed app: ${added} new, ${updated} went on, ${left} left, ${failed} failed, ${files} files of ${Math.ceil(bytes / 1e6)} MB, ${missing} files missing, in ${ms} ms`)
+          if (said.newer) log('warn', `the installed app's store has layout ${said.newer}, which is newer than this app`)
           if (late) this.more()
         })
         worker.once('error', (error: Error) => (log('warn', `sessions of the installed app: ${error.message}`), over()))

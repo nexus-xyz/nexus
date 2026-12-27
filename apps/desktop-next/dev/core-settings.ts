@@ -18,8 +18,9 @@ export function settingsSteps({ page, home, project, say, worktree, until }: { p
   const main = page.getByRole('main')
   /** The button is there only while something is not saved. */
   const save = async () => {
-    const button = main.getByRole('button', { name: 'Save', exact: true }).and(page.locator(':enabled'))
+    const button = main.getByRole('button', { name: 'Save', exact: true })
     await button.click()
+    // While it saves, the button is there and disabled.
     await button.waitFor({ state: 'detached' })
   }
   return {

@@ -213,6 +213,8 @@ export class LocalService {
   #still = 0
   /** Its store of sign-ins and keys never opens again. */
   #broken = false
+  /** The installed app's sessions could not be read (./carry). It holds until the next start. */
+  #misses = false
 
   constructor(
     private readonly auth: Auth,
@@ -235,10 +237,16 @@ export class LocalService {
   }
 
   #set(state: LocalView['state'], error: string | null = null, problem?: LocalProblem, update?: LocalUpdate) {
-    const [left, still, broken] = [this.#left, this.#still, this.#broken]
-    if (state === this.view.state && error === this.view.error && problem === this.view.problem && left === !!this.view.signInLeft && still === (this.view.stillRunning ?? 0) && broken === !!this.view.storeBroken && JSON.stringify(update) === JSON.stringify(this.view.update)) return
-    this.view = { state, error, ...(problem && { problem }), ...(update && { update }), ...(left && { signInLeft: true }), ...(still && { stillRunning: still }), ...(broken && { storeBroken: true }) }
+    const [left, still, broken, misses] = [this.#left, this.#still, this.#broken, this.#misses]
+    if (state === this.view.state && error === this.view.error && problem === this.view.problem && left === !!this.view.signInLeft && still === (this.view.stillRunning ?? 0) && broken === !!this.view.storeBroken && misses === !!this.view.missesInstalled && JSON.stringify(update) === JSON.stringify(this.view.update)) return
+    this.view = { state, error, ...(problem && { problem }), ...(update && { update }), ...(left && { signInLeft: true }), ...(still && { stillRunning: still }), ...(broken && { storeBroken: true }), ...(misses && { missesInstalled: true }) }
     for (const listener of [...this.#listeners]) listener(this.view)
+  }
+
+  missesInstalled() {
+    this.#misses = true
+    const { state, error, problem, update } = this.view
+    this.#set(state, error, problem, update)
   }
 
   /** The program and arguments that run the service: our own engine, else the one inside the installed Nexus app. */

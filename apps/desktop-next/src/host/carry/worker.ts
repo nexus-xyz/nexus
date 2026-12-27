@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs'
 import { parentPort, workerData } from 'node:worker_threads'
-import { carry, type Carried } from './copy'
+import { carry, type Carried, UnknownStore } from './copy'
 import { carryPoints } from './points'
 
 /** What the host gives it (./index.ts). */
@@ -13,7 +13,7 @@ export interface Work {
   /** The person opened this session: only its saved points come now. */
   opened?: string
 }
-export type Said = { kind: 'go' } | ({ kind: 'done'; late: number; ms: number } & Carried) | { kind: 'points'; named: number } | { kind: 'failed'; why: string }
+export type Said = { kind: 'go' } | ({ kind: 'done'; late: number; ms: number } & Carried) | { kind: 'points'; named: number } | { kind: 'failed'; why: string; unknown?: boolean }
 
 const { from, to, scope, first, opened } = workerData as Work
 const say = (said: Said) => parentPort!.postMessage(said)
@@ -44,5 +44,5 @@ try {
   if (existsSync(from)) say({ kind: 'points', named: carryPoints(from, to, { opened }) })
 } catch (error) {
   // SQLite's words name no session and nothing that was said.
-  say({ kind: 'failed', why: (error as Error).message })
+  say({ kind: 'failed', why: (error as Error).message, unknown: error instanceof UnknownStore })
 }

@@ -1,1 +1,1 @@
-export { LocalBanner } from './LocalBanner'
+export { LocalBanner, MissesInstalled } from './LocalBanner'
