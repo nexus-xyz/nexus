@@ -3,8 +3,9 @@
 //! schedule (`pages::focus_schedule`), where the person turns it on, edits or deletes it.
 //!
 //! The marks come from the Code sessions store, read off the UI thread every [`REFRESH`], whichever app runs the
-//! schedules. They are kept for the app as a whole ([`ScheduleMarks`], by organization), not on `Workspace`. A
-//! server's or cloud machine's projects show none: Settings › Schedules lists those.
+//! schedules, and count only the schedules that the signed-in person sees. They are kept for the app as a whole
+//! ([`ScheduleMarks`], by who looks), not on `Workspace`. A server's or cloud machine's projects show none: Settings ›
+//! Schedules lists those.
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -13,7 +14,7 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::h_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use nexus_workbench::schedules::Schedule;
+use nexus_workbench::schedules::{Schedule, elsewhere};
 
 use super::settings_registry::Dest;
 use super::{Workspace, glyph};
@@ -33,9 +34,12 @@ pub(super) struct Mark {
     pub waiting: Option<String>,
 }
 
-/// Each organization's marks (by its store scope), by local project id.
+/// Who looks: the organization's store scope, and the fingerprint of the sign-in.
+type Who = (String, Option<String>);
+
+/// Each person's marks in each organization, by local project id.
 #[derive(Default)]
-pub(super) struct ScheduleMarks(HashMap<String, HashMap<String, Mark>>);
+pub(super) struct ScheduleMarks(HashMap<Who, HashMap<String, Mark>>);
 
 impl Global for ScheduleMarks {}
 
@@ -69,24 +73,35 @@ pub(super) fn of(marks: &HashMap<String, Mark>, ids: &[String]) -> Option<Mark> 
     })
 }
 
-/// The schedules of `scope` in this computer's store, as marks. A store that can't be read has none.
-fn read(scope: &str) -> HashMap<String, Mark> {
-    match crate::local_store::open() {
-        Ok(Some(store)) => store.schedules(scope).map(|list| marks(&list)).unwrap_or_default(),
-        _ => HashMap::new(),
-    }
+/// Who looks at the schedules in this window. None before the organization is known.
+fn who(workspace: &Workspace) -> Option<Who> {
+    Some((workspace.code_scope.clone()?, workspace.gateway.signed_in_as()))
+}
+
+/// The schedules in this computer's store that this person sees, as marks. A store that can't be read has none.
+fn read((scope, sign_in): &Who) -> HashMap<String, Mark> {
+    let Ok(Some(store)) = crate::local_store::open() else {
+        return HashMap::new();
+    };
+    let who = elsewhere::Who {
+        scope,
+        sign_in: sign_in.as_deref(),
+    };
+    let mut schedules = elsewhere::list(&store, who).unwrap_or_default();
+    schedules.retain(|schedule| !schedule.newer);
+    marks(&schedules)
 }
 
 /// Reads the window's organization's marks now, then every [`REFRESH`], while the window lives.
 pub(super) fn watch(cx: &mut Context<Workspace>) {
     cx.spawn(async move |this, cx| {
         loop {
-            let Ok(scope) = this.update(cx, |this, _| this.code_scope.clone()) else {
+            let Ok(looks) = this.update(cx, |this, _| who(this)) else {
                 break;
             };
-            if let Some(scope) = scope {
-                let key = scope.clone();
-                let found = cx.background_executor().spawn(async move { read(&scope) }).await;
+            if let Some(looks) = looks {
+                let key = looks.clone();
+                let found = cx.background_executor().spawn(async move { read(&looks) }).await;
                 let kept = this.update(cx, |_, cx| {
                     let all = cx.default_global::<ScheduleMarks>();
                     let changed = all.0.get(&key) != Some(&found);
@@ -114,8 +129,7 @@ pub(super) fn mark(
     palette: Palette,
     cx: &mut Context<Workspace>,
 ) -> Option<AnyElement> {
-    let scope = workspace.code_scope.as_ref()?;
-    let mark = of(cx.try_global::<ScheduleMarks>()?.0.get(scope)?, ids)?;
+    let mark = of(cx.try_global::<ScheduleMarks>()?.0.get(&who(workspace)?)?, ids)?;
     let waiting = mark.waiting.clone();
     let base = h_flex()
         .id(SharedString::from(format!("project-schedules-{key}")))

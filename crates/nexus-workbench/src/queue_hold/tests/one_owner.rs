@@ -37,13 +37,13 @@ impl Protocol for Notes {
     }
 }
 
-fn listen(live: &Live) -> Arc<Mutex<Vec<String>>> {
+pub(super) fn listen(live: &Live) -> Arc<Mutex<Vec<String>>> {
     let heard = Arc::default();
     *live.protocol() = Box::new(Notes(Arc::clone(&heard)));
     heard
 }
 
-async fn until(what: &str, mut done: impl FnMut() -> bool) {
+pub(super) async fn until(what: &str, mut done: impl FnMut() -> bool) {
     tokio::time::timeout(LIMIT, async {
         while !done() {
             tokio::time::sleep(Duration::from_millis(2)).await;

@@ -1,0 +1,102 @@
+// How a setting is found: by words with or without accents, and by the names and addresses it had before.
+
+/** Without case or accents, so that `revision` finds `Revisión`. */
+export const fold = (text: string) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
+
+/** Names that pages had, here and in GPUI (settings_registry.rs `also`). */
+export const ALSO: Record<string, string> = {
+  preferences: 'appearance',
+  'this-computer': 'computer',
+  app: 'computer',
+  worktrees: 'projects',
+  cloud: 'cloud-machines',
+  'plan-usage': 'agents',
+  keys: 'api-keys',
+  budgets: 'usage-limits',
+  github: 'repositories',
+  'settings/github': 'repositories',
+  'settings/mcp': 'mcp',
+  'mcp-servers': 'mcp',
+  connection: 'gateways',
+  'local-sessions': 'history',
+  devices: 'privacy',
+  subscriptions: 'agents',
+  integrations: 'connections',
+  nexus: 'assistant',
+  approvals: 'assistant',
+  developer: 'api-keys',
+  people: 'members',
+  design: 'design-systems',
+  slack: 'connector-rules',
+  'org-integrations': 'connector-rules',
+  'model-access': 'model-policy',
+  installed: 'skills',
+  'settings/connectors': 'connections',
+  'settings/provider-keys': 'providers',
+  'provider-keys': 'providers',
+  connectors: 'connections',
+}
+
+export interface Address {
+  section: string
+  row?: string
+}
+
+/** Rows that went to another page, as `page:row`, and a page that was split. The first that is for this person counts. */
+const MOVED: Record<string, readonly Address[]> = {
+  // The organization's machine rules, as the website names their parts, on its page and on General before that.
+  ...Object.fromEntries(
+    ['cloud-policy', 'general'].flatMap((page) =>
+      Object.entries({ 'cloud-machines': 'placement', 'machine-placement': 'placement', 'machine-default': 'starts', 'cloud-idle': 'idle', 'cloud-idle-minutes': 'idle', 'cloud-egress': 'network', 'cloud-egress-mode': 'network', 'cloud-egress-hosts': 'network' }).map(([old, row]) => [`${page}:${old}`, [{ section: 'cloud-policy', row }]]),
+    ),
+  ),
+  'assistant:memory': [{ section: 'memory' }],
+  // The website's Personality part and its ids, on its page of Nexus.
+  'assistant:personality': [{ section: 'personality' }],
+  'assistant:assistant-identity': [{ section: 'personality' }],
+  'assistant:assistant-name': [{ section: 'personality', row: 'name' }],
+  'assistant:name': [{ section: 'personality', row: 'name' }],
+  'assistant:tone': [{ section: 'personality', row: 'tone' }],
+  'assistant:emoji': [{ section: 'personality', row: 'emoji' }],
+  'assistant:texts': [{ section: 'personality', row: 'texts' }],
+  'assistant:assistant-runs-on': [{ section: 'assistant', row: 'runs-on' }],
+  'assistant:assistant-meetings': [{ section: 'assistant', row: 'meetings' }],
+  'keep-awake': [{ section: 'computer', row: 'awake' }, { section: 'cloud-sleep' }],
+  'keep-awake:sleep': [{ section: 'cloud-sleep', row: 'sleep' }],
+  'keep-awake:keeps': [{ section: 'cloud-sleep', row: 'keeps' }],
+  'keep-awake:holds': [{ section: 'cloud-sleep', row: 'holds' }],
+  'keep-awake:display': [{ section: 'computer', row: 'display' }],
+  'computer:voice-notes': [{ section: 'voice', row: 'voice-notes' }],
+  'computer:voice-cards': [{ section: 'voice', row: 'voice-cards' }],
+  'computer:shortcut': [{ section: 'shortcuts', row: 'shortcut' }],
+  'appearance:show-online': [{ section: 'privacy', row: 'show-online' }],
+  // What the website calls a part of a page.
+  'appearance:error-reports': [{ section: 'privacy', row: 'error-reports' }],
+  'appearance:reduce-motion': [{ section: 'appearance', row: 'motion' }],
+  data: [{ section: 'general', row: 'sharing' }],
+  'data:sharing-settings': [{ section: 'general', row: 'sharing' }],
+  'data:retention-days': [{ section: 'general', row: 'retention' }],
+  'general:review-events': [{ section: 'general', row: 'review' }],
+  'general:org-name': [{ section: 'general', row: 'identity' }],
+  'general:org-logo': [{ section: 'general', row: 'identity' }],
+  'general:org-address': [{ section: 'general', row: 'identity' }],
+  'model-policy:default-model-chat': [{ section: 'model-policy', row: 'default-model' }],
+  'model-policy:default-model-claude': [{ section: 'model-policy', row: 'default-model' }],
+  'model-policy:default-model-codex': [{ section: 'model-policy', row: 'default-model' }],
+  'model-policy:web-search': [{ section: 'general', row: 'web-search' }],
+  'model-policy:web-search-model-row': [{ section: 'general', row: 'web-search' }],
+  'model-policy:personal-agent-plans': [{ section: 'general', row: 'personal-plans' }],
+  // A member has no page of limits: Usage says what is left for them.
+  'usage-limits': [{ section: 'usage-limits' }, { section: 'usage' }],
+  'usage:calls': [{ section: 'usage-calls', row: 'calls' }, { section: 'usage' }],
+  'usage:budgets': [{ section: 'usage-limits', row: 'budgets' }, { section: 'usage' }],
+  'usage:people-limits': [{ section: 'usage-limits', row: 'people-limits' }, { section: 'usage' }],
+  'usage:limit-managers': [{ section: 'usage-limits', row: 'limit-managers' }, { section: 'usage' }],
+}
+export const MOVES = Object.keys(MOVED)
+
+/** Where a name leads, best first. */
+export function addressesOf(name: string, row?: string): readonly Address[] {
+  const section = ALSO[name] ?? name
+  return (row !== undefined && MOVED[`${section}:${row}`]) || MOVED[section] || [{ section, row }]
+}

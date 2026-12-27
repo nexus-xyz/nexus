@@ -13,6 +13,7 @@ For where code goes and how to test it, read [docs/guides/contributing.md](docs/
 - The desktop app's interface in a browser (`apps/web`, the crate `nexus-web-gpui`), GPUI built to WebAssembly. An early
   version: chats only, signed in through nexus.inc. Its [README](apps/web/README.md) describes it.
 - The phone app for iPhone and Android (`apps/mobile`), an Expo app.
+- The next desktop app, on Electron (`apps/desktop-next`). It runs sessions with `nexus-host`, built from the commit that its own files name.
 - `nexus-host`, the headless host that runs Code sessions on a server (`crates/nexus-host`).
 - `@nexus/kit`, the TypeScript Gateway client that the phone app uses (`packages/kit`).
 
@@ -71,6 +72,7 @@ flowchart LR
 | `apps/desktop` | The desktop app, drawn with GPUI. Read its [README](apps/desktop/README.md), [code guide](apps/desktop/docs/code-guide.md) and [ARCHITECTURE.md](apps/desktop/ARCHITECTURE.md). |
 | `apps/cli` | The `nexus` command line, one Rust binary. |
 | `apps/web` | The desktop app's interface in a browser, GPUI built to WebAssembly. Read its [README](apps/web/README.md). |
+| `apps/desktop-next` | The next desktop app (Electron, React). Its [README](apps/desktop-next/README.md) and [ARCHITECTURE.md](apps/desktop-next/docs/ARCHITECTURE.md) describe it. |
 | `apps/mobile` | The phone app (Expo, React Native). Its [README](apps/mobile/README.md) describes it. |
 | `crates` | The shared Rust crates. The next section lists them. |
 | `packages/kit` | `@nexus/kit`: the typed Gateway client, the core protocol's client and session store, and shared types in TypeScript. |

@@ -22,6 +22,7 @@ fn app(root: &Path, name: &str, version: &str, marker: &str) -> PathBuf {
 <key>CFBundleExecutable</key><string>{BIN}</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>{version}</string>
+<key>LSMinimumSystemVersion</key><string>11.0</string>
 </dict></plist>"#
         ),
     )
@@ -119,6 +120,59 @@ fn invalid_images_and_wrong_versions_leave_the_current_app_unchanged() {
     validate(&current, "0.1.2").unwrap();
 }
 
+/// Changes a key of the app's Info.plist, and signs the app again.
+fn change(app: &Path, command: &str) {
+    run(
+        Command::new("/usr/libexec/PlistBuddy")
+            .args(["-c", command])
+            .arg(app.join("Contents/Info.plist")),
+        "change the fixture",
+    )
+    .unwrap();
+    run(
+        Command::new("/usr/bin/codesign")
+            .args(["--force", "--sign", "-"])
+            .arg(app),
+        "sign the fixture again",
+    )
+    .unwrap();
+}
+
+/// The app itself says which macOS it needs, whatever the feed said. One that this Mac cannot open, or that does not
+/// say, leaves the current app as it is.
+#[test]
+fn an_app_that_this_mac_cannot_open_leaves_the_current_app_unchanged() {
+    for (command, reason) in [
+        (
+            "Set :LSMinimumSystemVersion 99.0",
+            "The update needs macOS 99.0, and this Mac has ",
+        ),
+        (
+            "Set :LSMinimumSystemVersion soon",
+            "The update needs macOS soon, and this Mac has ",
+        ),
+        (
+            "Delete :LSMinimumSystemVersion",
+            "Couldn't read which macOS the updated app needs",
+        ),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let current = app(root.path(), APPS[0], "0.1.2", "old");
+        let source = root.path().join("source");
+        change(&app(&source, APPS[0], "9.9.9", "new"), command);
+        let exe = current.join("Contents/MacOS").join(BIN);
+        let error = install(&exe, &image(root.path(), &source), "9.9.9", false).unwrap_err();
+        assert!(error.starts_with(reason), "{error}");
+        assert_eq!(marker(&current), "old");
+        validate(&current, "0.1.2").unwrap();
+    }
+    let root = tempfile::tempdir().unwrap();
+    let new = app(root.path(), APPS[0], "9.9.9", "new");
+    opens_on(&new, Some("11.0")).unwrap();
+    assert!(opens_on(&new, Some("10.15.7")).is_err());
+    assert!(opens_on(&new, None).is_err());
+}
+
 #[test]
 fn invalid_signatures_and_other_apps_are_refused_before_replacement() {
     let root = tempfile::tempdir().unwrap();
@@ -175,6 +229,7 @@ fn app_with_cef(root: &Path, version: &str, cef: &str, framework: bool) -> PathB
 <key>CFBundleExecutable</key><string>{BIN}</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>{version}</string>
+<key>LSMinimumSystemVersion</key><string>11.0</string>
 </dict></plist>"#
         ),
     )

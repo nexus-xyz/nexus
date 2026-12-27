@@ -1,0 +1,19 @@
+name: The engine's source
+description: Puts the source at a commit of main into the folder `engine`. Only main's history is fetched, so no other commit can be built.
+inputs:
+  commit:
+    description: The commit, from desktop-next-engine-commit
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      working-directory: ${{ github.workspace }}
+      env:
+        COMMIT: ${{ inputs.commit }}
+      run: |
+        [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::The engine's commit needs all 40 letters"; exit 1; }
+        git clone --quiet --filter=blob:none --no-checkout --no-tags --single-branch --branch main "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" engine
+        git -C engine merge-base --is-ancestor "$COMMIT" refs/remotes/origin/main || { echo "::error::$COMMIT is not in main's history"; exit 1; }
+        git -C engine checkout --quiet --detach "$COMMIT"
+        [ "$(git -C engine rev-parse HEAD)" = "$COMMIT" ]

@@ -267,7 +267,7 @@ fn an_app_too_old_for_the_file_changes_nothing_and_says_so() {
         min_writer: newest(STEPS) + 1,
         ..BREAKS
     };
-    const NEWER: &[Step] = &[crate::store::person::STEP, NEXT];
+    const NEWER: &[Step] = &[crate::store::person::STEP, crate::store::schedule_person::STEP, NEXT];
     let newer = open(&dir.path().join("first.sqlite3"), NEWER);
     newer.insert_thread(&test_record("a", "org")).expect("session");
     // As a stopped newer app leaves it: its last writes only in the write-ahead log, and nobody has it open.
@@ -388,4 +388,22 @@ fn several_apps_that_start_at_once_update_the_file_once() {
     assert_eq!(number(&db, "select count(*) from marks"), 1);
     assert_eq!(number(&db, "select count(*) from events"), 5);
     assert_eq!(copies(&file).expect("copies").len(), 1);
+}
+
+/// The Electron app brings the sessions of an installed Nexus app into its own store. It leaves a file alone when it does
+/// not know its layout, and the person's sessions are then missing there.
+#[test]
+fn the_electron_app_knows_the_newest_layout() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/desktop-next/src/host/carry/copy.ts");
+    let copy = std::fs::read_to_string(&path).expect("the file that brings the sessions over");
+    let known = copy
+        .lines()
+        .find_map(|line| line.strip_prefix("const LAYOUT = "))
+        .and_then(|number| number.trim().parse::<i64>().ok());
+    assert_eq!(
+        known,
+        Some(newest(crate::store::layout::STEPS)),
+        "decide what the new layout means for {}, then change LAYOUT there",
+        path.display()
+    );
 }

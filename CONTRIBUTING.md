@@ -116,6 +116,12 @@ npm test
 (cd apps/mobile && npm ci && npm run typecheck)
 ```
 
+The Electron app (`desktop-next.yml`; [its own guide](apps/desktop-next/docs/CONTRIBUTING.md)):
+
+```sh
+cd apps/desktop-next && npm ci && npm run check
+```
+
 The tests use [cargo-nextest](https://nexte.st). `cargo test --locked -p <package>` also works.
 [cargo-deny](https://github.com/EmbarkStudios/cargo-deny) checks dependencies against `deny.toml`.
 Pull requests run the same checks, so keep them green.

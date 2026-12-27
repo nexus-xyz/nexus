@@ -22,10 +22,19 @@ pub struct Manifest {
     /// this build cannot read is left out: the full package still installs.
     #[serde(default, deserialize_with = "readable")]
     pub thin: BTreeMap<String, Thin>,
+    /// Each platform's app that comes after this one, under the same key as `platforms`: a version of its own, and the
+    /// system it needs. Only an install that already has `version` looks here, so everybody first gets a build that
+    /// knows the rule ([`opens_on`]). Older builds ignore it and stay at `version`.
+    #[serde(default, deserialize_with = "readable")]
+    pub next: BTreeMap<String, Next>,
 }
 
-/// The thin entries this build can read.
-fn readable<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<BTreeMap<String, Thin>, D::Error> {
+/// The entries of `thin` or `next` this build can read.
+fn readable<'de, D, T>(deserializer: D) -> Result<BTreeMap<String, T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
     let entries = serde_json::Value::deserialize(deserializer)?;
     let entries = serde_json::from_value::<BTreeMap<String, serde_json::Value>>(entries).unwrap_or_default();
     Ok(entries
@@ -43,6 +52,18 @@ pub struct Thin {
     #[serde(default)]
     pub size: Option<u64>,
     pub cef: String,
+}
+
+/// The app that comes after this one, for one platform.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Next {
+    pub version: String,
+    pub url: String,
+    pub signature: String,
+    /// The oldest system it opens on: a version of macOS or Windows, or of glibc on Linux, such as `13.0`. An entry
+    /// without it is taken nowhere.
+    #[serde(default, rename = "minimumSystem")]
+    pub minimum_system: Option<String>,
 }
 
 /// One platform's update file and its signature (`<file>.sig`).
@@ -89,6 +110,24 @@ impl Manifest {
         let installed = installed?;
         self.thin.get(target).filter(|thin| thin.cef == installed)
     }
+}
+
+/// Whether an app that needs the system version `minimum` opens on `system`: `13`, `13.0` and `13.0.0` are the same.
+/// Three numbers count. Windows can add a fourth (`10.0.22631.4460`), which is ignored in `system`. False when either
+/// is anything else: nobody gets an app that may not open.
+pub fn opens_on(minimum: &str, system: &str) -> bool {
+    fn numbers(version: &str) -> Option<[u32; 3]> {
+        let mut numbers = [0; 3];
+        for (at, part) in version.trim().split('.').enumerate() {
+            *numbers.get_mut(at)? = part.parse().ok()?;
+        }
+        Some(numbers)
+    }
+    let system = match system.trim().splitn(4, '.').collect::<Vec<_>>()[..] {
+        [major, minor, patch, _] => format!("{major}.{minor}.{patch}"),
+        _ => system.to_string(),
+    };
+    matches!((numbers(minimum), numbers(&system)), (Some(minimum), Some(system)) if minimum <= system)
 }
 
 /// This computer's update file as the app reads it: `<os>-<arch>-<format>`, the platform ([`target`]) and the package
@@ -210,6 +249,59 @@ mod tests {
                 .thin
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn the_next_app_is_read_beside_the_version_and_never_breaks_the_feed() {
+        let body = r#"{
+          "version": "0.15.4",
+          "platforms": {"darwin-aarch64-dmg": {"url": "https://x/a.dmg", "signature": "s"}},
+          "next": {
+            "darwin-aarch64-dmg": {"version": "0.16.0", "url": "https://x/b.dmg", "signature": "t", "minimumSystem": "13.0"},
+            "darwin-x86_64-dmg": {"version": "0.16.0"}
+          }
+        }"#;
+        let manifest = Manifest::parse(body).expect("manifest");
+        assert_eq!(manifest.version, "0.15.4");
+        let next = &manifest.next["darwin-aarch64-dmg"];
+        assert_eq!(
+            (next.version.as_str(), next.minimum_system.as_deref()),
+            ("0.16.0", Some("13.0"))
+        );
+        assert!(!manifest.next.contains_key("darwin-x86_64-dmg"));
+        for odd in ["5", "null", "[]", r#"{"a":1}"#] {
+            let manifest =
+                Manifest::parse(&format!(r#"{{"version":"1.0.0","next":{odd}}}"#)).expect("the feed still reads");
+            assert!(manifest.next.is_empty());
+        }
+    }
+
+    #[test]
+    fn an_app_opens_on_its_oldest_system_and_later() {
+        for (minimum, system) in [
+            ("13.0", "13"),
+            ("13", "13.0.1"),
+            ("13.0", "26.1"),
+            ("11.0", "15.7.2"),
+            ("10.0", "10.0.22631.4460"),
+            ("10.0.17763", "10.0.17763.1"),
+        ] {
+            assert!(opens_on(minimum, system), "{minimum} on {system}");
+        }
+        for (minimum, system) in [
+            ("13.0", "12.7.6"),
+            ("13.0", "9.9"),
+            ("13.1", "13"),
+            ("10.0.22631", "10.0.19045.9999"),
+            ("10.0", "6.3.9600.1"),
+            ("", "15.1"),
+            ("13.0", ""),
+            ("13.x", "15.1"),
+            ("13.0", "15.1 beta"),
+            ("1.2.3.4", "15.1"),
+        ] {
+            assert!(!opens_on(minimum, system), "{minimum} on {system}");
+        }
     }
 
     #[test]

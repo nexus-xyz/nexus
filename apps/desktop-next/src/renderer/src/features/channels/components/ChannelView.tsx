@@ -1,0 +1,237 @@
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { ExternalLink, Hash, MessageSquare, Search, Sparkles, Users, X } from 'lucide-react'
+import { useQuery } from '@tanstack/react-query'
+import type { BoardInfo, BoardRoom } from '@shared/rest/board'
+import { keyCaps } from '@/models/keys'
+import { navigate, replaceRoute } from '@/models/navigation'
+import { call } from '@/services/platform'
+import { useTitle } from '@/lib/useTitle'
+import { Avatar, Button, EmptyState, Icon, IconButton, Popover, PopoverContent, PopoverTrigger, Splitter, ViewBar } from '@/ui'
+import { left, read, rootsOf, useBoard, useDirectory, useMarks, useThread, useThreads } from '../board'
+import { discard, pendingIn, post, usePosts } from '../send'
+import { useThreadWidth, THREAD } from '../width'
+import { SearchMessages } from './Search'
+import { roomName } from '../text'
+import { useSlackHistory } from '../slack'
+import { Composer } from './Composer'
+import { ThreadSession } from './ThreadSession'
+import { Message } from './Message'
+import { PrivateAsk } from './PrivateAsk'
+import { Rows } from './Rows'
+
+/** A channel or a direct message, and the thread open beside it. */
+export function ChannelView({ channel, thread, message }: { channel: string; thread?: string; message?: string }) {
+  const info = useBoard()
+  if (info === undefined) return <Waiting />
+  if (info === null) {
+    return (
+      <>
+        <ViewBar />
+        <EmptyState page className="flex-1" icon={MessageSquare} title="No channels here" description="This organization has no channels, or you're not signed in to it." />
+      </>
+    )
+  }
+  return <Conversation key={channel} info={info} channel={channel} thread={thread} wanted={message} />
+}
+
+function Waiting() {
+  return (
+    <>
+      <ViewBar>
+        <h1 className="sr-only">Channel</h1>
+      </ViewBar>
+      <Rows />
+    </>
+  )
+}
+
+function Conversation({ info, channel, thread, wanted }: { info: BoardInfo; channel: string; thread?: string; wanted?: string }) {
+  const room = useDirectory().data?.rooms?.find((one) => one.path === channel)
+  const direct = channel.startsWith('dm/')
+  const title = direct ? (room ? roomName(room, info.me, info.people) : 'Direct message') : channel
+  const threads = useThreads(channel)
+  const unread = useMarks((marks) => marks.paths.includes(channel))
+  const inSlack = useSlackHistory().data?.[channel]
+  // Looking at it reads it.
+  useEffect(() => {
+    read(channel)
+    return left
+  }, [channel, unread])
+  useTitle(direct ? title : `#${title}`)
+  const roots = rootsOf(threads.data)
+  // One further back than what is here opens as a thread.
+  const away = wanted !== undefined && !thread && !!roots && !roots.some(({ message }) => message.id === wanted)
+  useEffect(() => {
+    if (away) replaceRoute('channel', { channel, thread: wanted, message: wanted })
+  }, [away, channel, wanted])
+  // The same one each time, or every message draws again.
+  const reply = useCallback((id: string) => navigate('channel', { channel, thread: id }), [channel])
+  const [searching, setSearching] = useState(false)
+  // Never beside a direct message or a private group.
+  const agent = useQuery({ queryKey: ['private-ask'], queryFn: () => call('privateAsk.available'), staleTime: 300_000 }).data && !direct && !room
+  const [asking, setAsking] = useState(false)
+  useEffect(() => {
+    const press = (event: KeyboardEvent) => {
+      const key = event.key.toLowerCase()
+      if (!(event.metaKey || event.ctrlKey) || event.shiftKey || event.altKey || (key !== 'f' && !(key === 'j' && agent))) return
+      event.preventDefault()
+      if (key === 'f') setSearching(true)
+      else setAsking((now) => !now)
+    }
+    window.addEventListener('keydown', press)
+    return () => window.removeEventListener('keydown', press)
+  }, [agent])
+  return (
+    <>
+      <ViewBar border>
+        <Icon icon={direct ? Users : Hash} className="text-icon" />
+        <h1 className="min-w-0 flex-1 truncate text-base font-semibold">{title}</h1>
+        <IconButton icon={Search} label="Search messages" shortcut={keyCaps('Mod+F')} size="sm" className="no-drag" onClick={() => setSearching(true)} />
+        {room?.synced && <span className="shrink-0 text-xs text-faint">Direct message synced with Slack</span>}
+        {inSlack && <IconButton icon={ExternalLink} label="Open history in Slack" size="sm" className="no-drag" onClick={() => void call('app.openExternal', { url: inSlack })} />}
+        {agent && <IconButton icon={Sparkles} label="Ask Nexus privately" shortcut={keyCaps('Mod+J')} size="sm" className="no-drag" aria-pressed={asking} onClick={() => setAsking(!asking)} />}
+        <Members info={info} room={room} writers={(roots ?? []).map(({ message, last }) => (last ?? message).actor)} />
+      </ViewBar>
+      <div className="@container relative flex min-h-0 flex-1">
+        <div className="flex min-w-0 flex-1 flex-col">
+          {threads.isPending ? (
+            <Rows />
+          ) : threads.isError && !roots ? (
+            <EmptyState className="flex-1" title="Couldn't load the messages" description={threads.error.message} action={<Button onClick={() => void threads.refetch()}>Try again</Button>} />
+          ) : (
+            <Log channel={channel} count={roots!.length} to={wanted && (thread ?? wanted)}>
+              {threads.hasNextPage && (
+                <Button size="sm" variant="ghost" className="self-center text-muted-foreground" disabled={threads.isFetchingNextPage} onClick={() => void threads.fetchNextPage()}>
+                  {threads.isFetchingNextPage ? 'Loading…' : threads.isFetchNextPageError ? "Couldn't load. Try again" : 'Open earlier messages'}
+                </Button>
+              )}
+              {roots!.length === 0 && <EmptyState icon={MessageSquare} title="No messages yet" description="Write the first one." />}
+              {roots!.map(({ message, replies }) => (
+                <Message key={message.id} message={message} info={info} replies={replies} onReply={reply} wanted={message.id === wanted} />
+              ))}
+            </Log>
+          )}
+          <Composer channel={channel} people={info.people} placeholder={direct ? `Message ${title}` : `Message #${title}`} />
+        </div>
+        {asking && agent ? <PrivateAsk key={thread ?? ''} info={info} channel={channel} thread={thread} close={() => setAsking(false)} /> : thread && <Thread info={info} channel={channel} id={thread} wanted={wanted} />}
+      </div>
+      {searching && <SearchMessages info={info} close={() => setSearching(false)} />}
+    </>
+  )
+}
+
+/** The messages, newest at the foot. It stays there as more come, unless the person scrolled up. `to`: the message to go to, once. */
+function Log({ channel, re, count, to, children }: { channel: string; re?: string; count: number; to?: string; children: ReactNode }) {
+  const box = useRef<HTMLDivElement>(null)
+  const atFoot = useRef(true)
+  const pending = pendingIn(usePosts(), channel, re)
+  const fromFoot = useRef(0)
+  useLayoutEffect(() => {
+    const log = box.current!
+    log.scrollTop = atFoot.current ? log.scrollHeight : log.scrollHeight - fromFoot.current
+    fromFoot.current = log.scrollHeight - log.scrollTop
+  }, [count, pending.length])
+  const went = useRef<string>(undefined)
+  useLayoutEffect(() => {
+    if (went.current === to) return
+    const log = box.current!
+    const message = to && log.querySelector(`[data-message="${CSS.escape(to)}"]`)
+    if (to && !message) return
+    went.current = to
+    if (!message) return
+    message.scrollIntoView({ block: 'center' })
+    atFoot.current = false
+    fromFoot.current = log.scrollHeight - log.scrollTop
+  }, [to, count])
+  return (
+    <div
+      ref={box}
+      role="log"
+      aria-label={re ? 'Replies' : 'Messages'}
+      className="scroll-y flex min-h-0 flex-1 flex-col"
+      onScroll={(e) => {
+        const { scrollTop, scrollHeight, clientHeight } = e.currentTarget
+        atFoot.current = scrollHeight - scrollTop - clientHeight < 40
+        fromFoot.current = scrollHeight - scrollTop
+      }}
+    >
+      <div className="mx-auto mt-auto flex w-full max-w-lane flex-col gap-1 px-4 py-3">
+        {children}
+        {pending.map((one) => (
+          <div key={one.key} className="flex flex-col gap-1 rounded-md px-2 py-1.5 pl-12">
+            <p className="selectable text-base whitespace-pre-wrap opacity-60">{one.text}</p>
+            {one.failed ? (
+              <div role="alert" className="flex items-center gap-2 text-xs text-destructive">
+                Not sent. {one.failed}
+                <Button size="sm" variant="ghost" onClick={() => void post(one)}>
+                  Retry
+                </Button>
+                <Button size="sm" variant="ghost" onClick={() => discard(one.key)}>
+                  Discard
+                </Button>
+              </div>
+            ) : (
+              <span className="text-xs text-faint">Sending…</span>
+            )}
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+function Thread({ info, channel, id, wanted }: { info: BoardInfo; channel: string; id: string; wanted?: string }) {
+  const { data, isPending, isError, error, refetch } = useThread(id)
+  const [width, setWidth] = useThreadWidth()
+  return (
+    <aside aria-label="Thread" style={{ '--thread': `${width}px` } as React.CSSProperties} className="animate-arrive absolute inset-0 z-10 flex flex-col border-l border-border bg-cover @3xl:relative @3xl:bg-transparent @3xl:w-(--thread) @3xl:shrink-0">
+      <Splitter side="right" value={width} min={THREAD.min} max={THREAD.max} onChange={setWidth} onReset={() => setWidth(THREAD.usual)} className="absolute inset-y-0 -left-0.5 z-10 hidden @3xl:block" />
+      <div className="flex h-10 shrink-0 items-center gap-2 border-b border-border pr-2 pl-4">
+        <h2 className="flex-1 text-sm font-semibold">Thread</h2>
+        <IconButton icon={X} label="Close thread" size="sm" onClick={() => navigate('channel', { channel })} />
+      </div>
+      {data && <ThreadSession channel={channel} root={data.message.id} />}
+      {isPending ? (
+        <Rows />
+      ) : isError && !data ? (
+        <EmptyState className="flex-1" title="Couldn't load the thread" description={error.message} action={<Button onClick={() => void refetch()}>Try again</Button>} />
+      ) : (
+        <Log channel={channel} re={data!.message.id} count={data!.replies.length} to={wanted}>
+          <Message message={data!.message} info={info} wanted={data!.message.id === wanted} />
+          <div className="my-1 border-t border-border" />
+          {data!.replies.map((reply) => (
+            <Message key={reply.id} message={reply} info={info} wanted={reply.id === wanted} />
+          ))}
+        </Log>
+      )}
+      {data && <Composer channel={channel} re={data.message.id} people={info.people} placeholder="Reply" />}
+    </aside>
+  )
+}
+
+/** Who reads a direct message, else who wrote here lately. */
+function Members({ info, room, writers }: { info: BoardInfo; room?: BoardRoom; writers: readonly string[] }) {
+  const recent = [...new Set(writers.toReversed())]
+  const shown = room ? info.people.filter((person) => room.members.includes(person.actor.replace('nexus:user:', ''))) : recent.flatMap((actor) => info.people.find((person) => person.actor === actor) ?? [])
+  return (
+    <Popover>
+      <PopoverTrigger asChild>
+        <Button size="sm" variant="ghost" icon={Users} aria-label={`${room ? 'Members' : 'Recent writers'}, ${shown.length}`} className="no-drag">
+          {shown.length}
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent align="end">
+        <h2 className="mb-2 text-xs font-medium text-faint">{room ? 'In this conversation' : 'Wrote here recently'}</h2>
+        <ul className="scroll-y flex max-h-64 flex-col gap-1.5">
+          {shown.map((person) => (
+            <li key={person.actor} className="flex items-center gap-2">
+              <Avatar name={person.name} size={20} />
+              <span className="min-w-0 flex-1 truncate">{person.name}</span>
+              <span className="text-xs text-faint">{person.actor === info.me ? 'You' : `@${person.handle}`}</span>
+            </li>
+          ))}
+        </ul>
+      </PopoverContent>
+    </Popover>
+  )
+}

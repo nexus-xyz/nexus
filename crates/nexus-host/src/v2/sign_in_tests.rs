@@ -114,10 +114,48 @@ async fn only_an_app_on_the_computer_says_that_the_person_picked_a_folder() {
 }
 
 /// The service of a computer that can keep its sign-in, and the store.
+/// An engine's sealed store in `folder`, with a file that never opens.
+pub(super) fn broken_store(folder: &std::path::Path) -> Vault {
+    use nexus_desktop_core::engine_vault::{EngineVault, FILE, OldStore};
+    use nexus_desktop_core::sealed_vault::{Old, Seal};
+
+    struct Plain;
+    impl Seal for Plain {
+        fn seal(&self, plain: &[u8]) -> Result<Vec<u8>, String> {
+            Ok(plain.to_vec())
+        }
+        fn open(&self, sealed: &[u8]) -> Result<Vec<u8>, String> {
+            Ok(sealed.to_vec())
+        }
+    }
+    struct Empty;
+    impl Old for Empty {
+        fn read(&self, _: &str) -> Result<Option<String>, String> {
+            Ok(None)
+        }
+        fn delete(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+    }
+    impl OldStore for Empty {
+        fn accounts(&self) -> Result<Vec<String>, String> {
+            Ok(Vec::new())
+        }
+    }
+    let file = folder.join(FILE);
+    std::fs::write(&file, "damaged").expect("write");
+    let vault = EngineVault::open(file, Box::new(Plain), Box::new(Empty));
+    Vault::Engine(Arc::new(vault.expect("the engine starts")))
+}
+
 fn keeps() -> (Arc<Server>, Arc<KeptSignIn>, tempfile::TempDir) {
+    keeps_in(|_| Vault::Memory(Default::default()))
+}
+
+fn keeps_in(store: impl FnOnce(&std::path::Path) -> Vault) -> (Arc<Server>, Arc<KeptSignIn>, tempfile::TempDir) {
     let server = Arc::new(local_service(true));
     let data = tempfile::tempdir().expect("a folder");
-    let store = Vault::Memory(Default::default());
+    let store = store(data.path());
     let gateway = "https://gateway.invalid".to_owned();
     let settings = data.path().join("settings.json");
     let kept = Arc::new(KeptSignIn::new(store, data.path(), &settings, gateway.clone()));
@@ -156,6 +194,20 @@ async fn an_app_asks_the_engine_to_keep_the_sign_in_and_signs_it_out() {
     // An app can sign it in again.
     assert_eq!(app.answer(sign_in("nxc_second", "acme")).await, Ok(Default::default()));
     assert!(!kept.is_kept() && host.client().is_some());
+}
+
+#[tokio::test]
+async fn a_store_that_does_not_open_keeps_no_sign_in_until_a_new_one_starts() {
+    let mut broken = None;
+    let (server, kept, _data) = keeps_in(|folder| broken.insert(broken_store(folder)).clone());
+    let host = server.local.clone().expect("the service");
+    let app = client(&server, Peer::Local);
+    let answer = app.answer(kept_sign_in("nxc_first")).await.expect("signed in");
+    assert_eq!(answer["storeErrorCode"], "store_unreadable", "{answer:?}");
+    assert!(host.client().is_some() && kept.saved().is_none());
+    broken.expect("the store").start_fresh().expect("the person's yes");
+    assert_eq!(app.answer(kept_sign_in("nxc_first")).await, Ok(Default::default()));
+    assert_eq!(kept.saved().expect("the sign-in").token.as_str(), "nxc_first");
 }
 
 #[tokio::test]
@@ -350,5 +402,81 @@ async fn each_person_sees_their_own_sessions() {
     workbench.name_sign_in("ada_2", "Ada").expect("named");
     assert_eq!(list().await, (vec!["adas".into()], false));
     assert!(ask("getSession", there).await.is_ok());
+    watching.abort();
+}
+
+/// The same for their schedules, with a watch that stays open.
+#[tokio::test(start_paused = true)]
+async fn each_person_sees_their_own_schedules() {
+    let server = Arc::new(local_service(true));
+    let features = super::server_hello(&server, Limits::default()).features;
+    assert!(features.contains(&Feature::SchedulesByPerson));
+    let workbench = server.api.workbench().clone();
+    let app = Arc::new(client(&server, Peer::Local));
+    let ask = async |name: &str, args: Value| {
+        let call = serde_json::from_value(json!({"id": 1, "call": name, "args": args})).expect("a call");
+        let changes = ops::find(name).expect("in the table").info.changes_state;
+        let answer = if changes {
+            app.command(call).await
+        } else {
+            app.answer(call).await
+        };
+        answer
+            .map(|answer| json!(answer))
+            .map_err(|error| error.code.to_string())
+    };
+    // How many, and whether the host says that it does not know whose they are.
+    let seen = |answer: &Value| {
+        let count = answer["schedules"].as_array().map_or(0, Vec::len);
+        (count, answer["personUnknown"] == true)
+    };
+    let list = async || seen(&ask("listSchedules", json!({})).await.expect("a list"));
+
+    assert_eq!(app.answer(sign_in("ada_1", "acme")).await, Ok(Default::default()));
+    assert_eq!(list().await, (0, true));
+    let folder = tempfile::tempdir().expect("a folder");
+    let project = workbench.add_project(folder.path()).expect("a project").id;
+    let input = serde_json::from_value(json!({
+        "projectId": project, "title": "Triage", "prompt": "Triage", "agent": "claude", "model": null,
+        "permissionMode": "plan", "effort": null, "via": "nexus", "worktree": false, "when": {"kind": "manual"},
+        "enabled": true, "maxRunsPerDay": null, "catchUp": true
+    }))
+    .expect("an input");
+    let id = workbench.save_schedule(None, input, None).expect("saved").schedule.id;
+    assert_eq!(list().await, (1, true), "this sign-in made it");
+    workbench.name_sign_in("ada_1", "Ada").expect("named");
+    assert_eq!(list().await, (1, false));
+
+    let (outbox, mut frames) = tokio::sync::mpsc::channel(8);
+    let watch = serde_json::from_value(json!({"id": 1, "call": "watchSchedules", "args": {}})).expect("a call");
+    let watching = nexus_task::spawn(super::watch::run(app.clone(), watch, 1, outbox));
+    let mut pushed = async || {
+        let frame = json!(frames.recv().await.expect("a frame").frame);
+        let (count, unknown) = seen(&frame["payload"]);
+        (count, frame["payload"]["removed"].clone(), unknown)
+    };
+    pushed().await; // The answer.
+    assert_eq!(pushed().await, (1, json!([]), false));
+
+    assert_eq!(app.answer(sign_in("bea_1", "acme")).await, Ok(Default::default()));
+    assert_eq!(pushed().await, (0, json!([id]), true));
+    let there = json!({"schedule": id});
+    assert_eq!(ask("getSchedule", there.clone()).await, Err("engine_signed_out".into()));
+    workbench.name_sign_in("bea_1", "Bea").expect("named");
+    assert_eq!(pushed().await, (0, json!([]), false));
+    let never = json!({"schedule": "s_never"});
+    let refused = ask("getSchedule", never).await;
+    assert!(refused.is_err());
+    assert_eq!(ask("getSchedule", there.clone()).await, refused);
+    for call in ["runSchedule", "deleteSchedule"] {
+        let args = |id: &str| json!({"schedule": id, "idempotencyKey": format!("{call}-{id}")});
+        assert_eq!(ask(call, args(&id)).await, ask(call, args("s_never")).await, "{call}");
+    }
+
+    // Another sign-in of Ada's.
+    assert_eq!(app.answer(sign_in("ada_2", "acme")).await, Ok(Default::default()));
+    workbench.name_sign_in("ada_2", "Ada").expect("named");
+    assert_eq!(list().await, (1, false));
+    assert!(ask("getSchedule", there).await.is_ok());
     watching.abort();
 }

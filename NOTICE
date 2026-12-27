@@ -73,6 +73,8 @@ Rich-text renderer bundle (apps/desktop/rich-text/assets/renderer.js, renderer.c
   elkjs 0.9.3 is under the Eclipse Public License 2.0. Its source is at https://github.com/kieler/elkjs.
   khroma 2.1.0 declares no license field; its license file (MIT) is included in the package list.
 
+The Electron desktop app (apps/desktop-next) has its own list: apps/desktop-next/NOTICE.
+
 Other companies' marks (apps/desktop/assets/connectors, apps/desktop/assets/marks)
   The app uses these logos to identify connectors, agents and model makers.
   Maker marks appear when the app talks to a model directly or lists it in the catalog.

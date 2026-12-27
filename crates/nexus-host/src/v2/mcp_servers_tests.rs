@@ -83,7 +83,11 @@ fn only_a_client_on_the_persons_own_computer_has_the_list() {
                 Arc::get_mut(&mut host.server).expect("no client yet").local = None;
             }
             assert!(!joins(&mut host, peer).await.contains(&json!("mcpServers")));
-            for (name, args) in [("listMcpServers", json!({})), ("changeMcpServer", add("db", "k-1"))] {
+            for (name, args) in [
+                ("listMcpServers", json!({})),
+                ("changeMcpServer", add("db", "k-1")),
+                ("startFreshStore", json!({})),
+            ] {
                 let refused = call(&mut host, name, args).await;
                 assert_eq!(refused["error"]["code"], "unknown_call", "{name} {peer:?}: {refused}");
             }
@@ -153,5 +157,51 @@ fn credentials_that_do_not_read_stay_as_they_are() {
         vault.delete(VAULT_ACCOUNT).expect("repaired");
         let added = call(&mut host, "changeMcpServer", add("db", "k-1")).await;
         assert_eq!(added["ok"]["servers"][0]["name"], "db", "{added}");
+    });
+}
+
+/// Nothing is saved, and nothing is replaced, until the person starts a new store.
+#[test]
+fn a_store_that_does_not_open_says_so_until_the_person_starts_a_new_one() {
+    on_a_still_clock(async {
+        let mut host = service(&[]).await;
+        let folder = tempfile::tempdir().expect("a folder");
+        let vault = super::sign_in_tests::broken_store(folder.path());
+        let file = host.settings_file();
+        let own = crate::own_mcp::OwnServers::new(file.clone(), vault.clone());
+        host.server.local.as_ref().expect("the service").set_own_servers(own);
+        assert!(joins(&mut host, Peer::Local).await.contains(&json!("freshStore")));
+
+        let list = call(&mut host, "listMcpServers", json!({})).await;
+        assert_eq!(list["ok"]["servers"], json!([]), "nothing here needs the store");
+        let refused = call(&mut host, "changeMcpServer", add("db", "k-1")).await;
+        assert_eq!(refused["error"]["code"], "store_unreadable", "{refused}");
+        assert!(!file.path.exists());
+        let saved = json!({"mcpServers": [{"name": "old", "command": "old", "secrets": ["KEY"]}]});
+        std::fs::write(&file.path, saved.to_string()).expect("saved");
+        let refused = call(&mut host, "listMcpServers", json!({})).await;
+        assert_eq!(refused["error"]["code"], "store_unreadable", "{refused}");
+
+        for _ in 0..2 {
+            let started = call(&mut host, "startFreshStore", json!({})).await;
+            assert_eq!(started["ok"], json!({}), "{started}");
+        }
+        // The same call with the same key runs now.
+        let added = call(&mut host, "changeMcpServer", add("db", "k-1")).await;
+        assert_eq!(
+            added["ok"]["servers"][1]["secrets"],
+            json!([{"name": "DB_KEY", "saved": true}]),
+            "{added}"
+        );
+        assert_eq!(
+            added["ok"]["servers"][0]["secrets"],
+            json!([{"name": "KEY", "saved": false}])
+        );
+        assert!(vault.get(VAULT_ACCOUNT).is_some_and(|values| values.contains(SECRET)));
+        assert_eq!(
+            std::fs::read_dir(folder.path()).expect("the folder").count(),
+            2,
+            "the old file is kept"
+        );
     });
 }

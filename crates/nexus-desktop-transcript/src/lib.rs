@@ -7,6 +7,7 @@
 
 pub mod agent_questions;
 pub mod answer_footer;
+pub mod app_action_row;
 pub mod attached_files;
 pub mod code_blocks;
 pub mod code_folds;

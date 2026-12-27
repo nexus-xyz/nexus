@@ -1,0 +1,98 @@
+# Does a released app update itself, and only to what is ours? Two throwaway versions with a certificate that is made
+# here, and a feed on the same computer: nothing real is signed, and nothing is published (apps/desktop-next/scripts/updates.mjs).
+name: desktop-next-updates
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/desktop-next-updates.yml
+      - .github/actions/desktop-next-made-up-certificates/**
+      - apps/desktop-next/electron-builder*
+      - apps/desktop-next/build/entitlements*
+      - apps/desktop-next/scripts/packed.mjs
+      - apps/desktop-next/scripts/sign-mac.cjs
+      - apps/desktop-next/scripts/updates.mjs
+      - apps/desktop-next/scripts/release/feed.mjs
+      - apps/desktop-next/scripts/trial/**
+      - apps/desktop-next/src/main/updates.ts
+      - apps/desktop-next/src/main/updateSource.ts
+      - apps/desktop-next/src/main/quit.ts
+      - apps/desktop-next/src/host/engineProgram.ts
+      - apps/desktop-next/package-lock.json
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: desktop-next-updates-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  engine:
+    uses: ./.github/workflows/desktop-next-engine.yml
+    with:
+      systems: linux-x64 windows-x64 mac-arm64
+
+  update:
+    needs: engine
+    if: ${{ !cancelled() && needs.engine.result == 'success' }}
+    name: update (${{ matrix.system }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: linux-x64, runner: ubuntu-latest }
+          - { system: windows-x64, runner: windows-latest }
+          - { system: mac-arm64, runner: macos-latest }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: apps/desktop-next
+    env:
+      NEXUS_PUBLISHER: Nexus trial
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: apps/desktop-next/resources/bin
+          key: desktop-next-engine-${{ matrix.system }}-${{ needs.engine.outputs.commit }}
+          fail-on-cache-miss: true
+      - uses: ./.github/actions/desktop-next-set-up
+      - run: npm run build
+
+      - uses: ./.github/actions/desktop-next-made-up-certificates
+      - name: Two versions, and updates that no app may take
+        run: node scripts/trial/pack.mjs
+
+      - name: From the older to the newer (Linux, AppImage)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q && sudo apt-get install -yq xvfb fuse3
+          # Ubuntu lets no program make a sandbox of its own by default, and Electron's is one.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          xvfb-run -a node scripts/updates.mjs trial/older/*.AppImage trial/feeds
+      - name: Told, and nothing more (Linux, .deb)
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p "$RUNNER_TEMP/another home"
+          mv update.png appimage.png
+          env -u XDG_RUNTIME_DIR -u XDG_CONFIG_HOME -u XDG_DATA_HOME HOME="$RUNNER_TEMP/another home" xvfb-run -a node scripts/updates.mjs ./trial/older/*.deb trial/feeds
+      - name: From the older to the newer (Mac)
+        if: runner.os == 'macOS'
+        run: node scripts/updates.mjs 'trial/older/Nexus (Electron).app' trial/feeds
+      - name: From the older to the newer (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: node scripts/updates.mjs trial/older/*.exe trial/feeds
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: desktop-next-update-${{ matrix.system }}
+          path: apps/desktop-next/*.png
+          if-no-files-found: ignore
+          retention-days: 7

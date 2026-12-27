@@ -1,0 +1,33 @@
+import { expect, it } from 'vitest'
+import { GatewayError } from '../gateway'
+import type { Rest } from './api'
+import org from './org'
+import { lockOf } from './org/calls'
+
+const locks = (...personalLocks: unknown[]) => ({ personalLocks })
+const lockedBy = { userId: 'u_ana', name: ' Ana Souza ' }
+
+it('reads which personal setting an organization locked, and who did', () => {
+  expect(lockOf(locks({ setting: 'personalMemory', value: true, lockedBy }, { setting: 'localSessions', value: false, lockedBy }), 'localSessions')).toEqual({ by: 'Ana Souza', on: false })
+  expect(lockOf(locks({ setting: 'localSessions', lockedBy }), 'localSessions')).toEqual({ by: 'Ana Souza' })
+})
+it('knows no lock without a name, or from a server that sends none', () => {
+  for (const settings of [{}, null, { personalLocks: {} }, locks({ setting: 'localSessions', value: false }), locks({ setting: 'other', value: false, lockedBy })]) expect(lockOf(settings, 'localSessions')).toBeUndefined()
+})
+
+const install = (post: () => Promise<unknown>) => {
+  const sent: unknown[] = []
+  const rest = { post: (...all: unknown[]) => (sent.push(all), post()), get: async () => ({ configured: true, installUrl: 'https://github.example/old' }) }
+  return { sent, answer: org['org.installGithub']!(undefined, rest as unknown as Rest) }
+}
+
+it('starts one trip to GitHub that ends in the app', async () => {
+  const { sent, answer } = install(async () => ({ installUrl: 'https://github.example/new', connectsAccount: true }))
+  expect(await answer).toEqual({ url: 'https://github.example/new', connects: true })
+  expect(sent).toEqual([['/v1/github/installations/start', { return: 'app' }]])
+})
+
+it('takes the older link where Gateway has no such path, and any other refusal stays one', async () => {
+  for (const status of [404, 405]) expect(await install(() => Promise.reject(new GatewayError('no', status, null, null))).answer).toEqual({ url: 'https://github.example/old', connects: false })
+  await expect(install(() => Promise.reject(new GatewayError('Only owners and admins', 403, 'role_required', null))).answer).rejects.toThrow('Only owners and admins')
+})

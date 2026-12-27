@@ -15,16 +15,26 @@ pub(crate) fn test_live(protocol: impl Protocol + 'static) -> (Arc<Live>, mpsc::
     live_in(Box::new(protocol), "scope-a")
 }
 
+#[cfg(test)]
 pub(crate) fn live_in(
+    protocol: Box<dyn Protocol>,
+    scope: impl Into<SessionOwner>,
+) -> (Arc<Live>, mpsc::UnboundedReceiver<Input>) {
+    live_of(SessionAgent::Claude, protocol, scope)
+}
+
+/// A run of `agent`: what it can do is that agent's, as in a run that the workbench starts.
+pub(crate) fn live_of(
+    agent: SessionAgent,
     protocol: Box<dyn Protocol>,
     scope: impl Into<SessionOwner>,
 ) -> (Arc<Live>, mpsc::UnboundedReceiver<Input>) {
     let (tx, input) = mpsc::unbounded_channel();
     let (_, exited) = watch::channel(false);
-    let agent = SessionAgent::Claude;
     let live = Arc::new(Live {
         saved_provider: false,
         context_from_usage_update: protocol.context_from_usage_update(),
+        takes_a_steer: crate::session_commands::takes_a_steer(agent, protocol.as_ref()),
         idle_result_seq: None,
         started_mode: event::PermissionMode::Default,
         partial: Mutex::default(),

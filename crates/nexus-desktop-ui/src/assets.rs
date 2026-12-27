@@ -398,7 +398,7 @@ pub mod web_icons {
         MessageCircle, Monitor, Pencil, Pin, PinOff, Plug, RotateCcw, Rows3, Server, ShieldCheck, ShieldOff, SquarePen,
         Trash, Wallet, Wrench, X,
         // A Code session's transcript and dock.
-        ArrowUpRight, Circle, CircleDot, CirclePause, Image, ListChecks, SquareCheck,
+        AppWindow, ArrowUpRight, Circle, CircleDot, CirclePause, Image, ListChecks, SquareCheck,
         // Its side pane.
         FileDiff, Files, GitBranch,
         // A session put aside comes back.
