@@ -105,7 +105,7 @@ dependencies = [
  "futures-lite",
  "futures-util",
  "serde",
- "zbus 5.19.0",
+ "zbus 5.19.0+nexus.1",
 ]
 
 [[package]]
@@ -718,7 +718,7 @@ dependencies = [
  "enumflags2",
  "serde",
  "static_assertions",
- "zbus 5.19.0",
+ "zbus 5.19.0+nexus.1",
  "zbus-lockstep",
  "zbus-lockstep-macros",
  "zbus_names",
@@ -733,7 +733,7 @@ checksum = "2230e48787ed3eb4088996eab66a32ca20c0b67bbd4fd6cdfe79f04f1f04c9fc"
 dependencies = [
  "atspi-common",
  "serde",
- "zbus 5.19.0",
+ "zbus 5.19.0+nexus.1",
 ]
 
 [[package]]
@@ -5261,7 +5261,7 @@ dependencies = [
  "objc2-io-kit",
  "thiserror 2.0.21",
  "windows 0.62.2",
- "zbus 5.19.0",
+ "zbus 5.19.0+nexus.1",
 ]
 
 [[package]]
@@ -6230,6 +6230,7 @@ dependencies = [
  "nexus-task",
  "nexus-workbench",
  "rusqlite",
+ "rustix",
  "security-framework",
  "serde",
  "serde_json",
@@ -13415,9 +13416,7 @@ dependencies = [
 
 [[package]]
 name = "zbus"
-version = "5.19.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5db4be7c075cb421e4b7ee645541604239bd243ba7c357511f4ff3a74b555907"
+version = "5.19.0+nexus.1"
 dependencies = [
  "async-broadcast",
  "async-executor",

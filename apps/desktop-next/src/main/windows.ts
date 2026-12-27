@@ -192,6 +192,22 @@ export function unsaved(contents: WebContents, count: number, kept: boolean) {
   const entry = entryOf(contents)
   if (entry) Object.assign(entry, { unsaved: count, kept })
 }
+/** How long a page gets to hold its messages. Its own wait for them is shorter. */
+const HOLD_IN = 2_000
+const holding = new Map<WebContents, () => void>()
+export const held = (contents: WebContents) => holding.get(contents)?.()
+/** Before this computer's agents are stopped: no page sends them a message after it. */
+export async function holdMessages() {
+  await Promise.all(
+    order.filter(({ ready, win }) => ready && !win.isDestroyed()).map(({ win }) => new Promise<void>((resolve) => {
+      holding.set(win.webContents, resolve)
+      setTimeout(resolve, HOLD_IN)
+      send(win, 'app.desktop.stopping', undefined)
+    })),
+  )
+  holding.clear()
+}
+
 /** Over all windows. */
 export const unsavedNow = () => ({ count: order.reduce((sum, one) => sum + one.unsaved, 0), kept: order.every((one) => !one.unsaved || one.kept) })
 

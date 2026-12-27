@@ -1,4 +1,4 @@
-import { part, Refused, type Routes } from '../routes'
+import { part, Refused, type Request, type Routes } from '../routes'
 
 // As Gateway answers: `{ orgs }`, unordered, with the person's own space among them.
 const ORGS = [
@@ -11,16 +11,33 @@ type World = Parameters<Routes[string]>[0]['world']
 export const orgs = (world: World) => part(world, 'orgs', () => ORGS)
 export const here = (world: World) => part(world, 'org', () => ({ id: orgs(world)[0]!.id }))
 
+export interface Person {
+  id: string
+  name: string
+  email: string
+}
+export const SAM: Person = { id: 'u_sam', name: 'Sam Example', email: 'sam@example.com' }
+/** Who signs in next, whose each token is, and whether Gateway says so. A script changes it (`fake.world`). */
+export const people = (world: World) => part(world, 'people', () => ({ next: SAM, of: {} as Record<string, Person>, unknown: false }))
+const personOf = ({ world, headers }: Pick<Request, 'world' | 'headers'>) => people(world).of[String(headers.authorization).replace('Bearer ', '')] ?? SAM
+
 export default {
-  'GET /v1/tenants/me': ({ world }) => {
+  'GET /v1/auth/whoami': (request) => {
+    if (people(request.world).unknown) throw new Refused(503, 'unavailable', 'Nexus could not be reached.')
+    const { id, name } = personOf(request)
+    return { kind: 'person', userId: id, user: { id, name }, tenant: { id: 'org_acme', slug: 'acme', name: 'Acme' } }
+  },
+  'GET /v1/tenants/me': (request) => {
+    const { world } = request
+    const user = personOf(request)
     if (world.signedIn === false) throw new Refused(401, 'unauthorized', 'Sign in first.')
     // A world may have no organization at all.
-    if (orgs(world).length === 0) return { user: { id: 'u_sam', name: 'Sam Example', email: 'sam@example.com' } }
+    if (orgs(world).length === 0) return { user }
     const org = orgs(world).find(({ id }) => id === here(world).id)!
     const member = org.role === 'member'
     return {
       tenant: org,
-      user: { id: 'u_sam', name: 'Sam Example', email: 'sam@example.com' },
+      user,
       role: org.role,
       permissions: member ? ['connections.manage_own'] : ['org.billing', 'org.settings', 'org.transfer', 'spend.read_all', 'referrals.read', 'provider_keys.manage', 'repositories.manage', 'policy.manage', 'members.manage', 'members.invite', 'teams.manage', 'chat_apps.manage', 'connections.manage_own', 'skills.promote', 'skills.approve_org', 'audit.export', 'artifacts.manage_all'],
       features: part(world, 'features', () => ({ bots: true })),

@@ -12,6 +12,8 @@ interface Schedules {
   on?: boolean
   list: readonly Schedule[]
   loaded: boolean
+  /** The engine does not know yet whose sign-in it has, so schedules can be missing. Each push says it anew. */
+  unsure?: boolean
   /** The engine refused or ended the watch: nothing more comes until the person asks again. */
   failed?: string
 }
@@ -30,7 +32,7 @@ let stop: (() => void) | undefined
 function begin() {
   if (watch || !useSchedules.getState().on) return
   watch = core('local').watchSchedules((item) => {
-    if (item.kind === 'push') useSchedules.setState(({ list }) => ({ list: changed(list, item.push), loaded: true, failed: undefined }))
+    if (item.kind === 'push') useSchedules.setState(({ list }) => ({ list: changed(list, item.push), loaded: true, unsure: !!item.push.personUnknown, failed: undefined }))
     if (item.kind !== 'ended') return
     watch = undefined
     useSchedules.setState({ failed: 'The background service on this computer stopped sending them.' })

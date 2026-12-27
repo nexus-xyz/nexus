@@ -5,14 +5,25 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { gunzipSync } from 'node:zlib'
 import type { Page } from 'playwright-core'
+import WebSocket from 'ws'
 import { openPanel } from './panel'
 import { answerDialogs, call, type Checks, desk, killAndReopen, pause, said, secondLaunch, until, windows } from './lab'
 import { hashOf } from '../hash'
+import { Client } from '../../src/shared/nexus-kit/protocol/client'
 
 const names = (page: Parameters<typeof call>[0]) => page.getByRole('navigation', { name: 'Sessions' })
 /** Playwright lets go of the process when it ends, so take it before. */
 const gone = (process: ChildProcess, ms?: number) => until(() => assert.equal(process.exitCode, 0), ms)
 const logged = (home: string) => readFile(join(home, 'electron', 'logs', 'desktop.log'), 'utf8')
+/** Looks at this computer's engine itself, after the app ended. */
+const engineOf = (base: string) =>
+  new Client({ client: { name: 'after', version: '0' } }, {
+    open(events) {
+      const socket = new WebSocket(`${base.replace('http', 'ws')}/engine`)
+      socket.on('open', () => events.open()).on('message', (data) => events.text(String(data))).on('close', () => events.closed()).on('error', () => {})
+      return { send: (text) => socket.send(text), close: () => socket.close() }
+    },
+  })
 /** What went to Nexus about errors. */
 const reports = async (base: string) => (await (await fetch(`${base}/test/reports`)).json()) as { kind: string }[]
 /** The switch for crashes in Settings, Privacy. The one for other errors is off until it is turned on here. */
@@ -241,12 +252,13 @@ export const life: Checks = {
     await gone(process)
   },
 
-  '"Stop them and quit": the windows go at once, the agents stop behind them, and the words typed last are kept': async ({ app, page, home }) => {
+  '"Stop them and quit": the windows go at once, the agents stop behind them, and the words typed last are kept': async ({ app, page, home, fake, base }) => {
     await call(page, 'app.desktop.setPrefs', { keepAgents: false })
     const box = page.locator('main textarea:not([inert] *)')
     await box.fill('stream a lot')
     await box.press('Enter')
     await page.getByRole('heading', { name: 'Part 1', exact: true }).waitFor()
+    const session = /^#?\/session\/([^/?]+)/.exec(await hashOf(page))![1]!
     await openPanel(app)
     await answerDialogs(app, 1)
     // When the question is answered, when each window goes, and when the app would end.
@@ -274,10 +286,20 @@ export const life: Checks = {
       return at
     }, 15_000)
     assert.ok(hidden >= answered && hidden - answered < 500, `the windows went ${hidden - answered} ms after the answer`)
-    assert.ok(left - hidden > 500, 'nothing was stopped behind them')
     await app.evaluate(() => void setImmediate((globalThis as unknown as { letGo(): void }).letGo))
     await gone(process)
     assert.doesNotMatch(await logged(home), /quit: (not closed|the agents were not stopped)/)
+    // The engine answered the Stop after the windows were gone and before the app ended, and the turn is over there.
+    const { stops } = await fake.agent(base)
+    const stopped = stops.find((one) => one.session === session)
+    assert.ok(stopped, 'nothing was stopped behind them')
+    assert.ok(hidden <= stopped.at && stopped.at <= left, `the windows went at ${hidden - answered}, the Stop was answered at ${stopped.at - answered} and the app ended at ${left - answered} ms`)
+    const engine = engineOf(base)
+    const { events } = await engine.call('listSessionEvents', { session, after: 0, limit: 500 })
+    const { rows } = await engine.call('listSessions', {})
+    engine.close()
+    assert.equal((events.findLast(({ event }) => event.kind === 'turnEnd')?.event as { status?: string } | undefined)?.status, 'interrupted')
+    assert.equal(rows.find(({ id }) => id === session)?.busy, false, 'the engine still says that it works')
     const store = join(home, 'electron', 'Local Storage', 'leveldb')
     const kept = await Promise.all((await readdir(store)).map((name) => readFile(join(store, name))))
     assert.ok(kept.some((bytes) => bytes.includes('typed at the very end') || bytes.includes(Buffer.from('typed at the very end', 'utf16le'))), 'the words are lost')

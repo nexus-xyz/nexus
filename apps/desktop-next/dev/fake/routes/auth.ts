@@ -1,4 +1,5 @@
 import { part, Refused, type Routes } from '../routes'
+import { people } from './account'
 
 // The device sign-in: the person's yes comes after a few questions of the app.
 
@@ -28,7 +29,12 @@ export default {
     if (state.deny) throw new Refused(400, 'access_denied', 'the login was denied')
     if (--state.polls > 0) throw new Refused(400, 'authorization_pending', 'Not yet.')
     world.signedIn = true
-    return { access_token: 'fake-token-of-the-person', tenant: 'org_acme', user: { name: 'Sam Example', email: 'sam@example.com' } }
+    const { next, of } = people(world)
+    // Each sign-in has its own token: an engine keeps whose a token is.
+    const count = Object.keys(of).length
+    const token = `fake-token-of-the-person${count ? `-${count + 1}` : ''}`
+    of[token] = next
+    return { access_token: token, tenant: 'org_acme', user: { name: next.name, email: next.email } }
   },
   'POST /v1/auth/logout': ({ world }) => {
     world.signedIn = false
