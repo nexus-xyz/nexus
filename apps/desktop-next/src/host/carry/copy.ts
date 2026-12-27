@@ -3,7 +3,7 @@ import { accessSync, chmodSync, closeSync, constants, copyFileSync, existsSync, 
 import { join } from 'node:path'
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite'
 import { pathToFileURL } from 'node:url'
-import { bringCustom, bringSchedules, bringWaiting, type Beside } from './rest'
+import { bringCustom, bringSchedules, bringWaiting, nameSchedules, type Beside } from './rest'
 
 // Brings the sessions and projects of the installed Nexus app (GPUI) into this app's own store. The other app's store is
 // opened for reading only, also while that app runs, and none of its files is ever written.
@@ -18,7 +18,7 @@ import { bringCustom, bringSchedules, bringWaiting, type Beside } from './rest'
 const STORE = 'workbench.sqlite3'
 /**
  * The layout of the store that this knows (crates/nexus-workbench/src/store/layout.rs). Layout 3 names the person of a
- * schedule, and no schedule comes over.
+ * schedule (./rest.ts, `nameSchedules`).
  */
 const LAYOUT = 3
 
@@ -199,6 +199,7 @@ class Copy {
       }
     }
     this.#whose()
+    if (this.whole) nameSchedules(this.#beside)
     return this.so
   }
 
@@ -254,7 +255,10 @@ class Copy {
     if (!this.#has('session_people', 'thread_id', 'person', 'sign_in')) return
     const made = this.db.prepare("select sql from old.sqlite_master where tbl_name = 'session_people' and sql is not null order by type = 'index'").all() as { sql: string }[]
     for (const { sql } of made) this.db.exec(sql)
-    this.db.exec('create table main.store_layout (id integer primary key check (id = 1), min_writer integer not null); insert into main.store_layout (id, min_writer) values (1, 1); pragma main.user_version = 2')
+    // Layout 3 is the same for schedules. Without it the engine makes the table, and names whose they are.
+    const three = this.#has('schedule_people', 'schedule_id', 'person', 'sign_in')
+    if (three) this.db.exec((this.db.prepare("select sql from old.sqlite_master where name = 'schedule_people' and type = 'table'").get() as { sql: string }).sql)
+    this.db.exec(`create table main.store_layout (id integer primary key check (id = 1), min_writer integer not null); insert into main.store_layout (id, min_writer) values (1, 1); pragma main.user_version = ${three ? 3 : 2}`)
   }
 
   /**
