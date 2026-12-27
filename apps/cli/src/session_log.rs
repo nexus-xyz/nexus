@@ -18,6 +18,8 @@
 
 mod antigravity;
 mod control;
+#[cfg(all(test, windows))]
+mod credential_list_probe;
 #[cfg(feature = "grok")]
 mod grok;
 mod opencode;
