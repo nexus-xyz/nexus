@@ -241,6 +241,48 @@ export const life: Checks = {
     await gone(process)
   },
 
+  '"Stop them and quit": the windows go at once, the agents stop behind them, and the words typed last are kept': async ({ app, page, home }) => {
+    await call(page, 'app.desktop.setPrefs', { keepAgents: false })
+    const box = page.locator('main textarea:not([inert] *)')
+    await box.fill('stream a lot')
+    await box.press('Enter')
+    await page.getByRole('heading', { name: 'Part 1', exact: true }).waitFor()
+    await openPanel(app)
+    await answerDialogs(app, 1)
+    // When the question is answered, when each window goes, and when the app would end.
+    // tsx puts this helper in functions, and the app does not have it.
+    await app.evaluate('globalThis.__name = (value) => value')
+    await app.evaluate(({ app, BrowserWindow, dialog }) => {
+      const at = Object.assign(globalThis as unknown as Record<string, number>, { answered: 0, hidden: 0, left: 0 })
+      const ask = dialog.showMessageBox.bind(dialog) as (...args: unknown[]) => Promise<Electron.MessageBoxReturnValue>
+      dialog.showMessageBox = (async (...args: unknown[]) => ask(...args).finally(() => (at.answered = Date.now()))) as never
+      for (const win of BrowserWindow.getAllWindows()) win.on('hide', () => BrowserWindow.getAllWindows().every((one) => !one.isVisible()) && (at.hidden = Date.now()))
+      // Held for a moment, so that the check can read them.
+      const hold = (event: Electron.Event) => {
+        event.preventDefault()
+        at.left ||= Date.now()
+      }
+      app.on('will-quit', hold)
+      Object.assign(globalThis, { letGo: () => (app.off('will-quit', hold), app.quit()) })
+    })
+    await box.fill('typed at the very end')
+    const process = app.process()
+    await app.evaluate(({ app }) => void setImmediate(() => app.quit()))
+    const { answered, hidden, left } = await until(async () => {
+      const at = await app.evaluate(() => globalThis as unknown as Record<string, number>).then(({ answered, hidden, left }) => ({ answered: answered!, hidden: hidden!, left: left! }))
+      assert.ok(at.left, 'the app does not end')
+      return at
+    }, 15_000)
+    assert.ok(hidden >= answered && hidden - answered < 500, `the windows went ${hidden - answered} ms after the answer`)
+    assert.ok(left - hidden > 500, 'nothing was stopped behind them')
+    await app.evaluate(() => void setImmediate((globalThis as unknown as { letGo(): void }).letGo))
+    await gone(process)
+    assert.doesNotMatch(await logged(home), /quit: (not closed|the agents were not stopped)/)
+    const store = join(home, 'electron', 'Local Storage', 'leveldb')
+    const kept = await Promise.all((await readdir(store)).map((name) => readFile(join(store, name))))
+    assert.ok(kept.some((bytes) => bytes.includes('typed at the very end') || bytes.includes(Buffer.from('typed at the very end', 'utf16le'))), 'the words are lost')
+  },
+
   'quitting from the tray ends the app with Ask Nexus open': async ({ app, home }) => {
     await openPanel(app)
     const process = app.process()

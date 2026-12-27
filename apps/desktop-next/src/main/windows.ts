@@ -86,6 +86,13 @@ export function titleBarSymbols() {
   for (const win of appWindows()) if (!win.isDestroyed()) win.setTitleBarOverlay({ color: '#00000000', symbolColor: symbols() })
 }
 
+/** On a Mac a full-screen window that hides leaves an empty screen behind, so it comes out of that first. */
+export function hideWindow(win: BrowserWindow) {
+  if (!win.isFullScreen()) return win.hide()
+  win.once('leave-full-screen', () => win.hide())
+  win.setFullScreen(false)
+}
+
 /** A window that shows the app's page, in `surface`'s form. */
 export function pageWindow(surface: Surface, options: Electron.BrowserWindowConstructorOptions, search = ''): BrowserWindow {
   const win = new BrowserWindow({ show: false, title: 'Nexus', backgroundColor: solid(), ...options, webPreferences: pagePreferences })
@@ -155,10 +162,7 @@ export function newWindow({ address, hidden = false }: { address?: string; hidde
       return
     }
     event.preventDefault()
-    if (win.isFullScreen()) {
-      win.once('leave-full-screen', () => win.hide())
-      win.setFullScreen(false)
-    } else win.hide()
+    hideWindow(win)
   })
   // The page holds text that a reload or a close would lose.
   win.webContents.on('will-prevent-unload', (event) => {

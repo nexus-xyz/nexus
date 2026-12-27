@@ -10,7 +10,7 @@ const { readPrefs, USUAL } = await import('./prefs')
 const { fit } = await import('./window-state')
 const { nextStep } = await import('./recover')
 const { pause } = await import('./host')
-const { mayQuit, quitQuestion } = await import('./quit')
+const { mayQuit, quitQuestion, stopBehind } = await import('./quit')
 const { trayRows } = await import('./tray')
 const { placePanel } = await import('./panel')
 const { execArg } = await import('./login')
@@ -114,6 +114,24 @@ describe('windows', () => {
 it('starts the host process again at once, then with longer pauses', () => {
   expect([1, 2, 3, 4, 20].map((n) => pause(Array(n).fill(1_000) as number[], 1_000))).toEqual([0, 500, 1_000, 2_000, 30_000])
   expect(pause([1_000, 2_000, 90_000], 90_000)).toBe(0)
+})
+
+it('hides every window before it stops the agents, and goes on to the end when the stop fails', async () => {
+  const did: string[] = []
+  const window = (name: string, { visible = true, full = false, destroyed = false } = {}) => {
+    let left = () => {}
+    return {
+      isDestroyed: () => destroyed,
+      isVisible: () => visible,
+      isFullScreen: () => full,
+      once: (_event: string, listener: () => void) => (left = listener),
+      setFullScreen: () => (did.push(`${name} leaves full screen`), left()),
+      hide: () => did.push(`${name} hides`),
+    }
+  }
+  const windows = [window('app'), window('full', { full: true }), window('hidden', { visible: false }), window('gone', { destroyed: true })]
+  await stopBehind(windows as never, () => (did.push('stop'), Promise.reject(new Error('no engine'))))
+  expect(did).toEqual(['app hides', 'full leaves full screen', 'full hides', 'stop'])
 })
 
 it('asks before it quits only while agents work', async () => {
