@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use super::*;
@@ -184,6 +184,8 @@ fn an_open_folder_whose_link_leaves_its_closed_folder_is_dropped() {
     assert_eq!(safe.read_only, [home.join(".nexus/lib")]);
 }
 
+// Seatbelt is the Mac's, and the profile joins Unix paths.
+#[cfg(unix)]
 #[test]
 fn the_seatbelt_profile_denies_then_allows_again() {
     let plan = Plan {
