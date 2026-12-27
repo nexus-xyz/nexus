@@ -10,7 +10,7 @@ const dayOf = (at: Date) => at.toLocaleDateString('en-US', { month: 'short', day
 /** The sessions of a server that has not answered, as they were last saved. Words only: nothing here is live. */
 export const SavedList = memo(function SavedList() {
   const { sessions, projects } = useSaved()
-  const [local, cloud] = [useLists((s) => isListed(s, 'local')), useLists((s) => isListed(s, 'cloud'))]
+  const [local, cloud] = [useLists((s) => isListed(s, 'local') && !s.unsure), useLists((s) => isListed(s, 'cloud'))]
   const failed = useLists((s) => !!(s.failed.cloud || s.failed.local))
   const workspace = useWorkspaceProject()
   const away = sessions.filter(({ server }) => (server === 'cloud' ? !cloud : !local && platform().has.localEngine))

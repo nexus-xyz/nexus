@@ -6,11 +6,15 @@ import { momentsBetween, type Moment } from './notify-rules'
 
 type Server = SessionNews['server']
 
-/** Finds the sessions that were deleted, here or on another device. */
+/** Finds the sessions that were deleted, here or on another device. One that is not in another person's list is not. */
 export class Deleted {
   #before = new Map<string, Server>()
 
-  read({ loaded, sessions }: News): string[] {
+  #person: string | null = null
+
+  read({ loaded, sessions }: News, person: string | null): string[] {
+    if (person !== this.#person) this.#before.clear()
+    this.#person = person
     const now = new Map(sessions.map(({ id, server }) => [id, server]))
     const gone: string[] = []
     for (const [id, server] of this.#before) {
@@ -33,13 +37,12 @@ export class Moments {
   #quiet = new Set<string>()
   #person: string | null = null
 
-  /** Another person: the cloud's list and that of their own agent start over. This computer's sessions are the same ones. */
+  /** Another person: each list starts over. */
   #turnTo(person: string | null) {
     if (person === this.#person) return
     this.#person = person
-    this.#known.delete('cloud')
-    this.#known.delete('nexus')
-    for (const [id, { server }] of this.#before) if (server !== 'local') this.#before.delete(id)
+    this.#known.clear()
+    this.#before.clear()
   }
 
   read({ loaded, sessions }: News, person: string | null, now: number): Moment[] {

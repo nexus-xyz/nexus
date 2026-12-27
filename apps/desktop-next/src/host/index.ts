@@ -99,6 +99,8 @@ async function start({ appVersion, hostBinary, packaged, replaces }: Extract<Mai
     const { account } = auth
     const scope = account && [account.gateway, account.org, account.email].join('|')
     if (scope === was) return
+    // Its list comes back once the engine is signed in as them: main takes nothing of the one before for theirs.
+    news.stop('local')
     toMain({ kind: 'account', scope, fresh: was === null && scope !== null })
     was = scope
     nexus.turnTo(scope)

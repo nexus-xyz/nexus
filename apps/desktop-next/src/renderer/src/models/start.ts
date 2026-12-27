@@ -10,6 +10,7 @@ import { markSeen, startArrangement } from './sessions/arrangement'
 import { knownSession, useLists } from './sessions/lists'
 import { startReadingFirst } from './sessions/readRecent'
 import { startSaved } from './sessions/saved'
+import { watchStore } from './freshStore'
 import { sessionOf, startSidebar, wakeSidebar } from './sessions/sidebar'
 import { onCloudRefused, reconnectCore } from '@/services/core'
 import { call, on, platform } from '@/services/platform'
@@ -30,6 +31,7 @@ export function startModels() {
     })
   startSidebar()
   startSaved()
+  watchStore()
 
   on('auth.state', setAuth)
   on('auth.device', (device) => useAccount.setState({ device }))

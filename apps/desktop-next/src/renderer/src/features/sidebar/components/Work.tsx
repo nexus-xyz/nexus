@@ -136,7 +136,7 @@ function List() {
   // What was not here at the start comes in softly.
   const [waited] = useState(!loaded)
   const arrived = useLists((s) => [s.loaded, s.projectsIn].map((one) => [one.local, one.cloud, one.nexus].join()).join())
-  const waiting = useLists((s) => !isListed(s, 'cloud') || (platform().has.localEngine && !isListed(s, 'local')))
+  const waiting = useLists((s) => !isListed(s, 'cloud') || (platform().has.localEngine && (!isListed(s, 'local') || s.unsure)))
   if (!loaded) {
     if (saved) return <SavedList />
     return failed.cloud || failed.local ? <EmptyState title="Couldn't load your sessions" action={again} /> : <Loading />

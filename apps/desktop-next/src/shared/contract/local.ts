@@ -46,6 +46,8 @@ export interface LocalView {
   problem?: LocalProblem
   /** The person signed out, and the service could not remove the sign-in that it saved. It is tried again at each start. */
   signInLeft?: boolean
+  /** The service's store of saved sign-ins and keys does not open, and never will. It can start a new one, on the person's yes. */
+  storeBroken?: boolean
   /** So many sessions of the account that was signed in before have an agent that did not stop yet. The engine tries on. */
   stillRunning?: number
 }

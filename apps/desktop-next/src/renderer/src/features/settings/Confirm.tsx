@@ -28,7 +28,7 @@ export function Confirm({ ask, close }: OverlayProps<'confirm'>) {
       description={ask.body}
       footer={
         <>
-          <Button onClick={close}>Cancel</Button>
+          <Button onClick={close}>{ask.cancel ?? 'Cancel'}</Button>
           {ask.other && (
             <Button loading={busy === 'other'} disabled={!!busy} onClick={() => void run('other')}>
               {ask.other.label}
