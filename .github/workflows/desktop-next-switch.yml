@@ -19,6 +19,12 @@ on:
       - apps/desktop-next/src/main/earlier.ts
       - apps/desktop-next/src/main/updates.ts
   workflow_dispatch:
+    inputs:
+      channel:
+        description: The switch of which channel must be proven? One goes first, so the other may not be ready yet.
+        type: choice
+        options: [both, beta, stable]
+        default: both
 
 permissions:
   contents: read
@@ -83,9 +89,12 @@ jobs:
       - name: Today's app, as each channel has it
         id: today
         shell: bash
+        env:
+          ASKED: ${{ inputs.channel || 'both' }}
         run: |
           for one in beta:desktop-oss/beta stable:desktop/stable; do
             channel="${one%%:*}" folder="${one#*:}"
+            if [[ "$ASKED" != both && "$ASKED" != "$channel" ]]; then continue; fi
             feed="$(curl --fail --silent --show-error --retry 3 "https://downloads.nexus.inc/$folder/latest.json")"
             version="$(jq -r .version <<< "$feed")"
             if [ "$(jq -r '.readsNext // false' <<< "$feed")" != true ]; then
@@ -95,11 +104,13 @@ jobs:
             curl --fail --silent --show-error --retry 3 -O "https://downloads.nexus.inc/$folder/$version/nexus-desktop-$version-$END"
             echo "$channel=$version" >> "$GITHUB_OUTPUT"
           done
-      - name: On a run by hand, both must be there
-        if: github.event_name == 'workflow_dispatch' && !(steps.today.outputs.beta && steps.today.outputs.stable)
+      - name: On a run by hand, each channel that was asked for must be there
+        if: >-
+          github.event_name == 'workflow_dispatch'
+          && (inputs.channel != 'stable' && !steps.today.outputs.beta || inputs.channel != 'beta' && !steps.today.outputs.stable)
         shell: bash
         run: |
-          echo "::error::The switch is not proven for every channel."
+          echo "::error::The switch is not proven for every channel that was asked for."
           exit 1
 
       - name: From the beta
