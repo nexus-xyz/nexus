@@ -12,7 +12,9 @@ import { frontWindow, hideWindow, holdMessages, letWindowsClose, unsavedNow, uns
 let agreed = false
 let asking = false
 /** Runs when everything else is done, in place of the usual end: the installer of an update. */
-let last: (() => void) | undefined
+let last: ((stopped: boolean) => void) | undefined
+/** The person chose to stop the agents that worked. */
+let stopped = false
 
 /** How long the windows get to close by themselves, and then how long their pages get to write what was typed. */
 const CLOSE_IN = 5_000
@@ -76,8 +78,8 @@ export async function stopBehind(windows: readonly BrowserWindow[], stop: () => 
   }
 }
 
-/** The one way out. `then` runs in place of the usual end. Answers false when the person stays. */
-export async function quit(then?: () => void): Promise<boolean> {
+/** The one way out. `then` runs in place of the usual end, and hears whether the agents were stopped. Answers false when the person stays. */
+export async function quit(then?: (stopped: boolean) => void): Promise<boolean> {
   if (asking) return false
   asking = true
   try {
@@ -87,7 +89,8 @@ export async function quit(then?: () => void): Promise<boolean> {
     }
     const choice = await mayQuit(countAtWork, prefs().keepAgents, (count) => ask(count, !!then))
     if (choice === 'cancel') return false
-    if (choice === 'stop') await stopBehind(BrowserWindow.getAllWindows(), () => holdMessages().then(stopAgents))
+    stopped = choice === 'stop'
+    if (stopped) await stopBehind(BrowserWindow.getAllWindows(), () => holdMessages().then(stopAgents))
   } finally {
     asking = false
   }
@@ -129,6 +132,6 @@ export function startQuit() {
     event.preventDefault()
     const run = last
     last = undefined
-    run()
+    run(stopped)
   })
 }
