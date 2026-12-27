@@ -1,0 +1,372 @@
+# A beta of the Electron app (apps/desktop-next) that is signed and updates itself, from main and by hand.
+# apps/desktop-next/docs/RELEASE.md says how. It installs beside today's app (apps/desktop) and has a feed of its own:
+# nothing here changes what people with today's app get.
+#
+# Four kinds of job, kept apart, as in release.yml:
+#   build     packs the app for each system. It runs npm and cargo, so it holds no secret and no identity.
+#   sign      signs what they made with the secrets of `release`: Apple's, and our updater key. It runs nothing from npm
+#             and has no way to the bucket.
+#   open      opens the final files as a person does, and runs a session. It holds nothing either.
+#   publish   a job in release.yml, because the bucket's identity is only given to that file on main. It holds no
+#             signing secret, checks each name, hash and signature, and uploads.
+name: desktop-next-release
+run-name: ${{ inputs.move_back_to != '' && format('Move the feed back to {0}', inputs.move_back_to) || inputs.dry_run && 'Dry run' || 'Release' }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Builds and signs, and publishes nothing.
+        type: boolean
+        default: true
+      sha:
+        description: A commit on main (40 hex). Empty takes the newest one with green checks and green long checks.
+        type: string
+        default: ""
+      notes:
+        description: What is new, for the people who get it (Markdown).
+        type: string
+        default: ""
+      move_back_to:
+        description: Builds nothing. Moves the feed back to this version, which was published before.
+        type: string
+        default: ""
+
+permissions: {}
+
+concurrency:
+  group: desktop-next-release-${{ inputs.dry_run && github.run_id || 'beta' }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read # is the commit green?
+    outputs:
+      kind: ${{ steps.plan.outputs.kind }}
+      sha: ${{ steps.plan.outputs.sha }}
+      engine: ${{ steps.plan.outputs.engine }}
+      version: ${{ steps.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: plan
+        working-directory: apps/desktop-next
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASKED_SHA: ${{ inputs.sha }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          MOVE_BACK_TO: ${{ inputs.move_back_to }}
+        run: node scripts/release/plan.mjs
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.kind == 'release'
+    name: build (${{ matrix.system }})
+    strategy:
+      matrix:
+        include:
+          - { system: mac-arm64, runner: macos-26, target: aarch64-apple-darwin, pack: '--mac dir --arm64' }
+          # On an Intel Mac: npm then brings the parts for that chip.
+          - { system: mac-x64, runner: macos-15-intel, target: x86_64-apple-darwin, pack: '--mac dir --x64' }
+          - { system: windows-x64, runner: windows-2022, target: x86_64-pc-windows-msvc, pack: '--win nsis --x64' }
+          # An old one: what is built there also runs on older systems.
+          - { system: linux-x64, runner: ubuntu-22.04, target: x86_64-unknown-linux-gnu, pack: '--linux AppImage deb --x64' }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    env:
+      NEXUS_BUILD_VERSION: ${{ needs.plan.outputs.version }}
+      NEXUS_SIGNING: later
+      # As in today's beta (release.yml). Neither is a secret.
+      NEXUS_DESKTOP_BETA_BOARD_ORIGIN: ${{ vars.NEXUS_DESKTOP_BETA_BOARD_ORIGIN }}
+      NEXUS_DESKTOP_BETA_BOARD_ORG_SHA256: ${{ vars.NEXUS_DESKTOP_BETA_BOARD_ORG_SHA256 }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+      # From the commit that the app was made for (src/shared/nexus-kit), and built here: more jobs than this one write to
+      # the cache.
+      - uses: ./.github/actions/desktop-next-engine-source
+        with:
+          commit: ${{ needs.plan.outputs.engine }}
+      - name: The engine
+        working-directory: engine
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          rustup toolchain install --no-self-update
+          rustup target add "$TARGET"
+          cargo build --locked --profile host -p nexus-host --bin nexus-host --target "$TARGET"
+          mkdir -p ../apps/desktop-next/resources/bin
+          cp "target/$TARGET/host/nexus-host$([[ "$RUNNER_OS" != Windows ]] || echo .exe)" ../apps/desktop-next/resources/bin/
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - name: The app
+        working-directory: apps/desktop-next
+        run: |
+          npm ci --no-audit --no-fund --loglevel=error
+          npm run build
+          npx electron-builder --config electron-builder.release.cjs --publish never ${{ matrix.pack }}
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      # Without them nothing in the app says that Channels are missing.
+      - name: Are Channels in the packed app?
+        working-directory: apps/desktop-next
+        run: |
+          [[ -n "$NEXUS_DESKTOP_BETA_BOARD_ORIGIN" && -n "$NEXUS_DESKTOP_BETA_BOARD_ORG_SHA256" ]] || { echo '::error::The repository lacks the two variables of Channels.'; exit 1; }
+          app="$(find dist -name app.asar)"
+          for part in "$NEXUS_DESKTOP_BETA_BOARD_ORIGIN" "$NEXUS_DESKTOP_BETA_BOARD_ORG_SHA256" "$NEXUS_BUILD_VERSION"; do grep -qaF -- "$part" "$app" || { echo "::error::$part is not in the app."; exit 1; }; done
+      - name: As files
+        working-directory: apps/desktop-next
+        env:
+          SYSTEM: ${{ matrix.system }}
+        run: |
+          mkdir files
+          case "$SYSTEM" in
+            # With the links in it, and the rights to run. The signing job opens it.
+            mac-*) app="$(find dist -maxdepth 2 -name '*.app')"; tar -C "$(dirname "$app")" -cf "files/unsigned-$SYSTEM.tar" "$(basename "$app")" ;;
+            linux-x64) cp dist/*.AppImage dist/*.deb files/ ;;
+            windows-x64) cp dist/*.exe files/ ;;
+          esac
+          ls -l files
+      # This repository is public, so these are too: they hold no secret.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-next-${{ matrix.system }}
+          path: apps/desktop-next/files/*
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  # The only job with a signing secret. Each step gets only those it names. It has no identity, and runs nothing from npm.
+  sign:
+    needs: [plan, build]
+    runs-on: macos-26
+    timeout-minutes: 90
+    environment: release
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+      - name: Set the paths
+        run: |
+          { echo "OUT=$RUNNER_TEMP/out"; echo "KEYCHAIN=$RUNNER_TEMP/release.keychain-db"; echo "KEYS=$RUNNER_TEMP/keys"; } >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/out"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: unsigned-next-*
+          path: ${{ runner.temp }}/unsigned
+          merge-multiple: true
+      # The app has a copy of the list that today's app has: the same key signs the updates of both.
+      - name: Are the keys in the app the ones we sign with?
+        run: |
+          keys() { grep -Ev '^[[:space:]]*(#|$)' "$1"; }
+          diff <(keys apps/desktop/packaging/updater-keys.txt) <(keys apps/desktop-next/build/updater-keys.txt) ||
+            { echo "::error::apps/desktop-next/build/updater-keys.txt differs from apps/desktop/packaging/updater-keys.txt. Nothing was signed."; exit 1; }
+      - name: Import the Developer ID certificate
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        run: |
+          [[ -n "$APPLE_CERTIFICATE" ]] || { echo '::error::The environment lacks APPLE_CERTIFICATE. Nothing was signed.'; exit 1; }
+          # A keychain of this run only, with a password nobody keeps. The last step deletes it.
+          password="$(openssl rand -base64 24)"
+          security create-keychain -p "$password" "$KEYCHAIN"
+          security set-keychain-settings -lut 5400 "$KEYCHAIN"
+          security unlock-keychain -p "$password" "$KEYCHAIN"
+          (umask 077 && printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12")
+          security import "$RUNNER_TEMP/certificate.p12" -P "$APPLE_CERTIFICATE_PASSWORD" -f pkcs12 -k "$KEYCHAIN" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/certificate.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$KEYCHAIN" > /dev/null
+          security list-keychains -d user -s "$KEYCHAIN" login.keychain-db
+      # Both chips at once: most of it is waiting for Apple.
+      - name: Sign, notarize and pack the Mac apps
+        env:
+          SIGN_AS: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          KEY_FILE: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: |
+          export APPLE_API_KEY_PATH="$RUNNER_TEMP/notary.p8" SIGN_KEYCHAIN="$KEYCHAIN"
+          trap 'rm -f "$APPLE_API_KEY_PATH"' EXIT
+          (umask 077 && printf '%s\n' "$KEY_FILE" > "$APPLE_API_KEY_PATH")
+          unset KEY_FILE
+          export MAKE_DMG="$PWD/apps/desktop/packaging/macos/create-dmg.sh"
+          one() { # <system> <arch as in the file names>
+            local folder="$RUNNER_TEMP/app-$1"
+            mkdir -p "$folder"
+            tar -C "$folder" -xf "$RUNNER_TEMP/unsigned/unsigned-$1.tar"
+            apps/desktop-next/packaging/mac/pack.sh "$folder"/*.app "$VERSION" "$2" "$OUT"
+          }
+          one mac-arm64 arm64 > "$RUNNER_TEMP/arm64.log" 2>&1 & arm64=$!
+          one mac-x64 x86_64 > "$RUNNER_TEMP/x86_64.log" 2>&1 & x86_64=$!
+          failed=0
+          for arch in arm64 x86_64; do
+            wait "${!arch}" || failed=1
+            echo "::group::$arch"; cat "$RUNNER_TEMP/$arch.log"; echo '::endgroup::'
+          done
+          exit "$failed"
+      - name: Is all of it ours, and known to Apple?
+        env:
+          IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: |
+          for arch in arm64 x86_64; do
+            mkdir "$RUNNER_TEMP/look-$arch"
+            cp "$OUT"/*-macos-"$arch".{dmg,zip} "$RUNNER_TEMP/look-$arch/"
+            apps/desktop-next/scripts/release/verify-mac.sh "$RUNNER_TEMP/look-$arch" "$IDENTITY"
+          done
+      - name: The files that Apple does not sign
+        run: find "$RUNNER_TEMP/unsigned" -type f ! -name '*.tar' -exec mv {} "$OUT/" \;
+      # The same program, by the same hash, as in release.yml.
+      - name: Install minisign
+        env:
+          MINISIGN_URL: https://github.com/jedisct1/minisign/releases/download/0.12/minisign-0.12-macos.zip
+          MINISIGN_SHA256: 89000b19535765f9cffc65a65d64a820f433ef6db8020667f7570e06bf6aac63
+        run: |
+          curl -fsSL --proto '=https' --tlsv1.2 -o "$RUNNER_TEMP/minisign.zip" "$MINISIGN_URL"
+          echo "$MINISIGN_SHA256  $RUNNER_TEMP/minisign.zip" | shasum -a 256 -c -
+          mkdir -p "$RUNNER_TEMP/bin"
+          unzip -q -o -j "$RUNNER_TEMP/minisign.zip" minisign -d "$RUNNER_TEMP/bin"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: The updater key
+        env:
+          KEY: ${{ secrets.UPDATER_PRIVATE_KEY }}
+          PASSWORD: ${{ secrets.UPDATER_KEY_PASSWORD }}
+        run: |
+          [[ -n "$KEY" ]] || { echo "::error::The environment lacks UPDATER_PRIVATE_KEY. Nothing was signed with it."; exit 1; }
+          (umask 077 && mkdir -p "$KEYS" && printf '%s' "$KEY" | base64 --decode > "$KEYS/updater.key" && printf '%s\n' "$PASSWORD" > "$KEYS/password")
+      # The signature is of a few lines about the file, which the app reads (scripts/release/statement.mjs). `check.mjs`
+      # below and in the publishing job reads it again.
+      - name: Sign every file for the updater
+        run: |
+          node apps/desktop-next/scripts/release/statement.mjs "$VERSION" "$OUT"/*
+          mkdir "$RUNNER_TEMP/statements"
+          mv "$OUT"/*.statement "$RUNNER_TEMP/statements/"
+          for lines in "$RUNNER_TEMP"/statements/*; do
+            name="$(basename "${lines%.statement}")"
+            minisign -S -l -s "$KEYS/updater.key" -m "$lines" -x "$RUNNER_TEMP/one.minisig" -t "file:$name version:$VERSION" < "$KEYS/password" > /dev/null
+            base64 < "$RUNNER_TEMP/one.minisig" | tr -d '\n' > "$OUT/$name.update.sig"
+          done
+          rm -f "${KEYS:?}/updater.key" "${KEYS:?}/password"
+      - name: Write the feeds
+        env:
+          NOTES: ${{ inputs.notes }}
+        run: |
+          cd apps/desktop-next/scripts/release
+          printf '%s\n' "$NOTES" > "$RUNNER_TEMP/notes.md"
+          node feed.mjs "$OUT" "$VERSION" "$RUNNER_TEMP/notes.md"
+          # They are in the feeds now.
+          mkdir "$RUNNER_TEMP/in-the-feed"
+          mv "$OUT"/*.update.sig "$RUNNER_TEMP/in-the-feed/"
+          node check.mjs "$OUT" "$VERSION" "$GITHUB_WORKSPACE/apps/desktop/packaging/updater-keys.txt"
+          { echo '```'; cat "$OUT/SHA256SUMS"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-next
+          path: ${{ runner.temp }}/out/*
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+      - name: Remove the keychain and the keys
+        if: always()
+        run: |
+          security delete-keychain "$KEYCHAIN" 2> /dev/null || true
+          rm -f "${KEYS:?}/updater.key" "${KEYS:?}/password" "${RUNNER_TEMP:?}/certificate.p12" "${RUNNER_TEMP:?}/notary.p8"
+
+  # The final files, as a person gets them.
+  open:
+    needs: [plan, sign]
+    name: open (${{ matrix.system }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: mac-arm64, runner: macos-26, file: '*-macos-arm64.dmg' }
+          - { system: mac-x64, runner: macos-15-intel, file: '*-macos-x86_64.dmg' }
+          - { system: windows-x64, runner: windows-latest, file: '*.exe' }
+          - { system: linux-x64, runner: ubuntu-latest, file: '*-linux-*' }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      HAS_UPDATES: updates
+      SYSTEM: ${{ matrix.system }}
+      FILE: ${{ matrix.file }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+      # Not desktop-next-set-up: no job of a run that makes signed files reads or writes a cache.
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - run: npm ci --no-audit --no-fund --loglevel=error
+        working-directory: apps/desktop-next
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: desktop-next
+          path: apps/desktop-next/final
+      - name: Does it open, and run a session?
+        timeout-minutes: 10
+        working-directory: apps/desktop-next
+        run: |
+          case "$SYSTEM" in
+            mac-*)
+              hdiutil attach -quiet -nobrowse -readonly -mountpoint "$RUNNER_TEMP/dmg" final/$FILE
+              mkdir -p "$HOME/Applications"
+              ditto "$RUNNER_TEMP/dmg/Nexus (Electron).app" "$HOME/Applications/Nexus (Electron).app"
+              node scripts/opens.mjs "$HOME/Applications/Nexus (Electron).app/Contents/MacOS/Nexus (Electron)" opened.png ;;
+            linux-x64)
+              sudo apt-get update -q && sudo apt-get install -yq xvfb fuse3 ./final/*.deb
+              sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+              chmod +x final/*.AppImage
+              xvfb-run -a node scripts/opens.mjs "$(echo "$PWD"/final/*.AppImage)" opened-appimage.png
+              mkdir -p "$RUNNER_TEMP/another home"
+              env -u XDG_RUNTIME_DIR -u XDG_CONFIG_HOME -u XDG_DATA_HOME HOME="$RUNNER_TEMP/another home" xvfb-run -a node scripts/opens.mjs '/opt/Nexus (Electron)/nexus-desktop-electron' opened.png ;;
+            windows-x64)
+              pwsh -NoProfile -Command 'Start-Process (Get-ChildItem final/*.exe).FullName /S -Wait'
+              node scripts/opens.mjs "$(cygpath -w "$LOCALAPPDATA/Programs/nexus-desktop-electron/Nexus (Electron).exe")" opened.png ;;
+          esac
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: desktop-next-release-opened-${{ matrix.system }}
+          path: apps/desktop-next/opened*.png
+          if-no-files-found: ignore
+          retention-days: 7
+
+  publish:
+    needs: [plan, sign, open]
+    if: ${{ !cancelled() && !inputs.dry_run && (needs.open.result == 'success' || needs.plan.outputs.kind == 'back') }}
+    uses: ./.github/workflows/release.yml
+    # As much as release.yml's own jobs ask for: GitHub wants that of whoever calls it, also for jobs that do not run.
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+      actions: read
+    with:
+      next: ${{ needs.plan.outputs.kind }}
+      channel: beta
+      version: ${{ needs.plan.outputs.version }}
+      commit: ${{ needs.plan.outputs.sha }}

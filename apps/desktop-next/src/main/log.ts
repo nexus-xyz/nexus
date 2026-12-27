@@ -1,5 +1,9 @@
 import { type LogFile, logFile } from './log-file'
 
+// Whoever started the app may have closed its end of the output, as the older app does when it restarts into this one.
+// Then a line is lost there, and not the app.
+for (const out of [process.stdout, process.stderr]) out.on('error', () => {})
+
 let file: LogFile | undefined
 
 /** From here on the lines also go to `desktop.log` in `dir`. */

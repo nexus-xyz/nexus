@@ -1,6 +1,7 @@
 import { app, autoUpdater as squirrel, dialog } from 'electron'
 import type { AppUpdater, NsisUpdater, UpdateInfo } from 'electron-updater'
 import { readFileSync, writeFileSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { UpdateState } from '@shared/contract'
 import { log } from './log'
@@ -9,10 +10,13 @@ import { quit } from './quit'
 import { rememberAgents } from './leftovers'
 import { localAtWork } from './news'
 import { openOutside } from './security'
+import { notSigned } from './signature'
 import { type Channel, debIn, notOurs, replacesOf, type Source, sourceOf } from './updateSource'
 
 // Updates, with electron-updater. It checks the download against the hash of the feed. Whose it is, on a Mac the system
-// asks of the app's own signature, and on Windows ./updateSource.ts asks.
+// asks of the app's own signature. On Windows and Linux ./signature.ts asks before the download may be installed, also
+// at the next quit, and on Windows ./updateSource.ts asks the system too once we have a certificate there.
+// How a release gets there: docs/RELEASE.md.
 
 const FIRST = 20_000
 const EVERY = 4 * 3_600_000
@@ -33,15 +37,16 @@ let found: Source | null | undefined
 function source(): Source | null {
   if (found !== undefined) return found
   const dev = app.isPackaged ? undefined : process.env.NEXUS_ELECTRON_UPDATE_URL
-  return (found = dev ? { feed: dev.replace(/\/$/, ''), channels: ['stable', 'beta'], publisher: 'Nexus' } : app.isPackaged ? sourceOf(packageJson()) : null)
+  const at = (name: Channel) => ({ feed: `${dev!.replace(/\/$/, '')}/${name}`, keys: [process.env.NEXUS_ELECTRON_UPDATE_KEY ?? ''] })
+  return (found = dev ? { channels: { stable: at('stable'), beta: at('beta') } } : app.isPackaged ? sourceOf(packageJson()) : null)
 }
-export const updateChannels = (): Channel[] => source()?.channels ?? []
+export const updateChannels = () => Object.keys(source()?.channels ?? {}) as Channel[]
 /** The person's choice, where this build has it. */
 const channel = () => {
   const all = updateChannels()
   return all.find((one) => one === prefs().updates.channel) ?? all[0]!
 }
-const folder = () => `${source()!.feed}/${channel()}`
+const feed = () => source()!.channels[channel()]!
 
 /** A .deb belongs to the system: installing one takes the administrator's password each time. So the person gets the file. */
 export const updatesByHand = process.platform === 'linux' && !process.env.APPIMAGE
@@ -79,13 +84,14 @@ async function load(): Promise<AppUpdater> {
   const made = (updater = updatesByHand ? new all.DebUpdater() : all.autoUpdater)
   made.logger = null
   made.autoDownload = !updatesByHand
-  made.autoInstallOnAppQuit = !updatesByHand
+  // Elsewhere only after our own check, below.
+  made.autoInstallOnAppQuit = process.platform === 'darwin'
   made.allowDowngrade = false
   made.disableWebInstaller = true
   if (!app.isPackaged) made.forceDevUpdateConfig = true
   // The packager writes this file only when it publishes by itself. The updater wants it for the folder of its downloads.
   const config = join(app.getPath('userData'), 'app-update.yml')
-  const publisher = process.platform === 'win32' ? source()!.publisher! : undefined
+  const publisher = process.platform === 'win32' ? source()!.publisher : undefined
   writeFileSync(config, `updaterCacheDirName: nexus-electron-updater\n${publisher ? `publisherName:\n  - ${JSON.stringify(publisher)}\n` : ''}`)
   made.updateConfigPath = config
   // The name comes from the app itself, not from that file, which other programs can write.
@@ -98,7 +104,7 @@ async function load(): Promise<AppUpdater> {
     checkedAt = Date.now()
     version = info.version
     if (updatesByHand) {
-      deb = debIn(info.files, folder())
+      deb = debIn(info.files, feed().feed)
       return move(deb ? { phase: 'available', version, notes: notesOf(info) } : { phase: 'error', message: plain(new Error('404')), checkedAt })
     }
     move({ phase: 'downloading', version, percent: 0 })
@@ -110,7 +116,21 @@ async function load(): Promise<AppUpdater> {
     let info: UpdateInfo | undefined
     made.on('update-downloaded', (got) => (info = got))
     squirrel.on('update-downloaded', () => info && ready(info))
-  } else made.on('update-downloaded', ready)
+  } else {
+    made.on('update-downloaded', (info) => {
+      const { keys } = feed()
+      void notSigned(info.downloadedFile, info.version, info.files, keys).then(async (why) => {
+        if (why) {
+          await rm(info.downloadedFile, { force: true }).catch(() => {})
+          return void made.emit('error', new Error(`${info.version} is not signed by Nexus: ${why}`))
+        }
+        // From here on quitting installs it too. The updater asked for that before, and got a no.
+        made.autoInstallOnAppQuit = true
+        ;(made as unknown as { addQuitHandler(): void }).addQuitHandler()
+        ready(info)
+      })
+    })
+  }
   made.on('error', (error) => {
     log('warn', `updates: ${error.message.split('\n')[0]}`)
     // Too late to show it in a window: say it, and start the version there is.
@@ -125,7 +145,7 @@ async function load(): Promise<AppUpdater> {
 }
 function point() {
   // The downloads server answers one range at a time.
-  updater?.setFeedURL({ provider: 'generic', url: folder(), useMultipleRangeRequest: false })
+  updater?.setFeedURL({ provider: 'generic', url: feed().feed, useMultipleRangeRequest: false })
 }
 
 export async function checkForUpdates() {

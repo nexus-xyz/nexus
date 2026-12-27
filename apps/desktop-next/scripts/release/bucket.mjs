@@ -1,11 +1,12 @@
 // Puts a version where the apps look for it, or moves the feed back to an older one.
 //
-//   node scripts/release/bucket.mjs publish <the channel's folder in the bucket> <version> <folder with the files>
-//   node scripts/release/bucket.mjs back    <the channel's folder in the bucket> <version>
+//   node scripts/release/bucket.mjs publish <channel's folder> <feed's folder in it> <version> <folder with the files>
+//   node scripts/release/bucket.mjs back    <channel's folder> <feed's folder in it> <version>
 //
-// A version's files are written once and never again. SHA256SUMS comes last of them and says that all are there. Then
-// each system's feed moves, over exactly the feed that was read, so nobody hears of a file that is not there and two
-// runs never undo each other. Every call names one object: the account can write in its own folder only.
+// A channel's folder is desktop-oss/beta in the bucket. A version's files are written once and never again. SHA256SUMS
+// comes last of them and says that all are there. Then each system's feed moves, over exactly the feed that was read, so
+// nobody hears of a file that is not there and two runs never undo each other. Every call names one object: the account
+// may not list. Nothing here touches `latest.json`, the feed of today's app, and nothing here is from npm.
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -14,7 +15,8 @@ import { FEEDS } from './feed.mjs'
 import { newer, parts } from './versions.mjs'
 
 const KEEP = 'public, max-age=31536000, immutable'
-const SHORT = 'public, max-age=60'
+/** A feed is asked for anew each time, also when it was moved back. The downloads server says the same. */
+const SHORT = 'private, no-store, max-age=0'
 const SYSTEMS = { 'latest-mac.yml': 'Mac', 'latest.yml': 'Windows', 'latest-linux.yml': 'Linux' }
 const typeOf = (name) => (name.endsWith('.yml') ? 'application/yaml' : name === 'SHA256SUMS' ? 'text/plain; charset=utf-8' : 'application/octet-stream')
 
@@ -44,6 +46,10 @@ const versionIn = (text, object) => {
   parts(version)
   return version
 }
+/** The feed's folder has the shape of a version, and none of its own files (electron-builder.release.cjs). */
+function isFeed(name) {
+  if (name !== '0.0.0-beta.1') throw new Error(`${name} is no feed's folder.`)
+}
 function feedsAt(folder) {
   return Object.keys(FEEDS).map((name) => {
     const object = `${folder}/${name}`
@@ -52,11 +58,13 @@ function feedsAt(folder) {
   })
 }
 
-export function publish(folder, version, files, say = console.log) {
+export function publish(folder, feed, version, files, say = console.log) {
+  isFeed(feed)
   parts(version)
-  const names = readdirSync(files)
+  // The signatures for the feed are in the feed.
+  const names = readdirSync(files).filter((name) => !/\.(update\.sig|statement)$/.test(name))
   const sums = readFileSync(join(files, 'SHA256SUMS'), 'utf8')
-  const moves = feedsAt(folder).filter(({ name }) => names.includes(name))
+  const moves = feedsAt(`${folder}/${feed}`).filter(({ name }) => names.includes(name))
   if (!moves.length) throw new Error('There is no feed to move.')
   for (const { name } of moves) if (versionIn(readFileSync(join(files, name), 'utf8'), name) !== version) throw new Error(`${name} is not of ${version}.`)
   for (const { name, version: now } of moves) if (now && newer(now, version)) throw new Error(`The feed for ${SYSTEMS[name]} is at ${now}, which comes after ${version}. Nothing was uploaded.`)
@@ -82,10 +90,11 @@ export function publish(folder, version, files, say = console.log) {
 }
 
 /** Apps that have the newer version keep it: none installs an older one. The others stop at `version`. */
-export function back(folder, version, say = console.log) {
+export function back(folder, feed, version, say = console.log) {
+  isFeed(feed)
   parts(version)
   if (generation(`${folder}/${version}/SHA256SUMS`) === '0') throw new Error(`${version} was never published whole. The feed did not move.`)
-  const ahead = feedsAt(folder).filter(({ version: now }) => now && newer(now, version))
+  const ahead = feedsAt(`${folder}/${feed}`).filter(({ version: now }) => now && newer(now, version))
   if (!ahead.length) throw new Error(`No feed is after ${version}. Nothing moved.`)
   const made = mkdtempSync(join(tmpdir(), 'nexus-feed-'))
   let stays = 0
@@ -115,11 +124,11 @@ export function back(folder, version, say = console.log) {
   return stays === 0
 }
 
-const [what, folder, version, files] = process.argv.slice(2)
+const [what, folder, ...words] = process.argv.slice(2)
 if (process.argv[1]?.endsWith('bucket.mjs')) {
   try {
-    if (what === 'publish') publish(folder, version, files)
-    else if (what === 'back') process.exitCode = back(folder, version) ? 0 : 1
+    if (what === 'publish') publish(folder, ...words)
+    else if (what === 'back') process.exitCode = back(folder, ...words) ? 0 : 1
     else throw new Error('publish or back?')
   } catch (error) {
     console.log(`::error::${String(error.stderr ?? '').trim().replaceAll('\n', ' ') || error.message}`)

@@ -89,6 +89,24 @@ on:
         type: string
         default: ""
 
+  # The Electron app (desktop-next-release.yml): its files are signed there and published here, because the bucket's
+  # identity is only given to this file on main. Of the jobs below only `next` runs then.
+  workflow_call:
+    inputs:
+      next:
+        description: "`release` publishes a version, `back` moves its feed back."
+        type: string
+        required: true
+      channel:
+        type: string
+        required: true
+      version:
+        type: string
+        required: true
+      commit:
+        type: string
+        default: ""
+
 permissions: {}
 
 # One publishing run per channel at a time, and a second one waits: a release is never cancelled halfway. The
@@ -107,6 +125,7 @@ env:
 jobs:
   # Refuses a request that may not run, before any runner builds.
   plan:
+    if: ${{ !inputs.next }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -1508,3 +1527,86 @@ jobs:
             error="$(jq -r '.error // empty' <<< "$reply" 2> /dev/null)" || error=""
             echo "::warning title=No Slack notice::Slack did not take the notice (${error:-no answer}). The release is not affected."
           fi
+
+  # Publishes a beta of the Electron app, or moves its feed back. It reads no signing secret. It takes the folder names
+  # and the file names from here and from apps/desktop-next/scripts/release/check.mjs, never from the run, and has no way
+  # to `latest.json`, the feed of the app above.
+  next:
+    if: ${{ inputs.next }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: release
+    # With `publish` and `move-back`: only one moves a feed at a time.
+    concurrency:
+      group: release-feed
+      cancel-in-progress: false
+    permissions:
+      contents: write # the tag
+      id-token: write # the downloads bucket's identity
+    # With `pipefail`, unlike GitHub's own default.
+    defaults:
+      run:
+        shell: bash
+    env:
+      WHAT: ${{ inputs.next }}
+      VERSION: ${{ inputs.version }}
+      COMMIT: ${{ inputs.commit }}
+      # The feed is in the folder of a version that no app ever had: the downloads server serves no other name there.
+      FOLDER: desktop-oss/beta
+      FEED: 0.0.0-beta.1
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Check the request
+        env:
+          BUCKET: ${{ vars.DOWNLOADS_BUCKET }}
+        run: |
+          stop() { echo "::error::$1 Nothing was published."; exit 1; }
+          [[ "$GITHUB_REF" == refs/heads/main ]] || stop "This runs from main."
+          [[ -n "$BUCKET" ]] || stop "The release environment lacks DOWNLOADS_BUCKET."
+          # Its numbers are never those of the app above, whose versions are in the same folder.
+          [[ "$VERSION" =~ ^0\.1\.[0-9]+-beta\.[0-9]+$ ]] || stop "\"$VERSION\" is no beta of the Electron app."
+          case "$WHAT" in
+            release) [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || stop "No commit." ;;
+            back) ;;
+            *) stop "\"$WHAT\" is release or back." ;;
+          esac
+          { echo "TO=gs://$BUCKET/$FOLDER"; echo "PUBLIC=https://downloads.nexus.inc/$FOLDER"; echo "TAG=desktop-next-v$VERSION"; } >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: inputs.next == 'release'
+        with:
+          name: desktop-next
+          path: ${{ runner.temp }}/next
+      - name: Are these exactly the files that we signed?
+        if: inputs.next == 'release'
+        run: node apps/desktop-next/scripts/release/check.mjs "$RUNNER_TEMP/next" "$VERSION" apps/desktop/packaging/updater-keys.txt
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+      - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+      # First, so that no other release takes the number.
+      - name: Create the tag
+        if: inputs.next == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          there="$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG" --jq ".[] | select(.ref == \"refs/tags/$TAG\") | .object.sha")"
+          if [[ -z "$there" ]]; then gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$COMMIT" --silent
+          elif [[ "$there" != "$COMMIT" ]]; then echo "::error::$TAG is on $there already. Nothing was uploaded."; exit 1; fi
+      - name: Publish the version, then move its feed
+        if: inputs.next == 'release'
+        run: node apps/desktop-next/scripts/release/bucket.mjs publish "$TO" "$FEED" "$VERSION" "$RUNNER_TEMP/next" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Move its feed back
+        if: inputs.next == 'back'
+        run: node apps/desktop-next/scripts/release/bucket.mjs back "$TO" "$FEED" "$VERSION" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Do people get what was written?
+        run: |
+          look() { curl -fsS --proto '=https' --retry 5 --retry-all-errors --retry-delay 10 "$1"; }
+          case "$WHAT" in
+            release)
+              for feed in latest-mac.yml latest.yml latest-linux.yml; do look "$PUBLIC/$FEED/$feed" | diff - "$RUNNER_TEMP/next/$feed"; done
+              while read -r _ name; do curl -fsSI --proto '=https' --retry 5 "$PUBLIC/$VERSION/$name" > /dev/null; done < "$RUNNER_TEMP/next/SHA256SUMS" ;;
+            back) look "$PUBLIC/$FEED/latest-mac.yml" | grep '^version: ' ;;
+          esac
