@@ -2470,11 +2470,7 @@ impl Api {
             eprintln!("nexus-workbench: could not write how the setup ended: {error}");
         }
         for thread_id in &sessions {
-            for event in end.for_person(thread_id) {
-                if let Err(error) = self.wb.append(thread_id, event) {
-                    eprintln!("nexus-workbench: {thread_id}: {error}");
-                }
-            }
+            // The agent first: a message that the person sends once they see the row takes the notice along.
             // An agent that did its turn starts no new one for a setup that went well.
             let works = self
                 .wb
@@ -2486,6 +2482,11 @@ impl Api {
                 // It hears it with its next message.
                 eprintln!("nexus-workbench: {thread_id}: the agent hears later how the setup ended: {why}");
                 self.wb.hold_notice(thread_id, &end.for_agent());
+            }
+            for event in end.for_person(thread_id) {
+                if let Err(error) = self.wb.append(thread_id, event) {
+                    eprintln!("nexus-workbench: {thread_id}: {error}");
+                }
             }
         }
     }
