@@ -3,6 +3,8 @@ import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { cp, mkdir, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { delimiter, join, resolve } from 'node:path'
 import { Worker } from 'node:worker_threads'
 import { build } from 'esbuild'
@@ -26,7 +28,20 @@ for (const host of [before, after]) if (!existsSync(host!)) throw new Error(`The
 const SECRET = 'made-up-value'
 const windows = process.platform === 'win32'
 
-const { env, home, remove } = await fakeEnv('http://127.0.0.1:9', async (home) => {
+/** Who is signed in. Only then a made-up Gateway answers, and it says whose a token is. */
+let person: string | undefined
+const gateway = createServer((request, answer) => {
+  if (!person) return void request.socket.destroy()
+  const [who, org] = (request.headers.authorization ?? '').replace('Bearer made-up-', '').split('-')
+  const says: Record<string, unknown> = { '/v1/auth/whoami': { kind: 'person', userId: who }, '/v1/tenants/me': { tenant: { id: `t_${org}`, slug: org } }, '/v1/orgs/settings': { agentSubscriptions: true }, '/v1/models?status=all': { data: [] } }
+  const said = says[request.url!]
+  answer.writeHead(said ? 200 : 404, { 'content-type': 'application/json' }).end(JSON.stringify(said ?? { error: { code: 'not_found', message: 'No.' } }))
+})
+await new Promise<void>((done) => gateway.listen(0, '127.0.0.1', done))
+gateway.unref()
+const GATEWAY = `http://127.0.0.1:${(gateway.address() as AddressInfo).port}`
+
+const { env, home, remove } = await fakeEnv(GATEWAY, async (home) => {
   const bin = join(home, 'bin')
   await mkdir(bin)
   // It also writes down the MCP servers that it gets. The values are made up.
@@ -55,9 +70,9 @@ const { interrupt, keepThenStop } = await import('../src/shared/stop')
 const { throughUpdates, waitsWords } = await import('../src/shared/engineUpdate')
 const { newIdempotencyKey } = await import('../src/shared/nexus-kit/idempotency-key')
 const wait = (ms: number) => new Promise((done) => setTimeout(done, ms))
-/** The organization the person is in. No server is there to ask about it. */
+/** The organization the person is in. */
 let org: string | undefined
-const auth = { engineSignIn: () => (org ? { gateway: 'http://127.0.0.1:9', token: 'a-made-up-token', org } : null), get goesWithout() { return !org } } as unknown as Auth
+const auth = { engineSignIn: () => (org ? { gateway: GATEWAY, token: person ? `made-up-${person}-${org}` : 'a-made-up-token', org, person: person ?? 'somebody' } : null), get goesWithout() { return !org } } as unknown as Auth
 
 type Transport = ReturnType<typeof wsTransport>
 interface Options {
@@ -352,6 +367,61 @@ const steps: Record<string, () => Promise<void>> = {
       assert.ok(readFileSync(join(home, 'servers.txt'), 'utf8').includes(SECRET), 'the value is lost')
     }
     await engine.end()
+  },
+  'two people of one organization, before and after the update: each finds their own, and what names nobody shows to both': async () => {
+    const rows = async (engine: Engine) => {
+      await until('whose the sign-in is', async () => !(await engine.call('listSessions', {})).personUnknown)
+      return (await engine.call('listSessions', { limit: 200 })).rows.map(({ id }) => id)
+    }
+    const as = async (host: string, who: string | undefined, where: string | undefined, then: (engine: Engine) => Promise<void>) => {
+      ;[person, org] = [who, where]
+      const engine = await Engine.start(host)
+      await then(engine)
+      await engine.end()
+      await free()
+    }
+    const made: Record<string, string> = {}
+    const open = (name: string) => async (engine: Engine) => {
+      const session = (made[name] = await engine.open(await bakery(engine, `people-${name}`), 'hello'))
+      await engine.idle(session)
+      // The engine asks whose the sign-in is a moment after it.
+      await wait(1_500)
+    }
+    // In one organization there was only Ada. In the other both were, so nobody can say for certain whose each is.
+    await as(before!, 'ada', 'mill', open('hers alone'))
+    await as(before!, 'ada', 'market', open('ada there'))
+    await as(before!, 'bob', 'market', open('bob there'))
+    await as(before!, undefined, undefined, open('no account'))
+    const all = Object.values(made)
+    const shows = async (who: string | undefined, where: string | undefined, names: string[]) =>
+      as(after!, who, where, async (engine) => {
+        const ids = await rows(engine)
+        assert.deepEqual(all.filter((id) => ids.includes(id)).toSorted(), names.map((name) => made[name]!).toSorted(), `${who} in ${where}`)
+        for (const name of names) assert.ok((await engine.events(made[name]!)).length > 0)
+      })
+    await shows('ada', 'mill', ['hers alone'])
+    // What a session of before says of its person decides, and with any doubt it stays in both lists: none is lost.
+    for (const who of ['ada', 'bob']) await as(after!, who, 'market', async (engine) => {
+      const ids = await rows(engine)
+      const own = made[`${who} there`]!
+      assert.ok(ids.includes(own), `${who} lost a session`)
+      assert.ok((await engine.events(own)).length > 0)
+      console.log(`  ${who} sees ${['ada there', 'bob there'].filter((name) => ids.includes(made[name]!)).join(' and ')}`)
+    })
+    await shows(undefined, undefined, ['no account'])
+    // What is made from now on names its person.
+    await as(after!, 'ada', 'market', open('ada after'))
+    await as(after!, 'bob', 'market', async (engine) => {
+      await open('bob after')(engine)
+      const ids = await rows(engine)
+      assert.deepEqual([ids.includes(made['ada after']!), ids.includes(made['bob after']!)], [false, true])
+      await assert.rejects(engine.events(made['ada after']!), { code: 'session_not_found' })
+    })
+    await as(after!, 'ada', 'market', async (engine) => {
+      const ids = await rows(engine)
+      assert.deepEqual([ids.includes(made['ada after']!), ids.includes(made['bob after']!)], [true, false])
+    })
+    person = org = undefined
   },
   'messages that waited in an older home, after a Stop: none goes by itself, and none is lost': async () => {
     let engine = await Engine.start(before!)
@@ -1017,7 +1087,7 @@ let failed = 0
 for (const [name, step] of Object.entries(steps)) {
   if (chosen.length && !chosen.some((words) => name.includes(words))) continue
   // Where a step that failed left it is not where the next one begins.
-  org = undefined
+  org = person = undefined
   try {
     await step()
     console.log(`✓ ${name}`)
