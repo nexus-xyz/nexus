@@ -118,6 +118,9 @@ pub struct SignInAnswer {
     /// What the store did not do, for the person. Absent: everything was done. The call itself had its effect.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub store_error: Option<String>,
+    /// The error code that goes with `storeError`, when there is something to do about it: `store_unreadable`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub store_error_code: Option<String>,
     /// The sessions whose agent, or something it left running, did not end in time. The call still had its
     /// effect, and the engine goes on trying.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

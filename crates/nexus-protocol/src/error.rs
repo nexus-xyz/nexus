@@ -171,6 +171,11 @@ pub const CODES: &[CodeInfo] = &[
         "The local engine has no sign-in.",
     ),
     code(
+        "store_unreadable",
+        "server_error",
+        "The engine's store of saved sign-ins and keys does not open. Nothing changed. `startFreshStore` starts a new one.",
+    ),
+    code(
         "other_gateway",
         "invalid_request_error",
         "The local engine was started for another Gateway. Nothing changed.",

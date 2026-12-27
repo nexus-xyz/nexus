@@ -21,6 +21,8 @@ pub use nexus_desktop_values::chat_width;
 pub mod cloud;
 pub mod crash;
 pub mod daily_active;
+#[cfg(all(test, target_os = "linux"))]
+mod dbus_tests;
 pub mod device_key;
 #[cfg(windows)]
 mod dpapi;
@@ -41,6 +43,7 @@ pub mod notify_buttons;
 pub mod notify_rules;
 pub mod notify_text;
 pub mod org_locks;
+mod os_entries;
 pub mod own_keychain;
 pub use nexus_desktop_values::page_links;
 pub mod pane_layout;

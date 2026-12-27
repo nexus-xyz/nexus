@@ -114,21 +114,21 @@ pub fn read_os_version() -> Option<String> {
 }
 
 #[cfg(target_os = "windows")]
+#[allow(
+    unsafe_code,
+    reason = "a system call that fills a struct; the updater decides by its numbers, and `ver` prints words in the \
+              system's language"
+)]
 pub fn read_os_version() -> Option<String> {
-    // "Microsoft Windows [Version 10.0.22631.4460]"
-    // System32's, by its full path: a `cmd.exe` found first on the search path is not run.
-    let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
-    let out = nexus_workbench::process::command(std::path::Path::new(&root).join("System32").join("cmd.exe"))
-        .args(["/C", "ver"])
-        .output()
-        .ok()?;
-    let text = String::from_utf8_lossy(&out.stdout);
-    let start = text.find("Version ")? + "Version ".len();
-    let version: String = text[start..]
-        .chars()
-        .take_while(|c| c.is_ascii_digit() || *c == '.')
-        .collect();
-    (!version.is_empty()).then_some(version)
+    use windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW;
+    let mut info = OSVERSIONINFOW {
+        dwOSVersionInfoSize: std::mem::size_of::<OSVERSIONINFOW>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: `info` is a live OSVERSIONINFOW with its size set, and the call writes nothing else.
+    let status = unsafe { windows_sys::Wdk::System::SystemServices::RtlGetVersion(&mut info) };
+    (status == 0 && info.dwMajorVersion > 0)
+        .then(|| format!("{}.{}.{}", info.dwMajorVersion, info.dwMinorVersion, info.dwBuildNumber))
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]

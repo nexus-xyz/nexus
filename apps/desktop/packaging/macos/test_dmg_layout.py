@@ -60,7 +60,7 @@ def read_records(data):
 class DsStore(unittest.TestCase):
     def setUp(self):
         self.alias = b"test volume alias"
-        self.records = read_records(layout.ds_store(self.alias))
+        self.records = read_records(layout.ds_store("Nexus.app", self.alias))
 
     def test_it_holds_the_window_the_view_and_both_icons(self):
         self.assertEqual(
@@ -145,7 +145,7 @@ class Main(unittest.TestCase):
             with patch.object(layout, "background_alias", return_value=b"test alias") as alias:
                 self.assertEqual(layout.main(["dmg_layout.py", str(root)]), 0)
                 alias.assert_called_once_with(root)
-            self.assertEqual((root / ".DS_Store").read_bytes(), layout.ds_store(b"test alias"))
+            self.assertEqual((root / ".DS_Store").read_bytes(), layout.ds_store("Nexus.app", b"test alias"))
 
     def test_it_names_the_missing_background(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -157,6 +157,17 @@ class Main(unittest.TestCase):
                 self.assertEqual(layout.main(["dmg_layout.py", str(root)]), 1)
             self.assertIn(f"no .background/Installer.tiff in {root}", stderr.getvalue())
             self.assertFalse((root / ".DS_Store").exists())
+
+    def test_an_app_with_another_name_is_placed_too(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "Nexus (Electron).app").mkdir()
+            (root / "Applications").symlink_to("/Applications")
+            (root / ".background").mkdir()
+            (root / ".background" / "Installer.tiff").touch()
+            with patch.object(layout, "background_alias", return_value=b"test alias"):
+                self.assertEqual(layout.main(["dmg_layout.py", str(root)]), 0)
+            self.assertIn(("Nexus (Electron).app", b"Iloc"), read_records((root / ".DS_Store").read_bytes()))
 
     def test_it_refuses_a_root_without_the_app(self):
         with tempfile.TemporaryDirectory() as tmp:

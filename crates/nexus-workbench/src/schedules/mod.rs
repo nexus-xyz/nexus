@@ -33,7 +33,10 @@ mod words;
 use chrono::{Local, TimeZone};
 use serde::{Deserialize, Serialize};
 
+use crate::api::StartAuthority;
 use crate::event::{Effort, PermissionMode, SessionAgent, ThreadSummary, Via, WbEvent};
+use crate::session_owner::{Maker, SessionOwner};
+use crate::store::OwnedSchedule;
 use crate::{NewThread, NewWorktree, Result, Workbench};
 pub use overlap::{MAX_TIMEOUT_MINUTES, Overlap, STILL_RUNNING};
 pub use unfit::Unfit;
@@ -41,7 +44,7 @@ pub use when::When;
 use when::{day_of, next_after};
 pub use words::{schedule_news, seen_schedules};
 
-/// The most schedules an organization keeps on this computer.
+/// The most schedules a person keeps on this computer in one organization.
 pub const MAX_SCHEDULES: usize = 50;
 /// A schedule's prompt is a session's first message, so it takes as many characters as one.
 pub const MAX_PROMPT: usize = crate::linked::MAX_PROMPT;
@@ -53,10 +56,12 @@ pub const DEFAULT_RUNS_PER_DAY: u32 = 12;
 pub const LATE_MS: i64 = 5 * 60_000;
 /// Why a schedule that moved to a local bot is not deleted here: its bot runs it now.
 pub const MOVED: &str = "It runs as a local bot now. Turn it off or delete it on the bot's page: deleting it here would leave the bot running.";
-/// Why a due run or a webhook's run does not start while another person is signed in ([`Schedule::kept_by`]).
+/// Why a due run or a webhook's run of a schedule that names nobody does not start while another person than its keeper
+/// is signed in ([`Schedule::kept_by`]).
 pub const WAITS_FOR_ITS_PERSON: &str =
     "Waits for the sign-in of the person who turned it on. Save the schedule to run it on your account.";
-/// What a run says that a restart cut, while it waits for the person who ran it.
+/// What a run says that a restart cut, while it waits for the person who ran it, and a due run of another person's
+/// schedule.
 pub const CUT_RUN_WAITS: &str = "Waits for the sign-in of the person who turned it on.";
 /// Why a schedule a newer Nexus wrote is not run or changed here ([`newer`]).
 pub const NEWER: &str =
@@ -67,6 +72,8 @@ pub const RUNS_WHILE_OPEN: &str = "Runs only while Nexus is open on this compute
                                    running when Nexus quits on";
 /// Why a run was skipped: Nexus was closed, or the computer asleep, at its time, and the schedule skips missed runs.
 const MISSED: &str = "Skipped: Nexus was not running at its time.";
+/// The answer for a schedule that is deleted, or another person's.
+const GONE: &str = "That schedule no longer exists.";
 /// The runs a schedule remembers, newest first.
 const KEPT_RUNS: usize = 20;
 
@@ -232,7 +239,9 @@ pub struct Schedule {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turned_on: Option<TurnedOn>,
     /// The sign-in (its opaque fingerprint) of the person who last saved it or turned it on. One without takes the first
-    /// person who presses Run now. Its timed and webhook runs are for them alone ([`crate::work_owner`]). No view has it.
+    /// person who presses Run now. It decides only for a schedule that names no person of its own
+    /// ([`crate::store::schedule_person`]): its timed and webhook runs are then for them alone ([`crate::work_owner`]).
+    /// No view has it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kept_by: Option<String>,
     /// What a timed run does while a run it started still works. Absent (saved before it had one): [`Overlap::Allow`],
@@ -510,9 +519,10 @@ impl Schedule {
     }
 
     /// A run that is due waits for the schedule's person: the runs say so, one time. Whether that is new.
-    fn says_it_waits(&mut self, now: i64) -> bool {
+    fn says_it_waits(&mut self, owner: &SessionOwner, now: i64) -> bool {
         let due = self.enabled && self.next_run_at.is_some_and(|at| at <= now);
-        let said = self.runs.first().and_then(|run| run.note.as_deref()) == Some(WAITS_FOR_ITS_PERSON);
+        let note = waits_note(owner);
+        let said = self.runs.first().and_then(|run| run.note.as_deref()) == Some(note);
         if !due || said {
             return false;
         }
@@ -521,7 +531,7 @@ impl Schedule {
             trigger: Trigger::Time,
             status: RunStatus::Skipped,
             thread_id: None,
-            note: Some(WAITS_FOR_ITS_PERSON.into()),
+            note: Some(note.into()),
         });
         true
     }
@@ -550,6 +560,14 @@ impl Schedule {
                 data = defuse_frame_end(payload)
             ),
         }
+    }
+}
+
+/// Why a run of `owner`'s schedule waits. Only one that names nobody can be taken over with a save.
+fn waits_note(owner: &SessionOwner) -> &'static str {
+    match owner.maker() {
+        Maker::Anyone => WAITS_FOR_ITS_PERSON,
+        Maker::Person(_) | Maker::SignIn(_) => CUT_RUN_WAITS,
     }
 }
 
@@ -593,9 +611,9 @@ fn fold(ch: char) -> Option<char> {
 }
 
 /// The earliest time any turned-on schedule runs next. A schedule that is off, or runs only when started, has none.
-pub fn earliest_run(schedules: &[Schedule]) -> Option<i64> {
+pub fn earliest_run<'a>(schedules: impl IntoIterator<Item = &'a Schedule>) -> Option<i64> {
     schedules
-        .iter()
+        .into_iter()
         .filter(|schedule| schedule.enabled)
         .filter_map(|schedule| schedule.next_run_at)
         .min()
@@ -630,13 +648,15 @@ fn checked_repo(project: &std::path::Path, repo: Option<String>) -> Result<Optio
 }
 
 impl Workbench {
-    /// The signed-in organization's schedules on this computer, oldest first: also the ones a newer Nexus wrote.
+    /// The person's schedules on this computer in the signed-in organization, oldest first: also the ones a newer Nexus
+    /// wrote. Whose a schedule is follows the rule of a session ([`Self::in_scope`]).
     pub fn schedules(&self) -> Result<Vec<ScheduleView>> {
         let scope = self.config().scope;
-        let schedules = self.store().listed_schedules(&scope)?;
+        let mut schedules = self.store().listed_schedules(&scope)?;
+        schedules.retain(|(owner, _)| self.in_scope(owner));
         Ok(schedules
             .into_iter()
-            .map(|schedule| self.schedule_view(schedule))
+            .map(|(_, schedule)| self.schedule_view(schedule))
             .collect())
     }
 
@@ -645,7 +665,7 @@ impl Workbench {
     pub fn next_schedule_at(&self) -> Option<i64> {
         let scope = self.config().scope;
         let schedules = self.store().schedules(&scope).ok()?;
-        earliest_run(&schedules)
+        earliest_run(schedules.iter().map(|(_, schedule)| schedule))
     }
 
     /// Whether the signed-in organization has work here that starts with no person: a schedule that is on and has a
@@ -656,7 +676,7 @@ impl Workbench {
         let scheduled = store.schedules(&scope).is_ok_and(|schedules| {
             schedules
                 .iter()
-                .any(|schedule| schedule.enabled && (schedule.next_run_at.is_some() || schedule.webhook))
+                .any(|(_, schedule)| schedule.enabled && (schedule.next_run_at.is_some() || schedule.webhook))
         });
         scheduled || store.scheduled_continues(&scope).is_ok_and(|due| !due.is_empty())
     }
@@ -671,26 +691,37 @@ impl Workbench {
         ScheduleView { schedule, webhook_url }
     }
 
-    /// Whether `schedule` starts no run by itself now: it is another person's ([`crate::work_owner::schedule_waits`]).
-    fn schedule_waits(&self, schedule: &Schedule) -> bool {
+    /// Whether `schedule` of `owner` starts no run by itself now: it is another person's. One that names nobody is for
+    /// the person who keeps it ([`crate::work_owner::schedule_waits`]).
+    fn schedule_waits(&self, owner: &SessionOwner, schedule: &Schedule) -> bool {
+        if !self.in_scope(owner) {
+            return true;
+        }
+        if *owner.maker() != Maker::Anyone {
+            return false;
+        }
         let last_run = schedule.runs.iter().max_by_key(|run| (run.thread_id.is_some(), run.at));
         let last_run = last_run.and_then(|run| run.thread_id.as_deref());
         crate::work_owner::schedule_waits(self, schedule.kept_by.as_deref(), last_run)
     }
 
-    /// The schedule `id` in the signed-in organization, also one a newer Nexus wrote.
+    /// The person's schedule `id`, also one a newer Nexus wrote.
     fn schedule_in_scope(&self, id: &str) -> Result<Schedule> {
-        self.store()
-            .listed_schedule(id)?
-            .filter(|(scope, _)| self.in_org(scope))
-            .map(|(_, schedule)| schedule)
-            .ok_or_else(|| "That schedule no longer exists.".to_string())
+        Ok(self.owned_schedule(id)?.1)
     }
 
-    /// Refuses a run or a change to a schedule a newer Nexus wrote ([`NEWER`]).
-    fn refuse_newer(store: &crate::store::Store, id: &str) -> Result<()> {
+    /// [`Self::schedule_in_scope`], with whose it is. Another person's reads as one that never was.
+    pub(crate) fn owned_schedule(&self, id: &str) -> Result<OwnedSchedule> {
+        let found = self.store().listed_schedule(id)?;
+        found
+            .filter(|(owner, _)| self.in_scope(owner))
+            .ok_or_else(|| GONE.to_string())
+    }
+
+    /// Refuses a run or a change to a schedule of the person's that a newer Nexus wrote ([`NEWER`]).
+    fn refuse_newer(&self, store: &crate::store::Store, id: &str) -> Result<()> {
         match store.listed_schedule(id)? {
-            Some((_, schedule)) if schedule.newer => Err(NEWER.into()),
+            Some((owner, schedule)) if schedule.newer && self.in_scope(&owner) => Err(NEWER.into()),
             _ => Ok(()),
         }
     }
@@ -720,7 +751,7 @@ impl Workbench {
         let store = self.store();
         let previous = match id {
             Some(id) => {
-                let known = store.listed_schedule(id)?.filter(|(at, _)| *at == scope);
+                let known = store.listed_schedule(id)?.filter(|(owner, _)| self.in_scope(owner));
                 let (_, previous) = known.ok_or_else(Unfit::gone)?;
                 if previous.newer {
                     return Err(Unfit::argument("schedule", NEWER));
@@ -728,7 +759,7 @@ impl Workbench {
                 Some(previous)
             }
             None => {
-                if store.listed_schedules(&scope)?.len() >= MAX_SCHEDULES {
+                if self.kept_schedules(&store, &scope)? >= MAX_SCHEDULES {
                     return Err(Unfit::refused(format!(
                         "Nexus keeps at most {MAX_SCHEDULES} schedules."
                     )));
@@ -760,9 +791,27 @@ impl Workbench {
         if !by_agent {
             schedule.kept_by = self.inner.host.session_choice_identity();
         }
-        store.save_schedule(&scope, &schedule)?;
+        match previous {
+            Some(_) => store.save_schedule(&scope, &schedule)?,
+            None => store.add_schedule(&self.schedule_maker(scope), &schedule)?,
+        }
         drop(store);
         Ok(self.schedule_view(schedule))
+    }
+
+    /// Whose a schedule that is made now in `scope` is.
+    fn schedule_maker(&self, scope: String) -> SessionOwner {
+        let maker = match crate::session_scope::SessionScope::decode(&scope).is_local() {
+            true => Maker::Anyone,
+            false => self.viewer().maker(),
+        };
+        SessionOwner::new(scope, maker)
+    }
+
+    /// How many schedules the person has in `scope`.
+    fn kept_schedules(&self, store: &crate::store::Store, scope: &str) -> Result<usize> {
+        let schedules = store.listed_schedules(scope)?;
+        Ok(schedules.iter().filter(|(owner, _)| self.in_scope(owner)).count())
     }
 
     /// Deletes schedule `id`. One that moved to a local bot is refused ([`MOVED`]): its bot would run on, unlisted.
@@ -787,28 +836,27 @@ impl Workbench {
         let store = self.store();
         let (_, before) = store
             .listed_schedule(id)?
-            .filter(|(scope, _)| self.in_org(scope))
-            .ok_or_else(|| "That schedule no longer exists.".to_string())?;
+            .filter(|(owner, _)| self.in_scope(owner))
+            .ok_or_else(|| GONE.to_string())?;
         if before.enabled {
             store.pause_schedule(id)?;
         }
         Ok(before)
     }
 
-    /// Puts back a schedule an undo kept, turned off: an undo never turns a schedule on. Its webhook's token went with
-    /// the delete, so its webhook stays off until the person adds a new one.
-    pub fn restore_schedule(&self, mut schedule: Schedule) -> Result<ScheduleView> {
-        let scope = self.config().scope;
+    /// Puts back a schedule an undo kept, with whose it was, turned off: an undo never turns a schedule on. Its
+    /// webhook's token went with the delete, so its webhook stays off until the person adds a new one.
+    pub fn restore_schedule(&self, owner: &SessionOwner, mut schedule: Schedule) -> Result<ScheduleView> {
         let store = self.store();
         if store.listed_schedule(&schedule.id)?.is_some() {
             return Err("That schedule is back already.".into());
         }
-        if store.listed_schedules(&scope)?.len() >= MAX_SCHEDULES {
+        if self.kept_schedules(&store, owner)? >= MAX_SCHEDULES {
             return Err(format!("Nexus keeps at most {MAX_SCHEDULES} schedules."));
         }
         schedule.pause();
         schedule.webhook = false;
-        store.save_schedule(&scope, &schedule)?;
+        store.add_schedule(owner, &schedule)?;
         drop(store);
         Ok(self.schedule_view(schedule))
     }
@@ -823,11 +871,11 @@ impl Workbench {
         };
         let token = on.then(crate::orchestra::grant::new_token);
         let store = self.store();
-        Self::refuse_newer(&store, id)?;
+        self.refuse_newer(&store, id)?;
         let (scope, mut schedule) = store
             .schedule(id)?
-            .filter(|(scope, _)| self.in_org(scope))
-            .ok_or_else(|| "That schedule no longer exists.".to_string())?;
+            .filter(|(owner, _)| self.in_scope(owner))
+            .ok_or_else(|| GONE.to_string())?;
         schedule.webhook = on;
         if on {
             schedule.kept_by = self.inner.host.session_choice_identity();
@@ -847,35 +895,44 @@ impl Workbench {
 
     /// [`Self::run_schedule_now`], where a second call with the same `request_id` finds the session of the first.
     async fn run_schedule_once(&self, id: &str, request_id: String) -> Result<ThreadSummary> {
-        Self::refuse_newer(&self.store(), id)?;
-        let schedule = self.claim_run(id, false).map_err(trigger::Refusal::message)?;
-        self.start_run(schedule, Trigger::Now, request_id, None).await
+        self.refuse_newer(&self.store(), id)?;
+        let (schedule, account) = self.claim_run(id, false).map_err(trigger::Refusal::message)?;
+        self.start_run(schedule, &account, Trigger::Now, request_id, None).await
     }
 
     /// Takes a run of schedule `id` under the store's lock, under the day's cap (and only while it is on, with
-    /// `only_on`), and saves the count.
-    fn claim_run(&self, id: &str, only_on: bool) -> std::result::Result<Schedule, trigger::Refusal> {
+    /// `only_on`), and saves the count. The run starts only while the account it answers is signed in.
+    fn claim_run(&self, id: &str, only_on: bool) -> std::result::Result<(Schedule, StartAuthority), trigger::Refusal> {
         use trigger::Refusal;
         let now = self.config().schedule_clock.now();
+        // Before the schedule's person is checked against it.
+        let account = self.start_authority();
         let store = self.store();
-        let (scope, mut schedule) = store
+        // A webhook call has the schedule's token, so it hears that the run waits.
+        let (owner, mut schedule) = store
             .schedule(id)
             .map_err(Refusal::Failed)?
-            .filter(|(scope, _)| self.in_org(scope))
+            .filter(|(owner, _)| {
+                if only_on {
+                    self.in_org(owner)
+                } else {
+                    self.in_scope(owner)
+                }
+            })
             .ok_or(Refusal::Unauthorized)?;
         if only_on && !schedule.enabled {
             return Err(Refusal::Off);
         }
-        if only_on && self.schedule_waits(&schedule) {
-            return Err(Refusal::Failed(WAITS_FOR_ITS_PERSON.into()));
+        if only_on && self.schedule_waits(&owner, &schedule) {
+            return Err(Refusal::Failed(waits_note(&owner).into()));
         }
         schedule.take_run(now, &Local).map_err(Refusal::DailyLimit)?;
         // Run now on one from before Nexus kept its person: the person who presses keeps it. Another person's stays theirs.
         if !only_on && schedule.kept_by.is_none() {
             schedule.kept_by = self.inner.host.session_choice_identity();
         }
-        store.save_schedule(&scope, &schedule).map_err(Refusal::Failed)?;
-        Ok(schedule)
+        store.save_schedule(&owner, &schedule).map_err(Refusal::Failed)?;
+        Ok((schedule, account))
     }
 
     /// Starts each due schedule of the signed-in organization, as [`Schedule::tick`] says. The host calls it once a
@@ -887,6 +944,7 @@ impl Workbench {
         self.run_local_bots().await;
         self.settle_active_runs(now);
         let scope = self.config().scope;
+        let account = self.start_authority();
         let steps = {
             let store = self.store();
             let schedules = match store.schedules(&scope) {
@@ -897,10 +955,13 @@ impl Workbench {
                 }
             };
             let mut steps = vec![];
-            for mut schedule in schedules {
-                if self.schedule_waits(&schedule) {
+            for (owner, mut schedule) in schedules {
+                if self.schedule_waits(&owner, &schedule) {
                     // Its time stays due: when its person is back it counts as missed, once.
-                    if schedule.says_it_waits(now)
+                    // Not while nobody knows yet whose the sign-in is: it can be its person's.
+                    let known = *owner.maker() == Maker::Anyone || !self.person_unknown();
+                    if known
+                        && schedule.says_it_waits(&owner, now)
                         && let Err(error) = store.save_schedule(&scope, &schedule)
                     {
                         eprintln!("nexus-workbench: schedule {}: {error}", schedule.id);
@@ -933,7 +994,7 @@ impl Workbench {
                 Step::Start { slot } => {
                     let request = run_request_id(&schedule.id, slot);
                     // A failure is in the schedule's runs, and its notification.
-                    let _ = self.start_run(schedule, Trigger::Time, request, None).await;
+                    let _ = self.start_run(schedule, &account, Trigger::Time, request, None).await;
                 }
                 Step::Skip { note } if note == STILL_RUNNING => {
                     let running = schedule.active.first().map(|run| run.thread_id.as_str());
@@ -966,10 +1027,12 @@ impl Workbench {
         }
     }
 
-    /// Starts the run's session the way a person's new session starts, then remembers it in the schedule's runs.
+    /// Starts the run's session the way a person's new session starts, then remembers it in the schedule's runs. It
+    /// starts on `account` only: the person can change after the run was found due.
     async fn start_run(
         &self,
         schedule: Schedule,
+        account: &StartAuthority,
         trigger: Trigger,
         request_id: String,
         payload: Option<String>,
@@ -1001,7 +1064,8 @@ impl Workbench {
                 orchestration: self.config().subsessions,
                 fast: false,
             };
-            self.create_thread_once(new, &request_id).await
+            self.create_thread_once_in_scope(new, &request_id, String::new(), None, Some(account), None)
+                .await
         }
         .await;
         let run = Run {
@@ -1054,6 +1118,8 @@ impl Workbench {
     }
 }
 
+#[cfg(test)]
+mod whose_tests;
 #[cfg(test)]
 mod tests {
     use chrono::Utc;
@@ -1321,13 +1387,10 @@ mod tests {
         off.enabled = false;
         let manual = Schedule::build(input(When::Manual), "s_m".into(), None, None, THURSDAY, &Utc)
             .unwrap_or_else(|e| panic!("{e}"));
-        assert_eq!(
-            earliest_run(&[later.clone(), soon, off.clone(), manual.clone()]),
-            Some(THURSDAY + HOUR)
-        );
-        assert_eq!(earliest_run(&[later]), Some(THURSDAY + 2 * HOUR));
-        assert_eq!(earliest_run(&[off, manual]), None);
-        assert_eq!(earliest_run(&[]), None);
+        assert_eq!(earliest_run([&later, &soon, &off, &manual]), Some(THURSDAY + HOUR));
+        assert_eq!(earliest_run([&later]), Some(THURSDAY + 2 * HOUR));
+        assert_eq!(earliest_run([&off, &manual]), None);
+        assert_eq!(earliest_run([]), None);
     }
 
     #[test]

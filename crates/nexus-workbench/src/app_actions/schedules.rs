@@ -14,14 +14,15 @@ use super::{Outcome, Step, Targets};
 use crate::Workbench;
 use crate::linked::{OrchCode, OrchError};
 use crate::schedules::{Run, RunStatus, Schedule};
+use crate::session_owner::SessionOwner;
 
 /// The schedules a delete removed, under their undo token, for `schedule.restore`. Kept in memory, like the undos
 /// themselves ([`super::undo`]): a restart forgets them.
-static DELETED: Mutex<Vec<(String, String, Schedule)>> = Mutex::new(Vec::new());
+static DELETED: Mutex<Vec<(String, SessionOwner, Schedule)>> = Mutex::new(Vec::new());
 /// The most deletes kept for an undo: the oldest goes first.
 const MAX_DELETED: usize = 50;
 
-fn deleted() -> std::sync::MutexGuard<'static, Vec<(String, String, Schedule)>> {
+fn deleted() -> std::sync::MutexGuard<'static, Vec<(String, SessionOwner, Schedule)>> {
     DELETED.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
@@ -212,6 +213,7 @@ fn delete_one(
              it off with schedule.pause.",
         ));
     }
+    let (owner, _) = workbench.owned_schedule(&schedule.id)?;
     workbench.delete_schedule(&schedule.id)?;
     // This build holds only part of a schedule a newer Nexus wrote, so it cannot put it back whole.
     if schedule.newer {
@@ -226,7 +228,7 @@ fn delete_one(
         if kept.len() >= MAX_DELETED {
             kept.remove(0);
         }
-        kept.push((token.clone(), workbench.config().scope, schedule.clone()));
+        kept.push((token.clone(), owner, schedule.clone()));
     }
     Ok(Outcome {
         result: json!({"deleted": schedule.id, "title": schedule.title}),
@@ -237,7 +239,7 @@ fn delete_one(
     })
 }
 
-/// `schedule.restore`: only a token a delete gave, once, in the organization it was given in. The schedule comes back
+/// `schedule.restore`: only a token a delete gave, once, and only for the person whose it was. The schedule comes back
 /// turned off ([`Workbench::restore_schedule`]).
 pub(super) fn restore(
     workbench: &Workbench,
@@ -245,14 +247,14 @@ pub(super) fn restore(
     args: &Map<String, Value>,
 ) -> Result<Outcome, OrchError> {
     let token = text(args, "undo_token")?.ok_or_else(|| bad("undo_token is required."))?;
-    let schedule = deleted()
+    let (owner, schedule) = deleted()
         .iter()
-        .find(|(given, scope, _)| given == token && workbench.in_org(scope))
-        .map(|(_, _, schedule)| schedule.clone())
+        .find(|(given, owner, _)| given == token && workbench.in_scope(owner))
+        .map(|(_, owner, schedule)| (owner.clone(), schedule.clone()))
         .ok_or_else(|| bad("That undo_token is not one a schedule.delete gave, or it was used."))?;
     targets.project(&schedule.project_id)?;
     deleted().retain(|(given, _, _)| given != token);
-    let view = workbench.restore_schedule(schedule)?;
+    let view = workbench.restore_schedule(&owner, schedule)?;
     Ok(Outcome {
         result: json!({"restored": view.schedule.id, "title": view.schedule.title, "enabled": false}),
         undo: Vec::new(),

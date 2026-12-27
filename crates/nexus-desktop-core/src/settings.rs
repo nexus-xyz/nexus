@@ -1778,6 +1778,7 @@ mod tests {
 
     #[test]
     fn edits_are_checked_and_a_refused_one_changes_nothing() {
+        let full = if cfg!(windows) { r"C:\r" } else { "/r" };
         let mut settings = Settings::default();
         assert!(
             settings
@@ -1785,9 +1786,9 @@ mod tests {
                 .is_err()
         );
         settings
-            .set_worktree_root(WorktreeRoot::Reviews, Some("/r".into()))
+            .set_worktree_root(WorktreeRoot::Reviews, Some(full.into()))
             .expect("a full path");
-        assert_eq!(settings.reviews_dir.as_deref(), Some("/r"));
+        assert_eq!(settings.reviews_dir.as_deref(), Some(full));
         settings
             .set_worktree_root(WorktreeRoot::Reviews, Some("  ".into()))
             .expect("blank resets");

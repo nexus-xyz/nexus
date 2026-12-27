@@ -8,6 +8,7 @@ mod agent_switch;
 mod antigravity_app_tools;
 mod antigravity_session;
 mod api;
+mod bot_turn_races;
 mod bot_turns;
 #[cfg(unix)]
 mod checkpoint_revert;
@@ -108,6 +109,7 @@ mod terminal_watch_restart;
 mod terminal_watch_silence;
 mod turn_control;
 mod turn_token;
+mod whose_schedules;
 mod whose_sessions;
 mod work_owner;
 #[cfg(unix)]

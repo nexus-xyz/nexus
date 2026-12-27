@@ -11,7 +11,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 use crate::event::WbEvent;
-use crate::{ByNexus, Workbench};
+use crate::{ByNexus, Workbench, next_login_line};
 
 /// What the log says where a retry's Continue goes to the agent: Nexus runs the turn again, not the person.
 pub(crate) const RETRY_NOTICE: &str = "Nexus is running the turn again.";
@@ -22,6 +22,15 @@ pub(crate) const WAITS: [Duration; 3] = [
     Duration::from_secs(30),
     Duration::from_secs(80),
 ];
+
+/// What the turn about to end failed on, as the agent said before its result; each is taken when the turn ends.
+#[derive(Default)]
+pub(crate) struct Faults {
+    /// A passing provider fault (`Out::Busy`).
+    pub(crate) busy: Option<Busy>,
+    /// The agent's sign-in (`Out::AuthFailed`).
+    pub(crate) auth_failed: bool,
+}
 
 /// A passing fault at the agent's provider: the same request can succeed a little later.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -171,6 +180,7 @@ impl Workbench {
         let id = thread_id.to_string();
         runtime.spawn_boxed(async move {
             tokio::time::sleep(wait).await;
+            let stops = next_login_line::stops(&this, &id);
             if !this.busy_retry_due(&id, ended) {
                 return;
             }
@@ -178,9 +188,12 @@ impl Workbench {
                 .continue_by_nexus(
                     &id,
                     ByNexus::Notice(Box::new(crate::event::WbEvent::notice(RETRY_NOTICE))),
+                    stops,
                 )
                 .await;
-            if let Err(error) = sent {
+            if let Err(error) = sent
+                && error != next_login_line::HELD
+            {
                 eprintln!("nexus-workbench: {id}: the turn could not run again: {error}");
                 let _ = this.append(
                     &id,

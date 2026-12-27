@@ -38,8 +38,8 @@ pub const NO_TOKEN: &str =
 pub(crate) struct Tokens {
     /// session → input id → token.
     pub(crate) tokens: std::sync::Mutex<HashMap<String, HashMap<String, String>>>,
-    /// (session, `Tool` id) of each call that used its token.
-    pub(crate) lent: std::sync::Mutex<HashSet<(String, String)>>,
+    /// (session, input id, `Tool` id) of each call that used its token; dropped with its input's token.
+    pub(crate) lent: std::sync::Mutex<HashSet<(String, String, String)>>,
 }
 
 pub(crate) fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {

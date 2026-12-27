@@ -1,0 +1,119 @@
+# The Electron app (apps/desktop-next) to install, for each system, after a push to main that changed it. For trying it:
+# it is not signed, it is no release, and nothing is published. The files are on the run's page for a week.
+#
+# The slow part is the engine (nexus-host, in Rust). It is built from the commit that
+# src/shared/nexus-kit was copied from, once for each commit and system, and kept: every other build only packs the app.
+name: desktop-next-build
+
+on:
+  push:
+    branches: [main]
+    paths: ['apps/desktop-next/**', '!apps/desktop-next/docs/**', '!apps/desktop-next/**.md', '!apps/desktop-next/dev/**', '.github/workflows/desktop-next-build.yml', '.github/workflows/desktop-next-engine.yml', '.github/actions/desktop-next-*/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+# One at a time: it finishes, and of the pushes meanwhile only the newest is built.
+concurrency:
+  group: desktop-next-build-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    working-directory: apps/desktop-next
+
+jobs:
+  engine:
+    uses: ./.github/workflows/desktop-next-engine.yml
+
+  app:
+    needs: engine
+    # Also when nothing was missing, and the engine's own build was left out.
+    if: ${{ !cancelled() && needs.engine.result == 'success' }}
+    name: app (${{ matrix.system }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: mac-arm64, runner: macos-latest, pack: '--mac dmg --arm64', program: 'mac-arm64/Nexus (Electron).app/Contents/MacOS/Nexus (Electron)' }
+          # On an Intel Mac: npm then brings the parts for that chip, and the app opens on it.
+          - { system: mac-x64, runner: macos-15-intel, pack: '--mac dmg --x64', program: 'mac/Nexus (Electron).app/Contents/MacOS/Nexus (Electron)' }
+          - { system: windows-x64, runner: windows-latest, pack: '--win nsis --x64', program: 'win-unpacked/Nexus (Electron).exe' }
+          - { system: linux-x64, runner: ubuntu-latest, pack: '--linux AppImage deb --x64', program: linux-unpacked/nexus-desktop-electron }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: apps/desktop-next/resources/bin
+          key: desktop-next-engine-${{ matrix.system }}-${{ needs.engine.outputs.commit }}
+          fail-on-cache-miss: true
+      - uses: ./.github/actions/desktop-next-set-up
+      - run: npm run build
+      - name: Pack
+        run: npx electron-builder --config electron-builder.unsigned.cjs --publish never ${{ matrix.pack }}
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      # Without it the app opens, and then cannot keep a sign-in.
+      - name: Is the keychain part for this chip in it?
+        if: runner.os == 'macOS'
+        run: find dist -name 'keyring.${{ matrix.system == 'mac-x64' && 'darwin-x64' || 'darwin-arm64' }}.node' | grep .
+      # Without an account, on the engine that is packed in it, with a stand-in for the agent.
+      - name: Does it open, and run a session?
+        timeout-minutes: 3
+        shell: bash
+        env:
+          PROGRAM: dist/${{ matrix.program }}
+        run: |
+          case "$RUNNER_OS" in
+            Linux) xvfb-run -a node scripts/opens.mjs "$PROGRAM" opened.png --no-sandbox ;;
+            # A home so long that the engine's socket does not fit in it: a Mac takes 103 bytes. The Intel one has a usual home.
+            macOS)
+              if [ "$RUNNER_ARCH" = ARM64 ]; then export HOME="$RUNNER_TEMP/a home with a long name of many words"; mkdir -p "$HOME"; fi
+              node scripts/opens.mjs "$PROGRAM" opened.png ;;
+            *) node scripts/opens.mjs "$PROGRAM" opened.png ;;
+          esac
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: desktop-next-opened-${{ matrix.system }}
+          path: apps/desktop-next/opened.png
+          if-no-files-found: ignore
+          retention-days: 7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: runner.os == 'macOS'
+        with:
+          name: nexus-next-${{ matrix.system }}
+          path: apps/desktop-next/dist/*.dmg
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: runner.os == 'Windows'
+        with:
+          name: nexus-next-${{ matrix.system }}
+          path: apps/desktop-next/dist/*.exe
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: runner.os == 'Linux'
+        with:
+          name: nexus-next-${{ matrix.system }}-appimage
+          path: apps/desktop-next/dist/*.AppImage
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: runner.os == 'Linux'
+        with:
+          name: nexus-next-${{ matrix.system }}-deb
+          path: apps/desktop-next/dist/*.deb
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0

@@ -1153,6 +1153,7 @@ fn main() {
                 }
                 // `slow nostep`: a message that arrived mid-turn, answered as the next turn.
                 let mut deferred = Vec::new();
+                let mut deferred_ids = Vec::new();
                 if text.contains("terminal classified") {
                     // Stand in for a call Claude Code's Auto classifier already allowed.
                     let mut server = mcp::Server::claude(&args).expect("shared terminal server");
@@ -1364,6 +1365,20 @@ fn main() {
                                 interrupted = true;
                                 break;
                             }
+                            // A message it did not read yet comes back.
+                            Ok(ask)
+                                if ask.pointer("/request/subtype").and_then(Value::as_str)
+                                    == Some("cancel_async_message") =>
+                            {
+                                let id = ask.pointer("/request/message_uuid");
+                                let at = deferred_ids.iter().position(|waits| Some(waits) == id);
+                                if let Some(at) = at {
+                                    deferred.remove(at);
+                                    deferred_ids.remove(at);
+                                }
+                                out(json!({"type": "control_response", "response": {"subtype": "success",
+                                    "request_id": ask["request_id"], "response": {"cancelled": at.is_some()}}}));
+                            }
                             // A message that arrives mid-turn joins it, as Claude Code does at its next step: the
                             // turn answers it and ends.
                             Ok(steer) if steer.get("type").and_then(Value::as_str) == Some("user") => {
@@ -1375,8 +1390,10 @@ fn main() {
                                     let pair = text.contains("watch-pair");
                                     if !pair {
                                         deferred.clear();
+                                        deferred_ids.clear();
                                     }
                                     deferred.push(heard.to_string());
+                                    deferred_ids.push(steer["uuid"].clone());
                                     if pair && deferred.len() < 2 {
                                         continue;
                                     }

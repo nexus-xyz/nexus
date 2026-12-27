@@ -306,11 +306,13 @@ impl FakeServer {
                 Feature::SharedMemory,
                 Feature::StartNotes,
                 Feature::KeepSignIn,
+                Feature::FreshStore,
                 Feature::OwnWorktrees,
                 Feature::QueueHeldBy,
                 Feature::SignOutStopsAgents,
                 Feature::EngineUpdate,
                 Feature::SessionsByPerson,
+                Feature::SchedulesByPerson,
             ],
             limits: self.limits,
             auth: self.token_expires_ms.map(|ms| Auth {

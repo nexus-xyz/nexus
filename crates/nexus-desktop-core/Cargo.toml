@@ -33,7 +33,7 @@ serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 base64 = "=0.22.1"
 # The token in the OS credential store: Keychain (macOS), Credential Manager (Windows), Secret Service (Linux).
-keyring = "=4.2.0"
+keyring = { package = "nexus-keyring", path = "../nexus-keyring" }
 # The device key is wiped from memory after use: nexus-client's pin.
 zeroize = "=1.9.1"
 # The OS's config folder (src/settings.rs `config_dir`).
@@ -61,10 +61,10 @@ core-foundation-sys = "=0.8.7"
 # The native Keychain error wrapped by keyring on macOS.
 security-framework = "=3.7.0"
 
-# Linux: whether a tray host shows the tray icon (src/quit.rs). The version keyring's Secret Service store already
-# builds, with its features.
+# Linux: whether a tray host shows the tray icon (src/quit.rs), and the provider keys' Secret Service calls
+# (src/provider_keys_linux.rs). zbus 6.9 or later: RUSTSEC-2026-0724.
 [target.'cfg(target_os = "linux")'.dependencies]
-zbus = "=5.19.0"
+zbus = "=6.9.0"
 
 # Group Policy on Windows (src/policy.rs): HKLM\Software\Policies\Nexus.
 [target.'cfg(windows)'.dependencies]
@@ -73,12 +73,17 @@ winreg = "=0.56.0"
 nexus-process-tree = { path = "../nexus-process-tree" }
 # The list of the entries in Credential Manager (src/engine_vault.rs): the version `keyring` uses.
 keyring-core = "=1.0.1"
-# The sealed vault's DPAPI (src/dpapi.rs), with the agent sandbox on.
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
+# The sealed vault's DPAPI (src/dpapi.rs), with the agent sandbox on, and the system's version (src/crash.rs).
+windows-sys = { version = "0.61", features = ["Wdk_System_SystemServices", "Win32_Foundation", "Win32_Security_Cryptography", "Win32_System_SystemInformation"] }
 
 [dev-dependencies]
 # src/path_notices.rs's and src/signals.rs's tests run against a fake Gateway on a local port.
 tokio = { version = "=1.53.3", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+
+# src/dbus_tests.rs plays the D-Bus session bus on a socket.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+rustix = { version = "=1.1.6", features = ["net"] }
+tempfile = "=3.27.0"
 
 [lints.rust]
 # Denied, not forbidden: src/policy.rs's macOS reader calls CFPreferences (two FFI calls), src/local_acp/acl.rs reads
