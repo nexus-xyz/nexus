@@ -22,7 +22,7 @@ fn request(call: &str, args: Value) -> Request {
     }
 }
 
-fn create(project: &str, request_id: &str, text: &str) -> Request {
+pub(crate) fn create(project: &str, request_id: &str, text: &str) -> Request {
     request(
         "wb_thread_create",
         json!({
@@ -33,7 +33,7 @@ fn create(project: &str, request_id: &str, text: &str) -> Request {
     )
 }
 
-async fn answer(api: &Api, call: Request, origin: Origin) -> Result<Value, String> {
+pub(crate) async fn answer(api: &Api, call: Request, origin: Origin) -> Result<Value, String> {
     match api.answer_as(call, origin, false).await.answer {
         Answer::Ok(value) => Ok(value),
         Answer::Error(error) => Err(error),
@@ -140,6 +140,105 @@ async fn a_halt_cancels_the_next_input_with_its_receipt() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
+/// A spend trip since the last input cancels the next one, as a halt does, with `spend` as its reason. The trip is
+/// taken with it, so the input after it runs.
+#[tokio::test]
+async fn a_spend_trip_cancels_the_next_input_with_its_receipt() {
+    let (s, workbench) = Setup::new("gateway-spend");
+    let api = api_for(workbench.clone(), s.root.clone());
+    let created = answer(&api, create(&s.project, BOT_REQUEST, "Hello"), Origin::Gateway)
+        .await
+        .expect("created");
+    let id = created["id"].as_str().unwrap_or_default().to_string();
+    wait_for(&s, &id, |rows| ends(rows).len() == 1).await;
+    workbench.trip_tree_now(&id).expect("tripped");
+
+    let refused = answer(&api, send(&id, "m_1", "Go on"), Origin::Gateway).await;
+    assert!(refused.is_err_and(|error| error.starts_with("cancelled:")));
+    let status = json!({"threadId": id, "messageId": "m_1"});
+    let status = answer(&api, request("wb_message_status", status), Origin::Gateway)
+        .await
+        .expect("status");
+    assert_eq!(
+        (&status["state"], &status["reason"]),
+        (&json!("cancelled"), &json!("spend"))
+    );
+
+    answer(&api, send(&id, "m_2", "Again"), Origin::Gateway)
+        .await
+        .expect("sent");
+    let rows = wait_for(&s, &id, |rows| ends(rows).len() == 3).await;
+    let inputs: Vec<_> = marks(&rows)
+        .into_iter()
+        .filter(|(_, input, ..)| *input != "m_0")
+        .collect();
+    assert_eq!(
+        inputs,
+        [
+            mark("turnEnd", "m_1", Some(false), Some("spend")),
+            mark("user", "m_2", None, None),
+            mark("turnStart", "m_2", None, None),
+            mark("turnEnd", "m_2", Some(false), None),
+        ]
+    );
+    workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// A turn that fails on the agent's sign-in ends with `reason: agent_auth`, in its mark and its receipt. The input
+/// before it, which ran, has none, and so has the next one, which fails for another reason.
+#[tokio::test]
+async fn a_turn_the_agents_sign_in_failed_ends_with_agent_auth() {
+    let (s, workbench) = Setup::new("gateway-agent-auth");
+    let api = api_for(workbench.clone(), s.root.clone());
+    let created = answer(&api, create(&s.project, BOT_REQUEST, "Hello"), Origin::Gateway)
+        .await
+        .expect("created");
+    let id = created["id"].as_str().unwrap_or_default().to_string();
+    wait_for(&s, &id, |rows| ends(rows).len() == 1).await;
+
+    answer(&api, send(&id, "m_1", "signedout"), Origin::Gateway)
+        .await
+        .expect("sent");
+    let rows = wait_for(&s, &id, |rows| ends(rows).len() == 2).await;
+    let ended: Vec<_> = marks(&rows)
+        .into_iter()
+        .filter(|(kind, ..)| kind.as_str() == "turnEnd")
+        .collect();
+    assert_eq!(
+        ended,
+        [
+            mark("turnEnd", "m_0", Some(false), None),
+            mark("turnEnd", "m_1", Some(false), Some("agent_auth")),
+        ]
+    );
+    let status = json!({"threadId": id, "messageId": "m_1"});
+    let status = answer(&api, request("wb_message_status", status), Origin::Gateway)
+        .await
+        .expect("status");
+    assert_eq!(
+        (&status["state"], &status["reason"]),
+        (&json!("ended"), &json!("agent_auth"))
+    );
+
+    answer(&api, send(&id, "m_2", "failturn"), Origin::Gateway)
+        .await
+        .expect("sent");
+    let rows = wait_for(&s, &id, |rows| ends(rows).len() == 3).await;
+    assert_eq!(
+        marks(&rows).last(),
+        Some(&mark("turnEnd", "m_2", Some(false), None)),
+        "a later failure is not the sign-in"
+    );
+    let status = json!({"threadId": id, "messageId": "m_2"});
+    let status = answer(&api, request("wb_message_status", status), Origin::Gateway)
+        .await
+        .expect("status");
+    assert_eq!(status["reason"], Value::Null);
+    workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
 /// A held notice goes with the next input that is logged: a send that logs nothing leaves it held.
 #[tokio::test]
 async fn a_held_notice_waits_for_an_input_that_is_logged() {
@@ -165,6 +264,31 @@ async fn a_held_notice_waits_for_an_input_that_is_logged() {
         said.contains("Running"),
         "the notice did not reach the agent: {rows:#?}"
     );
+    workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// The agent of a bot's conversation cannot watch a command: its exit would start a turn that no input asked for. Any
+/// other session's agent can.
+#[tokio::test]
+async fn a_bots_agent_cannot_watch_a_command() {
+    let (s, workbench) = Setup::new("gateway-watch");
+    let owned = s.owned(&workbench).await;
+    let other = s.session(&workbench).await;
+    let watched = |id: String| {
+        let workbench = workbench.clone();
+        async move {
+            let run = json!({"command": "true", "request_id": format!("w-{id}"), "watch": true});
+            workbench.terminal(&id, "run", run, false).await
+        }
+    };
+    let refused = watched(owned).await;
+    assert_eq!(
+        refused.err().as_deref(),
+        Some(nexus_workbench::gateway_owned::WATCH_REFUSAL)
+    );
+    let ran = watched(other).await;
+    assert!(ran.is_ok(), "{ran:?}");
     workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }

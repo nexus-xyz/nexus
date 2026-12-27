@@ -375,6 +375,7 @@ impl GpuiOutside {
                     name: None,
                     owner: None,
                     message_id: None,
+                    turn_token: None,
                 },
                 None,
                 None,
@@ -445,6 +446,7 @@ impl GpuiOutside {
                 fast: None,
                 owner: None,
                 message_id: None,
+                turn_token: None,
             },
             prefix,
         ))?;

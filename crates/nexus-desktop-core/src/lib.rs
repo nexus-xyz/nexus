@@ -21,6 +21,8 @@ pub use nexus_desktop_values::chat_width;
 pub mod cloud;
 pub mod crash;
 pub mod daily_active;
+#[cfg(all(test, target_os = "linux"))]
+mod dbus_tests;
 pub mod device_key;
 #[cfg(windows)]
 mod dpapi;
