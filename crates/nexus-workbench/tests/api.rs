@@ -1869,6 +1869,28 @@ async fn try_again_after_a_failed_setup_script_needs_no_token() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
+/// A machine whose setup runs behind its sessions: its project, and the file with the setup's state.
+async fn with_setup_behind(s: &Setup) -> (Value, PathBuf) {
+    let project = call(&s.api, "wb_project_add", json!({ "path": s.repo })).await;
+    let file = s.root.join("host/setup.json");
+    std::fs::create_dir_all(s.root.join("host")).unwrap_or_else(|e| panic!("{e}"));
+    let init = nexus_workbench::process::command("git")
+        .args(["init", "--quiet"])
+        .current_dir(&s.repo)
+        .status()
+        .is_ok_and(|status| status.success());
+    assert!(init, "git init");
+    let saved =
+        json!({ "repo": "acme/web", "state": "ready", "path": s.repo, "projectId": project["id"], "cloned": true });
+    std::fs::write(&file, saved.to_string()).unwrap_or_else(|e| panic!("{e}"));
+    let asks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    s.api
+        .begin_cloud_setup("acme/web".into(), Vec::new(), file.clone(), Arc::new(Withdrawn(asks)));
+    let project_id = project["id"].as_str().unwrap_or_default();
+    s.api.pretend_setup_behind(project_id);
+    (project, file)
+}
+
 /// What the setup changed and the folder did not get is said once, in the machine's first session: to its agent with the
 /// first message, and to the person. A host that takes over between the setup and the session still says it.
 #[tokio::test]
@@ -1927,23 +1949,7 @@ async fn the_machines_first_session_says_what_its_setup_left_out() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_session_works_while_the_setup_runs_and_hears_how_it_ended() {
     let s = setup("cloud-setup-behind");
-    let project = call(&s.api, "wb_project_add", json!({ "path": s.repo })).await;
-    let file = s.root.join("host/setup.json");
-    std::fs::create_dir_all(s.root.join("host")).unwrap_or_else(|e| panic!("{e}"));
-    let init = nexus_workbench::process::command("git")
-        .args(["init", "--quiet"])
-        .current_dir(&s.repo)
-        .status()
-        .is_ok_and(|status| status.success());
-    assert!(init, "git init");
-    let saved =
-        json!({ "repo": "acme/web", "state": "ready", "path": s.repo, "projectId": project["id"], "cloned": true });
-    std::fs::write(&file, saved.to_string()).unwrap_or_else(|e| panic!("{e}"));
-    let asks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    s.api
-        .begin_cloud_setup("acme/web".into(), Vec::new(), file.clone(), Arc::new(Withdrawn(asks)));
-    let project_id = project["id"].as_str().unwrap_or_default();
-    s.api.pretend_setup_behind(project_id);
+    let (project, file) = with_setup_behind(&s).await;
     let view = call(&s.api, "wb_cloud_setup", json!({})).await;
     assert_eq!(
         (&view["state"], &view["setupRuns"]),
@@ -2067,6 +2073,93 @@ async fn a_session_works_while_the_setup_runs_and_hears_how_it_ended() {
     }
     assert!(prompts().contains("cut off"), "{}", prompts());
     api.workbench().shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// The person stops the agent while the setup runs. What the setup says at its end is Nexus's own: it starts no turn, and
+/// lets no message go that waits. The agent hears it once the person goes on.
+#[tokio::test]
+async fn a_stop_during_the_setup_holds_what_its_end_says_until_the_person_goes_on() {
+    for (name, goes_on) in [("message", "Continue"), ("waiting", "Second")] {
+        goes_on_after_a_stop(name, goes_on).await;
+    }
+}
+
+/// The person goes on with a new message, or lets the one go that waits: `goes_on` is its text.
+async fn goes_on_after_a_stop(name: &str, goes_on: &str) {
+    let s = setup(&format!("cloud-setup-stopped-{name}"));
+    let (project, _) = with_setup_behind(&s).await;
+    let thread = call(
+        &s.api,
+        "wb_thread_create_once",
+        json!({ "requestId": uuid::Uuid::new_v4().to_string(), "projectId": project["id"], "agent": "claude",
+                "permissionMode": "acceptEdits", "via": "nexus", "text": "slow: wait for the setup", "images": [] }),
+    )
+    .await;
+    let id = thread["id"].as_str().unwrap_or_default().to_string();
+    let prompts = || {
+        let files = std::fs::read_dir(&s.host.memory).map(|entries| entries.flatten().collect::<Vec<_>>());
+        files
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".prompts"))
+            .map(|entry| std::fs::read_to_string(entry.path()).unwrap_or_default())
+            .collect::<String>()
+    };
+    let has = |events: &[Value], kind: &str| events.iter().filter(|e| e["event"]["kind"] == kind).count();
+    wait_for(&s.api, &id, |events| {
+        has(events, "turnStart") == 1 && prompts().contains("slow")
+    })
+    .await;
+    call(
+        &s.api,
+        "wb_send",
+        json!({ "threadId": id, "text": "Second", "images": [], "queued": true }),
+    )
+    .await;
+    call(&s.api, "wb_interrupt", json!({ "threadId": id })).await;
+    wait_for(&s.api, &id, |events| has(events, "turnEnd") == 1).await;
+
+    s.api.pretend_setup_ended(Some("Nexus is away".into()));
+    let events = wait_for(&s.api, &id, |events| {
+        events
+            .iter()
+            .any(|e| e["event"]["kind"] == "setup" && e["event"]["status"] == "failed")
+    })
+    .await;
+    // A turn would have begun before that row.
+    assert_eq!(has(&events, "turnStart"), 1, "{events:?}");
+    let told = |e: &&Value| e["event"]["kind"] == "notice" && e["event"].to_string().contains("Nexus is away");
+    assert_eq!(events.iter().filter(told).count(), 0, "{events:?}");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(
+        !prompts().contains("Nexus is away") && !prompts().contains("Second"),
+        "{}",
+        prompts()
+    );
+
+    let waits = events
+        .iter()
+        .find(|e| e["event"]["kind"] == "user" && e["event"]["text"] == "Second");
+    let waits = waits.map(|e| e["seq"].clone()).unwrap_or_default();
+    if goes_on == "Second" {
+        call(&s.api, "wb_queue_steer", json!({ "threadId": id, "seq": waits })).await;
+        wait_for(&s.api, &id, |events| has(events, "turnEnd") == 2).await;
+    }
+    let last = if goes_on == "Second" { "And then" } else { "Continue" };
+    call(&s.api, "wb_send", json!({ "threadId": id, "text": last, "images": [] })).await;
+    wait_for(&s.api, &id, |events| has(events, "turnEnd") == 3).await;
+    let said = prompts();
+    let at = |text: &str| said.find(text).unwrap_or_else(|| panic!("{text}: {said}"));
+    // The first one that goes takes it along, and only that one.
+    let (first, second) = if goes_on == "Second" {
+        ("Second", last)
+    } else {
+        (last, "Second")
+    };
+    assert_eq!(said.matches("Nexus is away").count(), 1, "{said}");
+    assert!(at(first) < at(second) && at("Nexus is away") < at(second), "{said}");
+    s.api.workbench().shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
