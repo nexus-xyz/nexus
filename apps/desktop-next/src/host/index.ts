@@ -18,7 +18,7 @@ import { bridge, cutsWindows, TOKEN_EXPIRED } from './core'
 import { LocalService, wsTransport } from './local'
 import { log, toMain } from './log'
 import { NexusAgent, serveHere } from './nexus'
-import { dataDir, INSTALLED_ID, installedAppThere, installedDataDir } from './paths'
+import { dataDir, INSTALLED_ID, installedAppThere, installedDataDir, tookPlace } from './paths'
 import { Plans } from './plans'
 import { dropApprovals } from './plans/approval'
 import { withoutTokens } from '@shared/planToken'
@@ -75,6 +75,7 @@ async function start({ appVersion, hostBinary, packaged, replaces }: Extract<Mai
   const client = `desktop-electron/${appVersion}`
   /** This build is installed over the older Nexus app, so what only one app may have is this one's now. */
   const place = replaces === INSTALLED_ID
+  tookPlace(place)
   if (place) bringSettings()
   const auth = new Auth(client)
   if (place) auth.earlier = (gateway) => oldSignIn(gateway, askOldSecret)

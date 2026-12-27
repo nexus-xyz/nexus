@@ -11,6 +11,7 @@ import { linksIn, openLinks } from './links'
 import { AUTOSTART, startLogin } from './login'
 import { buildMenu } from './menu'
 import { agentsStopped, atWorkSaid, setPerson, takeNews } from './news'
+import { namesOf } from './names'
 import { dropNotices, startNotify } from './notify'
 import { dropPanel, startPanel, togglePanel } from './panel'
 import { policy } from './policy'
@@ -27,16 +28,12 @@ import { ask, frontWindow, newWindow, pageWindows, sendAll, showApp, startWindow
 
 // Starts the app. Each part of it lives in its own file; this only puts them together.
 
-const NAME = 'Nexus Electron'
+const NAMES = namesOf({ signed: signed(), replaces: !!replaces() })
 // Its own id beside the older Nexus app. In its place it has that app's, so that a pinned button stays one with its window.
 app.setAppUserModelId(replaces() ? 'xyz.nexus.desktop-gpui' : 'xyz.nexus.desktop-electron')
-// Its own name too, and the folder of its settings.
-app.setName(NAME)
-app.setPath('userData', join(app.getPath('appData'), NAME))
-// On a Mac, Chromium names the app's one item in the Keychain after the name of now ("… Safe Storage"). A release and a
-// build with no maker's name are two apps to the system, so each has an item of its own: with one for both, the first
-// release would ask for a password on every computer that had such a build.
-if (process.platform === 'darwin' && signed()) app.setName(`${NAME} Release`)
+app.setPath('userData', join(app.getPath('appData'), NAMES.folder))
+// Chromium takes the name of now for its item in a Mac's Keychain. What a person reads comes when the app is ready.
+app.setName(process.platform === 'darwin' ? NAMES.key : NAMES.shown)
 // Windows starts it in its own folder, and moves no folder that a program works in. The engine and an editor that it
 // starts live on, so they must not work there: an update could not take the folder's place.
 if (process.platform === 'win32' && app.isPackaged) process.chdir(app.getPath('home'))
@@ -93,7 +90,7 @@ function start() {
   app.on('window-all-closed', () => process.platform !== 'darwin' && !hasTray() && app.quit())
 
   void app.whenReady().then(async () => {
-    app.setName(NAME)
+    app.setName(NAMES.shown)
     startStoodStill()
     serveRenderer()
     hardenSession()

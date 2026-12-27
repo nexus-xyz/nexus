@@ -181,6 +181,15 @@ describe('a Mac', () => {
     expect(await (await fresh()).getToken(GATEWAY)).toBe('secret')
     expect([...touched]).toEqual([])
   })
+  it('keeps the sign-in of the app beside the installed one apart from that of the one in its place', async () => {
+    await (await fresh()).setToken(GATEWAY, 'beside')
+    // Another key: it cannot open what the other one sealed.
+    const inPlace = await fresh({ open: async () => null })
+    ;(await import('./paths')).tookPlace(true)
+    expect(await inPlace.getToken(GATEWAY)).toBeNull()
+    await inPlace.setToken(GATEWAY, 'in place')
+    expect(await (await fresh()).getToken(GATEWAY)).toBe('beside')
+  })
   it('after a Deny nobody is signed in, and the next start has the sign-in again', async () => {
     await (await fresh()).setToken(GATEWAY, 'secret')
     const tokens = await denied()

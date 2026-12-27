@@ -1,7 +1,7 @@
 // A hand and an eye for an app that no test can talk to: today's app, on the screen of GitHub's computers. Places are
 // counted from the right and the bottom of its window, as the app itself puts its notices there.
 import { execFileSync } from 'node:child_process'
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 const run = (program, ...words) => execFileSync(program, words, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000 }).trim()
@@ -87,4 +87,32 @@ export function picture(name) {
   } catch (error) {
     console.log(`  no picture ${name}: ${error.message.split('\n')[0]}`)
   }
+}
+
+/** What the system calls the app, in each place where a person reads it. `shows` takes a picture of the About window. */
+export async function namesSeen({ pid, program, shows }) {
+  const lines = (text) => Object.fromEntries(text.split(/\r?\n/).filter(Boolean).map((line) => line.split('=')))
+  if (process.platform === 'darwin') {
+    // The words of the About window, without the app's icon and its version. It is a window with no title of its own.
+    const names = lines(jxa(`const it = Application('System Events').processes.whose({ unixId: ${pid} })[0]; it.frontmost = true; delay(1)
+      const menu = it.menuBars[0].menuBarItems[1]; const said = ['menu=' + menu.name(), 'dock=' + it.displayedName()]
+      menu.click(); delay(0.5); menu.menus[0].menuItems[0].click(); delay(2)
+      for (const one of it.windows()) { let texts = []; try { texts = one.staticTexts().map((text) => text.value()) } catch {}
+        if (texts.some((text) => /0\\.16\\.0/.test(text))) said.push('about=' + texts[0]) }
+      said.join('\\n')`))
+    shows()
+    if (!names.about) throw new Error(`The About window says nothing: ${JSON.stringify(names)}`)
+    return names
+  }
+  if (process.platform === 'win32') {
+    const names = lines(shell(`$k = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\NexusGPUI'; $f = (Get-Item '${quoted(program)}').VersionInfo
+      "window=$((Get-Process -Id ${pid}).MainWindowTitle)"; "apps=$((Get-ItemProperty $k).DisplayName)"; "program=$($f.FileDescription)"; "product=$($f.ProductName)"
+      Get-ChildItem "$env:APPDATA\\Microsoft\\Windows\\Start Menu\\Programs" -Recurse -Filter 'Nexus*.lnk' | ForEach-Object { "start=$($_.BaseName)" }
+      Start-Process ms-settings:appsfeatures; Start-Sleep -Seconds 6`))
+    shows()
+    return names
+  }
+  const data = process.env.XDG_DATA_HOME ?? join(process.env.HOME, '.local', 'share')
+  const id = run('xdotool', 'search', '--onlyvisible', '--class', 'nexus').split('\n').at(-1)
+  return { window: run('xdotool', 'getwindowname', id), menu: /^Name=(.*)$/m.exec(readFileSync(join(data, 'applications', 'nexus-desktop-gpui.desktop'), 'utf8'))?.[1] }
 }

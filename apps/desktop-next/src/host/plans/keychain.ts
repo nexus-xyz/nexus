@@ -1,5 +1,4 @@
-import { join } from 'node:path'
-import { APP_ID, configDir } from '../paths'
+import { APP_ID, sealedFile } from '../paths'
 import { SealedMap, SealOff } from '../sealed'
 import { PlanToken } from '@shared/planToken'
 
@@ -55,7 +54,7 @@ const system: Keychain = {
   },
 }
 
-const file = new SealedMap(() => join(configDir(), 'plans.bin'), 'plans')
+const file = new SealedMap(() => sealedFile('plans'), 'plans')
 const sealed: Keychain = {
   get: async (id) => PlanToken.of((await file.get(id).catch(() => undefined)) ?? ''),
   set: (id, token) =>

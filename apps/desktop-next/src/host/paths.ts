@@ -41,6 +41,16 @@ export function configDir(): string {
   }
 }
 
+let inPlace = false
+/** This build took the place of the installed Nexus app. Said once, before anything reads a sign-in. */
+export const tookPlace = (yes: boolean) => void (inPlace = yes)
+export const isInPlace = () => inPlace
+/**
+ * A file that main sealed (./sealed.ts). On a Mac the app beside the installed one and the one in its place have two keys
+ * (src/main/names.ts) and one folder, so each has files of its own: none opens, or sets aside, the other's.
+ */
+export const sealedFile = (name: string) => join(configDir(), `${name}${inPlace && process.platform === 'darwin' ? '-in-place' : ''}.bin`)
+
 /** The agent sandbox, as the engine reads it (crates/nexus-desktop-core/src/agent_sandbox.rs). Off unless the person turned it on. */
 export const sandboxOn = (env: NodeJS.ProcessEnv = process.env) => ['on', '1', 'true'].includes(env.NEXUS_DESKTOP_AGENT_SANDBOX?.trim().toLowerCase() ?? '')
 

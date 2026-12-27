@@ -21,7 +21,7 @@ import { ask, engine, madeFolders, startApp, until } from './packed.mjs'
 import { madeUpKey, signFile } from './release/statement.mjs'
 import { SYSTEMS } from './release/systems.mjs'
 import { FIRST, NEXT, redirect } from './switch/older.mjs'
-import { key as pressKey, picture, pictures, press, pressBox, settings, type, windowOf } from './switch/screen.mjs'
+import { key as pressKey, namesSeen, picture, pictures, press, pressBox, settings, type, windowOf } from './switch/screen.mjs'
 
 const { platform, env } = process
 const home = homedir()
@@ -203,7 +203,7 @@ const items = () =>
   execFileSync('security', ['dump-keychain', 'trial.keychain-db'], { encoding: 'utf8' })
     .split(/^keychain: /m)
     .map((item) => ['svce', 'acct'].map((what) => new RegExp(`"${what}"<blob>=(?:0x[0-9A-F]+ +)?"(.*)"$`, 'm').exec(item)?.[1]))
-    .filter(([service, account]) => account !== undefined && [OLD_SERVICE, NEW_ID, 'Nexus Electron Release Safe Storage'].includes(service))
+    .filter(([service, account]) => account !== undefined && [OLD_SERVICE, NEW_ID, 'Nexus Desktop Safe Storage'].includes(service))
 /** On a Mac each program's code hash must be on the item's list, as they have no team. */
 function mayRead(apps) {
   if (!mac) return
@@ -499,6 +499,13 @@ try {
   await endThis()
   await openThis(program, NEXT)
   if ((await sessions()).length !== rows.length) throw new Error('A session is gone')
+  await wait(2_000)
+  picture(`${OLD}-9-name`)
+  const names = await namesSeen({ pid: app.app.pid, program, shows: () => picture(`${OLD}-9-about`) })
+  say(`its name: ${JSON.stringify(names)}`)
+  const others = Object.entries(names).filter(([, name]) => !/^(.+ · )?Nexus$/.test(name ?? '') || /electron/i.test(name))
+  if (others.length) throw new Error(`It is not called Nexus everywhere: ${JSON.stringify(names)}`)
+  proven('It is called Nexus wherever the system names it')
   proven(`${FIRST} updated itself to ${NEXT}, in the same place, and nothing was lost`)
 } catch (error) {
   process.exitCode = 1

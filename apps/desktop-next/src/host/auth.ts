@@ -3,6 +3,7 @@ import { hostname } from 'node:os'
 import type { Account, AuthState, DeviceCode, SignInWay } from '@shared/contract'
 import { Gateway, GatewayError } from '@shared/gateway'
 import { gatewayUrl, readSettings, uiUrl } from './settings'
+import { isInPlace } from './paths'
 import { getToken, setToken, deleteToken } from './tokens'
 import { log, toMain } from './log'
 import { type Answer, browserPage, listen, type Listener } from './browserSignIn'
@@ -31,7 +32,7 @@ export function signInUrl(code: string, way?: SignInWay): string {
   return page.href
 }
 
-const thisApp = () => `Nexus Electron on ${hostname().replace(/\.local$/, '')}`
+const thisApp = () => `${isInPlace() ? 'Nexus' : 'Nexus Electron'} on ${hostname().replace(/\.local$/, '')}`
 const NO_ACCESS = "Your organization doesn't have access to this Nexus server. Your account wasn't changed."
 
 /** Dev only: the app starts without an account. */

@@ -1,6 +1,6 @@
 import { readFileSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
-import { APP_ID, configDir, sandboxOn } from './paths'
+import { APP_ID, configDir, sandboxOn, sealedFile } from './paths'
 import { log } from './log'
 import { SealedMap, SealOff, writeWhole } from './sealed'
 
@@ -49,7 +49,7 @@ function readVault(): Record<string, string> {
   return {}
 }
 const writeVault = (map: Record<string, string>) => writeWhole(vaultPath(), JSON.stringify(map))
-const sealed = new SealedMap(() => join(configDir(), 'vault.bin'), 'sign-in')
+const sealed = new SealedMap(() => sealedFile('vault'), 'sign-in')
 async function getSealed(gateway: string): Promise<string | null> {
   const kept = await sealed.get(gateway).catch((error: unknown) => {
     // The person said no: nobody is signed in in this run, and the file waits for the next one.

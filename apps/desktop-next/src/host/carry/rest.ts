@@ -8,7 +8,7 @@ import { DatabaseSync, type SQLInputValue } from 'node:sqlite'
 // their agent, the schedules, and the sessions of agents that the person added by hand. While both apps can be opened,
 // none of it does: a schedule would run twice, and a message would go to two agents.
 //
-// The other store is only read here too. Each thing comes once: one that the person removed here stays away.
+// The other store is only read here too, with one exception (`turnOff`). Each thing comes once: one that the person removed here stays away.
 
 type Row = Record<string, SQLInputValue>
 type Obj = Record<string, unknown>
