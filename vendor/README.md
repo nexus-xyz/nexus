@@ -247,7 +247,8 @@ taken for the published one.
   `Skip` reads only its index. Both places that read the fields of a received message use this.
 - `zbus/src/message/header.rs`: unknown flags are dropped (`known_flags`).
 - `zbus/Cargo.toml`: the version, and no examples, benches, tests or dev-dependencies. The tests inside upstream's
-  source files are still there, but do not build without those.
+  source files are still there, but do not build without those. `src/lib.rs` loses its README and
+  doctest lines, which name files outside `src`.
 
 `cargo deny` compares advisories with crates from a registry only. It says nothing about this copy, with the fix or
 without. `crates/nexus-desktop-core/src/dbus_tests.rs` tests the fix, and fails with the published 5.19.0. Look at

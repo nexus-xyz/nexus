@@ -2,7 +2,7 @@
 #![doc(
     html_logo_url = "https://raw.githubusercontent.com/z-galaxy/zbus/9f7a90d2b594ddc48b7a5f39fda5e00cd56a7dfb/logo.png"
 )]
-#![doc = include_str!("../README.md")]
+// Nexus: removed the README and the doctests, which name files outside this copy's `src`.
 #![doc(test(attr(
     warn(unused),
     deny(warnings),
@@ -10,24 +10,6 @@
     // W/o this, we seem to get some bogus warning about `extern crate zbus`.
     allow(unused_extern_crates),
 )))]
-
-#[cfg(doctest)]
-mod doctests {
-    // Repo README.
-    doc_comment::doctest!("../../README.md");
-    // Book markdown checks
-    doc_comment::doctest!("../../book/src/client.md");
-    doc_comment::doctest!("../../book/src/concepts.md");
-    // The connection chapter contains a p2p example.
-    #[cfg(feature = "p2p")]
-    doc_comment::doctest!("../../book/src/connection.md");
-    doc_comment::doctest!("../../book/src/contributors.md");
-    doc_comment::doctest!("../../book/src/introduction.md");
-    doc_comment::doctest!("../../book/src/service.md");
-    #[cfg(feature = "blocking-api")]
-    doc_comment::doctest!("../../book/src/blocking.md");
-    doc_comment::doctest!("../../book/src/faq.md");
-}
 
 #[cfg(all(not(feature = "async-io"), not(feature = "tokio")))]
 mod error_message {

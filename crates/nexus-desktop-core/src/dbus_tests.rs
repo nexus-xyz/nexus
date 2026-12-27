@@ -2,6 +2,8 @@
 //! `cargo deny` does not check a crate with a path, so these tests are what shows that the fix is there. The published
 //! zbus 5.19.0 fails them. A socket plays the bus, so each message has exactly the bytes written here.
 
+#![allow(clippy::unwrap_used)]
+
 use std::io::{IoSlice, Read, Write};
 use std::os::fd::AsFd;
 use std::os::unix::net::{UnixListener, UnixStream};
