@@ -8,10 +8,6 @@ name: desktop-next-engine
 on:
   workflow_call:
     inputs:
-      ref:
-        description: The commit of this repository that names the engine. Empty, the one of the run
-        type: string
-        default: ''
       commit:
         description: An engine of another commit of main, such as one that people still have. It is kept as an artifact only
         type: string
@@ -44,7 +40,6 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          ref: ${{ inputs.ref }}
           persist-credentials: false
       - id: read
         uses: ./.github/actions/desktop-next-engine-commit
