@@ -148,6 +148,47 @@ it('a schedule comes once, with its webhook and its next time, and without the r
   expect(schedules()).toEqual([])
 })
 
+// Whose a schedule is. One that names nobody is everyone's in its organization.
+const PEOPLE = 'create table sign_in_people (identity text primary key, person text not null); create table session_people (thread_id text primary key, person text, sign_in text);'
+const THIRD = 'create table schedule_people (schedule_id text primary key, person text, sign_in text);'
+const plan = (id: string, scope: string, keptBy?: string) => `insert into schedules values ('${id}', '${scope}', 'p', '${JSON.stringify({ projectId: 'p', enabled: true, ...(keptBy && { keptBy }) })}', null);`
+const ran = (id: string, scope: string, by: string | null, made: string | null) => {
+  session(id, [user('one'), start, end])
+  old(`update threads set scope = '${scope}', owner_identity = ${by ? `'${by}'` : 'null'} where id = '${id}'; ${made ? `insert into session_people (thread_id, person) values ('${id}', '${made}');` : ''}`)
+}
+const whose = (folder = to) => inside(folder, (db) => db.prepare('select schedule_id as id, person, sign_in from schedule_people order by id').all().map((row) => ({ ...row })))
+
+it('a schedule keeps the person that the older app names, also one that is named later', () => {
+  old(FIRST + PEOPLE + THIRD + plan('ada', 'gw|org') + plan('later', 'gw|org') + plan('nobody', 'gw|org') + "insert into schedule_people values ('ada', 'usr_ada', null), ('later', null, 'mark');")
+  bring()
+  expect(whose()).toEqual([{ id: 'ada', person: 'usr_ada', sign_in: null }, { id: 'later', person: null, sign_in: 'mark' }])
+  old("update schedule_people set person = 'usr_bob', sign_in = null where schedule_id = 'later'")
+  // Deleted here: its person does not come back without it.
+  inside(to, (db) => db.exec("delete from schedules where id = 'ada'; delete from schedule_people where schedule_id = 'ada'"))
+  bring()
+  expect(whose()).toEqual([{ id: 'later', person: 'usr_bob', sign_in: null }])
+})
+
+it('an older app that names nobody: the same people as the engine finds in that store', () => {
+  old(FIRST + PEOPLE + "insert into sign_in_people values ('a', 'usr_ada'), ('a2', 'usr_ada'), ('b', 'usr_bob'), ('none', '');")
+  ran('s1', 'gw|sure', 'a', 'usr_ada')
+  ran('s2', 'gw|two', 'a', 'usr_ada')
+  ran('s3', 'gw|two', 'b', null)
+  ran('s4', 'gw|unknown', null, null)
+  ran('s5', 'gw|kept', 'a', 'usr_ada')
+  ran('s6', '|', 'a', 'usr_ada')
+  old([plan('sure', 'gw|sure', 'a2'), plan('two', 'gw|two', 'a'), plan('unknown', 'gw|unknown', 'a'), plan('kept', 'gw|kept', 'none'), plan('local', '|', 'a')].join(''))
+  // This app's store has the table already, so its engine does not look again.
+  mkdirSync(to, { recursive: true })
+  inside(to, (db) => db.exec(FIRST.replace(/insert into projects.*/, '') + PEOPLE.replace(/create table sign_in_people[^;]*;/, '') + THIRD))
+  expect(bring()).toMatchObject({ failed: 0, schedules: 5 })
+  const rule = readFileSync(new URL('../../../../../crates/nexus-workbench/src/store/schedule_person.rs', import.meta.url), 'utf8')
+  const [, fill] = /const FILL: &str = "([^"]+)"/.exec(rule)!
+  old(THIRD + fill)
+  expect(whose(from)).toEqual([{ id: 'sure', person: 'usr_ada', sign_in: null }])
+  expect(whose()).toEqual(whose(from))
+})
+
 it('with a second copy of the older app somewhere, they are off there', () => {
   old(FIRST)
   inside(from, (db) => db.prepare("insert into schedules values ('one', 'gw|org', 'p', ?, null)").run(JSON.stringify(body)))
