@@ -118,7 +118,7 @@ async function endApp() {
 function sameMaker(app) {
   const programs = [app, ...readdirSync(join(app, 'Contents', 'Frameworks')).filter((name) => name.endsWith('.app')).map((name) => join(app, 'Contents', 'Frameworks', name))]
   const hashes = programs.map((path) => /^CDHash=(\w+)$/m.exec(spawnSync('codesign', ['--display', '--verbose=4', path], { encoding: 'utf8' }).stderr)[1])
-  execFileSync('security', ['set-generic-password-partition-list', '-s', ID, '-S', hashes.map((hash) => `cdhash:${hash}`).join(','), '-k', env.TRIAL_KEYCHAIN_PASSWORD, 'trial.keychain-db'], { stdio: 'ignore' })
+  execFileSync('security', ['set-generic-password-partition-list', '-s', 'Nexus Electron Release Safe Storage', '-S', hashes.map((hash) => `cdhash:${hash}`).join(','), '-k', env.TRIAL_KEYCHAIN_PASSWORD, 'trial.keychain-db'], { stdio: 'ignore' })
 }
 
 const { bin, project, drop } = madeFolders()

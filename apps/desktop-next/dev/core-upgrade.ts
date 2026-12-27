@@ -145,6 +145,14 @@ class Engine {
   async began(session: string) {
     return [...new Set((await this.events(session)).flatMap(({ turn, event }) => (event.kind === 'turnStart' && turn ? [turn] : [])))]
   }
+  /**
+   * As the app does it (`closeTerminal` in models/workbench/terminals.ts). With its last terminal closed nothing holds the
+   * older engine, and it may go before it answers. The call then goes to the next one, where the terminal is not.
+   */
+  closeTerminal = (session: string, terminal: string) =>
+    this.call('closeTerminal', { session, terminal }).catch((error: { code?: string }) => {
+      if (error.code !== 'terminal_not_found') throw error
+    })
   queue = async (session: string) => (await this.live(session)).queue ?? []
   idle = (session: string) => until(`the end of the turn in ${session}`, async () => !(await this.live(session)).turn, 60_000)
   works = (session: string) => until(`a turn in ${session}`, async () => !!(await this.live(session)).turn)
@@ -466,7 +474,7 @@ const steps: Record<string, () => Promise<void>> = {
     if (process.platform !== 'linux') {
       await engine.idle(session)
       assert.ok(alive(old), 'an open terminal was closed')
-      await engine.call('closeTerminal', { session: shell, terminal: terminal.id })
+      await engine.closeTerminal(shell, terminal.id)
     }
     const now = async () => new Error(`it waits for ${JSON.stringify(engine.local.view.update)}, and in the queue: ${show(await engine.queue(session)).join(', ')}. ${JSON.stringify((await engine.events(session)).map(({ event }) => event)).slice(0, 3_000)}`)
     // One that the person paused beside an open agent counts as work: it holds the update until they send it.
@@ -524,9 +532,7 @@ const steps: Record<string, () => Promise<void>> = {
       assert.ok(alive(old), 'an open terminal was closed')
       const open = async () => (await engine.client.call('listTerminals', { session })).terminals.filter(({ state }) => state === 'running')
       console.log(`  open: ${JSON.stringify(await open())}`)
-      // The older engine may go before it answers this. The call then goes to the next one, where the terminal is not.
-      for (const { id } of await open())
-        await engine.call('closeTerminal', { session, terminal: id }).catch((error: { code?: string }) => assert.equal(error.code, 'terminal_not_found'))
+      for (const { id } of await open()) await engine.closeTerminal(session, id)
     }
     await until('the new engine', () => !alive(old) && engine.local.view.state === 'ready', 40_000)
     await engine.end()
@@ -562,7 +568,7 @@ const steps: Record<string, () => Promise<void>> = {
     await to('bakery')
     const there = (await engine.client.call('listTerminals', { session })).terminals.find(({ id }) => id === shell.id)
     assert.equal(there?.state, 'running')
-    await engine.call('closeTerminal', { session, terminal: shell.id })
+    await engine.closeTerminal(session, shell.id)
     await until('the new engine', () => !alive(old) && engine.local.view.state === 'ready', 40_000)
     await engine.end()
 

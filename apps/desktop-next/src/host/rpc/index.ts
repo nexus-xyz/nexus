@@ -13,6 +13,7 @@ const hostHandlers: Handlers<keyof HostStateApi | keyof LocalApi> = {
   'host.state': (_params, { authState, local, cloudOff }) => ({ auth: authState(), local: local.view, gateway: gatewayUrl(), cloudOff: cloudOff() }),
   'host.looked': ({ looks }, { cloudLooked }) => cloudLooked(looks),
   'local.retry': (_params, { local }) => local.start(),
+  'local.opened': ({ session }, { sessionOpened }) => sessionOpened(session),
   'local.updateNow': (_params, { local }) => local.updateNow(),
   'local.search': ({ query }, { local }) => searchMessages((call, args) => local.v1(call, args), query),
   'local.agents': (_params, { local }) => localAgents((call, args) => local.v1(call, args)),

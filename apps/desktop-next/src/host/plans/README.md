@@ -17,7 +17,7 @@ Without a Nexus account there is no cloud, so nothing is approved and no token i
 | Who | When | How |
 | --- | --- | --- |
 | The host process | While the approval runs, and until it is stored | As a `PlanToken` (`src/shared/planToken.ts`), which shows `[plan token]` in a log, JSON, an error or a message to a window |
-| The keychain | As above | `keychain.ts`. Never a file. A computer without a keychain says so and keeps nothing |
+| The keychain | As above | `keychain.ts`. On a Mac the keychain holds the key, and the token is in `plans.bin`, sealed with it (`../sealed.ts`): with an item for each plan, the system could ask for a password for each. Never a file that others can read. A computer without a keychain says so and keeps nothing |
 | Main | Only when the person copied it from a terminal by hand | `takeCopiedToken` in `src/main/host.ts` takes a Claude token and nothing else, empties the clipboard, and hands it to the host |
 
 The page of the desktop app never holds it. No type in `src/shared/contract/plans.ts` has a place for it.

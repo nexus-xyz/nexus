@@ -26,6 +26,8 @@ const packageJson = () => {
 }
 /** No trial has it: neither one from the source nor one that nobody released. */
 export const replaces = () => (app.isPackaged ? replacesOf(packageJson()) : null)
+/** Whether a release was made of it, with our signature: only such a build has an address for updates. */
+export const signed = () => app.isPackaged && sourceOf(packageJson()) !== null
 let found: Source | null | undefined
 /** Only a build that is not packaged can be pointed somewhere else. */
 function source(): Source | null {

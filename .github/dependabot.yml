@@ -57,6 +57,10 @@ updates:
     groups:
       desktop-next-minor-patch:
         update-types: [minor, patch]
+      # Security updates ignore the limit above, and would each be a pull request of their own.
+      desktop-next-security:
+        applies-to: security-updates
+        patterns: ["*"]
 
   # The phone app. Expo SDK upgrades are done by hand, because the SDK sets matching versions of expo-*, react,
   # react-native and the native modules. Dependabot skips major bumps of those packages and still updates the rest.

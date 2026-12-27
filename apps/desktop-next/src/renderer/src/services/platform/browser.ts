@@ -155,6 +155,7 @@ export function browserPlatform(): Platform {
     }),
     'host.looked': () => {},
     'local.retry': () => {},
+    'local.opened': () => {},
     'local.updateNow': () => {},
     'local.agents': async () => (FAKE ? [{ agent: 'claude', installed: true, version: '2.1.0' }] : []),
     'local.projectFolders': async () => ({}),
