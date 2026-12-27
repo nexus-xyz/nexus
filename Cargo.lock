@@ -6252,7 +6252,7 @@ dependencies = [
  "uuid",
  "windows-sys 0.61.2",
  "winreg 0.56.0",
- "zbus 5.19.0",
+ "zbus 6.9.0",
  "zeroize",
 ]
 
