@@ -1,6 +1,6 @@
-//! `vendor/zbus` keeps its connection when a message has a header field or a flag it does not know (RUSTSEC-2026-0724).
-//! `cargo deny` does not check a crate with a path, so these tests are what shows that the fix is there. The published
-//! zbus 5.19.0 fails them. A socket plays the bus, so each message has exactly the bytes written here.
+//! The zbus this crate uses (6.9 or later) keeps its connection when a message has a header field or a flag it does not
+//! know (RUSTSEC-2026-0724). The published zbus 5.19.0 fails these tests. A socket plays the bus, so each message has
+//! exactly the bytes written here. zbus 6 has no blocking API, so the tests drive the async one with `zbus::block_on`.
 
 #![allow(clippy::unwrap_used)]
 
@@ -11,7 +11,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags, sendmsg};
-use zbus::blocking::{Connection, connection::Builder};
+use zbus::{Connection, block_on, connection::Builder};
 
 const METHOD_RETURN: u8 = 2;
 const SIGNAL: u8 = 4;
@@ -110,13 +110,12 @@ fn bus(early: Vec<u8>, replies: Vec<(u8, Vec<Field<'static>>)>) -> (Connection, 
     });
 
     let address = format!("unix:path={}", path.display());
-    let connection = Builder::address(address.as_str()).unwrap().build().unwrap();
+    let connection = block_on(Builder::address(address.as_str()).build()).unwrap();
     (connection, bus)
 }
 
 fn call(connection: &Connection) -> zbus::Result<String> {
-    connection
-        .call_method(Some("a.b"), "/", Some("a.b"), "Call", &())?
+    block_on(connection.call_method(Some("a.b"), "/", Some("a.b"), "Call", &()))?
         .body()
         .deserialize()
 }

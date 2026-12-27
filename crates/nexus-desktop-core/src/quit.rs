@@ -92,18 +92,19 @@ pub fn nvidia_present(root: &Path) -> bool {
 /// (AppIndicator). False with no session bus, no watcher, or a watcher with no host registered.
 #[cfg(target_os = "linux")]
 pub fn status_notifier_host() -> bool {
-    let Ok(connection) = zbus::blocking::Connection::session() else {
-        return false;
-    };
-    let proxy = zbus::blocking::proxy::Builder::<zbus::blocking::Proxy>::new(&connection)
-        .destination("org.kde.StatusNotifierWatcher")
-        .and_then(|builder| builder.path("/StatusNotifierWatcher"))
-        .and_then(|builder| builder.interface("org.kde.StatusNotifierWatcher"))
-        .map(|builder| builder.cache_properties(zbus::proxy::CacheProperties::No))
-        .and_then(|builder| builder.build());
-    proxy
-        .and_then(|proxy| proxy.get_property::<bool>("IsStatusNotifierHostRegistered"))
-        .unwrap_or(false)
+    zbus::block_on(async {
+        let connection = zbus::Connection::session().await.ok()?;
+        let proxy = zbus::proxy::Builder::<zbus::Proxy>::new(&connection)
+            .destination("org.kde.StatusNotifierWatcher")
+            .path("/StatusNotifierWatcher")
+            .interface("org.kde.StatusNotifierWatcher")
+            .cache_properties(zbus::proxy::CacheProperties::No)
+            .build()
+            .await
+            .ok()?;
+        proxy.get_property::<bool>("IsStatusNotifierHostRegistered").await.ok()
+    })
+    .unwrap_or(false)
 }
 
 #[cfg(test)]
