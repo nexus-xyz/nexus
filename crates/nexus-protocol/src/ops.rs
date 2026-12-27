@@ -173,6 +173,7 @@ const ENGINE_SETTINGS: Option<&str> = Some("engineSettings");
 const ENGINE_UPDATE: Option<&str> = Some("engineUpdate");
 const MCP_SERVERS: Option<&str> = Some("mcpServers");
 const KEEP_SIGN_IN: Option<&str> = Some("keepSignIn");
+const FRESH_STORE: Option<&str> = Some("freshStore");
 const OWN_WORKTREES: Option<&str> = Some("ownWorktrees");
 const SCHEDULES: Option<&str> = Some("schedules");
 const AGENTS: Option<&str> = Some("agents");
@@ -594,6 +595,11 @@ operations! {
     /// Signs the local engine out, and forgets the sign-in that it kept. The agents that run on the account stop first.
     SignOutEngine = "signOutEngine" (Empty => SignInAnswer) {
         scope: None, level: Internal, servers: Engine, feature: KEEP_SIGN_IN, changes_state: false, pushes: []
+    }
+    /// Starts a new store of saved sign-ins and keys, when the engine's own never opens again. Only on the person's yes.
+    // No idempotency key: a store that opens stays as it is, so a second call changes nothing more.
+    StartFreshStore = "startFreshStore" (Empty => Empty) {
+        scope: None, level: Internal, servers: Engine, feature: FRESH_STORE, changes_state: false, pushes: []
     }
     /// A page of the entries in a folder.
     ListSessionFiles = "listSessionFiles" (ListSessionFilesArgs => ListSessionFilesAnswer) {

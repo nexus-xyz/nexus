@@ -127,6 +127,7 @@ open_enum! {
         SharedMemory = "sharedMemory",
         StartNotes = "startNotes",
         KeepSignIn = "keepSignIn",
+        FreshStore = "freshStore",
         FixedGateway = "fixedGateway",
         OwnWorktrees = "ownWorktrees",
         QueueHeldBy = "queueHeldBy",
