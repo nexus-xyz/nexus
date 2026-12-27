@@ -2,7 +2,7 @@
 
     python3 -I packaging/macos/dmg_layout.py <mounted volume>
 
-The window is the usual drag-to-install one: Nexus.app on the left and the Applications link on the right, at 128 px,
+The window is the usual drag-to-install one: the image's one app on the left and the Applications link on the right, at 128 px,
 in a compact window with no toolbar or sidebar. Without this file, Finder opens the image with each
 person's own default view: a large window with small icons.
 
@@ -27,7 +27,6 @@ ICON_SIZE = 128
 TEXT_SIZE = 13
 # Each icon's centre, in the window's content area. The icon and its label below it (about 140 points together)
 # sit in the middle of the content area, so the icon's centre is 22 points above the middle.
-APP_NAME = "Nexus.app"
 BACKGROUND_IMAGE = Path(".background") / "Installer.tiff"
 APP_POSITION = (160, 168)
 APPLICATIONS_POSITION = (440, 168)
@@ -108,7 +107,7 @@ def icon_view_settings(background_alias):
     }
 
 
-def records(background_alias):
+def records(app, background_alias):
     """Each (file name, property code, type code, value), in the B-tree's order: by name, ignoring case, then by code."""
     def blob(data):
         return struct.pack(">I", len(data)) + data
@@ -122,7 +121,7 @@ def records(background_alias):
         (".", b"vSrn", b"long", struct.pack(">I", 1)),
         (".", b"vstl", b"type", b"icnv"),
         ("Applications", b"Iloc", b"blob", location(*APPLICATIONS_POSITION)),
-        (APP_NAME, b"Iloc", b"blob", location(*APP_POSITION)),
+        (app, b"Iloc", b"blob", location(*APP_POSITION)),
     ]
     return sorted(rows, key=lambda r: (r[0].lower(), r[1]))
 
@@ -140,9 +139,9 @@ NODE_BLOCK = (4096, 12)
 FREE = {6: [64], 7: [128], 8: [256], 9: [512], 10: [1024], **{n: [1 << n] for n in range(13, 31)}}
 
 
-def ds_store(background_alias):
+def ds_store(app, background_alias):
     """The whole .DS_Store file: one leaf node holding every record."""
-    rows = records(background_alias)
+    rows = records(app, background_alias)
     node = struct.pack(">II", 0, len(rows)) + b"".join(encode_record(*r) for r in rows)
     assert len(node) <= 1 << NODE_BLOCK[1], "the records outgrow one node"
     # DSDB: the root node's block number, the tree's internal levels, records, nodes, and the page size.
@@ -169,14 +168,18 @@ def main(argv):
         print("usage: dmg_layout.py <mounted volume>", file=sys.stderr)
         return 2
     root = Path(argv[1])
-    for name in (APP_NAME, "Applications"):
-        if not (root / name).exists() and not (root / name).is_symlink():
-            print(f"no {name} in {root}", file=sys.stderr)
-            return 1
+    # Its name differs: apps/desktop-next makes its image here too.
+    apps = [path.name for path in root.glob("*.app")]
+    if len(apps) != 1:
+        print(f"not one app but {len(apps)} in {root}", file=sys.stderr)
+        return 1
+    if not (root / "Applications").is_symlink():
+        print(f"no Applications in {root}", file=sys.stderr)
+        return 1
     if not (root / BACKGROUND_IMAGE).is_file():
         print(f"no {BACKGROUND_IMAGE} in {root}", file=sys.stderr)
         return 1
-    (root / ".DS_Store").write_bytes(ds_store(background_alias(root)))
+    (root / ".DS_Store").write_bytes(ds_store(apps[0], background_alias(root)))
     return 0
 
 
