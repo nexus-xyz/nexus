@@ -23,6 +23,8 @@ export interface Connector {
   fields: Field[]
   /** What it is and does in the catalog's words, for the search. Never an account. */
   about: string
+  /** The catalog's own mark: a path in a box of 24. */
+  drawn?: string
 }
 /** One thing a connector lets agents do. */
 export interface Ability {

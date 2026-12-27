@@ -90,7 +90,7 @@ function One({ connector, accounts, shared, own, open }: { connector: Connector;
     <div data-anchor={connector.id}>
       <Row
         label={connector.name}
-        lead={<ServiceMark id={connector.id} name={connector.name} />}
+        lead={<ServiceMark id={connector.id} name={connector.name} drawn={connector.drawn} />}
         hint={
           <>
             {connector.purpose}

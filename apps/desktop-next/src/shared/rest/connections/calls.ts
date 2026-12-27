@@ -36,12 +36,16 @@ const refusal = (error: unknown) => {
 /** What Gateway says of a connector that it has no words for. What it can do is told from its actions. */
 const NO_PURPOSE = /^.{1,60} can read it, and each write asks you first\.?$/
 
+/** Only what a path is made of. */
+const PATH = /^[MmLlHhVvCcSsQqTtAaZz\d\s,.eE+-]{1,20000}$/
+
 export default defineRest<'connections'>({
   'connections.catalog': async (_p, rest) =>
     list(await rest.get('/v1/connectors'), 'connectors').flatMap((c) => {
       const id = str(c.name)
       const form = obj(c.form)
       const required = strings(form.required)
+      const drawn = str(obj(c.icon).path)
       const label = (name: string) => name.replace(/_/g, ' ').replace(/^./, (first) => first.toUpperCase())
       return id
         ? [
@@ -50,6 +54,7 @@ export default defineRest<'connections'>({
               name: str(c.displayName) || label(id.replace(/-/g, ' ')),
               purpose: NO_PURPOSE.test(str(c.purpose)) ? '' : str(c.purpose) || str(c.description),
               category: str(c.category),
+              ...(PATH.test(drawn) && { drawn }),
               oauth: bool(c.oauth),
               offered: c.offered !== false,
               // Absent on an older Gateway: usable. `null`: it could not check.
