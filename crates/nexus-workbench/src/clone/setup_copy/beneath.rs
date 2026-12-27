@@ -2,7 +2,7 @@
 //! link on the way, and the last name is used from that open folder. So a path always means the entry it names, and
 //! a move never replaces anything.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::io::{Error, Read, Result};
 use std::os::fd::{AsRawFd, OwnedFd};
@@ -178,6 +178,31 @@ impl Root {
             .map_err(Error::from)
             .and_then(|folder| names_in(&folder))
             .unwrap_or_default()
+    }
+
+    /// All that is below, but for this folder's `.git`; each with whether it is a folder that holds something.
+    pub(super) fn all(&self) -> Result<HashMap<PathBuf, bool>> {
+        let mut found = HashMap::new();
+        let mut folders = vec![PathBuf::new()];
+        while let Some(at) = folders.pop() {
+            let folder = self.folder(&at)?;
+            let mut held = false;
+            for name in names_in(&folder)? {
+                if at.as_os_str().is_empty() && name == ".git" {
+                    continue;
+                }
+                held = true;
+                let inside = at.join(&name);
+                if stat_in(&folder, &name)?.is_some_and(|stat| kind(&stat) == FileType::Directory) {
+                    folders.push(inside.clone());
+                }
+                found.insert(inside, false);
+            }
+            if held && let Some(filled) = found.get_mut(&at) {
+                *filled = true;
+            }
+        }
+        Ok(found)
     }
 
     /// Whether `relative` is missing, or a folder that holds nothing.

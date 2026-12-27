@@ -15,15 +15,22 @@
 //! Its edits to files git tracks are not applied: the agent may have the same file open. They are kept as a patch
 //! ([`PATCHES`]) and told ([`Changes`]), and so is all else that the clones did not get.
 //!
-//! git lists what is new with the clone's own config and an index taken before the run, so nothing the script wrote
-//! into its copy's `.git` is ever used. Each git run has a limit ([`GIT_LIMIT`]).
+//! git lists what is new with a git folder of the host's own and an index taken before the run: no settings of the
+//! person's, the clone's or the script's count, so git starts no other program. Each git run has a limit
+//! ([`GIT_LIMIT`]).
+//!
+//! What was in a clone when its copy was made, and is gone from it at the end, was removed meanwhile and does not come
+//! back.
+//!
+//! A run again beside the agent ([`Copies::make`] with commits) gets the repositories as they were when the first one
+//! began: the commit's files, with none of the changes since.
 //!
 //! A script that fails delivers nothing. The next run then starts from the clone as it was; the package caches in the
 //! setup user's home keep it fast.
 
 mod beneath;
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsString;
 use std::io::Error;
 use std::os::unix::ffi::OsStringExt;
@@ -53,6 +60,19 @@ const COMPARED: u64 = 8 * 1024 * 1024;
 /// What a disk must have free beside the copies, for what the script installs.
 const LEFT_FREE: u64 = 5 * 1024 * 1024 * 1024;
 
+/// Why something that a clone had before the run stays out.
+const REMOVED: &str = "it was removed from the folder while the setup ran";
+
+/// How `git diff` runs: it starts no program and tells of files alone.
+const DIFF: [&str; 6] = [
+    "diff",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--no-renames",
+    "--no-color",
+    "--ignore-submodules=all",
+];
+
 /// How a git LFS pointer starts, and the most it holds.
 const LFS_POINTER: &[u8] = b"version https://git-lfs.github.com/spec/v1\n";
 const LFS_POINTER_MOST: u64 = 1024;
@@ -66,8 +86,14 @@ pub(super) struct RepoCopy {
     pub(super) copy: PathBuf,
     /// The clone's index as it was before the run.
     index: PathBuf,
+    /// The host's own git folder for it, with no settings.
+    plain: PathBuf,
     /// The clone's settings and refs as they were before the run.
     git: GitState,
+    /// What was in the copy before the run, and whether it was a folder that held something.
+    before: HashMap<PathBuf, bool>,
+    /// The tracked files that differed from the index already, as they were.
+    differed: HashMap<PathBuf, Option<Vec<u8>>>,
 }
 
 /// The copies of one run. Dropping it removes them.
@@ -79,8 +105,15 @@ pub(super) struct Copies {
 }
 
 impl Copies {
-    /// Copies each of `repos` for run `run_id`. An error leaves nothing: the caller runs the setup in the clones.
-    pub(super) fn make(home: &Path, run_id: &str, repos: &[&Path]) -> std::io::Result<Copies> {
+    /// Copies each of `repos` for run `run_id`; with `began`, as each was at its commit there. `path` is git's `PATH`.
+    /// An error leaves nothing.
+    pub(super) fn make(
+        home: &Path,
+        run_id: &str,
+        repos: &[&Path],
+        began: Option<&[String]>,
+        path: &str,
+    ) -> std::io::Result<Copies> {
         let root = home.join(COPIES).join(run_id);
         crate::private_fs::create_dir_all(&root)?;
         let mut copies = Copies {
@@ -93,6 +126,9 @@ impl Copies {
         if !fits(size_of(repos)?, free.f_bavail * free.f_frsize) {
             return Err(Error::other("the disk has no room for a copy"));
         }
+        if began.is_some_and(|began| began.len() != repos.len()) {
+            return Err(Error::other("the repositories are not those it began with"));
+        }
         for (at, repo) in repos.iter().enumerate() {
             // The clone's parts are moved in by name at the end, which needs one disk.
             if std::fs::symlink_metadata(repo)?.dev() != disk {
@@ -102,22 +138,35 @@ impl Copies {
                 clone: repo.to_path_buf(),
                 copy: copies.root.join(at.to_string()),
                 index: copies.root.join(format!("{at}.index")),
+                plain: copies.root.join(format!("{at}.git")),
                 git: GitState::default(),
+                before: HashMap::new(),
+                differed: HashMap::new(),
             };
-            // `--reflink`: a disk that can share the blocks copies no data.
-            let out = process::command("cp")
-                .args(["-a", "--reflink=auto", "-T", "--"])
-                .arg(repo)
-                .arg(&made.copy)
-                .stdin(Stdio::null())
-                .output()?;
-            if !out.status.success() {
-                let why = String::from_utf8_lossy(&out.stderr);
-                let why = why.lines().next().unwrap_or("cp failed").to_string();
-                return Err(Error::other(why));
+            match began {
+                None => {
+                    copy_all(repo, &made.copy)?;
+                    std::fs::copy(repo.join(".git/index"), &made.index)?;
+                    made.make_plain_git(path)?;
+                }
+                Some(began) => {
+                    std::fs::create_dir(&made.copy)?;
+                    copy_all(&repo.join(".git"), &made.copy.join(".git"))?;
+                    made.make_plain_git(path)?;
+                    made.go_back_to(&began[at], path)?;
+                }
             }
-            std::fs::copy(repo.join(".git/index"), &made.index)?;
-            made.git = GitState::read(&Root::open(&made.copy)?);
+            let copy = Root::open(&made.copy)?;
+            made.git = GitState::read(&copy);
+            made.before = copy.all()?;
+            made.differed = made
+                .edited(path)?
+                .into_iter()
+                .map(|relative| {
+                    let was = state_of(&copy, &relative);
+                    (relative, was)
+                })
+                .collect();
             copies.repos.push(made);
         }
         Ok(copies)
@@ -221,6 +270,89 @@ impl GitState {
 }
 
 impl RepoCopy {
+    /// Makes [`RepoCopy::plain`]: a git folder that knows the clone's objects and what it ignores, and no setting.
+    fn make_plain_git(&self, path: &str) -> std::io::Result<()> {
+        let git_dir = self.clone.join(".git");
+        let format = answered(
+            git_command(path, false, None)
+                .arg("--git-dir")
+                .arg(&git_dir)
+                .args(["rev-parse", "--show-object-format"])
+                .stdin(Stdio::null())
+                .output()?,
+        )?;
+        let mut init = git_command(path, false, None);
+        without_settings(&mut init);
+        init.args(["init", "--quiet", "--bare", "--template="])
+            .arg(format!("--object-format={}", String::from_utf8_lossy(&format).trim()))
+            .arg(&self.plain)
+            .stdin(Stdio::null());
+        answered(init.output()?)?;
+        std::fs::create_dir_all(self.plain.join("info"))?;
+        let mut taken: Vec<PathBuf> = ["info/exclude", "info/attributes"].map(PathBuf::from).to_vec();
+        // An index may name a second file with most of its entries.
+        for entry in std::fs::read_dir(&git_dir)?.flatten() {
+            if entry.file_name().to_string_lossy().starts_with("sharedindex.") {
+                taken.push(entry.file_name().into());
+            }
+        }
+        for name in taken {
+            match std::fs::copy(git_dir.join(&name), self.plain.join(&name)) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Makes the copy, which has only a git folder, the repository as it was at `commit`: its files as git stores them,
+    /// and none of what tells of the work since.
+    fn go_back_to(&self, commit: &str, path: &str) -> std::io::Result<()> {
+        // Not in a list of arguments that git could read as an option.
+        if commit.is_empty() || !commit.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(Error::other("the commit it began with is not known"));
+        }
+        let git_dir = self.copy.join(".git");
+        for name in [
+            "index",
+            "index.lock",
+            "HEAD",
+            "HEAD.lock",
+            "hooks",
+            "logs",
+            "worktrees",
+            "COMMIT_EDITMSG",
+            "refs/stash",
+        ] {
+            let at = git_dir.join(name);
+            let gone = match std::fs::symlink_metadata(&at) {
+                Ok(there) if there.is_dir() => std::fs::remove_dir_all(&at),
+                Ok(_) => std::fs::remove_file(&at),
+                Err(error) => Err(error),
+            };
+            match gone {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+                _ => {}
+            }
+        }
+        std::fs::write(git_dir.join("HEAD"), format!("{commit}\n"))?;
+        self.output(path, &["read-tree", "--reset", "-u", commit])?;
+        std::fs::copy(&self.index, git_dir.join("index"))?;
+        if super::take_out_planted_config(&self.copy, path).clean {
+            Ok(())
+        } else {
+            Err(Error::other("its git folder could not be cleaned"))
+        }
+    }
+
+    /// Whether `relative` was there before the run and somebody removed it from the clone meanwhile.
+    fn removed(&self, clone: &Root, relative: &Path) -> bool {
+        match self.before.get(relative) {
+            None => false,
+            Some(held) => clone.stat(relative).is_none() || *held && clone.is_empty_or_missing(relative),
+        }
+    }
+
     fn deliver(&self, path: &str, name: &str, patches: &Path, changes: &mut Changes) -> std::io::Result<()> {
         let (copy, clone) = (Root::open(&self.copy)?, Root::open(&self.clone)?);
         // Before git runs there.
@@ -250,6 +382,8 @@ impl RepoCopy {
             let failed = |folder: &PathBuf| folder.starts_with(relative) || relative.starts_with(folder);
             let why = if tidied.failed.iter().any(failed) {
                 "a folder in it cannot be read".to_string()
+            } else if self.removed(&clone, relative) {
+                REMOVED.to_string()
             } else {
                 match clone.take(&copy, relative) {
                     Ok(Moved::Done) => continue,
@@ -267,11 +401,15 @@ impl RepoCopy {
             if relative.ancestors().any(|above| whole.contains(above)) {
                 continue;
             }
-            let why = match clone.make_folders(&copy, relative) {
-                Ok(Moved::Done) => continue,
-                Ok(Moved::Taken) => "the folder already has one".to_string(),
-                Ok(Moved::Refused) => "it leads out of the folder".to_string(),
-                Err(error) => error.to_string(),
+            let why = if self.removed(&clone, relative) {
+                REMOVED.to_string()
+            } else {
+                match clone.make_folders(&copy, relative) {
+                    Ok(Moved::Done) => continue,
+                    Ok(Moved::Taken) => "the folder already has one".to_string(),
+                    Ok(Moved::Refused) => "it leads out of the folder".to_string(),
+                    Err(error) => error.to_string(),
+                }
             };
             left.push(format!("{name}/{}: not made, {why}", relative.display()));
         }
@@ -304,11 +442,13 @@ impl RepoCopy {
         Ok(())
     }
 
-    /// git over the copy's files, with the clone's own config and the index from before the run. `minimal`: the copy's
-    /// files have new inodes, and their unchanged times and sizes are enough to skip reading each one. `timeout` ends
-    /// it, with what it started, at [`GIT_LIMIT`].
+    /// git over the copy's files, with no settings but the host's ([`RepoCopy::plain`]), the clone's objects and the index
+    /// from before the run. A file that a filter changes counts as git finds it on the disk. `minimal`: the copy's files
+    /// have new inodes, and their unchanged times and sizes are enough to skip reading each one. `timeout` ends it, with
+    /// what it started, at [`GIT_LIMIT`].
     fn git(&self, path: &str) -> std::process::Command {
-        let git = git_command(path, false, None);
+        let mut git = git_command(path, false, None);
+        without_settings(&mut git);
         let mut command = process::command("timeout");
         command
             .args(["--signal=KILL", GIT_LIMIT])
@@ -317,10 +457,11 @@ impl RepoCopy {
             .envs(git.get_envs().filter_map(|(name, value)| Some((name, value?))))
             .args(["-c", "core.checkStat=minimal", "-c", "core.trustctime=false"])
             .arg("--git-dir")
-            .arg(self.clone.join(".git"))
+            .arg(&self.plain)
             .arg("--work-tree")
             .arg(&self.copy)
             .current_dir(&self.copy)
+            .env("GIT_OBJECT_DIRECTORY", self.clone.join(".git/objects"))
             .env("GIT_INDEX_FILE", &self.index)
             .env("GIT_OPTIONAL_LOCKS", "0")
             .env("GIT_NO_LAZY_FETCH", "1")
@@ -368,6 +509,13 @@ impl RepoCopy {
         Ok(large)
     }
 
+    /// The tracked files whose content in the copy is not the index's.
+    fn edited(&self, path: &str) -> std::io::Result<Vec<PathBuf>> {
+        let mut names: Vec<&str> = DIFF.to_vec();
+        names.extend(["--name-only", "-z"]);
+        self.list(path, &names)
+    }
+
     /// Keeps the script's edits to tracked files as a patch, and tells them; `large` ones are no edits.
     fn edits(
         &self,
@@ -378,19 +526,13 @@ impl RepoCopy {
         large: &[PathBuf],
         changes: &mut Changes,
     ) -> std::io::Result<()> {
-        const DIFF: [&str; 6] = [
-            "diff",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--no-renames",
-            "--no-color",
-            "--ignore-submodules=all",
-        ];
-        let mut names: Vec<&str> = DIFF.to_vec();
-        names.extend(["--name-only", "-z"]);
-        let mut edited = self.list(path, &names)?;
-        // An edit the clone has already is not news.
-        edited.retain(|relative| !large.contains(relative) && !same(copy, clone, relative));
+        let mut edited = self.edited(path)?;
+        // What differed before the run is not the script's, and an edit the clone has already is not news.
+        edited.retain(|relative| {
+            !large.contains(relative)
+                && self.differed.get(relative) != Some(&state_of(copy, relative))
+                && !same(copy, clone, relative)
+        });
         edited.retain(|relative| {
             let fits = copy.stat(relative).is_none_or(|stat| stat.st_size as u64 <= COMPARED);
             if !fits {
@@ -427,6 +569,36 @@ impl RepoCopy {
             .push(format!("git -C {} apply {}", quoted(&self.clone), quoted(&file)));
         Ok(())
     }
+}
+
+/// Keeps `git` from every settings file but its repository's own.
+fn without_settings(git: &mut std::process::Command) {
+    git.env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_ATTR_NOSYSTEM", "1");
+}
+
+/// Copies the folder `from` to `to`. `--reflink`: a disk that can share the blocks copies no data.
+fn copy_all(from: &Path, to: &Path) -> std::io::Result<()> {
+    let out = process::command("cp")
+        .args(["-a", "--reflink=auto", "-T", "--"])
+        .arg(from)
+        .arg(to)
+        .stdin(Stdio::null())
+        .output()?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let why = String::from_utf8_lossy(&out.stderr);
+    Err(Error::other(why.lines().next().unwrap_or("cp failed").to_string()))
+}
+
+/// The content of the file or link `relative`, its kind and who may run it, as one digest. None for anything else.
+fn state_of(copy: &Root, relative: &Path) -> Option<Vec<u8>> {
+    let mode = copy.stat(relative)?.st_mode & 0o170111;
+    let mut state = mode.to_le_bytes().to_vec();
+    state.extend(copy.link(relative).or_else(|| copy.digest(relative, u64::MAX))?);
+    Some(state)
 }
 
 /// What a git run printed, or why it failed.
@@ -485,16 +657,8 @@ fn same(copy: &Root, clone: &Root, relative: &Path) -> bool {
         (Some(one), Some(two)) => (one, two),
         _ => return false,
     };
-    if one.st_mode & 0o170111 != two.st_mode & 0o170111 {
-        return false;
-    }
-    if let (Some(one), Some(two)) = (copy.link(relative), clone.link(relative)) {
-        return one == two;
-    }
-    one.st_size == two.st_size
-        && copy
-            .read(relative, COMPARED)
-            .is_some_and(|text| clone.read(relative, COMPARED) == Some(text))
+    // The sizes first: a file of another size is not read.
+    one.st_size == two.st_size && state_of(copy, relative).is_some_and(|state| state_of(clone, relative) == Some(state))
 }
 
 #[cfg(test)]

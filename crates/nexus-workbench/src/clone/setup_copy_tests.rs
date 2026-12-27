@@ -9,6 +9,10 @@ fn write(path: &Path, text: &str) {
     std::fs::write(path, text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
 }
 
+fn path() -> String {
+    std::env::var("PATH").unwrap_or_default()
+}
+
 fn read(path: &Path) -> String {
     std::fs::read_to_string(path).unwrap_or_default()
 }
@@ -58,11 +62,11 @@ impl Rig {
 
     /// One run: `script` changes the copy, `agent` the clone meanwhile. The rest is what a machine does.
     fn run(&self, id: &str, script: impl FnOnce(&Path), agent: impl FnOnce(&Path)) -> Changes {
-        let copies = Copies::make(self.home.path(), id, &[&self.web]).unwrap_or_else(|e| panic!("{e}"));
+        let copies = Copies::make(self.home.path(), id, &[&self.web], None, &path()).unwrap_or_else(|e| panic!("{e}"));
         script(&copies.repos[0].copy);
         agent(&self.web);
         let secrets = Secrets::new([("TOKEN".to_string(), "project-secret-value".to_string())]);
-        copies.deliver(&std::env::var("PATH").unwrap_or_default(), &secrets)
+        copies.deliver(&path(), &secrets)
     }
 }
 
@@ -199,7 +203,7 @@ fn a_file_made_during_the_move_stays() {
     const FILES: usize = 3000;
     let rig = Rig::new();
     let file = |folder: &Path, at: usize| folder.join(format!("f{at:04}.txt"));
-    let copies = Copies::make(rig.home.path(), "r1", &[&rig.web]).unwrap_or_else(|e| panic!("{e}"));
+    let copies = Copies::make(rig.home.path(), "r1", &[&rig.web], None, &path()).unwrap_or_else(|e| panic!("{e}"));
     for at in 0..FILES {
         write(&file(&copies.repos[0].copy, at), "the script's");
     }
@@ -215,7 +219,7 @@ fn a_file_made_during_the_move_stays() {
             }
             made
         });
-        copies.deliver(&std::env::var("PATH").unwrap_or_default(), &Secrets::default());
+        copies.deliver(&path(), &Secrets::default());
         agent.join().unwrap_or_default()
     });
     for at in 0..FILES {
@@ -468,4 +472,131 @@ fn a_folder_nobody_may_write_in_is_moved_and_keeps_its_mode() {
     );
     closed(&made, 0o755);
     closed(&made.join("dep"), 0o755);
+}
+
+/// Settings of the clone, also ones the agent adds while the script runs, name a program that would be the script's.
+#[test]
+fn the_move_starts_no_program_that_a_setting_names() {
+    let rig = Rig::new();
+    let ran = rig.home.path().join("ran");
+    let program = format!("#!/bin/sh\ntouch '{}'\ncat\n", ran.display());
+    write(&rig.web.join(".gitattributes"), "*.txt filter=own diff=own\n");
+    git(&rig.web, &["add", "-A"]);
+    git(&rig.web, &["commit", "-qm", "attributes"]);
+    let changes = rig.run(
+        "r1",
+        |copy| {
+            write(&copy.join("tool"), &program);
+            let all = std::fs::Permissions::from_mode(0o755);
+            std::fs::set_permissions(copy.join("tool"), all).unwrap_or_else(|e| panic!("{e}"));
+            write(&copy.join("lock.txt"), "v2\n");
+        },
+        |clone| {
+            for key in [
+                "filter.own.clean",
+                "filter.own.process",
+                "diff.own.textconv",
+                "diff.own.command",
+            ] {
+                git(clone, &["config", key, "./tool"]);
+            }
+        },
+    );
+    assert!(!ran.exists(), "git started it");
+    assert_eq!(changes.files, ["web/lock.txt"]);
+    assert!(changes.diff.contains("+v2"), "{}", changes.diff);
+}
+
+/// A filter's files are on the disk as the filter made them. They count only when the script changed them.
+#[test]
+fn a_file_that_differed_before_the_run_is_not_the_scripts() {
+    let rig = Rig::new();
+    write(&rig.web.join("src/main.txt"), "the person's\n");
+    write(&rig.web.join("lock.txt"), "the person's\n");
+    let changes = rig.run(
+        "r1",
+        |copy| {
+            write(&copy.join("src/main.txt"), "the person's\n");
+            write(&copy.join("lock.txt"), "the script's\n");
+        },
+        |clone| write(&clone.join("src/main.txt"), "the person's, later\n"),
+    );
+    assert_eq!(changes.files, ["web/lock.txt"]);
+}
+
+#[test]
+fn what_was_removed_while_the_script_ran_does_not_come_back() {
+    let rig = Rig::new();
+    for file in ["node_modules/dep/index.js", "notes.txt", "drafts/a.txt", "local.env"] {
+        write(&rig.web.join(file), "from before");
+    }
+    std::fs::create_dir_all(rig.web.join("var/log")).unwrap_or_else(|e| panic!("{e}"));
+    let changes = rig.run(
+        "r1",
+        |copy| {
+            write(&copy.join("node_modules/dep/index.js"), "the script's");
+            write(&copy.join("made.txt"), "the script's");
+        },
+        |clone| {
+            for folder in ["node_modules/dep", "drafts", "var"] {
+                std::fs::remove_dir_all(clone.join(folder)).unwrap_or_else(|e| panic!("{e}"));
+            }
+            for file in ["notes.txt", "local.env"] {
+                std::fs::remove_file(clone.join(file)).unwrap_or_else(|e| panic!("{e}"));
+            }
+        },
+    );
+    for gone in ["node_modules/dep", "notes.txt", "drafts", "local.env", "var"] {
+        assert!(!rig.web.join(gone).exists(), "{gone} came back");
+    }
+    assert_eq!(read(&rig.web.join("made.txt")), "the script's");
+    assert_eq!(changes.left.len(), 5, "{:?}", changes.left);
+    assert!(
+        changes.left.iter().all(|left| left.contains("removed")),
+        "{:?}",
+        changes.left
+    );
+}
+
+/// The run again beside the agent.
+#[test]
+fn a_copy_at_a_commit_holds_nothing_from_after_it() {
+    let rig = Rig::new();
+    let began = git(&rig.web, &["rev-parse", "HEAD"]).trim().to_string();
+    write(&rig.web.join("lock.txt"), "the agent's\n");
+    git(&rig.web, &["rm", "-q", "src/main.txt"]);
+    git(&rig.web, &["add", "-A"]);
+    git(&rig.web, &["commit", "-qm", "the agent's"]);
+    write(&rig.web.join("draft.txt"), "draft");
+    write(&rig.web.join(".git/hooks/post-checkout"), "#!/bin/sh\n");
+    git(&rig.web, &["config", "alias.x", "!true"]);
+    let config = read(&rig.web.join(".git/config"));
+    let copies = Copies::make(
+        rig.home.path(),
+        "r1",
+        &[&rig.web],
+        Some(std::slice::from_ref(&began)),
+        &path(),
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let copy = copies.repos[0].copy.clone();
+    assert_eq!(read(&copy.join("lock.txt")), "v1\n");
+    assert_eq!(read(&copy.join("src/main.txt")), "main\n");
+    assert!(!copy.join("draft.txt").exists() && !copy.join(".git/hooks").exists());
+    assert!(!read(&copy.join(".git/config")).contains("alias"));
+    assert_eq!(git(&copy, &["rev-parse", "HEAD"]).trim(), began);
+    assert_eq!(git(&copy, &["status", "--porcelain"]), "");
+    write(&copy.join("made.txt"), "the script's");
+    write(&copy.join("lock.txt"), "v2\n");
+    let changes = copies.deliver(&path(), &Secrets::default());
+    // The clone and its settings stay as the agent has them.
+    assert_eq!(read(&rig.web.join(".git/config")), config);
+    assert_eq!(read(&rig.web.join("lock.txt")), "the agent's\n");
+    assert!(!rig.web.join("src/main.txt").exists());
+    assert_eq!(read(&rig.web.join("made.txt")), "the script's");
+    assert_eq!(changes.files, ["web/lock.txt"]);
+
+    for began in [vec![], vec!["--help".to_string()], vec!["0".repeat(40)]] {
+        assert!(Copies::make(rig.home.path(), "r2", &[&rig.web], Some(&began), &path()).is_err());
+    }
 }

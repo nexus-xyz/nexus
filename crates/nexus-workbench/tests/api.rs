@@ -2040,10 +2040,7 @@ async fn a_session_works_while_the_setup_runs_and_hears_how_it_ended() {
         "{view}"
     );
     let result = std::fs::read_to_string(s.machine.home.join(".nexus/setup-result")).unwrap_or_default();
-    assert!(
-        result.contains("cut off") && result.contains(".git/nexus-setup"),
-        "{result}"
-    );
+    assert!(result.contains("cut off") && result.contains("yourself"), "{result}");
     let events = call(&api, "wb_thread_events", json!({ "threadId": id, "afterSeq": 0 })).await;
     assert!(events.to_string().contains("cut off"), "the person sees it: {events}");
     assert!(!prompts().contains("cut off"));

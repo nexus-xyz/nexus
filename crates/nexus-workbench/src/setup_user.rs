@@ -24,8 +24,8 @@
 //! A machine that cannot copy (a full disk) or mount ([`can_mount`]) hands over the clones themselves, and takes them
 //! back in step 6 before git reads their config as the host. Until step 5 left no process, they stay the user's.
 //!
-//! While an agent works beside the script, the user also sees only its own processes ([`MOUNT`]) and reaches only its own
-//! local ports ([`ports`]).
+//! While an agent works beside the script, the user also sees only its own processes and no system bus ([`MOUNT`]),
+//! reaches only its own local ports ([`ports`]), and has a limit on its memory ([`MOST_MEMORY`]).
 //!
 //! The host's state (`setup.json`) and the files the preparation waits on stay in `~/.nexus/host`, which the user can
 //! neither read nor write.
@@ -81,10 +81,18 @@ pub(crate) struct Mount {
 
 /// As root, in a mount namespace of its own: puts `$1` copies in place of their clones (two arguments each), then runs
 /// the rest. When a mount fails nothing runs, so a script never runs in a clone by mistake. With `hide` first, the run
-/// sees no process but its user's own: an agent works on the machine meanwhile, and a command line may hold what is not
-/// the script's.
+/// sees no process but its user's own, and has no system bus: an agent works on the machine meanwhile.
 const MOUNT: &str = r#"set -eu
-[ "$1" != hide ] || mount -t proc -o nosuid,nodev,noexec,hidepid=2 proc /proc
+if [ "$1" = hide ]; then
+  mount -t proc -o nosuid,nodev,noexec,hidepid=2 proc /proc
+  for bus in /run/dbus /var/run/dbus; do
+    [ ! -d "$bus" ] || mount -t tmpfs -o ro,nosuid,nodev,noexec,size=4k,mode=755 tmpfs "$bus"
+    [ ! -e "$bus/system_bus_socket" ]
+  done
+  for socket in /run/systemd/private /run/systemd/io.systemd.*; do
+    [ ! -S "$socket" ] || mount --bind /dev/null "$socket"
+  done
+fi
 n="$2"; shift 2
 while [ "$n" -gt 0 ]; do mount --bind -- "$1" "$2"; shift 2; n=$((n - 1)); done
 exec "$@"
@@ -148,6 +156,9 @@ const GROUP: &str = "nexus-setup-run-";
 
 /// The most processes and threads of a script, as systemd counts it: half of what the machine can have.
 const MOST_PROCESSES: &str = "TasksMax=50%";
+
+/// The most memory of a script beside an agent, of what the machine has. The host and the agent keep the rest.
+const MOST_MEMORY: &str = "MemoryMax=75%";
 
 /// One process that runs out of memory ends alone, as under the host's own service: the script goes on.
 const OUT_OF_MEMORY: &str = "OOMPolicy=continue";
@@ -268,7 +279,7 @@ fn command(
     if grouped {
         command
             .args(["systemd-run", "--scope", "--quiet", "--collect"])
-            .args(["-p", MOST_PROCESSES, "-p", OUT_OF_MEMORY])
+            .args(limits(hide))
             .arg(format!("--unit={GROUP}{run_id}"))
             .arg("--");
     }
@@ -291,26 +302,29 @@ fn command(
     command
 }
 
-/// Whether this machine gives a script a control group of its own.
-fn can_group() -> bool {
-    Path::new("/run/systemd/system").is_dir()
-        && sudo(
-            &[
-                "systemd-run",
-                "--scope",
-                "--quiet",
-                "--collect",
-                "-p",
-                MOST_PROCESSES,
-                "-p",
-                OUT_OF_MEMORY,
-                "--",
-                "true",
-            ]
-            .map(AsRef::as_ref),
-        )
-        .inspect_err(|why| eprintln!("nexus-workbench: the setup script gets no limit on its processes: {why}"))
-        .is_ok()
+/// What a script's control group may have; `hide`: beside an agent.
+fn limits(hide: bool) -> Vec<&'static str> {
+    let mut limits = vec!["-p", MOST_PROCESSES, "-p", OUT_OF_MEMORY];
+    if hide {
+        limits.extend(["-p", MOST_MEMORY]);
+    }
+    limits
+}
+
+/// Whether the group that runs this has a limit on its memory: a kernel may not keep one.
+const MEMORY_IS_LIMITED: &str =
+    r#"most="$(cat "/sys/fs/cgroup$(cut -d: -f3- /proc/self/cgroup)/memory.max")" && [ "$most" != max ]"#;
+
+/// Whether this machine gives a script a control group of its own, with the [`limits`] it has beside an agent when
+/// `hide`. Err: why not.
+pub(crate) fn can_group(hide: bool) -> Result<(), String> {
+    if !Path::new("/run/systemd/system").is_dir() {
+        return Err("the machine has no systemd".into());
+    }
+    let mut args = vec!["systemd-run", "--scope", "--quiet", "--collect"];
+    args.extend(limits(hide));
+    args.extend(["--", "sh", "-c", if hide { MEMORY_IS_LIMITED } else { "true" }]);
+    sudo(&args.into_iter().map(AsRef::as_ref).collect::<Vec<_>>())
 }
 
 /// How `end` ended a run's processes, and how the script went.
@@ -336,8 +350,13 @@ pub(crate) fn run(
     end: fn() -> Result<(), String>,
 ) -> Run {
     let exports = !secrets.is_empty();
+    // Asked before with `hide`.
+    let grouped = hide
+        || can_group(false)
+            .inspect_err(|why| eprintln!("nexus-workbench: the setup script gets no limit on its processes: {why}"))
+            .is_ok();
     let ran = git::output_ending_all_until_silent(
-        command(script, dest, mounts, hide, path, run_var, run_id, exports, can_group()),
+        command(script, dest, mounts, hide, path, run_var, run_id, exports, grouped),
         exports.then(|| secrets.export_input()),
         silence,
         &|| {
@@ -923,7 +942,8 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
         // An agent works in the clone while the script runs, and the script sees none of the host's processes.
         write(
             &repo.join(crate::clone::SAVED_SETUP),
-            "#!/bin/sh\ncd web\nps -e -o user:32= | sort -u > users.txt\necho v4 > lock.txt\ncat work.txt > found.txt\nexit 0\n",
+            "#!/bin/sh\ncd web\nps -e -o user:32= | sort -u > users.txt\necho v4 > lock.txt\ncat work.txt > found.txt\n\
+             ls /run/dbus > bus.txt\ncat /sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)/memory.max > memory.txt\nexit 0\n",
             0o755,
         );
         let worked = std::cell::Cell::new(false);
@@ -938,6 +958,12 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
         let read = |file: &str| std::fs::read_to_string(repo.join(file)).unwrap_or_default();
         assert_eq!(read("users.txt").trim(), USER, "the script saw other processes");
         assert_eq!(read("found.txt"), "", "the script saw the agent's work");
+        assert_eq!(read("bus.txt"), "", "the script has a system bus");
+        assert!(
+            read("memory.txt").trim().parse::<u64>().is_ok(),
+            "{}",
+            read("memory.txt")
+        );
         assert_eq!(
             (read("work.txt"), read("lock.txt")),
             ("the agent's\n".into(), "v1\n".into())
@@ -947,6 +973,7 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
             Some(vec!["web/lock.txt".to_string()])
         );
 
+        a_cut_setup_runs_again_from_where_it_began(&repo, &home, path);
         ports::tests::the_script_reaches_only_its_own_ports_while_an_agent_works(&repo, &home, path);
 
         // One that fails delivers nothing, so the next one starts clean.
@@ -986,6 +1013,41 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
         a_cut_setup_is_taken_back(&root, &home, &repo, path, &secrets);
         the_user_has_no_service_manager(&repo, &home, path);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The host stopped while the script ran beside the agent. It runs again from the commit it began with: it sees
+    /// nothing of the agent's work, and that stays. Part of the one test above.
+    fn a_cut_setup_runs_again_from_where_it_began(repo: &Path, home: &Path, path: &str) {
+        let began = crate::clone::commits_of(&[repo], path);
+        assert_eq!(began.len(), 1);
+        commit(repo, &[("agent.txt", "committed\n"), ("lock.txt", "the agent's\n")]);
+        write(&repo.join("draft.txt"), "draft\n", 0o644);
+        write(
+            &repo.join(crate::clone::SAVED_SETUP),
+            "#!/bin/sh\ncd web\nls > again.txt\ncat lock.txt >> again.txt\ngit log --format=%s | wc -l >> again.txt\n\
+             id -un >> again.txt\nexit 0\n",
+            0o755,
+        );
+        let mut report = crate::clone::RunReport::default();
+        let name = crate::clone::SAVED_SETUP_NAME;
+        crate::clone::setup_again(repo, &[], name, home, path, &Secrets::default(), &began, &mut report)
+            .unwrap_or_else(|| panic!("this machine cannot keep the run apart"))
+            .unwrap_or_else(|e| panic!("{e}"));
+        let read = |file: &str| std::fs::read_to_string(repo.join(file)).unwrap_or_default();
+        assert_eq!(read("again.txt"), format!("again.txt\nlock.txt\nv1\n1\n{USER}\n"));
+        assert_eq!(
+            (read("agent.txt"), read("lock.txt"), read("draft.txt")),
+            ("committed\n".into(), "the agent's\n".into(), "draft\n".into())
+        );
+        assert!(report.changes.is_none());
+        let back = process::command("git")
+            .args(["reset", "--quiet", "--hard", &began[0]])
+            .current_dir(repo)
+            .status();
+        assert!(back.is_ok_and(|status| status.success()));
+        for file in ["again.txt", "draft.txt"] {
+            std::fs::remove_file(repo.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
+        }
     }
 
     /// The host the test above kills: one setup run in `NEXUS_TEST_HOME`, in a process of its own.

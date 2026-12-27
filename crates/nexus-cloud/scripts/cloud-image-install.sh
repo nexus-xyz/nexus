@@ -272,14 +272,14 @@ stage_build() {
 # 5b. The system packages a Rust project with a GUI builds with: CI's list in .github/workflows/crates.yml (a test
 # keeps this list a superset of it). Only the image can install them: the project's setup script runs as its own user
 # with no new privileges (nexus-workbench setup_user.rs), so it cannot use sudo, and the agent would spend its first
-# turns on apt. They come from Ubuntu's signed archive. iptables is the host's own: it keeps that script to its own
-# local ports while an agent works beside it (setup_user/ports.rs).
+# turns on apt. They come from Ubuntu's signed archive. iptables and iproute2 are the host's own: they keep that script
+# to its own local ports while an agent works beside it (setup_user/ports.rs).
 sudo -n apt-get update -qq
 sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
   build-essential clang cmake ninja-build pkg-config \
   libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev \
   libvulkan1 libasound2-dev libgtk-3-dev libayatana-appindicator3-dev \
-  iptables
+  iptables iproute2
 sudo -n apt-get clean
 log "build packages installed"
 }
