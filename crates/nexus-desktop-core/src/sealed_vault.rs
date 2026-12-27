@@ -4,13 +4,13 @@
 //! copy of the file is of no use elsewhere.
 //!
 //! - **The file is the newest.** Every write goes to the file and then removes the entry from the old store.
-//! - **Except for what the person saved in the old store since**, with the sandbox off: that value moves in over the
-//!   file's.
+//! - **Except for what an earlier Nexus saved in the old store since**, with the sandbox off: that value moves in over
+//!   the file's.
 //! - **An old entry moves on its first read.** It is written to the file first, and removed from the old store only
 //!   once that write succeeded.
 //! - **An entry moves once.** Windows can put a deleted entry back (`crate::os_entries`). The file remembers what moved
 //!   ([`SealedFile::take_in`]), so an old value that is back is deleted again, and never read as the person's.
-//! - Turning the switch off again leaves the file in place, and the person signs in again.
+//! - Turning the switch off again leaves the file in use, so the person stays signed in.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -64,6 +64,21 @@ fn is_new(map: &Map, account: &str, secret: &str) -> bool {
         Some(known) => known != mark(secret),
         None => !map.contains_key(account),
     }
+}
+
+/// The value after `newer` came from the old store. Some accounts have a whole list in one value,
+/// `{"<server>": {"<name>": "<value>"}}`. A Nexus that did not see the file saved only its own part of the list, so what
+/// the file has besides stays.
+fn joined(saved: Option<&String>, newer: &str) -> String {
+    type List = BTreeMap<String, Map>;
+    let list = |text: &str| serde_json::from_str::<List>(text).ok();
+    let Some((mut all, newer_list)) = saved.and_then(|saved| list(saved)).zip(list(newer)) else {
+        return newer.to_string();
+    };
+    for (name, values) in newer_list {
+        all.entry(name).or_default().extend(values);
+    }
+    serde_json::to_string(&all).unwrap_or_else(|_| newer.to_string())
 }
 
 /// Whether the file has yet to see what the old store has for `account`.
@@ -141,7 +156,8 @@ impl SealedFile {
         let mark = mark(secret);
         self.edit(|map| {
             if is_new(map, account, secret) {
-                map.insert(account.to_string(), secret.to_string());
+                let value = joined(map.get(account), secret);
+                map.insert(account.to_string(), value);
             }
             remember(map, account, &mark);
         })?;
@@ -274,7 +290,7 @@ impl SealedVault {
             eprintln!("nexus-desktop: sealed vault: the old entry stays as it is for now: {error}");
         }
         match old {
-            Some(secret) if is_new(&map, account, &secret) => Ok(Some(secret)),
+            Some(secret) if is_new(&map, account, &secret) => Ok(Some(joined(map.get(account), &secret))),
             _ => Ok(map.remove(account)),
         }
     }
@@ -290,6 +306,11 @@ impl SealedVault {
     /// when the old store fails, and no later read moves the old entry back.
     pub fn delete(&self, account: &str) -> Result<(), String> {
         self.sealed.change(account, None, &self.old)?
+    }
+
+    /// Whether the file opens. One that is not there yet does.
+    pub fn opens(&self) -> bool {
+        self.sealed.read().is_ok()
     }
 
     /// Deletes again what moved out of the old store and is back there.
@@ -537,6 +558,21 @@ pub(crate) mod tests {
             assert_eq!(old.get("a"), None);
             let _ = std::fs::remove_dir_all(dir);
         }
+    }
+
+    #[test]
+    fn a_list_from_the_old_store_joins_the_files_list() {
+        let (sealed, old, dir) = vault("list");
+        let first = r#"{"one":{"A":"1","B":"2"},"two":{"C":"3"}}"#;
+        sealed.set("mcp-servers", first).expect("write");
+        // An earlier Nexus saw an empty old store.
+        old.set("mcp-servers", r#"{"one":{"A":"new"},"three":{"D":"4"}}"#)
+            .expect("old write");
+        let all = r#"{"one":{"A":"new","B":"2"},"three":{"D":"4"},"two":{"C":"3"}}"#;
+        assert_eq!(sealed.try_get("mcp-servers").expect("read"), Some(all.into()));
+        assert_eq!(sealed.try_get("mcp-servers").expect("read"), Some(all.into()));
+        assert_eq!(old.get("mcp-servers"), None);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
