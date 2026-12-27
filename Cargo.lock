@@ -5286,18 +5286,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "keyring"
-version = "4.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2270074a3d26bcac93c1dc5d2845eb4c089e8d761ccf6e0ea266a16004640627"
-dependencies = [
- "apple-native-keyring-store",
- "keyring-core",
- "windows-native-keyring-store",
- "zbus-secret-service-keyring-store",
-]
-
-[[package]]
 name = "keyring-core"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5961,12 +5949,12 @@ version = "0.1.0"
 dependencies = [
  "aes",
  "cbc",
- "keyring",
  "nexus-client",
+ "nexus-keyring",
  "reqwest 0.13.5",
  "ring",
  "rusqlite",
- "secret-service 6.0.0",
+ "secret-service",
  "serde",
  "serde_json",
  "sha2",
@@ -6227,7 +6215,6 @@ dependencies = [
  "core-foundation 0.10.1",
  "core-foundation-sys",
  "dirs 7.0.0",
- "keyring",
  "keyring-core",
  "libc",
  "nexus-assistant",
@@ -6235,6 +6222,7 @@ dependencies = [
  "nexus-client-core",
  "nexus-credentials",
  "nexus-desktop-values",
+ "nexus-keyring",
  "nexus-local-agents",
  "nexus-process-tree",
  "nexus-providers",
@@ -6307,7 +6295,6 @@ dependencies = [
  "gtk",
  "image",
  "interprocess",
- "keyring",
  "libc",
  "log",
  "nexus-agent-memory",
@@ -6347,6 +6334,7 @@ dependencies = [
  "nexus-desktop-voice",
  "nexus-desktop-web",
  "nexus-host",
+ "nexus-keyring",
  "nexus-protocol",
  "nexus-protocol-client",
  "nexus-providers",
@@ -6613,7 +6601,6 @@ dependencies = [
  "gpui-kit",
  "gpui_platform_apple",
  "interprocess",
- "keyring",
  "libc",
  "log",
  "nexus-agent-memory",
@@ -6628,6 +6615,7 @@ dependencies = [
  "nexus-desktop-updates",
  "nexus-desktop-values",
  "nexus-host",
+ "nexus-keyring",
  "nexus-local-agents",
  "nexus-resources",
  "nexus-task",
@@ -7042,6 +7030,16 @@ dependencies = [
  "serde_json",
  "toml 1.1.8+spec-1.1.0",
  "url",
+]
+
+[[package]]
+name = "nexus-keyring"
+version = "0.1.0"
+dependencies = [
+ "apple-native-keyring-store",
+ "keyring-core",
+ "windows-native-keyring-store",
+ "zbus-secret-service-keyring-store",
 ]
 
 [[package]]
@@ -9901,25 +9899,6 @@ name = "seahash"
 version = "4.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1c107b6f4780854c8b126e228ea8869f4d7b71260f962fefb57b996b8959ba6b"
-
-[[package]]
-name = "secret-service"
-version = "5.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5107b24b91445dd2aa449a258a1807b63240942157292354dc5bfdbeb8bc6db8"
-dependencies = [
- "aes",
- "cbc",
- "futures-util",
- "getrandom 0.4.3",
- "hkdf",
- "hybrid-array",
- "num",
- "once_cell",
- "serde",
- "sha2",
- "zbus 5.19.0",
-]
 
 [[package]]
 name = "secret-service"
@@ -13524,13 +13503,13 @@ dependencies = [
 
 [[package]]
 name = "zbus-secret-service-keyring-store"
-version = "1.0.1"
+version = "2.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "74801d001b9e7729adb4f1825b67b398185fed424749aa3d8bacf70417137d9a"
+checksum = "ef257ab0d97569e09b11c55218e88a120959b1ecbb9e265c0776e69b1026cf65"
 dependencies = [
  "keyring-core",
- "secret-service 5.2.0",
- "zbus 5.19.0",
+ "secret-service",
+ "zbus 6.9.0",
 ]
 
 [[package]]

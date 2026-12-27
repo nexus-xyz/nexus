@@ -34,7 +34,7 @@ sha2 = "=0.11.1"
 secret-service = { version = "=6.0.0", features = ["crypto-rust"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-keyring = "=4.2.0"
+keyring = { package = "nexus-keyring", path = "../nexus-keyring" }
 
 [dev-dependencies]
 tokio = { version = "=1.53.3", features = ["macros", "rt"] }
