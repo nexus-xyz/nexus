@@ -2,8 +2,6 @@
 //! no save changes it. An app from before it ignores the table, and a schedule with no row is everyone's in its
 //! organization.
 
-use rusqlite::{Connection, params};
-
 use super::layout::Step;
 use super::person::{self, People};
 use super::{Store, sql};
@@ -87,15 +85,20 @@ impl Store {
         self.save_schedule(owner.scope(), schedule)?;
         tx.commit().map_err(sql)
     }
-}
 
-/// Forgets whose the schedules of project `id` are, before they are deleted.
-pub(super) fn forget_of_project(db: &Connection, id: &str) -> Result<()> {
-    if !SCHEDULES.exists(db)? {
-        return Ok(());
+    /// Deletes the schedules that `filter`, a condition on `?1`, picks, and whose they are: both or none, because a
+    /// schedule that stays without its person is everyone's.
+    pub(super) fn delete_schedules(&self, filter: &str, value: &str) -> Result<()> {
+        let tx = self.db.unchecked_transaction().map_err(sql)?;
+        if SCHEDULES.exists(&tx)? {
+            let people =
+                format!("delete from schedule_people where schedule_id in (select id from schedules where {filter})");
+            tx.execute(&people, [value]).map_err(sql)?;
+        }
+        tx.execute(&format!("delete from schedules where {filter}"), [value])
+            .map_err(sql)?;
+        tx.commit().map_err(sql)
     }
-    let gone = "delete from schedule_people where schedule_id in (select id from schedules where project_id = ?1)";
-    db.execute(gone, params![id]).map(drop).map_err(sql)
 }
 
 #[cfg(test)]

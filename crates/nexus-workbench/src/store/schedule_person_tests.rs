@@ -110,3 +110,17 @@ fn the_person_of_a_schedule_is_set_once() {
         .expect("counts");
     assert_eq!(left, 0);
 }
+
+/// A delete that fails leaves the schedule with its person.
+#[test]
+fn a_delete_that_fails_keeps_the_person() {
+    let store = Store::in_memory().expect("store");
+    let owner = SessionOwner::new("g|org", Maker::Person("Ada".into()));
+    store.add_schedule(&owner, &schedule("s", Some("a1"))).expect("added");
+    let fails = "create temp trigger stays before delete on schedules begin select raise(abort, 'stays'); end";
+    store.db.execute_batch(fails).expect("a trigger");
+    store.delete_schedule("s").expect_err("the schedule stays");
+    assert_eq!(maker(&store, "s"), Maker::Person("Ada".into()));
+    store.remove_project("p").expect_err("the schedule stays");
+    assert_eq!(maker(&store, "s"), Maker::Person("Ada".into()));
+}

@@ -1396,10 +1396,7 @@ impl Store {
             .map_err(sql)?;
         self.forget_claude_trust(id)?;
         self.forget_memory_sharing(id)?;
-        schedule_person::forget_of_project(&self.db, id)?;
-        self.db
-            .execute("delete from schedules where project_id = ?1", [id])
-            .map_err(sql)?;
+        self.delete_schedules("project_id = ?1", id)?;
         self.schedules_moved();
         Ok(())
     }
@@ -1750,10 +1747,7 @@ impl Store {
     }
 
     pub fn delete_schedule(&self, id: &str) -> Result<()> {
-        schedule_person::SCHEDULES.forget(&self.db, id)?;
-        self.db
-            .execute("delete from schedules where id = ?1", [id])
-            .map_err(sql)?;
+        self.delete_schedules("id = ?1", id)?;
         self.schedules_moved();
         Ok(())
     }
