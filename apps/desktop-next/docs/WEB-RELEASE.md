@@ -47,6 +47,9 @@ A later commit with the same app files does not qualify.
    The job keeps the old deployment under a previous address before it moves production.
    It reuses the upload on dev. It never builds again.
 
+One run at a time can wait for the addresses. A push to main that arrives while your release still waits behind another run
+cancels it. Nothing has moved then: start it again.
+
 To undo the last release, choose `back` on main and leave the commit empty.
 The job checks the saved deployment first.
 Each move checks the public address against the deployment ID, commit in `build.txt` and every file digest.
