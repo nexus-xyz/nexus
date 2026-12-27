@@ -64,6 +64,7 @@ pub fn verify_next(
 
 /// Refuses a verified signature that says its file is only for `next`: any other entry is read by builds that do not
 /// check which system it needs.
+#[cfg(feature = "net")]
 pub(crate) fn verify_not_next(signature: &str) -> Result<(), Failure> {
     if next_words(signature).is_some_and(|words| words.is_empty()) {
         Ok(())
