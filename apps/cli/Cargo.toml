@@ -112,5 +112,3 @@ axum.workspace = true
 name = "it"
 path = "tests/it.rs"
 
-[lints]
-workspace = true
