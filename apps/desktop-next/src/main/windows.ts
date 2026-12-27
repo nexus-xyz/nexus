@@ -192,7 +192,6 @@ export function unsaved(contents: WebContents, count: number, kept: boolean) {
   const entry = entryOf(contents)
   if (entry) Object.assign(entry, { unsaved: count, kept })
 }
-/** Over all windows. */
 /** How long a page gets to hold its messages. Its own wait for them is shorter. */
 const HOLD_IN = 2_000
 const holding = new Map<WebContents, () => void>()
@@ -209,6 +208,7 @@ export async function holdMessages() {
   holding.clear()
 }
 
+/** Over all windows. */
 export const unsavedNow = () => ({ count: order.reduce((sum, one) => sum + one.unsaved, 0), kept: order.every((one) => !one.unsaved || one.kept) })
 
 let quitting = false
