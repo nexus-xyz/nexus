@@ -30,8 +30,14 @@ const windows = process.platform === 'win32'
 
 /** Who is signed in. Only then a made-up Gateway answers, and it says whose a token is. */
 let person: string | undefined
+/** Nobody can reach Gateway, as on a train, or it is down: it answers with an error, or not at all. */
+let offline: false | 'gone' | 'error' | 'silent' = false
+/** The person signed in once more: another token of theirs. */
+let again = ''
 const gateway = createServer((request, answer) => {
-  if (!person) return void request.socket.destroy()
+  if (offline === 'silent') return
+  if (offline === 'error') return void answer.writeHead(503).end()
+  if (!person || offline) return void request.socket.destroy()
   const [who, org] = (request.headers.authorization ?? '').replace('Bearer made-up-', '').split('-')
   const says: Record<string, unknown> = { '/v1/auth/whoami': { kind: 'person', userId: who }, '/v1/tenants/me': { tenant: { id: `t_${org}`, slug: org } }, '/v1/orgs/settings': { agentSubscriptions: true }, '/v1/models?status=all': { data: [] } }
   const said = says[request.url!]
@@ -72,7 +78,7 @@ const { newIdempotencyKey } = await import('../src/shared/nexus-kit/idempotency-
 const wait = (ms: number) => new Promise((done) => setTimeout(done, ms))
 /** The organization the person is in. */
 let org: string | undefined
-const auth = { engineSignIn: () => (org ? { gateway: GATEWAY, token: person ? `made-up-${person}-${org}` : 'a-made-up-token', org, person: person ?? 'somebody' } : null), get goesWithout() { return !org } } as unknown as Auth
+const auth = { engineSignIn: () => (org ? { gateway: GATEWAY, token: person ? `made-up-${person}-${org}${again}` : 'a-made-up-token', org, person: person ?? 'somebody' } : null), get goesWithout() { return !org } } as unknown as Auth
 
 type Transport = ReturnType<typeof wsTransport>
 interface Options {
@@ -426,6 +432,55 @@ const steps: Record<string, () => Promise<void>> = {
     })
     person = org = undefined
     process.env.NEXUS_DESKTOP_DATA_DIR = join(home, 'nexus')
+  },
+  'no network: the person sees and opens their sessions, also when the engine starts then, and on its first start after an update': async () => {
+    const there = async (what: string, engine: Engine, sessions: string[]) => {
+      const { rows, personUnknown } = await engine.call('listSessions', { limit: 200 })
+      const open = await Promise.all(sessions.map((id) => engine.events(id).then((all) => all.length > 0, () => false)))
+      console.log(`  ${what}: ${rows.filter(({ id }) => sessions.includes(id)).length} of ${sessions.length} listed, ${open.filter(Boolean).length} open${personUnknown ? ', and the engine does not know who it is' : ''}`)
+      return rows.filter(({ id }) => sessions.includes(id)).length === sessions.length && open.every(Boolean)
+    }
+    const wrong: string[] = []
+    const note = async (what: string, engine: Engine, sessions: string[]) => void ((await there(what, engine, sessions)) || wrong.push(what))
+    ;[person, org] = ['ada', 'mill']
+    for (const [from, name] of [[after!, 'the same engine'], [before!, 'the engine before']] as const)
+      for (const newer of [false, true]) {
+        process.env.NEXUS_DESKTOP_DATA_DIR = join(home, `away-${name.replaceAll(' ', '-')}-${newer}`)
+        ;[offline, again] = [false, '']
+        let engine = await Engine.start(from)
+        const sessions = [await engine.open(await bakery(engine, `away-${from === after}-${newer}`), 'hello')]
+        await engine.idle(sessions[0]!)
+        await wait(1_500)
+        const word = `${name}${newer ? ', signed in again since, and nothing done' : ''}`
+        if (newer) {
+          again = '-2'
+          await engine.local.start()
+          await until('the sign-in', () => engine.local.view.state === 'ready')
+          await wait(3_000)
+        }
+        offline = 'gone'
+        if (from === after) {
+          engine.leave()
+          engine = await Engine.start(from)
+          await note(`(a) ${word}: the app restarts`, engine, sessions)
+        }
+        await engine.end()
+        await free()
+        engine = await Engine.start(after!)
+        await note(`${from === after ? '(b)' : '(c)'} ${word}: the engine restarts too`, engine, sessions)
+        await engine.end()
+        await free()
+        for (const how of ['error', 'silent'] as const) {
+          offline = how
+          const from = Date.now()
+          engine = await Engine.start(after!)
+          await note(`${word}: Gateway gives ${how === 'error' ? 'an error' : 'no answer'}`, engine, sessions)
+          console.log(`    after ${((Date.now() - from) / 1000).toFixed(1)} s`)
+          await engine.end()
+          await free()
+        }
+      }
+    assert.deepEqual(wrong, [])
   },
   'messages that waited in an older home, after a Stop: none goes by itself, and none is lost': async () => {
     let engine = await Engine.start(before!)
@@ -1092,6 +1147,8 @@ for (const [name, step] of Object.entries(steps)) {
   if (chosen.length && !chosen.some((words) => name.includes(words))) continue
   // Where a step that failed left it is not where the next one begins.
   org = person = undefined
+  offline = false
+  again = ''
   process.env.NEXUS_DESKTOP_DATA_DIR = join(home, 'nexus')
   try {
     await step()
