@@ -47,7 +47,7 @@ function open() {
     else if (message.kind === 'error') noteError(message.seen)
     else if (message.kind === 'stood-still') noteLate(message.late)
     else if (message.kind === 'read-copied-token') void takeCopiedToken().then((text) => tell({ kind: 'copied-token', text }))
-    else if (message.kind === 'seal') tell(sealed(message))
+    else if (message.kind === 'seal') void (process.platform === 'darwin' ? sealedByMac(message) : Promise.resolve(sealed(message))).then((answer) => tell(answer))
     else hear(message)
   })
   made.on('exit', (code) => {
@@ -70,6 +70,18 @@ export function sealed({ id, open, text }: Extract<HostToMain, { kind: 'seal' }>
   if (!safeStorage.isEncryptionAvailable()) return { kind: 'sealed', id, text: null, off: true }
   try {
     return { kind: 'sealed', id, text: open ? safeStorage.decryptString(Buffer.from(text, 'base64')) : safeStorage.encryptString(text).toString('base64') }
+  } catch {
+    return { kind: 'sealed', id, text: null, off: !open }
+  }
+}
+
+/** Whether the Mac gave the app its key. Electron says that it can seal also when it has none, so this tries it. Asked once: after a Deny it stays no until the app is opened again. */
+let macKey: Promise<boolean> | undefined
+/** With the calls that do not hold up the windows while the system asks, and that share Chromium's own read of the key. */
+async function sealedByMac({ id, open, text }: Extract<HostToMain, { kind: 'seal' }>): Promise<Extract<MainToHost, { kind: 'sealed' }>> {
+  if (!(await (macKey ??= safeStorage.encryptStringAsync('x').then(() => true, () => false)))) return { kind: 'sealed', id, text: null, off: true }
+  try {
+    return { kind: 'sealed', id, text: open ? (await safeStorage.decryptStringAsync(Buffer.from(text, 'base64'))).result : (await safeStorage.encryptStringAsync(text)).toString('base64') }
   } catch {
     return { kind: 'sealed', id, text: null, off: !open }
   }

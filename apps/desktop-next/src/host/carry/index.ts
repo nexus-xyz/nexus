@@ -17,6 +17,7 @@ const start = (work: Work) => new Worker(new URL(`data:text/javascript,${encodeU
 /** Brings what is new in the installed Nexus app over, each time before this app's engine starts. */
 export class Carry {
   #under: Promise<void> | undefined
+  readonly #opened = new Set<string>()
 
   /** `more`: sessions came after the engine started, which its windows do not know of. */
   constructor(
@@ -25,10 +26,30 @@ export class Carry {
     private readonly scope: () => string | undefined,
     private readonly more: () => void,
     private readonly begin: (work: Work) => Pick<Worker, 'on' | 'once'> = start,
+    private readonly platform: string = process.platform,
   ) {}
 
   /** Never fails: without the other app's sessions this app works as before. */
   before = (): Promise<void> => (this.#under ??= this.#run())
+
+  /**
+   * The person opened this session. On a Mac its saved points may have waited for that (./points.ts); everywhere else they
+   * came at the start.
+   */
+  opened(session: string) {
+    const { from, to } = this
+    if (!from || this.platform !== 'darwin' || this.#opened.has(session)) return
+    this.#opened.add(session)
+    try {
+      const worker = this.begin({ from, to, first: 0, opened: session })
+      worker.on('message', (said: Said) => {
+        if (said.kind === 'failed') log('warn', `saved points of the installed app: ${said.why}`)
+      })
+      worker.once('error', (error: Error) => log('warn', `saved points of the installed app: ${error.message}`))
+    } catch (error) {
+      log('warn', `saved points of the installed app: ${(error as Error).message}`)
+    }
+  }
 
   #run(): Promise<void> {
     const { from, to } = this

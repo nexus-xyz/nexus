@@ -15,6 +15,7 @@ import { useSaysProject } from '@/models/workbench/place'
 import { toggleIdeSession, useIsIde } from '@/models/ide'
 import { BoxSide, Button, EmptyState, IconButton, Pills, ViewBar } from '@/ui'
 import { useTitle } from '@/lib/useTitle'
+import { call, platform } from '@/services/platform'
 import { Subsessions } from './components/Family'
 import { AllowBar } from './components/AllowBar'
 import { usePaid } from './components/SessionPickers'
@@ -136,6 +137,10 @@ function Open({ session, compact }: { session: string; compact?: boolean }) {
   useEffect(() => (loaded ? undefined : holdParts()), [loaded])
 
   useEffect(() => inView(session), [session])
+
+  useEffect(() => {
+    if (here && platform().has.localEngine) void call('local.opened', { session }).catch(() => {})
+  }, [here, session])
 
   // An answer that lands in the session on the screen. The others tell with a notification.
   useEffect(

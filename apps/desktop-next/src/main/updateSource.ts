@@ -1,45 +1,53 @@
 import { execFile } from 'node:child_process'
 import { join } from 'node:path'
+import { keyOf } from './signature'
 
-// Where a build takes its updates from, and on Windows whether a download is really ours.
+// Where a build takes its updates from, and on Windows and Linux whether a download is really ours.
 
 export type Channel = 'stable' | 'beta'
-export interface Source {
-  /** `<feed>/<channel>/latest*.yml`. */
+/** `<feed>/latest*.yml`, and the public keys (minisign, in base64) whose signature its files need: ./signature.ts. */
+export interface Feed {
   feed: string
-  channels: Channel[]
-  /** Windows: the name in our certificate. */
+  keys: string[]
+}
+export interface Source {
+  channels: Partial<Record<Channel, Feed>>
+  /** Windows, once Nexus has a certificate there: the name in it. A download then needs that signature too. */
   publisher?: string
 }
 
 /**
  * What a release writes into its own package.json (electron-builder.release.cjs), inside the part of the app that is
- * checked at each start. Null: a build that nobody released. It has no updates, and neither has one for Windows that
- * does not know whose signature to ask for.
+ * checked at each start. Null: a build that nobody released. It has no updates. On Windows and Linux neither has a
+ * channel without a key: the system does not say whose a program is, so without it anything would be installed.
  */
 export function sourceOf(pack: unknown, platform = process.platform): Source | null {
-  const { feed, channels, publisher } = ((pack as { nexusUpdates?: Partial<Source> } | null)?.nexusUpdates ?? {}) as Partial<Source>
-  if (typeof feed !== 'string' || !/^https?:\/\/\S+$/.test(feed)) return null
-  const known = Array.isArray(channels) ? channels.filter((one) => one === 'stable' || one === 'beta') : []
-  if (!known.length || (platform === 'win32' && !publisher)) return null
-  return { feed: feed.replace(/\/+$/, ''), channels: known, ...(publisher && { publisher }) }
+  const { channels, publisher } = ((pack as { nexusUpdates?: { channels?: Record<string, Partial<Feed> | undefined>; publisher?: unknown } } | null)?.nexusUpdates ?? {})
+  const known: Source['channels'] = {}
+  for (const name of ['stable', 'beta'] as const) {
+    const { feed, keys } = channels?.[name] ?? {}
+    if (typeof feed !== 'string' || !/^https?:\/\/\S+$/.test(feed)) continue
+    const good = Array.isArray(keys) ? keys.filter((one) => typeof one === 'string' && keyOf(one)) : []
+    if (good.length || platform === 'darwin') known[name] = { feed: feed.replace(/\/+$/, ''), keys: good }
+  }
+  return Object.keys(known).length ? { channels: known, ...(typeof publisher === 'string' && publisher && { publisher }) } : null
 }
 
 /**
  * The app whose place this build takes, by its id, as its release wrote it (electron-builder.release.cjs): only one that
- * is installed over that app has it. Null: a build beside it, as all are today.
+ * is installed over that app has it. Null: a build beside it.
  */
 export function replacesOf(pack: unknown): string | null {
   const { replaces } = ((pack as { nexusUpdates?: { replaces?: unknown } } | null)?.nexusUpdates ?? {})
   return typeof replaces === 'string' && replaces ? replaces : null
 }
 
-/** The .deb of a feed's files, for the browser. Only from the feed's own folder. */
+/** The .deb of a feed's files, for the browser. Only from where the channel's versions are: the feed's folder is one of them. */
 export function debIn(files: readonly { url: string }[], folder: string): string | null {
   const base = `${folder.replace(/\/+$/, '')}/`
   const found = files.find(({ url }) => url.endsWith('.deb'))
   const url = found && URL.canParse(found.url, base) ? new URL(found.url, base).href : null
-  return url?.startsWith(base) ? url : null
+  return url?.startsWith(new URL('..', base).href) ? url : null
 }
 
 /** The name (CN) in a certificate's subject. */

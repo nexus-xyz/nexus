@@ -124,6 +124,8 @@ export interface LocalApi {
   'local.folderGone': { params: { project: string }; result: string | null }
   'local.trustFolder': { params: { project: string; trusted: boolean }; result: void }
   'local.shareMemory': { params: { project: string; sharing: MemorySharing }; result: void }
+  /** The person opened this session of this computer: what waited for that comes now (src/host/carry/points.ts). */
+  'local.opened': { params: { session: string }; result: void }
   'local.retry': { params: void; result: void }
   /** The person's press only: the engine that works stops, and the new one starts. */
   'local.updateNow': { params: void; result: void }

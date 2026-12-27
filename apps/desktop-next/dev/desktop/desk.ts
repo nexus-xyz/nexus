@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import type { ElectronApplication, Page } from 'playwright-core'
 import { answerDialogs, call, type Checks, desk, pause, said, secondLaunch, until, windows } from './lab'
 import { hashOf } from '../hash'
+import { madeUpKey, signWith, statement } from '../../scripts/release/statement.mjs'
 
 // Notifications, links, updates, keeping awake, and the first run.
 
@@ -61,7 +62,8 @@ export async function updateFeed(home: string, { damaged = false } = {}) {
   const sum = createHash('sha512').update(next).digest('base64')
   const sha512 = damaged ? createHash('sha512').update('other').digest('base64') : sum
   const file = 'nexus-electron-0.2.0.AppImage'
-  const yml = `version: 0.2.0\nfiles:\n  - url: ${file}\n    sha512: ${sha512}\n    size: ${next.length}\npath: ${file}\nsha512: ${sha512}\nreleaseDate: '2026-12-23T10:00:00.000Z'\nreleaseNotes: |\n  ## Faster lists\n\n  The sidebar draws **ten thousand** sessions without a pause.\n\n  - Notifications open the right session\n  - The Browser remembers closed tabs\n`
+  const key = madeUpKey()
+  const yml = `version: 0.2.0\nfiles:\n  - url: ${file}\n    sha512: ${sha512}\n    size: ${next.length}\n    signature: ${signWith(key.secret, statement('0.2.0', file, sum))}\npath: ${file}\nsha512: ${sha512}\nreleaseDate: '2026-12-23T10:00:00.000Z'\nreleaseNotes: |\n  ## Faster lists\n\n  The sidebar draws **ten thousand** sessions without a pause.\n\n  - Notifications open the right session\n  - The Browser remembers closed tabs\n`
   const server = createServer((request, response) => {
     const path = request.url!.split('?')[0]!
     if (path === '/stable/latest-linux.yml') response.end(yml)
@@ -70,7 +72,7 @@ export async function updateFeed(home: string, { damaged = false } = {}) {
   })
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
   server.unref()
-  return { APPIMAGE: old, NEXUS_ELECTRON_UPDATE_URL: `http://127.0.0.1:${(server.address() as AddressInfo).port}` }
+  return { APPIMAGE: old, NEXUS_ELECTRON_UPDATE_URL: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, NEXUS_ELECTRON_UPDATE_KEY: key.public }
 }
 
 export const desktop: Checks = {

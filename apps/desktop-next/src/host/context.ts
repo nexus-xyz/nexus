@@ -19,4 +19,6 @@ export interface HostContext {
   cloudOff(): CloudOff
   /** Somebody looks at a window, or it was hidden: the cloud is read on, or not (src/shared/cloud-read). */
   cloudLooked(looks: boolean): void
+  /** The person looks at a session of this computer. */
+  sessionOpened(session: string): void
 }

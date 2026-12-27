@@ -1,15 +1,16 @@
-import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { join, dirname } from 'node:path'
+import { readFileSync, renameSync } from 'node:fs'
+import { join } from 'node:path'
 import { APP_ID, configDir, sandboxOn } from './paths'
 import { log } from './log'
+import { SealedMap, SealOff, writeWhole } from './sealed'
 
 // The Gateway sign-in of this app alone. The installed Nexus app has its own, under other names, and this file never
 // reads, copies, changes or deletes that one: signing out here ends a token that only this app holds.
 // - Linux: `vault.json` in this app's config folder, a map from Gateway URL to token (owner-only).
-// - macOS: Keychain. Windows: Credential Manager. Both under this app's id.
-// - Windows with the agent sandbox on: `vault.bin` in the config folder. Every program of the person can read Credential
-//   Manager, an agent in the sandbox too, and that folder is closed to it. Main seals the text for the person
-//   (safeStorage). An item of Credential Manager moves on its first read.
+// - macOS: `vault.bin` in the config folder, sealed with the app's one key in the Keychain (./sealed.ts). An item of its
+//   own would be a second question for whoever opens a build with another signature.
+// - Windows: Credential Manager, under this app's id. With the agent sandbox on, `vault.bin` as on a Mac, in a folder
+//   that is closed to agents. An item of Credential Manager moves on its first read.
 
 const SERVICE = APP_ID
 
@@ -48,68 +49,19 @@ function readVault(): Record<string, string> {
   return {}
 }
 const writeVault = (map: Record<string, string>) => writeWhole(vaultPath(), JSON.stringify(map))
-/** A second file, then a rename: a stop in the middle leaves the old one whole. */
-function writeWhole(path: string, text: string) {
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
-  const next = `${path}.${process.pid}.new`
-  rmSync(next, { force: true })
-  const file = openSync(next, 'wx', 0o600)
-  try {
-    writeFileSync(file, text)
-    fsyncSync(file)
-  } finally {
-    closeSync(file)
-  }
-  renameSync(next, path)
-}
-
-/** Main's half of the sealed file. `open` answers null for bytes that are not ours to open. */
-export interface Seal {
-  seal(text: string): Promise<string>
-  open(sealed: string): Promise<string | null>
-}
-let sealer: Seal | undefined
-export const sealWith = (seal: Seal) => void (sealer = seal)
-
-const sealedPath = () => join(configDir(), 'vault.bin')
-async function readSealed(): Promise<Record<string, string>> {
-  let sealed: string
-  try {
-    sealed = readFileSync(sealedPath(), 'utf8')
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {}
-    throw new Error(`The saved sign-in cannot be read (${(error as NodeJS.ErrnoException).code ?? 'unknown'}): ${sealedPath()}`, { cause: error })
-  }
-  const text = await sealer!.open(sealed)
-  try {
-    const map: unknown = JSON.parse(text ?? '')
-    if (typeof map === 'object' && map !== null && !Array.isArray(map)) return map as Record<string, string>
-  } catch {}
-  renameSync(sealedPath(), `${sealedPath()}.broken`)
-  log('warn', 'the saved sign-in could not be opened, and is kept beside as vault.bin.broken')
-  return {}
-}
-
-/** One change after the other: each reads the file, and writes all of it. */
-let turn: Promise<unknown> = Promise.resolve()
-function editSealed(change: (map: Record<string, string>) => void): Promise<void> {
-  const next = turn.then(async () => {
-    const map = await readSealed()
-    change(map)
-    writeWhole(sealedPath(), await sealer!.seal(JSON.stringify(map)))
-  })
-  turn = next.catch(() => {})
-  return next
-}
-
+const sealed = new SealedMap(() => join(configDir(), 'vault.bin'), 'sign-in')
 async function getSealed(gateway: string): Promise<string | null> {
-  await turn
-  const kept = (await readSealed())[gateway]
-  if (kept) return kept
+  const kept = await sealed.get(gateway).catch((error: unknown) => {
+    // The person said no: nobody is signed in in this run, and the file waits for the next one.
+    if (error instanceof SealOff && process.platform === 'darwin') return undefined
+    throw error
+  })
+  // A Mac would ask for a password before it gives an item of an earlier build away: those are never read.
+  if (kept || process.platform !== 'win32') return kept ?? null
   const old = await osGet(SERVICE, gateway)
   if (!old) return null
   // In the file first. Until that worked, it stays where it was.
-  await editSealed((map) => (map[gateway] = old)).then(
+  await sealed.set(gateway, old).then(
     () => osDelete(SERVICE, gateway),
     (error: unknown) => log('warn', `the sign-in stays in Credential Manager for now: ${String(error)}`),
   )
@@ -141,7 +93,7 @@ async function osDelete(service: string, account: string) {
 
 /** The engine follows it for its own secrets, in a place apart from this one (./local.ts, `engineEnv`). */
 export const useFile = (env = process.env) => env.NEXUS_DESKTOP_KEYCHAIN === 'file' || (process.platform === 'linux' && env.NEXUS_DESKTOP_KEYCHAIN !== 'os')
-const useSealed = () => process.platform === 'win32' && sandboxOn()
+const useSealed = () => process.platform === 'darwin' || (process.platform === 'win32' && sandboxOn())
 
 export async function getToken(gateway: string): Promise<string | null> {
   if (process.env.NEXUS_API_KEY) return process.env.NEXUS_API_KEY
@@ -154,8 +106,14 @@ export async function getToken(gateway: string): Promise<string | null> {
 export async function setToken(gateway: string, token: string) {
   if (useFile()) writeVault({ ...readVault(), [gateway]: token })
   else if (useSealed()) {
-    await editSealed((map) => (map[gateway] = token))
-    await osDelete(SERVICE, gateway)
+    await sealed.set(gateway, token).catch(async (error: unknown) => {
+      if (!(error instanceof SealOff) || process.platform !== 'darwin') throw error
+      // They said no to the keychain, and signed in all the same: for this run. The next one must not bring an older
+      // sign-in back in its place.
+      log('warn', 'the keychain is closed to the app, so the sign-in ends with this run')
+      await sealed.drop()
+    })
+    if (process.platform === 'win32') await osDelete(SERVICE, gateway)
   } else await osSet(SERVICE, gateway, token)
   memory.set(gateway, token)
 }
@@ -168,7 +126,8 @@ export async function deleteToken(gateway: string) {
     writeVault(map)
   } else {
     // Both places, so that no copy comes back with the next read.
-    await osDelete(SERVICE, gateway)
-    if (useSealed() && (await readSealed())[gateway]) await editSealed((map) => delete map[gateway])
+    if (process.platform !== 'darwin') await osDelete(SERVICE, gateway)
+    // With no key nobody can take one out of it, and a sign-out holds in any case.
+    if (useSealed()) await sealed.delete(gateway).catch((error: unknown) => (error instanceof SealOff ? sealed.drop() : Promise.reject(error)))
   }
 }

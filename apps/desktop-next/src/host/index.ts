@@ -22,9 +22,9 @@ import { Plans } from './plans'
 import { dropApprovals } from './plans/approval'
 import { withoutTokens } from '@shared/planToken'
 import { ownHandlers } from './rpc'
+import { SealOff, sealWith } from './sealed'
 import { readSettings } from './settings'
 import { serveSpeech } from './speech'
-import { sealWith } from './tokens'
 import { NewsWatch } from './watch'
 
 // The host utility process. It owns every socket and the sign-in, so the renderer stays a sandboxed page that never
@@ -54,7 +54,7 @@ let lastSeal = 0
 const askSeal = (text: string, open: boolean) =>
   new Promise<string | null>((resolve, reject) => {
     const id = ++lastSeal
-    seals.set(id, ({ text, off }) => (off ? reject(new Error('Windows cannot protect the sign-in right now.')) : resolve(text)))
+    seals.set(id, ({ text, off }) => (off ? reject(new SealOff()) : resolve(text)))
     toMain({ kind: 'seal', id, open, text })
   })
 sealWith({ seal: async (text) => (await askSeal(text, false)) ?? '', open: (text) => askSeal(text, true) })
@@ -71,7 +71,7 @@ async function start({ appVersion, hostBinary, packaged, replaces }: Extract<Mai
   const restored = new Promise<void>((resolve) => (markRestored = resolve))
   dropApprovals()
   const plans = new Plans(auth, (view) => broadcast('plans.state', view), { agents: () => local.agents() })
-  const context: HostContext = { auth, local, plans, code: codeOf(local, broadcast), cloudOff: () => cloud.off, cloudLooked: (looks) => cloud.looked(looks), authState: () => (restoring ? { status: 'checking' } : auth.state()) }
+  const context: HostContext = { auth, local, plans, code: codeOf(local, broadcast), cloudOff: () => cloud.off, cloudLooked: (looks) => cloud.looked(looks), sessionOpened: (session) => carry.opened(session), authState: () => (restoring ? { status: 'checking' } : auth.state()) }
 
   /** Ends the windows' core connections, by server. */
   const open: Record<CoreServerName, Set<(code: number | null) => void>> = { local: new Set(), cloud: new Set(), nexus: new Set() }
@@ -110,7 +110,7 @@ async function start({ appVersion, hostBinary, packaged, replaces }: Extract<Mai
     else news.stop('nexus')
   }
 
-  local.before = new Carry(
+  const carry = new Carry(
     installedDataDir(),
     dataDir(),
     () => {
@@ -119,7 +119,8 @@ async function start({ appVersion, hostBinary, packaged, replaces }: Extract<Mai
     },
     // The windows read their lists again when they connect.
     () => endAll('local'),
-  ).before
+  )
+  local.before = carry.before
 
   auth.device = (device) => broadcast('auth.device', device)
   auth.onChange((state) => {

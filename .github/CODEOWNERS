@@ -11,6 +11,7 @@
 # Electron desktop: packaging, signing and the feed.
 /apps/desktop-next/scripts/ @nexus-xyz/eng-infra
 /apps/desktop-next/build/ @nexus-xyz/eng-infra
+/apps/desktop-next/packaging/ @nexus-xyz/eng-infra
 /apps/desktop-next/electron-builder* @nexus-xyz/eng-infra
 # CLI: staging, signing, the Homebrew tap and the keys a release checks against (cli-release.yml).
 /apps/cli/release/ @nexus-xyz/eng-infra

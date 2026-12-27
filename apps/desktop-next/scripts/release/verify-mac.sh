@@ -41,7 +41,7 @@ signed "${dmg[0]}" 'The disk image'
 xcrun stapler validate "${dmg[0]}"
 spctl --assess --type open --context context:primary-signature --verbose=2 "${dmg[0]}"
 hdiutil attach -quiet -nobrowse -readonly -mountpoint "$work/dmg" "${dmg[0]}"
-app "$work/dmg/Nexus (Electron).app"
+app "$work/dmg"/*.app
 ditto -x -k "${zip[0]}" "$work/zip"
-app "$work/zip/Nexus (Electron).app"
+app "$work/zip"/*.app
 echo "✓ The app, its engine, the disk image and the update are signed by $team, notarized and stapled."
