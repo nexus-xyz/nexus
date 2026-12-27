@@ -2740,6 +2740,17 @@ impl Api {
         } else {
             self.mention_context(PathBuf::from(project.path), &args.text).await
         };
+        // What the machine's setup changed and the folder did not get: its first session says it.
+        let changes = args
+            .request_id
+            .as_ref()
+            .filter(|_| self.setup.ready_project().as_deref() == Some(args.project_id.as_str()))
+            .and_then(|_| self.setup.untold_changes());
+        let context = match &changes {
+            Some(changes) if context.is_empty() => changes.for_agent(),
+            Some(changes) => format!("{context}\n\n{}", changes.for_agent()),
+            None => context,
+        };
         crate::start_timing::mark("mentions");
         // A review names only the pull request's number: its URL and the branch it targets come from the GitHub CLI.
         let review = match args
@@ -2796,11 +2807,18 @@ impl Api {
         self.wb.check_creation_guard(guard.as_ref())?;
         match args.request_id {
             Some(id) => {
-                nexus_task::boxed(|| {
+                let created = nexus_task::boxed(|| {
                     self.wb
                         .create_thread_once_in_scope(new, &id, context, guard, expected_scope, account)
                 })
-                .await
+                .await?;
+                if let Some(changes) = changes {
+                    self.setup.changes_told();
+                    for event in changes.for_person(&created.id) {
+                        self.wb.append(&created.id, event)?;
+                    }
+                }
+                Ok(created)
             }
             None => nexus_task::boxed(|| self.wb.create_thread_in_scope(new, context, expected_scope, account)).await,
         }

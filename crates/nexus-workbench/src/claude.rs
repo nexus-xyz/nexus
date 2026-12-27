@@ -101,6 +101,9 @@ pub fn args(
     args
 }
 
+/// The start of our request's id that takes a notice back. The notice's own id follows it.
+const WITHDRAW: &str = "withdraw-";
+
 #[derive(Default)]
 struct Stream {
     message_id: String,
@@ -127,6 +130,8 @@ pub struct Translator {
     models: HashSet<String>,
     /// Our requests about one task (`Say::TaskStop` and the others) not answered yet: their answer is an `Out::Answered`.
     task_asks: HashSet<String>,
+    /// Nexus's notices that it did not read yet: each one's message id, and its text.
+    notices: Vec<(String, String)>,
     compact: Option<String>,
     compact_boundary: bool,
     /// `/rename` lines sent (`Say::Rename`) whose turnless result (`num_turns` 0) has not come: it ends no turn.
@@ -278,7 +283,14 @@ impl Translator {
                 out
             }
             // Not a cursor: the conversation stands where it did, the message only joined it.
-            "user" if message.get("isReplay").and_then(Value::as_bool) == Some(true) => vec![taken(&message)],
+            "user" if message.get("isReplay").and_then(Value::as_bool) == Some(true) => {
+                let taken = taken(&message);
+                if let Out::Taken { texts } = &taken {
+                    self.notices
+                        .retain(|(_, notice)| !texts.iter().any(|text| text.trim() == notice.trim()));
+                }
+                vec![taken]
+            }
             "user" => with_cursor(&message, self.user(&message)),
             "result"
                 if self.renames > 0
@@ -330,6 +342,13 @@ impl Translator {
                         None => Ok(response.get("response").cloned().unwrap_or(Value::Null)),
                     };
                     return vec![Out::Answered { request_id, result }];
+                }
+                if let Some(id) = request_id.strip_prefix(WITHDRAW) {
+                    // An older Claude Code refuses the request, and a notice it is reading does not come back.
+                    let back = response.pointer("/response/cancelled").and_then(Value::as_bool) == Some(true);
+                    let at = self.notices.iter().position(|(notice, _)| back && notice == id);
+                    let text = at.map(|at| self.notices.remove(at).1);
+                    return text.map(|text| Out::NoticeWithdrawn { text }).into_iter().collect();
                 }
                 if request_id.starts_with("status-") {
                     return vec![];
@@ -1000,6 +1019,11 @@ impl Protocol for Translator {
         true
     }
 
+    fn withdraw_notices(&mut self) -> Vec<Out> {
+        let ids = self.notices.iter().map(|(id, _)| id);
+        ids.map(|id| Out::Reply(withdraw_message(id))).collect()
+    }
+
     fn say_with_seq(&mut self, say: Say, _seq: Option<i64>) -> Vec<Out> {
         if let Say::ForgetInspection { request } = &say {
             self.task_asks.remove(request);
@@ -1035,6 +1059,16 @@ impl Protocol for Translator {
                 Out::Reply(user_message(&text, &[])),
                 Out::LinkedSteer { seq, taken: true },
             ];
+        }
+        // Nexus can take its own notice back by its id.
+        if let Say::Steer {
+            text, person: false, ..
+        } = say
+        {
+            let id = uuid::Uuid::new_v4().to_string();
+            let line = notice_message(&text, &id);
+            self.notices.push((id, text));
+            return vec![Out::Reply(line)];
         }
         vec![Out::Reply(match say {
             Say::Compact { .. }
@@ -1138,6 +1172,19 @@ pub fn user_message(text: &str, images: &[Image]) -> String {
         content.push(json!({"type": "text", "text": text}));
     }
     json!({"type": "user", "message": {"role": "user", "content": content}}).to_string()
+}
+
+/// Nexus's notice, a message with an id of its own.
+fn notice_message(text: &str, id: &str) -> String {
+    json!({"type": "user", "uuid": id, "message": {"role": "user", "content": text}}).to_string()
+}
+
+/// Takes message `id` back: `{cancelled}`, false once Claude Code reads it (2.1.354). It must go before an interrupt:
+/// Claude Code takes the next message as the interrupted turn ends, so a request after it comes too late.
+fn withdraw_message(id: &str) -> String {
+    json!({"type": "control_request", "request_id": format!("{WITHDRAW}{id}"),
+        "request": {"subtype": "cancel_async_message", "message_uuid": id}})
+    .to_string()
 }
 
 pub fn interrupt(request_id: &str) -> String {
@@ -1981,6 +2028,38 @@ mod tests {
             told(Some(given)),
             json!({"Which one?": "The second", "Which colours?": "Red, Blue"})
         );
+    }
+
+    /// Only a notice that Claude Code says it gave back comes back: it answers false for one it reads, and an older
+    /// Claude Code refuses the request.
+    #[test]
+    fn a_notice_comes_back_only_when_claude_code_gives_it_back() {
+        let answers = [
+            (json!({"subtype": "success", "response": {"cancelled": false}}), 0),
+            (
+                json!({"subtype": "error", "error": "Unsupported control request subtype"}),
+                0,
+            ),
+            (json!({"subtype": "success", "response": {"cancelled": true}}), 1),
+        ];
+        let mut t = Translator::default();
+        t.say(Say::Steer {
+            text: "a notice".into(),
+            images: vec![],
+            person: false,
+            setup_authority: None,
+        });
+        for (mut answer, back) in answers {
+            let asks = t.withdraw_notices();
+            let [Out::Reply(ask)] = asks.as_slice() else {
+                panic!("one request: {asks:?}");
+            };
+            let ask: Value = serde_json::from_str(ask).expect("a request");
+            answer["request_id"] = ask["request_id"].clone();
+            let outs = t.line(&json!({"type": "control_response", "response": answer}).to_string());
+            assert_eq!(outs.len(), back, "{outs:?}");
+        }
+        assert!(t.withdraw_notices().is_empty(), "it came back once");
     }
 
     #[test]

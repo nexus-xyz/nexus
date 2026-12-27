@@ -1869,6 +1869,59 @@ async fn try_again_after_a_failed_setup_script_needs_no_token() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
+/// What the setup changed and the folder did not get is said once, in the machine's first session: to its agent with the
+/// first message, and to the person. A host that takes over between the setup and the session still says it.
+#[tokio::test]
+async fn the_machines_first_session_says_what_its_setup_left_out() {
+    let s = setup("cloud-setup-changes");
+    let project = call(&s.api, "wb_project_add", json!({ "path": s.repo })).await;
+    let file = s.root.join("host/setup.json");
+    std::fs::create_dir_all(s.root.join("host")).unwrap_or_else(|e| panic!("{e}"));
+    let saved = json!({ "repo": "acme/web", "state": "ready", "path": s.repo, "projectId": project["id"],
+        "changes": { "files": ["web/lock.txt"], "diff": "+v2\n", "apply": ["git -C /web apply /changes/web.patch"], "left": [] } });
+    std::fs::write(&file, saved.to_string()).unwrap_or_else(|e| panic!("{e}"));
+    let asks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    s.api
+        .begin_cloud_setup("acme/web".into(), Vec::new(), file, Arc::new(Withdrawn(asks)));
+    let mut said = Vec::new();
+    for _ in 0..2 {
+        let thread = call(
+            &s.api,
+            "wb_thread_create_once",
+            json!({ "requestId": uuid::Uuid::new_v4().to_string(), "projectId": project["id"], "agent": "claude",
+                    "permissionMode": "acceptEdits", "via": "nexus", "text": "Read the code", "images": [] }),
+        )
+        .await;
+        let id = thread["id"].as_str().unwrap_or_default().to_string();
+        let prompts = || {
+            let files = std::fs::read_dir(&s.host.memory).map(|entries| entries.flatten().collect::<Vec<_>>());
+            files
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|entry| entry.file_name().to_string_lossy().ends_with(".prompts"))
+                .map(|entry| std::fs::read_to_string(entry.path()).unwrap_or_default())
+                .collect::<String>()
+        };
+        for _ in 0..200 {
+            if prompts().matches("Read the code").count() > said.len() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let events = call(&s.api, "wb_thread_events", json!({ "threadId": id, "afterSeq": 0 })).await;
+        said.push((prompts().matches("/changes/web.patch").count(), events.to_string()));
+    }
+    assert_eq!((said[0].0, said[1].0), (1, 1), "the agent hears it once: {said:?}");
+    assert!(
+        said[0].1.contains("web/lock.txt") && said[0].1.contains("+v2"),
+        "{}",
+        said[0].1
+    );
+    assert!(!said[1].1.contains("web/lock.txt"), "{}", said[1].1);
+    s.api.workbench().shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
 /// A schedule goes in as contract.ts's `ScheduleInput` and comes back as its `Schedule`, with no webhook token in the
 /// list.
 #[tokio::test]

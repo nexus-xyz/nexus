@@ -8,17 +8,21 @@
 //! 2. closes its own home to other users except to pass through it (`o=x`: no listing, no reading of what is private,
 //!    which is everything the host and the machine's preparation write: they run with umask 077) and makes `~/.nexus`
 //!    0700;
-//! 3. hands each of the project's clones to the user (`chown -hR`), so the setup can install into it;
+//! 3. copies each of the project's clones and hands the copies to the user (`chown -hR`), so the setup can install into
+//!    them ([`crate::clone`]'s `setup_copy`). The clones stay the host's;
 //! 4. runs the script through `sudo setpriv` as the user, with no new privileges (no sudo, no setuid program), its own
 //!    home and a short list of variables ([`command`]). It runs in the project's folder (`clone::project_folder`),
 //!    outside the host's home, which links each clone by its folder name: the user may list that folder, and enters
-//!    each clone through the home it may only pass through;
-//!    Where the machine has systemd, the script gets a control group of its own, with a limit on its processes
-//!    ([`GROUP`]): however many it starts, the host can still start its own;
+//!    each clone through the home it may only pass through. At a clone's path the run finds its copy, through a mount
+//!    that only the run has ([`Mount`]). Where the machine has systemd, the script gets a control group of its own, with
+//!    a limit on its processes ([`GROUP`]): however many it starts, the host can still start its own;
 //! 5. ends every process of the user ([`end_all`]): a `setsid`, a double fork or a dropped mark escapes a process group,
 //!    not a user;
-//! 6. gives the clone back to the host's user ([`take_back`]), who alone may write in it from then on, before git reads
-//!    its config as the host. Only when step 5 left no process: until then the clone stays the user's.
+//! 6. gives the copies back to the host's user ([`take_back`]), who alone may write in them from then on, and who moves
+//!    what the setup made into the clones. Only when step 5 left no process.
+//!
+//! A machine that cannot copy (a full disk) or mount ([`can_mount`]) hands over the clones themselves, and takes them
+//! back in step 6 before git reads their config as the host. Until step 5 left no process, they stay the user's.
 //!
 //! The host's state (`setup.json`) and the files the preparation waits on stay in `~/.nexus/host`, which the user can
 //! neither read nor write.
@@ -53,6 +57,63 @@ for deny in /etc/cron.deny /etc/at.deny; do
   grep -qx "$user" "$deny" 2>/dev/null || echo "$user" >> "$deny"
 done
 "#;
+
+/// Keeps pnpm's store in the user's home (`sh -c PNPM_STORE sh <home>`, run as the user, which may have put a link
+/// there). A copy is a mount of its own, and pnpm puts its store in the project when the home is on another mount: the
+/// store would then be moved into the clone. The user's own settings stay, and so does what a project sets.
+const PNPM_STORE: &str = r#"set -eu
+config="$1/.config/pnpm"; store="$1/.local/share/pnpm/store"
+mkdir -p "$config"
+[ -e "$config/rc" ] || echo "store-dir=$store" > "$config/rc"
+[ -e "$config/config.yaml" ] || echo "storeDir: $store" > "$config/config.yaml"
+"#;
+
+/// `copy` in place of `clone`, for one run and everything it starts. Nobody else sees it.
+pub(crate) struct Mount {
+    pub(crate) copy: std::path::PathBuf,
+    pub(crate) clone: std::path::PathBuf,
+}
+
+/// As root, in a mount namespace of its own: puts `$1` copies in place of their clones (two arguments each), then runs
+/// the rest. When a mount fails nothing runs, so a script never runs in a clone by mistake.
+const MOUNT: &str = r#"set -eu
+n="$1"; shift
+while [ "$n" -gt 0 ]; do mount --bind -- "$1" "$2"; shift 2; n=$((n - 1)); done
+exec "$@"
+"#;
+
+/// The arguments that run what follows them with `mounts` in place. Nothing without any.
+fn mounted(mounts: &[Mount]) -> Vec<std::ffi::OsString> {
+    if mounts.is_empty() {
+        return Vec::new();
+    }
+    let mut args: Vec<std::ffi::OsString> = [
+        "unshare",
+        "--mount",
+        "--propagation",
+        "private",
+        "sh",
+        "-c",
+        MOUNT,
+        "sh",
+    ]
+    .iter()
+    .map(std::ffi::OsString::from)
+    .collect();
+    args.push(mounts.len().to_string().into());
+    for mount in mounts {
+        args.push(mount.copy.clone().into_os_string());
+        args.push(mount.clone.clone().into_os_string());
+    }
+    args
+}
+
+/// Whether this machine lets a run have `mounts`. Err: why not.
+pub(crate) fn can_mount(mounts: &[Mount]) -> Result<(), String> {
+    let mut args = mounted(mounts);
+    args.push("true".into());
+    sudo(&args.iter().map(std::ffi::OsString::as_os_str).collect::<Vec<_>>())
+}
 
 /// As root (`sh -c NO_SERVICES sh <user>`): masks the user's systemd manager, stops it, and forgets that it was to start
 /// with the machine. Nothing to do on a machine without systemd.
@@ -120,8 +181,8 @@ fn sudo(args: &[&std::ffi::OsStr]) -> Result<(), String> {
     }
 }
 
-/// Steps 1 to 3: the user ready, the host's home closed to it, and `dest` (the clone, inside `home`) handed to it.
-pub(crate) fn hand_over(home: &Path, dest: &Path) -> Result<(), String> {
+/// Steps 1 and 2: the user ready, and the host's home closed to it.
+pub(crate) fn prepare(home: &Path) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
     sudo(&[
         "sh".as_ref(),
@@ -132,6 +193,22 @@ pub(crate) fn hand_over(home: &Path, dest: &Path) -> Result<(), String> {
         HOME.as_ref(),
     ])?;
     without_services()?;
+    let store = sudo(&[
+        "setpriv".as_ref(),
+        format!("--reuid={USER}").as_ref(),
+        format!("--regid={USER}").as_ref(),
+        "--clear-groups".as_ref(),
+        "--no-new-privs".as_ref(),
+        "--".as_ref(),
+        "sh".as_ref(),
+        "-c".as_ref(),
+        PNPM_STORE.as_ref(),
+        "sh".as_ref(),
+        HOME.as_ref(),
+    ]);
+    if let Err(why) = store {
+        eprintln!("nexus-workbench: could not set where pnpm keeps its store: {why}");
+    }
     let mode = std::fs::metadata(home)
         .map_err(|error| format!("could not read {}: {error}", home.display()))?
         .permissions()
@@ -146,6 +223,11 @@ pub(crate) fn hand_over(home: &Path, dest: &Path) -> Result<(), String> {
         std::fs::set_permissions(&nexus, std::fs::Permissions::from_mode(0o700))
             .map_err(|error| format!("could not close {}: {error}", nexus.display()))?;
     }
+    Ok(())
+}
+
+/// Step 3: `dest` (a copy, or a clone) handed to the user.
+pub(crate) fn hand_over(dest: &Path) -> Result<(), String> {
     let owner = format!("{USER}:{USER}");
     sudo(&[
         "chown".as_ref(),
@@ -160,9 +242,11 @@ pub(crate) fn hand_over(home: &Path, dest: &Path) -> Result<(), String> {
 /// its home, and the run's mark. Nothing else of the host's environment. With the project's secrets (`exports`), a shell first exports
 /// them from its input ([`project_env::EXPORT`]) and then runs the script: on the command line, which `sudo` keeps
 /// for the whole run, any user could read them.
+#[allow(clippy::too_many_arguments)]
 fn command(
     script: &Path,
     dest: &Path,
+    mounts: &[Mount],
     path: &str,
     run_var: &str,
     run_id: &str,
@@ -179,6 +263,7 @@ fn command(
             .arg("--");
     }
     command
+        .args(mounted(mounts))
         .arg("setpriv")
         .arg(format!("--reuid={USER}"))
         .arg(format!("--regid={USER}"))
@@ -231,6 +316,7 @@ pub(crate) struct Run {
 pub(crate) fn run(
     script: &Path,
     dest: &Path,
+    mounts: &[Mount],
     path: &str,
     run_var: &str,
     run_id: &str,
@@ -240,7 +326,7 @@ pub(crate) fn run(
 ) -> Run {
     let exports = !secrets.is_empty();
     let ran = git::output_ending_all_until_silent(
-        command(script, dest, path, run_var, run_id, exports, can_group()),
+        command(script, dest, mounts, path, run_var, run_id, exports, can_group()),
         exports.then(|| secrets.export_input()),
         silence,
         &|| {
@@ -457,6 +543,24 @@ mod tests {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap_or_else(|e| panic!("{e}"));
     }
 
+    /// Commits `files` in `repo`.
+    fn commit(repo: &Path, files: &[(&str, &str)]) {
+        for (name, text) in files {
+            write(&repo.join(name), text, 0o644);
+        }
+        for args in [
+            &["add", "-A"][..],
+            &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"],
+        ] {
+            let ok = process::command("git")
+                .args(args)
+                .current_dir(repo)
+                .status()
+                .is_ok_and(|status| status.success());
+            assert!(ok, "git {args:?}");
+        }
+    }
+
     fn chmod(path: &Path, mode: u32) {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap_or_else(|e| panic!("{e}"));
     }
@@ -568,6 +672,7 @@ mod tests {
             .status()
             .is_ok_and(|status| status.success());
         assert!(init, "git init");
+        commit(&repo, &[(".gitignore", "node_modules/\n"), ("lock.txt", "v1\n")]);
         let api = home.join("api");
         std::fs::create_dir_all(&api).unwrap_or_else(|e| panic!("{e}"));
         let init = process::command("git")
@@ -576,6 +681,7 @@ mod tests {
             .status()
             .is_ok_and(|status| status.success());
         assert!(init, "git init");
+        commit(&api, &[(".gitignore", "node_modules/\n"), ("lock.txt", "v1\n")]);
         let h = home.display();
         // It runs in the project's folder: it lists the repositories there and enters one by its folder name. It reads
         // what it can of the host's, writes where it should not, installs into the clone, and leaves a `setsid` child
@@ -590,6 +696,9 @@ echo planted > "$H/.nexus/host/setup.json" 2>/dev/null && echo wrote-state >> se
 echo planted >> "$H/.profile" 2>/dev/null && echo wrote-profile >> seen.txt
 mkdir -p node_modules/dep && echo x > node_modules/dep/index.js
 mkdir -p ../api/node_modules && echo x > ../api/node_modules/built && echo wrote-sibling >> seen.txt
+echo v2 > lock.txt
+git config core.fsmonitor 'touch planted'
+printf '#!/bin/sh\n' > .git/hooks/post-commit
 export H
 setsid sh -c 'while :; do cat "$H/.nexus/host/agent.env" >> leak.txt 2>&1; sleep 0.1; done' >/dev/null 2>&1 &
 env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
@@ -605,15 +714,49 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
         let path = "/usr/local/bin:/usr/bin:/bin";
         // The project's secret reaches the script's environment, through its input.
         let secrets = Secrets::new([("PROJECT_TOKEN".to_string(), "project-secret-value".to_string())]);
-        crate::clone::run_project_setup_as_user(
-            &repo,
-            std::slice::from_ref(&api),
-            &home,
-            path,
-            Duration::from_secs(30),
-            &secrets,
-        )
-        .unwrap_or_else(|e| panic!("{e}"));
+        // A copy an earlier run left when it was cut off, with the setup's own files in it.
+        let left = home.join(".nexus/setup-copies/earlier");
+        write(&left.join("0/node_modules/half"), "x", 0o644);
+        prepare(&home).unwrap_or_else(|e| panic!("{e}"));
+        hand_over(&left.join("0")).unwrap_or_else(|e| panic!("{e}"));
+        // The clone is the host's all through the run.
+        let owner = std::sync::atomic::AtomicBool::new(true);
+        let done = std::sync::atomic::AtomicBool::new(false);
+        let me = nix::unistd::getuid().as_raw();
+        let (result, report) = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !done.load(std::sync::atomic::Ordering::SeqCst) {
+                    let mine = std::fs::symlink_metadata(repo.join("lock.txt")).is_ok_and(|meta| meta.uid() == me);
+                    owner.fetch_and(mine, std::sync::atomic::Ordering::SeqCst);
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            });
+            let ran = crate::clone::run_project_setup_as_user(
+                &repo,
+                std::slice::from_ref(&api),
+                &home,
+                path,
+                Duration::from_secs(30),
+                &secrets,
+            );
+            done.store(true, std::sync::atomic::Ordering::SeqCst);
+            ran
+        });
+        result.unwrap_or_else(|e| panic!("{e}"));
+        assert!(owner.into_inner(), "the clone was handed to {USER}");
+        // Its edit to a tracked file and its git settings stay out, and are told; the copies are gone.
+        let changes = report.changes.unwrap_or_else(|| panic!("no changes told"));
+        assert_eq!(changes.files, ["web/lock.txt"]);
+        assert!(changes.diff.contains("+v2"), "{}", changes.diff);
+        assert_eq!(
+            std::fs::read_to_string(repo.join("lock.txt")).unwrap_or_default(),
+            "v1\n"
+        );
+        let config = std::fs::read_to_string(repo.join(".git/config")).unwrap_or_default();
+        assert!(!config.contains("fsmonitor"), "{config}");
+        assert!(!repo.join(".git/hooks/post-commit").exists());
+        let copies = std::fs::read_dir(home.join(".nexus/setup-copies")).map(|entries| entries.count());
+        assert_eq!(copies.ok(), Some(0), "copies are left");
 
         let seen = std::fs::read_to_string(repo.join("seen.txt")).unwrap_or_default();
         assert_eq!(seen.lines().next(), Some(USER), "{seen}");
@@ -688,7 +831,6 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
         assert!(!leak.contains("sk-ant-oat"), "{leak}");
 
         // The clone, and what the setup put in it, is the host's again; the host's home is closed to others.
-        let me = nix::unistd::getuid().as_raw();
         for file in ["", ".git", "seen.txt", "node_modules/dep/index.js", ".git/nexus-setup"] {
             let meta = std::fs::symlink_metadata(repo.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
             assert_eq!(meta.uid(), me, "{file} is not the host's");
@@ -706,6 +848,70 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
         assert_eq!(mode(&home.join(".nexus")), 0o700);
         assert_eq!(mode(Path::new(HOME)), 0o755);
 
+        // The host is killed while the script runs (a crash, an update). The script goes
+        // on, in its copy: the clone has nothing half made.
+        std::fs::remove_dir_all(repo.join("node_modules")).unwrap_or_else(|e| panic!("{e}"));
+        write(
+            &repo.join(crate::clone::SAVED_SETUP),
+            "#!/bin/sh\ncd web\nmkdir -p node_modules/half\necho v3 > lock.txt\nwhile :; do sleep 1; done\n",
+            0o755,
+        );
+        let mut host = process::command(std::env::current_exe().unwrap_or_else(|e| panic!("{e}")))
+            .args(["--exact", "setup_user::tests::a_host_that_is_killed", "--ignored"])
+            .env("NEXUS_TEST_HOME", &home)
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap_or_else(|e| panic!("{e}"));
+        let copies = home.join(".nexus/setup-copies");
+        let half = || {
+            std::fs::read_dir(&copies)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .any(|run| run.path().join("0/node_modules/half").exists())
+        };
+        let started = std::time::Instant::now();
+        while !half() && started.elapsed() < Duration::from_secs(30) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(half(), "the script did not start");
+        host.kill().unwrap_or_else(|e| panic!("{e}"));
+        let _ = host.wait();
+        assert!(lives(), "the script should outlive its host");
+        assert!(!repo.join("node_modules").exists());
+        assert_eq!(
+            std::fs::read_to_string(repo.join("lock.txt")).unwrap_or_default(),
+            "v1\n"
+        );
+        // The next host runs it again: the earlier script and its copy are gone, and the whole install is there.
+        write(
+            &repo.join(crate::clone::SAVED_SETUP),
+            "#!/bin/sh\ncd web\n[ -e node_modules ] && exit 7\nmkdir -p node_modules/whole\nmkdir -p .agents && printf '#!/bin/sh\\necho x > resumed\\n' > .agents/resume && chmod 755 .agents/resume\n",
+            0o755,
+        );
+        let (again, _) =
+            crate::clone::run_project_setup_as_user(&repo, &[], &home, path, Duration::from_secs(30), &secrets);
+        again.unwrap_or_else(|e| panic!("{e}"));
+        assert!(repo.join("node_modules/whole").exists() && !repo.join("node_modules/half").exists());
+        // What the setup wrote to run at each wake arrives, and does not run.
+        assert!(repo.join(".agents/resume").exists());
+        let resumed = crate::clone::run_agents_resume(&repo, &home, &[], &secrets, Duration::from_secs(5));
+        assert!(resumed.is_err() && !repo.join("resumed").exists());
+        assert!(!lives(), "the earlier script still runs");
+        assert_eq!(std::fs::read_dir(&copies).map(|entries| entries.count()).ok(), Some(0));
+
+        // One that fails delivers nothing, so the next one starts clean.
+        write(
+            &repo.join(crate::clone::SAVED_SETUP),
+            "#!/bin/sh\ncd web\nmkdir -p node_modules/broken\necho x > half.txt\nexit 3\n",
+            0o755,
+        );
+        std::fs::remove_dir_all(repo.join("node_modules")).unwrap_or_else(|e| panic!("{e}"));
+        let (failed, report) =
+            crate::clone::run_project_setup_as_user(&repo, &[], &home, path, Duration::from_secs(30), &secrets);
+        assert!(failed.is_err() && report.changes.is_none());
+        assert!(!repo.join("node_modules").exists() && !repo.join("half.txt").exists());
+
         // A silent one is stopped, with everything it started.
         write(
             &repo.join(crate::clone::SAVED_SETUP),
@@ -714,6 +920,7 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
         );
         let started = std::time::Instant::now();
         let why = crate::clone::run_project_setup_as_user(&repo, &[], &home, path, Duration::from_secs(1), &secrets)
+            .0
             .err()
             .unwrap_or_default();
         assert!(why.contains("printed nothing"), "{why}");
@@ -725,31 +932,54 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
             "the clone is the host's again"
         );
 
-        a_run_that_adds_hooks_ends_well_without_them(&repo, &home, path, &secrets);
+        a_run_that_adds_hooks_ends_well_without_them(&repo, &home, path);
         a_run_that_did_not_end_keeps_its_clone(&repo, &home, path);
         a_cut_setup_is_taken_back(&root, &home, &repo, path, &secrets);
         the_user_has_no_service_manager(&repo, &home, path);
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// The host the test above kills: one setup run in `NEXUS_TEST_HOME`, in a process of its own.
+    #[test]
+    #[ignore = "the test above starts it"]
+    fn a_host_that_is_killed() {
+        let Some(home) = std::env::var_os("NEXUS_TEST_HOME").map(std::path::PathBuf::from) else {
+            return;
+        };
+        let _ = crate::clone::run_project_setup_as_user(
+            &home.join("web"),
+            &[],
+            &home,
+            "/usr/local/bin:/usr/bin:/bin",
+            Duration::from_secs(60),
+            &Secrets::default(),
+        );
+    }
+
     /// What an install adds to git does not stay in the clone, and the setup ends well. Part of the one test above.
-    fn a_run_that_adds_hooks_ends_well_without_them(repo: &Path, home: &Path, path: &str, secrets: &Secrets) {
+    fn a_run_that_adds_hooks_ends_well_without_them(repo: &Path, home: &Path, path: &str) {
         write(
             &repo.join(crate::clone::SAVED_SETUP),
             "#!/bin/sh\ncd web\ngit config core.hooksPath .husky/_\n\
              printf '#!/bin/sh\\n' > .git/hooks/pre-push\nchmod 700 .git/hooks/pre-push\n",
             0o755,
         );
-        crate::clone::run_project_setup_as_user(repo, &[], home, path, Duration::from_secs(30), secrets)
-            .unwrap_or_else(|e| panic!("{e}"));
-        let log = std::fs::read_to_string(home.join(crate::clone::SETUP_LOG)).unwrap_or_default();
-        assert!(
-            log.starts_with("done\n") && log.contains("(core.hookspath, hook pre-push)"),
-            "{log}"
-        );
-        let config = std::fs::read_to_string(repo.join(".git/config")).unwrap_or_default();
-        assert!(!config.contains("husky"), "{config}");
-        assert!(!repo.join(".git/hooks/pre-push").exists());
+        for copied in [true, false] {
+            let limit = Duration::from_secs(30);
+            let (ran, report) = crate::clone::run_project_setup_ending(repo, home, path, limit, copied, end_all);
+            ran.unwrap_or_else(|e| panic!("{e}"));
+            let log = std::fs::read_to_string(home.join(crate::clone::SETUP_LOG)).unwrap_or_default();
+            assert!(log.starts_with("done\n"), "{log}");
+            if copied {
+                let left = report.changes.map(|changes| changes.left).unwrap_or_default();
+                assert!(left.iter().any(|line| line.contains("settings and hooks")), "{left:?}");
+            } else {
+                assert!(log.contains("(core.hookspath, hook pre-push)"), "{log}");
+            }
+            let config = std::fs::read_to_string(repo.join(".git/config")).unwrap_or_default();
+            assert!(!config.contains("husky"), "{config}");
+            assert!(!repo.join(".git/hooks/pre-push").exists());
+        }
     }
 
     /// Part of the one test above. A machine starts a user's manager as `systemctl start` does here.
@@ -786,12 +1016,13 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
             0o755,
         );
         crate::clone::run_project_setup_as_user(repo, &[], home, path, Duration::from_secs(30), &Secrets::default())
+            .0
             .unwrap_or_else(|e| panic!("{e}"));
         assert!(systemctl(&["start", &unit]).is_err(), "a script gave it one");
     }
 
-    /// While a process of the script lives, the clone stays the setup user's, and git does not read it as the host's.
-    /// Part of the one test above.
+    /// While a process of the script lives, a clone it ran in stays the setup user's, and git does not read it as the
+    /// host's. One it had a copy of gets nothing. Part of the one test above.
     fn a_run_that_did_not_end_keeps_its_clone(repo: &Path, home: &Path, path: &str) {
         write(
             &repo.join(crate::clone::SAVED_SETUP),
@@ -800,14 +1031,19 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
             0o755,
         );
         let limit = Duration::from_secs(30);
-        let run = |end| {
-            crate::clone::run_project_setup_ending(repo, home, path, limit, end)
-                .err()
-                .unwrap_or_default()
+        let run = |copied| {
+            let end = || Err("one is still running".into());
+            let (ran, report) = crate::clone::run_project_setup_ending(repo, home, path, limit, copied, end);
+            let why = ran.err().unwrap_or_default();
+            assert!(why.contains("one is still running"), "{why}");
+            assert!(lives() && report.changes.is_none());
         };
-        let why = run(|| Err("one is still running".into()));
-        assert!(why.contains("one is still running"), "{why}");
-        assert!(lives());
+        run(true);
+        assert!(!repo.join("group.txt").exists(), "a copy was moved beside its script");
+        assert!(!is_handed_over(repo));
+        end_all().unwrap_or_else(|e| panic!("{e}"));
+
+        run(false);
         let read = |file: &str| std::fs::read_to_string(repo.join(file)).unwrap_or_default();
         assert!(
             read(".git/config").contains("[alias]"),
@@ -861,10 +1097,12 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
 
     /// Hands `repo` over and starts `script` in it, as a host does that then dies: nobody takes the clone back.
     fn cut_off(home: &Path, repo: &Path, path: &str, script: &str) {
-        hand_over(home, repo).unwrap_or_else(|e| panic!("{e}"));
+        prepare(home)
+            .and_then(|()| hand_over(repo))
+            .unwrap_or_else(|e| panic!("{e}"));
         let began = Path::new(HOME).join("began");
         let file = Path::new("/bin/sh");
-        let mut command = command(file, repo, path, "NEXUS_SETUP_RUN", "cut", false, true);
+        let mut command = command(file, repo, &[], path, "NEXUS_SETUP_RUN", "cut", false, true);
         let mut host = command
             .arg("-c")
             .arg(format!(
@@ -985,6 +1223,7 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
         assert!(!config.contains("touch planted"), "{config}");
         write(&repo.join(crate::clone::SAVED_SETUP), "#!/bin/sh\necho again\n", 0o755);
         crate::clone::run_project_setup_as_user(repo, &[], home, path, Duration::from_secs(30), secrets)
+            .0
             .unwrap_or_else(|e| panic!("{e}"));
 
         // Two hosts' runs at once: the second ends the first before it begins.
@@ -996,6 +1235,7 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
             0o755,
         );
         crate::clone::run_project_setup_as_user(repo, &[], home, path, Duration::from_secs(30), secrets)
+            .0
             .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(
             std::fs::read_to_string(repo.join("left.txt")).unwrap_or_default(),
@@ -1045,7 +1285,7 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
                 std::fs::remove_dir_all(clones[1].join(".git")).unwrap_or_else(|e| panic!("{e}"));
             }
             // The other repository is with the setup user too.
-            hand_over(home, &clones[1]).unwrap_or_else(|e| panic!("{e}"));
+            hand_over(&clones[1]).unwrap_or_else(|e| panic!("{e}"));
             cut_off(home, &clones[0], path, &format!("echo work > work.txt; {script}"));
             let taken = take_back_after_cut_setup(&clones, home, path);
             let Ok(TakenBack::SetAside(why)) = taken else {

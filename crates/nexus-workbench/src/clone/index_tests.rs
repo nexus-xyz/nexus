@@ -127,3 +127,22 @@ fn a_sparse_checkout_stays_sparse_when_files_are_put_back() {
     assert!(!project.web.join("out").exists());
     assert_eq!(project.sh("git status --short -uno"), "");
 }
+
+/// A setup that ended with a clone that is not clean is tried again in the clone, not in a copy beside it.
+#[cfg(target_os = "linux")]
+#[test]
+fn only_clean_clones_are_copied_for_a_setup() {
+    let path = std::env::var("PATH").unwrap_or_default();
+    let (clean, unclean) = (Project::new(), Project::new());
+    let take = index_with(&unclean, "../planted");
+    assert!(unclean.setup(take).0.is_err());
+    // An earlier run held it, and it is clean.
+    crate::clone::hold_history(&[&clean.web]);
+    clean.sh("git config core.hooksPath .husky/_");
+
+    assert!(!crate::clone::all_clean(&[&clean.web, &unclean.web], &path));
+    assert!(!crate::clone::cleared(&clean.web) && !crate::clone::cleared(&unclean.web));
+    assert!(crate::clone::all_clean(&[&clean.web], &path));
+    assert!(crate::clone::cleared(&clean.web));
+    assert_eq!(clean.sh("git config --get core.hooksPath || true"), "");
+}

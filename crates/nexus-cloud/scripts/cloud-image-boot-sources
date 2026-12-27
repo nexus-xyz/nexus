@@ -8,7 +8,7 @@
 #
 # What runs at boot with no app (nexus-host.service, `nexus-host serve`): cloud::begin_setup reads cloud.json, then
 # cloud_setup::run clones and runs the setup script (the saved one or default_setup) through clone::project_setup,
-# clone::project_folder and setup_user.
+# clone::project_folder, clone::setup_copy and setup_user.
 #
 # Kept narrow on purpose: every change here costs a builder and a snapshot. Left out:
 #   - nexus-workbench/src/api.rs: its begin_cloud_setup and run_cloud_setup are boot code too, but the file changes
@@ -24,5 +24,7 @@ crates/nexus-workbench/src/clone/index.rs
 crates/nexus-workbench/src/clone/leftovers.rs
 crates/nexus-workbench/src/clone/project_folder.rs
 crates/nexus-workbench/src/clone/resume_author.rs
+crates/nexus-workbench/src/clone/setup_copy.rs
+crates/nexus-workbench/src/clone/setup_copy/beneath.rs
 crates/nexus-workbench/src/default_setup.rs
 crates/nexus-workbench/src/setup_user.rs

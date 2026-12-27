@@ -33,6 +33,10 @@
 //! primary's git folder ([`clone::SAVED_SETUP`]), never its working tree. So `git status` stays clean, and the agent
 //! cannot commit it.
 //!
+//! The script runs in copies of the repositories, and what it makes is moved into them (`clone::setup_copy`). What they
+//! did not get, its edits to tracked files above all, is kept ([`Changes`]) and told in the machine's first session, to
+//! its agent and to the person.
+//!
 //! `idle` means the machine has no setup of its own: no `cloud.json` setup (the feature is off, or the person's GitHub
 //! access was not proven), an older host, or Gateway withdrew the grant. The apps then clone as before.
 
@@ -49,7 +53,9 @@ use crate::cloud_start::{Record, StartSteps, StepKind};
 use crate::event::Project;
 use crate::now_ms;
 use crate::project_env::{self, Secrets};
+pub use changes::Changes;
 
+pub(crate) mod changes;
 mod history;
 mod siblings;
 
@@ -229,6 +235,11 @@ struct Saved {
     /// The start's steps: a host that replaces this one midway goes on with them.
     #[serde(default, skip_serializing_if = "Record::is_empty")]
     start: Record,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    changes: Option<Changes>,
+    /// Whether a session told `changes`.
+    #[serde(default)]
+    changes_told: bool,
 }
 
 #[derive(Default)]
@@ -268,6 +279,9 @@ struct Inner {
     project_env: Option<Arc<dyn project_env::Source>>,
     failure_report: Option<FailureReport>,
     start: Record,
+    /// What the last run of the script changed that the repositories did not get.
+    changes: Option<Changes>,
+    changes_told: bool,
     /// The setup is over, but a process of its user may live: the state on disk stays `setup`, so the person's sign-ins
     /// wait.
     held: bool,
@@ -321,6 +335,8 @@ impl Setup {
         }
         if let Some(saved) = &saved {
             inner.start = saved.start.clone();
+            inner.changes = saved.changes.clone();
+            inner.changes_told = saved.changes_told;
         }
         let start = match saved {
             Some(Saved {
@@ -662,6 +678,25 @@ impl Setup {
         }
     }
 
+    /// What the script changed that the repositories did not get, until a session told it.
+    pub(crate) fn untold_changes(&self) -> Option<Changes> {
+        let inner = self.inner();
+        inner.changes.clone().filter(|_| !inner.changes_told)
+    }
+
+    /// A session told them.
+    pub(crate) fn changes_told(&self) {
+        let mut inner = self.inner();
+        inner.changes_told = true;
+        let state = match &inner.phase {
+            Some(Phase::Ready { .. }) => "ready",
+            Some(Phase::Failed { .. }) => "failed",
+            // The run that goes on saves its own.
+            _ => return,
+        };
+        save(&inner, state);
+    }
+
     pub fn fail(&self, reason: String) {
         #[cfg(target_os = "linux")]
         {
@@ -877,6 +912,8 @@ fn save(inner: &Inner, state: &str) {
         left_out: inner.left_out.clone(),
         cloned_by: inner.cloned_by.clone(),
         start: inner.start.clone(),
+        changes: inner.changes.clone(),
+        changes_told: inner.changes_told,
     };
     let text = serde_json::to_string_pretty(&saved).unwrap_or_default();
     if let Some(folder) = file.parent() {
@@ -1006,9 +1043,13 @@ pub fn run(
     };
     let agents = |dest: &Path, others: &[PathBuf], name: &str| {
         let secrets = setup_secrets(secrets)?;
-        let mut output = None;
-        let result = clone::project_setup(dest, others, name, home, path, &secrets, &|_| {}, &mut output);
-        setup.inner().failure_report = output;
+        let mut report = clone::RunReport::default();
+        let result = clone::project_setup(dest, others, name, home, path, &secrets, &|_| {}, &mut report);
+        let mut inner = setup.inner();
+        inner.failure_report = report.failure;
+        inner.changes = report.changes;
+        inner.changes_told = false;
+        drop(inner);
         result
     };
     let steps = Steps {

@@ -33,6 +33,8 @@ mod index;
 mod leftovers;
 mod project_folder;
 mod resume_author;
+#[cfg(target_os = "linux")]
+mod setup_copy;
 
 pub use history::{ASKS_WAIT, HistoryToken, HistoryTokens, push_grant_helper, tokens_asked};
 
@@ -1018,8 +1020,9 @@ fn refresh(
 /// ([`project_folder`]), until it is silent for [`crate::setup::SILENCE`], with what it printed in [`SETUP_LOG`]. `name` is what the
 /// stage and a failure call the script ([`SAVED_SETUP_NAME`] or [`DEFAULT_SETUP_NAME`]). Ok when it finished well. A
 /// failure (a non-zero exit, a run stopped for its silence or that could not start, a git folder that cannot be made
-/// clean) answers why, for the person: the clone stands either way. Git hooks and settings that the script added do not
-/// stay, and the log says so ([`leftovers`]). `others` are the project's other repositories beside `dest`: the
+/// clean) answers why, for the person: the clone stands either way. On a cloud machine the script runs in copies of the
+/// clones (`setup_copy`), and `report` says which of its changes the clones did not get. Where it runs in the clones,
+/// git hooks and settings that it added do not stay, and the log says so ([`leftovers`]). `others` are the project's other repositories beside `dest`: the
 /// setup's user gets them too, and they are checked alike. `secrets` are the project's ([`crate::project_env`]): only
 /// the script's environment gets them, and its log and failure never show one.
 #[allow(clippy::too_many_arguments)]
@@ -1031,7 +1034,7 @@ pub fn project_setup(
     path: &str,
     secrets: &Secrets,
     progress: &dyn Fn(Progress),
-    failure_report: &mut Option<crate::cloud_setup::FailureReport>,
+    report: &mut RunReport,
 ) -> Result<(), String> {
     if !blobless() {
         return Ok(());
@@ -1040,10 +1043,20 @@ pub fn project_setup(
         name,
         silence: crate::setup::SILENCE,
         separate: true,
+        copied: true,
         end: END_SETUP_USER,
     };
     end_earlier_run(name)?;
-    run_setup(dest, others, home, path, &run, secrets, progress, failure_report)
+    run_setup(dest, others, home, path, &run, secrets, progress, report)
+}
+
+/// What a setup run says beside how it ended.
+#[derive(Default)]
+pub struct RunReport {
+    /// Why it failed, for Gateway.
+    pub failure: Option<crate::cloud_setup::FailureReport>,
+    /// What it changed that the clones did not get.
+    pub changes: Option<crate::cloud_setup::Changes>,
 }
 
 /// Ends a run of the setup user's that its host left behind, which can go on in a home folder that was replaced
@@ -1071,9 +1084,19 @@ pub(crate) fn run_project_setup(
         name: SAVED_SETUP_NAME,
         silence,
         separate: false,
+        copied: true,
         end: END_SETUP_USER,
     };
-    run_setup(dest, others, home, path, &run, &Secrets::default(), progress, &mut None)
+    run_setup(
+        dest,
+        others,
+        home,
+        path,
+        &run,
+        &Secrets::default(),
+        progress,
+        &mut RunReport::default(),
+    )
 }
 
 /// [`run_project_setup`] with the project's `secrets`; it also answers the failure report Gateway would get.
@@ -1085,15 +1108,16 @@ pub(crate) fn run_project_setup_with(
     silence: Duration,
     secrets: &Secrets,
 ) -> (Result<(), String>, Option<crate::cloud_setup::FailureReport>) {
-    let mut report = None;
+    let mut report = RunReport::default();
     let run = Run {
         name: SAVED_SETUP_NAME,
         silence,
         separate: false,
+        copied: true,
         end: END_SETUP_USER,
     };
     let result = run_setup(dest, &[], home, path, &run, secrets, &|_| {}, &mut report);
-    (result, report)
+    (result, report.failure)
 }
 
 /// The setup script run as its own OS user, as on a cloud machine ([`crate::setup_user`]).
@@ -1105,33 +1129,44 @@ pub(crate) fn run_project_setup_as_user(
     path: &str,
     silence: Duration,
     secrets: &Secrets,
-) -> Result<(), String> {
+) -> (Result<(), String>, RunReport) {
     let run = Run {
         name: SAVED_SETUP_NAME,
         silence,
         separate: true,
+        copied: true,
         end: END_SETUP_USER,
     };
-    end_earlier_run(run.name)?;
-    run_setup(dest, others, home, path, &run, secrets, &|_| {}, &mut None)
+    let mut report = RunReport::default();
+    if let Err(why) = end_earlier_run(run.name) {
+        return (Err(why), report);
+    }
+    let result = run_setup(dest, others, home, path, &run, secrets, &|_| {}, &mut report);
+    (result, report)
 }
 
-/// [`run_project_setup_as_user`], with what ends the script's processes.
+/// [`run_project_setup_as_user`] of one repository, in its clone when not `copied`, with what ends the script's
+/// processes.
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) fn run_project_setup_ending(
     dest: &Path,
     home: &Path,
     path: &str,
     silence: Duration,
+    copied: bool,
     end: EndAll,
-) -> Result<(), String> {
+) -> (Result<(), String>, RunReport) {
     let run = Run {
         name: SAVED_SETUP_NAME,
         silence,
         separate: true,
+        copied,
         end,
     };
-    run_setup(dest, &[], home, path, &run, &Secrets::default(), &|_| {}, &mut None)
+    let mut report = RunReport::default();
+    let secrets = Secrets::default();
+    let result = run_setup(dest, &[], home, path, &run, &secrets, &|_| {}, &mut report);
+    (result, report)
 }
 
 /// Ends every process of the setup's user. An error when one may be left.
@@ -1148,6 +1183,8 @@ struct Run<'a> {
     name: &'a str,
     silence: Duration,
     separate: bool,
+    /// Whether that user gets copies of the clones, on a machine that can give them.
+    copied: bool,
     end: EndAll,
 }
 
@@ -1163,12 +1200,13 @@ fn run_setup(
     run: &Run,
     secrets: &Secrets,
     progress: &dyn Fn(Progress),
-    failure_report: &mut Option<crate::cloud_setup::FailureReport>,
+    report: &mut RunReport,
 ) -> Result<(), String> {
     let Run {
         name,
         silence,
         separate,
+        copied,
         end,
     } = *run;
     let script = dest.join(SAVED_SETUP);
@@ -1198,31 +1236,59 @@ fn run_setup(
             return Err(format!("{why}. Its output is in ~/{SETUP_LOG}."));
         }
     };
-    if let Err(error) = resume_author::before_setup(home, dest) {
-        let why = format!("{name} could not run: could not note {AGENTS_RESUME}: {error}");
-        eprintln!("nexus-workbench: {why}");
-        return Err(why);
+    #[cfg(target_os = "linux")]
+    let prepared = if separate {
+        crate::setup_user::prepare(home)
+    } else {
+        Ok(())
+    };
+    // The run's own copies: the clones stay the host's, and nothing of the setup's git config or hooks reaches them.
+    #[cfg(target_os = "linux")]
+    let copies = if separate && copied && all_clean(&repos, path) {
+        prepared.is_ok().then(|| setup_copies(home, &run_id, &repos)).flatten()
+    } else {
+        None
+    };
+    #[cfg(target_os = "linux")]
+    let in_clones = copies.is_none();
+    #[cfg(not(target_os = "linux"))]
+    let in_clones = {
+        let _ = copied;
+        true
+    };
+    let note_resume =
+        || resume_author::before_setup(home, dest).map_err(|error| format!("could not note {AGENTS_RESUME}: {error}"));
+    if in_clones {
+        if let Err(error) = note_resume() {
+            let why = format!("{name} could not run: {error}");
+            eprintln!("nexus-workbench: {why}");
+            return Err(why);
+        }
+        // No history fetch until each clone is back and clean: a run that stops before that leaves them held.
+        hold_history(&repos);
     }
-    // No history fetch until each clone is back and clean: a run that stops before that leaves them held.
-    hold_history(&repos);
-    // The clone's hooks before the setup user gets it: one it adds or changes would run later as the host's user.
-    let hooks_before: Vec<_> = repos.iter().map(|repo| hooks_of(repo)).collect();
+    // The clones the script itself runs in: none when it has its copies.
+    let used: &[&Path] = if in_clones { &repos } else { &[] };
+    // Their hooks before the setup user gets them: one it adds or changes would run later as the host's user.
+    let hooks_before: Vec<_> = used.iter().map(|repo| hooks_of(repo)).collect();
     // A person can have edited files since an earlier run.
-    let differed: Vec<_> = repos
+    let differed: Vec<_> = used
         .iter()
         .map(|repo| index::differing_without_filters(repo, path))
         .collect();
-    if separate {
+    if separate && in_clones {
         #[cfg(target_os = "linux")]
         // A clone handed over in part goes back whole.
-        let handed = repos
-            .iter()
-            .try_for_each(|repo| crate::setup_user::hand_over(home, repo))
-            .inspect_err(|_| {
-                for repo in &repos {
-                    let _ = crate::setup_user::take_back(repo);
-                }
-            });
+        let handed = prepared.and_then(|()| {
+            repos
+                .iter()
+                .try_for_each(|repo| crate::setup_user::hand_over(repo))
+                .inspect_err(|_| {
+                    for repo in &repos {
+                        let _ = crate::setup_user::take_back(repo);
+                    }
+                })
+        });
         #[cfg(not(target_os = "linux"))]
         let handed: Result<(), String> = Err("a separate setup user needs Linux".into());
         if let Err(why) = handed {
@@ -1241,6 +1307,7 @@ fn run_setup(
             let run = crate::setup_user::run(
                 &script,
                 folder.path(),
+                &copies.as_ref().map(setup_mounts).unwrap_or_default(),
                 path,
                 SETUP_RUN_VAR,
                 &run_id,
@@ -1289,7 +1356,7 @@ fn run_setup(
                 out.stderr
             );
             if !out.success {
-                *failure_report = Some(crate::cloud_setup::FailureReport {
+                report.failure = Some(crate::cloud_setup::FailureReport {
                     reason: format!("{name} failed"),
                     output: setup_report_output(out, secrets).map(std::sync::Arc::new),
                 });
@@ -1316,7 +1383,7 @@ fn run_setup(
     // While one of the script's processes may live, nothing here touches the clones: they stay the setup user's, and
     // their history stays held.
     if let Err(error) = ended {
-        *failure_report = None;
+        report.failure = None;
         let why = format!("{name} ended, but its processes could not be stopped: {error}");
         eprintln!("nexus-workbench: {why} in {}", dest.display());
         if let Err(error) = write_log(&home.join(SETUP_LOG), &format!("failed\n{why}\n{said}")) {
@@ -1328,13 +1395,14 @@ fn run_setup(
     // not ended: a clone left the setup user's is never the agent's.
     #[cfg(target_os = "linux")]
     if separate
+        && in_clones
         // Every clone is taken back, also after one that fails: the first failure is told.
         && let Some(error) = repos.iter().fold(None, |first: Option<String>, repo| {
             let failed = crate::setup_user::take_back(repo).err();
             first.or(failed)
         })
     {
-        *failure_report = None;
+        report.failure = None;
         let why = format!("{name} ended, but its clone could not be taken back from its user: {error}");
         eprintln!("nexus-workbench: {why} in {}", dest.display());
         if let Err(error) = write_log(&home.join(SETUP_LOG), &format!("failed\n{why}\n{said}")) {
@@ -1342,11 +1410,33 @@ fn run_setup(
         }
         return Err(format!("{why}. Its output is in ~/{SETUP_LOG}."));
     }
-    let said = match resume_author::after_setup(home, dest) {
-        Ok(false) => said,
-        Ok(true) => format!("{said}\n{AGENTS_RESUME}: the setup made or changed it, so Nexus does not run it\n"),
+    // Whether the clones may hold what the script made.
+    #[cfg(target_os = "linux")]
+    let mut arrived = in_clones;
+    #[cfg(not(target_os = "linux"))]
+    let arrived = in_clones;
+    #[cfg(target_os = "linux")]
+    if let Some(copies) = copies.filter(|_| why.is_none()) {
+        // Noted only now: until here the script reached no clone.
+        let delivered = note_resume().and_then(|()| {
+            arrived = true;
+            deliver_copies(&copies, path, secrets)
+        });
+        match delivered {
+            Ok(changes) => report.changes = changes,
+            Err(error) => {
+                report.failure = None;
+                why = Some(format!(
+                    "{name} ended, but what it made could not be moved into the folder: {error}"
+                ));
+            }
+        }
+    }
+    let said = match arrived.then(|| resume_author::after_setup(home, dest)) {
+        None | Some(Ok(false)) => said,
+        Some(Ok(true)) => format!("{said}\n{AGENTS_RESUME}: the setup made or changed it, so Nexus does not run it\n"),
         // The note still says that a setup runs, so the script stays held.
-        Err(error) => {
+        Some(Err(error)) => {
             eprintln!("nexus-workbench: could not compare {AGENTS_RESUME}: {error}");
             said
         }
@@ -1355,7 +1445,7 @@ fn run_setup(
     let mut files = index::Filtered::default();
     let mut broken = Vec::new();
     let mut unclean = Vec::new();
-    for (at, (repo, hooks_before)) in repos.iter().zip(&hooks_before).enumerate() {
+    for (at, (repo, hooks_before)) in used.iter().zip(&hooks_before).enumerate() {
         let TakenOut { mut found, mut clean } = take_out_planted_config(repo, path);
         let hooks = take_out_planted_hooks(repo, hooks_before);
         found.extend(hooks.found);
@@ -1415,7 +1505,7 @@ fn run_setup(
     let said = if broken.is_empty() {
         said
     } else {
-        *failure_report = None;
+        report.failure = None;
         let changed = format!(
             "{name} changed the repository's git folder ({}); those entries were removed",
             broken.join(", ")
@@ -1428,7 +1518,7 @@ fn run_setup(
     let said = if unclean.is_empty() {
         said
     } else {
-        *failure_report = None;
+        report.failure = None;
         let left = format!(
             "{name} left a git folder that Nexus could not check or clean ({})",
             unclean.join(", ")
@@ -1448,6 +1538,90 @@ fn run_setup(
             Err(format!("{why}. Its output is in ~/{SETUP_LOG}."))
         }
     }
+}
+
+/// Whether each of `repos` is clean, after what a clone does not have went. An earlier run may have ended in the clones
+/// and left one that is not: the setup then runs in them again, which cleans them or fails. A clean one may fetch its
+/// history.
+#[cfg(target_os = "linux")]
+fn all_clean(repos: &[&Path], path: &str) -> bool {
+    let clean = repos.iter().all(|repo| take_out_planted_config(repo, path).clean);
+    if clean {
+        repos.iter().for_each(|repo| release_history(repo));
+    }
+    clean
+}
+
+/// The run's own copies of `repos`, handed to its user. None where the machine cannot give them (a full disk, no private
+/// mounts): the setup then runs in the clones, as it did before there were copies.
+#[cfg(target_os = "linux")]
+fn setup_copies(home: &Path, run_id: &str, repos: &[&Path]) -> Option<setup_copy::Copies> {
+    // A host that was killed leaves its copies. Its script ended before this run ([`end_earlier_run`]).
+    setup_copy::clear_left(home);
+    let started = Instant::now();
+    // Asked before anything is copied, with each clone over itself.
+    let own: Vec<_> = repos
+        .iter()
+        .map(|repo| crate::setup_user::Mount {
+            copy: repo.to_path_buf(),
+            clone: repo.to_path_buf(),
+        })
+        .collect();
+    let made = crate::setup_user::can_mount(&own)
+        .and_then(|()| setup_copy::Copies::make(home, run_id, repos).map_err(|error| error.to_string()))
+        .and_then(|copies| {
+            copies
+                .repos
+                .iter()
+                .try_for_each(|repo| crate::setup_user::hand_over(&repo.copy))?;
+            Ok(copies)
+        });
+    match made {
+        Ok(copies) => {
+            eprintln!(
+                "nexus-workbench: setup: {} repositories copied in {} ms",
+                repos.len(),
+                started.elapsed().as_millis()
+            );
+            Some(copies)
+        }
+        Err(why) => {
+            eprintln!("nexus-workbench: setup: no copy of its own ({why}); it runs in the clones");
+            None
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn setup_mounts(copies: &setup_copy::Copies) -> Vec<crate::setup_user::Mount> {
+    copies
+        .repos
+        .iter()
+        .map(|repo| crate::setup_user::Mount {
+            copy: repo.copy.clone(),
+            clone: repo.clone.clone(),
+        })
+        .collect()
+}
+
+/// Moves what the script made into the clones ([`setup_copy::Copies::deliver`]), and answers what they did not get. The
+/// difference is told in a message, so it holds no secret the script wrote; only the host's user may read the patch.
+#[cfg(target_os = "linux")]
+fn deliver_copies(
+    copies: &setup_copy::Copies,
+    path: &str,
+    secrets: &Secrets,
+) -> Result<Option<crate::cloud_setup::Changes>, String> {
+    let started = Instant::now();
+    for repo in &copies.repos {
+        crate::setup_user::take_back(&repo.copy)?;
+    }
+    let changes = copies.deliver(path, secrets);
+    eprintln!(
+        "nexus-workbench: setup: what it made was moved in {} ms",
+        started.elapsed().as_millis()
+    );
+    Ok((!changes.is_empty()).then_some(changes))
 }
 
 /// Keep both complete streams up to the capture limit enforced by the command runner. The report goes to Gateway,
