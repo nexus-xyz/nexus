@@ -23,6 +23,7 @@ use crate::draft;
 use crate::event::{Decision, Effort, Image, PermissionMode, Project, SessionAgent, StoredEvent, ThreadSummary, Via};
 use crate::gateway_owned::Origin;
 use crate::git::{self, PullRequestInfo};
+use crate::new_login::Ends;
 use crate::schedules::{ScheduleInput, ScheduleView, WebhookSecret};
 use crate::scripts::ProjectScript;
 use crate::store::{EventsPage, SearchHit, Store};
@@ -380,6 +381,7 @@ pub const COMMANDS: &[&str] = &[
     "wb_process_stop",
     "wb_idle_holds",
     "wb_stop",
+    "wb_login_changed",
     "wb_compact",
     "wb_connection",
     crate::code_skills::CALL,
@@ -675,6 +677,17 @@ struct ProcessArgs {
 struct CallArgs {
     thread_id: String,
     tool_use_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LoginChangedArgs {
+    thread_id: String,
+    #[serde(default)]
+    now: bool,
+    /// With `now`: only agents on a login from before the last change.
+    #[serde(default)]
+    old: bool,
 }
 
 #[derive(Deserialize)]
@@ -1835,6 +1848,18 @@ impl Api {
                     self.stop(&a.thread_id)
                 })
             }
+            "wb_login_changed" => {
+                let a: LoginChangedArgs = args_of(name, args)?;
+                if !self.wb.inner.host.takes_plan_login() {
+                    return Err("This machine takes no plan login.".into());
+                }
+                let ends = match (a.now, a.old) {
+                    (false, _) => Ends::BetweenTurns,
+                    (true, false) => Ends::Now,
+                    (true, true) => Ends::OldNow,
+                };
+                json(crate::new_login::changed(&self.wb, &a.thread_id, ends))
+            }
             "wb_setup_stop" => {
                 let a: ThreadArg = args_of(name, args)?;
                 self.setup_stop(&a.thread_id);
@@ -2218,6 +2243,11 @@ impl Api {
     /// The hook waits while `env` returns `None`.
     pub fn set_cloud_resume_env(&self, env: cloud_setup::ResumeEnv) {
         self.setup.set_resume_env(env);
+    }
+
+    /// The repository's `.agents/resume` never runs here, and the status line says `why`.
+    pub fn never_resume_cloud(&self, why: &'static str) {
+        self.setup.never_resume(why);
     }
 
     /// Runs `.agents/resume` in the background once setup is ready and `agent.env` contains an allowed pair.

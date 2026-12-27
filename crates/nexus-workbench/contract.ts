@@ -2079,6 +2079,18 @@ export interface Commands {
    * agent", which also puts a notice in the log; the next message's new process reads MCP servers and skills again.
    */
   wb_stop: { args: { threadId: string; restart?: boolean }; result: null };
+  /**
+   * The person picked another plan login for the session. Its agent keeps the login it started on, so it stops once it is
+   * between turns, never during one. `active`: the next message runs on the new login. Otherwise the agent is at work and
+   * stops when that ends. `waitsFor` says at what: after a `turn`, the messages behind it go to the new agent; during
+   * `work` in the background, messages still run on the old login. `now` ends each agent on this machine's login at once,
+   * with its turn and that work. With `old` too, only those still on a login from before the last change: that login is
+   * gone, and the session left it before. A machine that Nexus did not mark for a plan login refuses it.
+   */
+  wb_login_changed: {
+    args: { threadId: string; now?: boolean; old?: boolean };
+    result: { active: boolean; waitsFor: "turn" | "work" | null };
+  };
   /** Stop the old agent and keep this thread and its files while preparing an approved provider handoff. */
   wb_thread_switch_agent: {
     args: {

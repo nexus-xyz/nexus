@@ -79,7 +79,7 @@ impl SourceStore {
                 summary,
                 native_id: format!("native-{id}"),
                 native_started: false,
-                scope: self.scope.clone(),
+                scope: self.scope.clone().into(),
                 fork_from: None,
                 seed: None,
                 automatic_title: false,

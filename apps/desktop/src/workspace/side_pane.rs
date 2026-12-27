@@ -235,6 +235,7 @@ pub(crate) struct RetainedPrivateTerminals {
     parked_browsers: Vec<ParkedBrowser>,
     browser_source: Option<crate::side::browser::agent::LocalOrigin>,
     browser_authority: Option<crate::backend::ExecutionAuthority>,
+    browser_sign_in: Option<String>,
     home_browser: String,
     sets: HashMap<PathBuf, RetainedTerminalSet>,
     terminal_factory: TerminalSetFactory,
@@ -310,7 +311,10 @@ impl RetainedPrivateTerminals {
             return false;
         }
         match crate::code::CodeStore::open_in(&origin.data, origin.scope.clone()) {
-            Ok(Some(code)) => code.summary(&key.session).map_or(true, |summary| summary.is_some()),
+            Ok(Some(code)) => code
+                .seen_by(self.browser_sign_in.clone())
+                .summary(&key.session)
+                .map_or(true, |summary| summary.is_some()),
             _ => true,
         }
     }
@@ -838,6 +842,7 @@ impl Workspace {
             parked_browsers,
             browser_source,
             browser_authority: self.gateway_account_authority.clone(),
+            browser_sign_in: self.gateway.signed_in_as(),
             home_browser,
             sets,
             terminal_factory: self.side.terminal_factory,

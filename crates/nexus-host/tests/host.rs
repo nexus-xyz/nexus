@@ -968,6 +968,78 @@ async fn take_one(listener: tokio::net::TcpListener) -> (String, String, Value) 
     )
 }
 
+/// A wake runs the repository's `.agents/resume`, but not on a machine whose session runs on a stored plan login: there
+/// the status line says why.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_machine_on_a_plan_login_runs_no_resume_hook() {
+    use nexus_host::cloud::{NO_RESUME, Sources, begin_setup};
+    use nexus_host::gateway::HeadlessHost;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    for on_login in [false, true] {
+        let running = start(if on_login { "resume-login" } else { "resume-none" });
+        let folder = running.root.join("web");
+        let write = |path: &std::path::Path, text: &str, mode: u32| {
+            std::fs::create_dir_all(path.parent().expect("a folder")).expect("folder");
+            std::fs::write(path, text).expect("written");
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("mode");
+        };
+        write(&folder.join(".agents/resume"), "#!/bin/sh\ntouch ran\n", 0o755);
+        write(&running.root.join("agent.env"), "GH_TOKEN=fake-github\n", 0o600);
+        write(
+            &running.root.join("setup.json"),
+            &json!({ "repo": "acme/web", "state": "ready", "path": folder, "projectId": "p1" }).to_string(),
+            0o600,
+        );
+        write(
+            &running.root.join("cloud.json"),
+            &json!({
+                "machineId": "m_1", "gatewayUrl": "http://127.0.0.1:1",
+                "setup": { "repo": "acme/web", "grant": "sealed" }, "planLogin": on_login,
+            })
+            .to_string(),
+            0o600,
+        );
+        let machine = std::sync::Arc::new(HeadlessHost::new(
+            None,
+            running.root.clone(),
+            running.hub.clone(),
+            Shell::sh(),
+            true,
+            nexus_workbench::provider::LocalProvidersOptIn::Disabled,
+        ));
+        let sources = Sources {
+            cloud: running.root.join("cloud.json"),
+            credentials: running.root.join("credentials"),
+            memory_events: running.root.join("memory.events"),
+            vmstat: running.root.join("vmstat"),
+        };
+        begin_setup(
+            running.server.clone(),
+            machine,
+            sources,
+            running.root.join("setup.json"),
+        )
+        .await;
+        // The hook starts in the background.
+        for _ in 0..100 {
+            if folder.join("ran").exists() || running.api.cloud_setup().resume.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(folder.join("ran").exists(), !on_login);
+        assert_eq!(
+            running.api.cloud_setup().resume.as_deref(),
+            on_login.then_some(NO_RESUME)
+        );
+
+        let _ = running.stop.send(true);
+        running.api.workbench().shutdown().await;
+        let _ = std::fs::remove_dir_all(&running.root);
+    }
+}
+
 /// On a cloud machine (Gateway wrote `cloud.json` and the host's key), the heartbeat posts the sessions' activity
 /// with that key. Without `cloud.json` it sends nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

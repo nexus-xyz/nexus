@@ -59,6 +59,27 @@ pub fn content(value: Value, failed: bool) -> Value {
     json!({"content":[{"type":"text","text":value.to_string()}],"isError":failed})
 }
 
+/// Whether `message` runs a browser tool. [`about`] answers every other message.
+pub fn is_call(message: &Value) -> bool {
+    message["method"] == "tools/call"
+}
+
+/// The answer to a message that needs no browser: `initialize`, `ping` or `tools/list`. Null for a notification.
+pub fn about(message: &Value, version: &str) -> Value {
+    let Some(id) = message.get("id") else {
+        return Value::Null;
+    };
+    let result = match message["method"].as_str().unwrap_or_default() {
+        "initialize" => {
+            json!({"protocolVersion": protocol(&message["params"]["protocolVersion"]), "capabilities":{"tools":{}},"serverInfo":{"name":NAME,"version":version}})
+        }
+        "ping" => json!({}),
+        "tools/list" => json!({"tools":tool_definitions()}),
+        _ => return json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"Method not found"}}),
+    };
+    json!({"jsonrpc":"2.0","id":id,"result":result})
+}
+
 /// The answer to one JSON-RPC message: `initialize`, `ping`, `tools/list`, or a `tools/call` that `perform` runs
 /// (with the tool's name and arguments). A screenshot comes back as image content. `None` for a notification.
 pub async fn handle<F, Fut>(message: &Value, version: &str, perform: F) -> Option<Value>
@@ -67,36 +88,29 @@ where
     Fut: Future<Output = Result<Value, String>>,
 {
     let id = message.get("id")?.clone();
-    let result = match message["method"].as_str().unwrap_or_default() {
-        "initialize" => {
-            json!({"protocolVersion": protocol(&message["params"]["protocolVersion"]), "capabilities":{"tools":{}},"serverInfo":{"name":NAME,"version":version}})
-        }
-        "ping" => json!({}),
-        "tools/list" => json!({"tools":tool_definitions()}),
-        "tools/call" => {
-            let params = &message["params"];
-            let name = params["name"].as_str().unwrap_or_default().to_string();
-            let screenshot = name == "browser_screenshot";
-            // A bypass touches no browser: the workbench reads it from the call and shows it in the conversation.
-            let answer = if name == super::BYPASS_TOOL {
-                super::bypass_answer(&params["arguments"])
-            } else {
-                perform(name, params["arguments"].clone()).await
-            };
-            match answer {
-                Ok(value) if screenshot => {
-                    let mut content = vec![json!({"type":"image","data":value["data"],"mimeType":value["mediaType"]})];
-                    // The captured tab as text too: the app's Follow agent finds a call's tab in its result's text.
-                    if let Some(tab) = value["tab"].as_str() {
-                        content.push(json!({"type":"text","text":json!({"tab":tab}).to_string()}));
-                    }
-                    json!({"content":content})
-                }
-                Ok(value) => content(value, false),
-                Err(error) => content(json!({"error":error}), true),
+    if !is_call(message) {
+        return Some(about(message, version));
+    }
+    let params = &message["params"];
+    let name = params["name"].as_str().unwrap_or_default().to_string();
+    let screenshot = name == "browser_screenshot";
+    // A bypass touches no browser: the workbench reads it from the call and shows it in the conversation.
+    let answer = if name == super::BYPASS_TOOL {
+        super::bypass_answer(&params["arguments"])
+    } else {
+        perform(name, params["arguments"].clone()).await
+    };
+    let result = match answer {
+        Ok(value) if screenshot => {
+            let mut content = vec![json!({"type":"image","data":value["data"],"mimeType":value["mediaType"]})];
+            // The captured tab as text too: the app's Follow agent finds a call's tab in its result's text.
+            if let Some(tab) = value["tab"].as_str() {
+                content.push(json!({"type":"text","text":json!({"tab":tab}).to_string()}));
             }
+            json!({"content":content})
         }
-        _ => return Some(json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"Method not found"}})),
+        Ok(value) => content(value, false),
+        Err(error) => content(json!({"error":error}), true),
     };
     Some(json!({"jsonrpc":"2.0","id":id,"result":result}))
 }

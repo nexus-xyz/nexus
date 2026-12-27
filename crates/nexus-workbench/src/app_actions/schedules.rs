@@ -247,7 +247,7 @@ pub(super) fn restore(
     let token = text(args, "undo_token")?.ok_or_else(|| bad("undo_token is required."))?;
     let schedule = deleted()
         .iter()
-        .find(|(given, scope, _)| given == token && workbench.in_scope(scope))
+        .find(|(given, scope, _)| given == token && workbench.in_org(scope))
         .map(|(_, _, schedule)| schedule.clone())
         .ok_or_else(|| bad("That undo_token is not one a schedule.delete gave, or it was used."))?;
     targets.project(&schedule.project_id)?;

@@ -83,3 +83,92 @@ async fn taking_back_the_last_message_a_notice_holds_leaves_an_empty_pause() {
     workbench.resume_queue("t", &live, false).expect("the wait ends");
     assert_eq!(now(&live), (TurnState::Idle, vec![]));
 }
+
+/// A session at work whose person picked another login, with "later" behind the turn, which then ends: the agent leaves
+/// for the new login.
+async fn leaving_for_a_new_login() -> (Workbench, Arc<Live>, i64) {
+    let (workbench, live) = working().await;
+    let later = queue(&workbench, &live, "later").await;
+    live.state().login.picked = true;
+    workbench.handle("t", &live, result()).expect("the turn ends");
+    assert_eq!(live.state().stop, Some(StopReason::Move), "it leaves for the new login");
+    (workbench, live, later)
+}
+
+/// The old agent ended: its messages are kept, as `finish` does.
+fn ended(workbench: &Workbench, live: &Live) {
+    let (reason, turns) = {
+        let mut state = live.state();
+        (state.stop, state.turns.drain(..).collect::<Vec<_>>())
+    };
+    next_login_line::leave(workbench, "t", live, reason, &turns);
+    let seqs: Vec<i64> = turns.iter().filter_map(|turn| turn.seq).collect();
+    workbench.keep("t", &seqs).expect("they are kept");
+}
+
+fn next(workbench: &Workbench) -> Option<i64> {
+    next_login_line::waits(workbench, "t").map(|next| next.seq)
+}
+
+#[tokio::test]
+async fn the_next_agent_takes_what_waited_when_the_login_changed() {
+    let (workbench, live, later) = leaving_for_a_new_login().await;
+    ended(&workbench, &live);
+    assert_eq!(next(&workbench), Some(later));
+}
+
+/// Both Stops, while the old agent closes, and after it ended but before the message went.
+#[tokio::test]
+async fn a_stop_between_two_agents_starts_nothing() {
+    let stops = [Workbench::stop, Workbench::interrupt];
+    for (at, stop) in stops.into_iter().enumerate() {
+        for closing in [true, false] {
+            let (workbench, live, later) = leaving_for_a_new_login().await;
+            if closing {
+                stop(&workbench, "t").expect("the person's Stop");
+                ended(&workbench, &live);
+            } else {
+                ended(&workbench, &live);
+                let on_its_way = next_login_line::waits(&workbench, "t").expect("it is about to go");
+                workbench.inner.live.lock().expect("the runs").clear();
+                stop(&workbench, "t").expect("the person's Stop");
+                assert!(
+                    !next_login_line::goes(&workbench, "t", on_its_way),
+                    "{at}: the last look finds the Stop"
+                );
+            }
+            assert_eq!(next(&workbench), None, "{at}, closing: {closing}");
+            let kept = workbench.kept("t", None).expect("what waits");
+            assert_eq!(
+                kept.iter().map(|kept| kept.seq).collect::<Vec<_>>(),
+                [later],
+                "it waits for the person"
+            );
+        }
+    }
+}
+
+/// The person starts to rewrite the message while the old agent closes, or after: the old words never go.
+#[tokio::test]
+async fn a_message_rewritten_between_two_agents_waits_for_its_new_words() {
+    for closing in [true, false] {
+        let (workbench, live, later) = leaving_for_a_new_login().await;
+        if closing {
+            workbench.queue_hold("t", later, true).expect("rewrite it");
+        }
+        ended(&workbench, &live);
+        workbench.inner.live.lock().expect("the runs").clear();
+        let on_its_way = next_login_line::waits(&workbench, "t");
+        assert_eq!(on_its_way.is_none(), closing);
+        workbench.queue_hold("t", later, true).expect("rewrite it");
+        assert_eq!(next(&workbench), None, "closing: {closing}");
+        workbench.queue_edit("t", later, "new words").expect("save it");
+        assert_eq!(next(&workbench), Some(later), "closing: {closing}");
+        if let Some(old) = on_its_way {
+            assert!(
+                !next_login_line::goes(&workbench, "t", old),
+                "a send with the old words stops"
+            );
+        }
+    }
+}

@@ -4,7 +4,7 @@
 //!
 //! The machine's user may use `sudo` without a password (the image installs with it). Around each run, the host:
 //! 1. makes the user when the machine has none ([`ENSURE`]: a system user, no login shell, its own home [`HOME`], no
-//!    cron or at jobs);
+//!    cron or at jobs), and gives it no service manager ([`without_services`]);
 //! 2. closes its own home to other users except to pass through it (`o=x`: no listing, no reading of what is private,
 //!    which is everything the host and the machine's preparation write: they run with umask 077) and makes `~/.nexus`
 //!    0700;
@@ -14,19 +14,21 @@
 //!    home and a short list of variables ([`command`]). It runs in the project's folder (`clone::project_folder`),
 //!    outside the host's home, which links each clone by its folder name: the user may list that folder, and enters
 //!    each clone through the home it may only pass through. At a clone's path the run finds its copy, through a mount
-//!    that only the run has ([`Mount`]);
+//!    that only the run has ([`Mount`]). Where the machine has systemd, the script gets a control group of its own, with
+//!    a limit on its processes ([`GROUP`]): however many it starts, the host can still start its own;
 //! 5. ends every process of the user ([`end_all`]): a `setsid`, a double fork or a dropped mark escapes a process group,
 //!    not a user;
-//! 6. gives the copies back to the host's user ([`take_back`]), which moves what the setup made into the clones.
+//! 6. gives the copies back to the host's user ([`take_back`]), who alone may write in them from then on, and who moves
+//!    what the setup made into the clones. Only when step 5 left no process.
 //!
 //! A machine that cannot copy (a full disk) or mount ([`can_mount`]) hands over the clones themselves, and takes them
-//! back before git reads their config as the host.
+//! back in step 6 before git reads their config as the host. Until step 5 left no process, they stay the user's.
 //!
 //! The host's state (`setup.json`) and the files the preparation waits on stay in `~/.nexus/host`, which the user can
 //! neither read nor write.
 
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::project_env::{self, Secrets};
 use crate::{git, process};
@@ -113,16 +115,44 @@ pub(crate) fn can_mount(mounts: &[Mount]) -> Result<(), String> {
     sudo(&args.iter().map(std::ffi::OsString::as_os_str).collect::<Vec<_>>())
 }
 
-/// Removes `root`, whoever its files belong to. It never leaves its disk.
-pub(crate) fn remove(root: &Path) -> Result<(), String> {
-    sudo(&[
-        "rm".as_ref(),
-        "-rf".as_ref(),
-        "--one-file-system".as_ref(),
-        "--".as_ref(),
-        root.as_os_str(),
-    ])
+/// As root (`sh -c NO_SERVICES sh <user>`): masks the user's systemd manager, stops it, and forgets that it was to start
+/// with the machine. Nothing to do on a machine without systemd.
+const NO_SERVICES: &str = r#"set -eu
+user="$1"; unit="user@$(id -u "$1").service"
+[ -d /run/systemd/system ] || exit 0
+systemctl --quiet mask --now "$unit"
+rm -f "/var/lib/systemd/linger/$user"
+"#;
+
+/// Leaves the user without a systemd manager of its own, so what a script starts ends with its run and nothing of it
+/// starts with the machine. Before each setup, and when a host starts: a machine may have the user from an older host.
+/// Nothing to do while the machine has no such user.
+pub fn without_services() -> Result<(), String> {
+    if uid_of(USER)?.is_none() {
+        return Ok(());
+    }
+    sudo(&["sh", "-c", NO_SERVICES, "sh", USER].map(AsRef::as_ref))
 }
+
+/// The start of the name of a script's control group, a systemd scope. The run's id follows.
+const GROUP: &str = "nexus-setup-run-";
+
+/// The most processes and threads of a script, as systemd counts it: half of what the machine can have.
+const MOST_PROCESSES: &str = "TasksMax=50%";
+
+/// One process that runs out of memory ends alone, as under the host's own service: the script goes on.
+const OUT_OF_MEMORY: &str = "OOMPolicy=continue";
+
+/// How long [`end_all`] tries.
+const END_LIMIT: Duration = Duration::from_secs(10);
+
+/// As root (`sh -c END sh <user> <group>`): kills what the scripts' control groups hold, then each process of the user.
+/// `kill -9 -1` as the user reaches each of its processes but the shell that sends it.
+const END: &str = r#"for group in /sys/fs/cgroup/*.slice/"$2"*.scope; do
+  [ ! -e "$group/cgroup.kill" ] || echo 1 > "$group/cgroup.kill"
+done
+exec setpriv --reuid="$1" --regid="$1" --clear-groups -- sh -c 'kill -9 -1 2>/dev/null; exit 0'
+"#;
 
 /// Runs `args` as root through `sudo -n`, and answers why it failed.
 fn sudo(args: &[&std::ffi::OsStr]) -> Result<(), String> {
@@ -162,6 +192,7 @@ pub(crate) fn prepare(home: &Path) -> Result<(), String> {
         USER.as_ref(),
         HOME.as_ref(),
     ])?;
+    without_services()?;
     let store = sudo(&[
         "setpriv".as_ref(),
         format!("--reuid={USER}").as_ref(),
@@ -219,13 +250,18 @@ fn command(
     run_var: &str,
     run_id: &str,
     exports: bool,
+    grouped: bool,
 ) -> std::process::Command {
     let mut command = process::command("sudo");
+    command.current_dir(dest).env_clear().env("PATH", SYSTEM_PATH).arg("-n");
+    if grouped {
+        command
+            .args(["systemd-run", "--scope", "--quiet", "--collect"])
+            .args(["-p", MOST_PROCESSES, "-p", OUT_OF_MEMORY])
+            .arg(format!("--unit={GROUP}{run_id}"))
+            .arg("--");
+    }
     command
-        .current_dir(dest)
-        .env_clear()
-        .env("PATH", SYSTEM_PATH)
-        .arg("-n")
         .args(mounted(mounts))
         .arg("setpriv")
         .arg(format!("--reuid={USER}"))
@@ -244,8 +280,36 @@ fn command(
     command
 }
 
+/// Whether this machine gives a script a control group of its own.
+fn can_group() -> bool {
+    Path::new("/run/systemd/system").is_dir()
+        && sudo(
+            &[
+                "systemd-run",
+                "--scope",
+                "--quiet",
+                "--collect",
+                "-p",
+                MOST_PROCESSES,
+                "-p",
+                OUT_OF_MEMORY,
+                "--",
+                "true",
+            ]
+            .map(AsRef::as_ref),
+        )
+        .inspect_err(|why| eprintln!("nexus-workbench: the setup script gets no limit on its processes: {why}"))
+        .is_ok()
+}
+
+/// How `end` ended a run's processes, and how the script went.
+pub(crate) struct Run {
+    pub(crate) ran: std::io::Result<Option<git::Ran>>,
+    pub(crate) ended: Result<(), String>,
+}
+
 /// Runs `script` as the user (steps 4 and 5) until it prints nothing for `silence`: None when it was stopped for that.
-/// The host may not signal the user's processes, so they all end through [`end_all`], and every run ends with it.
+/// The host may not signal the user's processes, so they all end through `end` ([`end_all`]), and every run ends with it.
 /// `secrets` reach the script's environment through its input ([`command`]).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run(
@@ -257,50 +321,74 @@ pub(crate) fn run(
     run_id: &str,
     silence: Duration,
     secrets: &Secrets,
-) -> std::io::Result<Option<git::Ran>> {
+    end: fn() -> Result<(), String>,
+) -> Run {
     let exports = !secrets.is_empty();
     let ran = git::output_ending_all_until_silent(
-        command(script, dest, mounts, path, run_var, run_id, exports),
+        command(script, dest, mounts, path, run_var, run_id, exports, can_group()),
         exports.then(|| secrets.export_input()),
         silence,
         &|| {
-            if let Err(why) = end_all() {
+            if let Err(why) = end() {
                 eprintln!("nexus-workbench: could not stop the setup script: {why}");
             }
         },
     );
-    let ended = end_all();
-    let ran = ran?;
-    ended.map_err(std::io::Error::other)?;
-    Ok(ran)
+    Run { ran, ended: end() }
 }
 
-/// Step 5: ends every process of the user, and answers once none is left.
+/// Step 5: ends every process of the user, and answers once none is left. It tries for some seconds: the machine may be
+/// so full that `sudo` cannot start.
 pub(crate) fn end_all() -> Result<(), String> {
-    let Some(uid) = uid_of(USER) else {
+    let Some(uid) = uid_of(USER)? else {
         return Ok(());
     };
-    for _ in 0..20 {
-        // `kill -9 -1` as the user reaches each of its processes but the shell that sends it.
-        sudo(&[
-            "setpriv".as_ref(),
-            format!("--reuid={USER}").as_ref(),
-            format!("--regid={USER}").as_ref(),
-            "--clear-groups".as_ref(),
-            "--".as_ref(),
-            "sh".as_ref(),
-            "-c".as_ref(),
-            "kill -9 -1 2>/dev/null; exit 0".as_ref(),
-        ])?;
-        if processes_of(uid) == 0 {
-            return Ok(());
+    until_none_left(END_LIMIT, &kill_all, &|| left(uid))
+}
+
+/// Whether no process of the user is left after one try to end them.
+pub(crate) fn end_once() -> bool {
+    match uid_of(USER) {
+        Ok(None) => true,
+        Ok(Some(uid)) => kill_all().is_ok() && left(uid) == Ok(0),
+        Err(_) => false,
+    }
+}
+
+/// Whether a process of the user lives, or that cannot be known.
+pub(crate) fn lives() -> bool {
+    match uid_of(USER) {
+        Ok(None) => false,
+        Ok(Some(uid)) => left(uid) != Ok(0),
+        Err(_) => true,
+    }
+}
+
+fn until_none_left(
+    limit: Duration,
+    kill: &dyn Fn() -> Result<(), String>,
+    left: &dyn Fn() -> Result<usize, String>,
+) -> Result<(), String> {
+    let since = Instant::now();
+    loop {
+        let why = match kill().and_then(|()| left()) {
+            Ok(0) => return Ok(()),
+            Ok(_) => format!("processes of {USER} are still running"),
+            Err(why) => why,
+        };
+        if since.elapsed() >= limit {
+            return Err(why);
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    Err(format!("processes of {USER} are still running"))
 }
 
-/// Step 6: gives `dest` back to the host's user, links included (never what they point at).
+fn kill_all() -> Result<(), String> {
+    sudo(&["sh", "-c", END, "sh", USER, GROUP].map(AsRef::as_ref))
+}
+
+/// Step 6: gives `dest` back to the host's user, links included (never what they point at), with no right to write for
+/// anyone else ([`only_the_owner_writes`]).
 pub(crate) fn take_back(dest: &Path) -> Result<(), String> {
     let owner = format!("{}:{}", nix::unistd::getuid(), nix::unistd::getgid());
     sudo(&[
@@ -309,22 +397,94 @@ pub(crate) fn take_back(dest: &Path) -> Result<(), String> {
         owner.as_ref(),
         "--".as_ref(),
         dest.as_os_str(),
+    ])?;
+    only_the_owner_writes(dest).map_err(|error| format!("could not set the rights in {}: {error}", dest.display()))
+}
+
+/// Leaves the right to write in `dest`, and in all that is in it, to its owner: a clone's files are the host's user's
+/// alone. Access lists go whole, also the ones that new files in a folder would get. Links are neither changed nor
+/// entered.
+fn only_the_owner_writes(dest: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    const LISTS: [&str; 2] = ["system.posix_acl_access", "system.posix_acl_default"];
+    let mut left = vec![dest.to_path_buf()];
+    while let Some(path) = left.pop() {
+        let meta = std::fs::symlink_metadata(&path)?;
+        if meta.is_symlink() {
+            continue;
+        }
+        for list in LISTS.iter().take(if meta.is_dir() { 2 } else { 1 }) {
+            match rustix::fs::lremovexattr(&path, *list) {
+                // Without one, or on a file system that has none.
+                Ok(()) | Err(rustix::io::Errno::NODATA | rustix::io::Errno::OPNOTSUPP) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        let mode = meta.permissions().mode() & 0o7777;
+        // A folder is listed below, so its owner must be able to.
+        let own = (mode & !0o022) | if meta.is_dir() { 0o500 } else { 0 };
+        if own != mode {
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(own))?;
+        }
+        if meta.is_dir() {
+            for entry in std::fs::read_dir(&path)? {
+                left.push(entry?.path());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Removes the folder `dest`, whatever its folders allow. `rm` enters no link.
+pub(crate) fn remove(dest: &Path) -> Result<(), String> {
+    sudo(&[
+        "rm".as_ref(),
+        "-rf".as_ref(),
+        "--one-file-system".as_ref(),
+        "--".as_ref(),
+        dest.as_os_str(),
     ])
 }
 
-fn uid_of(user: &str) -> Option<u32> {
-    nix::unistd::User::from_name(user)
-        .ok()
-        .flatten()
-        .map(|user| user.uid.as_raw())
+/// Whether something of `dest` is the setup user's: its run did not give the clone back. It looks at the clone, its git
+/// folder and what is right in them; `chown -R` changes a folder after what is in it, so one that was cut shows there.
+/// What another user made in the clone does not count.
+pub(crate) fn is_handed_over(dest: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let uid = match uid_of(USER) {
+        Ok(None) => return false,
+        Ok(Some(uid)) => uid,
+        // Not known: it may still be.
+        Err(_) => return true,
+    };
+    let theirs = |path: &Path| std::fs::symlink_metadata(path).is_ok_and(|meta| meta.uid() == uid);
+    let git_dir = dest.join(".git");
+    [dest, &git_dir].into_iter().any(|folder| {
+        // A linked `.git` is not entered.
+        let real = std::fs::symlink_metadata(folder).is_ok_and(|meta| meta.is_dir());
+        theirs(folder)
+            || real
+                && std::fs::read_dir(folder).is_ok_and(|entries| entries.flatten().any(|entry| theirs(&entry.path())))
+    })
 }
 
-/// How many live processes (not zombies) run as `uid`.
-pub(crate) fn processes_of(uid: u32) -> usize {
-    let Ok(entries) = std::fs::read_dir("/proc") else {
-        return 0;
-    };
-    entries
+/// None when the machine has no such user.
+fn uid_of(user: &str) -> Result<Option<u32>, String> {
+    use nix::errno::Errno;
+    match nix::unistd::User::from_name(user) {
+        Ok(found) => Ok(found.map(|user| user.uid.as_raw())),
+        // Some machines say it like this.
+        Err(Errno::ENOENT | Errno::ESRCH) => Ok(None),
+        Err(error) => Err(format!("could not look up {user}: {error}")),
+    }
+}
+
+/// How many live processes (not zombies) run as `uid`, or will: a `sudo` that has not changed to the user yet is still
+/// root's, and says so on its command line.
+fn left(uid: u32) -> Result<usize, String> {
+    let becomes = format!("--reuid={USER}");
+    let entries = std::fs::read_dir("/proc").map_err(|error| format!("could not read /proc: {error}"))?;
+    Ok(entries
         .flatten()
         .filter(|entry| {
             entry
@@ -332,16 +492,25 @@ pub(crate) fn processes_of(uid: u32) -> usize {
                 .to_str()
                 .is_some_and(|name| name.parse::<u32>().is_ok())
         })
-        .filter_map(|entry| std::fs::read_to_string(entry.path().join("status")).ok())
-        .filter(|status| {
+        // One that is gone meanwhile has no files.
+        .filter(|entry| {
+            let status = match std::fs::read_to_string(entry.path().join("status")) {
+                Ok(status) => status,
+                // Not known for another reason: it counts.
+                Err(error) => return !matches!(error.raw_os_error(), Some(nix::libc::ENOENT | nix::libc::ESRCH)),
+            };
             let field = |name: &str| status.lines().find_map(|line| line.strip_prefix(name)).map(str::trim);
             let live = field("State:").is_some_and(|state| !state.starts_with('Z') && !state.starts_with('X'));
             let owned = field("Uid:")
                 .and_then(|ids| ids.split_whitespace().next())
                 .is_some_and(|real| real.parse::<u32>().ok() == Some(uid));
-            live && owned
+            let soon = || {
+                std::fs::read(entry.path().join("cmdline"))
+                    .is_ok_and(|args| args.split(|byte| *byte == 0).any(|arg| arg == becomes.as_bytes()))
+            };
+            live && (owned || soon())
         })
-        .count()
+        .count())
 }
 
 #[cfg(test)]
@@ -393,6 +562,72 @@ mod tests {
 
     fn chmod(path: &Path, mode: u32) {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    /// An access list that lets the user `uid` read, write and enter, as the kernel keeps it.
+    fn list_for(uid: u32) -> Vec<u8> {
+        let mut list = 2_u32.to_le_bytes().to_vec();
+        for (tag, id) in [
+            (1_u16, u32::MAX),
+            (2, uid),
+            (4, u32::MAX),
+            (0x10, u32::MAX),
+            (0x20, u32::MAX),
+        ] {
+            list.extend(tag.to_le_bytes());
+            list.extend(if tag == 0x20 { 0_u16 } else { 7 }.to_le_bytes());
+            list.extend(id.to_le_bytes());
+        }
+        list
+    }
+
+    /// Gives the user `uid` that list on `path`, and on what is made in it later when it is a folder.
+    fn give_list(path: &Path, uid: u32) {
+        let lists = ["system.posix_acl_access", "system.posix_acl_default"];
+        for name in lists.into_iter().take(if path.is_dir() { 2 } else { 1 }) {
+            rustix::fs::lsetxattr(path, name, &list_for(uid), rustix::fs::XattrFlags::empty())
+                .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        }
+    }
+
+    #[test]
+    fn only_the_owner_writes_in_a_clone_that_came_back() {
+        let root = std::env::temp_dir().join(format!("nexus-rights-{}", uuid::Uuid::new_v4().simple()));
+        let clone = root.join("clone");
+        write(&clone.join("sub/shared.txt"), "text\n", 0o666);
+        write(&clone.join("sub/run.sh"), "#!/bin/sh\n", 0o775);
+        write(&clone.join("closed/file"), "text\n", 0o600);
+        chmod(&clone.join("closed"), 0o077);
+        let outside = root.join("outside.txt");
+        write(&outside, "text\n", 0o666);
+        std::os::unix::fs::symlink(&outside, clone.join("link")).unwrap_or_else(|e| panic!("{e}"));
+        for path in ["", "sub", "sub/shared.txt"] {
+            give_list(&clone.join(path), 12_345);
+        }
+
+        only_the_owner_writes(&clone).unwrap_or_else(|e| panic!("{e}"));
+        let mode = |path: &Path| {
+            std::fs::metadata(path)
+                .unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+                .permissions()
+                .mode()
+                & 0o777
+        };
+        for (path, right) in [("sub/run.sh", 0o755), ("closed", 0o555), ("closed/file", 0o600)] {
+            assert_eq!(mode(&clone.join(path)), right, "{path}");
+        }
+        // Made later, it takes nothing from its folder.
+        write(&clone.join("sub/later.txt"), "text\n", 0o644);
+        for path in ["", "sub", "sub/shared.txt", "sub/later.txt"] {
+            let path = clone.join(path);
+            assert_eq!(mode(&path) & 0o022, 0, "{}", path.display());
+            let mut names = [0_u8; 512];
+            let long = rustix::fs::llistxattr(&path, &mut names[..]).unwrap_or_else(|e| panic!("{e}"));
+            let names = String::from_utf8_lossy(&names[..long]).into_owned();
+            assert!(!names.contains("posix_acl"), "{}: {names}", path.display());
+        }
+        assert_eq!(mode(&outside), 0o666, "what a link points at");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// One test, so no other run of the user's ends while it ends them all.
@@ -583,8 +818,7 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
         assert!(!home.join(".profile").exists());
 
         // Nothing of the user's runs on: not the `setsid` loop, not the child that dropped the run's mark.
-        let uid = uid_of(USER).unwrap_or_else(|| panic!("no {USER}"));
-        assert_eq!(processes_of(uid), 0, "a process of {USER} outlived the setup");
+        assert!(!lives(), "a process of {USER} outlived the setup");
         // The person's tokens arrive: nothing is left to read them.
         write(
             &home.join(".nexus/host/agent.env"),
@@ -642,7 +876,7 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
         assert!(half(), "the script did not start");
         host.kill().unwrap_or_else(|e| panic!("{e}"));
         let _ = host.wait();
-        assert!(processes_of(uid) > 0, "the script should outlive its host");
+        assert!(lives(), "the script should outlive its host");
         assert!(!repo.join("node_modules").exists());
         assert_eq!(
             std::fs::read_to_string(repo.join("lock.txt")).unwrap_or_default(),
@@ -662,7 +896,7 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
         assert!(repo.join(".agents/resume").exists());
         let resumed = crate::clone::run_agents_resume(&repo, &home, &[], &secrets, Duration::from_secs(5));
         assert!(resumed.is_err() && !repo.join("resumed").exists());
-        assert_eq!(processes_of(uid), 0, "the earlier script still runs");
+        assert!(!lives(), "the earlier script still runs");
         assert_eq!(std::fs::read_dir(&copies).map(|entries| entries.count()).ok(), Some(0));
 
         // One that fails delivers nothing, so the next one starts clean.
@@ -690,12 +924,17 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
             .unwrap_or_default();
         assert!(why.contains("printed nothing"), "{why}");
         assert!(started.elapsed() < Duration::from_secs(20), "{:?}", started.elapsed());
-        assert_eq!(processes_of(uid), 0, "a process of {USER} outlived the limit");
+        assert!(!lives(), "a process of {USER} outlived the limit");
         assert_eq!(
             std::fs::symlink_metadata(&repo).map(|m| m.uid()).ok(),
             Some(me),
             "the clone is the host's again"
         );
+
+        a_run_that_adds_hooks_ends_well_without_them(&repo, &home, path);
+        a_run_that_did_not_end_keeps_its_clone(&repo, &home, path);
+        a_cut_setup_is_taken_back(&root, &home, &repo, path, &secrets);
+        the_user_has_no_service_manager(&repo, &home, path);
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -714,5 +953,394 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
             Duration::from_secs(60),
             &Secrets::default(),
         );
+    }
+
+    /// What an install adds to git does not stay in the clone, and the setup ends well. Part of the one test above.
+    fn a_run_that_adds_hooks_ends_well_without_them(repo: &Path, home: &Path, path: &str) {
+        write(
+            &repo.join(crate::clone::SAVED_SETUP),
+            "#!/bin/sh\ncd web\ngit config core.hooksPath .husky/_\n\
+             printf '#!/bin/sh\\n' > .git/hooks/pre-push\nchmod 700 .git/hooks/pre-push\n",
+            0o755,
+        );
+        for copied in [true, false] {
+            let limit = Duration::from_secs(30);
+            let (ran, report) = crate::clone::run_project_setup_ending(repo, home, path, limit, copied, end_all);
+            ran.unwrap_or_else(|e| panic!("{e}"));
+            let log = std::fs::read_to_string(home.join(crate::clone::SETUP_LOG)).unwrap_or_default();
+            assert!(log.starts_with("done\n"), "{log}");
+            if copied {
+                let left = report.changes.map(|changes| changes.left).unwrap_or_default();
+                assert!(left.iter().any(|line| line.contains("settings and hooks")), "{left:?}");
+            } else {
+                assert!(log.contains("(core.hookspath, hook pre-push)"), "{log}");
+            }
+            let config = std::fs::read_to_string(repo.join(".git/config")).unwrap_or_default();
+            assert!(!config.contains("husky"), "{config}");
+            assert!(!repo.join(".git/hooks/pre-push").exists());
+        }
+    }
+
+    /// Part of the one test above. A machine starts a user's manager as `systemctl start` does here.
+    fn the_user_has_no_service_manager(repo: &Path, home: &Path, path: &str) {
+        if !Path::new("/run/systemd/system").is_dir() {
+            eprintln!("skipped: no systemd");
+            return;
+        }
+        let uid = uid_of(USER).ok().flatten().unwrap_or_else(|| panic!("no {USER}"));
+        let unit = format!("user@{uid}.service");
+        let systemctl = |args: &[&str]| {
+            let args: Vec<_> = ["systemctl", "--quiet"].iter().chain(args).map(AsRef::as_ref).collect();
+            sudo(&args)
+        };
+        assert!(systemctl(&["start", &unit]).is_err(), "it has one after a setup");
+
+        // A machine of an older host: the manager runs, and starts with the machine.
+        systemctl(&["unmask", &unit]).unwrap_or_else(|e| panic!("{e}"));
+        systemctl(&["start", &unit]).unwrap_or_else(|e| panic!("{e}"));
+        let starts = Path::new("/var/lib/systemd/linger").join(USER);
+        sudo(&["loginctl", "enable-linger", USER].map(AsRef::as_ref)).unwrap_or_else(|e| panic!("{e}"));
+        assert!(starts.exists() && lives());
+        without_services().unwrap_or_else(|e| panic!("{e}"));
+        assert!(!starts.exists() && !lives());
+        assert!(
+            systemctl(&["start", &unit]).is_err(),
+            "it has one after the host started"
+        );
+
+        // A script cannot change that.
+        write(
+            &repo.join(crate::clone::SAVED_SETUP),
+            &format!("#!/bin/sh\nloginctl enable-linger {USER}\nsystemctl unmask {unit}\nexit 0\n"),
+            0o755,
+        );
+        crate::clone::run_project_setup_as_user(repo, &[], home, path, Duration::from_secs(30), &Secrets::default())
+            .0
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert!(systemctl(&["start", &unit]).is_err(), "a script gave it one");
+    }
+
+    /// While a process of the script lives, a clone it ran in stays the setup user's, and git does not read it as the
+    /// host's. One it had a copy of gets nothing. Part of the one test above.
+    fn a_run_that_did_not_end_keeps_its_clone(repo: &Path, home: &Path, path: &str) {
+        write(
+            &repo.join(crate::clone::SAVED_SETUP),
+            "#!/bin/sh\ncd web\ngit config alias.st '!true'\ngroup=/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)\n\
+             echo $group > group.txt\ncat $group/pids.max > most.txt\nsetsid sleep 37 >/dev/null 2>&1 &\n",
+            0o755,
+        );
+        let limit = Duration::from_secs(30);
+        let run = |copied| {
+            let end = || Err("one is still running".into());
+            let (ran, report) = crate::clone::run_project_setup_ending(repo, home, path, limit, copied, end);
+            let why = ran.err().unwrap_or_default();
+            assert!(why.contains("one is still running"), "{why}");
+            assert!(lives() && report.changes.is_none());
+        };
+        run(true);
+        assert!(!repo.join("group.txt").exists(), "a copy was moved beside its script");
+        assert!(!is_handed_over(repo));
+        end_all().unwrap_or_else(|e| panic!("{e}"));
+
+        run(false);
+        let read = |file: &str| std::fs::read_to_string(repo.join(file)).unwrap_or_default();
+        assert!(
+            read(".git/config").contains("[alias]"),
+            "git's config was changed beside the script"
+        );
+        let owner = std::fs::symlink_metadata(repo.join(".git")).map(|meta| meta.uid());
+        assert_eq!(
+            owner.ok(),
+            uid_of(USER).ok().flatten(),
+            "the clone was taken back beside the script"
+        );
+        // The script had a group of its own, with a limit.
+        assert!(read("group.txt").contains(GROUP), "{}", read("group.txt"));
+        assert!(read("most.txt").trim().parse::<u32>().is_ok(), "{}", read("most.txt"));
+        // One process out of memory does not end the others.
+        let group = read("group.txt");
+        let unit = group.trim().rsplit('/').next().unwrap_or_default();
+        let policy = process::command("systemctl")
+            .args(["show", "--property=OOMPolicy", "--value", unit])
+            .output()
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(String::from_utf8_lossy(&policy.stdout).trim(), "continue", "{unit}");
+
+        end_all().unwrap_or_else(|e| panic!("{e}"));
+        assert!(!lives());
+        take_back(repo).unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test]
+    fn ending_the_processes_goes_on_after_a_try_that_fails_and_gives_up_in_time() {
+        let tries = std::cell::Cell::new(0);
+        let kill = || {
+            tries.set(tries.get() + 1);
+            if tries.get() == 1 {
+                Err("no room to start sudo".to_string())
+            } else {
+                Ok(())
+            }
+        };
+        let left = || Ok(usize::from(tries.get() < 3));
+        assert_eq!(until_none_left(Duration::from_secs(5), &kill, &left), Ok(()));
+        assert_eq!(tries.get(), 3);
+
+        let unknown = || Err("could not read /proc".to_string());
+        assert_eq!(
+            until_none_left(Duration::ZERO, &|| Ok(()), &unknown),
+            unknown().map(|_: usize| ())
+        );
+        assert!(until_none_left(Duration::ZERO, &|| Ok(()), &|| Ok(1)).is_err());
+    }
+
+    /// Hands `repo` over and starts `script` in it, as a host does that then dies: nobody takes the clone back.
+    fn cut_off(home: &Path, repo: &Path, path: &str, script: &str) {
+        prepare(home)
+            .and_then(|()| hand_over(repo))
+            .unwrap_or_else(|e| panic!("{e}"));
+        let began = Path::new(HOME).join("began");
+        let file = Path::new("/bin/sh");
+        let mut command = command(file, repo, &[], path, "NEXUS_SETUP_RUN", "cut", false, true);
+        let mut host = command
+            .arg("-c")
+            .arg(format!(
+                "{script}\ntouch {}\nsetsid sleep 35 &\nsleep 36",
+                began.display()
+            ))
+            .spawn()
+            .unwrap_or_else(|e| panic!("{e}"));
+        let since = std::time::Instant::now();
+        while !began.exists() {
+            assert!(since.elapsed() < Duration::from_secs(20), "the script did not begin");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let gone = sudo(&["rm".as_ref(), "-f".as_ref(), began.as_os_str()]);
+        gone.unwrap_or_else(|e| panic!("{e}"));
+        // Its own `sudo` ends with the script, later.
+        std::thread::spawn(move || host.wait());
+    }
+
+    /// A host died in the middle of the setup. The next one stops the script and takes the clone back with nothing in it
+    /// that a clone does not have, and touches nothing outside; the setup then runs again. Part of the one test above.
+    fn a_cut_setup_is_taken_back(root: &Path, home: &Path, repo: &Path, path: &str, secrets: &Secrets) {
+        use crate::clone::{TakenBack, take_back_after_cut_setup, take_back_with};
+        let uid = uid_of(USER).ok().flatten().unwrap_or_else(|| panic!("no {USER}"));
+        let me = nix::unistd::getuid().as_raw();
+        let owner = |path: &Path| {
+            std::fs::symlink_metadata(path)
+                .unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+                .uid()
+        };
+        let as_root = |args: &[&std::ffi::OsStr]| sudo(args).unwrap_or_else(|e| panic!("{e}"));
+        let clones = [repo.to_path_buf()];
+
+        // A folder and a file outside, which are neither user's.
+        let outside = root.join("outside");
+        write(&outside.join("kept.txt"), "kept\n", 0o644);
+        as_root(&[
+            "chown".as_ref(),
+            "-R".as_ref(),
+            "root:root".as_ref(),
+            outside.as_os_str(),
+        ]);
+
+        // What a third user left in a clone does not make it the setup user's.
+        let data = repo.join("data");
+        as_root(&["mkdir".as_ref(), data.as_os_str()]);
+        assert!(!is_handed_over(repo), "root's folder is not the setup user's");
+        as_root(&["rmdir".as_ref(), data.as_os_str()]);
+
+        let o = outside.display();
+        cut_off(
+            home,
+            repo,
+            path,
+            &format!(
+                "ln -s {o} out; ln -s {o}/kept.txt out.txt; mkdir half; \
+                 echo open > kept-open.txt; chmod 666 kept-open.txt .git/config; chmod 777 half; \
+                 echo 'touch planted' > .git/hooks/post-commit; chmod 755 .git/hooks/post-commit; \
+                 chmod 311 .git/hooks; git config alias.st '!touch planted'"
+            ),
+        );
+        assert!(is_handed_over(repo));
+        // While a process is left, the clone stays the setup user's.
+        let why = take_back_with(&clones, home, path, &|| Err("one is still running".into()));
+        assert!(
+            why.as_ref().is_err_and(|why| why.contains("could not be stopped")),
+            "{why:?}"
+        );
+        assert_eq!(owner(repo), uid);
+        assert!(lives());
+        // One that is there only after the clone is back: nothing looks at the files, or cleans them.
+        let ends = std::cell::Cell::new(0);
+        let why = take_back_with(&clones, home, path, &|| {
+            ends.set(ends.get() + 1);
+            if ends.get() == 1 {
+                end_all()
+            } else {
+                Err("one began".into())
+            }
+        });
+        assert!(
+            why.as_ref().is_err_and(|why| why.contains("could not be stopped")),
+            "{why:?}"
+        );
+        let config = std::fs::read_to_string(repo.join(".git/config")).unwrap_or_default();
+        assert!(config.contains("touch planted"), "{config}");
+
+        assert_eq!(take_back_after_cut_setup(&clones, home, path), Ok(TakenBack::Ready));
+        // The setup user cannot write there any more.
+        let user = format!("--reuid={USER}");
+        let group = format!("--regid={USER}");
+        for file in ["kept-open.txt", "half/new.txt", ".git/config"] {
+            let tried = sudo(&[
+                "setpriv".as_ref(),
+                user.as_ref(),
+                group.as_ref(),
+                "--clear-groups".as_ref(),
+                "--".as_ref(),
+                "sh".as_ref(),
+                "-c".as_ref(),
+                "echo more >> \"$1\"".as_ref(),
+                "sh".as_ref(),
+                repo.join(file).as_os_str(),
+            ]);
+            assert!(tried.is_err(), "{file}");
+        }
+        assert!(!lives(), "the first run goes on");
+        assert!(!is_handed_over(repo));
+        for file in ["", ".git", ".git/config", ".git/hooks", "half", "out", "out.txt"] {
+            assert_eq!(owner(&repo.join(file)), me, "{file}");
+        }
+        for file in [outside.clone(), outside.join("kept.txt")] {
+            assert_eq!(owner(&file), 0, "{} changed hands", file.display());
+        }
+        let hooks = std::fs::read_dir(repo.join(".git/hooks")).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(hooks.count(), 0, "a hook stayed");
+        let config = std::fs::read_to_string(repo.join(".git/config")).unwrap_or_default();
+        assert!(!config.contains("touch planted"), "{config}");
+        write(&repo.join(crate::clone::SAVED_SETUP), "#!/bin/sh\necho again\n", 0o755);
+        crate::clone::run_project_setup_as_user(repo, &[], home, path, Duration::from_secs(30), secrets)
+            .0
+            .unwrap_or_else(|e| panic!("{e}"));
+
+        // Two hosts' runs at once: the second ends the first before it begins.
+        cut_off(home, repo, path, "true");
+        take_back(repo).unwrap_or_else(|e| panic!("{e}"));
+        write(
+            &repo.join(crate::clone::SAVED_SETUP),
+            "#!/bin/sh\nps -eo args | grep -c '^sleep 3[56]' > web/left.txt\ntrue\n",
+            0o755,
+        );
+        crate::clone::run_project_setup_as_user(repo, &[], home, path, Duration::from_secs(30), secrets)
+            .0
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            std::fs::read_to_string(repo.join("left.txt")).unwrap_or_default(),
+            "0\n"
+        );
+
+        unlike_a_clone_is_moved_aside(root, home, &outside, path);
+        as_root(&["rm".as_ref(), "-rf".as_ref(), "--".as_ref(), outside.as_os_str()]);
+    }
+
+    /// Clones whose git folder is not like a clone's are moved whole, and the log says where. Nothing outside changes.
+    fn unlike_a_clone_is_moved_aside(root: &Path, home: &Path, outside: &Path, path: &str) {
+        use crate::clone::{TakenBack, take_back_after_cut_setup};
+        let me = nix::unistd::getuid().as_raw();
+        let o = outside.display();
+        // The host's own file.
+        let own = root.join("own");
+        let text = "[alias]\n\tst = status\n";
+        write(&own, text, 0o644);
+        let own_at = own.display();
+        // In the last one, only the other repository has lost its git folder.
+        let beside_without = "true";
+        let mut used = Vec::new();
+        for script in [
+            format!("rm .git/config; ln -s {own_at} .git/config"),
+            "rm .git/config; mkfifo .git/config".to_string(),
+            format!("printf '[include]\\n\\tpath = {own_at}\\n' >> .git/config"),
+            format!("echo {o} > .git/commondir"),
+            format!("mv .git away; ln -s {o} .git"),
+            format!("ln -s {own_at} .git/FETCH_HEAD"),
+            format!("mkdir -p .git/logs/refs; ln -s {o} .git/logs/refs/remotes"),
+            "mkdir .git/worktrees".to_string(),
+            "rm -rf .git; chmod 500 .".to_string(),
+            beside_without.to_string(),
+        ] {
+            let clones = [home.join("cut"), home.join("beside")];
+            for clone in &clones {
+                let made = process::command("git")
+                    .args(["init", "--quiet"])
+                    .arg(clone)
+                    .status()
+                    .is_ok_and(|status| status.success());
+                assert!(made, "git init");
+            }
+            write(&clones[1].join("work.txt"), "work\n", 0o644);
+            if script == beside_without {
+                std::fs::remove_dir_all(clones[1].join(".git")).unwrap_or_else(|e| panic!("{e}"));
+            }
+            // The other repository is with the setup user too.
+            hand_over(&clones[1]).unwrap_or_else(|e| panic!("{e}"));
+            cut_off(home, &clones[0], path, &format!("echo work > work.txt; {script}"));
+            let taken = take_back_after_cut_setup(&clones, home, path);
+            let Ok(TakenBack::SetAside(why)) = taken else {
+                used.push((script, taken));
+                for clone in &clones {
+                    remove(clone).unwrap_or_else(|e| panic!("{e}"));
+                }
+                continue;
+            };
+            let log = std::fs::read_to_string(home.join(crate::clone::SETUP_LOG)).unwrap_or_default();
+            assert!(log.contains(&why), "{script}: {log}");
+            let aside = home.join("set-aside");
+            let moved: Vec<_> = std::fs::read_dir(&aside)
+                .unwrap_or_else(|e| panic!("{script}: {e}"))
+                .flatten()
+                .map(|entry| entry.path())
+                .collect();
+            for folder in [&aside, &moved[0]] {
+                let meta = std::fs::symlink_metadata(folder).unwrap_or_else(|e| panic!("{e}"));
+                assert_eq!(meta.permissions().mode() & 0o777, 0o700, "{}", folder.display());
+            }
+            assert!(
+                moved.len() == 1 && why.contains(&moved[0].display().to_string()),
+                "{why}"
+            );
+            for (clone, name) in clones.iter().zip(["cut", "beside"]) {
+                assert!(!clone.exists(), "{script}: {name}");
+                let kept = moved[0].join(name);
+                assert_eq!(
+                    std::fs::read_to_string(kept.join("work.txt")).unwrap_or_default(),
+                    "work\n",
+                    "{script}: {name}"
+                );
+                let meta = std::fs::symlink_metadata(kept).unwrap_or_else(|e| panic!("{e}"));
+                assert_eq!(meta.uid(), me, "{script}: {name}");
+            }
+            assert_eq!(std::fs::read_to_string(&own).unwrap_or_default(), text, "{script}");
+            for file in [outside.to_path_buf(), outside.join("kept.txt")] {
+                let meta = std::fs::symlink_metadata(file).unwrap_or_else(|e| panic!("{e}"));
+                assert_eq!(meta.uid(), 0, "{script}");
+            }
+            remove(&aside).unwrap_or_else(|e| panic!("{e}"));
+        }
+        assert!(used.is_empty(), "not moved aside: {used:#?}");
+
+        // One that an earlier try moved, or the script: the others do not go on without it.
+        let clones = [home.join("cut"), home.join("moved")];
+        let made = process::command("git")
+            .args(["init", "--quiet"])
+            .arg(&clones[0])
+            .status()
+            .is_ok_and(|status| status.success());
+        assert!(made, "git init");
+        cut_off(home, &clones[0], path, "true");
+        let taken = take_back_after_cut_setup(&clones, home, path);
+        assert!(matches!(taken, Ok(TakenBack::SetAside(_))), "{taken:?}");
+        assert!(!clones[0].exists());
     }
 }

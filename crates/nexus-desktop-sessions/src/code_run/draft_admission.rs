@@ -291,7 +291,9 @@ pub(super) fn read_thread_scope(data: &Path, thread: &str) -> Result<Option<Sess
     let Some(store) = crate::local_store::open_in(data)? else {
         return Ok(None);
     };
-    store.scope_of(thread).map(|scope| scope.map(SessionScope::from))
+    store
+        .owner_of(thread)
+        .map(|owner| owner.map(|owner| SessionScope::from(owner.scope().to_owned())))
 }
 
 /// Serializes tests that clear the process-wide local draft store.
