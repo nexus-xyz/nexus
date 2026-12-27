@@ -383,16 +383,18 @@ impl Workbench {
     /// The person stopped the turn: every message that the agent has not received is kept, those behind the turn and
     /// those already in line for the agent. One that no run has yet is held where it is (`next_login_line`). A bot's
     /// conversation keeps nothing: its line is Gateway's inputs, each a turn of its own (`gateway_owned`).
-    pub(crate) fn keep_line(&self, thread_id: &str) -> Result<()> {
+    ///
+    /// Whether messages left the run. It shows nothing: see [`Self::stop_line`].
+    pub(crate) fn keep_line(&self, thread_id: &str) -> Result<bool> {
         if self.gateway_owned(thread_id) {
-            return Ok(());
+            return Ok(false);
         }
         // Before the look for a run: one that starts meanwhile asks this under the lock it registers with.
         next_login_line::hold(self, thread_id);
         let Some(live) = self.live(thread_id) else {
-            return Ok(());
+            return Ok(false);
         };
-        let order = live.turn_order();
+        let _order = live.turn_order();
         let (kept, opened) = {
             let mut state = live.state();
             // Again, for a run that ended since; and its own, when it stops for a new login.
@@ -404,7 +406,7 @@ impl Workbench {
             (kept, opened)
         };
         if kept.is_empty() {
-            return Ok(());
+            return Ok(false);
         }
         self.keep(thread_id, &kept)?;
         if let Some(turn_id) = opened {
@@ -421,7 +423,18 @@ impl Workbench {
                 },
             )?;
         }
-        drop(order);
+        Ok(true)
+    }
+
+    /// [`Self::keep_line`], for a run that goes on without those messages: its status is written. A Stop that also ends
+    /// the run does not wait for that: the run's end writes it, and another write can be under way.
+    pub(crate) fn stop_line(&self, thread_id: &str) -> Result<()> {
+        if !self.keep_line(thread_id)? {
+            return Ok(());
+        }
+        let Some(live) = self.live(thread_id) else {
+            return Ok(());
+        };
         self.refresh_status(thread_id, &live)?;
         // A notice's turn behind the ones taken out: nothing else would start it, and the halt ends it.
         self.resume_queue(thread_id, &live, false)

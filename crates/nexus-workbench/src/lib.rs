@@ -5900,7 +5900,8 @@ impl Workbench {
         let mut turn = turn.with_setup(setup_authority);
         turn.goes_on = typed_by_person || goes_on;
         turn.next = next;
-        turn.stops = owed.then_some(stops);
+        // A Stop ends a bot's input for good, so none of them waits (`cancel_if_stopped`).
+        turn.stops = (owed && !gateway).then_some(stops);
         let words = (owed && kept.is_none()).then(|| say.clone());
         let started = nexus_task::boxed(|| self.start(record, say, user_seq, turn, 0, admitted_execution)).await;
         let started = match (started, words) {
@@ -9542,7 +9543,7 @@ impl Workbench {
         self.admit_control(thread_id)?;
         // The turn is interrupted whether or not the halt could be saved; that error is said after.
         let halted = self.halt_for_interrupt(thread_id);
-        let kept = self.keep_line(thread_id);
+        let kept = self.stop_line(thread_id);
         self.stop_turn(thread_id, InterruptSource::Person)?;
         self.emit_summary(thread_id);
         halted.and(kept)
@@ -9719,7 +9720,7 @@ impl Workbench {
         let stopped = self.stop_tree(thread_id, Some(linked::Halt::Person));
         // Each halt shows on its session's chip: one that was not running changes no status, so nothing else shows it.
         self.emit_tree(thread_id);
-        stopped.and(kept)
+        stopped.and(kept).map(drop)
     }
 
     /// Restarts the agent: ends its process as [`Self::stop`] does, so the next message starts a new one that resumes

@@ -176,3 +176,22 @@ async fn a_notice_behind_a_stopped_message_does_not_hold_the_line() {
     assert_eq!(waiting(&workbench, &live), ["next"]);
     assert_eq!(now(&live), (TurnState::Idle, vec![]));
 }
+
+/// Its input ends with the Stop, and Gateway sends the next one. Kept, it would wait for a person who never comes.
+#[tokio::test]
+async fn a_stop_keeps_no_input_of_a_bot() {
+    let (workbench, _) = fixture();
+    workbench.inner.live.lock().expect("live registry").clear();
+    workbench.set_gateway_owner("t").expect("a bot's session");
+    let gate = crate::Reverting::hold(&workbench, "t").expect("the preparation waits");
+    let sender = workbench.clone();
+    let gateway = crate::gateway_owned::Origin::Gateway;
+    let sent = crate::gateway_owned::scoped(gateway, async move { sender.send("t", "input").await });
+    let sent = nexus_task::spawn(sent);
+    tokio::task::yield_now().await;
+    workbench.stop("t").expect("stop");
+    drop(gate);
+    let _ = sent.await.expect("the send ends");
+    assert!(number(&workbench, "input") > 0, "Gateway's input is in the log");
+    assert_eq!(workbench.kept("t", None).expect("the kept messages"), []);
+}
