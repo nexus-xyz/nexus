@@ -88,16 +88,22 @@ export function tracked(session: string, send: Promise<unknown>) {
 /** Resolves once a Stop of `session` has gone out. A message of the person's does not overtake it. */
 export const afterStop = (session: string) => stopping.get(session)
 
-/** Stops the turn, or restarts the agent: the waiting messages stay. */
-export function stop(session: string, restart = false): Promise<void> {
+/** A Stop of `session` comes. Resolves once what is on its way has arrived, or after a moment. */
+export async function stopComes(session: string): Promise<void> {
   stops.set(session, stopsOf(session) + 1)
   for (const tell of heard) tell(session)
+  await Promise.race([Promise.allSettled(sending.get(session) ?? []), new Promise((done) => setTimeout(done, 1500))])
+}
+
+/** Stops the turn, or restarts the agent: the waiting messages stay. */
+export function stop(session: string, restart = false): Promise<void> {
+  const comes = stopComes(session)
   const server = knownSession(session)?.server
   const act = restart
     ? () => inSession(session, 'stopSession', { restart: true }).then(() => {}, failed("Couldn't restart the agent"))
     : () => inSession(session, 'interruptSession', {}).then(() => {}, (error: unknown) => (endStopping(session), failed("Couldn't stop the agent")(error)))
   if (server !== 'local') return act()
-  const run: Promise<void> = Promise.race([Promise.allSettled(sending.get(session) ?? []), new Promise((done) => setTimeout(done, 1500))])
+  const run: Promise<void> = comes
     .then(() => keepThenStop(core(server), session, act))
     .then((held) => void (held || notify("Couldn't pause a queued message", { tone: 'error', stays: true, description: 'It may be sent when the agent stops.' })))
     .finally(() => stopping.get(session) === run && stopping.delete(session))

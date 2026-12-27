@@ -1,7 +1,7 @@
 import type { HeldBy } from '@shared/nexus-kit/protocol/types'
 import { resume } from '@shared/nexus-kit/protocol/waiting'
 import { CONTINUE } from '@shared/view-models'
-import { askToGoOn, changeQueued, editingNow, hasEnded, isTheirs, knownSession, liveNow, lostNow, useLive, useLost, useServerOf, useSessionRow, useTheirs } from '@/models/sessions'
+import { askToGoOn, changeQueued, editingNow, hasEnded, isTheirs, knownSession, liveNow, lostNow, pausedHere, sendHeld, useLive, useLost, usePausedHere, useServerOf, useSessionRow, useTheirs } from '@/models/sessions'
 import { cutByClosing } from './conversation'
 import { sendLost } from './lost'
 
@@ -48,13 +48,17 @@ export function useResume(session: string): (() => void) | undefined {
   const limited = !!row?.limited
   const theirs = useTheirs(session)
   const turn = useLive(session, (s) => resumable(s.queue, s.turn !== undefined, limited, theirs))
+  const working = useLive(session, (s) => s.turn !== undefined)
+  const { first: here } = usePausedHere(session)
   const lost = useLost(session).length > 0
   // The cut turn goes first, and its own line says so (./components/ContinueBar.tsx).
   const cut = useCut(session)
   if (over || cut) return undefined
   // These waited longest. The queue's own follow the first of them, as they follow every message after a stop.
   if (lost) return () => void sendLost(session)
-  return turn === undefined ? undefined : () => void changeQueued(session, turn, { kind: 'sendNow' })
+  if (turn !== undefined) return () => void changeQueued(session, turn, { kind: 'sendNow' })
+  // The session has none that waits, and this device does.
+  return here === undefined || working || limited ? undefined : () => sendHeld(here)
 }
 
 /** Enter in an empty message box. True when the press was taken. */
@@ -65,7 +69,11 @@ export function emptyEnter(session: string, now: boolean, limited: boolean): boo
   if (!live.kept && live.turn === undefined && !limited && cutByClosing(live.rows)) return resumeTurn(session), true
   if (lostNow(session).length > 0) return void sendLost(session), true
   const turn = toSend(live.queue, live.turn !== undefined, limited, now, (one) => isTheirs(session, one))
-  if (turn === undefined) return false
+  if (turn === undefined) {
+    const { first } = pausedHere(session)
+    if (first === undefined || live.turn !== undefined || limited) return false
+    return sendHeld(first), true
+  }
   void changeQueued(session, turn, { kind: 'sendNow' })
   return true
 }

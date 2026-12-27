@@ -30,7 +30,7 @@ import { called } from './stoodStill'
 import { hasTray } from './tray'
 import { checkForUpdates, downloadUpdate, restartToUpdate, updateChannels, updatesByHand, updateState } from './updates'
 import { webHandlers } from './web'
-import { ask, bringForward, newWindow, pageReady, sendAll, setGlass, showing, titleBarSymbols, unsaved } from './windows'
+import { ask, bringForward, held, newWindow, pageReady, sendAll, setGlass, showing, titleBarSymbols, unsaved } from './windows'
 
 // Main's side of the contract: the `app.*` calls (src/shared/contract/app.ts). One handler per method; a missing or
 // mistyped handler is a type error. A handler checks what it gets: a page that was taken over sends anything.
@@ -149,6 +149,7 @@ const handlers: Handlers = {
   },
   'app.desktop.ready': (_params, { sender }) => pageReady(sender),
   'app.desktop.unsaved': ({ count, kept }, { sender }) => unsaved(sender, typeof count === 'number' ? count : 0, kept === true),
+  'app.desktop.held': (_params, { sender }) => held(sender),
   'app.desktop.showing': ({ session }, { sender }) => {
     showing(sender, typeof session === 'string' ? session : null)
     seen(session)

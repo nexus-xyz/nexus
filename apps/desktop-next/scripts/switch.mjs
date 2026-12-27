@@ -139,10 +139,10 @@ const quiet = (program, ...words) => execFileSync(program, words, { encoding: 'u
 /** The Mac's app out of its disk image, pointed to this computer and signed as our made-up team. */
 function macApp(image, app) {
   const disk = join(tmpdir(), 'released')
-  quiet('hdiutil', 'attach', '-nobrowse', '-readonly', '-mountpoint', disk, image)
+  const [device] = /^\/dev\/\S+/m.exec(quiet('hdiutil', 'attach', '-nobrowse', '-readonly', '-mountpoint', disk, image))
   mkdirSync(dirname(app), { recursive: true })
   quiet('ditto', join(disk, 'Nexus.app'), app)
-  quiet('hdiutil', 'detach', '-force', disk)
+  quiet('scripts/release/detach.sh', device)
   redirect(join(app, 'Contents', 'MacOS', PROGRAM), key)
   // Its own signature ended with the change. The rights that only our team has would keep it from opening.
   quiet('codesign', '--force', '--sign', env.CSC_NAME ?? '-', app)
@@ -425,8 +425,9 @@ try {
   if (troubles.length !== 1 || asks !== 2 || older.exitCode !== null || mark() !== now) throw new Error(`After a download that was ${troubles}, asked for ${asks} times: it did not go on as it was`)
   proven(`A download that was ${troubles[0]} is asked for again by itself, and the app works on`)
   await wait(4_000)
-  // The hand is slow on Windows. The agent must still be at work when the restart is pressed.
-  const working = `take ${windows ? 150 : 45} seconds`
+  // It must still be at work when the older app stops it, which is after the new one is in its place. The hand is slow on
+  // Windows, and putting it there took 40 seconds on an Intel Mac.
+  const working = `take ${windows || mac ? 150 : 45} seconds`
   await begin(working, LAST)
   await until('the agent at work', () => rowsIn(was.data, "select 1 from threads where status = 'running'").length === 1, { limit: 30_000 })
   await wait(1_000)

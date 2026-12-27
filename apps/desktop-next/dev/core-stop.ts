@@ -76,11 +76,16 @@ async function quitAndStop(waits: string) {
   await list().getByText(waits).waitFor()
   assert.equal(await log().getByText(waits, { exact: true }).count(), 0, 'sent by the quit')
 }
-async function goOn() {
+/** `words`: what waited, in its order. Each is sent once. */
+async function goOn(...words: string[]) {
   await page.getByRole('button', { name: 'Resume' }).click()
   await list().waitFor({ state: 'detached' })
-  await page.waitForTimeout(1500)
-  if (await stop().count()) { await box().press('Escape'); await stop().waitFor({ state: 'detached' }) }
+  // A message can be between the window and the engine for a moment, so nothing waits and nothing runs for a while.
+  for (let quiet = 0; quiet < 4; await page.waitForTimeout(500)) {
+    if (await stop().count()) await stop().waitFor({ state: 'detached' })
+    quiet = await list().count() ? 0 : quiet + 1
+  }
+  for (const one of words) await log().getByText(one, { exact: true }).waitFor()
 }
 let ok = true
 try {
@@ -237,7 +242,7 @@ try {
   await stop().waitFor()
   await quitAndStop('kept over a quit')
   console.log('✓ quitting with "stop them" holds what waits')
-  await goOn()
+  await goOn('kept over a quit')
   // The same right after a short turn, on a computer where git is slow: the engine still writes down what that turn
   // changed, and has the next message without having given it to the agent.
   await writeFile(join(home, 'slow-git'), '')
@@ -251,7 +256,32 @@ try {
   await quitAndStop('kept between two turns')
   console.log('✓ and between two turns')
   await rm(join(home, 'slow-git'))
-  await goOn()
+  await goOn('kept between two turns')
+  // Several at once: each waits in the window until the one before it has its answer, so the last ones have not left it
+  // when the app quits. Resume sends those too.
+  await writeFile(join(home, 'slow-git'), '')
+  await say('slow and then many at once')
+  await stop().waitFor()
+  await page.waitForTimeout(1500)
+  const many = Array.from({ length: 8 }, (_, at) => `at once ${at}`)
+  for (const one of many.slice(0, -1)) await later(one)
+  await quitAndStop(many.at(-1)!)
+  await page.getByText('8 messages paused').waitFor()
+  // The engine's have their place in its queue before them.
+  const inWindow = (await list().getByRole('listitem').allInnerTexts()).filter((row) => !/^\d/.test(row)).length
+  assert.ok(inWindow > 0, 'all had left the window')
+  await rm(join(home, 'slow-git'))
+  // The agent numbers what it answers. A row far above the screen leaves the page, so the order is that of the last ones.
+  const answers = async () => Number((await log().innerText()).match(/Message \d+ of/g)?.at(-1)?.match(/\d+/)?.[0] ?? 0)
+  const before = await answers()
+  await goOn(many.at(-1)!)
+  await log().getByText(`Message ${before + many.length} of this session.`).waitFor()
+  await page.waitForTimeout(3000)
+  assert.equal(await answers(), before + many.length, 'not each once')
+  const last = (await log().innerText()).match(/at once \d/g) ?? []
+  assert.ok(last.length > 2, 'too few to see an order')
+  assert.deepEqual(last, many.slice(-last.length), 'another order')
+  console.log(`✓ and ${inWindow} that had not left the window`)
   }
   // The engine restarts under a running turn with a message waiting, which nobody stopped.
   await say('slow before the restart')

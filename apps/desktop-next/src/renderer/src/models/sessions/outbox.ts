@@ -16,7 +16,7 @@ import { knownSession } from './lists'
 import { sessionOf } from './sidebar'
 import { lastSeen, liveNow } from './live'
 import { keepWaited, of as waitedOf } from './waited'
-import { afterStop, onStop, sentAfterStop, stopsOf, tracked } from './stopHold'
+import { afterStop, onStop, sentAfterStop, stopComes, stopsOf, tracked } from './stopHold'
 
 // Messages on their way to a session. One is kept on this device before it goes out, until the session has it: closing
 // the view, a reload or a quit loses nothing. It keeps its key while no answer came, so it never arrives twice.
@@ -95,6 +95,17 @@ export function withoutGoing<T extends { turn: string; text: string }>(session: 
 
 /** Messages for the turn under way whose agent takes none before the turn ends. The queue says so. */
 export const useMustWait = scopedStore<Readonly<Record<string, true>>>(() => ({}))
+
+/** After "Send now" on `message`: such an agent leaves it first in the queue, and no answer says so. */
+export function seeMustWait(session: string, message: string) {
+  const turn = liveNow(session)?.turn
+  if (turn === undefined) return
+  // The queue without it can come after the answer.
+  setTimeout(() => {
+    const now = liveNow(session)
+    if (now?.turn === turn && now.queue.some((one) => one.turn === message && !one.held)) useMustWait.setState({ [message]: true })
+  }, 2_000)
+}
 
 /** Whether one call says when a message is read (`delivery`). An older server queues it first (`intoTurn`). */
 const saysWhen = (server: CoreServerName) => !!core(server).hello()?.features?.includes('messageDelivery')
@@ -210,7 +221,7 @@ async function deliver(id: string, first = false): Promise<'sent' | 'waits' | 'r
       setTimeout(() => useOutbox.put(id, undefined), 30_000)
     }
     // The person went on after a Stop: what it held follows.
-    if (stopsOf(session) === before) for (const [other, { state, paused }] of unsentOf(session)) if (state === 'held' && paused && one.at > paused) change(other, { paused: undefined })
+    if (stopsOf(session) === before) letGo(session, one.went ?? one.at)
     await through
     if (queued && !one.now) await sentAfterStop(session, turn)
     return 'sent'
@@ -321,7 +332,12 @@ function next() {
     }
     // In one window: the others hear of it a moment later.
     if (typeof navigator !== 'undefined' && navigator.locks) void navigator.locks.request(`nexus.held.${id}`, { ifAvailable: true }, async (mine) => {
-      if (!mine) return void releasing.delete(id)
+      if (!mine) {
+        // Another window sends it, or it went out a moment ago and was held since: then it goes once the lock is free.
+        await new Promise((done) => setTimeout(done, 1_000))
+        releasing.delete(id)
+        return next()
+      }
       go()
       await new Promise((done) => setTimeout(done, 1_000))
     })
@@ -342,6 +358,36 @@ onStop((session) => {
   // The page can close right after it.
   flushKept()
 })
+
+const isPaused = ({ state, paused }: Unsent) => state === 'held' && !!paused
+/** The person went on at `at`: what a Stop before that held on this device follows, in its order. */
+function letGo(session: string, at: number) {
+  for (const [id, one] of unsentOf(session)) if (isPaused(one) && at > one.paused!) change(id, { paused: undefined })
+}
+/** The person let `message` of the queue go, with Resume or Send now. The session has not seen what waits here, so it goes once that one is on its way. */
+export async function followSent(session: string, message: string) {
+  if (!unsentOf(session).some(([, one]) => isPaused(one))) return
+  const before = stopsOf(session)
+  for (let n = 0; n < 50; n++) {
+    const now = liveNow(session)
+    // Its turn begins a moment after it left the queue. Sent before that, these would show in the transcript first, and then in the queue.
+    if (!now?.queue.some(({ turn }) => turn === message) && (!now || now.turn !== undefined || n >= 10)) break
+    await new Promise((done) => setTimeout(done, 100))
+  }
+  if (stopsOf(session) === before) letGo(session, Date.now())
+}
+/** The first message that waits on this device since a Stop, and how many do. */
+export const pausedHere = (session: string): { first?: string; count: number } => {
+  const all = unsentOf(session).filter(([, one]) => isPaused(one))
+  return { first: all[0]?.[0], count: all.length }
+}
+export const usePausedHere = (session: string) => useOutbox(useShallow(() => pausedHere(session)))
+
+/** The app quits and stops this computer's agents, which is a Stop of each session: no message goes out after it. */
+export const holdAll = async () => {
+  const here = Object.values(useOutbox.getState()).flatMap((one) => (one?.server === 'local' ? [one.session] : []))
+  await Promise.all([...new Set(here)].map(stopComes))
+}
 
 /** The messages to `session` that wait on this device, in their order. */
 export const useHeldBack = (session: string): readonly string[] => useOutbox(useShallow(() => unsentOf(session).flatMap(([id, { state }]) => (state === 'held' ? [id] : []))))

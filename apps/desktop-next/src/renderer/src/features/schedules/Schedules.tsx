@@ -17,14 +17,15 @@ const open = (schedule?: string) => navigate('settings', { section: 'schedules',
 
 /** The scheduled sessions of this computer: a message that starts a new session at its times. */
 export function Schedules() {
-  const { on, list, loaded, failed: broken } = useSchedules()
+  const { on, list, loaded, unsure, failed: broken } = useSchedules()
   const picked = useNavigation((s) => (s.route.name === 'settings' ? (s.route.params as { row?: string }).row : undefined))
   const projects = useLists((s) => s.projects.some(({ server }) => server === 'local'))
   const one = list.find(({ id }) => id === picked)
   if (one) return <Details key={one.id} schedule={one} />
   if (on === false) return <EmptyState icon={CalendarClock} title="Schedules need a newer version" description="Update Nexus on this computer to use them." />
   if (broken) return <EmptyState title="Couldn't load the schedules" description={broken} action={<Button size="sm" onClick={retrySchedules}>Try again</Button>} />
-  if (!loaded) return <Waiting what="schedules" />
+  // Not known yet whose they are: none, or the one that is open here missing, says nothing.
+  if (!loaded || (unsure && (picked || !list.length))) return <Waiting what="schedules" />
   const add = projects && (
     <Button size="sm" icon={Plus} variant="primary" onClick={() => openOverlay('schedule', {})}>
       New schedule
