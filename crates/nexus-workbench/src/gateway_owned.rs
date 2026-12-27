@@ -252,8 +252,9 @@ impl Workbench {
         Ok(())
     }
 
-    /// Keeps Nexus's notice `text` to Gateway-owned session `thread_id` for its next input: a notice neither joins the
-    /// running turn nor starts one, and so never interrupts an input's turn. Its row is logged when it comes.
+    /// Keeps Nexus's notice `text` to session `thread_id` for its next input. For a Gateway-owned one: a notice neither
+    /// joins the running turn nor starts one, and so never interrupts an input's turn. For any other: the person stopped
+    /// its agent before it read the notice. Its row is logged when it comes.
     pub(crate) fn hold_notice(&self, thread_id: &str, text: &str) {
         self.inner
             .gateway

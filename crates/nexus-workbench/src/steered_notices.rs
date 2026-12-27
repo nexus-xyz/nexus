@@ -185,6 +185,25 @@ impl SteeredNotices {
         self.notices.remove(index).map(|notice| notice.kind)
     }
 
+    /// The person stopped turn `turn_id`, and its agent starts no turn for a notice it did not read: the holds end now.
+    /// The agent can still read one with its next prompt.
+    pub(super) fn turn_stopped(&mut self, turn_id: &str, now: Instant) {
+        for notice in &mut self.notices {
+            if notice.steered_turn.as_deref() == Some(turn_id) {
+                notice.deadline = now;
+            }
+        }
+        self.expire(now);
+    }
+
+    /// Takes notice `text` out before the agent is given it.
+    pub(super) fn take_lined_up(&mut self, text: &str) {
+        let lined_up = |notice: &Notice| notice.receipt == Receipt::LinedUp && notice.text == text;
+        if let Some(at) = self.notices.iter().position(lined_up) {
+            self.notices.remove(at);
+        }
+    }
+
     pub(super) fn holds(&self) -> bool {
         let now = Instant::now();
         self.notices
@@ -292,6 +311,27 @@ impl crate::Workbench {
         if released {
             self.notice_wait_released(id, live);
         }
+    }
+
+    /// The person stops the turn: the agent gives back Nexus's notices that it did not read. It would answer them after
+    /// the Stop, and the person's next message would wait for that. Ask it before the interrupt.
+    pub(super) fn withdraw_notices(&self, id: &str, live: &crate::Live) {
+        let asks = live.protocol().withdraw_notices();
+        if let Err(error) = self.outs(id, live, asks) {
+            eprintln!("nexus-workbench: {id}: {error}");
+        }
+    }
+
+    /// The agent gave notice `text` back: it goes with the person's next message.
+    pub(super) fn notice_withdrawn(&self, id: &str, live: &crate::Live, text: &str) {
+        self.hold_notice(id, text);
+        {
+            let mut state = live.state();
+            state.unreserved_steers.taken(&[text.to_owned()], &[]);
+            // One whose hold expired before the Stop does not go again by itself.
+            state.steered_notices.lost.retain(|(lost, _)| lost != text);
+        }
+        self.notice_injected(id, live, text);
     }
 
     /// Reserve a turn for an input the agent could not take during its current turn.

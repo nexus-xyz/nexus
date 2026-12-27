@@ -5660,14 +5660,11 @@ impl Workbench {
         }
         // Nexus's notices since the last input go to the agent with this one, not as the person's words. They stay
         // held unless this input's row is logged.
-        let taken = gateway.then(|| self.take_notices_for_input(thread_id));
-        let with_notices = taken
-            .as_ref()
-            .and_then(|taken| taken.text.clone())
-            .map(|notices| match context {
-                "" => notices,
-                context => format!("{context}\n\n{notices}"),
-            });
+        let taken = self.take_notices_for_input(thread_id);
+        let with_notices = taken.text.clone().map(|notices| match context {
+            "" => notices,
+            context => format!("{context}\n\n{notices}"),
+        });
         let context = with_notices.as_deref().unwrap_or(context);
         let _update_activity = UpdateActivity::begin(self)?;
         let text = text.trim_end();
@@ -5826,9 +5823,7 @@ impl Workbench {
                 Some(admission) => admission.log(user)?.seq,
                 None if owed => match self.log_person(thread_id, message_id, user)? {
                     Some(user) => {
-                        if let Some(taken) = &taken {
-                            taken.logged();
-                        }
+                        taken.logged();
                         user.seq
                     }
                     // A send with this id, made at the same time, logged it first.
@@ -5932,6 +5927,10 @@ impl Workbench {
         }
         if let Some(batch) = batch {
             batch.keep();
+        }
+        // One that waited has its row from before: the notices went with it now.
+        if started {
+            taken.logged();
         }
         Ok(Some(user_seq))
     }
@@ -8364,6 +8363,7 @@ impl Workbench {
             }
             Out::TurnQueued(queued) => self.reserve_turn(thread_id, live, queued)?,
             Out::NoticeInjected { text } => self.notice_injected(thread_id, live, &text),
+            Out::NoticeWithdrawn { text } => self.notice_withdrawn(thread_id, live, &text),
             Out::Busy(busy) => live.state().faults.busy = Some(busy),
             Out::AuthFailed => live.state().faults.auth_failed = true,
             Out::OwnTurnStarted => self.begin_own_turn(thread_id, live)?,
@@ -8418,6 +8418,7 @@ impl Workbench {
                 let interrupted = interrupted
                     || (automatic && (self.message_refusal(thread_id).is_some() || self.tripped(thread_id)));
                 let mut cleared_halt = false;
+                let runs_late = live.protocol().can_run_unreserved_steer();
                 let (
                     turn,
                     interrupted,
@@ -8455,6 +8456,9 @@ impl Workbench {
                         state.interrupt_after_release = None;
                     }
                     state.settling_turn = true;
+                    if turn.stopped_by_person && !runs_late {
+                        state.steered_notices.turn_stopped(&turn.id, Instant::now());
+                    }
                     let interrupted = interrupted || turn.stopping;
                     if interrupted && state.stop.is_some() {
                         state.cut_short = true;
