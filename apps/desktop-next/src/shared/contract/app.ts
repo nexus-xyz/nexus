@@ -1,3 +1,4 @@
+import type { Cue } from '../cue'
 import type { ErrorSeen } from '../errorReport'
 import type { SetupFound } from './setup'
 import type { Note } from '../pdfNotes'
@@ -74,8 +75,8 @@ export interface AppApi extends DesktopApi, ContactsApi, MicrophoneApi, WebApi {
   /** Lets the person press a part of the open artifact at this address, to comment on it. False: it can't be done there. */
   'app.pointInPage': { params: { url: string }; result: boolean }
   /** The crash of the run before, once. */
-  /** The computer's own sounds of its interface are off, so the app's are too. Only a Mac tells. */
-  'app.quiet': { params: void; result: boolean }
+  /** Plays a soft sound the computer's own way, or not at all where the person turned such sounds off. False: the page plays it. */
+  'app.cue': { params: { cue: Cue }; result: boolean }
   'app.takeCrash': { params: void; result: CrashSeen | null }
   /** What broke in main and in the host since the last call. Whoever asks first has them. */
   'app.takeErrors': { params: void; result: ErrorSeen[] }

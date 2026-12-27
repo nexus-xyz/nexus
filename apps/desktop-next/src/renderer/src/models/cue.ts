@@ -1,5 +1,5 @@
+import type { Cue } from '@shared/cue'
 import type { SessionRow } from '@shared/nexus-kit/protocol/types'
-import type { Cue } from '@/services/cue'
 import { call } from '@/services/platform'
 import { useSettings } from './settings'
 
@@ -22,8 +22,8 @@ export function cue(kind: Cue, session?: string) {
   if (session && !shown.includes(session)) return
   const { sounds, reduceMotion } = useSettings.getState()
   if (!sounds || reduceMotion || !inFront() || matchMedia('(prefers-reduced-motion: reduce)').matches) return
-  void call('app.quiet')
-    .then(async (quiet) => quiet || (await import('@/services/cue')).playCue(kind))
+  void call('app.cue', { cue: kind })
+    .then(async (played) => played || (await import('@/services/cue')).playCue(kind))
     .catch(() => {})
 }
 
