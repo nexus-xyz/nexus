@@ -2,7 +2,8 @@
 //!
 //! A message can be on its way with no run that has it: the setup script runs, the first checkpoint is written, the last
 //! agent still leaves, or the next one is prepared. So the person's Stops are counted for each session, and a message
-//! that was sent before the last one waits for the person ([`held`]).
+//! that was sent before the last one waits for the person ([`held`]). A turn that Nexus starts by itself, such as the
+//! Continue after a restart, does not start then.
 //!
 //! While an agent stops for a new login ([`crate::new_login`]) and the next one starts, two things wait here: the
 //! message that the next agent begins with, and the messages the person rewrites.
@@ -14,7 +15,8 @@ use std::collections::{HashMap, HashSet};
 
 use crate::{Live, StartTurn, StopReason, Turn, Workbench};
 
-/// The message does not go now: the person stopped the session, or rewrites it. Nothing is said about it.
+/// The message or Nexus's own Continue does not go now: the person stopped the session, or rewrites the message.
+/// Nothing is said about it.
 pub(crate) const HELD: &str = "The message waits for the person.";
 
 /// One session between two agents.
@@ -85,9 +87,14 @@ pub(crate) fn leave(wb: &Workbench, thread_id: &str, live: &Live, reason: Option
     between(wb, |line| line.insert(thread_id.to_owned(), left));
 }
 
+/// The session was stopped: no turn that Nexus prepares for it starts.
+pub(crate) fn stopped(wb: &Workbench, thread_id: &str) {
+    *line(wb).stops.entry(thread_id.to_owned()).or_default() += 1;
+}
+
 /// The person stopped the session: nothing that was sent before goes to an agent by itself.
 pub(crate) fn hold(wb: &Workbench, thread_id: &str) {
-    *line(wb).stops.entry(thread_id.to_owned()).or_default() += 1;
+    stopped(wb, thread_id);
     between(wb, |line| {
         if let Some(between) = line.get_mut(thread_id) {
             between.next = None;

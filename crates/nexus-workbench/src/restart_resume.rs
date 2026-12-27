@@ -26,8 +26,9 @@ use std::time::Duration;
 use crate::bot_turns::NOT_RESUMED;
 use crate::event::notice::legacy;
 use crate::event::{Cut, Decision, NoticeKind, Resumed, StoredEvent, ThreadStatus, TurnStatus, WbEvent};
+use crate::next_login_line::HELD;
 use crate::store::ThreadRecord;
-use crate::{ByNexus, CONTINUE, SendContext, UpdateActivity, Workbench, now_ms, untaken};
+use crate::{ByNexus, CONTINUE, SendContext, UpdateActivity, Workbench, next_login_line, now_ms, untaken};
 use nexus_task::SpawnBoxed;
 
 /// What `recover` says on a session that was working when the host died.
@@ -472,6 +473,8 @@ impl Workbench {
         let CutTurn { id, work, message } = turn;
         let now = now_ms();
         let not_resumed = || self.settle_cut(&id, NOT_RESUMED);
+        // Counted before the look at the halt: a Stop is found here, or holds the turn while its agent is prepared.
+        let stops = next_login_line::stops(self, &id);
         let (Ok(record), Ok(events)) = (self.record(&id), self.reader().events_after(&id, 0)) else {
             return not_resumed();
         };
@@ -495,20 +498,23 @@ impl Workbench {
         let this = self.clone();
         nexus_task::spawn(async move {
             let sent = match message {
-                Some(seq) => this.give_kept(&id, seq, false).await,
-                None => this.continue_by_nexus(&id, ByNexus::Logged(notice)).await,
+                Some(seq) => this.give_kept_as(&id, seq, false, None, stops).await,
+                None => this.continue_by_nexus(&id, ByNexus::Logged(notice), stops).await,
             };
             if let Err(error) = sent {
-                eprintln!("nexus-workbench: {id}: the cut turn could not resume: {error}");
                 this.settle_cut(&id, NOT_RESUMED);
-                let _ = this.append(
-                    &id,
-                    WbEvent::Error {
-                        text: "Nexus could not resume the turn.".into(),
-                        detail: Some(error.to_string()),
-                        code: None,
-                    },
-                );
+                // The person stopped it: that is no error.
+                if error != HELD {
+                    eprintln!("nexus-workbench: {id}: the cut turn could not resume: {error}");
+                    let _ = this.append(
+                        &id,
+                        WbEvent::Error {
+                            text: "Nexus could not resume the turn.".into(),
+                            detail: Some(error.to_string()),
+                            code: None,
+                        },
+                    );
+                }
             }
             // Let go once the resume is handed over: its turn holds its own from then.
             drop((starting, going_on));
@@ -532,11 +538,13 @@ impl Workbench {
     }
 
     /// Continue to the agent of session `thread_id`, in Nexus's name: `row` stands for it in the log. The kept messages
-    /// follow its turn ([`crate::kept_line`]).
-    pub(crate) async fn continue_by_nexus(&self, thread_id: &str, row: ByNexus) -> crate::Result<()> {
+    /// follow its turn ([`crate::kept_line`]). `stops`: the session's Stops when Nexus decided it. [`HELD`] when one came
+    /// since: nothing starts.
+    pub(crate) async fn continue_by_nexus(&self, thread_id: &str, row: ByNexus, stops: u64) -> crate::Result<()> {
         let context = SendContext {
             by_nexus: Some(row),
             goes_on: true,
+            stops: Some(stops),
             ..SendContext::default()
         };
         self.send_with(thread_id, CONTINUE, vec![], None, false, context).await
@@ -551,34 +559,26 @@ impl Workbench {
         let this = self.clone();
         let id = thread_id.to_string();
         runtime.spawn_boxed(async move {
-            // The person's Stop can land between the crash and this send. Look again before and after the send.
-            let halted = |this: &Workbench| {
-                this.record(&id)
-                    .is_ok_and(|record| crate::linked::Halt::of(&record).is_some())
-            };
-            // A message the person sent as the agent died starts a run of its own, and that run resumes the
-            // conversation: no Continue then.
-            if halted(&this) {
+            // The person's Stop can land between the crash and this send, or while the agent is prepared.
+            let stops = next_login_line::stops(&this, &id);
+            if this.halt(&id).is_ok_and(|halt| halt.is_some()) {
                 this.settle_cut(&id, NOT_RESUMED);
                 return;
             }
+            // A message the person sent as the agent died starts a run of its own, and that run resumes the
+            // conversation: no Continue then.
             if this.live(&id).is_some_and(|live| !live.state().done) {
                 return;
             }
-            let sent = match this.continue_by_nexus(&id, ByNexus::Logged(notice)).await {
-                Err(error) if error == crate::linked::inbox::BUSY => Ok(()),
-                sent => sent,
-            };
-            if sent.is_ok() && halted(&this) {
-                let kept = this.stop_line(&id);
-                if let Err(error) = kept.and(this.stop_turn(&id, crate::InterruptSource::Halt)) {
-                    eprintln!("nexus-workbench: {id}: {error}");
-                }
-                return;
-            }
-            if let Err(error) = sent {
-                eprintln!("nexus-workbench: {id}: the crashed turn could not resume: {error}");
+            let sent = this.continue_by_nexus(&id, ByNexus::Logged(notice), stops).await;
+            if let Err(error) = sent
+                && error != crate::linked::inbox::BUSY
+            {
                 this.settle_cut(&id, NOT_RESUMED);
+                if error == HELD {
+                    return;
+                }
+                eprintln!("nexus-workbench: {id}: the crashed turn could not resume: {error}");
                 let shown = this.append(
                     &id,
                     WbEvent::Error {

@@ -280,7 +280,7 @@ impl Workbench {
             // The person stopped the turn under way, and it has yet to end. Their message goes next, not into it.
             let after_stop =
                 person && goes_on && has_open_turn && state.turns.front().is_some_and(|turn| turn.stopped_by_person);
-            let steerable = steerable && !after_stop;
+            let steerable = steerable && !after_stop && (!person || live.takes_a_steer);
             if goes_on && !after_stop {
                 self.take_back_line(thread_id, &mut state)?;
             }

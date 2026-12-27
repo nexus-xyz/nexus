@@ -25,6 +25,7 @@ pub(crate) fn live_in(
     let live = Arc::new(Live {
         saved_provider: false,
         context_from_usage_update: protocol.context_from_usage_update(),
+        takes_a_steer: crate::session_commands::takes_a_steer(agent, protocol.as_ref()),
         idle_result_seq: None,
         started_mode: event::PermissionMode::Default,
         partial: Mutex::default(),

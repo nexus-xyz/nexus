@@ -387,6 +387,7 @@ impl Workbench {
     /// Whether messages left the run. It shows nothing: see [`Self::stop_line`].
     pub(crate) fn keep_line(&self, thread_id: &str) -> Result<bool> {
         if self.gateway_owned(thread_id) {
+            next_login_line::stopped(self, thread_id);
             return Ok(false);
         }
         // Before the look for a run: one that starts meanwhile asks this under the lock it registers with.
@@ -493,7 +494,9 @@ impl Workbench {
         let runtime = tokio::runtime::Handle::try_current().map_err(|_| crate::queue_races::NOT_WAITING.to_string())?;
         let (this, id) = (self.clone(), thread_id.to_owned());
         runtime.spawn_boxed(async move {
-            if let Err(error) = this.give_kept_as(&id, seq, true, next, stops).await {
+            if let Err(error) = this.give_kept_as(&id, seq, true, next, stops).await
+                && error != HELD
+            {
                 eprintln!("nexus-workbench: {id}: message {seq} could not go: {error}");
                 let shown = this.append(
                     &id,
@@ -512,14 +515,9 @@ impl Workbench {
     }
 
     /// Kept message `seq` starts a turn, and the others follow it. `by_person`: they let it go themselves. Nothing when
-    /// it is not kept any more.
-    pub(crate) async fn give_kept(&self, thread_id: &str, seq: i64, by_person: bool) -> Result<()> {
-        let stops = next_login_line::stops(self, thread_id);
-        self.give_kept_as(thread_id, seq, by_person, None, stops).await
-    }
-
-    /// [`Self::give_kept`], or with `next` as [`Self::send_kept_as`] says. `stops`: as it was let go.
-    async fn give_kept_as(
+    /// it is not kept any more. `next`: as [`Self::send_kept_as`] says. `stops`: as it was let go. [`HELD`] when a Stop
+    /// came since: it stays kept.
+    pub(crate) async fn give_kept_as(
         &self,
         thread_id: &str,
         seq: i64,
@@ -549,7 +547,7 @@ impl Workbench {
             if let Some(words) = words {
                 self.kept_words().entry((thread_id.to_owned(), seq)).or_insert(words);
             }
-            return Ok(());
+            return sent;
         }
         if let Some(next) = next {
             next_login_line::went(self, thread_id, next);

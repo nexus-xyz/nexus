@@ -29,6 +29,7 @@ impl CallGate {
 struct Quiet {
     before_failed_launch: Mutex<Option<BeforeFailedLaunch>>,
     during_starting: Mutex<Option<DuringStarting>>,
+    at_a_notice: Mutex<Option<DuringStarting>>,
     launch_gate: Mutex<Option<CallGate>>,
     ended_gate: Mutex<Option<CallGate>>,
 }
@@ -62,6 +63,10 @@ impl Host for Quiet {
     }
 
     fn emit(&self, event: Emit) {
+        if matches!(&event, Emit::Event(stored) if matches!(stored.event, WbEvent::Notice { .. })) {
+            let shown = self.at_a_notice.lock().expect("notice hook").take();
+            shown.into_iter().for_each(|shown| shown());
+        }
         if matches!(event, Emit::Thread(summary) if summary.status == ThreadStatus::Starting)
             && let Some(during_starting) = self.during_starting.lock().expect("starting hook").take()
         {

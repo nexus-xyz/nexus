@@ -177,6 +177,43 @@ async fn a_notice_behind_a_stopped_message_does_not_hold_the_line() {
     assert_eq!(now(&live), (TurnState::Idle, vec![]));
 }
 
+/// Nexus goes on by itself in a session without an agent, and the person presses Stop: `at_once`, or as the log says
+/// that Nexus goes on. What Nexus did, and the rows it wrote.
+async fn stop_before_nexus_goes_on(at_once: bool) -> (Result<()>, Vec<WbEvent>) {
+    let host = Arc::new(Quiet::default());
+    let (workbench, _) = fixture_with(Store::in_memory().expect("store"), host.clone());
+    workbench.inner.live.lock().expect("live registry").clear();
+    let stops = next_login_line::stops(&workbench, "t");
+    let stopped = workbench.clone();
+    let stop = move || stopped.interrupt("t").expect("stop");
+    if at_once {
+        stop();
+    } else {
+        // As soon as the sender waits: the row is written under the store's lock, and a checkpoint comes after it.
+        *host.at_a_notice.lock().expect("notice hook") = Some(Box::new(move || {
+            nexus_task::spawn(async move { stop() });
+        }));
+    }
+    let row = crate::ByNexus::Notice(Box::new(WbEvent::notice("Nexus goes on.")));
+    let went = workbench.continue_by_nexus("t", row, stops).await;
+    assert!(workbench.live("t").is_none(), "no agent starts");
+    let events = workbench.events("t", 0).expect("events");
+    (went, events.into_iter().map(|stored| stored.event).collect())
+}
+
+#[tokio::test]
+async fn a_stop_holds_the_continue_of_nexus_while_its_agent_is_prepared() {
+    let (went, rows) = stop_before_nexus_goes_on(false).await;
+    assert_eq!(went, Err(next_login_line::HELD.to_string()));
+    assert_eq!(rows, [WbEvent::notice("Nexus goes on.")], "no turn, no error");
+}
+
+#[tokio::test]
+async fn after_a_stop_the_log_does_not_say_that_nexus_goes_on() {
+    let (went, rows) = stop_before_nexus_goes_on(true).await;
+    assert_eq!((went, rows), (Err(next_login_line::HELD.to_string()), vec![]));
+}
+
 /// Its input ends with the Stop, and Gateway sends the next one. Kept, it would wait for a person who never comes.
 #[tokio::test]
 async fn a_stop_keeps_no_input_of_a_bot() {
