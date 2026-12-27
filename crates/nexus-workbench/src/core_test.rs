@@ -86,7 +86,7 @@ impl Workbench {
         let running = running.flatten();
         let status = if running.is_some() { "running" } else { "idle" };
         let mut logged = Vec::new();
-        let owner;
+        let (owner, agent);
         {
             let store = self.store();
             store.set_folder_of_no_project(&facts.folder)?;
@@ -95,7 +95,7 @@ impl Workbench {
             if self.in_org(&facts.scope) {
                 record.scope = SessionOwner::new(&facts.scope, self.viewer().maker());
             }
-            owner = record.scope.clone();
+            (owner, agent) = (record.scope.clone(), record.summary.agent);
             store.insert_thread(&record)?;
             for event in events {
                 logged.push(store.append(&facts.id, facts.updated_at, event)?);
@@ -117,8 +117,9 @@ impl Workbench {
             prompt: None,
             name: None,
         };
+        // A test plays every agent with Claude's lines. What the agent can do is its own.
         let protocol = driver::protocol(SessionAgent::Claude, &start);
-        let (live, mut input) = test_live::live_in(protocol, owner);
+        let (live, mut input) = test_live::live_of(agent, protocol, owner);
         {
             let mut state = live.state();
             state.spawned = true;
