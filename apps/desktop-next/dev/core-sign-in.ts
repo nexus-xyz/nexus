@@ -26,6 +26,8 @@ const tokens = new Map([
 ])
 /** Whether Gateway says whose a token is, and what happens as it does. */
 let names = true
+/** Each sign-in is an organization's key, and no person's. */
+let keys = false
 let named = () => {}
 /** The same person signs in anew, after their sign-in ended. The engine knows them once Gateway has said whose it is. */
 const anew = () => {
@@ -44,7 +46,7 @@ async function serve() {
     // What an agent on the person's own plan needs: the organization allows plans, and Gateway opens a session.
     const says: Record<string, unknown> = { '/v1/orgs/settings': { agentSubscriptions: true }, '/v1/agents/sessions': { id: `ses_${asked.length}` }, '/v1/models?status=all': { data: [] } }
     // The engine takes nobody's word but Gateway's for whose an earlier sign-in was.
-    says['/v1/auth/whoami'] = { kind: 'person', userId: token.split('-')[2] }
+    says['/v1/auth/whoami'] = keys ? { kind: 'api_key' } : { kind: 'person', userId: token.split('-')[2] }
     if (!names) delete says['/v1/auth/whoami']
     if (names && org && request.url === '/v1/auth/whoami') answer.on('finish', () => named())
     if (org && says[request.url!]) return answer.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(says[request.url!]))
@@ -494,6 +496,8 @@ const steps: Record<string, () => Promise<void>> = {
     await signOut()
   },
   'a cut turn that waits: Resume goes on with it, then with what waited, each once, and leaves what the person paused': async () => {
+    // The engine goes on by itself only where it knows that it is the same person.
+    keys = true
     for (const more of [[], ['next', 'after that', 'mine']]) {
       await signIn(ada())
       const work = await atWork(60)
@@ -504,7 +508,6 @@ const steps: Record<string, () => Promise<void>> = {
         await call('changeQueuedMessage', { session: work.session, message: (await queue())[2]!.turn, change: { kind: 'hold', held: true } })
       } else await call('changeQueuedMessage', { session: work.session, message: await queued(work.session), change: { kind: 'cancel' } })
       await restart()
-      names = false
       const before = got(CONTINUE)
       try {
         await signIn(anew())
@@ -519,7 +522,6 @@ const steps: Record<string, () => Promise<void>> = {
         await until('the turns', () => work.turns().length === (more.length ? 4 : 2))
         await wait(2_000)
       } finally {
-        names = true
         tokens.set('made-up-ada', 'bakery')
       }
       assert.equal(got(CONTINUE), before + 1)
@@ -531,6 +533,7 @@ const steps: Record<string, () => Promise<void>> = {
       work.seen.end()
       await signOut()
     }
+    keys = false
   },
   'Resume in the moment in which the engine goes on by itself: one turn': async () => {
     // It goes on when Gateway has said whose the new sign-in is.
@@ -612,6 +615,7 @@ const chosen = process.argv.slice(2)
 let failed = 0
 for (const [name, step] of Object.entries(steps)) {
   if (chosen.length && !chosen.some((words) => name.includes(words))) continue
+  keys = false
   try {
     await step()
     console.log(`✓ ${name}`)
