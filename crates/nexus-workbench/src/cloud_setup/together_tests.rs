@@ -334,7 +334,7 @@ const INNER: &str = "NEXUS_TEST_CLONES_INNER";
 fn output_of(name: &str, root: &Path) -> String {
     let test = std::env::current_exe().unwrap_or_else(|e| panic!("{e}"));
     let module = module_path!().split_once("::").map_or("", |(_, rest)| rest);
-    let out = std::process::Command::new(test)
+    let out = crate::process::command(test)
         .args([&format!("{module}::{name}"), "--exact", "--nocapture"])
         .env(INNER, root)
         .output()
@@ -440,7 +440,7 @@ fn a_primary_that_fails_stops_the_others_and_leaves_nothing() {
     let said = output_of("a_primary_that_fails_stops_the_others_and_leaves_nothing", &root);
     let child = std::fs::read_to_string(root.join("half")).unwrap_or_else(|e| panic!("{e}"));
     let lives = || {
-        std::process::Command::new("kill")
+        crate::process::command("kill")
             .args(["-0", child.trim()])
             .stderr(std::process::Stdio::null())
             .status()
