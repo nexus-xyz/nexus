@@ -254,9 +254,9 @@ struct Saved {
     /// How the setup that ran behind no session ended, until one tells it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     end: Option<behind::End>,
-    /// The commits the script that runs behind the sessions began with, until it ran again.
+    /// What the script that runs behind the sessions began with, until it ran again.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    began: Vec<String>,
+    began: Vec<clone::Began>,
 }
 
 #[derive(Default)]
@@ -305,9 +305,8 @@ struct Inner {
     behind: Option<behind::Behind>,
     /// How the last one that did ended.
     end: Option<behind::End>,
-    /// The commit of each repository when the script behind the sessions began, primary first. None: it does not run
-    /// again.
-    began: Vec<String>,
+    /// Each repository when the script behind the sessions began, primary first. None: it does not run again.
+    began: Vec<clone::Began>,
     /// The clones' history, which waits until the script no longer works in them.
     history: Option<clone::HistoryAfterSetup>,
     /// The setup is over, but a process of its user may live: the state on disk stays `setup`, so the person's sign-ins
@@ -980,9 +979,10 @@ fn begin_at(steps: &mut Record, start: Option<&Start>) {
 }
 
 /// Saves the state as `state`. A failure is only logged: the setup goes on, and a restart runs it again.
-fn save(inner: &Inner, state: &str) {
+/// Saves the setup with `state`, whole or not at all. False when it could not: the file is as it was before.
+fn save(inner: &Inner, state: &str) -> bool {
     let (Some(file), Some(repo)) = (&inner.file, &inner.repo) else {
-        return;
+        return true;
     };
     let saved = Saved {
         repo: repo.clone(),
@@ -1022,12 +1022,14 @@ fn save(inner: &Inner, state: &str) {
     if let Some(folder) = file.parent() {
         let _ = std::fs::create_dir_all(folder);
     }
-    if let Err(error) = std::fs::write(file, format!("{text}\n")) {
-        eprintln!(
-            "nexus-workbench: could not save the setup's state in {}: {error}",
-            file.display()
-        );
-    }
+    crate::private_fs::write(file, format!("{text}\n").as_bytes())
+        .inspect_err(|error| {
+            eprintln!(
+                "nexus-workbench: could not save the setup's state in {}: {error}",
+                file.display()
+            );
+        })
+        .is_ok()
 }
 
 /// Runs `.agents/resume` for at most `limit` after setup is ready and `agent.env` contains an allowed pair.
@@ -1154,7 +1156,7 @@ pub fn run(
             let repos: Vec<&Path> = std::iter::once(dest)
                 .chain(others.iter().map(PathBuf::as_path))
                 .collect();
-            setup.began_at(clone::commits_of(&repos, path));
+            setup.began_with(clone::as_they_are(&repos, path));
             setup.release_history();
             early(dest);
         };
@@ -1183,7 +1185,8 @@ fn run_again(
     path: &str,
     secrets: &dyn Fn() -> Result<Secrets, String>,
 ) -> Result<(), String> {
-    // Taken first, on the disk too: a script that stops the host does not run a third time.
+    // Taken first, on the disk too: a script that stops the host does not run a third time, and one that filled the
+    // disk does not run again.
     let began = setup.take_began();
     if !clone::setup_cut_off(dest, home) || began.is_empty() {
         return Err(behind::CUT_OFF.into());

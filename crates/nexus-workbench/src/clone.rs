@@ -1215,18 +1215,48 @@ pub(crate) fn run_project_setup_ending(
 /// local ports: an agent may work in the clones from then on. Not called where the machine cannot give that.
 pub type Early<'a> = &'a dyn Fn();
 
-/// The commit each of `repos` has checked out. None at all when one has none.
-pub(crate) fn commits_of(repos: &[&Path], path: &str) -> Vec<String> {
-    let commit = |repo: &&Path| {
+/// A repository as a setup script that runs beside the agent found it: what a run again needs to make it once more
+/// ([`setup_again`]). Its settings may hold an address with a password: it is kept with the host's own state.
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Began {
+    /// The checked-out commit.
+    pub(crate) commit: String,
+    /// git's settings file.
+    pub(crate) settings: String,
+    /// The commits its history ends at, when it is not whole.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) shallow: Option<String>,
+}
+
+impl std::fmt::Debug for Began {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Began")
+            .field("commit", &self.commit)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Each of `repos` as it is now. None at all when one has no commit or cannot be read.
+pub(crate) fn as_they_are(repos: &[&Path], path: &str) -> Vec<Began> {
+    let one = |repo: &&Path| {
         let said = asked(
             repo,
             path,
             &["rev-parse", "--verify", "--quiet", "HEAD"],
             ANSWERS_WITHIN,
         )?;
-        Some(said.trim().to_string()).filter(|commit| !commit.is_empty())
+        let git_dir = repo.join(".git");
+        Some(Began {
+            commit: Some(said.trim().to_string()).filter(|commit| !commit.is_empty())?,
+            settings: std::fs::read_to_string(git_dir.join("config")).ok()?,
+            shallow: match std::fs::read_to_string(git_dir.join("shallow")) {
+                Ok(shallow) => Some(shallow),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(_) => return None,
+            },
+        })
     };
-    repos.iter().map(commit).collect::<Option<_>>().unwrap_or_default()
+    repos.iter().map(one).collect::<Option<_>>().unwrap_or_default()
 }
 
 /// After a host that stopped while the setup ran beside the agent: ends what is left of that run. The clone `dest` stays
@@ -1252,8 +1282,8 @@ pub(crate) fn setup_cut_off(dest: &Path, home: &Path) -> bool {
     ended
 }
 
-/// Runs the script of a setup that was cut off beside the agent again, with the repositories as they were at the
-/// commits it `began` with. The clones are the agent's meanwhile: the run gets copies, or None: it did not start, as this
+/// Runs the script of a setup that was cut off beside the agent again, with the repositories as they were when it
+/// `began`. The clones are the agent's meanwhile: the run gets copies, or None: it did not start, as this
 /// machine cannot keep it apart now. Call it after [`setup_cut_off`].
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn setup_again(
@@ -1263,7 +1293,7 @@ pub(crate) fn setup_again(
     home: &Path,
     path: &str,
     secrets: &Secrets,
-    began: &[String],
+    began: &[Began],
     report: &mut RunReport,
 ) -> Option<Result<(), String>> {
     let run = Run {
@@ -1297,9 +1327,9 @@ struct Run<'a> {
     copied: bool,
     end: EndAll,
     early: Option<Early<'a>>,
-    /// The commits a run that was cut off began with, one for each repository. An agent works in the clones: this run
+    /// What a run that was cut off began with, one for each repository. An agent works in the clones: this run
     /// goes apart from it or not at all.
-    began: Option<&'a [String]>,
+    began: Option<&'a [Began]>,
 }
 
 /// Runs the script at `dest`'s [`SAVED_SETUP`] in the project's folder ([`project_folder`]); as its own OS user when
@@ -1707,14 +1737,14 @@ fn all_clean(repos: &[&Path], path: &str, taken_out: &mut Vec<String>) -> bool {
 /// The run's own copies of `repos`, handed to its user. None where the machine cannot give them (a full disk, no private
 /// mounts): the setup then runs in the clones, as it did before there were copies. With `hide`, also whether the run is
 /// kept from the host's processes and from others' local ports, with a limit on its memory: an agent may work beside it
-/// only then. With `began`, the copies are the repositories at those commits, and there is no run without all of that.
+/// only then. With `began`, the copies are the repositories as they were then, and there is no run without all of that.
 #[cfg(target_os = "linux")]
 fn setup_copies(
     home: &Path,
     run_id: &str,
     repos: &[&Path],
     hide: bool,
-    began: Option<&[String]>,
+    began: Option<&[Began]>,
     path: &str,
 ) -> Option<(setup_copy::Copies, bool)> {
     let hide = hide || began.is_some();

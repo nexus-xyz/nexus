@@ -53,6 +53,43 @@ fn a_setup_that_cannot_run_again_after_a_restart_is_told_as_cut_off() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// A repository as the script found it.
+fn c1() -> Began {
+    Began {
+        commit: "c1".into(),
+        settings: "[core]\n\tbare = false\n".into(),
+        shallow: Some("c0\n".into()),
+    }
+}
+
+/// That it runs again must be on the disk first: else a script that filled the disk would run once more each time.
+#[test]
+fn a_cut_off_setup_does_not_run_again_when_that_cannot_be_saved() {
+    let home = dir("behind-unsaved");
+    let (setup, _, file) = behind(&home);
+    setup.began_with(vec![c1()]);
+    std::fs::remove_file(&file).unwrap_or_else(|e| panic!("{e}"));
+    std::fs::create_dir(&file).unwrap_or_else(|e| panic!("{e}"));
+    assert!(setup.take_began().is_empty());
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The state is replaced whole: a host that is stopped in the middle, or a full disk, leaves the one before.
+#[test]
+fn the_state_is_saved_in_a_new_file() {
+    use std::io::Read;
+    let home = dir("behind-saved");
+    let (setup, _, file) = behind(&home);
+    let mut open = std::fs::File::open(&file).unwrap_or_else(|e| panic!("{e}"));
+    setup.ended_behind(None, String::new());
+    let mut before = String::new();
+    open.read_to_string(&mut before).unwrap_or_else(|e| panic!("{e}"));
+    assert!(before.contains(r#""state": "setup""#), "{before}");
+    let after = std::fs::read_to_string(&file).unwrap_or_default();
+    assert!(after.contains(r#""state": "ready""#), "{after}");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 /// The host stopped in the middle, twice: the script may run again after the first stop only.
 #[test]
 fn a_cut_off_setup_may_run_again_once() {
@@ -67,15 +104,15 @@ fn a_cut_off_setup_may_run_again_once() {
     };
     let first = host();
     first.setting_up(&repo);
-    first.began_at(vec!["c1".into()]);
+    first.began_with(vec![c1()]);
     first.ready_early("p1".into());
-    assert_eq!(host().take_began(), ["c1"]);
+    assert_eq!(host().take_began(), [c1()]);
     let third = host();
     assert!(third.running(), "its sessions wait on");
     assert!(third.take_began().is_empty());
     // One that ended does not run again, also while its last process holds the sign-ins back.
     let ended = host();
-    ended.began_at(vec!["c1".into()]);
+    ended.began_with(vec![c1()]);
     ended.ended_behind_held(Some("it could not be stopped".into()), String::new(), true);
     assert!(host().take_began().is_empty());
     let _ = std::fs::remove_dir_all(&home);

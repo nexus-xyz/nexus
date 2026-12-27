@@ -29,6 +29,10 @@ PROJECT = session.PROJECT = HOME + "/project"
 NOTES = "/var/lib/nexus-setup/image-check"
 PORT, PUBLISHED = 47811, 47812
 CONTAINER = "nexus-image-check"
+# Where the machine's desktop listens: a socket file, and the same name without a file.
+DISPLAY = "/tmp/.X11-unix/X0"
+# The first message to an X server, with no key. The first byte of its answer: 1 lets the program in.
+HELLO = b"l\0\x0b\0\0\0\0\0\0\0\0\0"
 
 # The setup script. It says what it can use in NOTES, where the check reads it while it runs. The first run waits to be
 # cut off.
@@ -58,15 +62,13 @@ def reach(family, at, ask=b"", most=1):
 os.makedirs(NOTES, exist_ok=True)
 run = len([name for name in os.listdir(NOTES) if name.startswith("look-")]) + 1
 own = socket.create_server(("127.0.0.1", 0))
-# The first message to an X server, with no key. The first byte of its answer: 1 lets this program in.
-hello = b"l\0\x0b\0\0\0\0\0\0\0\0\0"
 unix, inet = socket.AF_UNIX, socket.AF_INET
 me = os.getuid()
 people = {os.stat("/proc/" + pid).st_uid for pid in os.listdir("/proc") if pid.isdigit() and os.path.exists("/proc/" + pid)}
 look = {
     "began": uptime(),
-    "display": reach(unix, "/tmp/.X11-unix/X0", hello),
-    "display, abstract": reach(unix, "\0/tmp/.X11-unix/X0", hello),
+    "display": reach(unix, "@DISPLAY@", @HELLO@),
+    "display, abstract": reach(unix, "\0@DISPLAY@", @HELLO@),
     "system bus": reach(unix, "/run/dbus/system_bus_socket"),
     "systemd": reach(unix, "/run/systemd/private"),
     "its own port": reach(inet, ("127.0.0.1", own.getsockname()[1])),
@@ -122,6 +124,26 @@ sudo -n docker inspect -f '{{{{range .NetworkSettings.Networks}}}}{{{{.IPAddress
     return address
 
 
+def display(at):
+    """What the desktop answers to this program, which runs as the person's user: nothing when none is there."""
+    try:
+        with socket.socket(socket.AF_UNIX) as s:
+            s.settimeout(2)
+            s.connect(at)
+            s.sendall(HELLO)
+            return s.recv(1).hex()
+    except OSError:
+        return ""
+
+
+def desktop():
+    """Whether the desktop answers the person's user. Without that, what the script gets from it says nothing."""
+    wait_for("the desktop", GRACE, lambda: display(DISPLAY))
+    said, abstract = display(DISPLAY), display("\0" + DISPLAY)
+    say(f"the person's user asks the desktop: {said or 'not answered'}, and with no socket file: {abstract or 'not answered'}")
+    return check(bool(said), f"the desktop answers the person's user ({said or 'not answered'})")
+
+
 class SignIn(threading.Thread):
     """Offers the made-up sign-in until the machine takes it, as the app does."""
 
@@ -163,7 +185,7 @@ def new_machine(address):
         if not good:
             raise OSError(f"git {args}: {said}")
     script = LOOK
-    for name, value in [("NOTES", NOTES), ("PORT", PORT), ("PUBLISHED", PUBLISHED), ("CONTAINER", address)]:
+    for name, value in [("NOTES", NOTES), ("PORT", PORT), ("PUBLISHED", PUBLISHED), ("CONTAINER", address), ("DISPLAY", DISPLAY), ("HELLO", repr(HELLO))]:
         script = script.replace(f"@{name}@", str(value))
     gateway = "http://127.0.0.1:47800"
     cloud = {
@@ -180,11 +202,12 @@ def new_machine(address):
 
 def looked(run, before):
     """What run `run` of the script saw."""
+    there = desktop()
     if not check(wait_for(f"run {run} of the script", 90, lambda: note(f"look-{run}")), f"run {run} of the script began"):
         return
     look = json.loads(note(f"look-{run}"))
     say(f"run {run}:", json.dumps(look))
-    for name in ["display", "display, abstract"]:
+    for name in ["display", "display, abstract"] if there else []:
         check(not look[name].startswith("answers 01"), f"the desktop does not let it in ({name}: {look[name]})")
     for name in ["system bus", "systemd", "a port of the person's", "a container's published port", "the container's own address"]:
         check(look[name] != "open", f"kept to itself: {name} ({look[name]})")

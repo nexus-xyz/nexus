@@ -6,8 +6,8 @@
 //!
 //! The saved state stays `setup` until the script ends, so the machine's preparation over SSH holds the person's
 //! sign-ins back as before. A host that restarts meanwhile runs the script again, once, and apart from the agent as
-//! before: its copies are the repositories at the commits the first run began with, so they hold nothing the agent made
-//! since. Where that cannot be had, the setup counts as cut off, and the agent installs what its task needs.
+//! before: its copies are the repositories as the first run found them, so they hold nothing the agent made since.
+//! Where that cannot be had, the setup counts as cut off, and the agent installs what its task needs.
 //!
 //! The agent hears it with its first message, with one command that waits for the end ([`WAIT`]). A session shows the
 //! setup's row while it runs and how it ended.
@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use super::changes::fenced;
 use super::{Changes, Inner, Phase, Setup, save, script_lives};
+use crate::clone::Began;
 use crate::cloud_start::StepKind;
 use crate::event::{SetupStatus, WbEvent};
 use crate::now_ms;
@@ -93,17 +94,17 @@ impl Setup {
         save(&inner, "ready");
     }
 
-    /// The script begins with its repositories at `commits`. Before [`Setup::ready_early`], which saves them.
-    pub(super) fn began_at(&self, commits: Vec<String>) {
-        self.inner().began = commits;
+    /// The script begins with `repos`. Before [`Setup::ready_early`], which saves them.
+    pub(super) fn began_with(&self, repos: Vec<Began>) {
+        self.inner().began = repos;
     }
 
-    /// The commits the script that was cut off began with, once: from then on, it does not run again.
-    pub(super) fn take_began(&self) -> Vec<String> {
+    /// What the script that was cut off began with, once: from then on, it does not run again. Nothing when that cannot
+    /// be saved.
+    pub(super) fn take_began(&self) -> Vec<Began> {
         let mut inner = self.inner();
         let began = std::mem::take(&mut inner.began);
-        save(&inner, "ready");
-        began
+        if save(&inner, "ready") { began } else { Vec::new() }
     }
 
     /// Session `thread_id` was told the setup runs. False when the setup ended meanwhile.

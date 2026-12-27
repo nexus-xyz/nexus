@@ -25,7 +25,8 @@
 //! back in step 6 before git reads their config as the host. Until step 5 left no process, they stay the user's.
 //!
 //! While an agent works beside the script, the user also sees only its own processes and no system bus ([`MOUNT`]),
-//! reaches only its own local ports ([`ports`]), and has a limit on its memory ([`MOST_MEMORY`]).
+//! reaches only its own local ports ([`ports`]), and has a limit on its memory ([`MOST_MEMORY`]). Its shared memory is
+//! its own, counts for that limit and ends with it.
 //!
 //! The host's state (`setup.json`) and the files the preparation waits on stay in `~/.nexus/host`, which the user can
 //! neither read nor write.
@@ -81,7 +82,8 @@ pub(crate) struct Mount {
 
 /// As root, in a mount namespace of its own: puts `$1` copies in place of their clones (two arguments each), then runs
 /// the rest. When a mount fails nothing runs, so a script never runs in a clone by mistake. With `hide` first, the run
-/// sees no process but its user's own, and has no system bus: an agent works on the machine meanwhile.
+/// sees no process but its user's own, has no system bus, and has shared memory of its own that ends with it: an agent
+/// works on the machine meanwhile. No run where the folder for temporary files is in memory too: that would stay.
 const MOUNT: &str = r#"set -eu
 if [ "$1" = hide ]; then
   mount -t proc -o nosuid,nodev,noexec,hidepid=2 proc /proc
@@ -91,6 +93,13 @@ if [ "$1" = hide ]; then
   done
   for socket in /run/systemd/private /run/systemd/io.systemd.*; do
     [ ! -S "$socket" ] || mount --bind /dev/null "$socket"
+  done
+  for shared in /dev/shm /run/lock; do
+    [ ! -d "$shared" ] || mount -t tmpfs -o nosuid,nodev,mode=1777 tmpfs "$shared"
+  done
+  [ ! -d /dev/mqueue ] || mount -t mqueue -o nosuid,nodev,noexec mqueue /dev/mqueue
+  for stays in /tmp /var/tmp; do
+    [ "$(stat -f -c %T "$stays")" != tmpfs ]
   done
 fi
 n="$2"; shift 2
@@ -108,6 +117,7 @@ fn mounted(mounts: &[Mount], hide: bool) -> Vec<std::ffi::OsString> {
         "--mount",
         "--propagation",
         "private",
+        if hide { "--ipc" } else { "--" },
         "sh",
         "-c",
         MOUNT,
@@ -159,6 +169,9 @@ const MOST_PROCESSES: &str = "TasksMax=50%";
 
 /// The most memory of a script beside an agent, of what the machine has. The host and the agent keep the rest.
 const MOST_MEMORY: &str = "MemoryMax=75%";
+
+/// It does not move to the disk what is over that.
+const NO_SWAP: &str = "MemorySwapMax=0";
 
 /// One process that runs out of memory ends alone, as under the host's own service: the script goes on.
 const OUT_OF_MEMORY: &str = "OOMPolicy=continue";
@@ -306,14 +319,16 @@ fn command(
 fn limits(hide: bool) -> Vec<&'static str> {
     let mut limits = vec!["-p", MOST_PROCESSES, "-p", OUT_OF_MEMORY];
     if hide {
-        limits.extend(["-p", MOST_MEMORY]);
+        limits.extend(["-p", MOST_MEMORY, "-p", NO_SWAP]);
     }
     limits
 }
 
-/// Whether the group that runs this has a limit on its memory: a kernel may not keep one.
-const MEMORY_IS_LIMITED: &str =
-    r#"most="$(cat "/sys/fs/cgroup$(cut -d: -f3- /proc/self/cgroup)/memory.max")" && [ "$most" != max ]"#;
+/// Whether the group that runs this has a limit on its memory: a kernel may not keep one. One with no file for swap has
+/// no swap.
+const MEMORY_IS_LIMITED: &str = r#"group="/sys/fs/cgroup$(cut -d: -f3- /proc/self/cgroup)"
+most="$(cat "$group/memory.max")" && [ "$most" != max ] || exit 1
+[ ! -e "$group/memory.swap.max" ] || [ "$(cat "$group/memory.swap.max")" = 0 ]"#;
 
 /// Whether this machine gives a script a control group of its own, with the [`limits`] it has beside an agent when
 /// `hide`. Err: why not.
@@ -943,7 +958,10 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
         write(
             &repo.join(crate::clone::SAVED_SETUP),
             "#!/bin/sh\ncd web\nps -e -o user:32= | sort -u > users.txt\necho v4 > lock.txt\ncat work.txt > found.txt\n\
-             ls /run/dbus > bus.txt\ncat /sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)/memory.max > memory.txt\nexit 0\n",
+             ls /run/dbus > bus.txt\ngroup=/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)\ncat $group/memory.max > memory.txt\n\
+             cat $group/memory.swap.max > swap.txt\n\
+             head -c 50000000 /dev/zero > /dev/shm/nexus-left && ipcmk -M 1000000 && echo x > /run/lock/nexus-left\n\
+             sed -n 's/^shmem //p' $group/memory.stat > shared.txt\nexit 0\n",
             0o755,
         );
         let worked = std::cell::Cell::new(false);
@@ -964,6 +982,23 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
             "{}",
             read("memory.txt")
         );
+        // Its shared memory counts for the limit while it runs, and is gone after it.
+        let shared = read("shared.txt").trim().parse::<u64>().unwrap_or(0);
+        assert!(shared >= 50_000_000, "{shared}");
+        assert!(["", "0"].contains(&read("swap.txt").trim()), "{}", read("swap.txt"));
+        for left in ["/dev/shm/nexus-left", "/run/lock/nexus-left"] {
+            assert!(!Path::new(left).exists(), "{left}");
+        }
+        let segments = std::fs::read_to_string("/proc/sysvipc/shm").unwrap_or_default();
+        let uid = uid_of(USER).ok().flatten().unwrap_or_else(|| panic!("no {USER}"));
+        let theirs = |line: &&str| line.split_whitespace().nth(7) == Some(&uid.to_string());
+        assert!(
+            segments
+                .lines()
+                .next()
+                .is_some_and(|names| names.split_whitespace().nth(7) == Some("uid"))
+        );
+        assert_eq!(segments.lines().skip(1).filter(theirs).count(), 0, "{segments}");
         assert_eq!(
             (read("work.txt"), read("lock.txt")),
             ("the agent's\n".into(), "v1\n".into())
@@ -1015,10 +1050,10 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// The host stopped while the script ran beside the agent. It runs again from the commit it began with: it sees
+    /// The host stopped while the script ran beside the agent. It runs again from where it began: it sees
     /// nothing of the agent's work, and that stays. Part of the one test above.
     fn a_cut_setup_runs_again_from_where_it_began(repo: &Path, home: &Path, path: &str) {
-        let began = crate::clone::commits_of(&[repo], path);
+        let began = crate::clone::as_they_are(&[repo], path);
         assert_eq!(began.len(), 1);
         commit(repo, &[("agent.txt", "committed\n"), ("lock.txt", "the agent's\n")]);
         write(&repo.join("draft.txt"), "draft\n", 0o644);
@@ -1041,7 +1076,7 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
         );
         assert!(report.changes.is_none());
         let back = process::command("git")
-            .args(["reset", "--quiet", "--hard", &began[0]])
+            .args(["reset", "--quiet", "--hard", &began[0].commit])
             .current_dir(repo)
             .status();
         assert!(back.is_ok_and(|status| status.success()));

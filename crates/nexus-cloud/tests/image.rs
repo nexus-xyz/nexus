@@ -691,6 +691,49 @@ async fn a_check_beside_a_setup_script_that_cannot_run_fails_and_still_deletes_i
     assert!(builders(&fake).iter().all(|id| fake.state(id).is_none()));
 }
 
+/// What the setup script gets from the desktop counts only when the desktop answers the person's user.
+#[test]
+fn the_check_beside_a_setup_script_needs_a_desktop_that_answers() {
+    let dir = Scratch::new("image-desktop");
+    for (from, to) in [
+        ("cloud-image-check-session.py", "session.py"),
+        ("cloud-image-check-setup.py", "setup.py"),
+    ] {
+        std::fs::copy(script_path().with_file_name(from), dir.path().join(to)).unwrap_or_else(|e| panic!("{e}"));
+    }
+    let ask = r#"
+import socket, sys, threading
+sys.argv = ["setup.py", ".", "1", "sign-in"]
+import setup
+setup.DISPLAY = "./x0"
+print("alone", setup.desktop(), flush=True)
+listener = socket.socket(socket.AF_UNIX)
+listener.bind("./x0")
+listener.listen()
+def answer():
+    while True:
+        one = listener.accept()[0]
+        if one.recv(12) == b"l\0\x0b\0\0\0\0\0\0\0\0\0":
+            one.sendall(b"\0")
+threading.Thread(target=answer, daemon=True).start()
+print("there", setup.desktop(), flush=True)
+"#;
+    let output = nexus_workbench::process::command("python3")
+        .args(["-c", ask])
+        .env("CHECK_GRACE_S", "1")
+        .current_dir(dir.path())
+        .output()
+        .unwrap_or_else(|e| panic!("{e}"));
+    let said = text(&output);
+    for line in [
+        "FAILED: the desktop answers the person's user (not answered)",
+        "alone False",
+        "there True",
+    ] {
+        assert!(said.contains(line), "{line}: {said}");
+    }
+}
+
 /// The stand-in GitHub of the session check gives and takes nothing without the credential the host gets for a push.
 #[test]
 fn the_stand_in_github_refuses_a_push_without_the_credential() {

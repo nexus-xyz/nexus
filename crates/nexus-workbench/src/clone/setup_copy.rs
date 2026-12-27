@@ -23,7 +23,8 @@
 //! back.
 //!
 //! A run again beside the agent ([`Copies::make`] with commits) gets the repositories as they were when the first one
-//! began: the commit's files, with none of the changes since.
+//! began: that commit's files, its history, and git's settings of that moment ([`Began`]). Its git folder is a new one:
+//! other branches, tags, submodules and what git LFS keeps are not in it, nor is any object the commit does not lead to.
 //!
 //! A script that fails delivers nothing. The next run then starts from the clone as it was; the package caches in the
 //! setup user's home keep it fast.
@@ -40,7 +41,7 @@ use std::process::Stdio;
 
 use beneath::{Moved, Root};
 
-use super::git_command;
+use super::{Began, git_command};
 use crate::cloud_setup::Changes;
 use crate::process;
 use crate::project_env::Secrets;
@@ -54,7 +55,7 @@ const PATCHES: &str = ".nexus/setup-changes";
 /// The longest one git run over a copy may take, in seconds.
 const GIT_LIMIT: &str = "120";
 
-/// The largest file that is compared, or kept as a patch.
+/// The largest file that is read to compare it, or kept as a patch.
 const COMPARED: u64 = 8 * 1024 * 1024;
 
 /// What a disk must have free beside the copies, for what the script installs.
@@ -105,13 +106,13 @@ pub(super) struct Copies {
 }
 
 impl Copies {
-    /// Copies each of `repos` for run `run_id`; with `began`, as each was at its commit there. `path` is git's `PATH`.
+    /// Copies each of `repos` for run `run_id`; with `began`, as each was there. `path` is git's `PATH`.
     /// An error leaves nothing.
     pub(super) fn make(
         home: &Path,
         run_id: &str,
         repos: &[&Path],
-        began: Option<&[String]>,
+        began: Option<&[Began]>,
         path: &str,
     ) -> std::io::Result<Copies> {
         let root = home.join(COPIES).join(run_id);
@@ -150,8 +151,6 @@ impl Copies {
                     made.make_plain_git(path)?;
                 }
                 Some(began) => {
-                    std::fs::create_dir(&made.copy)?;
-                    copy_all(&repo.join(".git"), &made.copy.join(".git"))?;
                     made.make_plain_git(path)?;
                     made.go_back_to(&began[at], path)?;
                 }
@@ -163,7 +162,7 @@ impl Copies {
                 .edited(path)?
                 .into_iter()
                 .map(|relative| {
-                    let was = state_of(&copy, &relative);
+                    let was = state_of(&copy, &relative, COMPARED);
                     (relative, was)
                 })
                 .collect();
@@ -239,7 +238,7 @@ struct GitState {
 }
 
 impl GitState {
-    /// The most of one file that counts, and the most files.
+    /// The most that is read, and the most files.
     const MOST: u64 = 64 * 1024 * 1024;
     const FILES: usize = 20_000;
 
@@ -253,13 +252,23 @@ impl GitState {
     fn below(repo: &Root, names: &[&str]) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
         let mut found = BTreeMap::new();
         let mut next: Vec<PathBuf> = names.iter().map(|name| Path::new(".git").join(name)).collect();
+        let mut most = GitState::MOST;
         while let Some(at) = next.pop() {
-            if repo.stat(&at).is_none() || found.len() >= GitState::FILES {
+            let Some(size) = repo.stat(&at).map(|stat| stat.st_size as u64) else {
+                continue;
+            };
+            if found.len() >= GitState::FILES {
                 continue;
             }
-            let inside = repo.names(&at);
+            let mut inside = repo.names(&at);
+            // The same files are read each time, however the disk orders them.
+            inside.sort();
             if inside.is_empty() {
-                found.insert(at.clone(), repo.digest(&at, GitState::MOST));
+                let state = state_of(repo, &at, most);
+                if size <= most {
+                    most -= size;
+                }
+                found.insert(at.clone(), state);
             }
             next.extend(inside.into_iter().map(|name| at.join(name)));
         }
@@ -273,21 +282,7 @@ impl RepoCopy {
     /// Makes [`RepoCopy::plain`]: a git folder that knows the clone's objects and what it ignores, and no setting.
     fn make_plain_git(&self, path: &str) -> std::io::Result<()> {
         let git_dir = self.clone.join(".git");
-        let format = answered(
-            git_command(path, false, None)
-                .arg("--git-dir")
-                .arg(&git_dir)
-                .args(["rev-parse", "--show-object-format"])
-                .stdin(Stdio::null())
-                .output()?,
-        )?;
-        let mut init = git_command(path, false, None);
-        without_settings(&mut init);
-        init.args(["init", "--quiet", "--bare", "--template="])
-            .arg(format!("--object-format={}", String::from_utf8_lossy(&format).trim()))
-            .arg(&self.plain)
-            .stdin(Stdio::null());
-        answered(init.output()?)?;
+        self.init(path, &["--bare"], &self.plain)?;
         std::fs::create_dir_all(self.plain.join("info"))?;
         let mut taken: Vec<PathBuf> = ["info/exclude", "info/attributes"].map(PathBuf::from).to_vec();
         // An index may name a second file with most of its entries.
@@ -305,35 +300,49 @@ impl RepoCopy {
         Ok(())
     }
 
-    /// Makes the copy, which has only a git folder, the repository as it was at `commit`: its files as git stores them,
-    /// and none of what tells of the work since.
-    fn go_back_to(&self, commit: &str, path: &str) -> std::io::Result<()> {
+    /// Makes a new repository at `at`, with the clone's kind of object names and none of its settings.
+    fn init(&self, path: &str, args: &[&str], at: &Path) -> std::io::Result<()> {
+        let format = answered(
+            git_command(path, false, None)
+                .arg("--git-dir")
+                .arg(self.clone.join(".git"))
+                .args(["rev-parse", "--show-object-format"])
+                .stdin(Stdio::null())
+                .output()?,
+        )?;
+        let mut init = git_command(path, false, None);
+        without_settings(&mut init);
+        init.args(["init", "--quiet", "--template="])
+            .args(args)
+            .arg(format!("--object-format={}", String::from_utf8_lossy(&format).trim()))
+            .arg(at)
+            .stdin(Stdio::null());
+        answered(init.output()?)?;
+        Ok(())
+    }
+
+    /// Makes the copy the repository as it was with `began`: a new git folder with that commit's history alone and the
+    /// settings of that moment, and its files as git stores them.
+    fn go_back_to(&self, began: &Began, path: &str) -> std::io::Result<()> {
+        let commit = began.commit.as_str();
         // Not in a list of arguments that git could read as an option.
         if commit.is_empty() || !commit.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             return Err(Error::other("the commit it began with is not known"));
         }
+        self.init(path, &[], &self.copy)?;
         let git_dir = self.copy.join(".git");
-        for name in [
-            "index",
-            "index.lock",
-            "HEAD",
-            "HEAD.lock",
-            "hooks",
-            "logs",
-            "worktrees",
-            "COMMIT_EDITMSG",
-            "refs/stash",
-        ] {
-            let at = git_dir.join(name);
-            let gone = match std::fs::symlink_metadata(&at) {
-                Ok(there) if there.is_dir() => std::fs::remove_dir_all(&at),
-                Ok(_) => std::fs::remove_file(&at),
-                Err(error) => Err(error),
-            };
-            match gone {
-                Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
-                _ => {}
+        std::fs::write(git_dir.join("config"), &began.settings)?;
+        // Where the history ended then: the clone may have more of it by now.
+        if let Some(shallow) = &began.shallow {
+            for folder in [&self.plain, &git_dir] {
+                std::fs::write(folder.join("shallow"), shallow)?;
             }
+        }
+        self.pack_history(commit, &git_dir.join("objects/pack"), path)?;
+        // The script itself, which the host wrote for this run. Only the primary has it.
+        match std::fs::copy(self.clone.join(super::SAVED_SETUP), self.copy.join(super::SAVED_SETUP)) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+            _ => {}
         }
         std::fs::write(git_dir.join("HEAD"), format!("{commit}\n"))?;
         self.output(path, &["read-tree", "--reset", "-u", commit])?;
@@ -343,6 +352,29 @@ impl RepoCopy {
         } else {
             Err(Error::other("its git folder could not be cleaned"))
         }
+    }
+
+    /// Packs `commit` and all it leads to into the folder `into`, and nothing else the clone has.
+    fn pack_history(&self, commit: &str, into: &Path, path: &str) -> std::io::Result<()> {
+        std::fs::create_dir_all(into)?;
+        // A clone may have left files out that git gets when they are needed.
+        let mut pack = self
+            .git(path)
+            .args(["pack-objects", "--quiet", "--revs", "--missing=allow-any"])
+            .arg(into.join("pack"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        // Its input ends here. git says itself why it did not take it.
+        let _ = pack
+            .stdin
+            .take()
+            .map(|mut input| std::io::Write::write_all(&mut input, format!("{commit}\n").as_bytes()));
+        let name = answered(pack.wait_with_output()?)?;
+        let name = String::from_utf8_lossy(&name).trim().to_string();
+        // Marks that something may be missing. Without a remote to get it from, git does not look at it.
+        std::fs::write(into.join(format!("pack-{name}.promisor")), "")
     }
 
     /// Whether `relative` was there before the run and somebody removed it from the clone meanwhile.
@@ -530,7 +562,10 @@ impl RepoCopy {
         // What differed before the run is not the script's, and an edit the clone has already is not news.
         edited.retain(|relative| {
             !large.contains(relative)
-                && self.differed.get(relative) != Some(&state_of(copy, relative))
+                && self
+                    .differed
+                    .get(relative)
+                    .is_none_or(|was| *was != state_of(copy, relative, COMPARED))
                 && !same(copy, clone, relative)
         });
         edited.retain(|relative| {
@@ -593,11 +628,22 @@ fn copy_all(from: &Path, to: &Path) -> std::io::Result<()> {
     Err(Error::other(why.lines().next().unwrap_or("cp failed").to_string()))
 }
 
-/// The content of the file or link `relative`, its kind and who may run it, as one digest. None for anything else.
-fn state_of(copy: &Root, relative: &Path) -> Option<Vec<u8>> {
-    let mode = copy.stat(relative)?.st_mode & 0o170111;
-    let mut state = mode.to_le_bytes().to_vec();
-    state.extend(copy.link(relative).or_else(|| copy.digest(relative, u64::MAX))?);
+/// The content of the file or link `relative`, its kind and who may run it, as one digest. A file of more than `most`
+/// bytes is not read: its size and time stand for its content. None for anything else.
+fn state_of(repo: &Root, relative: &Path, most: u64) -> Option<Vec<u8>> {
+    let stat = repo.stat(relative)?;
+    let mut state = (stat.st_mode & 0o170111).to_le_bytes().to_vec();
+    if stat.st_size as u64 > most {
+        // A folder has no content to stand for.
+        (stat.st_mode & 0o170000 == 0o100000).then_some(())?;
+        state.extend(
+            [stat.st_size, stat.st_mtime, stat.st_mtime_nsec as i64]
+                .map(i64::to_le_bytes)
+                .concat(),
+        );
+    } else {
+        state.extend(repo.link(relative).or_else(|| repo.digest(relative, most))?);
+    }
     Some(state)
 }
 
@@ -658,7 +704,8 @@ fn same(copy: &Root, clone: &Root, relative: &Path) -> bool {
         _ => return false,
     };
     // The sizes first: a file of another size is not read.
-    one.st_size == two.st_size && state_of(copy, relative).is_some_and(|state| state_of(clone, relative) == Some(state))
+    one.st_size == two.st_size
+        && state_of(copy, relative, COMPARED).is_some_and(|state| state_of(clone, relative, COMPARED) == Some(state))
 }
 
 #[cfg(test)]
