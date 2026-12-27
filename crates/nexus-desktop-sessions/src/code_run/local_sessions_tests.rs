@@ -241,6 +241,7 @@ fn start_args(agent: SessionAgent, project: &str) -> CreateArgs {
         name: None,
         owner: None,
         message_id: None,
+        turn_token: None,
     }
 }
 

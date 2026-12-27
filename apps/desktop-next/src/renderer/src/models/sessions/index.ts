@@ -4,7 +4,7 @@ export { cloudStart, dropStart, filesOfStart, keepStart, startFiles, type StartA
 export { byHere, leaves, leavingNow, UNSURE, useLeaving, windowThere } from './leavingStarts'
 export { arrivedAs, type Begun, isStart, startNow, useStart, viewOf } from './starts'
 export { useStopping } from './stopping'
-export { discardMessage, retryMessage, sendHeld, type SentUp, takeBack, unsentOf, useHeldBack, useHeldMessage, useMustWait, useOnItsWay } from './outbox'
+export { discardMessage, pausedHere, retryMessage, sendHeld, type SentUp, takeBack, unsentOf, useHeldBack, useHeldMessage, useMustWait, useOnItsWay, usePausedHere } from './outbox'
 export { addSection, arrangeBy, fileSessions, orderGroups, orderSessions, removeSection, renameSection, sectionOf, toggleFamily, toggleGroup, togglePinnedProject, toggleShowAll, useArrangement } from './arrangement'
 export { hasEnded } from './over'
 export { familyOf, hasMachine, isListed, isReadOnly, type Known, knownSession, readCloudProjects, readProjects, retryLists, useFamily, useHasMachine, useIsSideChat, useLists, useProject, useReadOnly, useServerOf, useSessionRow } from './lists'

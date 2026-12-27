@@ -8,7 +8,7 @@ import { scopedStore } from '../scope'
 import { unwait } from './cloudStarts'
 import { forgetSession, knownSession, readProjects, takeBeside, takeRow } from './lists'
 import { lastSeen, liveNow, settleLive } from './live'
-import { post, type SentUp } from './outbox'
+import { followSent, post, seeMustWait, type SentUp } from './outbox'
 import { picks } from './ranOn'
 import { goOn, heldByPerson, isNoted, saysHolder, stop } from './stopHold'
 import { isStopping, setStopping } from './stopping'
@@ -92,7 +92,7 @@ export const changeQueued = (session: string, message: string, change: QueueChan
   const own = change.kind === 'sendNow' && isNoted(session, message)
   if (own) heldByPerson(session, message, false)
   return inSession(session, 'changeQueuedMessage', { message, change }).then(
-    () => (change.kind === 'sendNow' && goOn(session, message), change.kind === 'cancel' && (unwait(session, message), dropWaited(session, message)), true),
+    () => (change.kind === 'sendNow' && (goOn(session, message), seeMustWait(session, message), void followSent(session, message)), change.kind === 'cancel' && (unwait(session, message), dropWaited(session, message)), true),
     (error: unknown) => (own && heldByPerson(session, message, true), quiet || failed("Couldn't change the queue")(error), false),
   )
 }

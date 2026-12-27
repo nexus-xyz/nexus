@@ -105,7 +105,7 @@ dependencies = [
  "futures-lite",
  "futures-util",
  "serde",
- "zbus 5.19.0",
+ "zbus 5.19.0+nexus.1",
 ]
 
 [[package]]
@@ -718,7 +718,7 @@ dependencies = [
  "enumflags2",
  "serde",
  "static_assertions",
- "zbus 5.19.0",
+ "zbus 5.19.0+nexus.1",
  "zbus-lockstep",
  "zbus-lockstep-macros",
  "zbus_names",
@@ -733,7 +733,7 @@ checksum = "2230e48787ed3eb4088996eab66a32ca20c0b67bbd4fd6cdfe79f04f1f04c9fc"
 dependencies = [
  "atspi-common",
  "serde",
- "zbus 5.19.0",
+ "zbus 5.19.0+nexus.1",
 ]
 
 [[package]]
@@ -2177,7 +2177,7 @@ version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ab8ecd87370524b461f8557c119c405552c396ed91fc0a8eec68679eab26f94a"
 dependencies = [
- "libloading 0.7.4",
+ "libloading 0.8.9",
 ]
 
 [[package]]
@@ -3189,7 +3189,7 @@ dependencies = [
  "log",
  "presser",
  "thiserror 2.0.21",
- "windows 0.62.2",
+ "windows 0.54.0",
 ]
 
 [[package]]
@@ -5261,7 +5261,7 @@ dependencies = [
  "objc2-io-kit",
  "thiserror 2.0.21",
  "windows 0.62.2",
- "zbus 5.19.0",
+ "zbus 5.19.0+nexus.1",
 ]
 
 [[package]]
@@ -6242,6 +6242,7 @@ dependencies = [
  "nexus-task",
  "nexus-workbench",
  "rusqlite",
+ "rustix",
  "security-framework",
  "serde",
  "serde_json",
@@ -9918,7 +9919,7 @@ dependencies = [
  "once_cell",
  "serde",
  "sha2",
- "zbus 5.19.0",
+ "zbus 5.19.0+nexus.1",
 ]
 
 [[package]]
@@ -10167,7 +10168,7 @@ version = "3.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32824fab5e16e6c4d86dc1ba84489390419a39f97699852b66480bb87d297ed8"
 dependencies = [
- "dirs 5.0.1",
+ "dirs 6.0.0",
 ]
 
 [[package]]
@@ -13417,9 +13418,7 @@ dependencies = [
 
 [[package]]
 name = "zbus"
-version = "5.19.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5db4be7c075cb421e4b7ee645541604239bd243ba7c357511f4ff3a74b555907"
+version = "5.19.0+nexus.1"
 dependencies = [
  "async-broadcast",
  "async-executor",
@@ -13511,7 +13510,7 @@ checksum = "74801d001b9e7729adb4f1825b67b398185fed424749aa3d8bacf70417137d9a"
 dependencies = [
  "keyring-core",
  "secret-service",
- "zbus 5.19.0",
+ "zbus 5.19.0+nexus.1",
 ]
 
 [[package]]
