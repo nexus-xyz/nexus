@@ -332,7 +332,12 @@ function next() {
     }
     // In one window: the others hear of it a moment later.
     if (typeof navigator !== 'undefined' && navigator.locks) void navigator.locks.request(`nexus.held.${id}`, { ifAvailable: true }, async (mine) => {
-      if (!mine) return void releasing.delete(id)
+      if (!mine) {
+        // Another window sends it, or it went out a moment ago and was held since: then it goes once the lock is free.
+        await new Promise((done) => setTimeout(done, 1_000))
+        releasing.delete(id)
+        return next()
+      }
       go()
       await new Promise((done) => setTimeout(done, 1_000))
     })
