@@ -39,8 +39,8 @@ Today's app opens on macOS 11 and 12, and this one does not. So it goes in two s
 
 Its files have a signature that says `next` and for which system. Today's app takes nothing else from that entry, and refuses such a file as an update of its own.
 
-1. `desktop-next-switch` is green for every system that is switched.
-2. The feed of the channel has a version of today's app with `readsNext`.
+1. The feed of the channel has a version of today's app with `readsNext`.
+2. `desktop-next-switch`, run by hand for that **channel**, is green for every system that is switched. It starts from the version in the feed.
 3. Release a version of this app with **place** `installed`. Its files are opened on each system. Nobody hears of it yet. Install it on a computer that has today's app and look.
 4. Run the workflow with **place** `installed`, **switch_to** that version, **systems** that take part, and without the dry run tick. It builds nothing, and writes `next` for these systems and for no other. It stops if the feed's version does not look at the system first.
 5. Do beta first, and stable as a run of its own on another day.
@@ -49,7 +49,7 @@ Its files have a signature that says `next` and for which system. Today's app ta
 
 **A newer version of this app** is offered to today's people only by step 4 with that version. Whoever has switched gets it by this app's own feed.
 
-**Stop it**: step 4 with **switch_to** `off`. Whoever has not switched stays on today's app, and whoever has keeps the new one. Today's app can be installed over it again and has everything as it was before the switch, since the new one never writes in its folders.
+**Stop it**: step 4 with **switch_to** `off`. Whoever has not switched stays on today's app, and whoever has keeps the new one. Today's app can be installed over it again, and its sessions, settings and sign-in are as they were. Two things are not: its start at login is off, and if a second copy of today's app was on the computer, so are the schedules that came over.
 
 **A slow connection.** Today's app gives a download ten minutes, about 2 Mbit/s for these files, and starts again from the beginning after 1, 2, 4 minutes and so on, at most an hour. It works on meanwhile. After three failures its settings offer a download by hand: the beta on this repository's releases page, where the switch puts the links, and stable on nexus.inc/download.
 
