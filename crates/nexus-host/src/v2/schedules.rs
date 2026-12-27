@@ -40,8 +40,14 @@ impl Client {
         let api = &self.server.api;
         if call.call == ops::ListSchedules::INFO.name {
             let Empty {} = args::<ops::ListSchedules>(call.args)?;
-            let schedules = now(self).await?;
-            return ok::<ops::ListSchedules>(&ListSchedulesAnswer { schedules });
+            let Seen {
+                schedules,
+                person_unknown,
+            } = now(self).await?;
+            return ok::<ops::ListSchedules>(&ListSchedulesAnswer {
+                schedules,
+                person_unknown,
+            });
         }
         if call.call == ops::GetSchedule::INFO.name {
             let GetScheduleArgs { schedule } = args::<ops::GetSchedule>(call.args)?;
@@ -78,20 +84,39 @@ impl Client {
     }
 }
 
-async fn now(client: &Client) -> Answer<Vec<Schedule>> {
+/// What an app sees now.
+struct Seen {
+    schedules: Vec<Schedule>,
+    /// This computer does not know yet whose its sign-in is, so that person's schedules are missing.
+    person_unknown: bool,
+}
+
+async fn now(client: &Client) -> Answer<Seen> {
     client.reachable()?;
-    read(client.workbench(), seen_schedules).await
+    read(client.workbench(), |workbench| {
+        // Before the schedules: a name that arrives between the two gives a list that is whole, and one more read.
+        let person_unknown = workbench.person_unknown();
+        let schedules = seen_schedules(workbench)?;
+        Ok(Seen {
+            schedules,
+            person_unknown,
+        })
+    })
+    .await
 }
 
 /// What an app that knows `told` misses, now that `now` is the case. None: nothing.
-fn misses(told: &[Schedule], now: &[Schedule]) -> Option<SchedulesChanged> {
-    let gone = told.iter().filter(|old| !now.iter().any(|new| new.id == old.id));
+fn misses(told: &Seen, now: &Seen) -> Option<SchedulesChanged> {
+    let (was, is) = (&told.schedules, &now.schedules);
+    let gone = was.iter().filter(|old| !is.iter().any(|new| new.id == old.id));
     let change = SchedulesChanged {
         reset: false,
-        schedules: now.iter().filter(|new| !told.contains(new)).cloned().collect(),
+        schedules: is.iter().filter(|new| !was.contains(new)).cloned().collect(),
         removed: gone.map(|old| old.id.clone()).collect(),
+        person_unknown: now.person_unknown,
     };
-    (change != SchedulesChanged::default()).then_some(change)
+    let says = !change.schedules.is_empty() || !change.removed.is_empty() || told.person_unknown != now.person_unknown;
+    says.then_some(change)
 }
 
 pub(super) async fn watch(
@@ -115,8 +140,9 @@ pub(super) async fn watch(
     pushes.answer(id, answer).await?;
     let all = SchedulesChanged {
         reset: true,
-        schedules: told.clone(),
+        schedules: told.schedules.clone(),
         removed: Vec::new(),
+        person_unknown: told.person_unknown,
     };
     pushes.send("schedulesChanged", &all).await?;
     let mut read_at = Instant::now();

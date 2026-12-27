@@ -132,6 +132,7 @@ maps the repository, and the [contributor guide](docs/guides/contributing.md) sa
 | Path | What it is |
 | --- | --- |
 | `apps/desktop` | Nexus Desktop. |
+| `apps/desktop-next` | The next Nexus Desktop, on Electron. Its [README](apps/desktop-next/README.md) says how to run it. |
 | `apps/cli` | The `nexus` CLI. See [The `nexus` CLI](#the-nexus-cli). |
 | `apps/mobile` | The phone app. See [The mobile app](#the-mobile-app). |
 | `packages/kit` | `@nexus/kit`, the TypeScript kit the phone app uses. |

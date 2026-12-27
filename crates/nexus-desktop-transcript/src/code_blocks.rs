@@ -70,6 +70,13 @@ pub enum Block {
     Notice(String),
     /// A watched command ended (a `Notice` of kind `watch`): drawn as its step, not as the sentence the agent got.
     Watched(Box<nexus_session_types::event::WatchNotice>),
+    /// An agent changed the app through an app action (a `Notice` of kind `appAction`): drawn as what it did, with the
+    /// titles of what it touched, not as the line with ids the agent got (`app_action_row.rs`). `undone`: a later row
+    /// says the change was undone.
+    AppAction {
+        notice: Box<nexus_session_types::event::AppActionNotice>,
+        undone: bool,
+    },
     /// The session runs on another plan account from this turn: the account's id (None: the agent's own login, or the
     /// account every cloud machine gets), and its email when the log says it. The window names it and draws it as a
     /// notice.

@@ -46,6 +46,12 @@ impl Client {
         ok::<ops::ListMcpServers>(&read(self.workbench(), move |_| own.list()).await?)
     }
 
+    pub(super) async fn start_fresh_store(&self, call: Call) -> Answer {
+        let own = self.servers_here(&call.call)?;
+        let Empty {} = args::<ops::StartFreshStore>(call.args)?;
+        ok::<ops::StartFreshStore>(&read(self.workbench(), move |_| own.start_fresh().map(|()| Empty {})).await?)
+    }
+
     pub(super) async fn change_mcp_server(&self, call: Call) -> Answer {
         let own = self.servers_here(&call.call)?;
         let change = args::<ops::ChangeMcpServer>(call.args)?.change;

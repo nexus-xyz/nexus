@@ -1,0 +1,148 @@
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { RefreshCw } from 'lucide-react'
+import { useState } from 'react'
+import { ConnectorActions } from '@/features/connector-actions'
+import { Loaded, Note, Row, Section } from '@/features/settings'
+import { useAccess } from '@/models/access'
+import { call } from '@/services/platform'
+import { Badge, Button, EmptyState, IconButton, Sheet } from '@/ui'
+import { ServiceMark } from '@/ui/ServiceMark'
+import type { Connection, Connector } from '@shared/rest/connections'
+import { works } from '@shared/rest/connectorConsent'
+import { inOrder, shelfOf, SHELVES, statusOf, tabOf } from './connectorWords'
+import { Account, DRAWER, KeyForm, useConnect } from './ConnectorAccounts'
+import { asked, ConnectorAsk, useRequests } from './ConnectorAsk'
+import { useConnectorFilters } from './ConnectorFilters'
+
+const TABS = ['all', 'connected', 'discover', 'preview'] as const
+
+export const useCatalog = () => useQuery({ queryKey: ['connections', 'catalog'], queryFn: () => call('connections.catalog') })
+export const useAccounts = () => useQuery({ queryKey: ['connections', 'mine'], queryFn: () => call('connections.list'), refetchOnWindowFocus: 'always' })
+
+/** Reads the connectors, their accounts and their rules again. */
+export function RefreshConnectors({ busy }: { busy: boolean }) {
+  const client = useQueryClient()
+  return <IconButton icon={RefreshCw} label="Refresh" busy={busy} disabled={busy} onClick={() => void client.invalidateQueries({ queryKey: ['connections'] })} />
+}
+
+export function Connections() {
+  const access = useAccess()
+  const catalog = useCatalog()
+  const accounts = useAccounts()
+  const filters = useConnectorFilters(TABS)
+  // Kept here, not in the row: a connector that gets an account moves to another shelf, and its drawer stays.
+  const [open, setOpen] = useState<Opened | null>(null)
+  const own = access.can('connections.manage_own')
+  return (
+    <>
+      {(catalog.isRefetchError || accounts.isRefetchError) && <Note tone="warning">Couldn&apos;t refresh, so this list may be out of date. Try Refresh again.</Note>}
+      <Loaded query={catalog} what="the connectors">
+        {(all) => (
+          <Loaded query={accounts} what="your accounts">
+            {(listed) => {
+              const mine = (id: string) => listed.filter((a) => a.connector === id && a.scope !== 'org')
+              const shared = (id: string) => listed.filter((a) => a.connector === id && a.scope === 'org')
+              const placed = inOrder(all.map((c) => ({ name: c.name, connector: c, accounts: listed.filter((a) => a.connector === c.id), shelf: shelfOf(c, mine(c.id), own, shared(c.id).length > 0) })).filter((one) => one.shelf))
+              if (!placed.length) return <EmptyState title="No connectors are available" description="Ask your administrator to make a connector available, then refresh this page." />
+              const seen = placed.map((one) => one.connector)
+              const places = new Set(placed.map((one) => tabOf(one.shelf!)))
+              const shelves = SHELVES.map((shelf) => ({ ...shelf, list: placed.filter((one) => one.shelf === shelf.id && filters.shows(one.connector, tabOf(shelf.id), seen, places)).map((one) => one.connector) })).filter((shelf) => shelf.list.length)
+              const first = shelves[0]?.list[0]
+              const shown = open && all.find((c) => c.id === open.id)
+              return [
+                <div key="filters">{filters.bar(seen, places, first && (() => setOpen({ id: first.id })), <RefreshConnectors busy={accounts.isFetching} />)}</div>,
+                shown && <Details key="details" typing={open.form} connector={shown} accounts={mine(shown.id)} shared={shared(shown.id)} own={own} close={() => setOpen(null)} />,
+                !shelves.length && <div key="nothing">{filters.nothing}</div>,
+                ...shelves.map((shelf) => (
+                  <Section
+                    key={shelf.id}
+                    title={shelf.title}
+                    hint={shelf.note}
+                    anchor={shelf.id}
+                  >
+                    {shelf.list.map((connector) => (
+                      <One key={connector.id} connector={connector} accounts={mine(connector.id)} shared={shared(connector.id)} own={own} open={setOpen} />
+                    ))}
+                  </Section>
+                )),
+              ]
+            }}
+          </Loaded>
+        )}
+      </Loaded>
+    </>
+  )
+}
+
+type Opened = { id: string; form?: boolean }
+
+const personalFor = (connector: Connector, own: boolean) => own && connector.connects.includes('user') && connector.offered && connector.usable === 'yes'
+
+function One({ connector, accounts, shared, own, open }: { connector: Connector; accounts: Connection[]; shared: Connection[]; own: boolean; open(what: Opened): void }) {
+  const access = useAccess()
+  const status = statusOf(connector, accounts, own)
+  const connect = useConnect(connector, 'user', () => open({ id: connector.id, form: true }))
+  const asks = connector.offered && connector.usable === 'no' && !access.can('policy.manage')
+  const requests = useRequests()
+  const held = asks ? requests.data?.find((one) => one.connector === connector.id && one.state === 'held') : undefined
+  const who = accounts.map((a) => a.label).join(', ') || (shared.length ? `${shared.map((a) => a.label).join(', ')}, shared by ${access.orgName}` : '')
+  return (
+    <div data-anchor={connector.id}>
+      <Row
+        label={connector.name}
+        lead={<ServiceMark id={connector.id} name={connector.name} />}
+        hint={
+          <>
+            {connector.purpose}
+            {who && <span className="block">{who}</span>}
+            {held && <span className="block">{asked(held, access.orgName, access.teams)}</span>}
+          </>
+        }
+        open={() => open({ id: connector.id })}
+      >
+        {connect.status}
+        {status && <Badge tone={status.tone}>{status.text}</Badge>}
+        {asks && <ConnectorAsk connector={connector} />}
+        {personalFor(connector, own) && accounts.length === 0 && (
+          <Button size="sm" disabled={connect.busy} onClick={() => connect.press()}>
+            {shared.length ? 'Connect your own' : 'Connect'}
+          </Button>
+        )}
+      </Row>
+    </div>
+  )
+}
+
+/** One connector, beside the list, which stays where it was. Escape closes it and leaves Settings open. */
+function Details({ typing = false, connector, accounts, shared, own, close }: { typing?: boolean; connector: Connector; accounts: Connection[]; shared: Connection[]; own: boolean; close(): void }) {
+  const access = useAccess()
+  const personal = personalFor(connector, own)
+  const [form, setForm] = useState(typing)
+  const connect = useConnect(connector, 'user', () => setForm(!form))
+  return (
+    <Sheet open onOpenChange={(open) => !open && close()} title={connector.name} description={connector.purpose || undefined} className={DRAWER}>
+      {!connector.offered && <Note>{connector.name} is in preview and not available here yet. Your accounts are saved but not used.</Note>}
+      {((own && accounts.length > 0) || shared.length > 0 || personal) && (
+        <Section title="Accounts" action={connect.status}>
+          {own && accounts.map((account) => <Account key={account.account} connector={connector} account={account} reconnect={personal ? connect.press : undefined} />)}
+          {shared.map((account) => (
+            <Row key={account.account} label={account.label} hint={accounts.length ? `Shared by ${access.orgName}` : `Shared by ${access.orgName}. Agents use it if you don't connect your own.`}>
+              {!works(account) && <Badge tone="warning">{account.status === 'suspended' ? 'Suspended' : 'Reconnect needed'}</Badge>}
+            </Row>
+          ))}
+          {personal && (
+            <Row label={accounts.length ? 'Another account' : 'Your own account'}>
+              <Button size="sm" disabled={connect.busy} aria-expanded={connector.oauth ? undefined : form} onClick={() => connect.press()}>
+                {accounts.length ? 'Add account' : 'Connect'}
+              </Button>
+            </Row>
+          )}
+          {form && personal && !connector.oauth && <KeyForm connector={connector} scope="user" done={() => setForm(false)} />}
+        </Section>
+      )}
+      <Section title="Actions">
+        <ConnectorActions connector={connector.id} />
+      </Section>
+    </Sheet>
+  )
+}

@@ -7,7 +7,8 @@ all-features = true
 
 [advisories]
 # Every RustSec advisory fails the check, unless it is listed in `ignore` with its reason. Never ignore a vulnerability.
-# Each entry below is an unmaintained crate with no known vulnerability. Remove an entry when its path drops the crate.
+# Each entry below is an unmaintained crate with no known vulnerability, except the dated RUSTSEC-2026-0724 entry at the
+# end. Remove an entry when its path drops the crate.
 version = 2
 yanked = "deny"
 ignore = [
@@ -26,6 +27,9 @@ ignore = [
     { id = "RUSTSEC-2026-0370", reason = "zvariant is unmaintained, merged into zbus 6, with no known vulnerability; zbus 5 still uses it" },
     { id = "RUSTSEC-2026-0371", reason = "zbus_names is unmaintained, merged into zbus 6, with no known vulnerability; zbus 5 still uses it" },
     { id = "RUSTSEC-2026-0372", reason = "zvariant_derive is unmaintained, merged into zbus 6, with no known vulnerability; zbus 5 still uses it" },
+    # The one deliberate exception to "Never ignore a vulnerability". Remove it by 2027-01-31.
+    # zbus 5 gets no fix, and these paths still use it on Linux: https://github.com/nexus-xyz/nexus/issues/3155
+    { id = "RUSTSEC-2026-0724", reason = "vulnerability: zbus < 6.9 stops reading D-Bus after an unknown header field (denial of service); a dated, temporary exception approved on 2026-12-27; remove it when the zbus 5 migration lands (nexus-xyz/nexus#3155)" },
 ]
 
 [licenses]

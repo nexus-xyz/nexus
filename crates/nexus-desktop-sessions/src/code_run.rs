@@ -4427,7 +4427,7 @@ pub mod tests {
     /// The schedule's runs, read from the store's file: only while no runner in this process holds the store.
     fn runs(data: &Path, scope: &str) -> usize {
         let store = Store::open(&data.join("workbench.sqlite3")).expect("the store opens");
-        store.schedules(scope).expect("schedules")[0].runs.len()
+        store.schedules(scope).expect("schedules")[0].1.runs.len()
     }
 
     /// The schedule's runs, asked of the runner, as Settings asks while this build owns the store. A second

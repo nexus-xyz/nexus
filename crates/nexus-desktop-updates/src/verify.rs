@@ -47,6 +47,45 @@ pub fn verify_signed_file(pubkey: &str, signature: &str, version: &str, file: &s
             .any(|field| field.strip_prefix("file:") == Some(file))
 }
 
+/// Whether `signature` is for `bytes` as the app after this one (`manifest::Next`): signed for this `version` and
+/// `file`, with the word `next:<target>`. Without the word, another signed file of ours could be put in that entry.
+pub fn verify_next(
+    bytes: &[u8],
+    signature: &str,
+    pubkey: &str,
+    version: &str,
+    file: &str,
+    target: &str,
+) -> Result<(), Failure> {
+    let signed = verify_signed_file(pubkey, signature, version, file, bytes)
+        && next_words(signature).is_some_and(|words| words.iter().any(|word| word == target));
+    if signed { Ok(()) } else { Err(failed()) }
+}
+
+/// Refuses a verified signature that says its file is only for `next`: any other entry is read by builds that do not
+/// check which system it needs.
+#[cfg(feature = "net")]
+pub(crate) fn verify_not_next(signature: &str) -> Result<(), Failure> {
+    if next_words(signature).is_some_and(|words| words.is_empty()) {
+        Ok(())
+    } else {
+        Err(failed())
+    }
+}
+
+/// The platforms a signature's trusted comment names with `next:`. The comment counts only once the signature is
+/// verified.
+fn next_words(signature: &str) -> Option<Vec<String>> {
+    let signature = Signature::decode(&decode(signature)?).ok()?;
+    let words = signature.trusted_comment().split('\t');
+    Some(
+        words
+            .filter_map(|field| field.strip_prefix("next:"))
+            .map(str::to_string)
+            .collect(),
+    )
+}
+
 /// The keys `pubkey` lists, one per line or separated by spaces (as `updater-keys.txt` lists them), or None when it
 /// lists none or any of them is invalid: a build with a broken key must say so, not quietly trust fewer keys.
 fn keys(pubkey: &str) -> Option<Vec<PublicKey>> {
