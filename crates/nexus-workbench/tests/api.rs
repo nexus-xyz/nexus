@@ -1993,6 +1993,9 @@ async fn a_session_works_while_the_setup_runs_and_hears_how_it_ended() {
         events
             .iter()
             .any(|e| e["event"]["kind"] == "notice" && e["event"].to_string().contains("Nexus is away"))
+            && events
+                .iter()
+                .any(|e| e["event"]["kind"] == "setup" && e["event"]["status"] == "failed")
     })
     .await;
     let after = rows().await.pop().unwrap_or_default();
@@ -2039,10 +2042,15 @@ async fn a_session_works_while_the_setup_runs_and_hears_how_it_ended() {
         (&json!("ready"), &json!(false)),
         "{view}"
     );
+    // The person sees it. From then on, the agent's next message takes it along.
+    wait_for(&api, &id, |events| {
+        events
+            .iter()
+            .any(|e| e["event"]["kind"] == "setup" && e["event"].to_string().contains("cut off"))
+    })
+    .await;
     let result = std::fs::read_to_string(s.machine.home.join(".nexus/setup-result")).unwrap_or_default();
     assert!(result.contains("cut off") && result.contains("yourself"), "{result}");
-    let events = call(&api, "wb_thread_events", json!({ "threadId": id, "afterSeq": 0 })).await;
-    assert!(events.to_string().contains("cut off"), "the person sees it: {events}");
     assert!(!prompts().contains("cut off"));
     // The agent hears it with the next message.
     call(
