@@ -139,10 +139,10 @@ const quiet = (program, ...words) => execFileSync(program, words, { encoding: 'u
 /** The Mac's app out of its disk image, pointed to this computer and signed as our made-up team. */
 function macApp(image, app) {
   const disk = join(tmpdir(), 'released')
-  quiet('hdiutil', 'attach', '-nobrowse', '-readonly', '-mountpoint', disk, image)
+  const [device] = /^\/dev\/\S+/m.exec(quiet('hdiutil', 'attach', '-nobrowse', '-readonly', '-mountpoint', disk, image))
   mkdirSync(dirname(app), { recursive: true })
   quiet('ditto', join(disk, 'Nexus.app'), app)
-  quiet('hdiutil', 'detach', '-force', disk)
+  quiet('scripts/release/detach.sh', device)
   redirect(join(app, 'Contents', 'MacOS', PROGRAM), key)
   // Its own signature ended with the change. The rights that only our team has would keep it from opening.
   quiet('codesign', '--force', '--sign', env.CSC_NAME ?? '-', app)

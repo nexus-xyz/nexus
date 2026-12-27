@@ -7,7 +7,10 @@ folder="$1"
 team="$(sed -nE 's/.*\(([A-Z0-9]{10})\)$/\1/p' <<< "$2")"
 [[ -n "$team" ]] || { echo "::error::The signing identity ends in no team id."; exit 1; }
 work="$(mktemp -d)"
-trap 'hdiutil detach -quiet "$work/dmg" 2> /dev/null || true; rm -rf "$work"' EXIT
+here="$(cd "$(dirname "$0")" && pwd)" disk=''
+# What the checks said stands, also when the image cannot be let go of. It then stays until the computer is gone.
+tidy() { if [[ -z "$disk" ]] || "$here/detach.sh" "$disk"; then rm -rf "$work" || true; fi; }
+trap tidy EXIT
 stop() { echo "::error::$1"; exit 1; }
 
 # <path> <what it is>
@@ -46,7 +49,8 @@ dmg=("$folder"/*.dmg) zip=("$folder"/*.zip)
 signed "${dmg[0]}" 'The disk image'
 xcrun stapler validate "${dmg[0]}"
 spctl --assess --type open --context context:primary-signature --verbose=2 "${dmg[0]}"
-hdiutil attach -quiet -nobrowse -readonly -mountpoint "$work/dmg" "${dmg[0]}"
+disk="$(hdiutil attach -nobrowse -readonly -mountpoint "$work/dmg" "${dmg[0]}" | awk '/^\/dev\// && !one { one = $1 } END { print one }')"
+[[ -n "$disk" ]] || stop "The disk image names no device."
 app "$work/dmg"/*.app
 ditto -x -k "${zip[0]}" "$work/zip"
 app "$work/zip"/*.app
