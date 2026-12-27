@@ -1,7 +1,7 @@
 import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from 'react'
 import { CornerDownRight, GripVertical, Pause, Pencil, X } from 'lucide-react'
 import type { QueuedMessage } from '@shared/nexus-kit/protocol/types'
-import { changeQueued, holdAgain, discardMessage, holdQueued, type Lost, sendHeld, settleLost, takeBack, useHeldBack, useHeldMessage, useLive, useLost, useMustWait, useSessionRow, useTheirs } from '@/models/sessions'
+import { changeQueued, holdAgain, discardMessage, holdQueued, type Lost, sendHeld, settleLost, takeBack, useHeldBack, useHeldMessage, useLive, useLost, useMustWait, usePausedHere, useSessionRow, useTheirs } from '@/models/sessions'
 import { cn } from '@/lib/cn'
 import { AnimatedList, Button, Icon, IconButton, TextBox, Tooltip } from '@/ui'
 import { giveFiles } from '@/features/composer'
@@ -28,7 +28,7 @@ export function Queue({ session, over: ended }: { session: string; over?: boolea
   const fixed = !!row?.customAgent
   const theirs = useTheirs(session)
   // Those the person paused themselves stay when they resume, so the line over the list does not count them.
-  const held = queue.filter((one) => one.held && !theirs(one)).length + lost.length
+  const held = queue.filter((one) => one.held && !theirs(one)).length + lost.length + usePausedHere(session).count
   const firstHeld = queue.findIndex((one) => one.held)
   if (queue.length === 0 && lost.length === 0 && back.length === 0) return null
   // A place in the queue starts at 1.
@@ -75,7 +75,7 @@ export function Queue({ session, over: ended }: { session: string; over?: boolea
         ))}
         {back.map((id) => (
           <li key={id} className={ROW}>
-            <HeldBack session={session} id={id} />
+            <HeldBack session={session} id={id} allWait={allWait} />
           </li>
         ))}
       </AnimatedList>
@@ -123,15 +123,17 @@ function Waited({ session, one, over }: { session: string; one: Lost; over?: boo
 }
 
 /** One that has not left this device, because the one before it has no answer yet. */
-function HeldBack({ session, id }: { session: string; id: string }) {
+function HeldBack({ session, id, allWait }: { session: string; id: string; allWait: boolean }) {
   const held = useHeldMessage(id)
   if (!held) return null
   const { one: { text, attachments, paused }, refused } = held
+  // With all of them paused, the line over them says it once.
+  const waits = !!paused && !allWait
   const edit = () => giveFiles(session, takeBack(id)?.files ?? [])
   return (
     <>
-      <Icon icon={paused ? Pause : CornerDownRight} size={14} className={cn('mx-px shrink-0', paused ? 'text-waiting' : 'text-faint')} />
-      <Words onEdit={edit} end={<span className="shrink-0 text-xs text-muted-foreground">{paused ? 'Paused' : refused ? "The message before it wasn't sent" : 'Waits for the message before it'}</span>}>
+      <Icon icon={waits ? Pause : CornerDownRight} size={14} className={cn('mx-px shrink-0', waits ? 'text-waiting' : 'text-faint')} />
+      <Words onEdit={edit} end={!(paused && allWait) && <span className="shrink-0 text-xs text-muted-foreground">{paused ? 'Paused' : refused ? "The message before it wasn't sent" : 'Waits for the message before it'}</span>}>
         {text || (attachments.length === 1 ? '1 file' : `${attachments.length} files`)}
       </Words>
       <Actions onEdit={edit} onSend={() => sendHeld(id)} onRemove={() => discardMessage(id)} />

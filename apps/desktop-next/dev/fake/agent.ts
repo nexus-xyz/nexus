@@ -68,6 +68,8 @@ export class Agent {
   writePage?: (id: string) => object
   /** The newest event it saw of each session. A page that reads older ones asks for no work. */
   readonly #newest = new Map<string, number>()
+  /** Each Stop that the engine answered: which session, and when. */
+  readonly stops: { session: string; at: number }[] = []
   readonly #calls = new Map<number, { call: string; args: Record<string, unknown> }>()
 
   constructor(
@@ -114,6 +116,7 @@ export class Agent {
     }
     const session = (asked.args.session as string | undefined) ?? ok.row?.id
     if (!session) return
+    if (asked.call === 'interruptSession') this.stops.push({ session, at: Date.now() })
     const turn = this.#turns.get(session)
     if (asked.call === 'createSession' || asked.call === 'sendSessionMessage') this.#active.add(session)
     else if (asked.call === 'interruptSession' && turn) turn.stopped = true

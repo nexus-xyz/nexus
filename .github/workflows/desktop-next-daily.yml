@@ -144,7 +144,7 @@ jobs:
           - { name: 'real engine, stops and crashes', run: 'npx tsx dev/core-stop.ts && npx tsx dev/core-crash.ts && npx tsx --tsconfig tsconfig.web.json dev/core-stop-race.ts 40' }
           - { name: 'real engine, sidebar and moves', run: 'npx tsx dev/core-shell.ts && npx tsx dev/core-move.ts' }
           - { name: 'real engine, long conversations', run: 'npx tsx dev/core-walk.ts && npx tsx dev/core-long.ts' }
-          - { name: 'real engine, no account and secrets', run: 'npm run none:check && npm run secrets:check && npm run sign-in:check && npx tsx dev/core-sandbox.ts && npx tsx dev/core-not-allowed.ts' }
+          - { name: 'real engine, no account and secrets', run: 'npm run none:check && npm run secrets:check && npm run sign-in:check && npx tsx dev/core-two-people.ts && npx tsx dev/core-sandbox.ts && npx tsx dev/core-not-allowed.ts' }
           - { name: 'real engine, pull request news', run: 'npx tsx dev/core-pulls.ts' }
           - { name: 'real engine, own agents', run: 'npx tsx dev/core-own-agents.ts' }
           - { name: 'real engine, sessions of the installed app', run: 'npx tsx --tsconfig tsconfig.node.json dev/core-carry.ts' }
@@ -259,7 +259,7 @@ jobs:
       fail-fast: false
       matrix:
         # Empty: the one that ships now. In step with `old` below.
-        commit: ['', 295f519d91eddc3c82aaaee69f3854089f566c3a, d9155b9f40d1cf6c4d480e1d6a22679a11094680, a05dca41a52c8da1651e544cb7477b7623286055, 1d0a077fb7bfc8b563fd6fd8a362629cb99b7757]
+        commit: ['', 23e98f01100eda32c3f6bcee7194146b0115803b, 295f519d91eddc3c82aaaee69f3854089f566c3a, d9155b9f40d1cf6c4d480e1d6a22679a11094680, a05dca41a52c8da1651e544cb7477b7623286055, 1d0a077fb7bfc8b563fd6fd8a362629cb99b7757]
     uses: ./.github/workflows/desktop-next-engine.yml
     with:
       commit: ${{ matrix.commit }}
@@ -276,7 +276,7 @@ jobs:
           - { system: mac-arm64, runner: macos-latest }
           - { system: windows-x64, runner: windows-latest }
         system: [linux-x64, mac-arm64, windows-x64]
-        old: [295f519d91eddc3c82aaaee69f3854089f566c3a, d9155b9f40d1cf6c4d480e1d6a22679a11094680, a05dca41a52c8da1651e544cb7477b7623286055, 1d0a077fb7bfc8b563fd6fd8a362629cb99b7757]
+        old: [23e98f01100eda32c3f6bcee7194146b0115803b, 295f519d91eddc3c82aaaee69f3854089f566c3a, d9155b9f40d1cf6c4d480e1d6a22679a11094680, a05dca41a52c8da1651e544cb7477b7623286055, 1d0a077fb7bfc8b563fd6fd8a362629cb99b7757]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     env:
@@ -307,7 +307,7 @@ jobs:
           echo "OLD_HOST=engines/$OLD/nexus-host$exe" >> "$GITHUB_ENV"
           echo "NEXUS_HOST_BINARY=engines/$NEW/nexus-host$exe" >> "$GITHUB_ENV"
       - run: npm run upgrade:check
-      # The installed app of that time has its sessions in the layout before the one of now.
+      # The installed app of those times has its sessions in an older layout: 2, and 1.
       - name: Its sessions, as those of the installed app
-        if: matrix.system == 'linux-x64' && matrix.old == '295f519d91eddc3c82aaaee69f3854089f566c3a'
+        if: matrix.system == 'linux-x64' && (matrix.old == '23e98f01100eda32c3f6bcee7194146b0115803b' || matrix.old == '295f519d91eddc3c82aaaee69f3854089f566c3a')
         run: NEXUS_FAKE_SERVE="$PWD/engines/${{ steps.engine.outputs.commit }}/serve" npx tsx --tsconfig tsconfig.node.json dev/core-carry.ts

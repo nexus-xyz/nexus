@@ -75,6 +75,8 @@ export interface Fake {
   agent(base: string): Promise<Agent>
   /** Gateway switches the core protocol on, in the world of a base address that has it off. */
   switchOn(base: string): Promise<void>
+  /** The world of a base address, to change in the middle of a check. */
+  world(base: string): Promise<World>
   /** Every path of Gateway that was asked for since the last look, also the core protocol's. */
   asked(): string[]
   close(): Promise<void>
@@ -230,6 +232,7 @@ export async function startFake({ port = 0, pace, page }: Options = {}): Promise
     at: (world, name = Math.random().toString(36).slice(2, 8)) => `${origin}/w/${world}@${name}`,
     agent: async (base) => (await instance(decodeURIComponent(base.split('/w/')[1]!))).core.local.agent,
     switchOn: async (base) => void ((await instance(decodeURIComponent(base.split('/w/')[1]!))).world.coreOff = false),
+    world: async (base) => (await instance(decodeURIComponent(base.split('/w/')[1]!))).world,
     asked: () => heard.splice(0),
     async close() {
       for (const made of instances.values()) await made.then(({ stop }) => stop(), () => {})

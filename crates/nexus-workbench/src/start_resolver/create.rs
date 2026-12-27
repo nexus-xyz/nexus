@@ -159,6 +159,7 @@ impl Api {
                     fast: None,
                     owner: None,
                     message_id: None,
+                    turn_token: None,
                     via: via.as_str().into(),
                     provider,
                     text: intent.text,
