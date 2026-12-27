@@ -80,6 +80,11 @@ windows-sys = { version = "0.61", features = ["Wdk_System_SystemServices", "Win3
 # src/path_notices.rs's and src/signals.rs's tests run against a fake Gateway on a local port.
 tokio = { version = "=1.53.3", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 
+# src/dbus_tests.rs plays the D-Bus session bus on a socket.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+rustix = { version = "=1.1.6", features = ["net"] }
+tempfile = "=3.27.0"
+
 [lints.rust]
 # Denied, not forbidden: src/policy.rs's macOS reader calls CFPreferences (two FFI calls), src/local_acp/acl.rs reads
 # macOS's file access lists, and src/dpapi.rs calls DPAPI on Windows; allowed in those modules alone.

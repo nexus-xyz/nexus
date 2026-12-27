@@ -86,6 +86,8 @@ export interface DesktopApi {
   'app.desktop.ready': { params: void; result: OpenRequest[] }
   /** How many files of this window hold unsaved text, and whether this computer keeps it. */
   'app.desktop.unsaved': { params: { count: number; kept: boolean }; result: void }
+  /** After `app.desktop.stopping`: this window's messages are with the engine, or wait for the person. */
+  'app.desktop.held': { params: void; result: void }
   /** The session on this window's screen: no notification tells of it while the person looks at it. */
   'app.desktop.showing': { params: { session: string | null }; result: void }
   /** While the person presses a new global shortcut, the old one must not fire. */
@@ -114,4 +116,6 @@ export interface DesktopApi {
 export interface DesktopEvents {
   'app.desktop.changed': DesktopState
   'app.desktop.open': OpenRequest
+  /** The app quits and stops this computer's agents. The page answers with `app.desktop.held`. */
+  'app.desktop.stopping': void
 }

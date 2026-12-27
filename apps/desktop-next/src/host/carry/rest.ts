@@ -151,9 +151,51 @@ export function bringSchedules(way: Beside, off = false): number {
       }
       way.keep('schedule', key, row.id as string)
     }
+    nameSchedules(way)
   })
   if (off) turnOff(way)
   return came
+}
+
+/**
+ * The person of each schedule that came: whom the other store names, else the engine's own rule for a store that names
+ * nobody (`FILL` in crates/nexus-workbench/src/store/schedule_person.rs; rest.test.ts holds the two against each other).
+ * One without a person is everyone's in its organization, so this looks again at each start. Where the table is not
+ * there yet, the engine makes it and names them by itself.
+ */
+export function nameSchedules({ db, has }: Beside) {
+  if (!db.prepare("select 1 from main.sqlite_master where name = 'schedule_people'").get()) return
+  const came = "main.electron_carried c join main.schedules s on s.id = c.here"
+  if (has('schedule_people', 'schedule_id', 'person', 'sign_in')) {
+    db.exec(
+      `insert into main.schedule_people (schedule_id, person, sign_in)
+         select s.id, p.person, p.sign_in from ${came} join old.schedule_people p on p.schedule_id = s.id where c.kind = 'schedule'
+         on conflict (schedule_id) do update set person = excluded.person, sign_in = excluded.sign_in
+         where schedule_people.person is null and excluded.person is not null`,
+    )
+    return
+  }
+  if (!has('sign_in_people', 'identity', 'person') || !has('threads', 'owner_identity')) return
+  // A store of layout 1 names no session's person either: ./copy.ts named those that came.
+  const made = has('session_people', 'thread_id', 'person')
+    ? 'old.session_people made on made.thread_id = t.id'
+    : "main.electron_carried k on k.kind = 'session' and k.id = t.id left join main.session_people made on made.thread_id = k.here"
+  db.exec(
+    `insert or ignore into main.schedule_people (schedule_id, person)
+       select s.id, one.person from ${came} join (
+         select scope, min(person) as person from (
+           select t.scope, made.person from old.threads t left join ${made} where made.person is not null
+           union all
+           select t.scope, coalesce(ran.person, '') from old.threads t left join ${made} left join old.sign_in_people ran on ran.identity = t.owner_identity
+             where t.owner_identity is not null or made.person is null
+           union all
+           select saved.scope, coalesce(kept.person, '') from old.schedules saved
+             left join old.sign_in_people kept on kept.identity = case when json_valid(saved.body) then json_extract(saved.body, '$.keptBy') end
+         )
+         where scope not in ('', '|') group by scope having min(person) <> '' and min(person) = max(person)
+       ) one on one.scope = s.scope
+       where c.kind = 'schedule'`,
+  )
 }
 
 function turnOff({ db, from }: Beside) {
