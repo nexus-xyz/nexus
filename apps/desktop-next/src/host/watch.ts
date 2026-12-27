@@ -8,6 +8,7 @@ import { interrupt, keepThenStop } from '@shared/stop'
 import type { HostToMain } from '@shared/ipc'
 import { type CoreServer, heldTransport } from './core'
 import { log } from './log'
+import { countAtWork, lookAt, stopAll } from './atWork'
 
 // The sessions as main needs them while every window is closed. One connection to each server, beside the windows' own:
 // a window that is open or not then makes no difference to a notification.
@@ -94,12 +95,20 @@ export class NewsWatch {
     for (const { client } of this.#sources.values()) client.reconnect()
   }
 
+  /** How many agents of this computer work now, without those that another one started. Null: the engine doesn't say. 0 without an engine. */
+  async atWork(): Promise<number | null> {
+    const source = this.#sources.get('local')
+    return source ? countAtWork(lookAt(source.client)).catch(() => null) : 0
+  }
+
   /** Stops the agents that work on this computer. Their sessions stay. */
   async stopAgents(): Promise<void> {
     const source = this.#sources.get('local')
     if (!source) return
-    const busy = source.sessions.rows.filter((row) => row.busy)
-    await Promise.all(busy.map(({ id }) => this.#stop('local', source.client, id)))
+    const ask = lookAt(source.client)
+    const look = () => ask().catch(() => source.sessions.rows)
+    const { sessions, sent, left } = await stopAll(look, (id) => this.#stop('local', source.client, id))
+    log(left ? 'warn' : 'info', `quit: ${sessions} sessions stopped with ${sent} stops, ${left} still at work`)
   }
 
   stopSession(session: string) {

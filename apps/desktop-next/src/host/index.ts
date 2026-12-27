@@ -220,6 +220,8 @@ process.parentPort.on('message', ({ data, ports: [port] }) => {
       return port && attach(message.windowId, port)
     case 'woke':
       return void ready.then(({ news }) => news.woke())
+    case 'at-work':
+      return void ready.then(({ news }) => news.atWork()).catch(() => null).then((count) => toMain({ kind: 'at-work', count }))
     case 'stop-agents':
       return void ready.then(({ news }) => news.stopAgents()).finally(() => toMain({ kind: 'agents-stopped' }))
     case 'tool-answer':

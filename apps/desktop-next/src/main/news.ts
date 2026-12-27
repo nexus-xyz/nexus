@@ -25,6 +25,18 @@ export const localAtWork = (all: readonly SessionNews[] = news.sessions) => all.
 export const holdsAwake = (all: readonly SessionNews[], keepAwake: boolean, own: Record<string, 'always' | 'never'>) =>
   all.some(({ id, server, busy, child, waiting }) => server === 'local' && (own[id] === 'always' ? busy || waiting > 0 : own[id] !== 'never' && keepAwake && busy && !child))
 
+let counted: ((count: number | null) => void) | undefined
+export const atWorkSaid = (count: number | null) => counted?.(count)
+/** How many of this computer's agents work now, asked of the engine: the news is a moment behind. `sure`: it answered in time. If not, the count is what the news last said. */
+export async function countAtWork(): Promise<{ count: number; sure: boolean }> {
+  const count = await new Promise<number | null>((resolve) => {
+    counted = resolve
+    setTimeout(resolve, 2_500, null)
+    tell({ kind: 'at-work' })
+  })
+  return { count: count ?? localAtWork().length, sure: count !== null }
+}
+
 let stopping: (() => void) | undefined
 export const agentsStopped = () => stopping?.()
 /** Ends when this computer's agents stopped, or after some seconds. */
