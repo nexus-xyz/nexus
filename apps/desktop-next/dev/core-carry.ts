@@ -243,6 +243,32 @@ const steps: Record<string, () => Promise<void>> = {
     assert.equal((await find()).length, 1)
     await mine.end()
   },
+  'a schedule keeps its person, and nobody else sees it': async () => {
+    const theirs = await installed()
+    const { project } = await theirs.call('addProject', { folder: bakery('schedules'), picked: true })
+    await theirs.call('addSchedule', { project: project.id, prompt: 'Count the bread', title: 'Every day', when: { kind: 'weekly', days: [1], minute: 540 } })
+    await theirs.end()
+    change('select 1')
+    // An engine from before layout 3 names nobody.
+    if (!ask(other, "select 1 from sqlite_master where name = 'schedule_people'").length) return
+    const [made] = ask<{ person: string | null; sign_in: string | null }>(other, 'select person, sign_in from schedule_people')
+    assert.ok(made?.person ?? made?.sign_in, 'the other engine did not say whose it is')
+    const titles = async () => {
+      const mine = await ours(undefined, undefined, undefined, true)
+      const { schedules } = await mine.call('listSchedules', {})
+      await mine.end()
+      return schedules.map(({ title }) => title)
+    }
+    assert.deepEqual(await titles(), ['Every day'])
+    rmSync(dataDir(), { recursive: true, force: true })
+    change("update schedule_people set person = 'u_ana', sign_in = null")
+    assert.deepEqual(await titles(), [])
+    // Not lost: it shows to its person.
+    const db = new DatabaseSync(join(dataDir(), 'workbench.sqlite3'))
+    assert.equal(db.prepare("update schedule_people set person = ?, sign_in = ? where person = 'u_ana'").run(made!.person, made!.sign_in).changes, 1)
+    db.close()
+    assert.deepEqual(await titles(), ['Every day'])
+  },
   'thousands of sessions: the start waits for the newest only, and a stop halfway goes on': async () => {
     const theirs = await installed()
     const { project } = await theirs.call('addProject', { folder: bakery('big'), picked: true })

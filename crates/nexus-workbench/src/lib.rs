@@ -1511,8 +1511,8 @@ struct LiveState {
     /// the agent said); None once a call goes through or the turn ends. A turn that fails meanwhile stopped at the
     /// limit.
     refused: Option<Option<i64>>,
-    /// The passing provider fault the turn about to end failed on (`Out::Busy`); taken when it ends.
-    busy: Option<provider_retry::Busy>,
+    /// What the turn about to end failed on (`provider_retry::Faults`).
+    faults: provider_retry::Faults,
     /// The turns run again after a passing provider fault since the person's last turn (`provider_retry`).
     busy_retries: usize,
     /// The run's bypasses of the Nexus browser, and the outside browser tools already noted ([`browser_routing`]).
@@ -6845,7 +6845,7 @@ impl Workbench {
                 login: Default::default(),
                 grant: Some(orchestra::Grant::new()),
                 refused: None,
-                busy: None,
+                faults: Default::default(),
                 busy_retries: 0,
                 browser: Default::default(),
                 resend: resume_recovery::Resend::keep(agent, resumed || fork.is_some(), sent, seq, turn.clone()),
@@ -8363,7 +8363,9 @@ impl Workbench {
             }
             Out::TurnQueued(queued) => self.reserve_turn(thread_id, live, queued)?,
             Out::NoticeInjected { text } => self.notice_injected(thread_id, live, &text),
-            Out::Busy(busy) => live.state().busy = Some(busy),
+            Out::NoticeWithdrawn { text } => self.notice_withdrawn(thread_id, live, &text),
+            Out::Busy(busy) => live.state().faults.busy = Some(busy),
+            Out::AuthFailed => live.state().faults.auth_failed = true,
             Out::OwnTurnStarted => self.begin_own_turn(thread_id, live)?,
             Out::OwnTurnResult {
                 duration_ms,
@@ -8394,6 +8396,8 @@ impl Workbench {
                 interrupted,
                 context_window,
             } => {
+                // Taken first, so a result that ends no turn leaves none for the next.
+                let auth_failed = std::mem::take(&mut live.state().faults.auth_failed);
                 // A result can complete an automatic turn whose stream never opened one.
                 self.open_automatic_turn(thread_id, live, steered_notices::TurnCause::Own)?;
                 let turn_order = live.turn_order();
@@ -8414,6 +8418,7 @@ impl Workbench {
                 let interrupted = interrupted
                     || (automatic && (self.message_refusal(thread_id).is_some() || self.tripped(thread_id)));
                 let mut cleared_halt = false;
+                let runs_late = live.protocol().can_run_unreserved_steer();
                 let (
                     turn,
                     interrupted,
@@ -8451,6 +8456,9 @@ impl Workbench {
                         state.interrupt_after_release = None;
                     }
                     state.settling_turn = true;
+                    if turn.stopped_by_person && !runs_late {
+                        state.steered_notices.turn_stopped(&turn.id, Instant::now());
+                    }
                     let interrupted = interrupted || turn.stopping;
                     if interrupted && state.stop.is_some() {
                         state.cut_short = true;
@@ -8562,7 +8570,7 @@ impl Workbench {
                 // times, and says so in one line (`provider_retry`). Not after a Stop, or at the plan's limit.
                 let busy_retry = {
                     let mut state = live.state();
-                    let busy = state.busy.take();
+                    let busy = state.faults.busy.take();
                     if turn.person {
                         state.busy_retries = 0;
                     }
@@ -8633,6 +8641,9 @@ impl Workbench {
                     // input (`bot_turns`).
                     let hint = if status == TurnStatus::Interrupted && live.state().stop == Some(StopReason::Quit) {
                         TurnHint::Cut
+                    } else if status == TurnStatus::Error && auth_failed {
+                        // Gateway tells the bot's owner its sign-in is lost (`bot_turns::AGENT_AUTH`).
+                        TurnHint::AuthFailed
                     } else {
                         TurnHint::None
                     };

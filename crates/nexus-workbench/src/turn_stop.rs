@@ -45,6 +45,9 @@ impl Workbench {
         let Some(turn) = turn else {
             return Ok(true);
         };
+        if matches!(source, InterruptSource::Person) {
+            self.withdraw_notices(thread_id, &live);
+        }
         if !held {
             source.interrupt(self, thread_id, &live, &turn);
         }
