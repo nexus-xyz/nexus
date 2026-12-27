@@ -499,7 +499,10 @@ const steps: Record<string, () => Promise<void>> = {
     // The engine goes on by itself only where it knows that it is the same person.
     keys = true
     for (const more of [[], ['next', 'after that', 'mine']]) {
-      await signIn(ada())
+      // New ones: the engine remembers whose each sign-in is.
+      const key = `made-up-key-${newIdempotencyKey()}`
+      tokens.set(key, 'bakery')
+      await signIn(ada(one, key))
       const work = await atWork(60)
       const queue = async () => (await live(work.session)).queue ?? []
       if (more.length) {
@@ -508,6 +511,8 @@ const steps: Record<string, () => Promise<void>> = {
         await call('changeQueuedMessage', { session: work.session, message: (await queue())[2]!.turn, change: { kind: 'hold', held: true } })
       } else await call('changeQueuedMessage', { session: work.session, message: await queued(work.session), change: { kind: 'cancel' } })
       await restart()
+      // It ended meanwhile. Else the engine signs itself in with it, and goes on.
+      tokens.delete(key)
       const before = got(CONTINUE)
       try {
         await signIn(anew())
