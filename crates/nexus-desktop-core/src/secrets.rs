@@ -439,6 +439,11 @@ pub fn marker(token: &str) -> String {
     format!("desktop:{:016x}", hasher.finish())
 }
 
+/// The fingerprint that the session engine knows a sign-in by, in its store too. Never the token.
+pub fn sign_in(token: &str) -> String {
+    nexus_workbench::session_choice::sign_in_identity(token)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

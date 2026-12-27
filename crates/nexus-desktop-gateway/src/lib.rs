@@ -1590,6 +1590,15 @@ impl Gateway {
     /// A fingerprint of the signed-in credential (`nexus_desktop_core::secrets::marker`): tells two sign-ins apart,
     /// reveals nothing usable. `None` while signed out or when a pinned execution side was revoked.
     pub fn marker(&self) -> Option<String> {
+        self.of_the_key(nexus_desktop_core::secrets::marker)
+    }
+
+    /// The fingerprint that the session engine knows the credential by, as [`Self::marker`].
+    pub fn signed_in_as(&self) -> Option<String> {
+        self.of_the_key(nexus_desktop_core::secrets::sign_in)
+    }
+
+    fn of_the_key(&self, fingerprint: impl FnOnce(&str) -> String) -> Option<String> {
         let client = self.inner.client.lock().expect("client lock");
         if self
             .side
@@ -1598,11 +1607,7 @@ impl Gateway {
         {
             return None;
         }
-        client
-            .options()
-            .api_key
-            .as_deref()
-            .map(nexus_desktop_core::secrets::marker)
+        client.options().api_key.as_deref().map(fingerprint)
     }
 
     fn frozen_session_artifacts(&self) -> FrozenSessionArtifacts {

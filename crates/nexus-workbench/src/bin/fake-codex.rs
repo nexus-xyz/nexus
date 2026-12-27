@@ -10,6 +10,7 @@
 //! - `queue-probe`: completes tools until interrupted and reads steering input at the next tool boundary.
 //! - `crash`: exits with code 3 at once.
 //! - `model`: says the model it runs (`-c model=…`).
+//! - `whichlogin`: says the login it started on (`FAKE_LOGIN`).
 //! - `subagent`: spawns a sub-agent as Codex 0.164.0 reports one (`subAgentActivity`); its own thread answers. After
 //!   the turn's last call it reports a call's tokens of its own and ends, before the turn does.
 //!
@@ -53,12 +54,14 @@
 //! as older Codex releases do. It remembers how many turns each thread had in `$FAKE_CODEX_DIR/<thread id>`, so
 //! `thread/resume` can be checked.
 
-use std::io::{BufRead, Write};
+use std::io::Write;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+#[path = "fake/input.rs"]
+mod input;
 #[path = "fake/mcp.rs"]
 mod mcp;
 
@@ -219,17 +222,7 @@ fn main() {
     let late = std::env::var_os("FAKE_CODEX_LATE_TURN").is_some();
     let memory = std::env::var("FAKE_CODEX_DIR").ok().map(std::path::PathBuf::from);
 
-    let (tx, rx) = mpsc::channel::<Value>();
-    std::thread::spawn(move || {
-        for line in std::io::stdin().lock().lines() {
-            let Ok(line) = line else { break };
-            if let Ok(value) = serde_json::from_str::<Value>(&line)
-                && tx.send(value).is_err()
-            {
-                break;
-            }
-        }
-    });
+    let rx = input::lines();
 
     let mut thread = String::new();
     let mut count: u64 = 0;
@@ -536,6 +529,10 @@ fn main() {
                 let mut reply = format!("Message {count} of this thread.");
                 if text.contains("model") {
                     reply.push_str(&format!(" Running {model}."));
+                }
+                if text.contains("whichlogin") {
+                    let login = std::env::var("FAKE_LOGIN").unwrap_or_default();
+                    reply.push_str(&format!(" Signed in as {login}."));
                 }
                 let mut interrupted = false;
                 if let Some(steer) = carried_steer.take() {

@@ -103,9 +103,9 @@ pub(crate) struct Machine {
 }
 
 impl Machine {
-    /// Connects to a started browser and follows its pages. `profile` goes when the browser does.
+    /// Follows the pages of a started browser. `profile` goes when the browser does.
     pub(crate) async fn start(launched: Launched, profile: Option<tempfile::TempDir>) -> Result<Machine, String> {
-        let devtools = Devtools::connect(&launched.url).await?;
+        let devtools = launched.devtools;
         let state = Arc::new(Mutex::new(State::default()));
         let mut events = devtools.events();
         let followed = state.clone();

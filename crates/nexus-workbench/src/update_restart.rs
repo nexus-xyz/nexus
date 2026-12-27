@@ -83,7 +83,7 @@ impl Workbench {
                 continue;
             }
             if !confirmed.iter().any(|session| {
-                session.id == *id && session.scope == live.scope && session.identity == live.recovery_identity
+                session.id == *id && session.scope == live.scope.scope() && session.identity == live.recovery_identity
             }) {
                 return Err("More agents started working. Review the running agents before restarting.".into());
             }
@@ -96,7 +96,7 @@ impl Workbench {
     fn update_session(&self, id: &str, live: &Live) -> Result<Session> {
         Ok(Session {
             id: id.to_string(),
-            scope: live.scope.clone(),
+            scope: live.scope.scope().to_owned(),
             identity: live.recovery_identity.clone(),
             last_user: self.reader().last_seqs(id, 0)?.user.unwrap_or(0),
             last_turn_end: self.reader().last_seqs(id, 0)?.turn_end.unwrap_or(0),
@@ -108,11 +108,11 @@ impl Workbench {
         if self.inner.host.update_recovery_identity().as_deref() != Some(session.identity.as_str()) {
             return Err("The signed-in account changed. Switch back before continuing this agent.".into());
         }
-        if !self.in_scope(&session.scope) {
+        if !self.in_org(&session.scope) {
             return Err("Switch to this session's organization before continuing it.".into());
         }
         let record = self.record(&session.id)?;
-        if record.scope != session.scope {
+        if record.scope.scope() != session.scope || !self.in_scope(&record.scope) {
             return Err("This session belongs to another organization.".into());
         }
         if record.summary.dormant() {

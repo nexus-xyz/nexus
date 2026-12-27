@@ -204,7 +204,9 @@ impl Workbench {
         // Retain the registry lock across the cut: old process A cannot be substituted for new B.
         let lives = self.inner.live.lock().unwrap_or_else(|p| p.into_inner());
         let live = lives.get(thread_id);
-        if live.is_some_and(|live| live.scope != record.scope || (!account_free && live.identity != identity)) {
+        if live.is_some_and(|live| {
+            live.scope.scope() != record.scope.scope() || (!account_free && live.identity != identity)
+        }) {
             return Err("The running session belongs to another sign-in.".into());
         }
         let mut events = store.stream_events_after(thread_id, after_seq)?;

@@ -74,7 +74,7 @@ fn insert_builtin(fixture: &SessionFixture, id: &str, name: Option<&str>, update
             summary,
             native_id: id.into(),
             native_started: false,
-            scope: fixture.bound.host.scope(),
+            scope: fixture.bound.host.scope().into(),
             fork_from: None,
             seed: None,
             automatic_title: false,

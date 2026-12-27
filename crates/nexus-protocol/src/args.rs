@@ -157,11 +157,16 @@ pub struct ListSessionsArgs {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct ListSessionsAnswer {
     pub rows: Vec<SessionRow>,
     /// The cursor of the next page. Absent on the last page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next: Option<String>,
+    /// The server has a sign-in and does not know yet whose it is, so sessions of that person can be missing. Only from a
+    /// server with the `sessionsByPerson` feature.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub person_unknown: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

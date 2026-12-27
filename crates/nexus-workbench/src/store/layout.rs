@@ -25,11 +25,15 @@ pub(crate) struct Step {
     /// that has the file open already goes on, and one from before layout 1 never looks: such a step must also make
     /// their writes fail.
     pub min_writer: i64,
+    /// The step only adds something of its own, such as a new table, so it can be undone without a copy. The file gets
+    /// none for it. If it fails, for example on a full disk, the store works on without it, and the next open tries again:
+    /// whoever reads what it adds must do without.
+    pub only_adds: bool,
     pub run: fn(&Connection) -> rusqlite::Result<()>,
 }
 
 /// The changes since layout 1, oldest first: the first one makes layout 2. Released steps never change or move.
-pub(crate) const STEPS: &[Step] = &[];
+pub(crate) const STEPS: &[Step] = &[super::person::STEP];
 
 const FIRST: i64 = 1;
 /// The copies kept beside the file.
@@ -73,8 +77,14 @@ fn refused(error: impl std::fmt::Display) -> OpenError {
     ))
 }
 
-fn newest(steps: &[Step]) -> i64 {
+const fn newest(steps: &[Step]) -> i64 {
     FIRST + steps.len() as i64
+}
+
+/// The steps that a file at layout `now` has not had.
+fn missing(steps: &[Step], now: i64) -> &[Step] {
+    let had = usize::try_from(now.max(FIRST) - FIRST).unwrap_or_default();
+    steps.get(had..).unwrap_or_default()
 }
 
 fn layout(db: &Connection) -> Result<i64> {
@@ -106,10 +116,12 @@ pub(crate) fn admit(db: &Connection, steps: &[Step]) -> Result<()> {
 
 /// Before the set-up: refuses a file from a newer app, and copies one that a step will change. The lock it returns
 /// holds back every other app that would update the same file; keep it until [`finish`] is done. A file at `steps`'
-/// layout costs one read of its header. `file` is None for a store in memory.
+/// layout, or one whose missing steps only add, costs one read of its header. `file` is None for a store in memory.
 pub(crate) fn prepare(db: &Connection, file: Option<&Path>, steps: &[Step]) -> Result<Option<File>> {
     admit(db, steps)?;
-    let Some(file) = file.filter(|_| layout(db).is_ok_and(|now| now < newest(steps))) else {
+    // Steps that only add need neither: each one's transaction lets it run once.
+    let light = |now| now >= FIRST && missing(steps, now).iter().all(|step| step.only_adds);
+    let Some(file) = file.filter(|_| layout(db).is_ok_and(|now| !light(now))) else {
         return Ok(None);
     };
     let path = beside(file, ".update-lock");
@@ -122,7 +134,7 @@ pub(crate) fn prepare(db: &Connection, file: Option<&Path>, steps: &[Step]) -> R
     }
     // Another app may have updated the file while this one waited.
     admit(db, steps)?;
-    let changes = layout(db)?.max(FIRST) < newest(steps);
+    let changes = missing(steps, layout(db)?).iter().any(|step| !step.only_adds);
     let holds_something: bool = db
         .query_row("select exists (select 1 from sqlite_master)", [], |row| row.get(0))
         .map_err(sql)?;
@@ -132,38 +144,49 @@ pub(crate) fn prepare(db: &Connection, file: Option<&Path>, steps: &[Step]) -> R
     Ok(Some(lock))
 }
 
-/// After the set-up: runs the steps this file has not had. One that fails leaves the file at the step before it.
+/// After the set-up: runs the steps this file has not had. One that fails leaves the file at the step before it, and
+/// the store does not open, unless the step only adds.
 pub(crate) fn finish(db: &Connection, steps: &[Step]) -> Result<()> {
     if layout(db)? >= newest(steps) {
         return Ok(());
     }
     let first = Step {
         min_writer: FIRST,
+        only_adds: false,
         run: |_| Ok(()),
     };
     for (step, makes) in std::iter::once(&first).chain(steps).zip(FIRST..) {
-        let tx = Transaction::new_unchecked(db, TransactionBehavior::Immediate).map_err(refused)?;
-        // Read in the transaction: the file may have moved on, and its number never goes down.
-        if layout(&tx)? >= makes {
-            continue;
+        match take(db, step, makes) {
+            Err(error) if step.only_adds => {
+                eprintln!("nexus-workbench: layout {makes} of the sessions' file waits for the next start: {error}");
+                return Ok(());
+            }
+            taken => taken.map_err(refused)?,
         }
-        (step.run)(&tx)
-            .and_then(|()| {
-                tx.execute_batch(&format!(
-                    "create table if not exists store_layout (
-                       id integer primary key check (id = 1),
-                       min_writer integer not null
-                     );
-                     insert into store_layout (id, min_writer) values (1, {})
-                       on conflict (id) do update set min_writer = max(min_writer, excluded.min_writer);
-                     pragma user_version = {makes};",
-                    step.min_writer
-                ))
-            })
-            .and_then(|()| tx.commit())
-            .map_err(refused)?;
     }
     Ok(())
+}
+
+/// Runs `step`, which makes layout `makes`, unless the file has it.
+fn take(db: &Connection, step: &Step, makes: i64) -> rusqlite::Result<()> {
+    let tx = Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
+    // Read in the transaction: the file may have moved on, and its number never goes down.
+    let now: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if now >= makes {
+        return Ok(());
+    }
+    (step.run)(&tx)?;
+    tx.execute_batch(&format!(
+        "create table if not exists store_layout (
+           id integer primary key check (id = 1),
+           min_writer integer not null
+         );
+         insert into store_layout (id, min_writer) values (1, {})
+           on conflict (id) do update set min_writer = max(min_writer, excluded.min_writer);
+         pragma user_version = {makes};",
+        step.min_writer
+    ))?;
+    tx.commit()
 }
 
 /// Copies the whole file, what its write-ahead log holds included, to `<file>.before-layout-<n>-<ms>`, then removes

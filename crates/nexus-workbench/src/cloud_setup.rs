@@ -8,8 +8,8 @@
 //! Where it stands lives here, on the machine: `idle`, `cloning` (git's stage and percent), `setup`, `ready` (its
 //! project) or `failed` (why). The apps read it (`wb_cloud_setup`) and wait for it instead of cloning, so a closed app
 //! or a dropped connection never stops it. A failure waits for the person's Try again (`wb_cloud_setup_retry`), which
-//! runs it again with a new token. A failed setup script (an exit other than 0, the time limit, git config it
-//! planted) fails it too, with why; its clone stays, and Try again runs only the script. An app's own clone of the
+//! runs it again with a new token. A failed setup script (an exit other than 0, the time limit, a git folder
+//! that cannot be made clean) fails it too, with why; its clone stays, and Try again runs only the script. An app's own clone of the
 //! same repository (`wb_project_clone`, an older app) waits
 //! for it too and answers its project, so the repository is never cloned twice.
 //!
@@ -181,7 +181,8 @@ pub struct View {
     pub percent: Option<u8>,
     pub project: Option<Project>,
     pub reason: Option<String>,
-    /// Why the last `.agents/resume` failed or timed out, for the status line. None when it passed or none ran. It never
+    /// Why the last `.agents/resume` failed, timed out or did not run, for the status line. None when it passed or the
+    /// repository has none. It never
     /// changes `state`: a failed resume does not block the machine.
     pub resume: Option<String>,
     /// The project's other repositories that are not on the machine, and why.
@@ -228,6 +229,9 @@ struct Saved {
     /// again runs only that.
     #[serde(default)]
     cloned: bool,
+    /// Whether the setup's own user may still have the clones: its run was cut off, or they could not be taken back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    handed_over: bool,
     /// The folders of the other repositories, each saved before its clone starts.
     #[serde(default)]
     siblings: Vec<PathBuf>,
@@ -261,11 +265,15 @@ struct Inner {
     path: Option<PathBuf>,
     /// The clone at `path` is done: what runs now is the setup script.
     cloned: bool,
+    /// A setup run may have left the clones with its own user ([`crate::setup_user`]).
+    handed_over: bool,
     file: Option<PathBuf>,
     token: Option<Arc<dyn TokenSource>>,
     /// The environment for `.agents/resume`, set by the host.
     resume_env: Option<ResumeEnv>,
-    /// Why the last `.agents/resume` failed.
+    /// Why `.agents/resume` never runs here, set by the host.
+    resume_off: Option<&'static str>,
+    /// Why the last `.agents/resume` failed, or why it did not run.
     resume: Option<String>,
     /// A `.agents/resume` runs now: a second trigger waits for it instead of running beside it.
     resuming: bool,
@@ -296,7 +304,22 @@ struct Inner {
     end: Option<behind::End>,
     /// The clones' history, which waits until the script no longer works in them.
     history: Option<clone::HistoryAfterSetup>,
+    /// The setup is over, but a process of its user may live: the state on disk stays `setup`, so the person's sign-ins
+    /// wait.
+    held: bool,
 }
+
+/// Whether a process of the setup's user may live.
+fn script_lives() -> bool {
+    #[cfg(target_os = "linux")]
+    // Never in the unit tests: another test may run a script as the setup's user meanwhile.
+    return !cfg!(test) && crate::setup_user::lives();
+    #[cfg(not(target_os = "linux"))]
+    false
+}
+
+/// How often the host tries to end what is left of a setup that is over.
+const LET_GO: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The machine's setup: one per host. Cloned, it is the same.
 #[derive(Clone, Default)]
@@ -384,10 +407,12 @@ impl Setup {
                 report_reason,
                 path,
                 cloned,
+                handed_over,
                 ..
             }) if state == "failed" => {
                 inner.path = path;
                 inner.cloned = cloned;
+                inner.handed_over = handed_over;
                 inner.failure_report = report_reason.map(|reason| FailureReport { reason, output: None });
                 inner.phase = Some(Phase::Failed {
                     reason: reason.unwrap_or_else(|| "The setup failed.".into()),
@@ -398,7 +423,14 @@ impl Setup {
                 state,
                 path: Some(path),
                 ..
-            }) if state == "setup" && path.join(".git").is_dir() => Some(Start::SetupAt(path)),
+            }) if state == "setup" && clone::is_folder(&path) => {
+                // The run was cut off: whatever is in the folder, it is looked at before anything runs there.
+                // Try again comes back to it too, when it cannot be taken back.
+                inner.path = Some(path.clone());
+                inner.cloned = true;
+                inner.handed_over = true;
+                Some(Start::SetupAt(path))
+            }
             Some(Saved {
                 state,
                 path: Some(path),
@@ -494,6 +526,30 @@ impl Setup {
             .collect()
     }
 
+    /// The primary's folder `dest` and every other repository's, as they were saved: also one without a git folder.
+    fn all_folders(&self, dest: &Path) -> Vec<PathBuf> {
+        std::iter::once(dest.to_path_buf())
+            .chain(self.inner().sibling_paths.iter().cloned())
+            .collect()
+    }
+
+    fn handed_over(&self) -> bool {
+        self.inner().handed_over
+    }
+
+    /// A setup run ended, or its clones were taken back: whether its own user still has some of `clones`. Saved with
+    /// the state that follows.
+    fn look_who_has(&self, clones: &[PathBuf]) {
+        #[cfg(target_os = "linux")]
+        let handed_over = clones.iter().any(|clone| crate::setup_user::is_handed_over(clone));
+        #[cfg(not(target_os = "linux"))]
+        let handed_over = {
+            let _ = clones;
+            false
+        };
+        self.inner().handed_over = handed_over;
+    }
+
     /// The other repositories left out, and why.
     pub fn left_out(&self) -> Vec<LeftOut> {
         self.inner().left_out.clone()
@@ -527,6 +583,11 @@ impl Setup {
         self.inner().resume_env = Some(env);
     }
 
+    /// `.agents/resume` never runs on this machine. A repository that has one says `why` in the status line.
+    pub fn never_resume(&self, why: &'static str) {
+        self.inner().resume_off = Some(why);
+    }
+
     /// Sets where the project's secrets come from: the setup script and `.agents/resume` ask it each time they run.
     pub fn set_project_env(&self, source: Arc<dyn project_env::Source>) {
         self.inner().project_env = Some(source);
@@ -545,10 +606,14 @@ impl Setup {
     /// Takes the hook folder and environment when setup is ready, the host supplies an environment, and no hook runs.
     pub(crate) fn take_resume(&self) -> Option<(PathBuf, Vec<(String, String)>)> {
         let mut inner = self.inner();
-        if inner.resuming || inner.behind.is_some() || !matches!(inner.phase, Some(Phase::Ready { .. })) {
+        if inner.resuming || inner.held || inner.behind.is_some() || !matches!(inner.phase, Some(Phase::Ready { .. })) {
             return None;
         }
         let path = inner.path.clone()?;
+        if let Some(why) = inner.resume_off {
+            inner.resume = clone::has_agents_resume(&path).then(|| why.to_string());
+            return None;
+        }
         let env = inner.resume_env.clone()?();
         let env = env?;
         inner.resuming = true;
@@ -610,8 +675,11 @@ impl Setup {
             return None;
         }
         inner.failure_report = None;
+        inner.held = false;
         let start = match inner.path.clone() {
-            Some(path) if inner.cloned && path.join(".git").is_dir() => {
+            Some(path)
+                if inner.cloned && (path.join(".git").is_dir() || inner.handed_over && clone::is_folder(&path)) =>
+            {
                 inner.phase = Some(Phase::Setup);
                 Start::SetupAt(path)
             }
@@ -638,6 +706,7 @@ impl Setup {
         let mut inner = self.inner();
         inner.path = Some(path.to_path_buf());
         inner.cloned = false;
+        inner.handed_over = false;
         save(&inner, "cloning");
     }
 
@@ -645,6 +714,15 @@ impl Setup {
         let mut inner = self.inner();
         inner.path = Some(path.to_path_buf());
         inner.cloned = true;
+        inner.handed_over = true;
+        // Only what is there: one that was left out has a saved folder and no clone.
+        let mut there: Vec<PathBuf> = Vec::new();
+        for folder in std::mem::take(&mut inner.sibling_paths) {
+            if folder != path && clone::is_folder(&folder) && !there.contains(&folder) {
+                there.push(folder);
+            }
+        }
+        inner.sibling_paths = there;
         inner.phase = Some(Phase::Setup);
         inner.start.begin(StepKind::Setup, now_ms());
         save(&inner, "setup");
@@ -685,7 +763,49 @@ impl Setup {
     }
 
     pub fn fail(&self, reason: String) {
+        let held = script_lives();
+        self.fail_held(reason, held);
+        if held {
+            self.end_the_rest();
+        }
+    }
+
+    /// Ends what is left of a setup that is over, however long that takes.
+    fn end_the_rest(&self) {
+        #[cfg(target_os = "linux")]
+        {
+            let setup = self.clone();
+            std::thread::spawn(move || {
+                while !setup.let_go(&crate::setup_user::end_once_and_open) {
+                    std::thread::sleep(LET_GO);
+                }
+            });
+        }
+    }
+
+    /// Whether nothing is held any more. `end` tries to end what is left; a setup that began again ends it itself.
+    fn let_go(&self, end: &dyn Fn() -> bool) -> bool {
+        // Locked meanwhile, so no setup begins again while `end` runs.
         let mut inner = self.inner();
+        if inner.held && !end() {
+            return false;
+        }
+        if inner.held {
+            inner.held = false;
+            let state = match inner.phase {
+                Some(Phase::Failed { .. }) => "failed",
+                Some(Phase::Ready { .. }) => "ready",
+                _ => "withdrawn",
+            };
+            save(&inner, state);
+        }
+        true
+    }
+
+    /// [`Setup::fail`], while a process of the setup may live when `held`.
+    fn fail_held(&self, reason: String, held: bool) {
+        let mut inner = self.inner();
+        inner.held = held;
         eprintln!("nexus-workbench: the machine's setup failed: {reason}");
         if inner.failure_report.is_none() {
             inner.failure_report = Some(FailureReport {
@@ -850,7 +970,12 @@ fn save(inner: &Inner, state: &str) {
     };
     let saved = Saved {
         repo: repo.clone(),
-        state: behind::saved_as(inner, state).into(),
+        state: if inner.held {
+            "setup"
+        } else {
+            behind::saved_as(inner, state)
+        }
+        .into(),
         path: inner.path.clone(),
         project_id: match &inner.phase {
             Some(Phase::Ready { project_id }) => Some(project_id.clone()),
@@ -862,6 +987,7 @@ fn save(inner: &Inner, state: &str) {
         },
         report_reason: inner.failure_report.as_ref().map(|report| report.reason.clone()),
         cloned: inner.cloned,
+        handed_over: inner.handed_over,
         siblings: inner.sibling_paths.clone(),
         left_out: inner.left_out.clone(),
         cloned_by: inner.cloned_by.clone(),
@@ -1068,8 +1194,20 @@ fn run_with(
     let Steps { warm, fetch, agents } = *steps;
     let checkout = setup.checkout();
     let parent = setup.parent();
+    let mut again = false;
     let dest = match start {
-        Start::SetupAt(dest) => dest,
+        Start::SetupAt(dest) => {
+            again = setup.handed_over();
+            if again {
+                let clones = setup.all_folders(&dest);
+                let taken = clone::take_back_after_cut_setup(&clones, home, path)?;
+                setup.look_who_has(&clones);
+                if let clone::TakenBack::SetAside(why) = taken {
+                    return Err(why);
+                }
+            }
+            dest
+        }
         Start::CutOff(dest) => {
             clone::setup_cut_off(&dest, home);
             return Err(behind::CUT_OFF.into());
@@ -1121,8 +1259,12 @@ fn run_with(
     setup.setting_up(&dest);
     // Written for each run: a script an earlier run left never runs in place of this one.
     let (script, name) = script_to_run(setup.script());
-    install_script(&dest, &script)?;
-    agents(&dest, &setup.sibling_folders(), name)?;
+    let ran = install_script(&dest, &script).and_then(|()| agents(&dest, &setup.sibling_folders(), name));
+    setup.look_who_has(&setup.all_folders(&dest));
+    if again {
+        clone::log_began_again(home);
+    }
+    ran?;
     Ok(dest)
 }
 
@@ -1300,7 +1442,8 @@ mod tests {
     fn the_projects_secrets_reach_the_setup_and_never_its_log() {
         let home = dir("setup-secrets");
         let repo = home.join("web");
-        std::fs::create_dir_all(repo.join(".git")).unwrap_or_else(|e| panic!("{e}"));
+        std::fs::create_dir_all(&repo).unwrap_or_else(|e| panic!("{e}"));
+        git_in(&repo, &["init", "--quiet"]);
         install_script(
             &repo,
             "#!/bin/sh\nprintf '%s' \"$NPM_TOKEN\" > web/seen\necho \"token is $NPM_TOKEN\"\nexit 1\n",
@@ -1464,7 +1607,8 @@ mod tests {
     fn a_saved_copy_with_no_saved_script_runs_the_nexus_default_once_and_never_its_agents_setup() {
         let home = dir("warm-setup");
         let copy = home.join("web");
-        std::fs::create_dir_all(copy.join(".git")).unwrap_or_else(|e| panic!("{e}"));
+        std::fs::create_dir_all(&copy).unwrap_or_else(|e| panic!("{e}"));
+        git_in(&copy, &["init", "--quiet"]);
         agents_setup(&copy, "#!/bin/sh\necho x >> ran\n");
         // A Rust repository: the default runs `cargo fetch` in it, here a stand-in that says where it ran.
         std::fs::write(copy.join("Cargo.toml"), "").unwrap_or_else(|e| panic!("{e}"));
@@ -1586,7 +1730,8 @@ mod tests {
     fn a_failed_setup_script_fails_the_run_and_try_again_runs_only_it() {
         let home = dir("setup-fails");
         let copy = home.join("web");
-        std::fs::create_dir_all(copy.join(".git")).unwrap_or_else(|e| panic!("{e}"));
+        std::fs::create_dir_all(&copy).unwrap_or_else(|e| panic!("{e}"));
+        git_in(&copy, &["init", "--quiet"]);
         let auth = GithubAuth::new("ghs_secret123").unwrap_or_else(|| panic!("plain"));
         let path = std::env::var("PATH").unwrap_or_default();
         let file = home.join(".nexus/host/setup.json");
@@ -2324,6 +2469,87 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
+    /// The preparation script reads the state on disk and gives the person's sign-ins to a machine whose setup failed.
+    #[test]
+    fn a_failed_setup_whose_processes_live_on_is_not_over_on_disk() {
+        let home = dir("held");
+        let file = home.join(".nexus/host/setup.json");
+        let state = || {
+            let text = std::fs::read_to_string(&file).unwrap_or_default();
+            serde_json::from_str::<serde_json::Value>(&text).unwrap_or_default()["state"].clone()
+        };
+        let clone = home.join("web");
+        std::fs::create_dir_all(clone.join(".git")).unwrap_or_else(|e| panic!("{e}"));
+        let setup = Setup::default();
+        setup.claim("acme/web", file.clone(), Arc::new(NoToken), &home);
+        setup.setting_up(&clone);
+        setup.fail_held("its processes could not be stopped".into(), true);
+        assert!(setup.failure().is_some(), "the person sees that it failed");
+        assert_eq!(state(), "setup");
+        assert!(!setup.let_go(&|| false));
+        assert_eq!(state(), "setup");
+        assert!(setup.let_go(&|| true));
+        assert_eq!(state(), "failed");
+
+        // Try again meanwhile: the new run ends what is left, and nothing else ends the new run's.
+        setup.fail_held("again".into(), true);
+        assert_eq!(setup.restart(), Some(Start::SetupAt(clone.clone())));
+        assert!(setup.let_go(&|| panic!("ended the new run")));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// A run that did not end left its clones with the setup's own user. A restarted host and Try again go back to them
+    /// as they are, also without a git folder, and the other repositories with them. After a run that ended, nothing of
+    /// that is left.
+    #[test]
+    fn the_saved_state_says_whether_a_run_left_its_clones_with_the_setup_user() {
+        let home = dir("handed-over");
+        let file = home.join(".nexus/host/setup.json");
+        let (web, api) = (home.join("web"), home.join("api"));
+        for folder in [&web, &api] {
+            std::fs::create_dir_all(folder).unwrap_or_else(|e| panic!("{e}"));
+        }
+        let claimed = || {
+            let setup = Setup::default();
+            let start = setup.claim("acme/web", file.clone(), Arc::new(NoToken), &home);
+            (setup, start)
+        };
+        let (first, _) = claimed();
+        // Two with one folder, and one that was left out.
+        for folder in [&api, &api, &home.join("left-out")] {
+            first.sibling_at(folder);
+        }
+        first.setting_up(&web);
+
+        // The host stopped in the middle.
+        let (cut, start) = claimed();
+        assert_eq!(start, Some(Start::SetupAt(web.clone())));
+        assert!(cut.handed_over());
+        assert_eq!(cut.all_folders(&web), [web.clone(), api.clone()]);
+        assert_eq!(cut.sibling_folders(), Vec::<PathBuf>::new());
+
+        // They could not be taken back: that stays known, over a restart too.
+        cut.fail("could not be taken back".into());
+        let (failed, start) = claimed();
+        assert_eq!(start, None);
+        assert_eq!(failed.restart(), Some(Start::SetupAt(web.clone())));
+        assert!(failed.handed_over());
+
+        // A run that ended, well or not: the clones are the host's.
+        std::fs::create_dir_all(web.join(".git")).unwrap_or_else(|e| panic!("{e}"));
+        failed.look_who_has(&failed.all_folders(&web));
+        failed.fail("The project's setup script failed".into());
+        let (ended, _) = claimed();
+        assert_eq!(ended.restart(), Some(Start::SetupAt(web.clone())));
+        assert!(!ended.handed_over());
+
+        // The clones were moved aside: the next run clones.
+        std::fs::remove_dir_all(&web).unwrap_or_else(|e| panic!("{e}"));
+        ended.fail("moved".into());
+        assert_eq!(ended.restart(), Some(Start::Clone));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
     /// The start's steps follow the setup, outlive the host that began them, and end with the session.
     #[test]
     fn the_starts_steps_follow_the_setup_across_a_replaced_host() {
@@ -2490,6 +2716,25 @@ mod tests {
         assert!(!resume(&running, &other, limit));
         let _ = std::fs::remove_dir_all(&home);
         let _ = std::fs::remove_dir_all(&other);
+    }
+
+    /// On a machine that never runs it, the hook stays off with every credential in, and only a repository that has one
+    /// is told why.
+    #[cfg(unix)]
+    #[test]
+    fn a_machine_that_never_resumes_says_why() {
+        let home = dir("resume-never");
+        let env = vec![("PATH".to_string(), std::env::var("PATH").unwrap_or_default())];
+        let (setup, repo) = ready_with(&home, Some(env));
+        setup.never_resume("not here");
+        let limit = std::time::Duration::from_secs(10);
+        assert!(!resume(&setup, &home, limit));
+        assert_eq!(setup.view(|_| None).resume, None, "the repository has no hook");
+        resume_script(&repo, "#!/bin/sh\ntouch ran\n");
+        assert!(!resume(&setup, &home, limit));
+        assert!(!repo.join("ran").exists());
+        assert_eq!(setup.view(|_| None).resume.as_deref(), Some("not here"));
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[cfg(unix)]

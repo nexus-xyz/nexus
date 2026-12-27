@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use crate::event::{ThreadStatus, TurnStatus, WbEvent};
 use crate::store::ThreadRecord;
-use crate::{Emit, StopReason, Workbench, now_ms, process, short_id};
+use crate::{Emit, StopReason, Workbench, next_login_line, now_ms, process, short_id};
 
 /// Why a linked session's message or a result did not reach a halted session, or a halted linked session did not
 /// start: what `start` answers, and what a parent's tool call then reports. The person stopped or interrupted it.
@@ -202,6 +202,7 @@ impl Workbench {
     /// Stops the session's agent, or ends it as stopped while its worktree is still being made: its setup script stops,
     /// and its setup task finds it ended and sends nothing (U3). With no row, only its agent.
     fn stop_one(&self, id: &str, record: Option<&ThreadRecord>) {
+        next_login_line::hold(self, id);
         if let Some(live) = self.live(id) {
             self.stop_live(&live, StopReason::Stop, None);
             return;

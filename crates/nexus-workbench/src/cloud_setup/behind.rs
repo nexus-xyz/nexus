@@ -16,7 +16,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use super::changes::fenced;
-use super::{Changes, Inner, Phase, Setup, save};
+use super::{Changes, Inner, Phase, Setup, save, script_lives};
 use crate::clone;
 use crate::cloud_start::StepKind;
 use crate::event::{SetupStatus, WbEvent};
@@ -117,9 +117,26 @@ impl Setup {
 
     /// The setup that ran behind the sessions ended. Answers how, and the sessions to tell. With none, the first
     /// session tells it ([`Setup::end`]).
+    /// While a process of the script may live, the person's sign-ins still wait.
     pub(crate) fn ended_behind(&self, failure: Option<String>, output: String) -> Option<(End, Vec<String>)> {
+        let held = failure.is_some() && script_lives();
+        let ended = self.ended_behind_held(failure, output, held);
+        if held && ended.is_some() {
+            self.end_the_rest();
+        }
+        ended
+    }
+
+    /// [`Setup::ended_behind`], while a process of the script may live when `held`.
+    pub(super) fn ended_behind_held(
+        &self,
+        failure: Option<String>,
+        output: String,
+        held: bool,
+    ) -> Option<(End, Vec<String>)> {
         let mut inner = self.inner();
         let behind = inner.behind.take()?;
+        inner.held = held;
         let again = inner
             .path
             .as_deref()
@@ -183,7 +200,7 @@ impl End {
                 ),
                 // The reason holds the script's last line.
                 None => format!(
-                    "The project's setup failed. What it made before that is in the folder. Install what the task needs \
+                    "The project's setup failed. What it made before that may be in the folder only in part. Install what the task needs \
                      yourself.\n{}",
                     fenced(&format!("{why}\n\nThe end of its output:\n{}", self.output.trim_end()))
                 ),

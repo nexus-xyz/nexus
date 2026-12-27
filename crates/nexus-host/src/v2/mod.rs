@@ -234,6 +234,9 @@ fn server_hello(server: &Server, limits: Limits) -> ServerHello {
     if server.local.as_ref().is_some_and(|host| host.pull_watch().is_some()) {
         features.push(Feature::PullRequestWatch);
     }
+    if server.api.workbench().sessions_by_person() {
+        features.push(Feature::SessionsByPerson);
+    }
     let shares = server.api.workbench().shares_commands();
     if server.shells.is_some() || shares {
         features.extend([Feature::Terminals, Feature::TerminalList]);

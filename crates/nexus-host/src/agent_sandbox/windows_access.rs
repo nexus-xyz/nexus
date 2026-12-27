@@ -69,7 +69,15 @@ pub fn close_folders(plan: &Plan) -> io::Result<()> {
 pub(super) fn close_folders_with(plan: &Plan, icacls: &Path) -> io::Result<()> {
     use WindowsAccess::*;
 
-    let dirs = plan
+    // A file's folder comes first, so nobody puts another file in its place. A closed folder already refuses that, and
+    // its own entries reach what is in it.
+    let held: std::collections::BTreeSet<&Path> = plan
+        .files
+        .iter()
+        .filter_map(|file| file.parent())
+        .filter(|dir| !plan.closed.iter().any(|closed| closed == dir))
+        .collect();
+    let paths = plan
         .closed
         .iter()
         .map(|dir| (dir, &[Closed, Owner][..]))
@@ -78,19 +86,27 @@ pub(super) fn close_folders_with(plan: &Plan, icacls: &Path) -> io::Result<()> {
             plan.read_only
                 .iter()
                 .map(|dir| (dir, &[DenyChanges, ReadExecute, Owner][..])),
+        )
+        .map(|(dir, entries)| (dir.as_path(), entries, true))
+        .chain(held.into_iter().map(|dir| (dir, &[HeldFolder, OwnerHere][..], true)))
+        .chain(
+            plan.files
+                .iter()
+                .map(|file| (file.as_path(), &[ClosedFile, OwnerHere][..], false)),
         );
-    for (dir, entries) in dirs {
+    for (dir, entries, folder) in paths {
         let with_folder = |error: io::Error| {
             sandbox_start_error(&format!(
-                "Nexus cannot set sandbox access for {}. {error}. Check the folder's permissions and try again.",
+                "Nexus cannot set sandbox access for {}. {error}. Check its permissions and try again.",
                 dir.display(),
             ))
         };
         match dir.metadata() {
-            Ok(metadata) if metadata.is_dir() => {}
+            Ok(metadata) if metadata.is_dir() == folder => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
             Err(error) => return Err(with_folder(error)),
-            _ => return Err(with_folder(io::Error::other("The path must be a folder"))),
+            _ if folder => return Err(with_folder(io::Error::other("The path must be a folder"))),
+            _ => return Err(with_folder(io::Error::other("The path must be a file"))),
         }
         let dacl = folder_dacl(dir, icacls).map_err(with_folder)?;
         for &entry in entries {

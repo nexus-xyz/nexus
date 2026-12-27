@@ -5,7 +5,9 @@ use std::sync::Arc;
 
 use nexus_desktop_core::secrets::Vault;
 use nexus_protocol::envelope::Call;
-use nexus_protocol::hello::Limits;
+use nexus_protocol::hello::{Feature, Limits};
+use nexus_protocol::ops;
+use nexus_workbench::core_test::Facts;
 use nexus_workbench::mcp_servers::Handed;
 use nexus_workbench::session_choice::sign_in_identity;
 use serde_json::{Value, json};
@@ -258,4 +260,95 @@ async fn an_engine_with_no_store_says_that_it_keeps_nothing() {
     let answer = app.answer(kept_sign_in("nxc_first")).await.expect("signed in");
     assert!(answer.contains_key("storeError"), "{answer:?}");
     assert!(server.local.as_ref().expect("the service").client().is_some());
+}
+
+/// Two people of one organization on one computer: a connection that stays open shows each their own sessions, and says
+/// so while it does not know who is there.
+#[tokio::test(start_paused = true)]
+async fn each_person_sees_their_own_sessions() {
+    let server = Arc::new(local_service(true));
+    let features = super::server_hello(&server, Limits::default()).features;
+    assert!(features.contains(&Feature::SessionsByPerson));
+    let workbench = server.api.workbench().clone();
+    let app = Arc::new(client(&server, Peer::Local));
+    let ask = async |name: &str, args: Value| {
+        let call = serde_json::from_value(json!({"id": 1, "call": name, "args": args})).expect("a call");
+        let changes = ops::find(name).expect("in the table").info.changes_state;
+        let answer = if changes {
+            app.command(call).await
+        } else {
+            app.answer(call).await
+        };
+        answer
+            .map(|answer| json!(answer))
+            .map_err(|error| error.code.to_string())
+    };
+    // The ids, and whether the host says that it does not know whose they are.
+    let list = async || {
+        let answer = ask("listSessions", json!({})).await.expect("a list");
+        let ids: Vec<String> = answer["rows"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .map(|row| row["id"].as_str().expect("an id").into())
+            .collect();
+        (ids, answer["personUnknown"] == true)
+    };
+    let folder = tempfile::tempdir().expect("a folder");
+    let facts = |id: &str| Facts {
+        id: id.into(),
+        title: id.into(),
+        scope: "https://gateway.invalid|acme".into(),
+        parent: None,
+        created_at: 1,
+        updated_at: 1,
+        summary: serde_json::Map::new(),
+        folder: folder.path().into(),
+    };
+
+    assert_eq!(app.answer(sign_in("ada_1", "acme")).await, Ok(Default::default()));
+    assert_eq!(list().await, (vec![], true));
+    let _adas = workbench.play_session(&facts("adas"), &[]).expect("a session");
+    assert_eq!(list().await, (vec!["adas".into()], true), "this sign-in made it");
+    workbench.name_sign_in("ada_1", "Ada").expect("named");
+    assert_eq!(list().await, (vec!["adas".into()], false));
+
+    let (outbox, mut frames) = tokio::sync::mpsc::channel(8);
+    let watch = serde_json::from_value(json!({"id": 1, "call": "watchSessions", "args": {}})).expect("a call");
+    let watching = nexus_task::spawn(super::watch::run(app.clone(), watch, 1, outbox));
+    let mut pushed = async || {
+        let frame = json!(frames.recv().await.expect("a frame").frame);
+        let list = &frame["payload"];
+        let rows = list["rows"].as_array().map_or(0, Vec::len);
+        (rows, list["removed"].clone(), list["personUnknown"] == true)
+    };
+    pushed().await; // The answer.
+    assert_eq!(pushed().await, (1, json!([]), false));
+
+    assert_eq!(app.answer(sign_in("bea_1", "acme")).await, Ok(Default::default()));
+    assert_eq!(pushed().await, (0, json!(["adas"]), true));
+    assert_eq!(list().await, (vec![], true));
+    let there = json!({"session": "adas"});
+    assert_eq!(ask("getSession", there.clone()).await, Err("engine_signed_out".into()));
+    workbench.name_sign_in("bea_1", "Bea").expect("named");
+    assert_eq!(pushed().await, (0, json!([]), false));
+    assert_eq!(list().await, (vec![], false));
+    for (call, args) in [
+        ("getSession", there.clone()),
+        ("listSessionEvents", there.clone()),
+        (
+            "sendSessionMessage",
+            json!({"session": "adas", "text": "Go on", "idempotencyKey": "k1"}),
+        ),
+        ("deleteSession", json!({"session": "adas", "idempotencyKey": "k2"})),
+    ] {
+        assert_eq!(ask(call, args).await, Err("session_not_found".into()), "{call}");
+    }
+
+    // Another sign-in of Ada's.
+    assert_eq!(app.answer(sign_in("ada_2", "acme")).await, Ok(Default::default()));
+    workbench.name_sign_in("ada_2", "Ada").expect("named");
+    assert_eq!(list().await, (vec!["adas".into()], false));
+    assert!(ask("getSession", there).await.is_ok());
+    watching.abort();
 }

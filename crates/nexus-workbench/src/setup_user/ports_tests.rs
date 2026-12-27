@@ -4,7 +4,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::Duration;
 
-use super::super::sudo;
+use super::super::{end_all, end_once_and_open, sudo};
 use super::open;
 
 /// Says in the clone's `$FILE` whether the script talks to a server of its own, 100 times, and which of others' ports it
@@ -53,7 +53,7 @@ fn look(repo: &Path, home: &Path, path: &str, file: &str) -> (bool, String) {
             .unwrap_or_else(|e| panic!("the host cannot reach its own port: {e}"));
         worked.set(true);
     };
-    let (ran, _) = crate::clone::run_project_setup_early(repo, home, path, Duration::from_secs(30), &agent);
+    let (ran, _) = crate::clone::run_project_setup_early(repo, home, path, Duration::from_secs(30), &agent, end_all);
     ran.unwrap_or_else(|e| panic!("{e}"));
     let said = std::fs::read_to_string(repo.join(file)).unwrap_or_default();
     (worked.get(), said)
@@ -86,4 +86,20 @@ pub(in crate::setup_user) fn the_script_reaches_only_its_own_ports_while_an_agen
     iptables("-D INPUT -j NEXUS_SETUP");
     open();
     assert_eq!(waits, (false, "own 100\nothers True True True\n".into()));
+
+    // One of its processes lives on after the run: the rules stay until it is gone.
+    let script = "#!/bin/sh\nsetsid sleep 38 >/dev/null 2>&1 &\n";
+    std::fs::write(repo.join(crate::clone::SAVED_SETUP), script).unwrap_or_else(|e| panic!("{e}"));
+    let limit = Duration::from_secs(30);
+    let end = || Err("one is still running".into());
+    let (ran, _) = crate::clone::run_project_setup_early(repo, home, path, limit, &|| {}, end);
+    assert!(ran.is_err_and(|why| why.contains("one is still running")));
+    let closed = || sudo(&["iptables", "-S", "NEXUS_SETUP"].map(AsRef::as_ref)).is_ok();
+    assert!(closed(), "no rule is left while a process lives");
+    let since = std::time::Instant::now();
+    while !end_once_and_open() {
+        assert!(since.elapsed() < limit, "it lives on");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!closed(), "a rule is left");
 }
