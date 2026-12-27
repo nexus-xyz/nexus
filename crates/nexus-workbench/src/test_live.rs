@@ -1,6 +1,7 @@
 use crate::agents::TaskBook;
 use crate::driver::Protocol;
 use crate::event::{SessionAgent, Via};
+use crate::session_owner::SessionOwner;
 use crate::{Input, Live, LiveState, event, orchestra, short_id};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -14,7 +15,10 @@ pub(crate) fn test_live(protocol: impl Protocol + 'static) -> (Arc<Live>, mpsc::
     live_in(Box::new(protocol), "scope-a")
 }
 
-pub(crate) fn live_in(protocol: Box<dyn Protocol>, scope: &str) -> (Arc<Live>, mpsc::UnboundedReceiver<Input>) {
+pub(crate) fn live_in(
+    protocol: Box<dyn Protocol>,
+    scope: impl Into<SessionOwner>,
+) -> (Arc<Live>, mpsc::UnboundedReceiver<Input>) {
     let (tx, input) = mpsc::unbounded_channel();
     let (_, exited) = watch::channel(false);
     let agent = SessionAgent::Claude;
@@ -76,6 +80,7 @@ pub(crate) fn live_in(protocol: Box<dyn Protocol>, scope: &str) -> (Arc<Live>, m
             requests: 0,
             cut_short: false,
             reaped: false,
+            login: Default::default(),
             changes: HashMap::new(),
             said: 0,
             setting_lines: [0; 4],
@@ -114,7 +119,6 @@ pub(crate) fn live_in(protocol: Box<dyn Protocol>, scope: &str) -> (Arc<Live>, m
             refused: None,
             faults: Default::default(),
             busy_retries: 0,
-            account_dir: None,
             browser: Default::default(),
             resend: None,
             transcript: None,

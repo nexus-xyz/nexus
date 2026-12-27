@@ -53,6 +53,11 @@ impl Timing {
         self.steps().failed = true;
     }
 
+    /// When the start was asked for.
+    pub(crate) fn started(&self) -> Instant {
+        self.steps().started
+    }
+
     fn steps(&self) -> std::sync::MutexGuard<'_, Steps> {
         self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }

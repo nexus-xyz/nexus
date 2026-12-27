@@ -42,8 +42,10 @@ impl Resend {
         resumes: bool,
         say: Option<Say>,
         seq: i64,
-        turn: StartTurn,
+        mut turn: StartTurn,
     ) -> Option<Resend> {
+        // The launch took the message out of the line between two agents: it goes again as any other.
+        turn.next = None;
         let say = say.filter(|_| resumes && agent == SessionAgent::Claude)?;
         matches!(say, Say::User { .. } | Say::Steer { .. }).then_some(Resend { say, seq, turn })
     }

@@ -7,7 +7,7 @@ use std::{
 use nexus_workbench::agent_sandbox::ProbeEnd;
 use nexus_workbench::process::{self, Spawn};
 
-use super::{Policy, SANDBOX_EXEC, SessionAgent, Use, classify, wrap};
+use super::{Plan, Policy, SANDBOX_EXEC, SessionAgent, Use, classify, wrap};
 
 const FIXTURE_HOME: &str = "NEXUS_TEST_SEATBELT_HOME";
 const TEST_NAME: &str = "agent_sandbox::seatbelt_tests::seatbelt_closes_the_acp_registry";
@@ -157,4 +157,107 @@ fn assert_registry_is_closed(home: &Path) {
         assert_eq!(fs::read_to_string(&database).expect("read fixture"), "approval\n");
         assert!(!registry.join("new").exists());
     }
+}
+
+#[test]
+fn seatbelt_keeps_the_way_to_a_closed_file_in_place() {
+    // Each shell script gets the parent folder of the closed file (or a link to it) and a free name beside it.
+    // Perl reaches the system calls that no command line tool offers: a swap of two names and a clone of a folder.
+    let ways = [
+        ("move", "/bin/mv \"$1\" \"$2\""),
+        (
+            "swap",
+            "/bin/mkdir \"$2\" && /usr/bin/perl -e 'exit(syscall(488, -2, $ARGV[0], -2, $ARGV[1], 2) ? 1 : 0)' \"$1\" \"$2\"",
+        ),
+        (
+            "clone",
+            "/usr/bin/perl -e 'exit(syscall(462, -2, $ARGV[0], -2, $ARGV[1], 0) ? 1 : 0)' \"$1\" \"$2\"",
+        ),
+        ("link", "/bin/mv \"$3\" \"$2\""),
+        ("second name", "/bin/ln \"$1/token\" \"$2\""),
+        (
+            "clone of the file",
+            "/usr/bin/perl -e 'exit(syscall(462, -2, $ARGV[0], -2, $ARGV[1], 0) ? 1 : 0)' \"$1/token\" \"$2\"",
+        ),
+    ];
+    for sandboxed in [false, true] {
+        for (name, script) in ways {
+            let temp = tempfile::tempdir().expect("a folder");
+            let root = temp.path().canonicalize().expect("its real path");
+            let (data, other, link) = (root.join("data"), root.join("other"), root.join("link"));
+            fs::create_dir(&data).expect("data folder");
+            fs::write(data.join("token"), "closed words").expect("closed file");
+            fs::write(data.join("plain"), "plain words").expect("open file");
+            std::os::unix::fs::symlink(&data, &link).expect("a link to the folder");
+            let plan = Plan {
+                files: vec![link.join("token")],
+                ..Plan::default()
+            };
+            let mut spawn = Spawn {
+                program: "/bin/sh".into(),
+                args: ["-c", script, name]
+                    .into_iter()
+                    .map(String::from)
+                    .chain([&data, &other, &link].map(|path| path.display().to_string()))
+                    .collect(),
+                env: Default::default(),
+                cwd: root.clone(),
+            };
+            if sandboxed {
+                spawn = super::sandboxed(spawn, &plan);
+            }
+            let output = process::command(&spawn.program)
+                .args(&spawn.args)
+                .output()
+                .expect("run the script");
+            let errors = String::from_utf8_lossy(&output.stderr);
+            // Outside the sandbox each way works, so a refusal inside comes from the sandbox.
+            assert_eq!(
+                output.status.success(),
+                !sandboxed,
+                "{name}, sandboxed={sandboxed}: {errors}"
+            );
+            if sandboxed {
+                assert!(data.join("token").is_file() && link.is_symlink(), "{name}");
+                assert!(!other.join("token").exists() && !other.is_file(), "{name}");
+            }
+        }
+    }
+}
+
+#[test]
+fn seatbelt_leaves_other_work_beside_a_closed_file_alone() {
+    let temp = tempfile::tempdir().expect("a folder");
+    let root = temp.path().canonicalize().expect("its real path");
+    fs::create_dir_all(root.join("project/src")).expect("a project");
+    fs::write(root.join("token"), "closed words").expect("closed file");
+    fs::write(root.join("project/src/main"), "plain words").expect("open file");
+    // An open folder in a closed one, such as an agent's worktree.
+    fs::create_dir_all(root.join("closed/open")).expect("an open folder");
+    let plan = Plan {
+        closed: vec![root.join("closed")],
+        open: vec![root.join("closed/open")],
+        files: vec![root.join("token")],
+        ..Plan::default()
+    };
+    // `cd` in `sh` looks at each folder on the way, and the closed one refuses that. So the open folder has its full path.
+    let script = "set -eu; cd \"$1\"; open=\"$1/closed/open\"; /bin/mv project moved; /bin/cp -cR moved copy; \
+                  /bin/rm -r moved; /bin/cp -cR copy \"$open/copy\"; /bin/cp -cR \"$open/copy\" \"$open/again\"; \
+                  /bin/ln \"$open/again/src/main\" \"$open/second\"; /bin/mv \"$open/again\" \"$open/moved\"; \
+                  /bin/rm -r \"$open/moved\"; /bin/cat \"$open/second\"";
+    let spawn = Spawn {
+        program: "/bin/sh".into(),
+        args: ["-c", script, "work", &root.display().to_string()]
+            .map(String::from)
+            .to_vec(),
+        env: Default::default(),
+        cwd: root.clone(),
+    };
+    let spawn = super::sandboxed(spawn, &plan);
+    let output = process::command(&spawn.program)
+        .args(&spawn.args)
+        .output()
+        .expect("run the script");
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(output.stdout, b"plain words");
 }

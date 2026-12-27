@@ -230,7 +230,7 @@ impl Workbench {
         let store = self.store();
         let (scope, mut schedule) = store
             .schedule(id)?
-            .filter(|(scope, _)| self.in_scope(scope))
+            .filter(|(scope, _)| self.in_org(scope))
             .ok_or_else(|| "That schedule no longer exists.".to_string())?;
         if schedule.moved.is_some() {
             return Err("That schedule moved to a bot. It stays off here.".into());

@@ -18,6 +18,7 @@ mod claude_trust;
 mod claude_wake;
 mod code_control;
 mod codex_session;
+mod cut_before_read;
 #[cfg(unix)]
 mod device_link;
 mod dormant_sessions;
@@ -63,6 +64,8 @@ mod message_delivery;
 mod message_rewind;
 mod move_to_worktree;
 #[cfg(unix)]
+mod new_login;
+#[cfg(unix)]
 mod nexus_runtime;
 mod nexus_session;
 #[cfg(unix)]
@@ -106,9 +109,12 @@ mod terminal_watch_restart;
 mod terminal_watch_silence;
 mod turn_control;
 mod turn_token;
+mod whose_sessions;
 mod work_owner;
 #[cfg(unix)]
 mod worktree_cleanup;
+#[cfg(unix)]
+mod worktree_start_again;
 
 /// `autotests` is off, so cargo never reports a file that has no `mod` line: its tests would just not run.
 #[test]

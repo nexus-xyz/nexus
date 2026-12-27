@@ -682,7 +682,7 @@ impl Workbench {
     fn schedule_in_scope(&self, id: &str) -> Result<Schedule> {
         self.store()
             .listed_schedule(id)?
-            .filter(|(scope, _)| self.in_scope(scope))
+            .filter(|(scope, _)| self.in_org(scope))
             .map(|(_, schedule)| schedule)
             .ok_or_else(|| "That schedule no longer exists.".to_string())
     }
@@ -787,7 +787,7 @@ impl Workbench {
         let store = self.store();
         let (_, before) = store
             .listed_schedule(id)?
-            .filter(|(scope, _)| self.in_scope(scope))
+            .filter(|(scope, _)| self.in_org(scope))
             .ok_or_else(|| "That schedule no longer exists.".to_string())?;
         if before.enabled {
             store.pause_schedule(id)?;
@@ -826,7 +826,7 @@ impl Workbench {
         Self::refuse_newer(&store, id)?;
         let (scope, mut schedule) = store
             .schedule(id)?
-            .filter(|(scope, _)| self.in_scope(scope))
+            .filter(|(scope, _)| self.in_org(scope))
             .ok_or_else(|| "That schedule no longer exists.".to_string())?;
         schedule.webhook = on;
         if on {
@@ -861,7 +861,7 @@ impl Workbench {
         let (scope, mut schedule) = store
             .schedule(id)
             .map_err(Refusal::Failed)?
-            .filter(|(scope, _)| self.in_scope(scope))
+            .filter(|(scope, _)| self.in_org(scope))
             .ok_or(Refusal::Unauthorized)?;
         if only_on && !schedule.enabled {
             return Err(Refusal::Off);

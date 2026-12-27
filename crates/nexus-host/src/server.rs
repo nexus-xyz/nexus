@@ -75,6 +75,8 @@ use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 /// The older calls' answer about a session that this host does not show while it has no sign-in. Apps show it as it is.
 const SIGNED_OUT: &str =
     "Nexus is signed out on this computer, so it cannot look for this session. Sign in and try again.";
+const NOT_KNOWN_YET: &str =
+    "Nexus cannot tell yet whose sign-in this computer has, so it cannot look for this session. Try again soon.";
 
 /// How long a new connection has to say hello.
 pub const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
@@ -841,6 +843,20 @@ impl Server {
                     Err(error) => Answer::Error(error),
                 },
             },
+            nexus_workbench::provision::PLAN_KEY_CALL => Reply {
+                id: request.id,
+                answer: match self.plan_host().and_then(|host| host.plan_key()) {
+                    Ok(key) => Answer::Ok(key),
+                    Err(error) => Answer::Error(error),
+                },
+            },
+            nexus_workbench::provision::PLAN_LOGIN_CALL => Reply {
+                id: request.id,
+                answer: match self.plan_host().and_then(|host| host.take_plan_login(&request.args)) {
+                    Ok(()) => Answer::Ok(Value::Null),
+                    Err(error) => Answer::Error(error),
+                },
+            },
             nexus_workbench::provision::MEMORY_CALL => Reply {
                 id: request.id,
                 answer: match self.memory_copy(request.args).await {
@@ -880,6 +896,12 @@ impl Server {
         local.is_some_and(|host| host.session_scope().is_local() || self.api.workbench().scope().is_local())
     }
 
+    /// Whether this is such a service with no organization now, or one that does not know yet whose its sign-in is. It
+    /// cannot tell then a session that it does not show from one that it does not have.
+    pub(crate) fn cannot_tell(&self) -> bool {
+        self.signed_out() || self.api.workbench().person_unknown()
+    }
+
     /// A call names its session as `threadId`. For one that this host does not show now, the answer is the same as for
     /// one it does not have, as in version 2: with no sign-in, that it cannot tell. A session of another store, such as
     /// another computer's, is not decided here.
@@ -889,7 +911,7 @@ impl Server {
         };
         let id = named.to_owned();
         let workbench = self.api.workbench().clone();
-        let began_signed_out = self.signed_out();
+        let could_not_tell = self.cannot_tell();
         let shown = nexus_task::spawn_blocking(move || {
             Ok::<_, String>(workbench.holds_session(&id)? || !workbench.has_session(&id)?)
         })
@@ -897,8 +919,10 @@ impl Server {
         .map_err(|error| error.to_string())??;
         if shown {
             Ok(())
-        } else if began_signed_out || self.signed_out() {
+        } else if self.signed_out() {
             Err(SIGNED_OUT.into())
+        } else if could_not_tell || self.cannot_tell() {
+            Err(NOT_KNOWN_YET.into())
         } else {
             Err(format!("No session {named}."))
         }
@@ -936,6 +960,14 @@ impl Server {
                 (None, None) => Err("Name a session or a project.".into()),
             })
             .await
+    }
+
+    /// The host that takes a plan login from its person's app ([`crate::plan_from_app`]): a cloud machine's.
+    fn plan_host(&self) -> Result<&Arc<crate::gateway::HeadlessHost>, String> {
+        self.tools_host
+            .as_ref()
+            .filter(|_| self.provision.is_some())
+            .ok_or_else(|| "This Nexus host takes no plan sign-in.".into())
     }
 
     /// `host_provision`: a cloud machine's setup from the app ([`crate::provision`]), off the async threads.
@@ -2078,6 +2110,10 @@ pub(crate) mod tests {
         }
         host.sign_in("http://127.0.0.1:9", "nxs_t", "gw|other");
         workbench.set_scope("gw|other");
+        // Nor before Gateway said whose the sign-in is.
+        let events = ("wb_thread_events", json!({"afterSeq": 0}));
+        assert_eq!(ask(events.0, events.1).await, Answer::Error(NOT_KNOWN_YET.into()));
+        workbench.name_sign_in("nxs_t", "Ada").expect("named");
         for (call, more) in calls {
             assert_eq!(
                 ask(call, more).await,
