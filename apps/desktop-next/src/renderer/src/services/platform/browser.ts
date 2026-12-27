@@ -210,7 +210,7 @@ export function browserPlatform(): Platform {
     'app.newWindow': () => void window.open(location.href, '_blank', 'noopener'),
     'app.setTheme': () => {},
     'app.setGlass': () => {},
-    'app.quiet': () => false,
+    'app.cue': () => false,
     'app.takeCrash': () => null,
     'app.takeErrors': () => [],
     'app.earlierReports': () => null,

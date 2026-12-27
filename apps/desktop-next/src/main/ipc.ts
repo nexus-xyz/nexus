@@ -1,9 +1,10 @@
 import { mkdir } from 'node:fs/promises'
-import { app, BrowserWindow, dialog, ipcMain, nativeTheme, shell, systemPreferences, type IpcMainInvokeEvent } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, nativeTheme, shell, type IpcMainInvokeEvent } from 'electron'
 import { isAbsolute, join } from 'node:path'
 import { DOCUMENT } from '@shared/documents'
 import type { AppApi, AppMethod, DesktopState } from '@shared/contract'
 import { creditNexus, creditsNexus } from './coAuthor'
+import { playCue } from './cue'
 import { isAway, openInEditor } from './editors'
 import { earlierReports } from './earlierChoice'
 import { takeErrors } from './errors'
@@ -129,8 +130,7 @@ const handlers: Handlers = {
   'app.takeCrash': () => takeCrash(),
   'app.takeErrors': () => takeErrors(),
   'app.earlierReports': () => earlierReports(),
-  // "Play user interface sound effects" of the Mac. A Mac that never changed it has no such word, and it is on.
-  'app.quiet': () => process.platform === 'darwin' && systemPreferences.getUserDefault('com.apple.sound.uiaudio.enabled', 'string') === '0',
+  'app.cue': (params) => playCue(params?.cue),
   'app.takeResumable': () => takeAgents(),
   'app.takeEarlierLook': () => takeEarlierLook(),
   'app.serverNotice': () => readServerNotice(),

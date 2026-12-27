@@ -643,6 +643,97 @@ async fn a_check_with_a_session_that_cannot_run_fails_and_still_deletes_its_mach
     assert!(builders(&fake).iter().all(|id| fake.state(id).is_none()));
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_check_beside_a_setup_script_that_cannot_run_fails_and_still_deletes_its_machine() {
+    let dir = Scratch::new("image-setup");
+    let (fake, home) = boat(dir.path()).await;
+    let host = host_file(dir.path());
+    let built = build(&fake, &host, "0.1.0-internal.1").await;
+    assert!(built.status.success(), "{}", text(&built));
+    // Here no systemd starts the stand-in, so the session has nothing to talk to.
+    let output = nexus_workbench::process::async_command("sh")
+        .arg(script_path().with_file_name("cloud-image-check.sh"))
+        .env("BOAT_API_KEY", "boat_fake")
+        .env("BOAT_API_BASE", fake.url())
+        .env("CHECK_IMAGE", "nexus-cloud")
+        .env("CHECK_SETUP", "1")
+        .env("CHECK_SECONDS", "1")
+        .env("CHECK_GRACE_S", "1")
+        .env("CLOUD_IMAGE_POLL_S", "0.2")
+        .output()
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    let said = text(&output);
+    assert!(!output.status.success(), "{said}");
+    for line in [
+        "FAILED: the stand-in is up",
+        "a session beside its setup script on a machine from nexus-cloud failed",
+    ] {
+        assert!(said.contains(line), "{line}: {said}");
+    }
+    // The app's own program for a sign-in goes along.
+    let sign_in = std::fs::read_to_string(home.join(".nexus-image-check/sign-in")).unwrap_or_default();
+    assert!(
+        sign_in.starts_with("set -u\n") && sign_in.trim_end().ends_with("fi"),
+        "{sign_in}"
+    );
+    let creates = fake.calls();
+    let machine = creates
+        .iter()
+        .rfind(|c| c.method == "POST" && c.path.ends_with("/sandboxes"))
+        .unwrap_or_else(|| panic!("no machine"));
+    // The machine's sign-in is made up and names nothing outside the machine.
+    let asked = machine.body.to_string();
+    assert!(
+        asked.contains("http://127.0.0.1:47800") && !asked.contains("nexus.inc"),
+        "{asked}"
+    );
+    assert!(builders(&fake).iter().all(|id| fake.state(id).is_none()));
+}
+
+/// What the setup script gets from the desktop counts only when the desktop answers the person's user.
+#[test]
+fn the_check_beside_a_setup_script_needs_a_desktop_that_answers() {
+    let dir = Scratch::new("image-desktop");
+    for (from, to) in [
+        ("cloud-image-check-session.py", "session.py"),
+        ("cloud-image-check-setup.py", "setup.py"),
+    ] {
+        std::fs::copy(script_path().with_file_name(from), dir.path().join(to)).unwrap_or_else(|e| panic!("{e}"));
+    }
+    let ask = r#"
+import socket, sys, threading
+sys.argv = ["setup.py", ".", "1", "sign-in"]
+import setup
+setup.DISPLAY = "./x0"
+print("alone", setup.desktop(), flush=True)
+listener = socket.socket(socket.AF_UNIX)
+listener.bind("./x0")
+listener.listen()
+def answer():
+    while True:
+        one = listener.accept()[0]
+        if one.recv(12) == b"l\0\x0b\0\0\0\0\0\0\0\0\0":
+            one.sendall(b"\0")
+threading.Thread(target=answer, daemon=True).start()
+print("there", setup.desktop(), flush=True)
+"#;
+    let output = nexus_workbench::process::command("python3")
+        .args(["-c", ask])
+        .env("CHECK_GRACE_S", "1")
+        .current_dir(dir.path())
+        .output()
+        .unwrap_or_else(|e| panic!("{e}"));
+    let said = text(&output);
+    for line in [
+        "FAILED: the desktop answers the person's user (not answered)",
+        "alone False",
+        "there True",
+    ] {
+        assert!(said.contains(line), "{line}: {said}");
+    }
+}
+
 /// The stand-in GitHub of the session check gives and takes nothing without the credential the host gets for a push.
 #[test]
 fn the_stand_in_github_refuses_a_push_without_the_credential() {

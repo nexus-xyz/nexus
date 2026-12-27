@@ -130,6 +130,8 @@ tokio = { version = "=1.53.3", features = ["test-util"] }
 nix = { version = "=0.31.3", default-features = false, features = ["signal", "hostname", "term", "user", "fs", "dir"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# `openat2` and `renameat2`: a cloud machine moves what a setup script made without following its links or replacing
+# anything (src/clone/setup_copy/beneath.rs). The version nexus-host pins.
 # Takes access lists off a clone that a cloud machine's setup user had (`setup_user`); nix has no call for them.
 rustix = { version = "=1.1.6", features = ["fs"] }
 

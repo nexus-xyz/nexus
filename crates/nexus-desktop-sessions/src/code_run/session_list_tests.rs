@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use super::super::draft_admission::LOCAL_DRAFT_TEST;
 use super::super::session_logs::tests::{App, SCOPE, event, hello};
 use super::State;
-use crate::code::{CodeProject, CodeSession};
+use crate::code::{CodeProject, CodeSession, CodeStore};
 use crate::machines::tests::until;
 
 type Overview = (Result<Vec<CodeProject>, String>, Result<Vec<CodeSession>, String>);
@@ -140,7 +140,9 @@ async fn the_engines_list_is_the_stores_list() {
     app.serves(ReplyStreaming::default());
     let overview = || async { shown(app.reader.sidebar_overview(Some(app.logs()), None).await) };
     let told = || app.logs().sessions(|rows| Some(rows.count()));
-    assert_eq!(told(), None, "the store is read until the engine has said all of it");
+    // Asking starts the watch, and it may answer before this call reads the list.
+    let first = told();
+    assert!(matches!(first, None | Some(10)), "a part of the list: {first:?}");
     until("the list", || told() == Some(10)).await;
 
     let stored = shown(app.reader.overview());
@@ -161,9 +163,18 @@ async fn the_engines_list_is_the_stores_list() {
     until("the side chat runs", || running() == Some(true)).await;
     assert_eq!(overview().await, shown(app.reader.overview()));
 
-    // After a switch of the organization, nothing of the one before may show.
+    // The engine can hear of a switch later than the window. The window then shows its own organization from the store.
+    let other = CodeStore::open_in(app.folder(), "gateway|another").expect("the store opens");
+    let other = other.expect("a store").reader();
+    assert_eq!(told(), Some(10));
+    let (projects, archived) = shown(other.sidebar_overview(Some(app.logs()), None).await);
+    assert!(projects.iter().all(|project| project.sessions.is_empty()) && archived.is_empty());
+
+    // After a switch of the organization, nothing of the one before stays. `told` would start a new watch here, and the
+    // engine of this test still has the organization.
     app.logs().leave();
-    assert_eq!(told(), None);
+    let list = app.logs().list.state();
+    assert!(!list.live && list.known.is_empty() && list.task.is_none());
 }
 
 /// The engine says a long list in pages.

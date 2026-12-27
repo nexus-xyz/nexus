@@ -54,6 +54,7 @@ def prepare():
     if not os.path.exists(at("repo.git")):
         subprocess.run(["git", "init", "-q", "--bare", "-b", "main", at("repo.git")], check=True)
         subprocess.run(["git", "-C", at("repo.git"), "config", "http.receivepack", "true"], check=True)
+        subprocess.run(["git", "-C", at("repo.git"), "config", "uploadpack.allowFilter", "true"], check=True)
     with open(at("credential")) as file:
         return file.read()
 
@@ -100,6 +101,9 @@ class Gateway(Handler):
         if re.fullmatch(r"/v1/cloud/machines/[^/]+/git-credential", path):
             log("gateway: a credential for", json.loads(body).get("repo"))
             return self.json(200, {"repo": "check/project", "username": "x-access-token", "password": CREDENTIAL})
+        if re.fullmatch(r"/v1/cloud/machines/[^/]+/setup-token", path):
+            log("gateway: a token for the clone")
+            return self.json(200, {"token": CREDENTIAL})
         if path == "/v1/agents/sessions" and self.command == "POST":
             log("gateway: a session opened")
             return self.json(200, {"id": "ses_check"})

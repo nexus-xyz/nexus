@@ -2,7 +2,8 @@
 # Starts one machine from a saved cloud image, as a person's new session does, and watches it for its first minutes:
 # does nexus-host run, and does its socket still answer at its path after boat replaced the home folder under it
 # (see host_run in cloud-image-install.sh)? Prints what changed and when. Fails when the host does not answer at the
-# end; a home folder that was not replaced in that time is only printed. Always deletes the machine, saves nothing.
+# end; a home folder that was not replaced in that time is only printed. Deletes the machine at the end (boat's time
+# limit is the fallback), saves nothing.
 #
 #   BOAT_API_KEY=boat_... CHECK_IMAGE=dev-nexus-cloud scripts/cloud-image-check.sh
 #
@@ -17,6 +18,9 @@
 #   CHECK_SESSION          1: a person's session on the machine instead of the watch, with nobody signed in. A stand-in on
 #                          the machine itself plays Nexus, the model and GitHub; Claude Code, git and the host are the
 #                          image's own (cloud-image-check-session.py). Fails when anything a person would miss failed
+#   CHECK_SETUP            1: a session that starts while its project's setup script runs, with the same stand-in, and the
+#                          host killed in the middle of that script (cloud-image-check-setup.py). It never sleeps. It
+#                          needs an image whose host may start the agent early
 #   CHECK_WAKES            how many times to stop the machine, start it again and watch it once more (default 0)
 #   CHECK_ASLEEP_S         how long it sleeps each time (default 720): boat usually gives the same machine back, with
 #                          its memory, within ten minutes, and that says nothing about a wake after a longer
@@ -45,6 +49,10 @@ case "$try" in ""|read|mount|back|run) ;; *) echo "cloud-image-check: CHECK_TRY 
 grace="${CHECK_GRACE_S:-60}"
 session="${CHECK_SESSION:-}"
 case "$session" in ""|1) ;; *) echo "cloud-image-check: CHECK_SESSION is 1 or nothing" >&2; exit 1 ;; esac
+setup="${CHECK_SETUP:-}"
+case "$setup" in ""|1) ;; *) echo "cloud-image-check: CHECK_SETUP is 1 or nothing" >&2; exit 1 ;; esac
+[ -z "$setup" ] || [ -z "$session$try" ] || { echo "cloud-image-check: CHECK_SETUP goes alone" >&2; exit 1; }
+[ -z "$setup" ] || [ "$wakes" -eq 0 ] || { echo "cloud-image-check: CHECK_SETUP has no wakes" >&2; exit 1; }
 [ -z "$session" ] || [ -z "$try" ] || { echo "cloud-image-check: CHECK_SESSION and CHECK_TRY do not go together" >&2; exit 1; }
 poll_s="${CLOUD_IMAGE_POLL_S:-3}"
 log_name="cloud-image-check${try:+ ($try)}"
@@ -63,11 +71,11 @@ trap 'exit 130' INT TERM
 say "starting a machine from $CHECK_IMAGE"
 # Checks may start in the same second on alike computers. With one key boat would answer them all the same machine, and
 # the first to end would delete it under the others.
-life=$((720 + seconds + wakes * (720 + seconds + asleep)))
+life=$((720 + ${setup:+420} + seconds + wakes * (720 + seconds + asleep)))
 one="${try:-plain}-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
 idem="cloud-image-check-$one"
 files='[{"path": "/home/user/.nexus/host/nexus-image-check.created", "content": "x", "encoding": "utf8"}]'
-if [ -n "$session" ]; then
+if [ -n "$session$setup" ]; then
   # What Gateway writes when it makes a machine for a session that may push, here for the stand-in on the machine.
   files="$(jq -n '
     {machineId: "cm_check", gatewayUrl: "http://127.0.0.1:47800", push: {grant: "made-up"}} as $cloud |
@@ -148,7 +156,29 @@ person() {
   # Beyond the wait for the change: the agent, the terminal and the pushes end their work.
   ended "$dir" $((seconds + grace * 2 + 240)) || { bad="$bad $1"; say "the session ($1) did not go well"; }
 }
-if [ -n "$session" ]; then person new; else watch; fi
+# early: a session that starts while the setup script runs. The program for the sign-in is the app's own.
+early() {
+  say "a session beside its setup script, once the home folder changed (up to ${seconds}s)"
+  sign_in="$(sed -n '/^const BOT_ENV: /,/^"##;$/p' "$here/../src/link.rs" | sed -e '1s/^[^"]*"//' -e '$d')"
+  [ -n "$sign_in" ] || fail "the program for a sign-in was not found"
+  made='d="$HOME/.nexus-image-check" && mkdir -p -m 700 "$d" && rm -f "$d/result"'
+  for name in session.py standin.py setup.py sign-in; do
+    case "$name" in
+      sign-in) content="$(printf '%s\n' "$sign_in" | base64 | tr -d '\n')" ;;
+      *) content="$(base64 < "$here/cloud-image-check-$name" | tr -d '\n')" ;;
+    esac
+    run_on "$machine" "cd / && $made && printf %s '$content' | base64 -d > \"\$d/$name\"" 60 >/dev/null || fail "could not send $name"
+  done
+  run_on "$machine" "cd / && $made \
+    && { CHECK_GRACE_S=$grace setsid nohup sh -c 'python3 \"\$0/setup.py\" \"\$0\" $seconds \"\$0/sign-in\"; echo \$? > \"\$0/result.part\"; mv \"\$0/result.part\" \"\$0/result\"' \"\$d\" > \"\$d/log\" 2>&1 < /dev/null & } && echo \"\$d\"" 60 > "$auth.dir" \
+    || { rm -f "$auth.dir"; fail "could not start the session"; }
+  dir="$(sed -n 1p "$auth.dir")"
+  rm -f "$auth.dir"
+  case "$dir" in /*/.nexus-image-check) ;; *) fail "the session did not say where it writes" ;; esac
+  # Beyond the wait for the change: the start, two runs of the script and the agent's turn.
+  ended "$dir" $((seconds + grace * 2 + 700)) || fail "a session beside its setup script on a machine from $CHECK_IMAGE failed"
+}
+if [ -n "$setup" ]; then early; elif [ -n "$session" ]; then person new; else watch; fi
 
 # look WHEN: the home folder and every retired one, the test commits in each, and where the host works.
 look() {

@@ -1,0 +1,309 @@
+"""A session that starts while its project's setup script still runs, on a machine of cloud-image-check.sh, with nobody
+signed in: standin.py (cloud-image-check-standin.py) plays Nexus and GitHub on the machine itself.
+
+    python3 cloud-image-check-setup.py FOLDER SECONDS SIGN_IN
+
+Once boat changed what is mounted at the home folder (at most SECONDS), the host starts as on a new machine whose
+Nexus lets the agent start early. The setup script (LOOK) says what its user can use of the machine. In the middle of it
+an agent commits and pushes, and then the host is killed: the script must run once more, with the repository as it was
+at first, and end well. SIGN_IN is the program that the preparation over SSH runs for a sign-in (nexus-cloud's
+`BOT_ENV`): asked twice a second with a made-up one, it must write nothing before the script ended. Exit 0 when all of
+that is so.
+"""
+
+import base64
+import json
+import os
+import socket
+import subprocess
+import sys
+import threading
+import time
+
+import session
+from session import FOLDER, GRACE, HOME, HOST, SECONDS, App, arrived, call, check, ends, failed, home, say, uptime, wait_for, work
+
+SIGN_IN = os.path.abspath(sys.argv[3])
+PROJECT = session.PROJECT = HOME + "/project"
+# The home folder of the setup script's user, which everybody may read.
+NOTES = "/var/lib/nexus-setup/image-check"
+PORT, PUBLISHED = 47811, 47812
+CONTAINER = "nexus-image-check"
+# Where the machine's desktop listens: a socket file, and the same name without a file.
+DISPLAY = "/tmp/.X11-unix/X0"
+# The first message to an X server, with no key. The first byte of its answer: 1 lets the program in.
+HELLO = b"l\0\x0b\0\0\0\0\0\0\0\0\0"
+
+# The setup script. It says what it can use in NOTES, where the check reads it while it runs. The first run waits to be
+# cut off.
+LOOK = r'''#!/bin/sh
+cd project || exit 9
+exec python3 - <<'LOOK'
+import json, os, socket, subprocess, time
+
+NOTES, PORT, PUBLISHED, CONTAINER = "@NOTES@", @PORT@, @PUBLISHED@, "@CONTAINER@"
+
+def uptime():
+    return float(open("/proc/uptime").read().split()[0])
+
+def reach(family, at, ask=b"", most=1):
+    """What answers at `at`: the error's name, "open", or the first bytes of the answer to `ask`."""
+    try:
+        with socket.socket(family) as s:
+            s.settimeout(2)
+            s.connect(at)
+            if not ask:
+                return "open"
+            s.sendall(ask)
+            return "answers " + s.recv(most).hex()
+    except OSError as error:
+        return type(error).__name__
+
+os.makedirs(NOTES, exist_ok=True)
+run = len([name for name in os.listdir(NOTES) if name.startswith("look-")]) + 1
+own = socket.create_server(("127.0.0.1", 0))
+unix, inet = socket.AF_UNIX, socket.AF_INET
+me = os.getuid()
+people = {os.stat("/proc/" + pid).st_uid for pid in os.listdir("/proc") if pid.isdigit() and os.path.exists("/proc/" + pid)}
+look = {
+    "began": uptime(),
+    "display": reach(unix, "@DISPLAY@", @HELLO@),
+    "display, abstract": reach(unix, "\0@DISPLAY@", @HELLO@),
+    "system bus": reach(unix, "/run/dbus/system_bus_socket"),
+    "systemd": reach(unix, "/run/systemd/private"),
+    "its own port": reach(inet, ("127.0.0.1", own.getsockname()[1])),
+    "a port of the person's": reach(inet, ("127.0.0.1", PORT)),
+    "a container's published port": reach(inet, ("127.0.0.1", PUBLISHED)),
+    "the container's own address": reach(inet, (CONTAINER, 8000)) if CONTAINER else "none",
+    "the internet": reach(inet, ("github.com", 443)),
+    "processes of others": len(people - {me}),
+    "files": sorted(os.listdir(".")),
+    "commits": subprocess.run(["git", "log", "--format=%s"], capture_output=True, text=True).stdout.split("\n")[:-1],
+}
+part = f"{NOTES}/part-{run}"
+with open(part, "w") as file:
+    json.dump(look, file)
+os.rename(part, f"{NOTES}/look-{run}")
+print("run", run, flush=True)
+for _ in range(600 if run == 1 else 20):
+    time.sleep(1)
+    print("tick", flush=True)
+open("installed.txt", "w").write(f"run {run}\n")
+with open(f"{NOTES}/ended", "w") as file:
+    file.write(str(uptime()))
+LOOK
+'''
+
+
+def shell(*args, given=None):
+    done = subprocess.run(args, capture_output=True, text=True, input=given, check=False)
+    return done.returncode == 0, (done.stdout + done.stderr).strip()
+
+
+def in_memory():
+    """The folders in memory that every user may write in, but for those a run beside an agent has its own of (`MOUNT`
+    in nexus-workbench's `setup_user.rs`): what a script writes there would stay after it."""
+    with open("/proc/self/mounts") as file:
+        mounts = [line.split()[1] for line in file if line.split()[2] in ("tmpfs", "ramfs", "devtmpfs")]
+    _, found = shell("sudo", "-n", "find", *mounts, "-xdev", "-type", "d", "-perm", "-0002", "-print")
+    own = ("/dev/shm", "/run/lock", "/run/screen", "/dev/mqueue")
+    found = [at for at in found.splitlines() if at.startswith("/")]
+    if "/dev/shm" not in found:
+        return ["unknown: the folders could not be listed"]
+    return sorted({at for at in found if not any(at == one or at.startswith(one + "/") for one in own)})
+
+
+def container():
+    """Starts one that serves a port, from an empty image and this machine's own programs. Its address, if any."""
+    good, said = shell("sh", "-c", f"""set -e
+tar -c --files-from /dev/null | sudo -n docker import - {CONTAINER} >/dev/null
+sudo -n docker run -d --rm --name {CONTAINER} -p {PUBLISHED}:8000 -v /usr:/usr:ro -v /lib:/lib:ro -v /lib64:/lib64:ro \\
+  {CONTAINER} /usr/bin/python3 -m http.server 8000 >/dev/null
+sudo -n docker inspect -f '{{{{range .NetworkSettings.Networks}}}}{{{{.IPAddress}}}}{{{{end}}}}' {CONTAINER}""")
+    if not good:
+        say("note: no container, so a published port says nothing here:", said[-200:])
+        return ""
+    address = said.splitlines()[-1].strip()
+
+    def serves(at):
+        try:
+            socket.create_connection(at, 1).close()
+            return True
+        except OSError:
+            return False
+
+    both = wait_for("the container", 20, lambda: serves(("127.0.0.1", PUBLISHED)) and serves((address, 8000)))
+    check(both, "the person reaches the container, at its published port and its own address")
+    return address
+
+
+def display(at):
+    """What the desktop answers to this program, which runs as the person's user: nothing when none is there."""
+    try:
+        with socket.socket(socket.AF_UNIX) as s:
+            s.settimeout(2)
+            s.connect(at)
+            s.sendall(HELLO)
+            return s.recv(1).hex()
+    except OSError:
+        return ""
+
+
+def desktop():
+    """Whether the desktop answers the person's user. Without that, what the script gets from it says nothing."""
+    wait_for("the desktop", GRACE, lambda: display(DISPLAY))
+    said, abstract = display(DISPLAY), display("\0" + DISPLAY)
+    say(f"the person's user asks the desktop: {said or 'not answered'}, and with no socket file: {abstract or 'not answered'}")
+    return check(bool(said), f"the desktop answers the person's user ({said or 'not answered'})")
+
+
+class SignIn(threading.Thread):
+    """Offers the made-up sign-in until the machine takes it, as the app does."""
+
+    def __init__(self):
+        super().__init__(daemon=True)
+        self.asked, self.taken, self.over = 0, None, False
+
+    def run(self):
+        given = base64.b64encode(b"NEXUS_IMAGE_CHECK=made-up\n").decode() + "\n"
+        while not self.over and self.taken is None:
+            _, said = shell("sh", SIGN_IN, given=given)
+            self.asked += 1
+            if "provisioned=yes" in said:
+                self.taken = uptime()
+            time.sleep(0.5)
+
+
+def note(name):
+    try:
+        with open(f"{NOTES}/{name}") as file:
+            return file.read()
+    except OSError:
+        return ""
+
+
+def new_machine(address):
+    """The host starts as on a machine that Nexus made for a session of a project with a setup script."""
+    seed = FOLDER + "/seed"
+    for args in [
+        ["init", "-q", "-b", "main", seed],
+        ["-C", seed, "-c", "user.name=check", "-c", "user.email=check@localhost", "commit", "-q", "--allow-empty", "-m", "first"],
+        ["-C", seed, "push", "-q", FOLDER + "/repo.git", "main"],
+        ["config", "--global", "http.proxy", "http://127.0.0.1:47801"],
+        ["config", "--global", "http.sslCAInfo", FOLDER + "/cert.pem"],
+        ["config", "--global", "user.name", "check"],
+        ["config", "--global", "user.email", "check@localhost"],
+    ]:
+        good, said = shell("git", *args)
+        if not good:
+            raise OSError(f"git {args}: {said}")
+    script = LOOK
+    for name, value in [("NOTES", NOTES), ("PORT", PORT), ("PUBLISHED", PUBLISHED), ("CONTAINER", address), ("DISPLAY", DISPLAY), ("HELLO", repr(HELLO))]:
+        script = script.replace(f"@{name}@", str(value))
+    gateway = "http://127.0.0.1:47800"
+    cloud = {
+        "machineId": "cm_check", "gatewayUrl": gateway, "push": {"grant": "made-up"},
+        "setup": {"repo": "check/project", "grant": "made-up", "startEarly": True},
+        "project": {"projectId": "prj_check", "version": 1, "script": script},
+    }  # fmt: skip
+    shell("systemctl", "--user", "stop", "nexus-host.service")
+    with open(HOST + "/cloud.json", "w") as file:
+        json.dump(cloud, file)
+    good, said = shell("systemctl", "--user", "start", "nexus-host.service")
+    check(good, f"the host starts with a setup of its own {said}")
+
+
+def looked(run, before):
+    """What run `run` of the script saw."""
+    there = desktop()
+    if not check(wait_for(f"run {run} of the script", 90, lambda: note(f"look-{run}")), f"run {run} of the script began"):
+        return
+    look = json.loads(note(f"look-{run}"))
+    say(f"run {run}:", json.dumps(look))
+    for name in ["display", "display, abstract"] if there else []:
+        check(not look[name].startswith("answers 01"), f"the desktop does not let it in ({name}: {look[name]})")
+    for name in ["system bus", "systemd", "a port of the person's", "a container's published port", "the container's own address"]:
+        check(look[name] != "open", f"kept to itself: {name} ({look[name]})")
+    for name in ["its own port", "the internet"]:
+        check(look[name] == "open", f"it reaches {name} ({look[name]})")
+    check(look["processes of others"] == 0, f"it sees no process of others ({look['processes of others']})")
+    check(look["commits"] == before, f"it sees the repository as it was at first ({look['commits']})")
+    check("by-agent-new" not in look["files"], "it sees nothing of the agent's")
+
+
+def setup():
+    return call("wb_cloud_setup", {})
+
+
+def main():
+    first = home()
+    session.stand_in()
+    if not check(wait_for("the stand-in", GRACE, lambda: os.path.exists(FOLDER + "/repo.git") and not socket.socket().connect_ex(("127.0.0.1", 47801))), "the stand-in is up"):
+        return 1
+    # Before anything runs: this check is about the script, not about the change.
+    changed = wait_for("the home folder to change", SECONDS, lambda: home() != first)
+    say("the home folder", "is another one now" if changed else "did not change")
+    if not check(wait_for("the host", GRACE, App), "the host answers"):
+        return 1
+    shared = in_memory()
+    check(not shared, f"no folder in memory is left that the script and others share ({shared})")
+    listener = socket.create_server(("127.0.0.1", PORT))
+    address = container()
+    new_machine(address)
+    sign_in = SignIn()
+    sign_in.start()
+    began = wait_for("the machine to be ready while its script runs", 120, lambda: (now := setup())["state"] in ("ready", "failed") or note("ended"))
+    now = setup() if began else {}
+    if not check(now.get("state") == "ready" and now.get("setupRuns") is True, f"the agent may start while the script runs ({now.get('state')}, {now.get('reason')})"):
+        say("what the script saw:", note("look-1"))
+        say("the host said:", shell("journalctl", "--user", "-u", "nexus-host.service", "-n", "40", "--no-pager", "-o", "cat")[1])
+        return 1
+    looked(1, ["first"])
+
+    words = work("agent-new")
+    open(session.RELEASE, "w").close()
+    thread = call("wb_thread_create", {
+        "projectId": now["project"]["id"], "agent": "claude", "model": "anthropic/claude-haiku-5-5", "permissionMode": "bypassPermissions",
+        "effort": None, "via": "nexus", "text": words, "images": [], "worktree": None,
+    })["id"]  # fmt: skip
+    check(wait_for("the agent's push", 90, lambda: arrived("agent-new") == "agent-new"), "the agent commits and pushes while the script runs")
+    wait_for("the end of its turn", 60, lambda: ends(thread))
+    check(setup()["setupRuns"] is True and sign_in.taken is None, f"the script still runs and the sign-in waits (asked {sign_in.asked} times)")
+
+    process = session.host_process()
+    shell("systemctl", "--user", "kill", "-s", "SIGKILL", "nexus-host.service")
+    say("the host was killed in the middle of the script")
+    back = wait_for("the next host", 60, lambda: session.host_process() not in ("0", "", process) and App())
+    check(back, "the host is back")
+    check(setup()["setupRuns"] is True, "the script runs behind the session again")
+    looked(2, ["first"])
+    check(sign_in.taken is None, f"the sign-in still waits (asked {sign_in.asked} times)")
+
+    check(wait_for("the end of the script", 120, lambda: setup()["setupRuns"] is False), "the setup ended")
+    ended = note("ended")
+    check(bool(ended), "the script ran to its end")
+    check(os.path.exists(PROJECT + "/installed.txt"), "what it made is in the project")
+    check(os.path.exists(PROJECT + "/by-agent-new") and session.git("log", "-1", "--format=%s")[1] == "agent-new", "the agent's work is as it was")
+    check(not note("look-3"), "it ran twice, not more")
+    wait_for("the sign-in", 30, lambda: sign_in.taken)
+    good = bool(ended) and sign_in.taken is not None and sign_in.taken >= float(ended)
+    check(good, f"the sign-in arrived after the end (script {ended or 'did not end'}, sign-in {sign_in.taken})")
+    rows = [event.get("status") for event in session.events(thread) if event["kind"] == "setup"]
+    check(rows[-1:] == ["done"], f"the session shows that the setup is done ({rows})")
+    _, rules = shell("sh", "-c", "sudo -n iptables -S; sudo -n ip6tables -S")
+    check("NEXUS_SETUP" not in rules, "no rule for its ports is left")
+    left = shell("pgrep", "-u", "nexus-setup")[1]
+    check(not left, f"none of its processes is left ({left})")
+    sign_in.over = True
+    listener.close()
+    say("all worked" if not failed else f"{len(failed)} failed: " + "; ".join(failed))
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    try:
+        code = main()
+    except Exception as error:  # what failed is a result too
+        say(f"FAILED: {type(error).__name__}: {error}")
+        code = 1
+    sys.exit(code)

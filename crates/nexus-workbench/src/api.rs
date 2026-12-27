@@ -9,6 +9,7 @@
 //! settings (plan accounts, rotation, worktree folders) stay in the app: [`COMMANDS`] lists what this module answers.
 //! The app's background service still takes the plan accounts and rotation from the app ([`crate::accounts::Choice`]).
 
+use nexus_task::SpawnBoxed;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -2243,6 +2244,12 @@ impl Api {
         self.setup.folder().map(|folder| (folder, self.setup.kept_clone()))
     }
 
+    /// Whether the agent may start while the setup script runs ([`cloud_setup::behind`]). nexus-host sets it before
+    /// [`Api::begin_cloud_setup`].
+    pub fn set_cloud_setup_early(&self, early: bool) {
+        self.setup.set_early(early);
+    }
+
     /// Sets the environment for the repository's `.agents/resume` hook.
     /// The hook waits while `env` returns `None`.
     pub fn set_cloud_resume_env(&self, env: cloud_setup::ResumeEnv) {
@@ -2328,11 +2335,11 @@ impl Api {
         };
         let siblings = self.setup.siblings();
         let sibling_auths = match start {
-            cloud_setup::Start::SetupAt(_) => Vec::new(),
+            cloud_setup::Start::SetupAt(_) | cloud_setup::Start::CutOff(_) => Vec::new(),
             cloud_setup::Start::Clone => cloud_setup::sibling_auths(&siblings).await,
         };
         let auth = match start {
-            cloud_setup::Start::SetupAt(_) => None,
+            cloud_setup::Start::SetupAt(_) | cloud_setup::Start::CutOff(_) => None,
             cloud_setup::Start::Clone => {
                 let token = match source.token().await {
                     Ok(token) => token,
@@ -2353,6 +2360,26 @@ impl Api {
         let home = self.machine.home();
         let path = self.machine.tool_path();
         let runtime = tokio::runtime::Handle::current();
+        // The grants end once the clones' history fetches have their new tokens, at most `clone::ASKS_WAIT` later: the
+        // project is ready meanwhile.
+        let end_grants = {
+            let once = std::sync::Once::new();
+            let runtime = runtime.clone();
+            Arc::new(move || {
+                once.call_once(|| {
+                    let (source, siblings) = (source.clone(), siblings.clone());
+                    runtime.spawn_boxed(async move {
+                        clone::tokens_asked(clone::ASKS_WAIT).await;
+                        source.done().await;
+                        for sibling in &siblings {
+                            sibling.token.done().await;
+                        }
+                    });
+                });
+            })
+        };
+        let grants = end_grants.clone();
+        let source = self.setup.token_source();
         let done = blocking(move || {
             let home = home?;
             let known = |theirs: &Path| {
@@ -2371,27 +2398,100 @@ impl Api {
                 auth.as_ref(),
                 &known,
                 &secrets,
+                &|dest| {
+                    let project = cloud_setup::behind::open_wait(&home)
+                        .map_err(|error| error.to_string())
+                        .and_then(|()| wb.add_project(&setup.project_path(&home, dest)));
+                    match project {
+                        Ok(project) => {
+                            setup.ready_early(project.id);
+                            grants();
+                        }
+                        Err(why) => eprintln!("nexus-workbench: the agent waits for the setup: {why}"),
+                    }
+                },
             )?;
             // The project's folder holds every repository: it is the project, and sessions start there.
             wb.add_project(&setup.project_path(&home, &dest))
         })
         .await;
+        if let Some(source) = source.filter(|_| done.is_ok()) {
+            nexus_task::spawn(source.setup_ended());
+        }
+        if self.setup.runs_behind() {
+            self.setup_ended_behind(done.err());
+            self.resume_cloud();
+            return;
+        }
         match done {
             Ok(project) => {
                 self.setup.ready(project.id);
-                // The grants end once the clones' history fetches have their new tokens, at most
-                // `clone::ASKS_WAIT` later: the project is ready meanwhile.
-                nexus_task::spawn(async move {
-                    clone::tokens_asked(clone::ASKS_WAIT).await;
-                    source.done().await;
-                    for sibling in &siblings {
-                        sibling.token.done().await;
-                    }
-                });
+                end_grants();
                 // The person's credentials may be on the machine already (the app connected during the setup).
                 self.resume_cloud();
             }
             Err(error) => self.setup.fail(error),
+        }
+    }
+
+    /// For tests, which have no setup user: project `project_id`'s setup starts behind its sessions.
+    #[doc(hidden)]
+    pub fn pretend_setup_behind(&self, project_id: &str) {
+        if let Ok(home) = self.machine.home()
+            && let Err(error) = cloud_setup::behind::open_wait(&home)
+        {
+            eprintln!("nexus-workbench: {error}");
+        }
+        self.setup.ready_early(project_id.into());
+    }
+
+    /// For tests: that setup ends.
+    #[doc(hidden)]
+    pub fn pretend_setup_ended(&self, failure: Option<String>) {
+        self.setup_ended_behind(failure);
+    }
+
+    /// The setup that ran behind the machine's sessions ended: its result for the command that waits for it, then each
+    /// session's row, and its agent.
+    fn setup_ended_behind(&self, failure: Option<String>) {
+        let Ok(home) = self.machine.home() else {
+            return;
+        };
+        if let Some(why) = &failure {
+            eprintln!("nexus-workbench: the machine's setup failed behind its sessions: {why}");
+        }
+        let log = std::fs::read_to_string(home.join(clone::SETUP_LOG)).unwrap_or_default();
+        // The log's first line says how it ended.
+        let output = log
+            .split_once('\n')
+            .map(|(_, output)| output.to_string())
+            .unwrap_or_default();
+        let Some((end, sessions)) = self.setup.ended_behind(failure, output) else {
+            return;
+        };
+        eprintln!("nexus-workbench: setup: it ran {} ms behind the sessions", end.took_ms);
+        if let Err(error) = cloud_setup::behind::close_wait(&home, &end.for_agent()) {
+            eprintln!("nexus-workbench: could not write how the setup ended: {error}");
+        }
+        for thread_id in &sessions {
+            // The agent first: a message that the person sends once they see the row takes the notice along.
+            // An agent that did its turn starts no new one for a setup that went well.
+            let works = self
+                .wb
+                .record(thread_id)
+                .is_ok_and(|record| record.summary.status == crate::ThreadStatus::Running);
+            if (works || end.matters())
+                && let Err(why) = self.wb.steer_notice(thread_id, &end.for_agent())
+            {
+                // It hears it with its next message.
+                eprintln!("nexus-workbench: {thread_id}: the agent hears later how the setup ended: {why}");
+                self.wb.hold_notice(thread_id, &end.for_agent());
+            }
+            for event in end.for_person(thread_id) {
+                if let Err(error) = self.wb.append(thread_id, event) {
+                    eprintln!("nexus-workbench: {thread_id}: {error}");
+                }
+            }
         }
     }
 
@@ -2417,7 +2517,7 @@ impl Api {
                 };
             }
         };
-        while self.setup.running() {
+        while self.setup.getting_ready() {
             report(self.setup.stage());
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
@@ -2740,6 +2840,23 @@ impl Api {
         } else {
             self.mention_context(PathBuf::from(project.path), &args.text).await
         };
+        // What the machine's setup changed and the folder did not get: its first session says it.
+        let own = args.request_id.is_some() && self.setup.ready_project().as_deref() == Some(args.project_id.as_str());
+        // The setup still runs behind this session, or it ran behind none and this one is the first.
+        let behind = own && self.setup.runs_behind();
+        let untold = self.setup.untold_changes().filter(|_| own && !behind);
+        let failed = self.setup.untold_failure().filter(|_| own && !behind);
+        let told = match (&failed, &untold) {
+            _ if behind => Some(self.setup.running_for_agent(&self.machine.home()?)),
+            (Some(end), _) => Some(end.for_agent()),
+            (None, Some(changes)) => Some(changes.for_agent()),
+            (None, None) => None,
+        };
+        let context = match told {
+            Some(told) if context.is_empty() => told,
+            Some(told) => format!("{context}\n\n{told}"),
+            None => context,
+        };
         crate::start_timing::mark("mentions");
         // A review names only the pull request's number: its URL and the branch it targets come from the GitHub CLI.
         let review = match args
@@ -2796,11 +2913,33 @@ impl Api {
         self.wb.check_creation_guard(guard.as_ref())?;
         match args.request_id {
             Some(id) => {
-                nexus_task::boxed(|| {
+                let created = nexus_task::boxed(|| {
                     self.wb
                         .create_thread_once_in_scope(new, &id, context, guard, expected_scope, account)
                 })
-                .await
+                .await?;
+                let mut events = Vec::new();
+                if behind && !self.setup.follows(&created.id) {
+                    // Before it follows: the row's end always comes after its start.
+                    self.wb
+                        .append(&created.id, cloud_setup::behind::running_row(&created.id))?;
+                    if !self.setup.follow(&created.id)
+                        && let Some(end) = self.setup.end()
+                    {
+                        events = end.for_person(&created.id);
+                    }
+                } else if let Some(end) = failed {
+                    events = end.for_person(&created.id);
+                } else if let Some(changes) = untold {
+                    events = changes.for_person(&created.id);
+                }
+                if !events.is_empty() {
+                    self.setup.changes_told();
+                }
+                for event in events {
+                    self.wb.append(&created.id, event)?;
+                }
+                Ok(created)
             }
             None => nexus_task::boxed(|| self.wb.create_thread_in_scope(new, context, expected_scope, account)).await,
         }

@@ -40,9 +40,11 @@
 //! project. Missing (an older Gateway), the repositories go side by side in the home folder.
 //!
 //! Start timing. The host also tells Gateway when the clone is done (`POST /v1/cloud/machines/{machineId}/clone-done`,
-//! not for a saved copy) and when an agent first acts on a thread (`POST .../first-action`), each with the machine's
-//! own Nexus token. The second has the time that each part of the start took: `{ "stepsMs": { "asked", "prepared",
-//! "agentReady", "firstAction" } }`. Gateway only measures with them. An older Gateway answers 404, which is ignored.
+//! not for a saved copy), when the setup script ended (`POST .../setup-ended`, which may be long after `setup-done`:
+//! that one says the code is ready) and when an agent first acts on a thread (`POST .../first-action`), each with the
+//! machine's own Nexus token. The last has the time that each part of the start took: `{ "stepsMs": { "asked",
+//! "prepared", "agentReady", "firstAction" } }`. Gateway only measures with them. An older Gateway answers 404, which is
+//! ignored.
 //!
 //! The grant is no credential by itself: Gateway sealed it for this machine, and it works only with the machine's
 //! own Nexus token. The token is kept in memory only, and never written or printed.
@@ -157,6 +159,7 @@ impl std::fmt::Debug for PushFile {
 /// `cloud.json`'s `setup`: the primary repository, its grant and its base branch (null or missing: the default
 /// branch), and a project's repositories in order.
 #[derive(Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SetupFile {
     pub repo: String,
     pub grant: String,
@@ -164,6 +167,9 @@ pub struct SetupFile {
     pub branch: Option<String>,
     #[serde(default)]
     pub repos: Vec<SetupRepo>,
+    /// Whether the agent may start while the setup script runs. Missing (an older Gateway): it waits.
+    #[serde(default)]
+    pub start_early: bool,
 }
 
 /// GitHub's `owner/name`, Gateway's grant for the repository's token, its base branch (null or missing: the default
@@ -470,6 +476,9 @@ pub async fn begin_setup(
     // A setup check, or a session started from a project, runs the project's saved script when it has one, else the
     // Nexus default. A check also reports how it went.
     server.api.set_cloud_setup_script(file.setup_script());
+    // A check reports how the script went, so it waits for it.
+    let early = file.setup.as_ref().is_some_and(|setup| setup.start_early) && file.check.is_none();
+    server.api.set_cloud_setup_early(early);
     // A session started from a project clones every repository into the project's folder, and starts there.
     server
         .api
@@ -542,6 +551,11 @@ impl TokenSource for GatewayToken {
         Box::pin(async move { report_step(&sources, Step::Clone, json!({})).await })
     }
 
+    fn setup_ended(&self) -> BoxFuture<'static, ()> {
+        let sources = self.sources.clone();
+        Box::pin(async move { report_step(&sources, Step::SetupEnded, json!({})).await })
+    }
+
     fn token(&self) -> BoxFuture<'static, Result<String, TokenError>> {
         let (sources, grant) = (self.sources.clone(), self.grant.clone());
         let history_secrets = self.history_secrets.clone();
@@ -580,7 +594,7 @@ impl TokenSource for GatewayToken {
     }
 }
 
-/// Tells Gateway a step of this machine's start (`clone-done`, `first-action`), to time it. Best effort: a machine
+/// Tells Gateway a step of this machine's start (`clone-done`, `setup-ended`, `first-action`), to time it. Best effort: a machine
 /// with no `cloud.json` or Nexus key says nothing, an older Gateway answers 404 and that is no error, and any other
 /// failure is only logged. The calls hold no grant and no credential beyond the machine's own Nexus token.
 async fn report_step(sources: &Sources, step: Step, body: Value) {
@@ -600,11 +614,17 @@ async fn report_step(sources: &Sources, step: Step, body: Value) {
         Some(credentials.token.clone()),
     ));
     // Inline, so scripts/api-requirement.mjs reads the operations
-    // (`POST /v1/cloud/machines/{}/clone-done`, `POST /v1/cloud/machines/{}/first-action`).
+    // (`POST /v1/cloud/machines/{}/clone-done`, `POST /v1/cloud/machines/{}/setup-ended`,
+    // `POST /v1/cloud/machines/{}/first-action`).
     let sent = match step {
         Step::Clone => {
             client
                 .post(&format!("/v1/cloud/machines/{}/clone-done", file.machine_id), body)
+                .await
+        }
+        Step::SetupEnded => {
+            client
+                .post(&format!("/v1/cloud/machines/{}/setup-ended", file.machine_id), body)
                 .await
         }
         Step::FirstAction => {
@@ -623,6 +643,7 @@ async fn report_step(sources: &Sources, step: Step, body: Value) {
 #[derive(Clone, Copy)]
 enum Step {
     Clone,
+    SetupEnded,
     FirstAction,
 }
 
@@ -630,6 +651,7 @@ impl Step {
     fn name(self) -> &'static str {
         match self {
             Step::Clone => "clone",
+            Step::SetupEnded => "setup's end",
             Step::FirstAction => "first action",
         }
     }

@@ -4,8 +4,8 @@ import { answered, cue, inView } from './cue'
 import { useSettings } from './settings'
 
 const played = vi.hoisted(() => vi.fn())
-const quiet = vi.hoisted(() => vi.fn(async () => false))
-vi.mock('@/services/platform', () => ({ call: quiet }))
+const byComputer = vi.hoisted(() => vi.fn(async () => false))
+vi.mock('@/services/platform', () => ({ call: byComputer }))
 vi.mock('@/services/cue', () => ({ playCue: played }))
 const row = (busy: boolean, state?: string, id = 'a') => ({ id, busy, ...(state && { lastTurn: { state } }) }) as SessionRow
 
@@ -37,7 +37,7 @@ it.each([
   expect(await plays(where)).toBe(false)
 })
 
-it('is quiet for a session that is not on the screen, and on a computer whose own sounds are off', async () => {
+it('is quiet for a session that is not on the screen', async () => {
   expect(await plays({ session: 'a' })).toBe(false)
   const gone = inView('a')
   expect(await plays({ session: 'b' })).toBe(false)
@@ -45,8 +45,12 @@ it('is quiet for a session that is not on the screen, and on a computer whose ow
   gone()
   played.mockClear()
   expect(await plays({ session: 'a' })).toBe(false)
-  quiet.mockResolvedValueOnce(true)
+})
+
+it('is left to the computer where that plays it: a sound of the page can open the microphone there', async () => {
+  byComputer.mockResolvedValueOnce(true)
   expect(await plays()).toBe(false)
+  expect(byComputer).toHaveBeenLastCalledWith('app.cue', { cue: 'send' })
 })
 
 it('tells an answer from a stop, an error and another session', () => {
