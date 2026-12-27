@@ -192,7 +192,8 @@ impl Setup {
         format!(
             "The project's setup still runs in the background. The code is here, and you can read, search and edit it \
              now. What the setup installs (dependencies, tools, built files) is not here yet. Do not install it \
-             yourself meanwhile.\nBefore you build, test or run the project, wait for the setup with this command:\nsh \
+             yourself meanwhile.\nA local server that answers before the setup ended may be one the setup started, not \
+             yours. Use the address that your own command printed.\nBefore you build, test or run the project, wait for the setup with this command:\nsh \
              {}\nIt ends when the setup ends, and prints how it went. If a time limit stops the command, run it \
              again.\n{what}",
             home.join(WAIT).display()

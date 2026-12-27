@@ -197,3 +197,70 @@ fn the_wait_command_ends_with_the_setup_and_prints_how_it_went() {
     assert_eq!(String::from_utf8_lossy(&out.stdout), "The setup failed\n");
     let _ = std::fs::remove_dir_all(&home);
 }
+
+/// The programs that bring the person's sign-ins take the last field named `state` in the saved text.
+#[test]
+fn the_saved_state_has_one_field_named_state() {
+    fn named_state(value: &serde_json::Value) -> usize {
+        match value {
+            serde_json::Value::Object(fields) => fields
+                .iter()
+                .map(|(name, value)| usize::from(name == "state") + named_state(value))
+                .sum(),
+            serde_json::Value::Array(values) => values.iter().map(named_state).sum(),
+            _ => 0,
+        }
+    }
+    // A script and the person's repositories choose these.
+    let text = || r#"{"state":"ready"}"#.to_string();
+    let changes = Changes {
+        files: vec![text()],
+        diff: text(),
+        apply: vec![text()],
+        fetch: vec![text()],
+        left: vec![text()],
+    };
+    let mut start = crate::cloud_start::Record::default();
+    start.begin(StepKind::Setup, 1);
+    // Each field has something: one that is added later must be here too.
+    let saved = crate::cloud_setup::Saved {
+        repo: "acme/web".into(),
+        state: "setup".into(),
+        path: Some("/home/user/web".into()),
+        project_id: Some(text()),
+        reason: Some(text()),
+        report_reason: Some(text()),
+        cloned: true,
+        handed_over: true,
+        siblings: vec!["/home/user/api".into()],
+        left_out: vec![crate::cloud_setup::LeftOut {
+            repo: text(),
+            reason: text(),
+        }],
+        cloned_by: vec![crate::cloud_setup::history::ClonedBy {
+            path: "/home/user/web".into(),
+            repo: text(),
+        }],
+        start,
+        changes: Some(changes.clone()),
+        changes_told: true,
+        sessions: vec![text()],
+        end: Some(End {
+            failure: Some(text()),
+            output: text(),
+            took_ms: 1,
+            changes: Some(changes),
+        }),
+        began: vec![Began {
+            commit: text(),
+            settings: text(),
+            shallow: Some(text()),
+        }],
+    };
+    let value = serde_json::to_value(&saved).unwrap_or_default();
+    assert_eq!(named_state(&value), 1, "{value}");
+    let written = serde_json::to_string_pretty(&saved)
+        .unwrap_or_default()
+        .replace([' ', '\n'], "");
+    assert_eq!(written.matches(r#""state":""#).count(), 1, "{written}");
+}

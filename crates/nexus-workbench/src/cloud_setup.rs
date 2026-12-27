@@ -211,7 +211,8 @@ pub struct ReportOutput {
 /// Supplies the environment for `.agents/resume`. The hook waits while this returns `None`.
 pub type ResumeEnv = Arc<dyn Fn() -> Option<Vec<(String, String)>> + Send + Sync>;
 
-/// The saved state: the step, and where the repository is once its folder was chosen.
+/// The saved state: the step, and where the repository is once its folder was chosen. The programs that bring the
+/// person's sign-ins read `state` with `sed`, which takes the last field of that name: no part of it may have one too.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Saved {

@@ -94,7 +94,7 @@ if [ "$1" = hide ]; then
   for socket in /run/systemd/private /run/systemd/io.systemd.*; do
     [ ! -S "$socket" ] || mount --bind /dev/null "$socket"
   done
-  for shared in /dev/shm /run/lock; do
+  for shared in /dev/shm /run/lock /run/screen; do
     [ ! -d "$shared" ] || mount -t tmpfs -o nosuid,nodev,mode=1777 tmpfs "$shared"
   done
   [ ! -d /dev/mqueue ] || mount -t mqueue -o nosuid,nodev,noexec mqueue /dev/mqueue
@@ -960,10 +960,17 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
             "#!/bin/sh\ncd web\nps -e -o user:32= | sort -u > users.txt\necho v4 > lock.txt\ncat work.txt > found.txt\n\
              ls /run/dbus > bus.txt\ngroup=/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)\ncat $group/memory.max > memory.txt\n\
              cat $group/memory.swap.max > swap.txt\n\
-             head -c 50000000 /dev/zero > /dev/shm/nexus-left && ipcmk -M 1000000 && echo x > /run/lock/nexus-left\n\
+             head -c 50000000 /dev/zero > /dev/shm/nexus-left && ipcmk -M 1000000\n\
+             echo x > /run/lock/nexus-left && echo x > /run/screen/nexus-left && echo yes > kept.txt\n\
              sed -n 's/^shmem //p' $group/memory.stat > shared.txt\nexit 0\n",
             0o755,
         );
+        // A folder in memory for everybody, which comes with a program that not every machine has.
+        let screen = Path::new("/run/screen");
+        let made = !screen.exists();
+        if made {
+            sudo(&["mkdir", "-m", "1777", "/run/screen"].map(AsRef::as_ref)).unwrap_or_else(|e| panic!("{e}"));
+        }
         let worked = std::cell::Cell::new(false);
         let agent = || {
             write(&repo.join("work.txt"), "the agent's\n", 0o644);
@@ -986,8 +993,12 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
         let shared = read("shared.txt").trim().parse::<u64>().unwrap_or(0);
         assert!(shared >= 50_000_000, "{shared}");
         assert!(["", "0"].contains(&read("swap.txt").trim()), "{}", read("swap.txt"));
-        for left in ["/dev/shm/nexus-left", "/run/lock/nexus-left"] {
+        assert_eq!(read("kept.txt"), "yes\n");
+        for left in ["/dev/shm/nexus-left", "/run/lock/nexus-left", "/run/screen/nexus-left"] {
             assert!(!Path::new(left).exists(), "{left}");
+        }
+        if made {
+            sudo(&["rmdir", "/run/screen"].map(AsRef::as_ref)).unwrap_or_else(|e| panic!("{e}"));
         }
         let segments = std::fs::read_to_string("/proc/sysvipc/shm").unwrap_or_default();
         let uid = uid_of(USER).ok().flatten().unwrap_or_else(|| panic!("no {USER}"));

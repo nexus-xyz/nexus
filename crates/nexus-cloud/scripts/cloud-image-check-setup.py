@@ -100,6 +100,19 @@ def shell(*args, given=None):
     return done.returncode == 0, (done.stdout + done.stderr).strip()
 
 
+def in_memory():
+    """The folders in memory that every user may write in, but for those a run beside an agent has its own of (`MOUNT`
+    in nexus-workbench's `setup_user.rs`): what a script writes there would stay after it."""
+    with open("/proc/self/mounts") as file:
+        mounts = [line.split()[1] for line in file if line.split()[2] in ("tmpfs", "ramfs", "devtmpfs")]
+    _, found = shell("sudo", "-n", "find", *mounts, "-xdev", "-type", "d", "-perm", "-0002", "-print")
+    own = ("/dev/shm", "/run/lock", "/run/screen", "/dev/mqueue")
+    found = [at for at in found.splitlines() if at.startswith("/")]
+    if "/dev/shm" not in found:
+        return ["unknown: the folders could not be listed"]
+    return sorted({at for at in found if not any(at == one or at.startswith(one + "/") for one in own)})
+
+
 def container():
     """Starts one that serves a port, from an empty image and this machine's own programs. Its address, if any."""
     good, said = shell("sh", "-c", f"""set -e
@@ -232,6 +245,8 @@ def main():
     say("the home folder", "is another one now" if changed else "did not change")
     if not check(wait_for("the host", GRACE, App), "the host answers"):
         return 1
+    shared = in_memory()
+    check(not shared, f"no folder in memory is left that the script and others share ({shared})")
     listener = socket.create_server(("127.0.0.1", PORT))
     address = container()
     new_machine(address)

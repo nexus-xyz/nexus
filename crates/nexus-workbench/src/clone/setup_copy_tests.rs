@@ -721,8 +721,16 @@ fn a_file_of_a_great_size_is_not_read() {
                 large(&copy.join(format!(".git/hooks/{hook}")));
             }
         },
-        // The clone's own is no smaller: the two are not read to compare them.
-        |clone| large(&clone.join("lock.txt")),
+        // The clone's own is no smaller, and of another time: the two are not read to compare them.
+        |clone| {
+            large(&clone.join("lock.txt"));
+            let earlier = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+            std::fs::File::options()
+                .write(true)
+                .open(clone.join("lock.txt"))
+                .and_then(|file| file.set_modified(earlier))
+                .unwrap_or_else(|e| panic!("{e}"));
+        },
     );
     assert!(
         started.elapsed() < std::time::Duration::from_secs(20),
