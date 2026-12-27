@@ -61,10 +61,10 @@ core-foundation-sys = "=0.8.7"
 # The native Keychain error wrapped by keyring on macOS.
 security-framework = "=3.7.0"
 
-# Linux: whether a tray host shows the tray icon (src/quit.rs). The version keyring's Secret Service store already
-# builds, with its features.
+# Linux: whether a tray host shows the tray icon (src/quit.rs), and the provider keys' Secret Service calls
+# (src/provider_keys_linux.rs). zbus 6.9 or later: RUSTSEC-2026-0724.
 [target.'cfg(target_os = "linux")'.dependencies]
-zbus = "=5.19.0"
+zbus = "=6.9.0"
 
 # Group Policy on Windows (src/policy.rs): HKLM\Software\Policies\Nexus.
 [target.'cfg(windows)'.dependencies]
