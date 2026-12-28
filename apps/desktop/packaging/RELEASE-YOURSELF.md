@@ -1,5 +1,9 @@
 # Release the desktop app yourself
 
+**This app gets no more releases.** The Electron app takes its place, and people get it by updating. `release.yml` refuses
+`beta` and `stable`, except to move a feed back. To release the Electron app, read
+[its release page](../../desktop-next/docs/RELEASE.md). The rest of this page describes how the last versions were made.
+
 This page is for any engineer with write access to this repository. It takes you from a green commit on `main` to a
 beta, then to a stable release, and says how to undo one. You need no one's approval. The design and the settings
 behind it are in [RELEASE.md](RELEASE.md) and [ON-DEMAND-RELEASE.md](ON-DEMAND-RELEASE.md).
