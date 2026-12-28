@@ -77,7 +77,8 @@ export const TEXT_LIMIT = 1024 * 1024
 /** Pictures and PDFs for the preview. */
 export const MEDIA_LIMIT = 16 * 1024 * 1024
 export const VIDEO_LIMIT = 50 * 1024 * 1024
-export const PDF_LIMIT = 64 * 1024 * 1024
+// pdf.js opens what fits in one buffer. Reading ranges on demand will remove this limit.
+export const PDF_LIMIT = 2 * 1024 ** 3
 
 export interface FileContent {
   bytes: Uint8Array
@@ -121,6 +122,9 @@ export async function readFile(session: string, path: string, tries = 0): Promis
   const most = VIDEO.test(path) ? VIDEO_LIMIT : pdf ? PDF_LIMIT : MEDIA.test(path) ? MEDIA_LIMIT : TEXT_LIMIT
   const first = await inSession(session, 'readSessionFile', { path, offset: 0 })
   const { size, sha256, mediaType } = first
+  if (pdf && size > PDF_LIMIT) {
+    return { bytes: new Uint8Array(0), sha256, size, mediaType: mediaType ?? undefined, cut: true }
+  }
   const part = pageBytes(first)
   const length = Math.min(size, most)
   let bytes = part.subarray(0, most)

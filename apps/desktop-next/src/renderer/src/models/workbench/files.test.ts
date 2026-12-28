@@ -53,6 +53,38 @@ test('puts out-of-order PDF ranges in byte order and skips text', async () => {
   expect(file.cut).toBe(false)
 })
 
+test('reads a 100 MiB PDF in full', async () => {
+  const size = 100 * 1024 ** 2
+  const chunk = 512 * 1024
+  const content = encode(new Uint8Array(chunk).fill(255))
+  read.mockImplementation(({ offset }) => ({
+    encoding: 'base64', content, size, sha256: 'a', nextOffset: offset + chunk < size ? offset + chunk : null,
+  }))
+  const file = await readFile('s', 'book.pdf')
+  expect(file.cut).toBe(false)
+  expect(file.bytes.length).toBe(size)
+  expect(file.bytes.at(-1)).toBe(255)
+})
+
+test('cuts a 3 GiB PDF before allocating a preview buffer or fetching more ranges', async () => {
+  const size = 3 * 1024 ** 3
+  read.mockClear().mockReturnValueOnce({ encoding: 'base64', content: '/w==', size, sha256: 'a', nextOffset: 1 })
+  vi.stubGlobal('Uint8Array', new Proxy(Uint8Array, {
+    construct(target, args) {
+      if (args[0] > 1) throw new Error('Unexpected preview allocation')
+      return Reflect.construct(target, args)
+    },
+  }))
+  try {
+    const file = await readFile('s', 'book.pdf')
+    expect(file.cut).toBe(true)
+    expect(file.size).toBe(size)
+    expect(read).toHaveBeenCalledTimes(1)
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
+
 test('keeps at most eight ranges in flight', async () => {
   const bytes = new Uint8Array(43)
   let pending = 0
