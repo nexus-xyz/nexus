@@ -15,6 +15,10 @@ export const SHELVES: { id: Shelf; title: string; note?: string }[] = [
 
 const personal = (connector: Connector) => connector.connects.includes('user')
 
+/** Whether an account can be added here: by the service's sign-in, or with a key. Neither, when this Gateway has no app at the service. */
+export const canConnect = ({ oauth, fields }: Pick<Connector, 'oauth' | 'fields'>) => oauth || fields.length > 0
+export const noWay = (connector: string) => `${connector} sign-in isn't set up here yet, so you can't connect an account.`
+
 /**
  * `mine`: the person's own accounts for it. `own`: they may manage their own. `byOrg`: the organization shares one. Null: not theirs to see.
  * Access that was refused or not checked wins over a saved account.

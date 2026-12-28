@@ -8,7 +8,7 @@ import { Badge, Button, Input, Select, Sheet, Switch } from '@/ui'
 import { ServiceMark } from '@/ui/ServiceMark'
 import type { Availability, ChatPolicy, Connection, Connector } from '@shared/rest/connections'
 import { teamsOf } from '@shared/rest/connectorRules'
-import { groupOf, GROUPS, inOrder } from './connectorWords'
+import { canConnect, groupOf, GROUPS, inOrder, noWay } from './connectorWords'
 import { Account, DRAWER, KeyForm, useConnect } from './ConnectorAccounts'
 import { useConnectorFilters } from './ConnectorFilters'
 import { ConnectorRequestsDecided, ConnectorRequestsOpen, showsOpenRequests, useConnectorRequests } from './ConnectorRequests'
@@ -226,16 +226,18 @@ function OrganizationAccounts({ connector, accounts, offered }: { connector: Con
   return (
     <Section title={`${access.orgName}'s account`} action={connect.status} foot={offered ? 'Used by people without their own account, when access is set to Everyone.' : undefined}>
       {accounts.map((account) => (
-        <Account key={account.account} connector={connector} account={account} reconnect={offered ? connect.press : undefined} />
+        <Account key={account.account} connector={connector} account={account} reconnect={offered && canConnect(connector) ? connect.press : undefined} />
       ))}
       {!accounts.length && (
-        <Row label="Not connected">
-          <Button size="sm" disabled={connect.busy} aria-label={`Connect ${access.orgName}'s ${connector.name} account`} aria-expanded={connector.oauth ? undefined : form} onClick={() => connect.press()}>
-            Connect
-          </Button>
+        <Row label="Not connected" hint={canConnect(connector) ? undefined : noWay(connector.name)}>
+          {canConnect(connector) && (
+            <Button size="sm" disabled={connect.busy} aria-label={`${form && !connector.oauth ? 'Cancel connecting' : 'Connect'} ${access.orgName}'s ${connector.name} account`} aria-expanded={connector.oauth ? undefined : form} onClick={() => connect.press()}>
+              {form && !connector.oauth ? 'Cancel' : 'Connect'}
+            </Button>
+          )}
         </Row>
       )}
-      {form && !connector.oauth && <KeyForm connector={connector} scope="org" done={() => setForm(false)} />}
+      {form && !connector.oauth && canConnect(connector) && <KeyForm connector={connector} scope="org" done={() => setForm(false)} />}
     </Section>
   )
 }
