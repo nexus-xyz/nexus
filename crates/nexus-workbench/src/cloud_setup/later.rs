@@ -130,25 +130,6 @@ impl std::fmt::Debug for Later {
     }
 }
 
-impl crate::Workbench {
-    pub(crate) fn set_later_repositories(&self, later: Later) {
-        let mut config = self
-            .inner
-            .config
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        config.later_repositories = Some(later);
-    }
-
-    /// The repositories of this machine's project that can be fetched; None when they were all cloned at boot.
-    pub(crate) fn later_repositories(&self) -> Option<Later> {
-        self.config()
-            .later_repositories
-            .clone()
-            .filter(|later| !later.list().is_empty())
-    }
-}
-
 impl Later {
     pub(crate) fn new(setup: Setup, home: PathBuf, path: String) -> Later {
         Later { setup, home, path }

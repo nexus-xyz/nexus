@@ -275,10 +275,6 @@ fn inject_tools(spawn: &mut Spawn, agent: SessionAgent, tools: AppTools, grant: 
             if grant.toolsets.awake {
                 allowed.push(format!("mcp__{SERVER}__{}", keep_awake::NAME));
             }
-            // Pre-allowed: it fetches only the project's repositories, with the access the person already has.
-            if grant.toolsets.repositories {
-                allowed.push(format!("mcp__{SERVER}__{}", get_repository::NAME));
-            }
             spawn.args.push(format!("--allowedTools={}", allowed.join(",")));
             if grant.toolsets.terminal && disallow_native_shell {
                 // Exclusion, unlike pre-approval, removes the provider's native execution path.

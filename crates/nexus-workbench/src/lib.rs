@@ -2635,6 +2635,23 @@ fn conversation_block(mut lines: Vec<String>) -> String {
 }
 
 impl Workbench {
+    pub(crate) fn set_later_repositories(&self, later: cloud_setup::Later) {
+        let mut config = self
+            .inner
+            .config
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        config.later_repositories = Some(later);
+    }
+
+    /// The repositories of this machine's project that can be fetched; None when they were all cloned at boot.
+    pub(crate) fn later_repositories(&self) -> Option<cloud_setup::Later> {
+        self.config()
+            .later_repositories
+            .clone()
+            .filter(|later| !later.list().is_empty())
+    }
+
     /// Opens the workbench over `store`. Sessions that were busy when the app last stopped are marked interrupted.
     pub fn new(store: Store, host: Arc<dyn Host>, config: Config) -> Result<Workbench> {
         Self::new_with_catalog(store, host, config, None)
