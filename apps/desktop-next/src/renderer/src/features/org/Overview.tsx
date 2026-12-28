@@ -38,7 +38,7 @@ const TONES = { danger: 'bg-destructive', waiting: 'bg-waiting', ok: 'bg-primary
 
 function Tile({ label, query, value, beside, part }: { label: string; query: UseQueryResult<unknown>; value?: string; beside?: string; part?: number }) {
   return (
-    <div role="group" aria-label={label} className="flex min-w-40 flex-1 flex-col gap-1 rounded-md bg-card p-4 ring-1 ring-ring-panel">
+    <div role="group" aria-label={label} className="flex min-w-0 flex-col gap-1 rounded-md bg-card p-4 ring-1 ring-ring-panel">
       <span className="text-hint text-muted-foreground">{label}</span>
       <span className="text-lg font-semibold text-foreground tabular-nums">{value ?? (query.isError ? '–' : '…')}</span>
       <span className="text-hint text-faint">{beside ?? (query.isError ? query.error?.message : '')}</span>
@@ -61,17 +61,19 @@ function Figures() {
   const resets = s?.resetsAt ? `resets ${resetDay(s.resetsAt)}` : ''
   const every = s && { day: ' a day', week: ' a week', month: ' a month' }[s.period]
   return (
-    <div className="mb-6 flex flex-wrap gap-3">
-      {s && s.budgetUsd !== null ? (
-        <Tile label={access.personal ? 'Your budget left' : 'Organization budget left'} query={spend} value={usd(Math.max(0, s.budgetUsd - s.spentUsd))} beside={`of ${usd(s.budgetUsd)}${every}${resets && ` · ${resets}`}`} part={s.spentUsd / (s.budgetUsd || 1)} />
-      ) : s && s.remainingUsd !== null ? (
-        <Tile label="Left for you" query={spend} value={usd(Math.max(0, s.remainingUsd))} beside={resets.replace('r', 'R')} />
-      ) : (
-        <Tile label="Spent" query={spend} value={s && usd(s.spentUsd)} beside={s && 'No budget is set'} />
-      )}
-      <Tile label="Calls today" query={today} value={t && count(t.calls)} beside={t && versusYesterday(t.calls, t.yesterday)} />
-      <Tile label="Failed today" query={today} value={t && (t.errorRate === null ? 'None' : rate(t.errorRate))} beside={t && `${count(t.failed)} failed · ${count(t.refused)} blocked`} />
-      <Tile label="Agents working" query={runs} value={runs.data && count(runs.data.running)} beside={runs.data && working(runs.data.runs)} />
+    <div className="@container mb-6">
+      <div className="grid gap-3 @md:grid-cols-2 @2xl:grid-cols-4">
+        {s && s.budgetUsd !== null ? (
+          <Tile label={access.personal ? 'Your budget left' : 'Organization budget left'} query={spend} value={usd(Math.max(0, s.budgetUsd - s.spentUsd))} beside={`of ${usd(s.budgetUsd)}${every}${resets && ` · ${resets}`}`} part={s.spentUsd / (s.budgetUsd || 1)} />
+        ) : s && s.remainingUsd !== null ? (
+          <Tile label="Left for you" query={spend} value={usd(Math.max(0, s.remainingUsd))} beside={resets.replace('r', 'R')} />
+        ) : (
+          <Tile label="Spent" query={spend} value={s && usd(s.spentUsd)} beside={s && 'No budget is set'} />
+        )}
+        <Tile label="Calls today" query={today} value={t && count(t.calls)} beside={t && versusYesterday(t.calls, t.yesterday)} />
+        <Tile label="Failed today" query={today} value={t && (t.errorRate === null ? 'None' : rate(t.errorRate))} beside={t && `${count(t.failed)} failed · ${count(t.refused)} blocked`} />
+        <Tile label="Agents working" query={runs} value={runs.data && count(runs.data.running)} beside={runs.data && working(runs.data.runs)} />
+      </div>
     </div>
   )
 }

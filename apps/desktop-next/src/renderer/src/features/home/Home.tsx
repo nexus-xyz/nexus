@@ -2,7 +2,6 @@ import { Cloud } from 'lucide-react'
 import { Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { useCopy, usePlaceChoice, localStart } from '@/models/copies'
-import { sentWith, useCloudChoices } from '@/features/no-project'
 import { ArtBehind, BackgroundButton } from '@/features/backgrounds'
 import { Chip, Composer, filesOf, OpensDown, OWN_NO_FILES, sendBox, useFiles } from '@/features/composer'
 import { ProjectChips } from '@/features/ide'
@@ -25,6 +24,7 @@ import { platform } from '@/services/platform'
 import { pickRepository, repoGoes, usePickedRepository } from '@/models/repositories'
 import { Slot } from '@/models/registry/Slot'
 import { makeWorkspace, useWorkspace } from '@/models/sessions/noProject'
+import { CLOUD_ALONE } from '@/models/sessions/place'
 import { useSaysProject } from '@/models/workbench/place'
 import { core } from '@/services/core'
 import { LogoMark, Pills, Turning } from '@/ui'
@@ -43,7 +43,6 @@ import { OWN } from '@/models/ownAgents'
 import { NO_BRANCH, NO_FILES, SEE_FILES } from './words'
 import { startWords, useRefused } from '@/models/sessions/starting'
 
-const ModelChip = part(() => import('@/features/no-project').then((m) => m.ModelChip))
 const MissingCopy = part(() => import('./MissingCopy').then((m) => m.MissingCopy))
 const WorktreeOffer = part(() => import('./ChooseCopy').then((m) => m.WorktreeOffer))
 const ChooseCopy = part(() => import('./ChooseCopy').then((m) => m.ChooseCopy))
@@ -121,7 +120,7 @@ export function Home({ project: asked }: { project?: string }) {
   const target = localStart(folders, copy, place ?? picked?.server, !!folders.length && (away || notYet), aliases.get(folders[0]?.id ?? '') === key)
   const askCopy = split && target.ask
   const missing = askCopy && !folders.length
-  const project = repo ? like : (split ? target.folder ?? group : picked) ?? (inCloud ? undefined : all.find(({ id }) => id === workspace))
+  const project = repo ? like : (split ? target.folder ?? group : picked) ?? (inCloud ? CLOUD_ALONE : all.find(({ id }) => id === workspace))
   const intent = choicesFor(useChosen(), picked?.id)
   const chosen: Intent = split && (folders.length || place) ? { ...intent, where: { kind: target.local ? 'local' : 'cloud' } } : picked?.server === 'local' && place && !away && !notYet && signedIn ? { ...intent, where: intent.where ?? { kind: place } } : intent
   const setChosen = (next: Intent) => useChosen.setState({ ...next, of: picked?.id }, true)
@@ -153,13 +152,13 @@ export function Home({ project: asked }: { project?: string }) {
   const start = useStart(cut ? undefined : (askCopy && !missing ? folders[0] : project ?? awaited), missing ? {} : chosen, !!project)
   const wrong = listed && listed === picked && listed.id !== asked && listed.id !== byHand && isBare(start.error) ? listed.id : undefined
   useLayoutEffect(() => void (wrong && skip(wrong)))
-  const byPlan = !askCopy && !inCloud && (!!repo || project?.server === 'cloud')
+  const byPlan = !askCopy && (!!repo || project?.server === 'cloud')
   const pay = usePay(byPlan && ownMachine(start.data), start.data?.start.agent.value, chosen.plan)
   const cloudToo = useCloudToo((s) => s.agents)
   const offers = pay?.kind === 'connect' || (pay?.kind === 'nexus' && !pay.untaken) ? cloudToo.find((agent) => agent === start.data?.start.agent.value) : undefined
   const toStart = usePlanQuestion((s) => s.now)
   // A start on the person's own plan takes none yet.
-  const goes = useCloudNotes(byPlan && !cut && start.data?.start.where.value.kind === 'cloud' && (!pay || pay.kind === 'nexus') ? { project: project?.id, name: repo?.name } : undefined)
+  const goes = useCloudNotes(byPlan && !inCloud && !cut && start.data?.start.where.value.kind === 'cloud' && (!pay || pay.kind === 'nexus') ? { project: project?.id, name: repo?.name } : undefined)
   // Another choice ends the question: it was about the start that was on the screen.
   const onScreen = JSON.stringify([picked?.id ?? repo?.key, inCloud, chosen])
   const [asksAbout, setAsksAbout] = useState<{ of: typeof toStart; screen: string }>()
@@ -220,8 +219,6 @@ export function Home({ project: asked }: { project?: string }) {
   const said = looks ? `Your message wasn't sent yet: your projects have loaded, and this session would now start in ${picked?.name ?? 'no project'}.` : waits || (!start.error && why && (why === cannot || nowhere)) ? why : undefined
   /** What to do next: a press that sends nothing draws the eye to it. */
   const steps = useRef<HTMLDivElement>(null)
-  const offeredThere = useCloudChoices()
-  const [modelThere, pickModelThere] = useState<string>()
 
   const pick = (id: string) => {
     // "No project" on this computer needs its folder before the agent's choices can be read.
@@ -272,11 +269,6 @@ export function Home({ project: asked }: { project?: string }) {
     if (lost) return no(`${lost.name}: ${lost.error}`)
     const common = { words, section }
     const text = words || SEE_FILES
-    if (inCloud) {
-      const sent = begin({ text, server: 'cloud', cloud: true, chat: true }, { way: 'cloud', model: modelThere, more: sentWith(offeredThere), ...common }, { box: 'home' })
-      forgetChoices()
-      return sent
-    }
     // What the tray shows is what starts. After a change that is not read yet, it is asked for behind the page.
     const known = start.data && !start.isPlaceholderData ? start.data : undefined
     const agent = (known ?? start.data)?.start.agent.value
@@ -302,7 +294,7 @@ export function Home({ project: asked }: { project?: string }) {
         server,
         cloud: shows ? shows.where.value.kind !== 'local' : server === 'cloud',
         machine: byPlan && (!start.data || ownMachine(start.data)),
-        project: at?.id ?? repo?.project,
+        project: at?.id || repo?.project,
         agent,
         model: shows?.model.value,
         look: shows && { model: start.data!.choices.model.find(({ value }) => value === shows.model.value)?.name ?? (shows.model.value ? modelName(shows.model.value) : undefined), effort: start.data!.choices.effort.find(({ value }) => value === shows.effort.value)?.name },
@@ -318,7 +310,7 @@ export function Home({ project: asked }: { project?: string }) {
 
   /** Who would pay for a start on a project's agent. */
   const paying: Paying | undefined =
-    !inCloud && !cut && project && start.data
+    !cut && project && start.data
       ? { agent: start.data.start.agent.value, here: project.server === 'local' && start.data.start.where.value.kind === 'local', provider: providerOn(start.data.start.agent.value, pay) ?? start.data.start.provider.value, account: chosen.account?.id, model: start.data.start.model.value, checking: pay?.kind === 'reading' || pay?.kind === 'unknown' }
       : undefined
   /** The same words, in the project's folder here. A start that waits for a plan is not sent then. */
@@ -341,13 +333,13 @@ export function Home({ project: asked }: { project?: string }) {
           <Composer draft="home" cloud={toCloud && !cannot} blocked={askCopy || cut || nowhere || unsure || waits || dead || !!start.error || !!cannot} why={why} quiet onBlocked={() => (unsure && !dead && !cut ? setEarly({ project: (picked ?? awaited)?.id, words: readDraft('home'), saw: tray }) : steps.current?.querySelectorAll('[data-step]').forEach(draw))} placeholder={PLACEHOLDER} onSend={send} where={
             <>
               <ProjectChip project={group ?? awaited} unnamed={unnamed} projects={visible.filter(({ id }) => id !== workspace)} onPick={pick} onRepo={pickRepo} goes={repoGoes(signedIn, notYet, local)} repo={repo} />
-              {none && !awaited && !unnamed && (local || notAllowed) && (signedIn || without) && <NoProjectPlace place={inCloud || notAllowed ? 'cloud' : 'here'} without={without} onPick={(place) => (setRefused(undefined), setReached((without || notYet) && place === 'cloud'), !without && !(notYet && place === 'cloud') && usePicked.setState({ cloud: place === 'cloud' }))} />}
+              {none && !awaited && !unnamed && (local || notAllowed) && (signedIn || without) && <NoProjectPlace place={inCloud || notAllowed ? 'cloud' : 'here'} without={without} onPick={(place) => (setRefused(undefined), setChosen({}), setReached((without || notYet) && place === 'cloud'), !without && !(notYet && place === 'cloud') && usePicked.setState({ cloud: place === 'cloud' }))} />}
               {repo && !like && !cut && <Chip icon={Cloud}>Cloud</Chip>}
               {!cut && (!none || awaited || unnamed) && !own && !(repo && !like) && !(start.error && !start.data) && <PlaceChip start={start.data} onChoose={choosePlace} joined={split ? target.local ? 'local' : 'cloud' : undefined} onCloud={without || notYet ? () => setReached(true) : undefined} review={chosen.review ?? undefined} />}
               <SectionChip section={section} onPick={(section) => usePicked.setState({ section })} />
             </>
           }>
-            {inCloud ? !cut && <Suspense><ModelChip value={modelThere} onPick={pickModelThere} /></Suspense> : !cut && (project ?? awaited) && !(start.error && !start.data) && <><AgentChip start={start.data} onChoose={choose} project={(askCopy && !missing ? folders[0] : project ?? awaited)!} pay={pay} named={chosen.account?.id} own={own} />{paying && !own && <Gauge {...paying} />}</>}{unnamed && !cut && <LooksUp />}
+            {!cut && (project ?? awaited) && !(start.error && !start.data) && <><AgentChip start={start.data} onChoose={choose} project={(askCopy && !missing ? folders[0] : project ?? awaited)!} pay={pay} named={chosen.account?.id} own={own} />{paying && !own && <Gauge {...paying} />}</>}{unnamed && !cut && <LooksUp />}
           </Composer>
           </OpensDown>
           <div ref={steps}>

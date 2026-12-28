@@ -3,16 +3,20 @@ import type { Connection, Connector } from '@shared/rest/connections'
 // What Nexus can do, in today's app under "Discover" (crates/nexus-desktop-core/src/agent_discover.rs). Its other parts
 // have a page here already: what it does without asking is Permissions, and what it knows is Memory.
 
-/** Each one is a message that Nexus answers today. */
-export const IDEAS = [
-  ['Prepare a meeting', 'What is on my calendar tomorrow?'],
-  ['Sort my inbox', 'Summarize my unread Gmail threads'],
+/** What to ask: a title, the message, and the connector that the answer needs. */
+const IDEAS: readonly (readonly [title: string, line: string, connector?: string])[] = [
+  ['Prepare a meeting', 'What is on my calendar tomorrow?', 'google-calendar'],
+  ['Sort my inbox', 'Summarize my unread Gmail threads', 'gmail'],
   ['Draft a reply', 'Draft a polite reply that moves our Thursday meeting to Friday'],
-  ['Catch up on work', 'List my open Linear issues'],
-  ['Find a document', 'Find the Notion page about onboarding'],
+  ['Catch up on work', 'List my open Linear issues', 'linear'],
+  ['Find a document', 'Find the Notion page about onboarding', 'notion'],
   ['Check my AI spend', 'How much did I spend on AI last week?'],
   ['Check its memory', 'What do you remember about me?'],
-] as const
+]
+
+/** The ideas that Nexus can answer here: one that needs a connector is there only where the person may use it. Without a catalog, only those that need none. */
+export const ideasFor = (catalog: readonly Connector[] | undefined) =>
+  IDEAS.filter(([, , needs]) => !needs || catalog?.some(({ id, offered, usable }) => id === needs && offered && usable === 'yes'))
 
 const GIVES: Record<string, string> = {
   asana: 'List and track your open tasks',

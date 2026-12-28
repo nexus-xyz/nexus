@@ -62,6 +62,36 @@ fn inlines_whole_line_imports() {
 }
 
 #[test]
+fn hidden_and_key_named_imports_stay_here() {
+    let home = tempfile::tempdir().expect("home");
+    let home = home.path();
+    write(
+        &home.join(".claude/CLAUDE.md"),
+        "@~/.ssh/config\n@../.netrc\n@~/notes/../.aws/config\n@~/keys/prod.pem\n@~/work/credentials.md\n\
+         @.hidden.md\n@~/.claude/rules.md\n@more.md\n",
+    );
+    write(&home.join(".ssh/config"), "Host a\n");
+    write(&home.join(".netrc"), "machine a\n");
+    write(&home.join(".aws/config"), "[default]\n");
+    write(&home.join("keys/prod.pem"), "x\n");
+    write(&home.join("work/credentials.md"), "x\n");
+    write(&home.join(".claude/.hidden.md"), "x\n");
+    // Inside the agent's own folder: sent, as the folder's own name does not count.
+    write(&home.join(".claude/rules.md"), "Rules.\n");
+    write(&home.join(".claude/more.md"), "More.\n@/abs/.git/config\n");
+
+    let files = gather(home, |_| None);
+    assert_eq!(
+        claude(&files).instructions.as_deref(),
+        Some(
+            "@~/.ssh/config\n@../.netrc\n@~/notes/../.aws/config\n@~/keys/prod.pem\n@~/work/credentials.md\n\
+             @.hidden.md\nRules.\nMore.\n@/abs/.git/config\n"
+        )
+    );
+    assert_eq!(files.left_out.len(), 7, "{:?}", files.left_out);
+}
+
+#[test]
 fn secrets_and_large_files_stay_here() {
     let home = tempfile::tempdir().expect("home");
     let home = home.path();

@@ -21,9 +21,10 @@ import { call } from '@/services/platform'
 import { Button, EmptyState, Icon, IconButton, ListRow, LogoMark, LogoMarkSmall, Menu, MenuContent, MenuTrigger, StatusMark, ViewBar } from '@/ui'
 import { StartHead } from '@/ui/StartHead'
 import { useBrief } from './brief'
-import { IDEAS, readsLine } from './ideaList'
+import { ideasFor, readsLine } from './ideaList'
 import { NexusModelChip } from './Model'
 import { NexusItems } from './NexusItems'
+import { useConnectorCatalog } from './useConnectorCatalog'
 
 const Ideas = part(() => import('./Ideas').then((m) => m.Ideas))
 
@@ -141,6 +142,7 @@ const Line = ({ icon, action, children }: { icon: typeof Pause; action?: ReactNo
 function Under() {
   const { intro, known } = useIntro()
   const { brief, known: briefKnown } = useBrief()
+  const { known: catalogKnown } = useConnectorCatalog()
   const listed = useLists((s) => s.loaded.nexus || !!s.failed.nexus)
   const rows = useRecent()
   const away = useNexusAway()
@@ -149,7 +151,7 @@ function Under() {
     const timer = setTimeout(() => setLate(true), PATIENCE)
     return () => clearTimeout(timer)
   }, [])
-  if (!late && !(known && briefKnown && listed)) return null
+  if (!late && !(known && briefKnown && catalogKnown && listed)) return null
   return (
     <div className="flex animate-fade flex-col gap-8 pt-8">
       {intro && <FirstTime intro={intro} />}
@@ -224,9 +226,10 @@ function Sessions({ rows }: { rows: ReturnType<typeof useRecent> }) {
 /** `some`: the page has nothing else, so three of them stand there. */
 function MoreIdeas({ some }: { some: boolean }) {
   const [open, setOpen] = useState(false)
+  const { catalog } = useConnectorCatalog()
   return (
     <div className="flex flex-col items-start">
-      {some && IDEAS.slice(0, 3).map(([title, line]) => <Starter key={title} line={line} />)}
+      {some && ideasFor(catalog).slice(0, 3).map(([title, line]) => <Starter key={title} line={line} />)}
       <Button size="sm" variant="ghost" className="text-muted-foreground" onClick={() => setOpen(true)}>
         {some ? 'More ideas' : 'See ideas'}
       </Button>

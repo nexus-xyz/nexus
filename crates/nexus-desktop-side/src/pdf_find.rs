@@ -443,6 +443,16 @@ impl Find {
         }
     }
 
+    /// Page `page`'s index (from 0), once it has been indexed: a note's passage is found again over it.
+    pub fn index(&self, page: usize) -> Option<&Arc<PageIndex>> {
+        self.pages.get(page)?.as_ref()
+    }
+
+    /// How many pages have been indexed.
+    pub fn indexed_pages(&self) -> usize {
+        self.indexed
+    }
+
     /// Whether every page has been indexed.
     pub fn complete(&self) -> bool {
         !self.pages.is_empty() && self.indexed == self.pages.len()

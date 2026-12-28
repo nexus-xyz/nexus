@@ -6,6 +6,7 @@ import type { SessionLogin } from '@shared/rest/sessionLogin'
 import { useCloudPlans, useKept } from '@/models/cloudPlans'
 import { OWN, useOwnAgents } from '@/models/ownAgents'
 import { usePlans } from '@/models/plans'
+import { projectOrNone } from '@/models/sessions/place'
 import { core, type CoreServerName } from '@/services/core'
 import { call, platform } from '@/services/platform'
 import { type Account, accountKey, accountsOf, agentsOn, keyOf, missingOf, NEXUS, offersOf, providerOf } from './accounts'
@@ -18,6 +19,7 @@ const MINE: Account = { key: 'own', agent: OWN, name: 'Your own agents', about: 
 /** Where the session runs or will run: another place has other agents, and other accounts work there. */
 export interface PickerPlace {
   server: CoreServerName
+  /** Empty: none. */
   project: string
   where?: Place | null
 }
@@ -48,7 +50,7 @@ const asks = ({ server, project, where }: PickerPlace, agent: string, provider?:
   retry: false,
   queryFn: async (): Promise<Answer> => {
     // A start names no machine of the cloud: it gets a new one.
-    const { start, choices } = await core(server).call('resolveSessionStart', { project, text: '', where: where?.kind === 'cloud' ? { kind: 'cloud' } : where, agent, provider })
+    const { start, choices } = await core(server).call('resolveSessionStart', { project: projectOrNone(project), text: '', where: where?.kind === 'cloud' ? { kind: 'cloud' } : where, agent, provider })
     return { providers: choices.provider.map(({ value }) => value), payer: start.provider.value ?? null, models: choices.model }
   },
 })

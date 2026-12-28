@@ -167,6 +167,7 @@ These calls are how the app works. They are not usage data, and the usage data s
 | Sign-in | The Nexus Gateway | When you sign in | Your computer's name, so you can tell your devices apart | Only used if you sign in |
 | Nexus Cloud | The Nexus Gateway | When you use Cloud | What the feature needs: your chat messages, attachments, and coding-session prompts and code when a run is billed through Cloud | Use your own subscription, key or model instead |
 | Shared memory in a cloud session | Your cloud machine, through the Nexus Gateway's relay | When you start a cloud session while shared memory is on | A read-only copy of your shared notes and the repository's notes: at most 100 notes and 32 KiB of text. Never your personal notes. The machine keeps the copy until you archive the session, which deletes the machine | Turn off shared memory, or set the project's Memory to Off |
+| Cloud machine setup | Your cloud machine, through the Nexus Gateway's relay | Each time the app connects to one of your cloud machines | Your agent sign-in tokens, your GitHub token, your git name and email, and your own agent instructions and skills. See [Cloud machine setup](#cloud-machine-setup) | For your instructions and skills, turn off Settings › Cloud › "Your instructions and skills". The rest goes while you use cloud machines |
 | Coding session start and end | The Nexus Gateway | When a coding session starts and ends, while you are signed in | The agent, how the run is billed, the model, and when it started and ended | Sign out |
 | Session sync and phone commands | The Nexus Gateway | While you are signed in. A device takes part only after you accept "Enable Remote control" on it | Your coding sessions. Nexus servers store your synced sessions, encrypted at rest and in transit, so any device you sign in on can show and control them. Nexus staff can't read them except to keep the service running or when the law requires it. Your organization can turn on end-to-end encryption, and then Nexus servers can't read them at all: each computer encrypts its sessions, and only the devices it trusts get the keys. Also sent: session IDs, sizes, times, your computer's name and what it can do | Do not accept "Enable Remote control" on a device, or sign out on it to withdraw. Your organization's policy can turn sync off |
 | Presence | The Nexus Gateway | About every 30 seconds while a window is open and visible in a company organization | Whether you are chatting or idle | Turn off "Show when I'm online" in the Nexus web app's settings. You then appear offline, and we keep no time for you |
@@ -177,6 +178,31 @@ These calls are how the app works. They are not usage data, and the usage data s
 | Images in messages | The image's own server | When a message with an image is shown | A request for the image. Your IP address is visible to that server | No |
 | Pull request status | GitHub or GitLab, through your `gh` or `glab` command | While a coding session watches a pull request | Your own credentials and the pull request's ID | Stop watching the pull request |
 | Another Gateway | A Gateway you choose | When `NEXUS_URL` is set | Every Gateway call above goes there instead | Unset `NEXUS_URL` |
+
+### Cloud machine setup
+
+Each time the app connects to one of your cloud machines, it sends the machine what its coding agents need.
+Only your own machine gets it. Another sign-in's tokens never go.
+The Nexus Gateway relays it over encrypted connections, but it is not end-to-end encrypted.
+
+| Field | What it holds | When it goes |
+| --- | --- | --- |
+| `agentEnv` | The Claude plan sign-in token saved in the app. A machine with its own Claude account gets that account's token | When this computer has one |
+| `planAccounts` | The extra Claude plan accounts you picked for sessions on this machine: each account's ID and sign-in token | When you pick or remove one |
+| `github.token` | Your GitHub sign-in token, so `gh` and git work on the machine | When you signed in to GitHub in the app |
+| `github.name`, `github.email` | `user.name` and `user.email` from your global git config | When they are set |
+| `personal.agents` | Your own agent instructions and skills: `~/.claude/CLAUDE.md`, Codex's `AGENTS.md`, the files they import, and each agent's skills folder | On by default. Turn off Settings › Cloud › "Your instructions and skills". The next connect then removes the copy |
+| `mcp` | The app's own browser tool setup for the agents. It holds nothing of yours | Always |
+| `instructions` | The app's own notes to the agents about the machine. It holds nothing of yours | Always |
+| `gitCredential` | `true` when the machine must keep your GitHub token off its disk | When that is on |
+
+Files that your `CLAUDE.md` or `AGENTS.md` import with `@path` go too, up to three levels deep.
+A file stays on this computer when it is not text, has a key or token in its text, or is over 256 KiB.
+Skills folders also leave out hidden files and files whose name says they hold a key.
+Do not import such a file from your instructions: some versions of the app copy it.
+At most 2 MiB goes in all.
+A Claude plan sign-in that the app keeps for a cloud session goes in a separate call.
+The app seals it to the machine's own key, so the Gateway cannot read it.
 
 ## Questions
 

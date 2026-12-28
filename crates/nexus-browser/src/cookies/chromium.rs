@@ -6,6 +6,7 @@
 //!
 //! Some Linux clients encrypt with an empty password (crbug.com/1195256), so that key is tried too. From database
 //! version 24, the plaintext starts with the SHA-256 of the cookie's host, which binds it to its domain.
+use super::listing::HostRow;
 use super::{Cookie, Read, SameSite, Snapshot, site_filter};
 use aes::cipher::{BlockModeDecrypt, KeyIvInit, block_padding::Pkcs7};
 use std::path::Path;
@@ -95,6 +96,50 @@ pub fn decrypt(blob: &[u8], host: &str, version: i64, keys: &[Key]) -> Option<St
     })
 }
 
+/// Each host's unexpired, unpartitioned cookies in the database at `path`: counts and last use only, nothing decrypted.
+pub fn hosts(path: &Path) -> Result<Vec<HostRow>, String> {
+    let snapshot = Snapshot::of(path)?;
+    let connection = snapshot.open()?;
+    let unreadable = |_| "The browser's cookie file could not be read.".to_string();
+    let columns: Vec<String> = connection
+        .prepare("SELECT * FROM cookies LIMIT 0")
+        .map_err(unreadable)?
+        .column_names()
+        .map(str::to_owned)
+        .collect();
+    let has = |name: &str| columns.iter().any(|column| column == name);
+    let query = format!(
+        "SELECT host_key, COUNT(*), {} FROM cookies WHERE (expires_utc = 0 OR expires_utc > ?) {} GROUP BY host_key",
+        if has("last_access_utc") {
+            "MAX(last_access_utc)"
+        } else {
+            "NULL"
+        },
+        if has("top_frame_site_key") {
+            "AND top_frame_site_key = ''"
+        } else {
+            ""
+        },
+    );
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs() as i64);
+    let mut statement = connection.prepare(&query).map_err(unreadable)?;
+    let rows = statement
+        .query_map([(now + EPOCH) * 1_000_000], |row| {
+            Ok(HostRow {
+                host: row.get(0)?,
+                cookies: row.get::<_, i64>(1)? as usize,
+                last_used: row
+                    .get::<_, Option<i64>>(2)?
+                    .filter(|used| *used > 0)
+                    .map(|used| used / 1_000_000 - EPOCH),
+            })
+        })
+        .map_err(unreadable)?;
+    rows.collect::<Result<_, _>>().map_err(unreadable)
+}
+
 /// The cookies of `sites` in the database at `path`. `os_key` is asked only when a row needs it.
 pub fn read(path: &Path, sites: &[String], os_key: &mut dyn FnMut() -> Result<Key, String>) -> Result<Read, String> {
     let snapshot = Snapshot::of(path)?;
@@ -172,7 +217,7 @@ pub fn read(path: &Path, sites: &[String], os_key: &mut dyn FnMut() -> Result<Ke
             decrypt(&encrypted, &host, version, keys)
         };
         let Some(value) = value else {
-            read.skipped += 1;
+            read.undecryptable(&host);
             continue;
         };
         read.cookies.push(Cookie {
@@ -393,8 +438,43 @@ pub mod tests {
         let read = read_all(&path, &["github.com".into()]);
         assert_eq!(read.warning.as_deref(), Some("No keyring."));
         assert!(read.cookies.iter().all(|cookie| cookie.name != "user_session"));
+        // The keyring rows failed to decrypt; the partitioned row is no failure, so it names no host.
+        if cfg!(target_os = "macos") {
+            // No `peanuts` key there either.
+            assert_eq!(read.undecrypted, ["github.com", ".github.com"]);
+        } else {
+            assert_eq!(read.undecrypted, ["github.com"]);
+        }
         std::fs::remove_dir_all(folder).expect("clean up");
     }
+    #[test]
+    fn hosts_count_live_unpartitioned_cookies_without_the_keyring() {
+        let folder = std::env::temp_dir().join(format!("nexus-chromium-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&folder).expect("folder");
+        let path = folder.join("Cookies");
+        fixture(&path, &derive(b"test keyring password", 1));
+        let mut rows: Vec<(String, usize)> = hosts(&path)
+            .expect("hosts")
+            .into_iter()
+            .map(|row| (row.host, row.cookies))
+            .collect();
+        rows.sort();
+        let rows: Vec<(&str, usize)> = rows.iter().map(|(host, count)| (host.as_str(), *count)).collect();
+        // github.com: user_session and wrong_key; the expired and the partitioned rows are left out.
+        assert_eq!(
+            rows,
+            [
+                (".example.org", 1),
+                (".github.com", 1),
+                ("api.github.com", 1),
+                ("evilgithub.com", 1),
+                ("github.com", 2),
+                ("plain.example.net", 1),
+            ]
+        );
+        std::fs::remove_dir_all(folder).expect("clean up");
+    }
+
     fn read_all(path: &Path, sites: &[String]) -> Read {
         read(path, sites, &mut || Err("No keyring.".into())).expect("read")
     }

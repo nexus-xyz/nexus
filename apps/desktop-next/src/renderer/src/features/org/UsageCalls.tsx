@@ -72,88 +72,90 @@ function ModelCalls() {
   const agents = new Map(sessions.data?.runs.map((r) => [r.id, r.agent]))
   const source = (c: Call) => callSource(c, agents)
   return (
-    <Section
-      anchor="calls"
-      action={
-        <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
+    <div data-anchor="calls">
+      <div className="@container mb-2.5 grid min-w-0 gap-2">
+        <div className="flex max-w-80 min-w-0 items-start gap-2">
           <FindCall found={setOpen} />
           <Export name="calls" params={{ what: 'spend/calls', ...narrowed }} />
+        </div>
+        <div className="grid grid-cols-4 gap-2 @max-[640px]:grid-cols-2 @max-[320px]:grid-cols-1">
           <Pick by="model" any="Any model" />
           <Pick by="product" any="Any product" />
-          <Select label="Person" value={filters.person ?? 'all'} onValueChange={(person) => setFilters({ ...filters, person: person === 'all' ? undefined : person })} options={[{ value: 'all', label: 'Anyone' }, ...(budgets.data?.people ?? []).map((p) => ({ value: p.userId, label: p.name }))]} />
-          <Select label="Status" value={status} onValueChange={setStatus} options={STATUSES} />
+          <Select className="w-full min-w-0!" label="Person" value={filters.person ?? 'all'} onValueChange={(person) => setFilters({ ...filters, person: person === 'all' ? undefined : person })} options={[{ value: 'all', label: 'Anyone' }, ...(budgets.data?.people ?? []).map((p) => ({ value: p.userId, label: p.name }))]} />
+          <Select className="w-full min-w-0!" label="Status" value={status} onValueChange={setStatus} options={STATUSES} />
         </div>
-      }
-    >
-      <Loaded query={calls} what="the calls">
-        {(data) => (
-          <>
-            {CHIPS.some(([key]) => filters[key]) && (
-              <div className="flex flex-wrap items-center gap-2 py-2">
-                {CHIPS.map(([key, say]) => {
-                  const value = filters[key]
-                  return (
-                    value && (
-                      <Button key={key} size="sm" icon={X} onClick={() => setFilters({ ...filters, [key]: undefined })} aria-label={`Clear the filter on ${say(value)}`}>
-                        {say(value)}
-                      </Button>
+      </div>
+      <Section>
+        <Loaded query={calls} what="the calls">
+          {(data) => (
+            <>
+              {CHIPS.some(([key]) => filters[key]) && (
+                <div className="flex flex-wrap items-center gap-2 py-2">
+                  {CHIPS.map(([key, say]) => {
+                    const value = filters[key]
+                    return (
+                      value && (
+                        <Button key={key} size="sm" icon={X} onClick={() => setFilters({ ...filters, [key]: undefined })} aria-label={`Clear the filter on ${say(value)}`}>
+                          {say(value)}
+                        </Button>
+                      )
                     )
-                  )
-                })}
-              </div>
-            )}
-            <Table
-              label="Calls"
-              rows={data.pages.flatMap((p) => p.calls)}
-              rowKey={(c) => c.id}
-              empty="No calls match."
-              columns={[
-                { head: 'Time', wide: true, cell: (c) => when(c.at) },
-                {
-                  head: 'Person',
-                  grow: true,
-                  cell: (c) => (
-                    <>
-                      {person(c.userId)}
-                      {/* A narrow page has no room for more columns: what they say goes under the name. */}
-                      <span className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground lg:hidden">
-                        {when(c.at)} · {source(c)} · {c.model || '–'} <Status call={c} />
-                      </span>
-                    </>
-                  ),
-                },
-                {
-                  head: 'From',
-                  wide: true,
-                  cell: (c) => (
-                    <>
-                      {source(c)}
-                      <span className="block text-xs text-muted-foreground">{c.model || '–'}</span>
-                    </>
-                  ),
-                },
-                { head: 'Status', wide: true, cell: (c) => <Status call={c} /> },
-                { head: 'Cost', end: true, cell: (c) => (Number(c.costUsd) ? `$${c.costUsd}` : '$0') },
-                {
-                  head: '',
-                  cell: (c) => (
-                    <IconButton size="sm" icon={ChevronRight} label={`Details of the call at ${when(c.at)}`} onClick={() => setOpen(c)} />
-                  ),
-                },
-              ]}
-            />
-            {calls.hasNextPage && (
-              <div className="flex justify-center py-3">
-                <Button size="sm" loading={calls.isFetchingNextPage} onClick={() => void calls.fetchNextPage()}>
-                  Older
-                </Button>
-              </div>
-            )}
-          </>
-        )}
-      </Loaded>
-      {open && <CallDetail call={open} from={source(open)} person={person(open.userId)} close={() => setOpen(null)} />}
-    </Section>
+                  })}
+                </div>
+              )}
+              <Table
+                label="Calls"
+                rows={data.pages.flatMap((p) => p.calls)}
+                rowKey={(c) => c.id}
+                empty="No calls match."
+                columns={[
+                  { head: 'Time', wide: true, cell: (c) => when(c.at) },
+                  {
+                    head: 'Person',
+                    grow: true,
+                    cell: (c) => (
+                      <>
+                        {person(c.userId)}
+                        {/* A narrow page has no room for more columns: what they say goes under the name. */}
+                        <span className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground lg:hidden">
+                          {when(c.at)} · {source(c)} · {c.model || '–'} <Status call={c} />
+                        </span>
+                      </>
+                    ),
+                  },
+                  {
+                    head: 'From',
+                    wide: true,
+                    cell: (c) => (
+                      <>
+                        {source(c)}
+                        <span className="block text-xs text-muted-foreground">{c.model || '–'}</span>
+                      </>
+                    ),
+                  },
+                  { head: 'Status', wide: true, cell: (c) => <Status call={c} /> },
+                  { head: 'Cost', end: true, cell: (c) => (Number(c.costUsd) ? `$${c.costUsd}` : '$0') },
+                  {
+                    head: '',
+                    cell: (c) => (
+                      <IconButton size="sm" icon={ChevronRight} label={`Details of the call at ${when(c.at)}`} onClick={() => setOpen(c)} />
+                    ),
+                  },
+                ]}
+              />
+              {calls.hasNextPage && (
+                <div className="flex justify-center py-3">
+                  <Button size="sm" loading={calls.isFetchingNextPage} onClick={() => void calls.fetchNextPage()}>
+                    Older
+                  </Button>
+                </div>
+              )}
+            </>
+          )}
+        </Loaded>
+        {open && <CallDetail call={open} from={source(open)} person={person(open.userId)} close={() => setOpen(null)} />}
+      </Section>
+    </div>
   )
 }
 
@@ -164,7 +166,7 @@ function Pick({ by, any }: { by: 'model' | 'product'; any: string }) {
   const picked = filters[by]
   const options = new Map((seen.data?.groups ?? []).filter((g) => g.key !== 'others' && g.key !== 'unassigned').map((g) => [g.key, g.label]))
   if (picked && !options.has(picked)) options.set(picked, picked)
-  return <Select label={by === 'model' ? 'Model' : 'Product'} value={picked ?? 'all'} onValueChange={(value) => setFilters({ ...filters, [by]: value === 'all' ? undefined : value })} options={[{ value: 'all', label: any }, ...[...options].map(([value, label]) => ({ value, label }))]} />
+  return <Select className="w-full min-w-0!" label={by === 'model' ? 'Model' : 'Product'} value={picked ?? 'all'} onValueChange={(value) => setFilters({ ...filters, [by]: value === 'all' ? undefined : value })} options={[{ value: 'all', label: any }, ...[...options].map(([value, label]) => ({ value, label }))]} />
 }
 
 /** One call by its id, as an error message or a log names it. */
@@ -183,17 +185,12 @@ function FindCall({ found }: { found(call: Call): void }) {
   }
   return (
     <form
-      className="flex items-center gap-2"
+      className="flex min-w-0 flex-1 flex-wrap items-center gap-2"
       onSubmit={(e) => {
         e.preventDefault()
         if (id.trim() && !state.busy) void find()
       }}
     >
-      {state.said && (
-        <span role="status" className="text-sm text-muted-foreground">
-          {state.said}
-        </span>
-      )}
       <SearchField
         aria-label="Find a call by ID"
         placeholder="Call ID"
@@ -202,8 +199,13 @@ function FindCall({ found }: { found(call: Call): void }) {
           setId(e.target.value)
           setState({})
         }}
-        className="h-7 w-32"
+        className="h-7 min-w-0 flex-1"
       />
+      {state.said && (
+        <span role="status" className="basis-full text-sm break-words text-muted-foreground">
+          {state.said}
+        </span>
+      )}
     </form>
   )
 }

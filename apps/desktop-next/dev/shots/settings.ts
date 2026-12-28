@@ -950,6 +950,37 @@ export default {
       await page.getByRole('switch', { name: 'Pay as you go' }).click()
       await page.getByRole('button', { name: 'Continue to Stripe' }).click()
       await page.getByText('Mastercard ending 4444', { exact: false }).first().waitFor()
+      },
+    },
+  /** A cancelled plan says when it ends, and "Keep my plan" takes the cancellation back. */
+  'plan-ending': {
+    world: 'plan-ending',
+    path: '/settings?section=billing',
+    run: async (page) => {
+      await page.getByText('Your plan ends on', { exact: false }).waitFor()
+      await page.getByRole('button', { name: 'Keep my plan' }).click()
+      const ask = page.getByRole('dialog').or(page.getByRole('alertdialog'))
+      await ask.getByRole('button', { name: 'Keep my plan' }).click()
+      await page.getByText('Your plan stays as it is.').waitFor()
+      await page.getByRole('button', { name: 'Keep my plan' }).waitFor({ state: 'hidden' })
+      await page.getByRole('button', { name: 'Switch to Teams Max' }).and(page.locator(':enabled')).scrollIntoViewIfNeeded()
+    },
+  },
+  'plan-switching': {
+    world: 'plan-switching',
+    path: '/settings?section=billing',
+    run: async (page) => {
+      await page.getByText('Your plan changes to Teams Max on', { exact: false }).waitFor()
+      await page.getByRole('button', { name: 'Keep my plan' }).scrollIntoViewIfNeeded()
+    },
+  },
+  'plan-switching-phone': { world: 'plan-switching', path: '/settings?section=billing', size: [390, 844], run: async (page) => page.getByText('Your plan changes to Teams Max on', { exact: false }).scrollIntoViewIfNeeded() },
+  'plan-keep-asks': {
+    world: 'plan-ending',
+    path: '/settings?section=billing',
+    run: async (page) => {
+      await page.getByRole('button', { name: 'Keep my plan' }).click()
+      await page.getByRole('dialog').or(page.getByRole('alertdialog')).waitFor()
     },
   },
   plans: {

@@ -12,7 +12,7 @@ const inCloud = async (page: Page) => {
   await noProject(page)
   await page.getByRole('button', { name: 'Local', exact: true }).click()
   await page.getByRole('menuitemcheckbox', { name: 'Cloud' }).click()
-  await page.getByRole('button', { name: 'Auto', exact: true }).waitFor()
+  await page.getByRole('main').getByRole('button', { name: /^Model: / }).waitFor()
 }
 
 export default {
@@ -103,25 +103,57 @@ export default {
       await page.getByRole('button', { name: 'Try again' }).waitFor()
     },
   },
+  // The same picker as in a project: Nexus and the person's own accounts.
   'no-project-new': {
-    world: 'all-makers',
+    world: 'cloud-plans',
     size: [900, 800],
     run: async (page) => {
       await inCloud(page)
       assert.equal(await page.getByRole('main').getByRole('button', { name: /web search|^Team: /i }).count(), 0)
-      await page.getByRole('button', { name: 'Auto', exact: true }).click()
-      await page.getByRole('menuitemcheckbox', { name: 'Kimi K3.1 Pro' }).scrollIntoViewIfNeeded()
+      await page.getByRole('main').getByRole('button', { name: /^Model: / }).click()
+      await page.getByRole('tab', { name: /^Nexus/ }).waitFor()
+      await page.getByRole('tab', { name: /ana@acme.com/ }).first().click()
     },
   },
-  // In the cloud the server stores it under its own kind. On this computer: dev/core-check.ts, on the real engine.
+  // Their plan pays, and the session has no project.
+  'no-project-plan': {
+    world: 'cloud-plans',
+    run: async (page) => {
+      const starts: string[] = []
+      page.on('request', (request) => request.method() === 'POST' && request.url().endsWith('/v1/sessions') && starts.push(request.postData() ?? ''))
+      await inCloud(page)
+      await page.getByRole('main').getByRole('button', { name: /^Model: / }).click()
+      await page.getByRole('tab', { name: /ana@acme.com/ }).first().click()
+      await page.getByRole('option', { name: /Sonnet/ }).first().click()
+      await page.keyboard.press('Escape')
+      await page.locator('main textarea:not([inert] *)').fill('Compare three hotels')
+      await page.locator('main textarea:not([inert] *)').press('Enter')
+      await page.waitForURL(/#\/session\/(?!new_)/)
+      assert.match(starts[0]!, /"payer":"plan"/)
+      assert.doesNotMatch(starts[0]!, /projectId/)
+    },
+  },
+  // Every maker has its mark.
+  'model-makers': {
+    world: 'all-makers',
+    path: '/session/ch_new_1',
+    size: [900, 800],
+    run: async (page) => {
+      await page.getByRole('main').getByRole('button', { name: /Auto|Opus|Sonnet|GPT/ }).last().click()
+      await page.getByRole('menuitemcheckbox', { name: 'Granite 5 Small' }).scrollIntoViewIfNeeded()
+    },
+  },
+  // In the cloud it gets a machine and an agent. On this computer: dev/core-check.ts, on the real engine.
   'no-project-sent': {
-    world: 'ask',
+    world: 'github',
     run: async (page) => {
       await inCloud(page)
       await page.locator('main textarea:not([inert] *)').fill('Where should we go in summer?')
       await page.locator('main textarea:not([inert] *)').press('Enter')
+      // Their plan is not connected yet: the same question as in a project.
+      await page.getByRole('button', { name: 'Use Nexus credits this time' }).click()
       await page.getByRole('log').getByText('Where should we go in summer?').waitFor()
-      await page.getByText('Tell me if you want the same change in the tests.').waitFor()
+      await page.waitForURL(/#\/session\/(?!new_)/)
     },
   },
   'no-project-here': {

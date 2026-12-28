@@ -313,6 +313,65 @@ fn a_model_change_updates_the_pickers_levels_without_reusing_the_previous_models
 }
 
 #[test]
+fn a_titled_run_refuses_the_default_model_before_the_conversation_opens() {
+    use crate::harness::Harness as _;
+
+    let protocol = nexus_agents::Vibe.protocol(&start());
+    let mut titled = crate::title::wrap(protocol, "123456789abc");
+    request(&titled.open(), "initialize");
+    assert_eq!(titled.live_default_model_refusal(), Some(LIVE_DEFAULT_MODEL_REFUSAL));
+}
+
+#[test]
+fn launch_steps_keep_instructions_until_they_are_dropped() {
+    use crate::harness::{Harness as _, SpawnFacts};
+
+    let root = tempfile::tempdir().expect("run folders");
+    let project = root.path().join("project");
+    std::fs::create_dir(&project).expect("project");
+    let base = root.path().join("instructions");
+    let mut spawn = crate::Spawn {
+        program: "fixture".into(),
+        args: Vec::new(),
+        env: Default::default(),
+        cwd: project.clone(),
+    };
+    let crate::harness::Launching { protocol, steps } = nexus_agents::Vibe.launch(&start());
+    let mut steps = steps.expect("Vibe launch steps");
+    let mut protocol = crate::title::wrap(protocol, "123456789abc");
+    steps
+        .prepare_spawn(
+            &mut spawn,
+            protocol.as_mut(),
+            &SpawnFacts {
+                session_mcp: &Default::default(),
+                project_settings_limited: None,
+                instructions_base: Some(&base),
+                startup_memory: Some("memory fixture"),
+                project_instructions: Some("project fixture"),
+                project_root: &project,
+            },
+        )
+        .expect("prepare Vibe instructions");
+
+    let opening = request(&begin(protocol.as_mut(), true), "session/new");
+    let folders = opening["params"]["additionalDirectories"]
+        .as_array()
+        .expect("extra folders");
+    let folder = std::path::Path::new(folders[0].as_str().expect("instruction folder"));
+    let instructions = std::fs::read_to_string(folder.join("AGENTS.md")).expect("instructions for the live run");
+    assert!(instructions.contains("memory fixture"));
+    assert!(instructions.contains("project fixture"));
+    drop(protocol);
+    assert!(
+        folder.is_dir(),
+        "launch steps own the folder, even after the protocol is dropped"
+    );
+    drop(steps);
+    assert!(!folder.exists(), "the run's cleanup removes its instructions");
+}
+
+#[test]
 fn switching_to_default_during_load_keeps_the_requested_model() {
     let start = Start {
         resume: true,
