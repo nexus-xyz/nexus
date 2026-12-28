@@ -115,6 +115,18 @@ pub fn glyph(name: impl Into<Icon>, color: Hsla) -> Icon {
     Icon::new(name).size(px(14.)).text_color(color)
 }
 
+/// `icon` in the middle of a 16px box. A list's icons differ in size; the box gives them, and the names after them,
+/// one column.
+pub fn icon_slot(icon: impl IntoElement) -> Div {
+    div()
+        .size(px(16.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(icon)
+}
+
 /// A state's mark at `size`: `glyph`, except the loader turns, since a still one reads as stuck. `id` keeps the turn
 /// across frames; it is local to the nearest parent with an id.
 pub fn status_glyph(id: impl Into<ElementId>, name: Lucide, color: Hsla, size: Pixels) -> AnyElement {

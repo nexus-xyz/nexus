@@ -1,0 +1,90 @@
+import type { Page } from 'playwright-core'
+import type { Shots } from './shots'
+
+// The fake page has folders and agents as the app does. The app's own states are in dev/desktop/scenes.ts.
+
+/** The place behind the step is drawn, and stands still. */
+export const still = (page: Page) => page.locator('[data-world][data-rests] canvas:not(.opacity-0)').waitFor()
+const title = (page: Page, name: string) => page.getByRole('heading', { name }).waitFor()
+
+const STEPS = ['plan', 'github', 'project']
+/** The person's menu opens the steps, and Skip goes to the one that is asked for. */
+export const at = async (page: Page, step: string, name: string) => {
+  await page.evaluate('window.open = () => null')
+  await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: /Sam/ }).click()
+  await page.getByRole('menuitem', { name: 'Set up Nexus' }).click()
+  await title(page, 'Connect your subscriptions')
+  for (const next of ['GitHub', 'Choose a project'].slice(0, STEPS.indexOf(step))) {
+    await page.getByRole('button', { name: 'Skip' }).click()
+    await page.getByRole('heading', { name: new RegExp(next) }).waitFor()
+  }
+  await title(page, name)
+  await still(page)
+}
+const plans = (page: Page) => at(page, 'plan', 'Connect your subscriptions')
+/** As the person picks repositories on GitHub. */
+export const pickOnGithub = (page: Page) => page.evaluate(() => fetch(`/w/${new URLSearchParams(location.search).get('world') ?? 'default'}@${sessionStorage.getItem('nexus.tab')}/test/github`, { method: 'POST' }))
+
+export default {
+  'sign-in': { world: 'signed-out', refused: '401', run: async (page) => (await title(page, 'Sign in to Nexus'), await still(page)) },
+  plans: { world: 'first-day', run: async (page) => (await plans(page), await page.getByRole('button', { name: 'Connect ChatGPT' }).waitFor()) },
+  code: { world: 'plans-none', run: async (page) => (await plans(page), await page.getByRole('button', { name: 'Connect ChatGPT' }).click(), await page.getByText('ABCD-1234').waitFor()) },
+  // A small laptop's window: the whole card with its code fits, so nothing scrolls.
+  'code-short': {
+    world: 'plans-none',
+    size: [1280, 700],
+    run: async (page) => {
+      await plans(page)
+      await page.getByRole('button', { name: 'Connect ChatGPT' }).click()
+      await page.getByText('ABCD-1234').waitFor()
+      await still(page)
+      const over = (await page.evaluate(`Array.from(document.querySelectorAll('*')).filter((one) => /auto|scroll/.test(getComputedStyle(one).overflowY) && one.clientHeight && one.scrollHeight > one.clientHeight).map((one) => one.tagName + ' ' + (one.getAttribute('aria-label') ?? one.className) + ': ' + (one.scrollHeight - one.clientHeight) + ' px')`)) as string[]
+      if (over.length) throw new Error(`It scrolls: ${over.join('; ')}`)
+    },
+  },
+  connect: {
+    world: 'plans-none',
+    run: async (page) => {
+      await plans(page)
+      await page.getByRole('button', { name: 'Connect Claude' }).click()
+      await page.getByText(/in your browser/).waitFor()
+      // No to it, and the row is as it was.
+      await page.getByRole('button', { name: 'Cancel' }).click()
+      await page.getByRole('button', { name: 'Connect Claude' }).click()
+      await page.getByText(/in your browser/).waitFor()
+    },
+  },
+  connected: {
+    world: 'first-day',
+    run: async (page) => {
+      await plans(page)
+      for (const plan of ['Claude', 'ChatGPT']) {
+        await page.getByRole('button', { name: `Connect ${plan}` }).click()
+        await page.getByRole('listitem', { name: plan }).getByRole('button', { name: `Add ${plan} account` }).waitFor()
+      }
+      await still(page)
+    },
+  },
+  accounts: { world: 'accounts-four', run: async (page) => (await plans(page), await page.getByRole('button', { name: /^Connect ana@/ }).first().click(), await page.getByRole('button', { name: 'Cancel' }).waitFor()) },
+  github: { world: 'first-day', run: (page) => at(page, 'github', 'Connect GitHub') },
+  'github-waits': { world: 'first-day', run: async (page) => (await at(page, 'github', 'Connect GitHub'), await page.getByRole('button', { name: 'Connect GitHub' }).click(), await page.getByText('Choose repositories in your browser').waitFor()) },
+  'github-half': { run: async (page) => (await at(page, 'github', 'Connect GitHub'), await page.getByText('4 repositories').waitFor()) },
+  'github-done': {
+    world: 'first-day',
+    run: async (page) => {
+      await at(page, 'github', 'Connect GitHub')
+      await page.getByRole('button', { name: 'Connect GitHub' }).click()
+      await page.getByText('Choose repositories in your browser').waitFor()
+      await pickOnGithub(page)
+      // Who the person is there comes by itself.
+      await title(page, 'GitHub is connected')
+      await still(page)
+    },
+  },
+  start: { run: (page) => at(page, 'project', 'Choose a project') },
+  'start-first': { world: 'empty', run: (page) => at(page, 'project', 'Choose a project') },
+  checklist: {
+    settings: { setupLeft: ['plan', 'github', 'project'] },
+    run: (page) => page.getByRole('region', { name: 'Finish setup' }).waitFor(),
+  },
+} satisfies Shots

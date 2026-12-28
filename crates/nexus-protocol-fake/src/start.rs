@@ -1,6 +1,8 @@
 //! Starting a session: the fake's start resolver, `createSession` and the uploads that come before it.
 
+use nexus_protocol::agents::{AccountState, AgentStatus};
 use nexus_protocol::args::UploadAttachmentArgs;
+use nexus_protocol::cloud_notes::CloudNotes;
 use nexus_protocol::conformance::{SetupStart, SetupWorkspace};
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::start::{CreateSessionArgs, StartIntent};
@@ -21,16 +23,39 @@ type Answer = Result<Value, ErrorObject>;
 impl FakeServer {
     pub(crate) fn resolve_start(&self, args: &Value) -> Answer {
         let _: StartIntent = parse(args)?;
-        resolve(&self.start, args, self.third_party)
+        self.start_of(args)
+    }
+
+    /// The start with the plan account that pays for it.
+    fn start_of(&self, intent: &Value) -> Answer {
+        let named = asked(intent, "planAccount");
+        let mut intent = intent.clone();
+        if named.is_some() {
+            // An id says nothing of its agent: the empty one is each agent's own sign-in.
+            let agent = asked(&intent, "agent").ok_or_else(|| refused("planAccount"))?;
+            let plan = plan_of(agent);
+            if asked(&intent, "provider").is_some_and(|payer| *payer != plan) {
+                return Err(refused("planAccount"));
+            }
+            intent["provider"] = plan;
+        }
+        let mut answer = resolve(&self.start, &intent, self.third_party)?;
+        let start = &mut answer["start"];
+        let account = plan_account(&self.agents, start, named)?;
+        start["planAccount"] = account;
+        Ok(answer)
     }
 
     pub(crate) fn create_session(&mut self, args: &Value, after: &mut Vec<Effect>) -> Answer {
-        let CreateSessionArgs { intent, .. } = parse(args)?;
+        let CreateSessionArgs { intent, notes, .. } = parse(args)?;
         if intent.text.is_empty() && intent.attachments.is_empty() {
             let error = ErrorObject::new("invalid_request", "A session starts with a message or an attachment.");
             return Err(error.with_param("text"));
         }
-        let start = resolve(&self.start, args, self.third_party)?["start"].take();
+        if let Some(problem) = notes.as_ref().and_then(CloudNotes::problem) {
+            return Err(ErrorObject::new("invalid_request", problem).with_param("notes"));
+        }
+        let start = self.start_of(args)?["start"].take();
         if !intent.attachments.iter().all(|id| self.attachments.contains(id)) {
             return Err(refused("attachments"));
         }
@@ -66,31 +91,71 @@ impl FakeServer {
         Ok(json!({"row": row, "start": start, "turn": turn}))
     }
 
-    /// The fake keeps no bytes: the last chunk gives the attachment its id.
+    /// The last chunk gives the attachment its id.
     pub(crate) fn upload(&mut self, args: &Value) -> Answer {
         let args: UploadAttachmentArgs = parse(args)?;
         if let Some(session) = &args.session {
             self.session(session)?;
         }
+        self.keep_chunk(&args)?;
         if !args.done {
             return Ok(json!({"attachment": null}));
         }
         let id = format!("at_{}", self.attachment_counter);
         self.attachment_counter += 1;
         self.attachments.insert(id.clone());
+        self.upload_ends(&args, &id);
         Ok(json!({"attachment": id}))
     }
 }
 
+/// The provider that is the agent's own plan.
+fn plan_of(agent: &Value) -> Value {
+    format!("subscription:{}:own", agent.as_str().unwrap_or_default()).into()
+}
+
+/// The account of a start on the agent's plan: the one that the caller named, or where new sessions start.
+fn plan_account(agents: &[AgentStatus], start: &Value, named: Option<&Value>) -> Answer {
+    let agent = &start["agent"]["value"];
+    if start["provider"]["value"] != plan_of(agent) {
+        return Ok(json!({"value": null, "from": "default"}));
+    }
+    let mut accounts = agents
+        .iter()
+        .filter(|known| *agent == known.agent)
+        .flat_map(|known| &known.accounts);
+    if let Some(named) = named {
+        let account = accounts.find(|account| *named == account.id);
+        let usable = account.is_some_and(|account| account.state != AccountState::SignedOut);
+        let start = || json!({"value": named, "from": "asked"});
+        return usable.then(start).ok_or_else(|| refused("planAccount"));
+    }
+    let id = accounts.find(|account| account.starts).map(|account| &account.id);
+    let from = if id.is_some_and(|id| !id.is_empty()) {
+        "person"
+    } else {
+        "default"
+    };
+    Ok(json!({"value": id, "from": from}))
+}
+
 /// `{start, choices}` for an intent.
 fn resolve(setup: &SetupStart, intent: &Value, third_party: bool) -> Answer {
-    let project = intent["project"].as_str().unwrap_or_default();
-    let settings = setup.projects.get(project).ok_or_else(|| refused("project"))?;
-    let sources = [("project", settings), ("person", &setup.person)];
+    let project = asked(intent, "project").and_then(Value::as_str);
+    let mut sources = vec![("person", &setup.person)];
+    if let Some(project) = project {
+        let settings = setup.projects.get(project).ok_or_else(|| refused("project"))?;
+        sources.insert(0, ("project", settings));
+    }
     let mut start = Map::new();
     let mut choices = Map::new();
     for field in LISTED {
-        let known = known(setup, field, &start);
+        // With no project there is no repository, so no worktree and no branch.
+        let known = match field {
+            "worktree" if project.is_none() => vec![json!(false)],
+            "base" if project.is_none() => Vec::new(),
+            _ => known(setup, field, &start),
+        };
         let allowed: Vec<Value> = known
             .iter()
             .filter(|value| {
@@ -135,13 +200,17 @@ fn resolve(setup: &SetupStart, intent: &Value, third_party: bool) -> Answer {
     }
     for field in ["branch", "review"] {
         let value = asked(intent, field);
-        if field == "branch" && value.is_some() && !worktree(&start) {
+        let nowhere = match field {
+            "branch" => !worktree(&start),
+            _ => project.is_none(),
+        };
+        if value.is_some() && nowhere {
             return Err(refused(field));
         }
         let from = if value.is_some() { "asked" } else { "default" };
         start.insert(field.into(), json!({"value": value, "from": from}));
     }
-    choices.insert("moreBases".into(), setup.more_bases.into());
+    choices.insert("moreBases".into(), (setup.more_bases && project.is_some()).into());
     Ok(json!({"start": start, "choices": choices}))
 }
 

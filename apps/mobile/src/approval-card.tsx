@@ -1,6 +1,8 @@
+import { useConnectorCatalog } from "@/connector-catalog";
 import { WRITE_EDITED_LABEL, type AgentWriteDecision, type AgentWriteEditResult, type AgentWriteResult } from "@nexus/kit";
 import { useState } from "react";
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
+import { useAimed } from "@/aim";
 import { afterEdit, approvalCard, EDIT_UNSENT, editChanges, editStart, endedView, NOTHING_CHANGED, phaseAfter, UNSENT, type ApprovalPhase, type PendingMessage } from "@/assistant-cards";
 import { TextInput } from "@/controls";
 import { haptic } from "@/haptics";
@@ -40,6 +42,7 @@ type Editing = { values: Record<string, string>; saving: boolean; problem?: stri
  * after a recipient the errand has not written to yet.
  */
 export function ApprovalCard({ message: given, theme, decide, edit }: { message: PendingMessage; theme: Theme; decide?: DecideWrite; edit?: EditWrite }) {
+  useConnectorCatalog();
   // When the card was drawn: its expiry reads from then. A decision past it is refused anyway (410).
   const [drawnAt] = useState(Date.now);
   const [phase, setPhase] = useState<ApprovalPhase>({ kind: "open" });
@@ -49,6 +52,7 @@ export function ApprovalCard({ message: given, theme, decide, edit }: { message:
   const [editing, setEditing] = useState<Editing>();
   const message = replacement ?? given;
   const card = approvalCard(message, drawnAt, !!decide, !!edit);
+  const aimed = useAimed(message.card);
   const working = phase.kind === "working";
   const locked = working || card.expired;
 
@@ -178,7 +182,7 @@ export function ApprovalCard({ message: given, theme, decide, edit }: { message:
                   primary
                   disabled={locked}
                   busy={phase.kind === "working" && phase.decision === "approve"}
-                  onPress={() => void choose("approve")}
+                  {...aimed(() => void choose("approve"))}
                 />
               ) : card.review ? (
                 <Button label="Review in Nexus" theme={theme} primary={!card.decline} link onPress={() => open(card.review!)} />
@@ -223,11 +227,12 @@ function Fact({ label, value, theme, quiet }: { label: string; value: string; th
   );
 }
 
-function Button({ label, theme, onPress, primary, disabled, busy, link }: { label: string; theme: Theme; onPress: () => void; primary?: boolean; disabled?: boolean; busy?: boolean; link?: boolean }) {
+function Button({ label, theme, onPress, onPressIn, primary, disabled, busy, link }: { label: string; theme: Theme; onPress: () => void; onPressIn?: () => void; primary?: boolean; disabled?: boolean; busy?: boolean; link?: boolean }) {
   return (
     <Pressable
       style={[styles.button, { backgroundColor: primary ? theme.primary : theme.fill }, disabled && styles.disabled]}
       onPress={onPress}
+      onPressIn={onPressIn}
       disabled={disabled}
       accessibilityRole={link ? "link" : "button"}
       accessibilityState={{ disabled: !!disabled, busy: !!busy }}

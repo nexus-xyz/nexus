@@ -1,0 +1,71 @@
+# Packaging for the Electron app. It installs beside the GPUI app (its own bundle id), so both can
+# be tried on one machine. electron-builder.unsigned.cjs and electron-builder.release.cjs build on it. Nothing here is secret.
+appId: xyz.nexus.desktop-electron
+productName: Nexus (Electron)
+artifactName: nexus-electron-${version}-${os}-${arch}.${ext}
+directories:
+  output: dist
+  buildResources: build
+files:
+  - out/{main,preload,renderer}/**
+  - package.json
+asar: true
+# The AppImage brings its own FUSE: the old kind does not open on Ubuntu 24.04 without another package.
+toolsets:
+  appimage: 1.0.3
+# The service binary ships beside the app, not inside the asar, so it can be spawned.
+extraResources:
+  - from: resources/bin
+    to: bin
+    filter: ['**/*']
+  - from: NOTICE
+    to: NOTICE
+  # The build writes the first (vite.notices.ts). The second is of the engine's Rust crates.
+  - from: out/THIRD_PARTY_NOTICES.txt
+    to: THIRD_PARTY_NOTICES.txt
+  - from: ../desktop/THIRD_PARTY_NOTICES.txt
+    to: ENGINE_THIRD_PARTY_NOTICES.txt
+afterPack: scripts/after-pack.cjs
+electronLanguages: [en-US]
+
+# The app that is installed first keeps `nexus://`; Settings › Nexus app moves it here.
+protocols:
+  - name: Nexus
+    schemes: [nexus]
+
+mac:
+  category: public.app-category.developer-tools
+  icon: build/icon.icns
+  target: [{ target: dmg, arch: [arm64, x64] }, { target: zip, arch: [arm64, x64] }]
+  hardenedRuntime: true
+  extendInfo:
+    # macOS says these when the person first presses "Find in contacts", and first dictates or calls. Without it the system ends the app.
+    NSContactsUsageDescription: Nexus looks up the person you ask it to text. Your contacts stay on this Mac.
+    NSMicrophoneUsageDescription: Nexus listens while you dictate a message or talk to it in a voice call.
+    NSAppleEventsUsageDescription: Agents you run in Nexus can control other apps, such as Codex with computer use.
+  entitlements: build/entitlements.mac.plist
+  entitlementsInherit: build/entitlements.mac.inherit.plist
+  sign: ./scripts/sign-mac.cjs
+  # Notarizes when APPLE_API_KEY, APPLE_API_KEY_ID and APPLE_API_ISSUER are set (same Developer ID as GPUI).
+  notarize: true
+
+win:
+  icon: build/icon.ico
+  target: [{ target: nsis, arch: [x64, arm64] }]
+  # Azure Trusted Signing, for a release only.
+  azureSignOptions:
+    endpoint: ${env.AZURE_SIGNING_ENDPOINT}
+    codeSigningAccountName: ${env.AZURE_SIGNING_ACCOUNT}
+    certificateProfileName: ${env.AZURE_SIGNING_PROFILE}
+    publisherName: ${env.NEXUS_PUBLISHER}
+
+nsis:
+  oneClick: true
+  perMachine: false
+
+linux:
+  # A .deb names who keeps it: the same as today's app.
+  maintainer: Nexus Laboratories, Inc. <support@nexus.inc>
+  icon: build/icon.png
+  category: Development
+  target: [AppImage, deb]

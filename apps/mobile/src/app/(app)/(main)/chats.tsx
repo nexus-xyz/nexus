@@ -12,7 +12,6 @@ import { CONFIRM_HREF, confirmLabel, UNCONFIRMED_TEXT } from "@/code-sessions";
 import { useCloudRowActions } from "@/cloud-row-menu";
 import { cloudHref, STALE, type CloudListRow } from "@/cloud-sessions";
 import { allEntries, drawerAgents, entrySections, filterCloudSessions, filterDrawerSessions, lockedSession, stateWord, type DrawerEntry } from "@/drawer-groups";
-import { COMPUTER_SESSIONS_ON_PHONE } from "@/phone-sessions";
 import { CONFIRM_FIRST } from "@/recovery-unlock";
 import { useCloudList } from "@/use-cloud-list";
 import { Glass } from "@/glass";
@@ -21,6 +20,7 @@ import { Icon } from "@/icon";
 import { NavIcon, NavRow, SessionMark, SUBSESSION_INDENT } from "@/nav-row";
 import { PressScale } from "@/press-scale";
 import { ProviderMark } from "@/provider-mark";
+import { agentMaker } from "@/providers";
 import { sessionDetail, sessionHref, sessionKey, sessionTitle, useSessionHistory, type UnifiedSession } from "@/session-history";
 import { RowMenu, type RowAction } from "@/row-menu";
 import { SearchPanel } from "@/search-panel";
@@ -30,12 +30,6 @@ import { ACCESSIBILITY_FONT_SCALE } from "@/text-size";
 import { useToast } from "@/toast";
 import { useSessionPins } from "@/use-session-pins";
 import { font, text, useTheme } from "@/theme";
-
-/** The agents' marks in the filter, as their providers draw them. */
-const AGENT_MARKS = new Map<string, string>([
-  ["claude", "anthropic/claude"], ["claude-code", "anthropic/claude"],
-  ["codex", "openai/codex"], ["nexus", "nexus/auto"], ["gemini-cli", "google/gemini"],
-]);
 
 /** A row's action that opens a sheet waits for the long-press menu to close: iOS's context menu, Android's sheet. */
 const AFTER_ROW_MENU_MS = Platform.OS === "ios" ? 400 : 250;
@@ -65,9 +59,8 @@ export default function Sessions() {
   const pins = useSessionPins(core, focused, layout.load()?.pinned ?? []);
   const [scope, setScope] = useState<"all" | "mine">("all");
   const [agent, setAgent] = useState<string | null>(null);
-  // From the drawer's "N locked sessions" row: only the sessions this phone cannot open. None while the phone shows no
-  // computer sessions (`phone-sessions.ts`), whatever an old link says.
-  const locked = useLocalSearchParams<{ locked?: string }>().locked === "1" && COMPUTER_SESSIONS_ON_PHONE;
+  // From the drawer's "N locked sessions" row: only the sessions this phone cannot open.
+  const locked = useLocalSearchParams<{ locked?: string }>().locked === "1";
   const [options, setOptions] = useState(false);
   const history = useSessionHistory(core, 50, scope === "all");
   const [menu, setMenu] = useState<{ chat: ChatSessionSummary; start: "rename" | "delete" } | null>(null);
@@ -269,7 +262,7 @@ export default function Sessions() {
       ) : undefined}
       ListEmptyComponent={history.loading || history.opening ? <ActivityIndicator color={theme.muted} /> : (
         <Text style={[styles.note, { color: theme.muted }]}>
-          {locked ? "No locked sessions." : agent ? `No sessions by ${agent}.` : "Your Chat, computer and cloud sessions appear here."}
+          {locked ? "No locked sessions." : agent ? `No sessions by ${agent}.` : "Your sessions appear here, wherever they run."}
         </Text>
       )}
       renderSectionHeader={({ section }) => <Text accessibilityRole="header" style={[styles.shelf, { color: theme.tertiary }]} maxFontSizeMultiplier={ACCESSIBILITY_FONT_SCALE}>{section.title}</Text>}
@@ -300,11 +293,10 @@ export default function Sessions() {
         {agents.length ? <>
           <SheetTitle>Agent</SheetTitle>
           <SheetRow label="Every agent" tone={agent === null ? "primary" : "normal"} onPress={() => choose(() => setAgent(null))} />
-          {agents.map(({ id, label }) => {
-            const mark = AGENT_MARKS.get(id);
-            return <SheetRow key={id} label={label} tone={agent === label ? "primary" : "normal"} leading={mark ? <ProviderMark model={mark} /> : undefined}
-              onPress={() => choose(() => setAgent(label))} />;
-          })}
+          {agents.map(({ id, label }) => (
+            <SheetRow key={id} label={label} tone={agent === label ? "primary" : "normal"} leading={<ProviderMark model={agentMaker(id)} />}
+              onPress={() => choose(() => setAgent(label))} />
+          ))}
         </> : null}
         <SheetTitle>More</SheetTitle>
         <SheetRow label="Archived sessions" onPress={() => { haptic("tap"); setOptions(false); router.push("/archived"); }} />

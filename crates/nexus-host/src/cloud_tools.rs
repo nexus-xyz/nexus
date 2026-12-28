@@ -52,7 +52,7 @@ pub struct CloudTools {
 }
 
 /// The built-in server for `agent` in session `thread` on the cloud machine `host`, signed in to `gateway` with
-/// `token`. `taken` are the server names the machine's `mcp.json` already gives the agent; `fence` is the native
+/// `token`. Without one, it serves only the tools that work without Nexus. `taken` are the server names the machine's `mcp.json` already gives the agent; `fence` is the native
 /// session's fence (empty outside one). OpenCode receives the built-in server through its session launcher.
 #[expect(clippy::too_many_arguments, reason = "each argument is a launch input")]
 pub fn launch(
@@ -61,7 +61,7 @@ pub fn launch(
     host_dir: &Path,
     thread: &str,
     gateway: &str,
-    token: &str,
+    token: Option<&str>,
     taken: &[String],
     fence: &[(String, String)],
     grant: impl FnOnce(Launchables) -> Option<(String, String)>,
@@ -90,8 +90,12 @@ pub fn launch(
             plugin: None,
         })
         .collect::<Vec<_>>();
-    let Some((mut server, mut values)) = mcp_servers::builtin(&named, &host.program.to_string_lossy(), gateway, token)
-    else {
+    let program = host.program.to_string_lossy();
+    let builtin = match token {
+        Some(token) => mcp_servers::builtin(&named, &program, gateway, token),
+        None => mcp_servers::builtin_without_nexus(&named, &program),
+    };
+    let Some((mut server, mut values)) = builtin else {
         return CloudTools::default();
     };
     crate::mcp::with_redaction(&mut server, &mut values, host_dir);

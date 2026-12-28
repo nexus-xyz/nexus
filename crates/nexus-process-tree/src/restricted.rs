@@ -232,14 +232,68 @@ pub fn in_job() -> bool {
 
 /// Denies RESTRICTED the access to this process that reads or changes its memory, or starts code in it.
 pub fn close_this_process() -> io::Result<()> {
+    let memory = PROCESS_VM_READ | PROCESS_VM_WRITE | PROCESS_VM_OPERATION | PROCESS_CREATE_THREAD | PROCESS_DUP_HANDLE;
     let restricted = RestrictedSid::new()?;
+    // SAFETY: the pseudo handle of this process is always open.
+    let this = unsafe { GetCurrentProcess() };
+    add_entries(this, this, SE_KERNEL_OBJECT, &[(DENY_ACCESS, memory, restricted.0)])
+}
+
+/// Closes `file` to restricted children, with what `old`, the file it replaces, let others do. The rights of the
+/// person's own processes stay as they are. Open `file` with [`CLOSE_FILE_ACCESS`].
+pub fn close_file(file: &std::fs::File, old: Option<&std::fs::File>) -> io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Security::Authorization::{GRANT_ACCESS, SE_FILE_OBJECT};
+    use windows_sys::Win32::Security::{CreateWellKnownSid, WinCreatorOwnerRightsSid};
+    use windows_sys::Win32::Storage::FileSystem::FILE_ALL_ACCESS;
+
+    let restricted = RestrictedSid::new()?;
+    // u64 words keep the buffer aligned. It holds the longest SID there is (SECURITY_MAX_SID_SIZE, 68 bytes).
+    let mut owner = [0u64; 9];
+    let mut size = 72u32;
+    let owner: PSID = owner.as_mut_ptr().cast();
+    // SAFETY: `owner` is a writable buffer of `size` bytes that outlives the calls below.
+    if unsafe { CreateWellKnownSid(WinCreatorOwnerRightsSid, std::ptr::null_mut(), owner, &mut size) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let file = file.as_raw_handle();
+    add_entries(
+        old.map_or(file, |old| old.as_raw_handle()),
+        file,
+        SE_FILE_OBJECT,
+        // Without an entry for the owner, a restricted child of the owner could change the rights back.
+        &[
+            (DENY_ACCESS, FILE_ALL_ACCESS, restricted.0),
+            (GRANT_ACCESS, FILE_ALL_ACCESS, owner),
+        ],
+    )
+}
+
+/// Gives `file` the rights that `old`, the file it replaces, has. Open `file` with [`CLOSE_FILE_ACCESS`].
+pub fn keep_file_access(file: &std::fs::File, old: &std::fs::File) -> io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Security::Authorization::SE_FILE_OBJECT;
+
+    add_entries(old.as_raw_handle(), file.as_raw_handle(), SE_FILE_OBJECT, &[])
+}
+
+/// The access that a new file needs for [`close_file`]: write, and read and change its rights.
+pub const CLOSE_FILE_ACCESS: u32 = 0x4000_0000 | 0x0002_0000 | 0x0004_0000;
+
+/// Sets on `to` the access list of `from` with `entries` (mode, rights, SID) added to it.
+fn add_entries(
+    from: HANDLE,
+    to: HANDLE,
+    object_type: windows_sys::Win32::Security::Authorization::SE_OBJECT_TYPE,
+    entries: &[(i32, u32, PSID)],
+) -> io::Result<()> {
     let mut dacl: *mut ACL = std::ptr::null_mut();
     let mut descriptor = std::ptr::null_mut();
-    // SAFETY: the pseudo handle of this process; `descriptor` owns `dacl` and is freed below.
+    // SAFETY: the caller holds both handles; `descriptor` owns `dacl` and is freed below.
     let read = unsafe {
         GetSecurityInfo(
-            GetCurrentProcess(),
-            SE_KERNEL_OBJECT,
+            from,
+            object_type,
             DACL_SECURITY_INFORMATION,
             std::ptr::null_mut(),
             std::ptr::null_mut(),
@@ -251,31 +305,30 @@ pub fn close_this_process() -> io::Result<()> {
     if read != ERROR_SUCCESS {
         return Err(io::Error::from_raw_os_error(read as i32));
     }
-    let entry = EXPLICIT_ACCESS_W {
-        grfAccessPermissions: PROCESS_VM_READ
-            | PROCESS_VM_WRITE
-            | PROCESS_VM_OPERATION
-            | PROCESS_CREATE_THREAD
-            | PROCESS_DUP_HANDLE,
-        grfAccessMode: DENY_ACCESS,
-        grfInheritance: NO_INHERITANCE,
-        Trustee: TRUSTEE_W {
-            pMultipleTrustee: std::ptr::null_mut(),
-            MultipleTrusteeOperation: NO_MULTIPLE_TRUSTEE,
-            TrusteeForm: TRUSTEE_IS_SID,
-            TrusteeType: TRUSTEE_IS_WELL_KNOWN_GROUP,
-            ptstrName: restricted.0.cast(),
-        },
-    };
+    let entries: Vec<EXPLICIT_ACCESS_W> = entries
+        .iter()
+        .map(|&(mode, rights, sid)| EXPLICIT_ACCESS_W {
+            grfAccessPermissions: rights,
+            grfAccessMode: mode,
+            grfInheritance: NO_INHERITANCE,
+            Trustee: TRUSTEE_W {
+                pMultipleTrustee: std::ptr::null_mut(),
+                MultipleTrusteeOperation: NO_MULTIPLE_TRUSTEE,
+                TrusteeForm: TRUSTEE_IS_SID,
+                TrusteeType: TRUSTEE_IS_WELL_KNOWN_GROUP,
+                ptstrName: sid.cast(),
+            },
+        })
+        .collect();
     let mut merged: *mut ACL = std::ptr::null_mut();
-    // SAFETY: one valid entry, the current DACL (null is allowed), and `merged` receives a LocalAlloc'd ACL.
-    let built = unsafe { SetEntriesInAclW(1, &entry, dacl, &mut merged) };
+    // SAFETY: the entries and the current DACL (null is allowed) are valid, and `merged` receives a LocalAlloc'd ACL.
+    let built = unsafe { SetEntriesInAclW(entries.len() as u32, entries.as_ptr(), dacl, &mut merged) };
     let result = if built == ERROR_SUCCESS {
-        // SAFETY: `merged` is a valid ACL for this process's object.
+        // SAFETY: `merged` is a valid ACL for this kind of object.
         let set = unsafe {
             SetSecurityInfo(
-                GetCurrentProcess(),
-                SE_KERNEL_OBJECT,
+                to,
+                object_type,
                 DACL_SECURITY_INFORMATION,
                 std::ptr::null_mut(),
                 std::ptr::null_mut(),

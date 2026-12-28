@@ -284,6 +284,23 @@ fn a_member_never_reads_the_grants(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn with_the_bots_ui_off_an_admin_never_reads_the_grants_or_the_bots(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    f.mode.update(cx, |mode, _| mode.bots_ui_off = true);
+    f.read_memory(cx);
+    f.answer(Verb::Get, &memory(), state(true, true), cx);
+    assert_eq!(f.grant_reads(), 0);
+    assert!(!f.gateway.waits(Verb::Get, nexus_client::bots::BOTS));
+    assert_eq!(f.rows(cx), None);
+    f.mode.update(cx, |mode, cx| mode.refresh_grant_bots(PROJECT, cx));
+    cx.run_until_parked();
+    assert_eq!(f.gateway.count(Verb::Get, nexus_client::bots::BOTS), 0);
+    f.mode.read_with(cx, |mode, _| assert!(!mode.grants_shown()));
+    assert!(ProjectsMode::for_window(true).grants_shown());
+    assert!(!ProjectsMode::for_window(false).grants_shown());
+}
+
+#[gpui_kit::test]
 fn an_admin_reads_the_grants_once_memory_confirms_it_and_names_each_bot(cx: &mut TestAppContext) {
     let f = fixture(cx);
     f.read_memory(cx);

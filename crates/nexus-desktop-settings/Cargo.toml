@@ -1,0 +1,31 @@
+# The pieces Settings is drawn with, and the settings that need nothing but this app's saved choices
+# (`apps/desktop/ARCHITECTURE.md`, step 8). It builds for a browser too, so both apps draw one Settings. It holds no app
+# state and never calls Gateway: the window that shows a setting says what is picked and saves a change. Every dependency
+# at the app's versions.
+[package]
+name = "nexus-desktop-settings"
+description = "The pieces Nexus Desktop's Settings is drawn with."
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+publish = false
+license = "MIT"
+
+[dependencies]
+# Without `web-threads` (on by default), as nexus-desktop-ui: the browser build stays on stable Rust.
+gpui-kit = { version = "=1.0.0", default-features = false, features = ["gpui-pre", "component", "assets"] }
+nexus-desktop-ui = { path = "../nexus-desktop-ui" }
+# Which page is which (`page_id`).
+nexus-desktop-values = { path = "../nexus-desktop-values" }
+# "Show replies": its choices and their names (`show_replies.rs`).
+nexus-session-types = { workspace = true }
+serde_json = { version = "=1.0.157", features = ["preserve_order"] }
+# `Instant`, as GPUI's own: std's natively, the browser's clock on WebAssembly (where std's `Instant::now` panics).
+web-time = "=1.1.0"
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+gpui-kit = { version = "=1.0.0", features = ["tree-sitter-languages"] }
+
+[dev-dependencies]
+nexus-desktop-ui = { path = "../nexus-desktop-ui", features = ["test-support"] }
+gpui = { version = "=0.3.0", features = ["test-support"] }

@@ -19,7 +19,7 @@ use crate::pages::ui;
 use crate::palette::Palette;
 
 /// The row's anchor: Search, its "Saved" tag and its failure line.
-pub(super) const ANCHOR: &str = "found-setting";
+pub(super) use nexus_desktop_settings::map::FOUND_SETTING as ANCHOR;
 
 /// The mark as saved in `settings`, each part not saved at its default.
 pub(super) fn from_settings(settings: &Settings) -> FoundMark {

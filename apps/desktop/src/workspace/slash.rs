@@ -1046,7 +1046,7 @@ mod tests {
                     summary: summary(id, title, name),
                     native_id: format!("native-{id}"),
                     native_started: false,
-                    scope: scope.clone(),
+                    scope: scope.clone().into(),
                     fork_from: None,
                     seed: None,
                     automatic_title: false,

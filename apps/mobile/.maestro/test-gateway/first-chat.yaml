@@ -1,0 +1,50 @@
+# After sign-in, the first chat message against the fake Gateway: the AI providers' consent (App Review 5.1.2(i)), an
+# answer, then an answer that fails and Retry answers it. The consent asks once.
+appId: ${APP_ID}
+---
+- runFlow: ../common/sign-in-with-key.yaml
+
+# action: chat.send-first-message
+- tapOn:
+    id: "chat-composer-input"
+- inputText: "hello from maestro"
+- tapOn: "Send"
+
+# action: chat.ai-consent
+# The fake lists one model, so the question names its provider, and an Allow is kept.
+- extendedWaitUntil:
+    visible: "Send your chats to Fake Provider\\?"
+    timeout: 30000
+- tapOn: "Allow"
+
+# action: chat.answer
+- extendedWaitUntil:
+    visible: "The fake Gateway answered: hello from maestro"
+    timeout: 60000
+
+# action: chat.answer-fails
+- tapOn:
+    id: "chat-composer-input"
+- inputText: "please fail once"
+- tapOn: "Send"
+# With the keyboard up, the chat moves while the answer settles, and a tap on Retry can land on the composer's +.
+# Android only: iOS has no standard dismiss action for this multiline input, and Maestro's hideKeyboard fails there.
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - hideKeyboard
+# The chat words a failed answer itself (shownError), so the flow waits for Retry, which only a failed or stopped last
+# answer shows.
+- extendedWaitUntil:
+    visible: "Ask again"
+    timeout: 60000
+- assertNotVisible: "Send your chats to .*\\?"
+- assertNotVisible: "The fake Gateway answered: please fail once"
+
+# action: chat.retry
+- waitForAnimationToEnd
+- tapOn: "Ask again"
+- extendedWaitUntil:
+    visible: "The fake Gateway answered: please fail once"
+    timeout: 60000

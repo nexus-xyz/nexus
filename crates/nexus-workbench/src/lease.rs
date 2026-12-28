@@ -16,13 +16,14 @@
 //! and the start after it resumes them (`restart_resume`).
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, MutexGuard, TryLockError};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
 use crate::awake::{Activity, Hold};
 use crate::event::{BackgroundKind, BackgroundWork};
+use crate::gateway_owned::Origin;
 use crate::{Live, LiveState, Workbench, now_ms, wake};
 
 /// The host call that reserves the machine for a stop (`nexus-host`'s server): `{ "for": "update" | "sleep" }`.
@@ -67,6 +68,9 @@ pub enum Work {
     Starting,
     /// A command left running past its turn: the agent's background shell, or one in the shared terminal.
     Command,
+    /// A command in the shared terminal that waits for the person's answer. A new host reads it as cancelled, so an
+    /// update waits for it ([`Claim::for_updates`]).
+    Review,
     /// A watched command in the shared terminal: its exit wakes the session's agent.
     Watch,
     /// A sub-agent still running past its parent's turn, or a turn the agent owes.
@@ -91,6 +95,8 @@ pub enum Work {
     Preview,
     /// The person keeps a cloud machine awake until they archive a session ([`crate::machine_awake::SessionHold`]).
     SessionHold,
+    /// An agent of this computer is installed or updated ([`crate::agent_replacing`]). A stop would cut it halfway.
+    Install,
 }
 
 impl Work {
@@ -111,24 +117,27 @@ impl Work {
             Work::Subagent => Some(Activity::Subagent),
             Work::Wakeup => Some(Activity::Wakeup),
             Work::Watch
+            | Work::Review
             | Work::Shell
             | Work::KeepAwake
             | Work::Schedule
             | Work::Browser
             | Work::Mcp
             | Work::Preview
-            | Work::SessionHold => None,
+            | Work::SessionHold
+            | Work::Install => None,
         }
     }
 
-    /// Whether a host's replacement waits for it. The person's own shells and a keep-awake hold do not hold an update
-    /// back, as `host_status` never reported them. Nor does a run due soon: nothing runs yet, so a replacement cuts
-    /// nothing, and the new host's first tick starts the run. Nor do a browser and a preview: the browser waits for
-    /// the agent's next call, and a preview's server is a command, which holds an update itself.
+    /// Whether a host's replacement waits for it. A program in the person's own shell does: the shell ends with its host.
+    /// A keep-awake hold does not. Nor does a run due soon: nothing runs yet, so a replacement cuts nothing, and the
+    /// new host's first tick starts the run. Nor do a browser and a preview: the browser waits for the agent's next
+    /// call, and a preview's server is a command, which holds an update itself. Nor does a wake-up: the new host starts
+    /// the agent at its time ([`crate::wake::kept`]).
     fn holds_an_update(self) -> bool {
         !matches!(
             self,
-            Work::Shell | Work::KeepAwake | Work::Schedule | Work::Browser | Work::Preview | Work::SessionHold
+            Work::KeepAwake | Work::Schedule | Work::Browser | Work::Preview | Work::SessionHold | Work::Wakeup
         )
     }
 
@@ -138,6 +147,7 @@ impl Work {
             Work::Turn | Work::Linked | Work::Starting => "an agent is working",
             Work::Approval => "an agent waits for your answer",
             Work::Command => "a command runs in the background",
+            Work::Review => "a command waits for your answer",
             Work::Watch => "a watched command runs",
             Work::Subagent => "a sub-agent runs",
             Work::Wakeup => "an agent wakes up soon",
@@ -149,6 +159,7 @@ impl Work {
             Work::Mcp => "an agent waits for a tool",
             Work::Preview => "someone previews a server on it",
             Work::SessionHold => "it stays awake until you archive a session",
+            Work::Install => "an agent is being installed or updated",
         }
     }
 }
@@ -179,6 +190,19 @@ pub struct Claim {
     /// person's settings it holds the machine only while someone previews it ([`Work::Preview`]).
     #[serde(skip)]
     pub serves: bool,
+    /// Only an update waits for it ([`Claim::for_updates`]).
+    #[serde(skip)]
+    updates: bool,
+    /// The session of a turn on an agent of the person's own. [`Claim::thread`] is empty for it, as an app that shows
+    /// no such agents reads that one.
+    #[serde(skip)]
+    pub own: Option<String>,
+    /// The agent's task that this is, by its id in the session's events.
+    #[serde(skip)]
+    pub task: Option<String>,
+    /// The terminal that it runs in or waits in, by its id.
+    #[serde(skip)]
+    pub terminal: Option<String>,
 }
 
 impl Claim {
@@ -191,6 +215,10 @@ impl Claim {
             until: None,
             folded: false,
             serves: false,
+            updates: false,
+            own: None,
+            task: None,
+            terminal: None,
         }
     }
 
@@ -202,12 +230,25 @@ impl Claim {
         }
     }
 
-    /// Whether it still holds the machine at `now` ([`Claim::until`]).
-    pub(crate) fn live(&self, now: i64) -> bool {
-        self.until.is_none_or(|until| until > now)
+    /// The same claim, holding the machine only against an update. A sleep does not wait for it.
+    fn for_updates(self) -> Claim {
+        Claim { updates: true, ..self }
     }
 
-    fn titled(thread: &str, work: Work, title: &str) -> Claim {
+    /// Whether it still holds the machine at `now` ([`Claim::until`]).
+    pub(crate) fn live(&self, now: i64) -> bool {
+        !self.updates && self.until.is_none_or(|until| until > now)
+    }
+
+    /// The same claim, of terminal `id`.
+    pub(crate) fn in_terminal(self, id: &str) -> Claim {
+        Claim {
+            terminal: Some(id.to_string()),
+            ..self
+        }
+    }
+
+    pub(crate) fn titled(thread: &str, work: Work, title: &str) -> Claim {
         Claim {
             title: title.to_string(),
             ..Claim::new(thread, work)
@@ -277,8 +318,8 @@ impl Lease {
     }
 
     /// Whether work holds the machine against a stop for `why`. A sleep waits for the claims that hold it now
-    /// ([`Lease::held`]). An update waits for every claim but the person's shells and a keep-awake hold: it waits for
-    /// a question past its answer wait too, since only a sleep lets the person's answer wait run out.
+    /// ([`Lease::held`]). An update waits for every claim whose work it would end ([`Work::holds_an_update`]): for a
+    /// question past its answer wait too, since only a sleep lets the person's answer wait run out.
     pub fn held_for(&self, why: Reserve) -> bool {
         self.holding(why).next().is_some()
     }
@@ -357,9 +398,13 @@ impl Reserve {
     }
 }
 
-/// A reservation for a stop refused: work still holds the machine against it.
+/// A reservation for a stop refused: work still holds the machine against it. The flag: a bot runs on the host, which
+/// holds it against an update even between turns, and against anyone's but Gateway's before its first turn.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Busy(pub Lease, pub Reserve);
+pub struct Busy(pub Lease, pub Reserve, pub bool);
+
+/// What holds the host against an update while a bot runs on it ([`Busy`]).
+const BOT: &str = "a bot runs on it";
 
 /// How a refusal starts ([`Busy`]'s text): a client tells it from other errors by this code alone, and shows the rest
 /// to the person as it is. The phone's Put to sleep does (`packages/kit/src/cloud-relay.ts`).
@@ -376,6 +421,9 @@ impl std::fmt::Display for Busy {
                 words.push(said);
             }
         }
+        if self.2 {
+            words.push(BOT);
+        }
         let list = match words.split_last() {
             Some((last, [])) => (*last).to_string(),
             Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
@@ -391,6 +439,14 @@ pub type Source = Box<dyn Fn() -> Option<Claim> + Send + Sync>;
 /// Work outside the sessions that may be several claims at once: a cloud machine's browsers and previews.
 pub type Claims = Box<dyn Fn() -> Vec<Claim> + Send + Sync>;
 
+/// Set and read under the `live` lock, so a stop of the host and the work it would cut never pass each other.
+#[derive(Default)]
+pub(crate) struct Admission {
+    /// A host's reservation for a stop: set under every session's state too, as `update_restart` is.
+    reserved: Mutex<Option<Reserved>>,
+    pub(crate) installs: crate::agent_replacing::Installs,
+}
+
 /// New turns stay out until `until`, for `why`.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Reserved {
@@ -401,7 +457,9 @@ pub(crate) struct Reserved {
 /// What a lease reads outside the sessions' locks: the shared terminal, the linked sessions' waits and the
 /// sources. None of them admits a turn.
 pub(crate) struct Outside {
-    commands: Vec<(String, BackgroundWork)>,
+    commands: Vec<crate::running_work::TerminalCommand>,
+    /// What else in the shared terminals ends with this host.
+    shared: Vec<Claim>,
     watched: HashSet<String>,
     waiting: HashSet<String>,
     claims: Vec<Claim>,
@@ -436,8 +494,7 @@ fn session_claims(
             ..Claim::new(id, Work::Approval)
         });
         true
-    } else if !state.initialized || !state.turns.is_empty() || !state.unsent.is_empty() || state.steered_notices.holds()
-    {
+    } else if !state.initialized || !state.turns.is_empty() || !state.line_is_empty() || state.steered_notices.holds() {
         claims.push(Claim::new(id, if waits_on_crew { Work::Linked } else { Work::Turn }));
         true
     } else {
@@ -448,8 +505,11 @@ fn session_claims(
     let first = claims.len();
     claims.extend(
         crate::running_work::agent_running(state)
-            .iter()
-            .map(|work| Claim::of_work(id, work)),
+            .into_iter()
+            .map(|(task, work)| Claim {
+                task,
+                ..Claim::of_work(id, &work)
+            }),
     );
     let listed = claims[first..].iter().any(|claim| claim.work == Work::Subagent);
     // A turn the agent owes is its next turn: it holds only once this one ended.
@@ -464,16 +524,22 @@ fn session_claims(
     for claim in &mut claims[first..] {
         claim.folded = turn;
     }
-    if let Some(pending) = &state.wake
-        && wake::may_come(pending.wake.at, now, grace)
-    {
-        claims.push(Claim {
-            since: Some(pending.wake.set_at),
-            until: Some(pending.wake.at + grace.as_millis() as i64),
-            ..Claim::titled(id, Work::Wakeup, &pending.wake.reason)
-        });
-    }
+    claims.extend(
+        state
+            .wake
+            .as_ref()
+            .and_then(|pending| wake_claim(id, &pending.wake, now, grace)),
+    );
     claims
+}
+
+/// The claim of session `id`'s wake-up, until its grace has passed.
+pub(crate) fn wake_claim(id: &str, wake: &crate::event::Wake, now: i64, grace: Duration) -> Option<Claim> {
+    wake::may_come(wake.at, now, grace).then(|| Claim {
+        since: Some(wake.set_at),
+        until: Some(wake.at + grace.as_millis() as i64),
+        ..Claim::titled(id, Work::Wakeup, &wake.reason)
+    })
 }
 
 /// A live session, with its state if its lock was free.
@@ -513,13 +579,28 @@ impl Workbench {
 
     /// Reserves the machine for a stop: refused while a claim stands that holds it for `why`
     /// ([`Lease::held_for`]). Granted, it keeps new turns and new messages out for [`RESERVE_FOR`], or until the host
-    /// stops. Read and set under the locks that admit them, so no turn starts between the read and the stop.
+    /// stops. Read and set under the locks that admit them, so no turn starts between the read and the stop. A bot's
+    /// conversation refuses an update between its turns too ([`Workbench::holds_a_conversation`]). For the host's own
+    /// work; a client's reservation goes through [`Workbench::reserve_from`].
     pub fn reserve(&self, why: Reserve) -> std::result::Result<(), Busy> {
+        self.reserve_as(why, None)
+    }
+
+    /// [`Workbench::reserve`] for a call from `origin`. Once Gateway's own stream joined this host, it runs a bot
+    /// here: only Gateway may reserve it for an update, even before the bot's first turn
+    /// ([`Workbench::gateway_joined`]).
+    pub fn reserve_from(&self, why: Reserve, origin: Origin) -> std::result::Result<(), Busy> {
+        self.reserve_as(why, Some(origin))
+    }
+
+    fn reserve_as(&self, why: Reserve, origin: Option<Origin>) -> std::result::Result<(), Busy> {
         let outside = self.outside();
         let lives = self.inner.live.lock().unwrap_or_else(|p| p.into_inner());
         let lease = self.lease_of(&try_lock(&lives), outside);
-        if lease.held_for(why) {
-            return Err(Busy(lease, why));
+        let not_gateways = origin == Some(Origin::Client) && self.gateway_joined();
+        let bot = why == Reserve::Update && (self.holds_a_conversation() || not_gateways);
+        if bot || lease.held_for(why) {
+            return Err(Busy(lease, why, bot));
         }
         *self.reserved() = Some(Reserved {
             why,
@@ -559,8 +640,14 @@ impl Workbench {
         }
     }
 
+    /// The host was reserved for its replacement: the stop that comes now is an update's.
+    pub fn stops_for_update(&self) -> bool {
+        self.reserved()
+            .is_some_and(|reserved| reserved.why == Reserve::Update && Instant::now() < reserved.until)
+    }
+
     fn reserved(&self) -> MutexGuard<'_, Option<Reserved>> {
-        self.inner.reserved.lock().unwrap_or_else(|p| p.into_inner())
+        self.inner.admission.reserved.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     /// Read before the `live` lock is taken: the terminal and the links have locks of their own.
@@ -573,6 +660,7 @@ impl Workbench {
             .iter()
             .flat_map(|source| source())
             .collect();
+        claims.extend(wake::kept::claims(self));
         let serving = self.serving_commands();
         // Only a cloud machine's servers count while previewed: Gateway sleeps it.
         if let Some(awake) = self.config().machine_awake.clone() {
@@ -583,6 +671,7 @@ impl Workbench {
         Outside {
             serving,
             commands: self.terminal_commands(),
+            shared: self.inner.terminals.end_with_the_host(),
             watched: self.inner.terminals.watched_running(&self.config().scope),
             waiting: self.waiting_parents(),
             claims,
@@ -622,14 +711,27 @@ impl Workbench {
                 ..Claim::titled(&hold.thread, Work::KeepAwake, &hold.reason)
             });
         }
-        claims.extend(outside.commands.iter().map(|(thread, work)| Claim {
-            serves: outside.serving.iter().any(|server| server.is(thread, work)),
-            ..Claim::of_work(thread, work)
+        claims.extend(outside.commands.iter().map(|command| {
+            Claim {
+                serves: outside
+                    .serving
+                    .iter()
+                    .any(|server| server.is(&command.thread, &command.work)),
+                terminal: Some(command.id.clone()),
+                ..Claim::of_work(&command.thread, &command.work)
+            }
         }));
         claims.extend(outside.watched.iter().map(|thread| Claim::new(thread, Work::Watch)));
         if self.inner.update_activities.load(std::sync::atomic::Ordering::SeqCst) != 0 {
             claims.push(Claim::titled("", Work::Starting, "Updating"));
         }
+        // Read here, under `live`: a message to one of them is let in under it too.
+        claims.extend(self.inner.custom_processes.holding().into_iter().map(|session| Claim {
+            own: Some(session),
+            ..Claim::new("", Work::Turn)
+        }));
+        claims.extend(crate::agent_replacing::claims(self));
+        claims.extend(outside.shared.into_iter().map(Claim::for_updates));
         claims.extend(outside.claims);
         claims.extend(outside.next_run.and_then(|at| schedule_claim(at, now)));
         Lease { claims, now }

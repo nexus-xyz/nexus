@@ -101,7 +101,7 @@ function DiscoverPage({ agent }: { agent: AgentClient }) {
   return (
     <Page>
       <Footnote>{`What ${assistant} can do, and how to let it do more.`}</Footnote>
-      <Section title="Try these" footer={`One tap sends the words to ${assistant}. Change them in the chat if you like.`}>
+      <Section title="Try these" footer={`One tap sends the words to ${assistant}. Change them in the session if you like.`}>
         {DISCOVER_IDEAS.map((idea) => (
           <Row key={idea.id} label={idea.title} detail={`“${idea.line}”`} detailTone="tertiary" chevron onPress={() => go(askNexusHref(idea.line) as Href)} accessibilityHint={`Sends it to ${assistant}`} />
         ))}

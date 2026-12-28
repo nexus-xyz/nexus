@@ -121,6 +121,12 @@ impl GatewayCloud {
             Err(error) => Err(error),
         }
     }
+
+    /// Deletes session `id` with its machine and everything stored of it ([`sessions::delete`]). False when Gateway
+    /// has no such session, or cannot delete one yet.
+    pub async fn delete_session(&self, id: &str) -> Result<bool> {
+        sessions::delete(self.client(), id).await.map_err(error)
+    }
 }
 
 /// What a start answered: Gateway's session, and its machine as this app saved it (None until Gateway names one: the

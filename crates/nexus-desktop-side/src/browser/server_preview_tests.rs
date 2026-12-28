@@ -47,9 +47,11 @@ fn browser(place: Place, opener: Option<Opener>, cx: &mut TestAppContext) -> (En
     })
 }
 
-/// Runs the UI until `done`, while the forward answers on the app's Tokio runtime.
+/// Runs the UI until `done`, while the forward answers on the app's Tokio runtime. The limit is for a test that hangs,
+/// not for speed: a busy runner can stop a test for seconds.
 fn settle(cx: &mut VisualTestContext, browser: &Entity<Browser>, done: impl Fn(&Browser) -> bool) {
-    for _ in 0..200 {
+    let limit = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while std::time::Instant::now() < limit {
         cx.run_until_parked();
         if browser.read_with(cx, |browser, _| done(browser)) {
             return;

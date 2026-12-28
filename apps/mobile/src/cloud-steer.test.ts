@@ -360,3 +360,35 @@ describe("the pure parts", () => {
     expect(turnOpen([{ kind: "user" }])).toBe(false);
   });
 });
+
+describe("over the core protocol", () => {
+  const commands = (takes: boolean) => ({ send: vi.fn(async () => takes), answer: vi.fn(async () => takes), interrupt: vi.fn(async () => takes) });
+  const approval = { requestId: "rq_1", decision: "allowSession", message: null, answers: null } as const;
+
+  it("sends, answers and stops there, without the machine's stream", async () => {
+    const host = new Host();
+    const gw = core(host);
+    const steer = new CloudSteer(gw, host.socket);
+    steer.commands = commands(true);
+    await steer.send(gateway, "Go on", false);
+    await steer.approve(gateway, approval);
+    expect(await steer.stop(gateway)).toBe("interrupted");
+    expect(steer.commands.send).toHaveBeenCalledWith("Go on", expect.any(String));
+    expect(steer.commands.answer).toHaveBeenCalledWith("rq_1", "allowSession", null);
+    expect(gw.sendCloudSessionMessage).not.toHaveBeenCalled();
+    expect(host.opened).toBe(0);
+  });
+
+  it("goes the older way when it cannot, and for files and a question's answers", async () => {
+    const host = new Host();
+    const gw = core(host);
+    const steer = new CloudSteer(gw, host.socket);
+    steer.commands = commands(false);
+    await steer.send(gateway, "Go on", false);
+    expect(gw.sendCloudSessionMessage).toHaveBeenCalledTimes(1);
+    expect(await steer.stop(gateway)).toBe("interrupted");
+    await steer.approve(gateway, { ...approval, decision: "allow", answers: { Which: "This" } });
+    expect(steer.commands.answer).not.toHaveBeenCalled();
+    expect(host.calls).toHaveLength(2);
+  });
+});

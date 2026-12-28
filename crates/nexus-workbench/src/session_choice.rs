@@ -21,6 +21,10 @@ pub const FEATURE: &str = "session-start-choice";
 /// A host whose start card carries a place (`location`, `cloud`) and takes one back says so in its features.
 pub const PLACE_FEATURE: &str = "session-start-place";
 
+/// Why an answer is refused: the request closed, or it has an answer.
+pub(crate) const NOT_WAITING: &str = "That session-start request is no longer waiting.";
+pub(crate) const ANSWERED: &str = "That request already has an answer.";
+
 /// An opaque credential identity, never the credential itself. A new sign-in conservatively asks again.
 pub fn sign_in_identity(token: &str) -> String {
     uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, token.as_bytes()).to_string()
@@ -247,7 +251,7 @@ impl Workbench {
             .pending
             .values()
             .filter(|p| {
-                p.parent == parent && self.in_scope(&p.scope) && p.identity == self.inner.host.session_choice_identity()
+                p.parent == parent && self.in_org(&p.scope) && p.identity == self.inner.host.session_choice_identity()
             })
             .collect();
         pending.sort_by_key(|p| p.seq);
@@ -261,15 +265,15 @@ impl Workbench {
             let mut choices = self.choices();
             let waiting = choices.pending.get(request).is_some_and(|p| {
                 p.parent == parent
-                    && self.in_scope(&p.scope)
+                    && self.in_org(&p.scope)
                     && p.identity == self.inner.host.session_choice_identity()
                     && self.holds_grant(parent, &p.grant)
             });
             if !waiting {
-                return Err("That session-start request is no longer waiting.".into());
+                return Err(NOT_WAITING.into());
             }
             if choices.pending[request].answer.borrow().is_some() {
-                return Err("That request already has an answer.".into());
+                return Err(ANSWERED.into());
             }
             // Dropping its sender wakes the waiting call.
             choices.pending.remove(request)
@@ -351,13 +355,13 @@ impl Workbench {
             .get(request)
             .filter(|p| {
                 p.parent == parent
-                    && self.in_scope(&p.scope)
+                    && self.in_org(&p.scope)
                     && p.identity == self.inner.host.session_choice_identity()
                     && self.holds_grant(parent, &p.grant)
             })
-            .ok_or("That session-start request is no longer waiting.")?;
+            .ok_or(NOT_WAITING)?;
         if pending.answer.borrow().is_some() {
-            return Err("That request already has an answer.".into());
+            return Err(ANSWERED.into());
         }
         if (location.is_some() || place.is_some()) && pending.choice.location.is_none() {
             return Err("This session starts here: it has no other place to pick.".into());
@@ -591,7 +595,7 @@ impl Workbench {
             let pending = Pending {
                 seq: 0,
                 parent: parent.into(),
-                scope: record.scope.clone(),
+                scope: record.scope.scope().to_owned(),
                 identity: identity.clone(),
                 project: project.id.clone(),
                 grant: grant.into(),
