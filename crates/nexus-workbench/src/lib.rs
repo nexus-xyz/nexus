@@ -184,6 +184,7 @@ mod queue_races;
 pub use nexus_session_types::queued_delivery;
 mod kept_line;
 pub mod key_shapes;
+mod late_answer;
 mod launch_failure;
 mod line_owner;
 mod queued_turns;
@@ -9378,7 +9379,8 @@ impl Workbench {
     }
 
     /// [`Self::approve`], from an async caller. An agent whose answer to an ask carries no text (ACP) gets the reason
-    /// given with a denial as the person's own queued message ([`Self::queue_denial_reason`]).
+    /// given with a denial as the person's own queued message ([`Self::queue_denial_reason`]). So does an answer to a
+    /// question that a stop of the host closed ([`Self::closed_question`]).
     pub async fn answer(
         &self,
         thread_id: &str,
@@ -9388,6 +9390,12 @@ impl Workbench {
         suggestion: Option<usize>,
         answers: Option<Map<String, Value>>,
     ) -> Result<()> {
+        if let Some(text) = message.as_deref().filter(|text| !text.trim().is_empty())
+            && decision == Decision::Allow
+            && let Some(question) = self.closed_question(thread_id, request_id).await?
+        {
+            return self.send_late_answer(thread_id, &question, text).await;
+        }
         self.queue_denial_reason(thread_id, request_id, decision, message.as_deref())
             .await?;
         let (this, thread_id, request_id) = (self.clone(), thread_id.to_string(), request_id.to_string());
