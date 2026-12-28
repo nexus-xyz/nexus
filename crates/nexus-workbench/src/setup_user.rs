@@ -82,6 +82,121 @@ pub(crate) struct Mount {
     pub(crate) clone: std::path::PathBuf,
     /// `copy` names a layer ([`Layer`]) over the clone, not a whole copy.
     pub(crate) layer: bool,
+    /// Where the layer reads the clone, when that is not at the clone's path.
+    pub(crate) below: Option<Below>,
+}
+
+/// A clone in the folder below the file system that is mounted at the home folder. A cloud machine's home folder starts
+/// on a file system that a process serves (FUSE), over the folder on the disk that takes its place about a minute later.
+/// What is written through the home folder is in the folder below at once. A layer that reads there is on the disk from
+/// the start, and the change of the home folder does not touch it.
+#[derive(Debug, Clone)]
+pub(crate) struct Below {
+    /// The home folder.
+    home: std::path::PathBuf,
+    /// The clone's folder there, as `stat` numbers it.
+    id: String,
+}
+
+/// Lists the folder `$1`: its commit and index, then the name, kind, rights, owner, size, time and link of all in it.
+const LISTED: &str = r#"set -eu
+cd -- "$1"
+sha256sum .git/HEAD .git/index
+find . -printf '%y\t%m\t%U:%G\t%s\t%T@\t%P//%l\0'
+"#;
+
+/// As root, in a mount namespace of its own (`sh -c LISTED_BELOW sh <home> <clone, from there> <an empty folder>
+/// <LISTED>`): the same for the clone in the folder below the home folder, after a line with that folder's number. The
+/// folder above the home folder is shown without what is mounted in it. A file with less on the disk than its size is
+/// not all there.
+const LISTED_BELOW: &str = r#"set -eu
+mount --bind -- "$(dirname "$1")" "$3"
+at="$3/$(basename "$1")/$2"
+if [ ! -d "$at" ] || [ -L "$at" ]; then echo "it is not there" >&2; exit 1; fi
+short="$(find "$at" -type f -printf '%b %s\n' | awk '$1 * 512 < $2 { n++ } END { print n + 0 }')"
+[ "$short" = 0 ] || { echo "$short files are not all there" >&2; exit 1; }
+stat -c %d:%i -- "$at"
+exec sh -c "$4" sh "$at"
+"#;
+
+impl Below {
+    /// `clone` below `home`, when it is the same there in all that [`LISTED`] tells. `empty`: a folder to mount on.
+    /// Err: why not. Also all that is in the clone, but its git folder: a folder that holds something is true.
+    pub(crate) fn same(home: &Path, clone: &Path, empty: &Path) -> Result<(Below, Held), String> {
+        let inside = clone.strip_prefix(home).map_err(|_| "it is not in the home folder")?;
+        let shown = process::command("sh")
+            .args(["-c", LISTED, "sh"])
+            .arg(clone)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .map_err(|error| format!("it could not be listed: {error}"))?;
+        if !shown.status.success() {
+            return Err("it could not be listed".into());
+        }
+        let below = sudo_output(&[
+            "unshare".as_ref(),
+            "--mount".as_ref(),
+            "--propagation".as_ref(),
+            "private".as_ref(),
+            "--".as_ref(),
+            "sh".as_ref(),
+            "-c".as_ref(),
+            LISTED_BELOW.as_ref(),
+            "sh".as_ref(),
+            home.as_os_str(),
+            inside.as_os_str(),
+            empty.as_os_str(),
+            LISTED.as_ref(),
+        ])?;
+        let end = below
+            .iter()
+            .position(|byte| *byte == b'\n')
+            .ok_or("it could not be listed")?;
+        let (id, below) = (&below[..end], &below[end + 1..]);
+        // Two file systems list a folder in different orders.
+        let sorted = |listing: &[u8]| {
+            let mut all: Vec<Vec<u8>> = listing.split(|byte| *byte == 0).map(<[u8]>::to_vec).collect();
+            // The first entry stands after the lines on the commit and the index.
+            let head = all.first_mut().map(std::mem::take).unwrap_or_default();
+            all.extend(head.split(|byte| *byte == b'\n').map(<[u8]>::to_vec));
+            all.sort_unstable();
+            all
+        };
+        let shown = sorted(&shown.stdout);
+        if shown != sorted(below) {
+            return Err("it is not the same there".into());
+        }
+        let below = Below {
+            home: home.to_path_buf(),
+            id: String::from_utf8_lossy(id).into_owned(),
+        };
+        Ok((below, held(&shown)))
+    }
+}
+
+/// What a clone holds, and for each whether it is a folder with something in it.
+pub(crate) type Held = std::collections::HashMap<std::path::PathBuf, bool>;
+
+/// The names in the lines of [`LISTED`], but the clone's git folder.
+fn held(lines: &[Vec<u8>]) -> Held {
+    use std::os::unix::ffi::OsStrExt;
+    let mut held = Held::new();
+    for line in lines {
+        // No name from `find` has two slashes together.
+        let Some(name) = line.splitn(6, |byte| *byte == b'\t').nth(5) else {
+            continue;
+        };
+        let end = name.windows(2).position(|two| two == b"//").unwrap_or(name.len());
+        let path = Path::new(std::ffi::OsStr::from_bytes(&name[..end]));
+        if path.as_os_str().is_empty() || path.starts_with(".git") {
+            continue;
+        }
+        held.entry(path.to_path_buf()).or_insert(false);
+        if let Some(folder) = path.parent().filter(|folder| !folder.as_os_str().is_empty()) {
+            held.insert(folder.to_path_buf(), true);
+        }
+    }
+    held
 }
 
 /// The folders of a layer over a clone, beside each other and with one name: all that a run writes at the clone's path
@@ -106,7 +221,7 @@ impl Layer {
 
     /// Makes its folders, for a layer over `clone`. They are empty, so this takes no time whatever the clone holds.
     pub(crate) fn make(&self, clone: &Path) -> std::io::Result<()> {
-        for end in ["", ".new", ".work", ".seen"] {
+        for end in ["", ".new", ".work", ".seen", ".under"] {
             crate::private_fs::create_dir(&self.named(end))?;
         }
         std::os::unix::fs::symlink(clone, self.named(".clone"))?;
@@ -146,10 +261,13 @@ impl Layer {
 }
 
 /// How a layer is mounted. `redirect_dir`, `metacopy`: each folder and file in it is whole, never a note about the
-/// clone's, so it can be moved.
+/// clone's, so it can be moved. `volatile`: without it, the end of each mount waits until the disk has written all that
+/// anybody left to write, a new clone for one. After a hard stop such a layer cannot be trusted, and none is used again:
+/// what a run made is written to the disk before it is moved out (`setup_copy`). Such a mount needs a work folder that
+/// no other had: each makes its own in the layer's (`$w`).
 macro_rules! layer_options {
     () => {
-        "index=off,metacopy=off,redirect_dir=off,xino=off"
+        "index=off,metacopy=off,redirect_dir=off,xino=off,volatile"
     };
 }
 
@@ -157,14 +275,15 @@ macro_rules! layer_options {
 /// option cannot.
 const SHOW_LAYER: &str = concat!(
     r#"set -eu
-cd "$(dirname "$1")"; n="$(basename "$1")"
-mount -t overlay -o "nosuid,nodev,noexec,lowerdir=$n.clone,upperdir=$n.new,workdir=$n.work,"#,
+cd "$(dirname "$1")"; n="$(basename "$1")"; w="$(mktemp -d "$n.work/XXXXXX")"
+mount -t overlay -o "nosuid,nodev,noexec,lowerdir=$n.clone,upperdir=$n.new,workdir=$w,"#,
     layer_options!(),
     r#"" overlay "$1"
 "#
 );
 
-/// As root, in a mount namespace of its own: puts `$6` copies in place of their clones (three arguments each), then runs
+/// As root, in a mount namespace of its own: puts `$6` copies in place of their clones (five arguments each: its kind, the copy, the clone, and for
+/// a layer that reads the clone below the home folder, [`Below`]'s two), then runs
 /// the rest. When a mount fails nothing runs, so a script never runs in a clone by mistake. A layer shows the clone's
 /// files as the user's own (`$3`; they are `$4:$5`'s on the disk), which changes nothing in the clone. With `hide` first, the run
 /// sees no process but its user's own, has no system bus, and has shared memory of its own that ends with it: an agent
@@ -212,15 +331,23 @@ user="$3"; uid="$4"; gid="$5"; n="$6"; shift 6
 while [ "$n" -gt 0 ]; do
   if [ "$hide" = hide ]; then on_disk "$2"; on_disk "$3"; fi
   if [ "$1" = layer ]; then (
-    cd "$(dirname "$2")"; l="$(basename "$2")"
-    mount --bind -o "X-mount.idmap=u:$uid:$(id -u "$user"):1 g:$gid:$(id -g "$user"):1" -- "$3" "$l.seen"
-    mount -t overlay -o "lowerdir=$l.seen,upperdir=$l.new,workdir=$l.work,"#,
+    cd "$(dirname "$2")"; l="$(basename "$2")"; w="$(mktemp -d "$l.work/XXXXXX")"
+    from="$3"
+    if [ -n "$4" ]; then
+      mount --bind -- "$(dirname "$4")" "$l.under"
+      from="$l.under/$(basename "$4")/${3#"$4"/}"
+      [ "$(stat -c %d:%i -- "$from")" = "$5" ] || { echo "the clone below is another one" >&2; exit 1; }
+    fi
+    mount --bind -o "X-mount.idmap=u:$uid:$(id -u "$user"):1 g:$gid:$(id -g "$user"):1" -- "$from" "$l.seen"
+    # The run never has the folder above the home folder.
+    [ -z "$4" ] || umount -- "$l.under"
+    mount -t overlay -o "lowerdir=$l.seen,upperdir=$l.new,workdir=$w,"#,
     layer_options!(),
     r#"" overlay "$3"
   ); else
     mount --bind -- "$2" "$3"
   fi
-  shift 3; n=$((n - 1))
+  shift 5; n=$((n - 1))
 done
 exec "$@"
 "#
@@ -255,6 +382,12 @@ fn mounted(mounts: &[Mount], hide: bool) -> Vec<std::ffi::OsString> {
         args.push(if mount.layer { "layer" } else { "copy" }.into());
         args.push(mount.copy.clone().into_os_string());
         args.push(mount.clone.clone().into_os_string());
+        let (home, id) = match &mount.below {
+            Some(below) => (below.home.clone().into_os_string(), below.id.clone().into()),
+            None => Default::default(),
+        };
+        args.push(home);
+        args.push(id);
     }
     args
 }
@@ -313,6 +446,11 @@ exec setpriv --reuid="$1" --regid="$1" --clear-groups -- sh -c 'kill -9 -1 2>/de
 
 /// Runs `args` as root through `sudo -n`, and answers why it failed.
 fn sudo(args: &[&std::ffi::OsStr]) -> Result<(), String> {
+    sudo_output(args).map(drop)
+}
+
+/// [`sudo`], with what it printed.
+fn sudo_output(args: &[&std::ffi::OsStr]) -> Result<Vec<u8>, String> {
     let mut command = process::command("sudo");
     command
         .arg("-n")
@@ -324,7 +462,7 @@ fn sudo(args: &[&std::ffi::OsStr]) -> Result<(), String> {
         .output()
         .map_err(|error| format!("could not run sudo: {error}"))?;
     if out.status.success() {
-        Ok(())
+        Ok(out.stdout)
     } else {
         let command = args.first().map(|arg| arg.to_string_lossy()).unwrap_or_default();
         let detail = std::str::from_utf8(&out.stderr)
@@ -696,6 +834,68 @@ fn left(uid: u32) -> Result<usize, String> {
 pub(crate) mod tests {
     use super::*;
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    /// A layer that reads the clone below the home folder gives the run that clone and nothing else from there, and no
+    /// mount of it is left.
+    #[test]
+    fn a_run_never_has_the_folder_above_the_home_folder() {
+        if !can_sudo() {
+            return;
+        }
+        ensure_for_tests();
+        let top = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let (home, layers) = (top.path().join("user"), top.path().join("layers"));
+        let clone = home.join("web");
+        for folder in [clone.join(".git"), layers.clone()] {
+            std::fs::create_dir_all(folder).unwrap_or_else(|e| panic!("{e}"));
+        }
+        for file in [".git/HEAD", ".git/index", "mine"] {
+            std::fs::write(clone.join(file), "x").unwrap_or_else(|e| panic!("{e}"));
+        }
+        let layer = Layer::at(&layers.join("0"));
+        layer.make(&clone).unwrap_or_else(|e| panic!("{e}"));
+        let (below, _) = Below::same(&home, &clone, &layers.join("0")).unwrap_or_else(|e| panic!("{e}"));
+        let mounts = [Mount {
+            copy: layers.join("0"),
+            clone: clone.clone(),
+            layer: true,
+            below: Some(below),
+        }];
+        let mut args = mounted(&mounts, false);
+        args.extend(
+            [
+                "sh",
+                "-c",
+                "cat \"$1/mine\" /proc/self/mountinfo; ls -A \"$2.under\" >&2",
+                "sh",
+            ]
+            .map(Into::into),
+        );
+        args.push(clone.clone().into_os_string());
+        args.push(layers.join("0").into_os_string());
+        let out = process::command("sudo")
+            .arg("-n")
+            .args(&args)
+            .output()
+            .unwrap_or_else(|e| panic!("{e}"));
+        let told = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(out.status.success() && told.starts_with('x'), "{told}");
+        assert!(told.contains("0.seen") && !told.contains("0.under"), "{told}");
+        assert!(out.stderr.is_empty(), "{}", String::from_utf8_lossy(&out.stderr));
+        let here = std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+        assert!(!here.contains(&layers.display().to_string()), "{here}");
+
+        // Another folder at that place: no run.
+        std::fs::rename(&clone, home.join("old")).unwrap_or_else(|e| panic!("{e}"));
+        std::fs::create_dir(&clone).unwrap_or_else(|e| panic!("{e}"));
+        assert!(can_mount(&mounts, false).is_err());
+        let _ = remove(&layers);
+    }
+
+    pub(crate) fn ensure_for_tests() {
+        let made = sudo(&["sh", "-c", ENSURE, "sh", USER, HOME].map(AsRef::as_ref));
+        made.unwrap_or_else(|e| panic!("{e}"));
+    }
 
     /// Whether this machine lets the tests be root without a password (CI, a root container): only then can they make
     /// the user. Elsewhere they say so and pass.

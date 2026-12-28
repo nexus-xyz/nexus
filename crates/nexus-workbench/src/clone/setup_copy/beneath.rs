@@ -13,6 +13,8 @@ use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, RenameFlags, ResolveFlags
 use rustix::io::Errno;
 use sha2::{Digest, Sha256};
 
+mod bring;
+
 /// How one path went.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Moved {
@@ -153,6 +155,28 @@ impl Root {
         let root = Root(rustix::fs::open(path, flags, Mode::empty())?);
         root.folder(Path::new(""))?;
         Ok(root)
+    }
+
+    /// The number of the file system that shows this folder.
+    pub(super) fn disk(&self) -> Result<u64> {
+        Ok(rustix::fs::fstat(&self.0)?.st_dev)
+    }
+
+    /// Removes `relative` and all in it.
+    fn discard(&self, relative: &Path) -> Result<()> {
+        let (folder, name) = match self.place(relative) {
+            Ok(place) => place,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        match stat_in(&folder, name)? {
+            None => Ok(()),
+            Some(stat) if kind(&stat) == FileType::Directory => {
+                let path = Path::new("/proc/self/fd").join(folder.as_raw_fd().to_string());
+                std::fs::remove_dir_all(path.join(name))
+            }
+            Some(_) => Ok(rustix::fs::unlinkat(&folder, name, AtFlags::empty())?),
+        }
     }
 
     fn folder(&self, relative: &Path) -> rustix::io::Result<OwnedFd> {
