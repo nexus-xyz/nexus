@@ -83,7 +83,7 @@ if (process.argv[1] === import.meta.filename) {
   // take all six connections to the site.
   const next = [...wanted]
   const signedIn = await context.storageState()
-  await Promise.all(Array.from({ length: Number(process.env.SIDE ?? 4) }, async () => {
+  await Promise.all(Array.from({ length: Number(process.env.SIDE ?? 6) }, async () => {
     const own = await browser.newContext({ viewport: { width: 1440, height: 900 }, baseURL: site.origin, reducedMotion: 'reduce', storageState: signedIn })
     for (let path = next.shift(); path !== undefined; path = next.shift()) await look(path, own)
     await own.close()
