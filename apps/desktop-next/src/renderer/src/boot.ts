@@ -1,3 +1,5 @@
+// First: it takes Stripe's marks out of the address before anything asks for it.
+import './services/stripeMarks'
 import { loadPageAgain, reloadWhenOld } from './services/newBuild'
 
 // The one file the website's document names (docs/WEB.md, "The build"). It keeps its name in every build, and is small:

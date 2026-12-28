@@ -1,3 +1,5 @@
+// First: it takes Stripe's marks out of the address before anything asks for it.
+import './services/stripeMarks'
 import './ui/styles.css'
 import { createRoot } from 'react-dom/client'
 import { App } from './app/App'

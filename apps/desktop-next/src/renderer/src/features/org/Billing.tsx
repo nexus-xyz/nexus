@@ -15,7 +15,7 @@ import { day, usd } from './format'
 import { metersOf } from './freeUsage'
 import { Meters } from './Meters'
 import { Plans, SeatsSection } from './Plans'
-import { rereadMs, useStripe } from './stripeReturn'
+import { rereadMs, useReturnNotice, useStripe } from './stripeReturn'
 import { buyCredits, canRepeat, checkedReceipts, useUnanswered } from './purchase'
 
 export function Billing() {
@@ -32,6 +32,7 @@ export function Billing() {
 function Sections({ data }: { data: Summary }) {
   const web = useWeb()
   const stripe = useStripe()
+  const returned = useReturnNotice()
   const client = useQueryClient()
   const receipts = useQuery({ queryKey: ['billing', 'receipts'], queryFn: () => call('billing.receipts') })
   const save = useSave(['billing'])
@@ -92,7 +93,7 @@ function Sections({ data }: { data: Summary }) {
       const url = r.url || (await call('billing.receipt', { id: r.id })).url
       if (!url) throw new Error("Couldn't open the receipt. Try again.")
       // An invoice can be paid on its page. A receipt changes nothing.
-      if (r.url) stripe(url)
+      if (r.url) stripe(url, { beside: true })
       else web.openUrl(url)
     })
 
@@ -132,11 +133,12 @@ function Sections({ data }: { data: Summary }) {
   return (
     <>
       {data.testMode && <Note>Stripe test mode: no real money moves.</Note>}
+      {returned && <Note tone="warning">{returned}</Note>}
       {data.pastDue && (
         <Note tone="danger">
           The invoice for {data.pastDue.period} is unpaid. {data.pastDue.blockedFrom && `Model calls stop on ${day(data.pastDue.blockedFrom)} unless it is paid. `}
           {data.pastDue.invoiceUrl && (
-            <button type="button" className="underline" onClick={() => stripe(data.pastDue!.invoiceUrl)}>
+            <button type="button" className="underline" onClick={() => stripe(data.pastDue!.invoiceUrl, { beside: true })}>
               Pay it
             </button>
           )}

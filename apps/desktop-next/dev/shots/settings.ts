@@ -1,6 +1,25 @@
 import type { Locator, Page } from 'playwright-core'
 import type { Shots } from './shots'
 
+/** Leaves for Stripe, comes back to an address with `marks`, and waits the minute out. */
+async function backFromStripe(page: Page, marks: string, said: string) {
+  await page.getByRole('switch', { name: 'Pay as you go' }).click()
+  await page.getByRole('button', { name: 'Continue to Stripe' }).click()
+  await page.getByRole('dialog').or(page.getByRole('alertdialog')).waitFor({ state: 'hidden' })
+  const back = new URL(page.url())
+  for (const [name, value] of new URLSearchParams(marks)) back.searchParams.set(name, value)
+  await page.evaluate(() => sessionStorage.setItem('keeps', '1'))
+  await page.goto(back.href)
+  if (/checkout|confirmed|session_id|secret/.test(page.url())) throw new Error(`The marks stayed in the address: ${page.url()}`)
+  await page.evaluate(() => {
+    const kept = JSON.parse(sessionStorage.getItem('nexus.stripe')!) as { at: number }
+    sessionStorage.setItem('nexus.stripe', JSON.stringify({ ...kept, at: kept.at - 61_000 }))
+    sessionStorage.setItem('keeps', '1')
+  })
+  await page.reload()
+  await page.getByText(said, { exact: false }).waitFor()
+}
+
 const at = (section: string, text: string | RegExp, extra: object = {}) => ({
   path: `/settings?section=${section}`,
   run: (page: Page) => page.getByText(text).first().waitFor(),
@@ -978,6 +997,10 @@ export default {
       await page.getByText('Mastercard ending 4444', { exact: false }).first().waitFor()
       },
     },
+  /** Back from Stripe's page with no change: the marks and the bank's secret leave the address, and Billing says so. */
+  'billing-back-left': { world: 'billing-no-card', path: '/settings?section=billing', run: (page) => backFromStripe(page, 'checkout=credits_cancelled&session_id=cs_1', 'You left Stripe before finishing.') },
+  'billing-back-unconfirmed': { world: 'billing-no-card', path: '/settings?section=billing', run: (page) => backFromStripe(page, 'confirmed=1&payment_intent_client_secret=pi_secret_1', 'Not confirmed yet.') },
+  'billing-back-unconfirmed-phone': { world: 'billing-no-card', path: '/settings?section=billing', size: [390, 844], run: (page) => backFromStripe(page, 'checkout=plan&session_id=cs_1', 'Not confirmed yet.') },
   /** A cancelled plan says when it ends, and "Keep my plan" takes the cancellation back. */
   'plan-ending': {
     world: 'plan-ending',
