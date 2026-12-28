@@ -629,6 +629,7 @@ async fn a_check_with_a_session_that_cannot_run_fails_and_still_deletes_its_mach
         assert!(said.contains(line), "{line}: {said}");
     }
     assert!(home.join(".nexus-image-check/session.py").is_file());
+    assert!(home.join(".nexus-image-check/waits.py").is_file());
     let creates = fake.calls();
     let machine = creates
         .iter()
@@ -731,6 +732,7 @@ async fn a_check_of_the_clones_that_cannot_run_fails_and_still_deletes_its_machi
         assert!(builders(&fake).iter().all(|id| fake.state(id).is_none()));
     }
     assert!(home.join(".nexus-image-check/clones.py").is_file());
+    assert!(home.join(".nexus-image-check/waits.py").is_file());
     assert!(!home.join(".nexus-image-check/sign-in").exists());
 }
 
