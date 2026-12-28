@@ -270,6 +270,25 @@ async fn a_reconnect_to_a_running_machine_says_no_start_steps() {
     let _ = std::fs::remove_dir_all(&rig.env.data);
 }
 
+/// "Try now" under a dropped link: a machine that runs is reconnected, and one that sleeps is woken.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn try_now_wakes_only_a_machine_that_sleeps() {
+    let rig = running().await;
+    let owner = rig.cloud.inner.owner().expect("signed in");
+    let live = rig.cloud.inner.live_get(&rig.id).expect("live");
+    rig.cloud.reconnect(&rig.id).expect("a reconnect");
+    assert!(!live.waking(), "a running machine was woken");
+    let _ = rig.cloud.inner.reach(owner, &rig.id).await;
+    assert_eq!(start_steps(&rig.env.progress(), &rig.id), Vec::new());
+
+    live.asleep.store(true, Ordering::SeqCst);
+    let gate = live.gate.lock().await;
+    rig.cloud.reconnect(&rig.id).expect("a wake");
+    assert!(live.waking(), "a sleeping machine was not woken");
+    drop(gate);
+    let _ = std::fs::remove_dir_all(&rig.env.data);
+}
+
 /// The app closed while the machine started, so its saved state says so at the next launch, when the machine runs.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_saved_start_of_a_machine_that_runs_says_no_start_steps() {

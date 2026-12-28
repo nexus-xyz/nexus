@@ -2,10 +2,10 @@ import { useMemo } from 'react'
 import { useStore } from 'zustand'
 import { cn } from '@/lib/cn'
 import { Book, type Frame } from '../book'
+import { boxesOf, spanBoxes } from '../read/blocks'
 import { onPage } from '../read/find'
 import type { Notebook } from '../notebook'
 import type { Box } from '../read/glyphs'
-import { lineBoxes, spanOn } from '../read/text'
 import { Cards } from './Cards'
 import { noteColour, TINT } from './hues'
 import { LiveInk } from './Draw'
@@ -28,14 +28,16 @@ function PageMarks({ notebook, frame }: { notebook: Notebook; frame: Frame }) {
     if (!matches || !text) return
     const boxes: [Box[], Box[]] = [[], []]
     const { from, hits } = onPage(matches, page - 1)
-    hits.forEach((hit, n) => boxes[from + n === matches.current ? 1 : 0].push(...lineBoxes(text.glyphs, hit.first, hit.last)))
+    const blocks = book.blocksOf(text)
+    hits.forEach((hit, n) => boxes[from + n === matches.current ? 1 : 0].push(...spanBoxes(text.glyphs, blocks, hit.first, hit.last)))
     return boxes
-  }, [matches, text, page])
+  }, [matches, text, page, book])
+  const read = useStore(book.store, (state) => state.selection && state.read)
   const chosen = useMemo(() => {
-    if (!selection || !text) return
-    const span = spanOn(...Book.ends(selection), page - 1, text.glyphs.length)
-    return span && lineBoxes(text.glyphs, ...span)
-  }, [selection, text, page])
+    if (!selection || !text || read === undefined) return
+    const [from, to] = Book.ends(selection, book.pageOf)
+    return boxesOf(text.glyphs, book.selectionRuns(from, to, page - 1))
+  }, [selection, text, page, book, read])
   return (
     <div aria-hidden className="absolute overflow-hidden" style={{ left: frame.left, top: frame.top, width: frame.width, height: frame.height }}>
       <Highlights notebook={notebook} frame={frame} />
@@ -52,7 +54,7 @@ function Flashed({ book, frame: { page, scale, width, height } }: { book: Book; 
   const flash = useStore(book.store, (state) => (state.flash?.page === page ? state.flash : undefined))
   const text = useStore(book.store, (state) => (state.read, book.held(page)))
   if (!flash) return null
-  const lines = flash.span && text ? lineBoxes(text.glyphs, ...flash.span) : []
+  const lines = flash.span && text ? spanBoxes(text.glyphs, book.blocksOf(text), ...flash.span) : []
   if (flash.sure) return lines.map((box, n) => <span key={`${flash.n} ${n}`} data-flash className="absolute animate-fade rounded-xs bg-page-current" style={boxAt(box, scale)} />)
   const [left, top, right, bottom] = lines.length ? lines.reduce(([l, t, r, b], box) => [Math.min(l, box[0]), Math.min(t, box[1]), Math.max(r, box[2]), Math.max(b, box[3])]) : [0, 0, width / scale, height / scale]
   return <span key={flash.n} data-flash className="absolute animate-fade rounded-xs border-2 border-page-current" style={boxAt([left, top, right, bottom], scale)} />

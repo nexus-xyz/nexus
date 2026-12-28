@@ -1,5 +1,6 @@
-import type { Bot } from '@shared/rest/bots'
+import type { Bot, Run, Trigger } from '@shared/rest/bots'
 import type { Connection } from '@shared/rest/connections'
+import { live } from './runs'
 
 // How a new bot begins: it speaks first, and the answer is what it does. The server keeps the greeting with the bot, so it
 // is the first line of the chat on every device, and it starts no machine and costs nothing.
@@ -37,3 +38,10 @@ export const asksForJob = ({ greeting, job }: Pick<Bot, 'greeting' | 'job'>) => 
 
 /** Whether this message says what the bot is for. "Hi there" does not. */
 export const isJob = (text: string) => text.trim().split(/\s+/).length > 2
+
+/** The run that got the instructions, once it ended, of a bot that nothing starts by itself. Its answer may speak of "every Friday". */
+export const waitsForTrigger = (bot: Pick<Bot, 'greeting' | 'job'>, runs: readonly Pick<Run, 'id' | 'message' | 'status'>[], triggers: readonly Pick<Trigger, 'kind'>[] | undefined) => {
+  if (!bot.greeting || !bot.job.trim() || triggers?.length !== 0) return undefined
+  const told = runs.find(({ message }) => message?.trim() === bot.job.trim())
+  return told && !live(told) ? told.id : undefined
+}

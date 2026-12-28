@@ -605,9 +605,10 @@ export default {
     refused: '412',
     path: '/settings?section=connector-rules',
     run: async (page) => {
+      await page.getByRole('button', { name: 'GitHub', exact: true }).click()
       await page.getByRole('combobox', { name: 'Access to GitHub' }).click()
       await page.getByRole('option', { name: 'Everyone' }).click()
-      await page.getByRole('dialog').getByRole('button', { name: 'Change' }).click()
+      await page.getByRole('dialog', { name: 'Change access to GitHub?' }).getByRole('button', { name: 'Change', exact: true }).click()
       await page.getByText('Someone else changed this.', { exact: false }).waitFor()
       // The list behind the question shows what the teammate saved.
       await page.getByRole('region', { name: 'Off', includeHidden: true }).getByText('GitHub').waitFor({ state: 'attached' })

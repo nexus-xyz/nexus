@@ -6,8 +6,6 @@ import { Dictate, useInvite } from '@/features/dictation'
 import { LANE } from '@/features/session'
 import { useAccess } from '@/models/access'
 import { addToDraft, keepDraft, onDraft, readDraft, restoreStashed, stash, stashed, takeSent } from '@/models/drafts'
-import { navigate } from '@/models/navigation'
-import { notify } from '@/models/notices'
 import { call } from '@/services/platform'
 import { plainError } from '@/lib/errorWords'
 import { cn } from '@/lib/cn'
@@ -76,7 +74,6 @@ export function Composer({ bot, chat, runs, queued, steps }: { bot: Bot; chat: s
       // A bot that sets itself up proposes it in its own answer.
       if (!features.botSetup && mine && asksForJob(bot) && isJob(text)) {
         keep(await call('bots.change', { bot: bot.id, change: { job: text.trim() } }))
-        notify('Saved as its instructions', { tone: 'success', description: 'Add a trigger to have it run by itself.', action: { label: 'Add trigger', run: () => navigate('bot', { bot: bot.id, tab: 'overview' }) } })
       }
       await sendTo(bot.id, chat, text.trim())
       takeSent(draft, readDraft(draft).startsWith(text) ? text : '')

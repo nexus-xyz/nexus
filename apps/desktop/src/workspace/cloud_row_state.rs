@@ -246,7 +246,12 @@ pub(super) fn place_unread<'a>(
                 top - 1
             }
             Spot::Ranked(_) | Spot::End => {
-                let pinned = listed.iter().rposition(|one| one.pinned).map_or(top, |last| last + 1);
+                let pinned = listed
+                    .iter()
+                    .rposition(|one| one.pinned)
+                    .map_or(top, |last| last + 1)
+                    // Those on top can end with one that is not pinned.
+                    .max(top);
                 let (from, to) = if session.pinned {
                     (top, pinned)
                 } else {

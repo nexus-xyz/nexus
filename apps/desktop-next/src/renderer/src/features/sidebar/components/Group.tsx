@@ -4,7 +4,7 @@ import { useQuery } from '@tanstack/react-query'
 import { groupKey, movedAll, type SidebarGroup } from '@shared/view-models'
 import { EntryContextMenu, EntryItems } from '@/features/menus'
 import { navigate } from '@/models/navigation'
-import { fileSessions, orderGroups, renameSection, toggleGroup, toggleShowAll, useArrangement, useJustAdded, useLists, useSidebar, viewOf } from '@/models/sessions'
+import { fileSessions, orderGroups, renameSection, toggleGroup, useArrangement, useJustAdded, useLists, useSidebar, viewOf } from '@/models/sessions'
 import { askStart } from '@/models/sessions/place'
 import { useSchedules } from '@/models/schedules'
 import { cn } from '@/lib/cn'
@@ -14,7 +14,7 @@ import { toggle, useSelect } from '../select'
 import { renameProject } from '../projects'
 import { useRenamingProject, useRenamingSection } from '../sections'
 import { DropMark } from './DropMark'
-import { Away, FEW, idsOf, Rows, useNear } from './Rows'
+import { Away, FEW, idsOf, Rows, ShowMore, useNear } from './Rows'
 import { SessionRow } from './SessionRow'
 
 /** Where a new session in a project would run. A shared project can start in a folder of this computer or in the cloud, so its "+" says which. */
@@ -77,7 +77,6 @@ export const Group = memo(function Group({ long, first, ...props }: Props & { lo
 /** It folds, and is dragged by its head into the person's one order. */
 function Whole({ group, letters }: Props) {
   const { key, kind, id, name, pinned, folded, mark, rows, hidden } = group
-  const all = useArrangement((s) => s.showAll.includes(key))
   const searching = useSidebar((s) => s.query.trim() !== '')
   const selecting = useSelect((s) => s.on)
   const picked = useSelect((s) => rows.filter((row) => s.ids.has(row.id)).length)
@@ -189,11 +188,7 @@ function Whole({ group, letters }: Props) {
           )}
           <Rows rows={rows} still={searching}>{(row) => <SessionRow key={viewOf(row.id)} row={row} indent letter={letters[row.id]} group={searching ? undefined : key} pick />}</Rows>
           {rows.length === 0 && !unread && <div className="flex h-line items-center pl-8 text-sm text-faint">{kind === 'section' ? 'Drag a session here' : 'No sessions yet'}</div>}
-          {(hidden > 0 || all) && (
-            <button type="button" onClick={() => toggleShowAll(key)} className="transition-state flex h-line w-full items-center rounded-control pl-8 text-sm text-faint hover:bg-hover hover:text-foreground">
-              {hidden > 0 ? `Show ${hidden} more` : 'Show less'}
-            </button>
-          )}
+          <ShowMore group={key} hidden={hidden} />
       </Collapse>
     </>
   )

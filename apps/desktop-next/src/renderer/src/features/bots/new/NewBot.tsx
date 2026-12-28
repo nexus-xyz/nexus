@@ -10,7 +10,7 @@ import { Button, Dialog, Input } from '@/ui'
 import { keep, startBots, useBots } from '../api'
 import { Facet } from '../Facet'
 import { BotModel } from '../page/BotChips'
-import { usePays } from '../page/pay'
+import { useFirstPays, usePays } from '../page/pay'
 import { BOT_AGENTS, NAME_MAX, refusalLine } from '../rules/bots'
 import { nameFix } from '../rules/draft'
 import { LOOKS, lookOf, type Look, nextUnused } from '../rules/facet'
@@ -32,7 +32,9 @@ export function NewBotDialog({ close, company = false }: { close(): void; compan
   // Until the person picks: the first look that no bot of theirs has.
   const shown = look ?? nextUnused(bots.map(lookOf))
   const owner = company ? 'company' : 'person'
-  const bot = { ...runs, owner, runsOn: 'cloud', projects: [] as string[] } as const
+  // The person's plan when it can pay, as for a session. The model picker is where they choose another.
+  const usual = useFirstPays(runs.agent)
+  const bot = { ...runs, pays: runs.pays ?? usual, owner, runsOn: 'cloud', projects: [] as string[] } as const
   const pays = usePays(bot)
 
   const create = async () => {
