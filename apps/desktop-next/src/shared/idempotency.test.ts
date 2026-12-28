@@ -31,6 +31,18 @@ it('every POST of every call of the app has one key', async () => {
   expect(posts.filter((one) => one.keys.length !== (KEYLESS.includes(one.path) ? 0 : 1))).toEqual([])
 }, 60_000)
 
+it('a profile photo upload has one key of its own for each press', async () => {
+  const upload = restHandlers['profile.photo']!
+  answers = () => Response.json({ public: false, shown: false, links: [] })
+  try {
+    for (let i = 0; i < 2; i++) await upload({ data: 'YWJj' }, gateway())
+    expect(posts).toEqual(Array.from({ length: 2 }, () => ({ path: '/v1/profile/photo', keys: [expect.any(String)] })))
+    expect(posts[0]!.keys).not.toEqual(posts[1]!.keys)
+  } finally {
+    answers = () => Response.json({})
+  }
+})
+
 it('a second press has a new key, and a key that the act brought stays', async () => {
   await gateway().post('/v1/orgs/invitations', { emails: ['a@b.co'] })
   await gateway().post('/v1/orgs/invitations', { emails: ['a@b.co'] })
@@ -74,7 +86,7 @@ it('no new file calls a server past the client without somebody looking at its k
     const text = readFileSync(join(root, name), 'utf8')
     return /(^|[^.\w#])fetch\(/m.test(text) && /['"]POST['"]/.test(text)
   })
-  // gateway.ts adds the key. privateAsk and errors/once.ts send their own. board.ts is a server of its own, not Gateway.
+  // gateway.ts adds the key. privateAsk, profile photos and errors/once.ts send their own. board.ts is a server of its own, not Gateway.
   // nexus-agent/call.ts takes the function that sends, adds the key itself and is held above.
-  expect(posting.map((name) => relative('.', name)).sort()).toEqual(['shared/gateway.ts', 'shared/rest/board.ts', 'shared/rest/errors/once.ts', 'shared/rest/privateAsk/calls.ts'])
+  expect(posting.map((name) => relative('.', name)).sort()).toEqual(['shared/gateway.ts', 'shared/rest/board.ts', 'shared/rest/errors/once.ts', 'shared/rest/privateAsk/calls.ts', 'shared/rest/profile/calls.ts'])
 })

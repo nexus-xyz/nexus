@@ -9,7 +9,7 @@ import { useCloudToo, useOwnCloud, useSignInAgain } from '@/models/cloudPlans'
 import { useSignedIn } from '@/models/account'
 import { changeAgent, checkAgent, lookAtAgents, namesAccounts, tellsOfAgents, useAgents } from '@/models/agents'
 import { useConnection } from '@/models/connection'
-import { failed } from '@/models/notices'
+import { failed, notify } from '@/models/notices'
 import { disconnectPlan, type PlanAccount, type PlanMaker, usePlans } from '@/models/plans'
 import { call, platform } from '@/services/platform'
 import { AgentMark, Button } from '@/ui'
@@ -31,6 +31,7 @@ export function Agents() {
       {platform().has.localEngine ? <MyPlans allowed={allowed} /> : <WebPlans allowed={allowed} />}
       {signedIn && <PlanDevices />}
       <OwnAgents />
+      {signedIn && <TerminalSetup />}
       {signedIn && <NexusBudget />}
     </>
   )
@@ -182,3 +183,43 @@ const Allow = () => (
     )}
   </AllowDevice>
 )
+
+function TerminalSetup() {
+  const [agent, setAgent] = useState<'claude' | 'codex'>()
+  const gateway = useSignedIn()?.gateway
+  return (
+    <Section title="Set up any terminal" foot="The test request uses Nexus Gateway and may incur a charge.">
+      {(['claude', 'codex'] as const).map((id) => (
+        <Row key={id} label={id === 'claude' ? 'Claude Code' : 'Codex'} lead={<AgentMark of={id} />}>
+          <Button size="sm" aria-expanded={agent === id} onClick={() => setAgent(agent === id ? undefined : id)}>
+            {agent === id ? 'Hide steps' : 'Show steps'}
+          </Button>
+        </Row>
+      ))}
+      {agent && <Commands agent={agent} gateway={gateway} />}
+    </Section>
+  )
+}
+
+function Commands({ agent, gateway }: { agent: 'claude' | 'codex'; gateway?: string }) {
+  const claude = agent === 'claude'
+  const origin = gateway && URL.canParse(gateway) ? new URL(gateway).origin : ''
+  const steps: [string, string][] = [
+    claude ? ['Install Claude Code', 'curl -fsSL https://claude.ai/install.sh | bash'] : ['Install Codex', 'npm install -g @openai/codex'],
+    ['Sign in and approve the code in Nexus', 'nexus auth login'],
+    ['Send a paid test request', claude
+      ? 'nexus claude --api --model claude-haiku-5-5 -p "Reply with the single word pong"'
+      : 'nexus codex --api exec -m gpt-6-luna --skip-git-repo-check "Reply with the single word pong"'],
+    [`Look for ${agent} in your spending`, 'nexus spend'],
+    ['Start through Nexus Gateway', `nexus ${agent} --api`],
+    ['Go back to your usual settings', agent],
+  ]
+  if (origin.startsWith('https://') && !origin.includes("'")) steps.unshift(['Install Nexus with Node.js 22.6 or later', `curl -fsSL '${origin}/install.sh' | bash`])
+  return steps.map(([label, text]) => (
+    <Row key={label} label={label} hint={<code className="selectable break-all font-hint">{text}</code>}>
+      <Button size="sm" aria-label={`Copy command: ${label}`} onClick={() => void navigator.clipboard.writeText(text).then(() => notify('Copied'), failed("Couldn't copy the command"))}>
+        Copy
+      </Button>
+    </Row>
+  ))
+}

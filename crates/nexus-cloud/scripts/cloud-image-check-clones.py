@@ -77,13 +77,14 @@ def round_(name, repos, script=SCRIPT, all_steps=False):
     with open(HOST + "/cloud.json", "w") as file:
         json.dump(cloud, file)
     _, cursor = shell("journalctl", "--user", "-u", "nexus-host.service", "-n", "0", "--show-cursor", "--no-pager")
-    cursor = cursor.rpartition("-- cursor: ")[2].strip()
+    # A new machine's log may still be empty: then all of it is of this round.
+    after = ["--after-cursor", cursor.rpartition("-- cursor: ")[2].strip()] if "-- cursor: " in cursor else []
     began = uptime()
     good, said = shell("systemctl", "--user", "start", "nexus-host.service")
     check(good, f"the host starts for {name} {said}")
 
     def log():
-        return shell("journalctl", "--user", "-u", "nexus-host.service", "--after-cursor", cursor, "--no-pager", "-o", "short-monotonic")[1]
+        return shell("journalctl", "--user", "-u", "nexus-host.service", *after, "--no-pager", "-o", "short-monotonic")[1]
 
     def state():
         try:
@@ -186,6 +187,8 @@ def place():
     outside = "/var/tmp/nexus-image-check-claude"
     found = "find /usr /opt -xdev -type f -size +30M -printf '%s %p\\n' 2>/dev/null | sort -rn | head -n 4"
     others = None
+    # Before the memory is emptied: that waits until the disk has written everything, and the busy time is over then.
+    say(f"claude from the home folder ({on(claude)}), as the machine came, says its version in {timed(claude, '--version')}")
     for when in ("as the machine starts", "once the home folder changed"):
         say(f"{when}:", "nothing is in memory" if forget() else "what is in memory could not be dropped")
         say(f"claude from the home folder ({on(claude)}) says its version in {timed(claude, '--version')}, again in {timed(claude, '--version')}")

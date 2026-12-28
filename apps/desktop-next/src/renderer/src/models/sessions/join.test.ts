@@ -35,3 +35,12 @@ test('pins and order follow a folder, leaving sections, archive and saved choice
   expect(saved.pinnedProjects).toEqual(['here'])
   expect(together(saved, new Map())).toBe(saved)
 })
+
+test('a shared remote waits for a decision, then only that project owns the folder', () => {
+  const projects = [cloud, { ...cloud, id: 'also' }, folder]
+  const both = [remote, { ...remote, id: 'also' }]
+  expect(joinProjects(projects, both).candidates.get('also')).toEqual([folder])
+  const picked = joinProjects(projects, both, { also: folder.id })
+  expect(picked.aliases.get(folder.id)).toBe('also')
+  expect(picked.candidates.has('docs')).toBe(false)
+})

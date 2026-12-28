@@ -18,7 +18,6 @@ const can = (permission: string) => (access: Access) => access.can(permission)
 
 /** By the id of the section. */
 const ON_WEBSITE: Record<string, readonly OnWebsite[]> = {
-  account: [{ label: 'Public profile', path: '/settings/profile' }],
   notifications: [{ label: 'Push notifications in this browser', path: '/settings/preferences#web-push' }],
   overview: [{ label: 'Live routes, session costs and setup commands', path: '/overview' }],
   general: [{ label: 'Public page, synced sessions and what members may change', path: '/settings/general' }],

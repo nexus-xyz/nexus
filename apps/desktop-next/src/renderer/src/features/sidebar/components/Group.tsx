@@ -8,7 +8,7 @@ import { fileSessions, orderGroups, renameSection, toggleGroup, toggleShowAll, u
 import { askStart } from '@/models/sessions/place'
 import { useSchedules } from '@/models/schedules'
 import { cn } from '@/lib/cn'
-import { Checkbox, Chevron, Collapse, Icon, IconButton, type IconType, Input, Menu, MenuContent, MenuItem, MenuTrigger, ProjectIcon, StatusMark } from '@/ui'
+import { Checkbox, Chevron, Collapse, Icon, IconButton, type IconType, Input, Menu, MenuContent, MenuTrigger, ProjectIcon, StatusMark } from '@/ui'
 import { dropTarget, endDrag, startDrag, useDrag, useDropMark } from '../drag'
 import { toggle, useSelect } from '../select'
 import { renameProject } from '../projects'
@@ -19,17 +19,18 @@ import { SessionRow } from './SessionRow'
 
 /** Where a new session in a project would run. A shared project can start in a folder of this computer or in the cloud, so its "+" says which. */
 function usePlace(project: string | undefined) {
+  const joined = useLists((s) => !!project && [...s.joined.aliases.values()].includes(project))
   const server = useLists((s) => s.projects.find(({ id }) => id === project)?.server)
   const start = useQuery({
     queryKey: ['start-place', server, project],
-    enabled: !!project && server === 'cloud',
+    enabled: !joined && !!project && server === 'cloud',
     staleTime: Infinity,
     queryFn: async () => {
       const { start } = await askStart('cloud', { project: project!, text: '' })
       return { here: start.where.value.kind === 'local' }
     },
   }).data
-  return start ? (start.here ? ', on this computer' : ', in the cloud') : ''
+  return !joined && start ? (start.here ? ', on this computer' : ', in the cloud') : ''
 }
 
 interface Props {
@@ -88,9 +89,6 @@ function Whole({ group, letters }: Props) {
     const server = kind === 'project' && s.projects.find((one) => one.id === id)?.server
     return !!server && !!s.failed[server]
   })
-  const { aliases } = useLists((s) => s.joined)
-  const projects = useLists((s) => s.projects)
-  const folders = aliases.size ? projects.filter((folder) => aliases.get(folder.id) === id) : []
   const place = usePlace(kind === 'project' ? id : undefined)
   const drop = useDropMark(key)
   const lifted = useDrag((s) => s.id === key)
@@ -163,15 +161,7 @@ function Whole({ group, letters }: Props) {
             </MenuTrigger>
             <MenuContent>{kind === 'project' ? <EntryItems menu="project" about={{ project: id }} /> : <EntryItems menu="section" about={{ section: id }} />}</MenuContent>
           </Menu>
-          {kind === 'project' && (folders.length ? (
-            <Menu>
-              <MenuTrigger asChild><IconButton icon={Plus} label="New session" aria-label={`New session in ${name}`} size="sm" /></MenuTrigger>
-              <MenuContent>
-                <MenuItem onSelect={() => navigate('home', { project: id })}>Cloud</MenuItem>
-                {folders.map((folder) => <MenuItem key={folder.id} onSelect={() => navigate('home', { project: folder.id })}>On this computer · {folder.name}</MenuItem>)}
-              </MenuContent>
-            </Menu>
-          ) : <IconButton icon={Plus} label={`New session${place}`} aria-label={`New session in ${name}${place}`} side="right" size="sm" onClick={() => navigate('home', { project: id })} />)}
+          {kind === 'project' && <IconButton icon={Plus} label={`New session${place}`} aria-label={`New session in ${name}${place}`} side="right" size="sm" onClick={() => navigate('home', { project: id })} />}
         </span>
       )}
       <DropMark where={drop} />

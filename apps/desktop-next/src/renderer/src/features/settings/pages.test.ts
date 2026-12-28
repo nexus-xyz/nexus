@@ -81,7 +81,7 @@ beforeAll(async () => {
 describe("the settings' list", () => {
   it('is by what a person wants to do, theirs and the organization apart', () => {
     expect(list(access(), 'you')).toEqual([
-      ['Account', '> Referrals'],
+      ['Account', '> Public profile', '> Referrals'],
       ['Appearance'],
       ['Notifications'],
       ['Voice'],
