@@ -26,6 +26,7 @@ export interface Job {
   text?: boolean
   viewW?: number
   buffer?: number
+  snapshot?: boolean
   footprint?: boolean
 }
 const job = JSON.parse(new URLSearchParams(location.search).get('job')!) as Job
@@ -506,6 +507,12 @@ const jobs: Record<Job['kind'], () => Promise<object>> = {
     let fontFaces = 0
     document.fonts.forEach(() => fontFaces++)
     const end = { ...held(), fontFaces }
+    let snapshot
+    if (job.snapshot) {
+      const response = await fetch('snapshot')
+      if (!response.ok) throw new Error(await response.text())
+      snapshot = await response.text()
+    }
     viewer.setDocument(null as unknown as PDFDocumentProxy)
     links.setDocument(null)
     await task.destroy()
@@ -515,6 +522,7 @@ const jobs: Record<Job['kind'], () => Promise<object>> = {
     return {
       pages: pdf.numPages,
       scrollSteps: steps,
+      snapshot,
       dpr: devicePixelRatio,
       marks: Object.fromEntries(Object.entries(marks).map(([k, v]) => [k, r1(v)])),
       rendered,

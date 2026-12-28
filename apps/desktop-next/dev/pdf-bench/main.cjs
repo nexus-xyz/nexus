@@ -34,6 +34,30 @@ function send(res, file) {
 }
 const mb = (kb) => Math.round(kb / 102.4) / 10
 
+// Keep the snapshot beside the job list in the run's private temporary directory.
+async function snapshot(client, index) {
+  const file = path.join(path.dirname(jobsFile), `viewer-${index}.heapsnapshot`)
+  const fd = fs.openSync(file, 'wx', 0o600)
+  let failure
+  function chunk(_event, method, params, session) {
+    if (session || method !== 'HeapProfiler.addHeapSnapshotChunk' || failure) return
+    try {
+      fs.writeFileSync(fd, params.chunk)
+    } catch (error) {
+      failure = error
+    }
+  }
+  client.on('message', chunk)
+  try {
+    await client.sendCommand('HeapProfiler.takeHeapSnapshot')
+    if (failure) throw failure
+    return file
+  } finally {
+    client.off('message', chunk)
+    fs.closeSync(fd)
+  }
+}
+
 async function metrics(gc) {
   if (gc) {
     for (let n = 0; n < 2; n++) {
@@ -109,6 +133,10 @@ const server = http.createServer((req, res) => {
     }
     res.writeHead(200, { 'content-type': 'application/json' })
     return res.end(JSON.stringify(built))
+  }
+  if (url.pathname === '/snapshot' && jobs[at - 1].snapshot) {
+    snapshot(d, at).then((file) => res.writeHead(200).end(file), (e) => res.writeHead(500).end(String(e)))
+    return
   }
   if (url.pathname === '/metrics') {
     metrics(url.searchParams.get('gc') === '1').then((m) => res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(m)), (e) => res.writeHead(500).end(String(e)))
