@@ -54,6 +54,7 @@ pub mod pdf_anchor;
 pub mod pdf_blocks;
 mod pdf_citation;
 mod pdf_citation_check;
+pub mod pdf_disk_cache;
 pub mod pdf_engine;
 pub mod pdf_export;
 mod pdf_export_fonts;

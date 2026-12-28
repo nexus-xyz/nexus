@@ -13,6 +13,8 @@ use super::pdf::PageGlyph;
 use super::pdf_anchor::Lead;
 use super::reader;
 
+mod codec;
+
 /// Shorter queries find nothing: one letter matches nearly every line.
 pub const SHORTEST: usize = 2;
 /// Matches kept, in page order; past this the count reads "5,000+".

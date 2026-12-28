@@ -450,16 +450,40 @@ fn book() {
     let started = Instant::now();
     let (mut engine, _, mut answered) = Engine::open(bytes.clone()).expect("opens");
     engine.index(0);
+    let mut indexes = vec![None; sizes.len()];
     let mut indexed = 0;
     while indexed < sizes.len() {
-        if let Done::Indexed(..) =
+        if let Done::Indexed(page, index) =
             futures::executor::block_on(futures::StreamExt::next(&mut answered)).expect("an answer")
         {
+            indexes[page] = Some(index);
             indexed += 1;
         }
     }
     println!("find index of every page through the engine: {:.0} ms", ms(started));
     drop((engine, answered));
+
+    // Time the cache read separately from PDF parsing and message delivery.
+    {
+        use crate::pdf_disk_cache::{Cache, CacheKey};
+        let root = tempfile::tempdir().unwrap();
+        let cache = Cache::at(root.path().into());
+        let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+        let key = CacheKey::new(&bytes, modified);
+        let indexes: Vec<_> = indexes.into_iter().map(Option::unwrap).collect();
+        cache.store_index(key, &indexes).unwrap();
+        drop(indexes);
+        let dir = std::fs::read_dir(root.path()).unwrap().next().unwrap().unwrap().path();
+        let size = std::fs::metadata(dir.join("index.bin")).unwrap().len();
+        let mut reads = Vec::new();
+        for _ in 0..11 {
+            let started = Instant::now();
+            let loaded = cache.load_index(CacheKey::new(&bytes, modified), sizes.len()).unwrap();
+            reads.push(ms(started));
+            assert_eq!(loaded.len(), sizes.len());
+        }
+        println!("warm find index: {size} bytes, median {:.2} ms", spread(reads).0);
+    }
 
     // 8. The same over every core.
     let started = Instant::now();
