@@ -401,6 +401,7 @@ fn call<'a>(thread: &'a str, arguments: &'a Value, now_secs: u64) -> Call<'a> {
         arguments,
         now_secs,
         fresh: false,
+        turn: None,
     }
 }
 

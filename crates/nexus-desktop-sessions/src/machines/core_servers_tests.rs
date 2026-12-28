@@ -124,9 +124,11 @@ async fn asks(machines: &Machines, op: &str, args: Value) -> Result<Value, Strin
     answer.expect("in time").expect("an answer")
 }
 
-/// Asks for the list until it comes over the protocol: the older connection serves none.
+/// Asks for the list until it comes over the protocol: the older connection serves none. The limit is for a test that
+/// hangs, not for speed: a busy runner can stop a test for seconds.
 async fn lists(machines: &Machines) -> Value {
-    for _ in 0..200 {
+    let limit = tokio::time::Instant::now() + Duration::from_secs(30);
+    while tokio::time::Instant::now() < limit {
         if let Ok(list) = asks(machines, "list", json!({})).await {
             return list;
         }

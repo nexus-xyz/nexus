@@ -380,7 +380,7 @@ impl Api {
                         .store()
                         .session_origin(
                             &crate::session_sync::Identity {
-                                scope: record.scope.clone(),
+                                scope: record.scope.scope().to_owned(),
                                 user: backend.identity().user.clone(),
                             },
                             &id,
@@ -852,6 +852,9 @@ fn phone_start_args(
         orchestration: None,
         name: None,
         fast: None,
+        owner: None,
+        message_id: None,
+        turn_token: None,
     })
 }
 

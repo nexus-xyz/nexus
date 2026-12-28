@@ -19,6 +19,10 @@ download page reads `downloads`, every file by kind; thin packages are not there
 wrote `desktop/stable/latest.json` (its updater-manifest.mjs): each `downloads` entry on one line, so a script without
 a JSON parser can read it.
 
+`readsNext` says that this version of the app also reads `next`, the app after this one with the oldest system it opens
+on (`manifest::Next`). This script never writes `next`: the switch adds it to a feed that has `readsNext`, and the next
+release takes it away again.
+
 The script does not check a signature against a key. It checks what a manifest can get wrong: a missing package, a
 missing signature, and a signature whose trusted comment names another file or another version. The release
 workflow verifies each signature with minisign before it runs this script.
@@ -178,6 +182,7 @@ def build(
         "pub_date": date,
         "channel": channel,
         "commit": commit,
+        "readsNext": True,
         "platforms": platforms,
         "thin": thin,
         "downloads": downloads,

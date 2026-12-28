@@ -172,7 +172,7 @@ fn hit_row(hit: &SearchHit) -> Row {
 
 impl Search {
     fn new(known: Known, window: &mut Window, cx: &mut Context<Self>) -> Search {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Search chats, people and pages")));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Search sessions, people and pages")));
         let typed = cx.subscribe(&input, |this, _, event: &InputEvent, cx| {
             if let InputEvent::Change = event {
                 this.typed(cx);

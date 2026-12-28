@@ -1,0 +1,234 @@
+import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query'
+import { ExternalLink } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { confirm, FormRow, Row, Section, useFailure, useSave } from '@/features/settings'
+import { useAccess } from '@/models/access'
+import { plain } from '@/models/desktop'
+import { navigate } from '@/models/navigation'
+import { call } from '@/services/platform'
+import { Badge, Button, Input, Spinner } from '@/ui'
+import { ServiceMark } from '@/ui/ServiceMark'
+import type { BoatCloud, DaytonaCloud } from '@shared/rest/ownClouds'
+import { BOAT_PAYS, boatAccount, DAYTONA_PAYS, daytonaAccount, daytonaProblem, rowShows, sectionShows } from './ownCloudWords'
+
+// The clouds of its own that an organization can run its cloud sessions on, beside Nexus's cloud, which needs no row.
+// A cloud that this Gateway does not offer has no row, and the section goes when no row is left.
+
+const BOAT = ['ownClouds', 'boat']
+const DAYTONA = ['ownClouds', 'daytona']
+/** How long a sign-in at boat.dev is waited for, and how often its answer is read meanwhile. */
+const WAIT = 5 * 60_000
+const EVERY = 3_000
+
+const readOf = <T,>(query: UseQueryResult<T | null>) => ({ data: query.data, failed: query.data === undefined && query.isError })
+const placement = () => navigate('settings', { section: 'cloud-policy', row: 'placement' })
+
+export function OwnClouds() {
+  const access = useAccess()
+  const may = access.can('org.settings')
+  // A sign-in at boat.dev is under way: its answer is read until it comes, the person cancels, or the wait is over.
+  const [waiting, setWaiting] = useState(false)
+  useEffect(() => {
+    if (!waiting) return
+    const over = setTimeout(() => setWaiting(false), WAIT)
+    return () => clearTimeout(over)
+  }, [waiting])
+  const boat = useQuery({ queryKey: BOAT, queryFn: () => call('ownClouds.boat'), enabled: may, refetchOnWindowFocus: 'always', refetchInterval: waiting ? EVERY : false })
+  const daytona = useQuery({ queryKey: DAYTONA, queryFn: () => call('ownClouds.daytona'), enabled: may })
+  // The person approved it at boat.dev: the row says so, and the wait is over.
+  const connected = !!boat.data?.connection && !boat.data.broken
+  if (waiting && connected) setWaiting(false)
+  if (!may || !sectionShows(readOf(boat), readOf(daytona))) return null
+  return (
+    <Section title="Your own cloud" anchor="own-cloud">
+      {rowShows(readOf(boat)) && <Boat query={boat} waiting={waiting} wait={() => setWaiting(true)} stop={() => setWaiting(false)} />}
+      {rowShows(readOf(daytona)) && <Daytona query={daytona} />}
+    </Section>
+  )
+}
+
+/** Couldn't read the cloud: the row says why, and Try again reads it again. */
+function Unread({ name, query }: { name: string; query: UseQueryResult<unknown> }) {
+  const reason = query.isError ? plain(query.error).message : undefined
+  const failure = useFailure(reason, () => query.refetch())
+  if (failure.said) return null
+  return (
+    <Row label={name} lead={<ServiceMark id={name} name={name} />} hint={`Couldn't check. ${reason ?? ''}`.trim()}>
+      <Button size="sm" loading={query.isFetching} onClick={failure.retryAll}>
+        Try again
+      </Button>
+    </Row>
+  )
+}
+
+function Boat({ query, waiting, wait, stop }: { query: UseQueryResult<BoatCloud | null>; waiting: boolean; wait(): void; stop(): void }) {
+  const client = useQueryClient()
+  const save = useSave()
+  const [url, setUrl] = useState('')
+  const name = 'boat.dev'
+  if (!query.data) return <Unread name={name} query={query} />
+  const boat = query.data
+  const open = (address: string) => void call('app.openExternal', { url: address }).catch(() => undefined)
+  const start = () =>
+    void save.save(async () => {
+      const { url: address } = await call('ownClouds.connectBoat')
+      setUrl(address)
+      open(address)
+      wait()
+    })
+  const lead = <ServiceMark id="boat" name={name} />
+  if (waiting)
+    return (
+      <Row
+        label={name}
+        lead={lead}
+        hint={
+          <span role="status" className="flex items-center gap-2">
+            <Spinner size={12} />
+            Approve access in your browser
+          </span>
+        }
+      >
+        <Button size="sm" variant="ghost" onClick={stop}>
+          Cancel
+        </Button>
+        <Button size="sm" icon={ExternalLink} onClick={() => open(url)}>
+          Open again
+        </Button>
+      </Row>
+    )
+  const account = boatAccount(boat)
+  return (
+    <Row
+      label={name}
+      lead={lead}
+      hint={
+        <>
+          {BOAT_PAYS}
+          {account && <span className={boat.broken ? 'block text-warning' : 'block'}>{account}</span>}
+        </>
+      }
+      open={placement}
+    >
+      {save.status}
+      {boat.connection && !boat.broken && <Badge tone="success">Connected</Badge>}
+      {(!boat.connection || boat.broken) && (
+        <Button size="sm" disabled={save.busy} onClick={start}>
+          {boat.broken ? 'Reconnect' : 'Connect'}
+        </Button>
+      )}
+      {boat.connection && (
+        <Button
+          size="sm"
+          onClick={() =>
+            confirm({
+              title: `Disconnect ${name}?`,
+              body: `Cloud sessions no longer run on ${boat.connection!.orgName}.`,
+              action: 'Disconnect',
+              danger: true,
+              run: async () => {
+                await call('ownClouds.disconnectBoat')
+                await client.invalidateQueries({ queryKey: BOAT })
+              },
+            })
+          }
+        >
+          Disconnect
+        </Button>
+      )}
+    </Row>
+  )
+}
+
+function Daytona({ query }: { query: UseQueryResult<DaytonaCloud | null> }) {
+  const client = useQueryClient()
+  const [form, setForm] = useState(false)
+  const name = 'Daytona'
+  if (!query.data) return <Unread name={name} query={query} />
+  const daytona = query.data
+  const account = daytonaAccount(daytona)
+  return (
+    <>
+      <Row
+        label={name}
+        lead={<ServiceMark id="daytona" name={name} />}
+        hint={
+          <>
+            {DAYTONA_PAYS}
+            {account && <span className="block">{account}</span>}
+          </>
+        }
+        open={placement}
+      >
+        {daytona.connected ? (
+          <>
+            <Badge tone="success">Connected</Badge>
+            <Button
+              size="sm"
+              onClick={() =>
+                confirm({
+                  title: `Disconnect ${name}?`,
+                  body: 'Cloud sessions no longer run on your Daytona account.',
+                  action: 'Disconnect',
+                  danger: true,
+                  run: async () => {
+                    await call('ownClouds.disconnectDaytona')
+                    await client.invalidateQueries({ queryKey: DAYTONA })
+                  },
+                })
+              }
+            >
+              Disconnect
+            </Button>
+          </>
+        ) : (
+          <Button size="sm" aria-expanded={form} onClick={() => setForm(!form)}>
+            Connect
+          </Button>
+        )}
+      </Row>
+      {form && !daytona.connected && <DaytonaForm image={daytona.image} done={() => setForm(false)} />}
+    </>
+  )
+}
+
+/** The key of the Daytona project, and the image and region that sessions use there. The key is never shown again. */
+function DaytonaForm({ image, done }: { image: string; done(): void }) {
+  const save = useSave(DAYTONA)
+  const [fields, setFields] = useState({ apiKey: '', image, region: '' })
+  const [tried, setTried] = useState(false)
+  const problem = daytonaProblem(fields)
+  const field = (key: keyof typeof fields) => ({ value: fields[key], onChange: (e: { target: { value: string } }) => setFields({ ...fields, [key]: e.target.value }) })
+  return (
+    <form
+      className="pb-3"
+      onSubmit={(e) => {
+        e.preventDefault()
+        setTried(true)
+        if (problem) return
+        void save.save(() => call('ownClouds.connectDaytona', fields)).then((ok) => ok && done())
+      }}
+    >
+      <FormRow label="API key" hint="From your Daytona project. Nexus keeps it and never shows it again.">
+        {(id) => <Input id={id} type="password" autoComplete="off" {...field('apiKey')} />}
+      </FormRow>
+      <FormRow label="Image" hint="The Nexus image registered in your Daytona project.">
+        {(id) => <Input id={id} autoComplete="off" {...field('image')} />}
+      </FormRow>
+      <FormRow label="Region" hint="Optional. Daytona picks one when it is empty.">
+        {(id) => <Input id={id} autoComplete="off" {...field('region')} />}
+      </FormRow>
+      {tried && problem && (
+        <p role="alert" className="pb-3 text-xs text-destructive">
+          {problem}
+        </p>
+      )}
+      <div className="flex items-center gap-3">
+        <Button type="submit" variant="primary" size="sm" loading={save.busy}>
+          Connect
+        </Button>
+        {save.status}
+      </div>
+    </form>
+  )
+}

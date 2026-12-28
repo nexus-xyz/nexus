@@ -4,11 +4,11 @@
 //! - [`Side::Org`], Settings › Integrations, for owners and admins: who in the organization can use each connector,
 //!   the organization's own account, and what agents may change. It applies to everyone.
 //!
-//! Each group is one settings card, as on This computer. A row is the connector's mark, its name and line, and one
-//! status in a few words. Opening it shows the action first (Connect, or who can use it), then what agents can do as
-//! two counts, Read and Change, with the list one click away. A filter over the cards finds a connector by name.
+//! Each group is a grid of tiles: the connector's mark, its name, and its line or one status in a few words. A tile
+//! opens a drawer that shows the action first (Connect, or who can use it), then what agents can do as
+//! two counts, Read and Change, with the list one click away. A filter over the tiles finds a connector by name.
 //!
-//! The per-module write grants and chat's per-connector operations stay in the browser: a row links there.
+//! The per-module write grants and chat's per-connector operations stay in the browser: the drawer links there.
 
 use std::collections::HashMap;
 
@@ -56,7 +56,7 @@ pub fn build(ctx: Ctx, side: Side, window: &mut Window, cx: &mut App) -> Option<
             window,
             |page: &mut ConnectorsPage, _, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => cx.notify(),
-                InputEvent::PressEnter { .. } if page.side == Side::Mine => page.open_result(window, cx),
+                InputEvent::PressEnter { .. } => page.open_result(window, cx),
                 _ => {}
             },
         );
@@ -139,6 +139,7 @@ mod drawer;
 mod gallery;
 mod mine_view;
 mod model;
+mod org_gallery;
 mod org_view;
 mod policy;
 mod return_check;

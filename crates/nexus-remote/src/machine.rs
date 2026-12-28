@@ -150,10 +150,11 @@ impl SshLink {
         };
         Ok(Opened {
             stream: Box::new(tokio::io::join(stdout, stdin)),
-            token: ready.token,
             // A host that stands in for this app's unpublished version is not replaced: there is nothing to
-            // replace it with, and a silent update would only restart it and connect again.
-            version: ready.exact.then_some(ready.version),
+            // replace it with, and a silent update would only restart it and connect again. Unless it is older
+            // than the channel's latest: then the connection replaces it once the host agrees.
+            version: ready.wanted(),
+            token: ready.token,
             keep: Some(child),
             protects_running_version: self.installer.protects_running_version(),
             sign_in: None,

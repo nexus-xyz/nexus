@@ -22,6 +22,7 @@ pub(super) struct UsagePage {
     pub(super) now_other: Load<Report>,
     pub(super) before_other: Load<Report>,
     // Breakdown.
+    pub(super) breakdown_focus: FocusHandle,
     pub(super) by: By,
     pub(super) under: Option<String>,
     pub(super) breakdown: Load<Report>,
@@ -120,6 +121,7 @@ impl UsagePage {
             before: Load::Loading,
             now_other: Load::Loading,
             before_other: Load::Loading,
+            breakdown_focus: cx.focus_handle().tab_stop(true),
             by: By::Team,
             under: None,
             breakdown: Load::Loading,
@@ -893,11 +895,13 @@ impl Render for UsagePage {
             .iter()
             .filter(|(tab, _)| super::org::tab_shown(*tab, |permission| self.can(permission)))
             .collect();
-        let tabs = parts::tab_row(palette).flex_wrap().children(
-            shown
-                .into_iter()
-                .map(|(tab, label)| usage_tab(*tab, label, self.tab == *tab, palette, Some(cx))),
-        );
+        let tabs = parts::tab_row(palette)
+            .flex_wrap()
+            .children(shown.into_iter().map(|(tab, label)| {
+                usage_tab(*tab, label, self.tab == *tab, palette, Some(cx)).when(*tab == Tab::Breakdown, |button| {
+                    button.track_focus(&self.breakdown_focus)
+                })
+            }));
         let exported = self.render_exported(palette, cx);
         let body: AnyElement = match self.tab {
             Tab::Overview => self.render_overview(palette, cx).into_any_element(),

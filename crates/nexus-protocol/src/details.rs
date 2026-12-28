@@ -17,6 +17,9 @@ fn none(count: &u32) -> bool {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionDetails {
+    /// The id that its cloud machine itself gives it. Only in a list with `within`. `id` is its name in every call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine_session: Option<String>,
     pub status: SessionStatus,
     /// Who pays, by the id that a start takes as `provider`: `nexus`, `subscription:claude:own` or a saved provider.
     pub provider: String,
@@ -107,15 +110,20 @@ open_enum! {
     }
 }
 
-/// A session's own git worktree.
+/// The git worktree that a session works in.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SessionWorktree {
     pub branch: String,
     /// What the branch started from, such as `origin/main`.
     pub base: String,
-    /// It is off the disk. The session can be read, and runs no more.
+    /// It is off the disk. The session can be read, and runs no more. A `borrowed` one can come back, and then the session
+    /// runs again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub removed: bool,
+    /// Another app made the folder and its branch, so they stay when the session goes. `changeSessionWorktree` does not
+    /// remove it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub borrowed: bool,
     /// What the branch changed against `base`, as the last turn left it. Only of a session with a `parent`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changes: Option<DiffTotal>,
@@ -142,6 +150,9 @@ pub struct SpendLimit {
 #[serde(rename_all = "camelCase")]
 pub struct SideChat {
     pub id: String,
+    /// The id that its cloud machine itself gives it, as in the details of a session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine_session: Option<String>,
     pub status: SessionStatus,
     pub updated_at: Time,
     /// As on a row.

@@ -76,11 +76,13 @@ fn thread_refused(what: &str, error: String) -> WbEvent {
                    send your message again. Or fork this session to keep working in Nexus."
                 .into(),
             detail: Some(error),
+            code: None,
         }
     } else {
         WbEvent::Error {
             text: format!("Codex could not {what}: {error}"),
             detail: None,
+            code: None,
         }
     }
 }
@@ -218,9 +220,18 @@ pub struct Driver {
 /// A turn's `codexErrorInfo` says the plan's usage limit stopped it: `usageLimitExceeded`, as a name or as the one key
 /// of an object.
 fn usage_limit(info: Option<&Value>) -> bool {
+    names(info, "usageLimitExceeded")
+}
+
+/// A turn's `codexErrorInfo` says the agent's sign-in failed: `unauthorized`, as a name or as the one key of an object.
+fn unauthorized(info: Option<&Value>) -> bool {
+    names(info, "unauthorized")
+}
+
+fn names(info: Option<&Value>, name: &str) -> bool {
     match info {
-        Some(Value::String(name)) => name == "usageLimitExceeded",
-        Some(Value::Object(fields)) => fields.contains_key("usageLimitExceeded"),
+        Some(Value::String(said)) => said == name,
+        Some(Value::Object(fields)) => fields.contains_key(name),
         _ => false,
     }
 }
@@ -938,12 +949,9 @@ impl Driver {
                 // The files are back either way; the conversation going on with more than the files is said, not fatal.
                 let mut out: Vec<Out> = error
                     .map(|error| {
-                        Out::Event(WbEvent::Notice {
-                            kind: None,
-                            text: format!(
-                                "Codex could not forget the reverted turns ({error}), so it may still refer to them."
-                            ),
-                        })
+                        Out::Event(WbEvent::notice(format!(
+                            "Codex could not forget the reverted turns ({error}), so it may still refer to them."
+                        )))
                     })
                     .into_iter()
                     .collect();
@@ -1008,6 +1016,9 @@ impl Driver {
         });
         if let Some(busy) = busy {
             out.push(Out::Busy(busy));
+        }
+        if error.is_some() && unauthorized(info) {
+            out.push(Out::AuthFailed);
         }
         if error.is_some() && usage_limit(info) {
             out.push(Out::RateLimit {
@@ -1233,6 +1244,15 @@ impl Driver {
                 .is_some_and(|id| Some(id) == self.thread.as_deref())
         {
             return vec![Out::Observe(json!({"mcpUpdate": params}))];
+        }
+        // The warning has no code. The same method also says that Codex uses its own copy of bubblewrap, which works.
+        if method == "configWarning"
+            && params
+                .get("summary")
+                .and_then(Value::as_str)
+                .is_some_and(|summary| summary.contains("user namespaces"))
+        {
+            return vec![Out::OwnSandboxOff];
         }
         if method == "skills/changed" {
             return vec![Out::Observe(json!({"skills":Value::Null}))];
@@ -2110,6 +2130,17 @@ mod tests {
 
     fn lines(codex: &mut Driver, lines: &[Value]) -> Vec<Out> {
         lines.iter().flat_map(|line| codex.read(&line.to_string())).collect()
+    }
+
+    #[test]
+    fn only_the_warning_that_its_sandbox_cannot_start_says_so() {
+        let warning =
+            |summary: &str| json!({"method": "configWarning", "params": {"summary": summary, "details": null}});
+        let mut c = codex(false);
+        let blocked = "Codex's Linux sandbox uses bubblewrap and needs access to create user namespaces.";
+        assert_eq!(lines(&mut c, &[warning(blocked)]), [Out::OwnSandboxOff]);
+        let own_copy = "Codex could not find bubblewrap on PATH and uses its own copy.";
+        assert!(!lines(&mut c, &[warning(own_copy)]).contains(&Out::OwnSandboxOff));
     }
 
     /// The lines an `Out::Reply` list writes, parsed.
@@ -3034,7 +3065,7 @@ mod tests {
             &[json!({"id":2,"error":{"code":-32600,"message":"thread thr_1 already has an active writer"}})],
         );
         assert!(
-            matches!(out.as_slice(), [Out::Event(WbEvent::Error { text, detail: Some(detail) }), Out::Close]
+            matches!(out.as_slice(), [Out::Event(WbEvent::Error { text, detail: Some(detail), .. }), Out::Close]
                 if text.contains("open in another Codex app") && text.contains("fork") && detail.contains("active writer")),
             "{out:?}"
         );

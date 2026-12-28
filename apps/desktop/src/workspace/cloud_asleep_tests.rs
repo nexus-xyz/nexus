@@ -118,6 +118,20 @@ fn the_row_gives_way_to_a_wake_and_to_a_message_on_its_way(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
+fn a_machine_going_to_sleep_is_not_called_asleep_and_still_offers_wake(cx: &mut TestAppContext) {
+    let (workspace, cx) = fixture(cx);
+    let asleep_words = workspace.read_with(cx, |workspace, _| super::no_shell(workspace));
+    let mut stopping = asleep("cm_1", "cs_1");
+    stopping.info.state = CloudState::Stopping;
+    set_machine(&workspace, cx, stopping);
+    let stopping_words = workspace.read_with(cx, |workspace, _| super::no_shell(workspace));
+    assert_ne!(asleep_words, stopping_words);
+    let wake = drawn(cx, "cloud-wake").expect("Wake waits for the sleep to end");
+    cx.simulate_click(wake.center(), Modifiers::none());
+    assert_eq!(take_asked(), ["cm_1"]);
+}
+
+#[gpui_kit::test]
 fn an_awake_machines_session_has_no_row(cx: &mut TestAppContext) {
     let (workspace, cx) = fixture(cx);
     set_machine(&workspace, cx, machine("cm_1", "cs_1", CloudState::Ready));

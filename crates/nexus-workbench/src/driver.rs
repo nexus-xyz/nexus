@@ -423,9 +423,14 @@ pub enum Out {
     LinkedSteer { seq: i64, taken: bool },
     /// The provider injected a notice into the running prompt.
     NoticeInjected { text: String },
+    /// The agent gave a notice back before it read it ([`Protocol::withdraw_notices`]).
+    NoticeWithdrawn { text: String },
     /// The turn about to end failed on a passing fault at the agent's provider (`provider_retry`): it runs again by
     /// itself. Comes right before its `Result`.
     Busy(crate::provider_retry::Busy),
+    /// The turn about to end failed because the agent's sign-in failed, as its structured result or error says (an
+    /// API 401, Claude Code's login-required result, Codex's `unauthorized`). Comes right before its `Result`.
+    AuthFailed,
     /// The agent started a turn on its own.
     OwnTurnStarted,
     /// Settle the automatic turn if Workbench opened a row for it. Never closes a turn the person started.
@@ -491,6 +496,8 @@ pub enum Out {
     /// Antigravity: whether agy offers its `auto` mode on this sign-in, as its session's answer or its refusal of
     /// `auto` said. Its next start's arguments depend on it ([`crate::harness::antigravity::args`]).
     AutoOffered(bool),
+    /// The person turned the agent's own sandbox on, and it did not start: the agent runs without it.
+    OwnSandboxOff,
 }
 
 /// A change to the agent's background work, by task id.
@@ -537,6 +544,10 @@ pub trait Protocol: Send {
     fn agent_working_directory(&mut self, _path: &Path) {}
     /// The model the host resolved for this run (for example, after Auto routing).
     fn launch_model(&mut self, _model: &str) {}
+    /// Refusal to switch a live run to its default model, including before the conversation opens.
+    fn live_default_model_refusal(&self) -> Option<&'static str> {
+        None
+    }
     /// A saved server's native model reference must be active before the first prompt.
     fn require_launch_model(&mut self, _model: &str) {}
     /// What starts the conversation, before any message.
@@ -546,6 +557,11 @@ pub trait Protocol: Send {
     /// This protocol can run a steer as a new prompt without reserving its own turn.
     fn can_run_unreserved_steer(&self) -> bool {
         false
+    }
+    /// Asks the agent for Nexus's notices that it has and did not read. The person is about to stop its turn, and it
+    /// would answer them after that. Each one that comes back is an [`Out::NoticeWithdrawn`].
+    fn withdraw_notices(&mut self) -> Vec<Out> {
+        vec![]
     }
 
     /// Send input that has no stored event sequence.
@@ -573,6 +589,10 @@ pub trait Protocol: Send {
     }
     /// The live protocol's steering capability when it negotiates or selects one.
     fn live_steering(&self) -> Option<bool> {
+        None
+    }
+    /// Whether the person's own message can join the turn under way. None: as the agent's features say.
+    fn person_steering(&self) -> Option<bool> {
         None
     }
     fn quiet_after(&self) -> Option<std::time::Duration> {

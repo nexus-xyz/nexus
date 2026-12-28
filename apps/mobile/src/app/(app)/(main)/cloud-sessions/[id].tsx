@@ -18,6 +18,7 @@ import { CloudSessionMenu, CloudSessionMenuButton, type CloudSessionMenuStep, ty
 import { cloudStartFiles } from "@/cloud-start-files";
 import { forgetCloudRow, useCloud } from "@/cloud-store";
 import { CloudTaskSheet } from "@/cloud-task-sheet";
+import { CloudWaitingCard } from "@/cloud-waiting-card";
 import { CodeApprovalCard } from "@/code-controls";
 import { foldTimeline, TRANSCRIPT_VIEWS, type TranscriptView } from "@/code-timeline";
 import { TimelineItemView } from "@/code-timeline-view";
@@ -150,7 +151,7 @@ function CloudTranscript({ id, thread, ask, kept }: { id: string; thread?: strin
   const hasFiles = attachments.items.length > 0;
   const [lines, setLines] = useState(1);
   const [focused, setFocused] = useState(false);
-  const [busy, setBusy] = useState<"send" | "stop" | "approve" | "sleep" | "end">();
+  const [busy, setBusy] = useState<"send" | "stop" | "approve" | "sleep" | "end" | "waiting">();
   const acting = useRef(false);
   const [menu, setMenu] = useState<CloudSessionMenuStep | null>(null);
   const [slept, setSlept] = useState(false);
@@ -210,6 +211,13 @@ function CloudTranscript({ id, thread, ask, kept }: { id: string; thread?: strin
         if (waitsForHost) setQueued(true);
       }
       return working ? "Sent. It runs after the current step." : null;
+    });
+  };
+  const changeWaiting = (turn: string, change: "sendNow" | "cancel") => {
+    haptic(change === "sendNow" ? "send" : "tap");
+    void act("waiting", async () => {
+      if (!await view.commands?.changeWaiting(turn, { kind: change })) throw new Error("This message can't be changed here.");
+      return null;
     });
   };
   const stop = (retry: boolean) => {
@@ -370,6 +378,8 @@ function CloudTranscript({ id, thread, ask, kept }: { id: string; thread?: strin
       {waking && !note ? <Text style={[styles.note, { color: theme.muted }]} accessibilityLiveRegion="polite" testID="cloud-session-waking">{WAKING}</Text> : null}
       {note ? <Text style={[styles.note, { color: note.tone === "danger" ? theme.danger : theme.muted }]} accessibilityLiveRegion="polite" testID="cloud-session-note">{note.text}</Text> : null}
       {startNotice}
+      <CloudWaitingCard waiting={view.waiting} working={working} disabled={!!busy}
+        onSendNow={(turn) => changeWaiting(turn, "sendNow")} onRemove={(turn) => changeWaiting(turn, "cancel")} />
       <Composer theme={theme} focused={focused} box={lines > 1 || hasFiles}>
         <CloudAttachmentTray attachments={attachments} disabled={busy === "send"} />
         <TextInput value={draft} onChangeText={setDraft} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}

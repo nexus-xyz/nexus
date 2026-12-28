@@ -18,8 +18,15 @@ pub(super) struct Works {
 }
 
 /// Why a start may not have a worktree here, for a person. None: it may.
-fn no_worktree(facts: &StartFacts, elsewhere: bool, saved_provider: bool) -> Option<&'static str> {
-    if elsewhere {
+fn no_worktree(
+    facts: &StartFacts,
+    intent: &StartIntent,
+    elsewhere: bool,
+    saved_provider: bool,
+) -> Option<&'static str> {
+    if intent.project.is_none() {
+        Some("A session with no project has no repository.")
+    } else if elsewhere {
         Some("A cloud machine makes its own copy of the project.")
     } else if saved_provider {
         Some("A session on a saved provider works in the project's folder.")
@@ -39,7 +46,7 @@ pub(super) fn resolve(
     elsewhere: bool,
     saved_provider: bool,
 ) -> Result<Works, ErrorObject> {
-    let closed = no_worktree(facts, elsewhere, saved_provider);
+    let closed = no_worktree(facts, intent, elsewhere, saved_provider);
     let review = intent.review.as_deref();
     if let Some(review) = review {
         if let Some(why) = closed {

@@ -643,6 +643,26 @@ mod tests {
         assert!(Dest::CloudPolicy.first().is_none(), "opens in the browser");
     }
 
+    /// The cloud machines' keep-awake rules are a tab of Cloud machines, after Cloud and Servers. Keep awake keeps only
+    /// this computer's, and a search for them opens the tab.
+    #[test]
+    fn cloud_keep_awake_is_a_tab_of_cloud_machines() {
+        let tab = S::Page(PageId::CloudKeepAwake);
+        assert_eq!(
+            Dest::CloudMachines.sections(),
+            [S::Page(PageId::Cloud), S::Page(PageId::Servers), tab]
+        );
+        assert_eq!(tab.dest(), Dest::CloudMachines);
+        assert_eq!(tab.section_title(), "Keep awake");
+        assert!(tab.needs_account());
+        assert_eq!(Dest::KeepAwake.sections(), [S::Page(PageId::KeepAwake)]);
+        assert_eq!(resolve("/settings/cloud-keep-awake"), Some(tab));
+        assert_eq!(resolve("/settings/cloud-machines#cloud-keep-awake"), Some(tab));
+        let fields = Dest::CloudMachines.fields(&Visibility::all());
+        let field = fields.iter().find(|field| field.anchor == "cloud-keep-awake");
+        assert_eq!(field.and_then(|field| field.section), Some(tab));
+    }
+
     /// A4: Account › Assistant shows only with an agent API (and in Local mode), under Account. Its row opens its own
     /// page in Settings, and each of the Assistant's views opens inside Settings too. Its web address is the browser's
     /// way in, and never resolves to Settings.

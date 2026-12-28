@@ -38,10 +38,12 @@ const QUIET: Duration = Duration::from_millis(100);
 /// such call, which has no machine setup.
 pub(super) async fn setup_running(connection: &Connection) -> bool {
     let setup = connection.call("wb_cloud_setup", Value::Null).await;
-    let state = setup
-        .ok()
-        .and_then(|setup| setup.get("state").and_then(Value::as_str).map(str::to_owned));
-    matches!(state.as_deref(), Some("cloning" | "setup"))
+    let Ok(setup) = setup else {
+        return false;
+    };
+    // `setupRuns`: a machine that is ready while its setup script runs.
+    matches!(setup.get("state").and_then(Value::as_str), Some("cloning" | "setup"))
+        || setup.get("setupRuns").and_then(Value::as_bool) == Some(true)
 }
 
 /// What `host_status` says of work a replacement would end.

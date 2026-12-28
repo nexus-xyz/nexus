@@ -87,7 +87,7 @@ impl Workspace {
                     this.end_project_drag(cx);
                     // A picked row carries the other picked sessions.
                     if !drag.facts.reorder_only {
-                        drag.facts.with = this.carried_with(this.sidebar.state(cx), &drag.facts.id);
+                        drag.facts.with = this.carried_with(this.sidebar.state(cx), &drag.facts.id, cx);
                         drag.count = 1 + drag.facts.with.len();
                     }
                     let lift = Event::Lift(drag.facts.clone());
@@ -241,12 +241,12 @@ impl Workspace {
 
     /// The other picked sessions a drag of `id` carries: none unless `id` is picked with others. In the
     /// sidebar's order, then the picked ones it does not draw (put aside, archived).
-    fn carried_with(&self, sb: &Sidebar, id: &str) -> Vec<Facts> {
+    fn carried_with(&self, sb: &Sidebar, id: &str, cx: &App) -> Vec<Facts> {
         let picked = &sb.filter.picked;
         if !picked.has(id) || self.picked_count(sb) < 2 {
             return Vec::new();
         }
-        let drawn = self.drawn_code_ids(sb);
+        let drawn = self.drawn_code_ids(sb, cx);
         let mut ids: Vec<String> = drawn.iter().filter(|one| picked.has(one)).cloned().collect();
         let mut rest: Vec<String> = self
             .picked_ids(sb)
@@ -258,7 +258,8 @@ impl Workspace {
         let now = crate::code::now_ms();
         ids.iter()
             .filter(|one| *one != id)
-            .filter_map(|one| self.session_by_id(one))
+            // A cloud session's row before its machine is read moves with them (`Workspace::row_session`).
+            .filter_map(|one| self.row_session(one))
             .map(|session| Facts {
                 id: session.id.clone(),
                 project: session.project_id.clone(),
@@ -267,11 +268,11 @@ impl Workspace {
                 } else {
                     match session.aside(now) {
                         Some(aside) => Place::Aside(aside),
-                        None => self.listed_place(session),
+                        None => self.listed_place(&session),
                     }
                 },
                 pinned: session.pinned,
-                linked: super::session_tree::listed_parent(session).is_some(),
+                linked: super::session_tree::listed_parent(&session).is_some(),
                 reorder_only: false,
                 with: Vec::new(),
             })

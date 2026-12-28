@@ -1,0 +1,24 @@
+# Passes once a browser has asked the fake Gateway for PAGE, carrying what SESSION says (page-opened.js). The browser
+# loads it in its own time: a cold Safari on the iOS Simulator took about 17 s. So this asks up to twelve times,
+# about 5 s apart, and stops at the first request.
+appId: ${APP_ID}
+---
+- evalScript: ${output.opened = 0}
+- repeat:
+    times: 12
+    while:
+      true: ${output.opened == 0}
+    commands:
+      # A pause: the text never shows, and `optional` lets the wait run out without failing.
+      - extendedWaitUntil:
+          visible: "a pause before the fake Gateway is asked"
+          timeout: 5000
+          optional: true
+      - runScript:
+          file: page-opened.js
+          env:
+            PAGE: ${PAGE}
+            SESSION: ${SESSION}
+# A browser asked for PAGE, with the session SESSION expects.
+- assertTrue: ${output.opened > 0}
+- assertTrue: ${!output.wrongSession}

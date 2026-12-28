@@ -47,6 +47,7 @@ pub struct Approved {
     effort: Option<Effort>,
     via: Via,
     worktree: bool,
+    repo: Option<String>,
     when: When,
     max_runs_per_day: u32,
     catch_up: bool,
@@ -68,6 +69,7 @@ impl Approved {
             effort: schedule.effort,
             via: schedule.via,
             worktree: schedule.worktree,
+            repo: schedule.repo.clone(),
             when: schedule.when.clone(),
             max_runs_per_day: schedule.max_runs_per_day,
             catch_up: schedule.catch_up,
@@ -101,6 +103,9 @@ pub struct ScheduleCard {
     pub model: Option<String>,
     pub permission_mode: PermissionMode,
     pub worktree: bool,
+    /// The repository each run's worktree comes from, in a project that is a folder of repositories.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
     pub when: When,
     /// The first run once it is on (epoch milliseconds). None: it runs only when started.
     pub next_run_at: Option<i64>,
@@ -143,6 +148,7 @@ where
         model: schedule.model.clone(),
         permission_mode: schedule.permission_mode,
         worktree: schedule.worktree,
+        repo: schedule.repo.clone(),
         when: schedule.when.clone(),
         next_run_at,
         next_run: next_run_at.and_then(|at| local_label(at, tz, zone)),
@@ -224,8 +230,8 @@ impl Workbench {
         let store = self.store();
         let (scope, mut schedule) = store
             .schedule(id)?
-            .filter(|(scope, _)| self.in_scope(scope))
-            .ok_or_else(|| "That schedule no longer exists.".to_string())?;
+            .filter(|(owner, _)| self.in_scope(owner))
+            .ok_or_else(|| super::GONE.to_string())?;
         if schedule.moved.is_some() {
             return Err("That schedule moved to a bot. It stays off here.".into());
         }
@@ -234,6 +240,7 @@ impl Workbench {
         }
         if !schedule.enabled {
             schedule.enabled = true;
+            schedule.kept_by = self.inner.host.session_choice_identity();
             schedule.next_run_at = schedule.next(now, &Local);
             schedule.turned_on = Some(TurnedOn {
                 at: now,

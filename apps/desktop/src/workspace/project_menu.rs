@@ -773,7 +773,7 @@ impl Workspace {
                 // Recents retired: a session with no project goes to the default section, by the name the person gave it.
                 Some(
                     format!(
-                        "A chat, in {}",
+                        "A session, in {}",
                         self.groups.groups.default_section().map_or_else(
                             || crate::i18n::tr("General").to_string(),
                             |section| section.name.clone()

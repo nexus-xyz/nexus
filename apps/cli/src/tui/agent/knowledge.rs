@@ -268,6 +268,11 @@ fn topics_for(staff: bool) -> Vec<Topic> {
         ),
         topic!(
             &places,
+            "desktop-schedules",
+            "scheduled sessions of Nexus for desktop from a terminal: list, run, pause and delete"
+        ),
+        topic!(
+            &places,
             "api",
             "the Nexus API, for code that calls Nexus or models through it"
         ),
@@ -354,6 +359,8 @@ const ALIASES: &[(&str, &str)] = &[
     ("sessions", "desktop-sessions"),
     ("handoff", "desktop-sessions"),
     ("hand-off", "desktop-sessions"),
+    ("schedules", "desktop-schedules"),
+    ("schedule", "desktop-schedules"),
     ("browser", "desktop"),
     ("recordings", "desktop"),
     ("error", "errors"),

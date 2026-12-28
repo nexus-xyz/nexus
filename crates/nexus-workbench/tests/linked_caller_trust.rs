@@ -23,6 +23,7 @@ fn schedule() -> AgentSchedule {
         catch_up: None,
         overlap: None,
         timeout_minutes: None,
+        repo: None,
     }
 }
 

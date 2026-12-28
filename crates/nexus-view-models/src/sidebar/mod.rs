@@ -350,10 +350,9 @@ impl<'a> Reading<'a> {
 
     fn row(&self, row: &SessionRow, depth: usize, family: Family) -> Row {
         let (attention, mark) = self.state(row);
-        let title = match (row.title.trim(), &row.kind) {
-            ("", SessionKind::Chat) => "New chat",
-            ("", _) => "New session",
-            (title, _) => title,
+        let title = match row.title.trim() {
+            "" => "New session",
+            title => title,
         };
         Row {
             id: row.id.clone(),

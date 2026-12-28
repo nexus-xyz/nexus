@@ -2,6 +2,7 @@ use super::*;
 use nexus_workbench::event::Project;
 use nexus_workbench::linked::Subsessions;
 use nexus_workbench::session_choice::Preference;
+use nexus_workbench::session_feed::Feed;
 
 fn project(s: &Setup, name: &str) -> Project {
     let repo = s.root.join(name);
@@ -79,6 +80,52 @@ async fn concurrent_starts_keep_their_order_and_a_dismissed_card_answers_at_once
         assert_eq!(result_data(&read_answer(call).await)["choice"], "here");
     }
     assert!(wb.list_children(&lead.id).expect("children").sessions.is_empty());
+    done(lead).await;
+}
+
+/// An app over the core protocol gets the card with the session, and hears when it closes.
+#[tokio::test]
+async fn an_app_reads_a_start_request_and_hears_that_it_closed() {
+    let lead = lead("choice-over-the-core").await;
+    ask(&lead);
+    let mut stream = open_call(&lead.at, &start_call("core")).await;
+    let card = pending_choice(&lead).await;
+    let wb = &lead.s.workbench;
+    let place = nexus_protocol::rows::Place {
+        kind: nexus_protocol::rows::PlaceKind::Local,
+        machine: None,
+        name: None,
+        online: None,
+    };
+    let now = wb.session_now(&lead.id, &place).expect("read").expect("the session");
+    let requests = now.requests.expect("this server says them");
+    let [request] = requests.as_slice() else {
+        panic!("one request: {requests:?}");
+    };
+    let start = request.start.as_ref().expect("a start");
+    assert_eq!(
+        (&request.id, &start.title, &start.prompt),
+        (&card.id, &card.title, &card.prompt)
+    );
+    assert_eq!(start.provider.as_deref(), Some("nexus"));
+
+    let (mut feed, _) = wb.feed_session(&lead.id, 0).expect("read").expect("the session");
+    let mut heard = |wb: &nexus_workbench::Workbench| {
+        let mut last = None;
+        loop {
+            match feed.next(wb, true).expect("read") {
+                Feed::Nothing => return last,
+                Feed::Live(live) => last = live.requests,
+                Feed::Requests(now) => last = Some(now.requests),
+                _ => {}
+            }
+        }
+    };
+    assert_eq!(heard(wb).as_deref(), Some(requests.as_slice()));
+    wb.answer_session_start(&lead.id, &card.id, Preference::Here, false)
+        .expect("answered");
+    assert_eq!(result_data(&read_answer(&mut stream).await)["choice"], "here");
+    assert_eq!(heard(wb), Some(Vec::new()));
     done(lead).await;
 }
 

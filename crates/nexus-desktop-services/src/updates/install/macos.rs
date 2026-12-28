@@ -103,6 +103,7 @@ pub(super) fn install(exe: &Path, bytes: &[u8], version: &str, thin: bool) -> Re
         graft(target, &staged)?;
     }
     validate(&staged, version)?;
+    opens_on(&staged, nexus_desktop_core::crash::read_os_version().as_deref())?;
     drop(mounted);
 
     let backup = work.path().join("previous.app");
@@ -170,6 +171,22 @@ fn run(command: &mut Command, action: &str) -> Result<String, String> {
         ));
     }
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+/// Whether the staged app opens on this Mac, `system`. The app says so itself, whatever the feed said. An app that does
+/// not say, or a Mac that does not, changes nothing: the swap leaves no older copy to go back to.
+fn opens_on(app: &Path, system: Option<&str>) -> Result<(), String> {
+    let minimum = run(
+        Command::new("/usr/libexec/PlistBuddy")
+            .args(["-c", "Print :LSMinimumSystemVersion"])
+            .arg(app.join("Contents/Info.plist")),
+        "read which macOS the updated app needs",
+    )?;
+    let system = system.ok_or("This Mac's macOS version is unknown.")?;
+    if !nexus_desktop_updates::manifest::opens_on(&minimum, system) {
+        return Err(format!("The update needs macOS {minimum}, and this Mac has {system}."));
+    }
+    Ok(())
 }
 
 /// The feed's minisign check authenticates the bytes before this point. Also check the copied bundle's identity,

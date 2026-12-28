@@ -32,6 +32,8 @@ pub(crate) mod opencode;
 #[cfg(feature = "opencode")]
 mod opencode_launch;
 mod opencode_mcp;
+#[cfg(feature = "opencode")]
+pub(crate) mod opencode_skills;
 #[cfg(feature = "vibe")]
 pub(crate) mod vibe;
 
@@ -42,8 +44,8 @@ pub use opencode_mcp::opencode_read_actions;
 mod mcp_delivery_tests;
 
 pub use antigravity::args as legacy_acp_args;
-pub(crate) use launch::end_launch_leftovers;
 pub use launch::{LaunchSteps, Launching, PayerCheck, SpawnFacts, StderrFilter};
+pub(crate) use launch::{Sweep, end_launch_leftovers};
 pub use nexus::Nexus;
 pub(crate) use nexus_session_types::agent_facts::mode_restart_notice;
 pub use nexus_session_types::agent_facts::{EVERY_MODE, SkillProbe};
@@ -208,6 +210,8 @@ pub struct AccountFolders {
     pub auto_rotate_by_default: bool,
     /// Whether an existing conversation can move to another account.
     pub moves_running_session: bool,
+    /// How Nexus signs one of them in and out.
+    pub sign_in: crate::agent_login::Way,
 }
 
 #[derive(Clone, Copy)]

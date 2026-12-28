@@ -15,15 +15,13 @@ use nexus_workbench::ForkSubscription;
 use nexus_workbench::event::ThreadSummary;
 use serde_json::{Value, json};
 
-use super::local_commands::{Not, UNHEARD, change};
+use super::local_commands::{Not, UNHEARD, change, unserved};
 use super::session_logs::SessionLogs;
 
 /// The engine's own refusal, in words for the person. None: it does not know the call or the session.
 pub(super) fn refused<T>(not: Not) -> Option<Result<T, String>> {
     match not {
-        Not::Done(Some(error)) if !matches!(error.code.as_str(), "unknown_call" | "session_not_found") => {
-            Some(Err(error.message))
-        }
+        Not::Done(Some(error)) if !unserved(&error.code) => Some(Err(error.message)),
         Not::Done(_) => None,
         Not::Heard => Some(Err(UNHEARD.into())),
     }

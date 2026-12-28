@@ -40,6 +40,8 @@ fn a_prompt_offers_only_the_answers_the_agent_takes() {
     assert_eq!(question.summary, "Which one?");
     assert_eq!(question.options[0].label, "Answer");
     assert_eq!(decisions(&question), once);
+    assert_eq!(question.questions[0].name, "Which one?");
+    assert!(command.questions.is_empty());
 
     let fetch = ask(
         "WebFetch",

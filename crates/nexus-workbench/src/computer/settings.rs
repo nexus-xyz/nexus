@@ -55,7 +55,7 @@ impl Api {
             .into_iter()
             .filter(|agent| match &session {
                 Some((selected, _)) => selected == agent,
-                None => phone_offers(*agent),
+                None => phone_offers(*agent) && self.machine().offers(*agent),
             })
             .collect();
         let profiles = match session {
@@ -75,7 +75,7 @@ impl Api {
             .control_by_sync(backend.identity(), thread)?
             .ok_or("This session does not belong to this computer and account.")?;
         if !self.workbench().sync_current(backend)
-            || self.workbench().record(&target.local)?.scope != backend.identity().scope
+            || self.workbench().record(&target.local)?.scope.scope() != backend.identity().scope
         {
             return Err("Account changed.".into());
         }

@@ -1,0 +1,23 @@
+{
+  "name": "start-notes",
+  "about": "The notes that readNotesForCloud gave go with a new cloud session. Notes that the limits do not allow start nothing, and the same start with other notes is still one start.",
+  "covers": ["start", "errors"],
+  "needs": ["start"],
+  "setup": {"start": {"projects": {"pr_app": {"agent": "codex", "worktree": true, "base": "origin/main"}, "pr_notes": {}}, "person": {"where": {"kind": "local"}, "agent": "claude", "model": "opus", "effort": "high", "mode": "acceptEdits"}, "choices": {"where": [{"kind": "local"}, {"kind": "cloud"}], "agent": ["claude", "codex"], "model": {"claude": ["opus", "sonnet"], "codex": ["gpt"]}, "effort": ["low", "high"], "mode": ["plan", "default", "acceptEdits", "bypassPermissions"], "provider": ["acme"], "worktree": [false, true], "base": ["origin/main", "dev"]}}},
+  "steps": [
+    {"send": {"hello": {"protocol": 2, "token": "$var:token", "client": {"name": "conformance", "version": "1"}}}},
+    {"expect": {"hello": {"protocol": 2}}},
+    {"send": {"id": 1, "call": "createSession", "args": {"project": "pr_app", "text": "Fix the login", "where": {"kind": "cloud"}, "notes": {"notes": [{"id": "n_1", "version": "v_1", "text": "Run make test first", "place": {"kind": "folder", "folder": "/home/ada/web"}, "savedBy": "agent", "agent": "claude", "savedAt": "2026-12-21T07:00:00Z"}], "leftOut": 0}, "idempotencyKey": "k-1"}}},
+    {"expect": {"id": 1, "error": {"type": "invalid_request_error", "code": "invalid_request", "param": "notes"}}},
+    {"send": {"id": 2, "call": "listSessions", "args": {}}},
+    {"expect": {"id": 2, "ok": {"rows": []}}},
+    {"send": {"id": 3, "call": "createSession", "args": {"project": "pr_app", "text": "Fix the login", "where": {"kind": "cloud"}, "notes": {"notes": [{"id": "n_1", "version": "v_1", "text": "Run make test first", "place": {"kind": "repository", "repository": "remote:example.com/o/r"}, "savedBy": "agent", "agent": "claude", "savedAt": "2026-12-21T07:00:00Z"}], "leftOut": 0}, "idempotencyKey": "k-2"}}},
+    {"expect": {"id": 3, "ok": {"row": {"id": "$save:session", "where": {"kind": "cloud"}, "project": "pr_app"}, "turn": "$string"}}},
+    {"send": {"id": 4, "call": "createSession", "args": {"project": "pr_app", "text": "Fix the login", "where": {"kind": "cloud"}, "notes": {"notes": [{"id": "n_1", "version": "v_2", "text": "Run make check first", "place": {"kind": "repository", "repository": "remote:example.com/o/r"}, "savedBy": "agent", "agent": "claude", "savedAt": "2026-12-21T07:00:00Z"}], "leftOut": 0}, "idempotencyKey": "k-2"}}},
+    {"expect": {"id": 4, "ok": {"row": {"id": "$var:session"}}}},
+    {"send": {"id": 5, "call": "listSessions", "args": {}}},
+    {"expect": {"id": 5, "ok": {"rows": [{"id": "$var:session"}]}}},
+    {"send": {"id": 6, "call": "createSession", "args": {"project": "pr_app", "text": "Fix the logout", "where": {"kind": "cloud"}, "notes": {"notes": [{"id": "n_1", "version": "v_1", "text": "Run make test first", "place": {"kind": "repository", "repository": "remote:example.com/o/r"}, "savedBy": "agent", "agent": "claude", "savedAt": "2026-12-21T07:00:00Z"}], "leftOut": 0}, "idempotencyKey": "k-2"}}},
+    {"expect": {"id": 6, "error": {"type": "invalid_request_error", "code": "idempotency_key_reused"}}}
+  ]
+}

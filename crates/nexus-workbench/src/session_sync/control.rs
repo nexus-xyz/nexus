@@ -11,6 +11,7 @@ use futures::future::BoxFuture;
 use super::control_loop::Performer;
 use super::{FailureKind, remote};
 use crate::event::{Decision, WbEvent};
+use crate::hidden_chars::show_hidden;
 use crate::{Result, Workbench};
 
 mod answer;
@@ -267,7 +268,7 @@ impl ControlAsk {
         let fallback = if self.browser { "a browser" } else { "a device" };
         format!(
             "Allow {} to control this computer?",
-            self.name.as_deref().unwrap_or(fallback)
+            show_hidden(self.name.as_deref().unwrap_or(fallback))
         )
     }
 }
@@ -804,7 +805,19 @@ impl Performer for OwnedDesktop {
 
 #[cfg(test)]
 mod tests {
-    use super::{CONTROLLED_RECENTLY_MS, ControlledFrom, ago};
+    use super::{CONTROLLED_RECENTLY_MS, ControlAsk, ControlledFrom, ago};
+
+    #[test]
+    fn a_hidden_character_shows_in_the_name_of_a_device_that_asks() {
+        let ask = ControlAsk {
+            device_id: "dev_1".into(),
+            name: Some("Ana\u{202E}enohP".into()),
+            browser: false,
+            asked_at: 1,
+        };
+        assert_eq!(ask.title(), "Allow Ana⟨U+202E⟩enohP to control this computer?");
+        assert_eq!(ask.turn_on_title(), "Ana⟨U+202E⟩enohP wants to use this computer");
+    }
 
     #[test]
     fn says_how_long_ago_in_minutes_hours_then_days() {

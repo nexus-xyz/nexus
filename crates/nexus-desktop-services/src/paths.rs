@@ -67,16 +67,11 @@ pub fn data_dir() -> Option<PathBuf> {
 }
 
 /// The custom ACP registry, inside the home folder that the agent sandbox closes.
-pub const LOCAL_ACP_DIR: &str = ".nexus/local-acp";
+pub use nexus_desktop_core::local_acp::DIR as LOCAL_ACP_DIR;
 
-#[cfg(any(test, target_os = "linux", target_os = "macos"))]
-pub(crate) fn local_acp_dir(home: &std::path::Path) -> PathBuf {
-    home.join(LOCAL_ACP_DIR)
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+/// The home folder of this app's local ACP registry.
 pub(crate) fn local_acp_home() -> Option<PathBuf> {
-    person_dir("home", home).filter(|home| home.is_absolute())
+    person_dir("home", home)
 }
 
 /// This build's own data folder, apart from the shared one: its crash file (`crash.rs`), so neither app takes the

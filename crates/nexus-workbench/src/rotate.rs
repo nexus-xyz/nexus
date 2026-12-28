@@ -84,7 +84,8 @@ pub struct Accounts {
     pub seen: HashMap<Option<String>, Seen>,
     /// Where new sessions start: the account the person chose, until a start moves off it.
     pub active: Option<String>,
-    /// The person turned auto-rotation off: a session leaves its account only when that is signed out or gone.
+    /// The person turned auto-rotation off: no session leaves its account by itself. A new session still starts
+    /// elsewhere when the chosen account is gone.
     pub manual: bool,
     /// The accounts the person left out of switching: no session moves to one. A session on one still moves off it,
     /// and the person can still choose one as the active account.
@@ -186,7 +187,7 @@ impl Accounts {
     }
 
     /// Where a session that would run on `preferred` runs: there while it is under [`ROTATE_AT`] (or not known at all;
-    /// [`Accounts::manual`]: until it is used up and the person chose another account), else the active account while
+    /// [`Accounts::manual`]: always), else the active account while
     /// it has room, else the signed-in account with the most left, if it has more. A signed-out `preferred` stays: a
     /// work login that was lost must not quietly become a personal one. `gone`: `preferred` was removed.
     pub fn choose(&self, preferred: &Option<String>, gone: bool) -> Option<String> {
@@ -215,7 +216,7 @@ impl Accounts {
         let stays = match current {
             None => true,
             Some(seen) if !seen.signed_in => true,
-            Some(seen) if self.manual => active.is_none() || used(seen).is_none_or(|used| used < 100.0),
+            Some(_) if self.manual => true,
             Some(seen) => used(seen).is_none_or(|used| used < ROTATE_AT),
         };
         if stays && !gone {
@@ -417,10 +418,8 @@ mod tests {
         assert_eq!(known.choose(&None, false), Some("a_2".into()));
         // A session with room stays where it is.
         assert_eq!(known.choose(&Some("a_1".into()), false), Some("a_1".into()));
-        // Rotation off: a used-up session still goes to the chosen account, one near its limit stays.
+        // Rotation off: a used-up session stays too, though the chosen account has room.
         known.manual = true;
-        assert_eq!(known.choose(&None, false), Some("a_2".into()));
-        known.saw(&None, Some(95.0), None, false);
         assert_eq!(known.choose(&None, false), None);
         // The chosen account near its own limit: the most left, as before.
         known.manual = false;

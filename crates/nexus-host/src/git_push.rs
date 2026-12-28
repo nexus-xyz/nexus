@@ -140,12 +140,26 @@ pub fn output(token: &str) -> Option<String> {
 /// knows which repository git asks about.
 pub fn config_pairs(exe: &Path) -> [(&'static str, String); 2] {
     [
-        (
-            "credential.https://github.com.helper",
-            format!("!{} git-credential", shell_word(exe)),
-        ),
+        ("credential.https://github.com.helper", helper(exe)),
         ("credential.https://github.com.useHttpPath", "true".to_string()),
     ]
+}
+
+/// git's helper command for this binary (`!'<exe>' git-credential`).
+pub fn helper(exe: &Path) -> String {
+    format!("!{} git-credential", shell_word(exe))
+}
+
+/// A cloud clone's history fetch with no token of the setup's signs in through the push grant's helper, when this
+/// machine has a push grant ([`nexus_workbench::clone::push_grant_helper`]).
+pub fn offer_to_history(file: &CloudFile) {
+    if file.push.is_none() {
+        return;
+    }
+    match std::env::current_exe() {
+        Ok(exe) => nexus_workbench::clone::push_grant_helper(Some(helper(&exe))),
+        Err(error) => eprintln!("nexus-host: the history fetch cannot use the push grant: {error}"),
+    }
 }
 
 /// `path` as one word for git's `!` shell form, which runs through `sh`.
@@ -393,6 +407,7 @@ pub async fn begin(paths: Paths) {
     if file.push.is_none() {
         return;
     }
+    offer_to_history(&file);
     if paths.dir.join(GH_PENDING).is_file() {
         let home = nexus_client::config::home_dir(&|name| std::env::var(name).ok());
         if let Err(error) = install_gh(&paths, &home) {
@@ -519,8 +534,25 @@ async fn registered_token(paths: &Paths, repo: &str) -> Result<Option<String>, S
     let token = ask.token(repo).await.map_err(|error| error.message().to_string())?;
     credentials_socket::record(paths, &token)
         .await
-        .map_err(|_| "Could not register the GitHub credential with the running host.".to_string())?;
+        .map_err(|error| unregistered(&error))?;
     Ok(Some(token))
+}
+
+/// Why the running host did not learn the token, for the person whose push failed. It never holds the token.
+fn unregistered(error: &std::io::Error) -> String {
+    use std::io::ErrorKind;
+    let why = match error.kind() {
+        // A cloud machine's home folder replaced under the host leaves its socket in the old folder.
+        ErrorKind::NotFound => {
+            "its socket is missing. The home folder may have been replaced while the host ran. Try again in a minute"
+                .to_string()
+        }
+        ErrorKind::ConnectionRefused => "nothing listens on its socket. Try again in a minute".to_string(),
+        ErrorKind::TimedOut => "it did not answer in time. Try again".to_string(),
+        ErrorKind::UnexpectedEof => "it closed the connection without taking the credential".to_string(),
+        _ => error.to_string(),
+    };
+    format!("Could not register the GitHub credential with the running host: {why}.")
 }
 
 /// The request on standard input, up to its first blank line or its end.
@@ -806,6 +838,41 @@ mod tests {
         drop(recorder);
         assert!(credential_reply(&paths, "sample/secondary").await.is_err());
         let _ = std::fs::remove_dir_all(&paths.dir);
+    }
+
+    /// Unix only: the host learns the token over its Unix socket.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_push_the_host_cannot_register_says_why_and_never_the_token() {
+        let (url, _) = gateway(200, r#"{"repo":"acme/web","password":"fake-unregistered-token"}"#).await;
+        let paths = machine(&url, "unregistered");
+        paths.create().expect("private run folder");
+        let secrets = crate::secrets::HistorySecrets::default();
+        let recorder = CredentialRecorder::start(&paths, secrets).expect("recorder");
+
+        // A cloud machine's home folder is replaced while the host runs: its socket stays in the old one.
+        let retired = paths.dir.with_extension("retired");
+        let _ = std::fs::remove_dir_all(&retired);
+        std::fs::rename(&paths.dir, &retired).expect("retire the folder");
+        let paths = machine(&url, "unregistered");
+        paths.create().expect("live run folder");
+        let missing = credential_reply(&paths, "acme/web").await.expect_err("no socket");
+        assert!(
+            missing.contains("its socket is missing") && missing.contains("Try again in a minute"),
+            "{missing}"
+        );
+
+        // A host that was killed leaves a socket nobody listens on.
+        drop(std::os::unix::net::UnixListener::bind(paths.run().join("git.sock")).expect("bind"));
+        let refused = credential_reply(&paths, "acme/web").await.expect_err("no listener");
+        assert!(refused.contains("nothing listens on its socket"), "{refused}");
+
+        for said in [missing, refused] {
+            assert!(!said.contains("fake-unregistered-token"), "{said}");
+        }
+        drop(recorder);
+        let _ = std::fs::remove_dir_all(&paths.dir);
+        let _ = std::fs::remove_dir_all(&retired);
     }
 
     #[tokio::test]

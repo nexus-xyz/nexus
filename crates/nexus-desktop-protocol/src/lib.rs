@@ -20,6 +20,8 @@ pub mod words;
 
 pub use account::AccountFeed;
 pub use change::change;
+#[cfg(target_family = "wasm")]
+pub use connect::connect_over;
 pub use connect::{connect, is_unsupported};
 pub use runtime::GpuiRuntime;
 pub use session::SessionFeed;

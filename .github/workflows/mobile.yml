@@ -1,7 +1,8 @@
 # The phone app (apps/mobile) and the kit it bundles (packages/kit). Unsigned, no secrets: the kit's typecheck, the tests
-# of both (vitest at the repository root), the app's typecheck and its public Expo config, and an Android debug build
-# when a change can move the native build (dependencies, config, plugins, native modules, patches, targets). With that
-# build, the Maestro flows (apps/mobile/.maestro) run on an Android emulator.
+# of both (vitest at the repository root), the app's typecheck and its public Expo config, then the Maestro flows
+# (apps/mobile/.maestro) on an Android emulator and an iOS Simulator. A debug build loads its JavaScript from Metro, so
+# a pull request reuses the debug build of the same native inputs (dependencies, config, plugins, native modules,
+# patches, targets) from the cache, and builds only when they change. main always builds, and fills the cache.
 name: mobile
 
 on:
@@ -27,10 +28,19 @@ jobs:
   checks:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    outputs:
+      native: ${{ steps.native.outputs.key }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
+      # What the native builds read. The debug builds below are cached under this hash. Bump `v1` when a build step
+      # changes.
+      - name: Native inputs
+        id: native
+        env:
+          KEY: ${{ hashFiles('apps/mobile/package.json', 'apps/mobile/package-lock.json', 'apps/mobile/app.json', 'apps/mobile/app.config.ts', 'apps/mobile/plugins/**', 'apps/mobile/modules/**', 'apps/mobile/patches/**', 'apps/mobile/targets/**') }}
+        run: echo "key=v1-$KEY" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
@@ -71,28 +81,28 @@ jobs:
     # security boundary.
     runs-on: ${{ (github.event_name == 'push' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && vars.RUNNER_OPEN_L || 'ubuntu-latest' }}
     timeout-minutes: 60
-    outputs:
-      built: ${{ steps.native.outputs.build }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-          fetch-depth: 0
-      # A pull request builds only when it touches what the native build reads. main always builds.
-      - name: Does this change move the native build?
+      # A pull request takes the debug APK of the same native inputs from the cache. main always builds.
+      - uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        id: apk
+        if: github.event_name == 'pull_request'
+        with:
+          path: apps/mobile/android/app/build/outputs/apk/debug/app-debug.apk
+          key: android-debug-apk-${{ needs.checks.outputs.native }}
+      - name: Is there a debug APK of these native inputs?
         id: native
         env:
-          BASE_REF: ${{ github.base_ref }}
+          HIT: ${{ steps.apk.outputs.cache-hit }}
         run: |
-          build=true
-          if [ -n "$BASE_REF" ] && ! git diff --name-only "origin/$BASE_REF" HEAD -- \
-              apps/mobile/package.json apps/mobile/package-lock.json apps/mobile/app.json apps/mobile/app.config.ts \
-              apps/mobile/plugins apps/mobile/modules apps/mobile/patches apps/mobile/targets \
-              .github/workflows/mobile.yml | grep -q .; then
-            build=false
-            echo "No native change: no Android build." >> "$GITHUB_STEP_SUMMARY"
+          if [ "$HIT" = true ]; then
+            echo "build=false" >> "$GITHUB_OUTPUT"
+            echo "Native inputs unchanged: the cached debug APK." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "build=true" >> "$GITHUB_OUTPUT"
           fi
-          echo "build=$build" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         if: steps.native.outputs.build == 'true'
         with:
@@ -145,23 +155,26 @@ jobs:
             ~/.gradle/caches
             ~/.gradle/wrapper
           key: ${{ steps.gradle-cache.outputs.cache-primary-key }}
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         if: steps.native.outputs.build == 'true'
+        with:
+          path: apps/mobile/android/app/build/outputs/apk/debug/app-debug.apk
+          key: android-debug-apk-${{ needs.checks.outputs.native }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: android-debug-apk
           path: apps/mobile/android/app/build/outputs/apk/debug/app-debug.apk
           retention-days: 3
           if-no-files-found: error
 
-  # The Maestro flows in apps/mobile/.maestro, on an Android emulator, with the debug APK above. A debug build loads its
-  # JavaScript from Metro, so Metro serves this commit's code. Runs when the job above built an APK.
+  # The Maestro flows in apps/mobile/.maestro (apps/mobile/scripts/e2e.sh), on an Android emulator, with the debug APK
+  # above. A debug build loads its JavaScript from Metro, so Metro serves this commit's code.
   # The workflow's concurrency group cancels a replaced pull request run, this job included.
   android-e2e:
     needs: android-debug
-    if: needs.android-debug.outputs.built == 'true'
     # The emulator needs KVM, which ubuntu-latest has.
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     env:
       MAESTRO_VERSION: "2.13.0"
       MAESTRO_SHA256: ccc536679ed35e3a84b7e9e5c364f2371204c291fb331fec8c00e3e496dda5ff
@@ -197,14 +210,16 @@ jobs:
         working-directory: apps/mobile
         env:
           CI: "1"
+          # Hides a debug build's warning toast, which covers what a flow taps (src/app/_layout.tsx).
+          EXPO_PUBLIC_NEXUS_E2E: "on"
         run: |
           mkdir -p "$RUNNER_TEMP/maestro"
           nohup npx --no-install expo start --port 8081 > "$RUNNER_TEMP/maestro/metro.log" 2>&1 &
           (sleep 20; curl -sS --max-time 900 -o /dev/null \
             "http://localhost:8081/.expo/.virtual-metro-entry.bundle?platform=android&dev=true&minify=false" \
             >> "$RUNNER_TEMP/maestro/metro.log" 2>&1) &
-      # The debug-only API-key sign-in flow (apps/mobile/.maestro/test-gateway) signs in against this fake: it answers
-      # the one call that sign-in makes. The key is a fixed test value, not a secret.
+      # The signed-in flows (apps/mobile/.maestro/test-gateway) sign in to this fake with the debug-only API-key route.
+      # The key is a fixed test value, not a secret.
       - name: Start the fake Gateway
         env:
           FAKE_GATEWAY_KEY: nxk_aaaaaaaaaa
@@ -222,16 +237,119 @@ jobs:
           arch: x86_64
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          # Chrome starts with no first-run screens, so the sign-in sheet and the pages the app opens show at once.
           script: |
             adb install -r "$RUNNER_TEMP/apk/app-debug.apk"
             adb reverse tcp:8081 tcp:8081
             adb reverse tcp:8787 tcp:8787
-            maestro test -e APP_ID=com.example.nexus --format junit --output "$RUNNER_TEMP/maestro/report.xml" --test-output-dir "$RUNNER_TEMP/maestro" apps/mobile/.maestro
-            maestro test -e APP_ID=com.example.nexus -e GATEWAY_URL=http://127.0.0.1:8787 -e API_KEY=nxk_aaaaaaaaaa --format junit --output "$RUNNER_TEMP/maestro/report-test-gateway.xml" --test-output-dir "$RUNNER_TEMP/maestro/test-gateway" apps/mobile/.maestro/test-gateway/key-sign-in.yaml
+            adb shell pm list packages | grep -iE 'chrome|browser|webview' || true
+            adb shell "echo 'chrome --disable-fre --no-default-browser-check --no-first-run' > /data/local/tmp/chrome-command-line"
+            adb shell am set-debug-app --persistent com.android.chrome
+            bash apps/mobile/scripts/e2e.sh android com.example.nexus "$RUNNER_TEMP/maestro"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
-          name: maestro-report
+          name: maestro-report-android
+          path: ${{ runner.temp }}/maestro
+          retention-days: 7
+          if-no-files-found: ignore
+
+  # The same flows on an iOS Simulator, with a Debug build for the Simulator: unsigned, no Apple account. A pull request
+  # takes the build of the same native inputs from the cache; main always builds.
+  ios-e2e:
+    needs: checks
+    runs-on: macos-latest
+    timeout-minutes: 90
+    env:
+      MAESTRO_VERSION: "2.13.0"
+      MAESTRO_SHA256: ccc536679ed35e3a84b7e9e5c364f2371204c291fb331fec8c00e3e496dda5ff
+      MAESTRO_CLI_NO_ANALYTICS: "1"
+      # No store account: a placeholder bundle id, as android-debug's application id.
+      NEXUS_MOBILE_IOS_BUNDLE_ID: com.example.nexus
+      # Maestro installs its XCTest driver on the first run, which takes longer than its default wait on a CI runner.
+      MAESTRO_DRIVER_STARTUP_TIMEOUT: "300000"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/mobile/package-lock.json
+      - uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4.7.1
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Install Maestro
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/maestro.zip" "https://github.com/mobile-dev-inc/maestro/releases/download/cli-$MAESTRO_VERSION/maestro.zip"
+          echo "$MAESTRO_SHA256  $RUNNER_TEMP/maestro.zip" | shasum -a 256 -c -
+          unzip -q "$RUNNER_TEMP/maestro.zip" -d "$RUNNER_TEMP/tools"
+          echo "$RUNNER_TEMP/tools/maestro/bin" >> "$GITHUB_PATH"
+      - name: Install the app's dependencies
+        working-directory: apps/mobile
+        run: npm ci --no-audit --no-fund
+      - uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        id: app
+        if: github.event_name == 'pull_request'
+        with:
+          path: apps/mobile/build/Nexus.app
+          key: ios-simulator-app-signed-${{ needs.checks.outputs.native }}
+      # ios/ is generated and never committed. The log goes with the report; its tail shows here when the build fails.
+      - name: Build the Simulator app
+        id: build
+        if: steps.app.outputs.cache-hit != 'true'
+        working-directory: apps/mobile
+        run: |
+          xcodebuild -version
+          mkdir -p build "$RUNNER_TEMP/maestro"
+          npx --no-install expo prebuild --platform ios
+          # Signed ad hoc ("-"), with no Apple team: the Simulator then grants the app its entitlements, which the
+          # Keychain (the sign-in) and the HTTPS sign-in return need. An unsigned build has none.
+          xcodebuild -workspace ios/Nexus.xcworkspace -scheme Nexus -configuration Debug -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath build/derived \
+            CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER= build \
+            > "$RUNNER_TEMP/maestro/xcodebuild.log" 2>&1 || { tail -150 "$RUNNER_TEMP/maestro/xcodebuild.log"; exit 1; }
+          cp -R build/derived/Build/Products/Debug-iphonesimulator/Nexus.app build/Nexus.app
+      - uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        if: steps.build.outcome == 'success'
+        with:
+          path: apps/mobile/build/Nexus.app
+          key: ios-simulator-app-signed-${{ needs.checks.outputs.native }}
+      - name: Start Metro
+        working-directory: apps/mobile
+        env:
+          CI: "1"
+          # Hides a debug build's warning toast, which covers what a flow taps (src/app/_layout.tsx).
+          EXPO_PUBLIC_NEXUS_E2E: "on"
+        run: |
+          mkdir -p "$RUNNER_TEMP/maestro"
+          nohup npx --no-install expo start --port 8081 > "$RUNNER_TEMP/maestro/metro.log" 2>&1 &
+          (sleep 20; curl -sS --max-time 900 -o /dev/null \
+            "http://localhost:8081/.expo/.virtual-metro-entry.bundle?platform=ios&dev=true&minify=false" \
+            >> "$RUNNER_TEMP/maestro/metro.log" 2>&1) &
+      - name: Start the fake Gateway
+        env:
+          FAKE_GATEWAY_KEY: nxk_aaaaaaaaaa
+        run: nohup node apps/mobile/.maestro/test-gateway/fake-gateway.mjs 8787 > "$RUNNER_TEMP/maestro/fake-gateway.log" 2>&1 &
+      # The newest iPhone the runner has. The Simulator shares the runner's loopback, so Metro and the fake need no
+      # forwarding.
+      - name: Boot a Simulator and install the app
+        run: |
+          udid=$(xcrun simctl list devices available --json | jq -r '[.devices | to_entries[] | select(.key | test("iOS")) | .value[] | select(.name | startswith("iPhone"))] | last | .udid')
+          xcrun simctl list devices available | grep "$udid"
+          xcrun simctl boot "$udid"
+          xcrun simctl bootstatus "$udid" -b
+          xcrun simctl install "$udid" apps/mobile/build/Nexus.app
+      - name: Run the flows
+        env:
+          IOS_APP: apps/mobile/build/Nexus.app
+        run: bash apps/mobile/scripts/e2e.sh ios com.example.nexus "$RUNNER_TEMP/maestro"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: maestro-report-ios
           path: ${{ runner.temp }}/maestro
           retention-days: 7
           if-no-files-found: ignore

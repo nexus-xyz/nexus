@@ -251,6 +251,12 @@ fn a_long_history_draws_only_the_rows_near_the_screen_and_quiet_reads_do_not_red
         "the screen starts at command {top}"
     );
 
+    // The pane measures its last draw in real time, and this test moves a simulated clock. On a slow machine the
+    // reads would stop 2 s after the last draw, and a quiet read would redraw the ages after `AGES_REFRESH`.
+    view.update(cx, |view, cx| {
+        view.monitor(true, cx);
+        view.last_poll_draw = std::time::Instant::now();
+    });
     let redraws = Rc::new(Cell::new(0));
     let count = redraws.clone();
     let _observe = cx.update(|_, cx| cx.observe(&view, move |_, _| count.set(count.get() + 1)));

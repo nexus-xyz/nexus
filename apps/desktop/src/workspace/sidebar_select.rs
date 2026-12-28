@@ -9,7 +9,9 @@
 //! Each group head (a project, a section, "Snoozed", "Settled", "Archived") keeps its icon and shows the same round
 //! check at its end, in its count's place: it picks every Code session of the group, folded or not. The rows of an open
 //! "Snoozed", "Settled" or "Archived" count as shown. When every pick is archived, Archive becomes Restore.
-//! An action, Done or Esc ends the mode. Only Code sessions can be picked: Gateway chats' rows never take part.
+//! An action, Done or Esc ends the mode. Only Code sessions can be picked: Gateway chats' rows never take part. A cloud
+//! session's row is picked the same way before its machine is read (asleep, or not reached yet): its row stands for it
+//! (`Workspace::row_session`), and the bar's changes go to it where they go from its own menu.
 
 use crate::workspace::menu_item_hover;
 use std::borrow::Cow;
@@ -26,6 +28,7 @@ use super::overlay::OverlaySlot as _;
 use super::sidebar::Sidebar;
 use super::sidebar::{ROW, ROW_TEXT, hint};
 use super::{View, Workspace, glyph};
+use crate::code::{CodeProject, CodeSession};
 use crate::i18n::tr;
 use crate::palette::Palette;
 use crate::snooze;
@@ -123,19 +126,74 @@ fn archived_picks<'a>(picked: impl Iterator<Item = &'a str>, archived: impl Iter
     }
 }
 
+/// Puts a list's unread rows among its read ones (`Workspace::with_unread`).
+type PlaceUnread<'w> = &'w dyn for<'a> Fn(Vec<&'a CodeSession>, &'a [CodeSession]) -> Vec<&'a CodeSession>;
+
+/// The cloud sessions a list draws before their machines are read (`sidebar_machines.rs`): select mode picks their
+/// rows as it picks the others, so a range, "Select all" and a group's check reach them too.
+struct UnreadRows<'w> {
+    /// A section's, by the section's id.
+    section: &'w dyn Fn(&str) -> Vec<CodeSession>,
+    /// A repository group's, by its lead project.
+    repo: &'w dyn Fn(&CodeProject) -> Vec<CodeSession>,
+    /// A list's read rows with its unread ones in their places (`Workspace::with_unread`).
+    place: PlaceUnread<'w>,
+    /// The rows of the cloud projects, after the others (`render_cloud_projects`).
+    loose: Vec<String>,
+}
+
+fn no_unread_section(_: &str) -> Vec<CodeSession> {
+    Vec::new()
+}
+
+fn no_unread_repo(_: &CodeProject) -> Vec<CodeSession> {
+    Vec::new()
+}
+
+fn read_rows_only<'a>(listed: Vec<&'a CodeSession>, _: &'a [CodeSession]) -> Vec<&'a CodeSession> {
+    listed
+}
+
+impl UnreadRows<'static> {
+    /// None: a search draws no unread row.
+    fn none() -> Self {
+        UnreadRows {
+            section: &no_unread_section,
+            repo: &no_unread_repo,
+            place: &read_rows_only,
+            loose: Vec::new(),
+        }
+    }
+}
+
 /// The Code sessions of `listed` (each project with the sessions it shows) in the order the sidebar draws them: one
 /// group per repository (`repo_groups.rs`), linked sessions under their lead, and nothing of a group whose lead is
 /// folded, since the sidebar folds a repository by its lead's id. Nothing either of a section in `folded_sections`,
 /// nor of the subsessions under a parent in `folded_parents` (`session_tree::drawn`).
+#[cfg(test)]
 fn drawn_order(
     groups: &crate::project_groups::Groups,
     known: &std::collections::HashMap<&str, &str>,
-    listed: Vec<(&crate::code::CodeProject, Vec<&crate::code::CodeSession>)>,
+    listed: Vec<(&CodeProject, Vec<&CodeSession>)>,
     folded: &HashSet<String>,
     folded_sections: &HashSet<String>,
     folded_parents: &HashSet<String>,
 ) -> Vec<String> {
-    let ids = |sessions: &[&crate::code::CodeSession]| {
+    let none = UnreadRows::none();
+    drawn_order_with(groups, known, listed, folded, folded_sections, folded_parents, &none)
+}
+
+/// [`drawn_order`], with the cloud rows not read yet in their lists (`unread`).
+fn drawn_order_with(
+    groups: &crate::project_groups::Groups,
+    known: &std::collections::HashMap<&str, &str>,
+    listed: Vec<(&CodeProject, Vec<&CodeSession>)>,
+    folded: &HashSet<String>,
+    folded_sections: &HashSet<String>,
+    folded_parents: &HashSet<String>,
+    unread: &UnreadRows<'_>,
+) -> Vec<String> {
+    let ids = |sessions: &[&CodeSession]| {
         super::session_tree::drawn(&super::session_tree::tree(sessions), folded_parents)
             .0
             .into_iter()
@@ -147,12 +205,18 @@ fn drawn_order(
     let sectioned = filed
         .into_iter()
         .filter(|filed| !folded_sections.contains(&filed.section.id))
-        .flat_map(|filed| ids(&filed.sessions));
+        .flat_map(|filed| {
+            let extra = (unread.section)(&filed.section.id);
+            ids(&(unread.place)(filed.sessions, &extra))
+        });
     let projects = super::repo_groups::group(listed)
         .into_iter()
         .filter(|repo| !folded.contains(&repo.lead.id))
-        .flat_map(|repo| ids(&repo.sessions));
-    sectioned.chain(projects).collect()
+        .flat_map(|repo| {
+            let extra = (unread.repo)(repo.lead);
+            ids(&(unread.place)(repo.sessions, &extra))
+        });
+    sectioned.chain(projects).chain(unread.loose.iter().cloned()).collect()
 }
 
 impl Workspace {
@@ -168,7 +232,7 @@ impl Workspace {
         let range = !chord && modifiers.shift;
         let selecting = self.sidebar.state(cx).filter.picked.mode;
         let order = if range {
-            self.drawn_code_ids(self.sidebar.state(cx))
+            self.drawn_code_ids(self.sidebar.state(cx), cx)
         } else {
             Vec::new()
         };
@@ -214,7 +278,7 @@ impl Workspace {
 
     /// Ctrl+A in select mode: every row shown picked.
     pub(super) fn pick_all_shown(&mut self, cx: &mut Context<Self>) {
-        let shown = self.drawn_code_ids(self.sidebar.state(cx));
+        let shown = self.drawn_code_ids(self.sidebar.state(cx), cx);
         self.sidebar.edit(cx, move |sb, cx| {
             sb.filter.picked.add_all(&shown);
             cx.notify();
@@ -233,6 +297,8 @@ impl Workspace {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        // A row still starting can't be picked yet: counted, the check could never fill.
+        let ids: Vec<String> = ids.into_iter().filter(|id| self.pickable(id)).collect();
         if !self.selecting(sb) || ids.is_empty() {
             return None;
         }
@@ -298,7 +364,7 @@ impl Workspace {
 
     /// The head's check: every row shown picked, or none of them.
     fn flip_all_shown(&mut self, cx: &mut Context<Self>) {
-        let shown = self.drawn_code_ids(self.sidebar.state(cx));
+        let shown = self.drawn_code_ids(self.sidebar.state(cx), cx);
         self.sidebar.edit(cx, move |sb, cx| {
             sb.filter.picked.flip_all(&shown);
             cx.notify();
@@ -318,20 +384,34 @@ impl Workspace {
             .collect()
     }
 
+    /// Whether session `id`'s row can be picked: a read Code session, or a cloud one's row before its machine is read.
+    pub(super) fn pickable(&self, id: &str) -> bool {
+        self.session_by_id(id).is_some() || self.unread_row(id).is_some()
+    }
+
     /// The Code sessions in the order the sidebar draws them (folded projects' rows are not drawn, so never picked), then
-    /// those of "Snoozed", "Settled" and "Archived" while each is open.
-    pub(super) fn drawn_code_ids(&self, sb: &Sidebar) -> Vec<String> {
+    /// those of "Snoozed", "Settled" and "Archived" while each is open. A cloud session's row before its machine is read
+    /// is among them, where its list draws it (`sidebar_machines.rs`); a row still starting is not.
+    pub(super) fn drawn_code_ids(&self, sb: &Sidebar, cx: &App) -> Vec<String> {
         let now = crate::code::now_ms();
         // The sessions with no project are in the default section, with the empty workspace's (`session_sections.rs`).
         let empty = self.projects.iter().find(|project| project.empty_workspace);
         if self.filtering(sb) {
-            // A search draws the same repository groups, and folds nothing.
+            // A search draws the same repository groups, and folds nothing; it draws no unread row either.
             let (loose, mut listed) = self.filter_kept_sessions(sb);
             if let Some(empty) = empty {
                 listed.push((empty, loose));
             }
             let none = HashSet::new();
-            return drawn_order(&self.groups.groups, &self.known_parents(), listed, &none, &none, &none);
+            return drawn_order_with(
+                &self.groups.groups,
+                &self.known_parents(),
+                listed,
+                &none,
+                &none,
+                &none,
+                &UnreadRows::none(),
+            );
         }
         let listed = self
             .projects
@@ -349,16 +429,41 @@ impl Workspace {
                 (project, active)
             })
             .collect();
+        // The cloud rows not read yet, in the lists that draw them (`sidebar.rs`, `sidebar_machines.rs`).
+        let by_section = self.unread_by_section();
+        let section = |id: &str| by_section.get(id).cloned().unwrap_or_default();
+        let repo = |project: &CodeProject| {
+            // A Gateway project's every repository, as its group asks; a local project has one.
+            let mut keys: Vec<String> = project
+                .remotes
+                .iter()
+                .filter_map(|remote| super::repo_groups::repo_key(std::slice::from_ref(remote)))
+                .chain(super::repo_groups::repo_key(&project.remotes))
+                .collect();
+            keys.sort();
+            keys.dedup();
+            self.unread_in(&keys, true, cx).sessions
+        };
+        let unread = UnreadRows {
+            section: &section,
+            repo: &repo,
+            place: &|listed, unread| self.with_unread(listed, unread),
+            loose: self.unread_loose_ids(cx),
+        };
         // The groups under the projects follow them, each while it is open (`sidebar_history.rs`).
-        let mut order = drawn_order(
+        let mut order = drawn_order_with(
             &self.groups.groups,
             &self.known_parents(),
             listed,
             &sb.folded_projects,
             &sb.folded_sections,
             &sb.folded_parents,
+            &unread,
         );
         order.extend(self.open_history_ids(sb, now));
+        // One row each, and none still starting.
+        let mut seen = HashSet::new();
+        order.retain(|id| seen.insert(id.clone()) && self.pickable(id));
         order
     }
 
@@ -373,7 +478,7 @@ impl Workspace {
             .picked
             .ids
             .iter()
-            .filter(|id| self.session_by_id(id).is_none())
+            .filter(|id| !self.pickable(id))
             .cloned()
             .collect();
         let blocked = self.overlay.is_some() || self.rename.as_ref().is_some_and(|open| open.target.is_row());
@@ -403,13 +508,14 @@ impl Workspace {
         })
     }
 
-    /// The picked sessions that still exist (deleted since, or another organization's, drop out), in no order.
-    fn picked_sessions(&self, sb: &Sidebar) -> Vec<&crate::code::CodeSession> {
+    /// The picked sessions that still exist (deleted since, or another organization's, drop out), in no order. A cloud
+    /// one whose machine is not read yet is its row's (`Workspace::row_session`).
+    fn picked_sessions(&self, sb: &Sidebar) -> Vec<Cow<'_, CodeSession>> {
         sb.filter
             .picked
             .ids
             .iter()
-            .filter_map(|id| self.session_by_id(id))
+            .filter_map(|id| self.row_session(id))
             .collect()
     }
 
@@ -442,26 +548,37 @@ impl Workspace {
         self.settle_sessions(ids, cx);
     }
 
-    /// Change the picked sessions through the runner a row's menu uses; read-only while the Nexus app holds them.
+    /// Change the picked sessions where a row's menu changes each (`change_session`): on this computer, its server or
+    /// its cloud machine. A cloud session no machine routes yet is left as it is, with the note its menu gives; one the
+    /// Nexus app holds is read-only.
     fn bulk_update(&mut self, change: impl Fn(&mut UpdateArgs), cx: &mut Context<Self>) {
         let ids = self.picked_ids(self.sidebar.state(cx));
-        match &self.runner {
-            Some(runner) => {
-                for id in ids {
+        let (mut opening, mut read_only) = (false, false);
+        for id in ids {
+            match self.routed(&id) {
+                Some((runs, route)) => {
                     let mut args = UpdateArgs {
-                        thread_id: id,
+                        thread_id: route.thread().to_string(),
                         ..UpdateArgs::default()
                     };
                     change(&mut args);
-                    runner.update_session(args);
+                    runs.update_session(args);
                 }
-                self.clear_picked(cx);
-            }
-            None => {
-                self.refuse_read_only(cx);
-                cx.notify();
+                None if self.cloud_machine_of_session(&id).is_some() => opening = true,
+                None => read_only = true,
             }
         }
+        if opening {
+            self.composer
+                .pass_note(super::cloud_view::STILL_OPENING.to_string(), cx);
+        }
+        if read_only {
+            self.refuse_read_only(cx);
+        }
+        if !opening && !read_only {
+            self.clear_picked(cx);
+        }
+        cx.notify();
     }
 
     /// Pin the picked sessions, or unpin them when every one is pinned already.
@@ -491,7 +608,7 @@ impl Workspace {
         if !self.selecting(sb) {
             return None;
         }
-        let shown = self.drawn_code_ids(sb);
+        let shown = self.drawn_code_ids(sb, cx);
         let state = check_of(&sb.filter.picked, &shown);
         let count = self.picked_count(sb);
         let tip = if state == Check::All {
@@ -567,8 +684,8 @@ impl Workspace {
         let count = picked.len();
         let menu = sb.filter.picked.menu;
         let hidden_by_filter = if self.filtering(sb) {
-            let shown = self.drawn_code_ids(sb);
-            hidden(&sb.filter.picked, &shown, |id| self.session_by_id(id).is_some())
+            let shown = self.drawn_code_ids(sb, cx);
+            hidden(&sb.filter.picked, &shown, |id| self.pickable(id))
         } else {
             0
         };

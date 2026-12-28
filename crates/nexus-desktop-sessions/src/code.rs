@@ -12,11 +12,13 @@ use nexus_workbench::event::Decision;
 use nexus_workbench::event::{SessionAgent, StoredEvent, WbEvent};
 use nexus_workbench::interrupt::interrupted_since_message;
 use nexus_workbench::queued_delivery::Queue;
+use nexus_workbench::session_owner::{SessionOwner, Viewer};
 use nexus_workbench::session_scope::SessionScope;
 use nexus_workbench::store::Store;
 
 pub mod cloud_children;
 pub mod cloud_rows;
+mod engine_rows;
 #[cfg(test)]
 mod overview_tests;
 mod source_memo;
@@ -144,6 +146,8 @@ pub struct CodeStore {
     data: std::path::PathBuf,
     store: Store,
     scope: SessionScope,
+    /// The fingerprint of the sign-in whose sessions it shows ([`CodeStore::seen_by`]).
+    sign_in: Option<String>,
     include_local: bool,
     /// What [`CodeStore::is_local_session`] and [`CodeStore::local_source`] read, until another connection writes the store.
     sources: source_memo::SourceMemo,
@@ -175,8 +179,21 @@ impl CodeStore {
             sources: source_memo::SourceMemo::new(&store),
             store,
             scope: scope.into(),
+            sign_in: None,
             include_local: false,
         }))
+    }
+
+    /// The same store for the person signed in with the credential of this fingerprint. Without one it shows the
+    /// organization's sessions that name nobody.
+    pub fn seen_by(mut self, sign_in: Option<String>) -> CodeStore {
+        self.sign_in = sign_in;
+        self.sources.clear();
+        self
+    }
+
+    fn sees(&self, owner: &SessionOwner) -> bool {
+        self.reader().sees(owner)
     }
 
     /// The desktop may show its own account-free ledger alongside the current organization.
@@ -201,10 +218,10 @@ impl CodeStore {
     pub fn is_local_session(&self, thread: &str) -> bool {
         self.sources.local(&self.store, thread, || {
             self.store
-                .scope_of(thread)
+                .owner_of(thread)
                 .ok()
                 .flatten()
-                .is_some_and(|scope| SessionScope::decode(&scope).is_local())
+                .is_some_and(|owner| SessionScope::decode(owner.scope()).is_local())
         })
     }
 
@@ -215,10 +232,7 @@ impl CodeStore {
             .store
             .thread(thread_id)
             .map_err(|error| error.to_string())?
-            .filter(|record| {
-                record.scope == self.scope.as_str()
-                    || (self.include_local && SessionScope::decode(&record.scope).is_local())
-            })
+            .filter(|record| self.sees(&record.scope))
             .map(|record| live(record.summary)))
     }
 
@@ -265,6 +279,7 @@ impl CodeStore {
         CodeReader {
             reader: self.store.reader(),
             scope: self.scope.clone(),
+            sign_in: self.sign_in.clone(),
             include_local: self.include_local,
         }
     }
@@ -278,19 +293,40 @@ fn live(mut thread: nexus_workbench::event::ThreadSummary) -> nexus_workbench::e
 
 pub struct CodeReader {
     scope: SessionScope,
+    sign_in: Option<String>,
     include_local: bool,
     reader: nexus_workbench::store::Reader,
 }
 
 impl CodeReader {
+    fn viewer(&self) -> Viewer {
+        self.reader.viewer(self.sign_in.as_deref())
+    }
+
+    /// Whether the session of `owner` is one that this list shows.
+    fn sees(&self, owner: &SessionOwner) -> bool {
+        self.in_scope(owner) || (self.include_local && SessionScope::decode(owner).is_local())
+    }
+
+    /// The same, without the sessions that were made with no account.
+    fn in_scope(&self, owner: &SessionOwner) -> bool {
+        owner.scope() == self.scope.as_str() && self.reader.sees(&self.viewer(), owner)
+    }
+
+    /// The person's sessions in `scope`.
+    fn threads_in(&self, scope: &str) -> Result<Vec<nexus_workbench::store::ThreadRecord>, String> {
+        let mut records = self.store().threads(scope)?;
+        let viewer = self.viewer();
+        records.retain(|record| self.reader.sees(&viewer, &record.scope));
+        Ok(records)
+    }
+
     /// Point validation against this concrete scoped reader. No replacement store or runner is resolved.
     pub fn matches_session(&self, session: &str, created: i64, project: &str, folder: &SessionFolder) -> bool {
         let Some(record) = self.reader.thread(session).ok().flatten() else {
             return false;
         };
-        if record.scope != self.scope.as_str()
-            || record.summary.created_at != created
-            || record.summary.project_id != project
+        if !self.in_scope(&record.scope) || record.summary.created_at != created || record.summary.project_id != project
         {
             return false;
         }
@@ -303,7 +339,7 @@ impl CodeReader {
                 .thread(source)
                 .ok()
                 .flatten()
-                .filter(|parent| parent.scope == self.scope.as_str())
+                .filter(|parent| self.in_scope(&parent.scope))
             else {
                 return false;
             };
@@ -332,9 +368,7 @@ impl CodeReader {
     /// The side conversations belonging to one parent, read on the background executor.
     pub fn side_chats(&self, parent: &str) -> Result<Vec<nexus_workbench::event::ThreadSummary>, String> {
         Ok(self
-            .store()
-            .threads(self.scope.as_str())
-            .map_err(|e| e.to_string())?
+            .threads_in(self.scope.as_str())?
             .into_iter()
             .map(|record| record.summary)
             .filter(|summary| summary.side_chat && summary.source_thread_id.as_deref() == Some(parent))
@@ -354,16 +388,16 @@ impl CodeReader {
         let additional_scope = self.include_local.then_some(SessionScope::local_text());
         Ok(self
             .store()
-            .search_scopes(self.scope.as_str(), additional_scope, typed, limit)?
+            .search_scopes(self.scope.as_str(), additional_scope, &self.viewer(), typed, limit)?
             .into_iter()
             .map(|hit| (hit.thread_id, hit.seq, hit.snippet))
             .collect())
     }
 
     fn visible_threads(&self) -> Result<Vec<nexus_workbench::store::ThreadRecord>, String> {
-        let mut records = self.store().threads(self.scope.as_str())?;
+        let mut records = self.threads_in(self.scope.as_str())?;
         if self.include_local {
-            records.extend(self.store().threads(SessionScope::local_text())?);
+            records.extend(self.threads_in(SessionScope::local_text())?);
         }
         Ok(records)
     }
@@ -380,15 +414,17 @@ impl CodeReader {
         self.overview_from(self.sidebar_threads(), HashMap::new())
     }
 
+    /// [`CodeReader::overview`] from what `engine` says of the sessions while it says it, with the custom agents' own.
     pub async fn sidebar_overview(
         &self,
+        engine: Option<&std::sync::Arc<crate::code_run::session_logs::SessionLogs>>,
         local: Option<&crate::code_run::LocalSessions>,
     ) -> (Result<Vec<CodeProject>, String>, Result<Vec<CodeSession>, String>) {
         let epoch = local.and_then(|local| local.sidebar_epoch(self.scope.as_str()));
         let Some((local, epoch)) = local.zip(epoch) else {
-            return self.overview();
+            return self.overview_from(self.told_threads(engine), HashMap::new());
         };
-        let threads = match self.sidebar_threads() {
+        let threads = match self.told_threads(engine) {
             Ok(threads) => threads,
             Err(error) => return (Err(error.clone()), Err(error)),
         };
@@ -408,6 +444,35 @@ impl CodeReader {
             })
             .collect();
         self.overview_from(Ok(threads), profiles)
+    }
+
+    /// Every session, from the engine while it tells the list and from the store else.
+    fn told_threads(
+        &self,
+        engine: Option<&std::sync::Arc<crate::code_run::session_logs::SessionLogs>>,
+    ) -> Result<Vec<nexus_workbench::event::ThreadSummary>, String> {
+        let told = engine
+            .and_then(|engine| engine.sessions(|rows| engine_rows::summaries(rows, &self.scope, self.include_local)));
+        match told {
+            Some(threads) => {
+                let mut threads: Vec<_> = threads.into_iter().map(live).collect();
+                self.file_no_project(&mut threads)?;
+                Ok(threads)
+            }
+            None => self.sidebar_threads(),
+        }
+    }
+
+    /// The protocol names no project for a session that has none. The sidebar lists it under its folder.
+    fn file_no_project(&self, threads: &mut [nexus_workbench::event::ThreadSummary]) -> Result<(), String> {
+        if threads.iter().all(|thread| !thread.project_id.is_empty()) {
+            return Ok(());
+        }
+        let mut projects = self.store().projects_of_threads()?;
+        for thread in threads.iter_mut().filter(|thread| thread.project_id.is_empty()) {
+            thread.project_id = projects.remove(&thread.id).unwrap_or_default();
+        }
+        Ok(())
     }
 
     fn sidebar_threads(&self) -> Result<Vec<nexus_workbench::event::ThreadSummary>, String> {
@@ -493,10 +558,7 @@ impl CodeReader {
         let summary = self
             .reader
             .thread(thread_id)?
-            .filter(|record| {
-                record.scope == self.scope.as_str()
-                    || (self.include_local && SessionScope::decode(&record.scope).is_local())
-            })
+            .filter(|record| self.sees(&record.scope))
             .map(|record| record.summary);
         Ok((summary, page.carried.into_iter().chain(page.events).collect()))
     }
@@ -511,7 +573,7 @@ impl CodeReader {
         if store
             .thread(thread_id)
             .map_err(|error| error.to_string())?
-            .is_none_or(|record| record.scope != self.scope.as_str())
+            .is_none_or(|record| !self.in_scope(&record.scope))
         {
             return Ok(None);
         }
@@ -559,13 +621,12 @@ impl CodeReader {
         String,
     > {
         let events = self.store().events_after(id, after).map_err(|e| e.to_string())?;
-        let scope = self
+        let owner = self
             .store()
-            .scope_of(id)?
-            .filter(|scope| self.include_local && SessionScope::decode(scope).is_local());
+            .owner_of(id)?
+            .filter(|owner| self.include_local && SessionScope::decode(owner.scope()).is_local());
         let summaries = self
-            .store()
-            .threads(scope.as_deref().unwrap_or(self.scope.as_str()))?
+            .threads_in(owner.as_ref().map_or(self.scope.as_str(), |owner| owner.scope()))?
             .into_iter()
             .map(|record| record.summary)
             .collect();
@@ -1742,6 +1803,7 @@ mod tests {
                 WbEvent::Error {
                     text: reason.into(),
                     detail: Some(printed.into()),
+                    code: None,
                 },
             ),
         ]);
@@ -1770,6 +1832,7 @@ mod tests {
         let error = |detail: Option<&str>| WbEvent::Error {
             text: "Antigravity is not signed in. Run `agy` to sign in.".into(),
             detail: detail.map(Into::into),
+            code: None,
         };
         for detail in [None, Some(" \n ")] {
             assert_eq!(
@@ -1800,6 +1863,7 @@ mod tests {
         let error = || WbEvent::Error {
             text: reason.into(),
             detail: Some("exit 1".into()),
+            code: None,
         };
         let blocks = blocks(vec![
             (1, start()),
@@ -1995,6 +2059,7 @@ mod tests {
                 WbEvent::Rewind {
                     before: 2,
                     cursor: None,
+                    files: None,
                 },
             ),
             (5, user("again")),
@@ -2279,6 +2344,7 @@ mod tests {
             data: std::path::PathBuf::new(),
             store: Store::in_memory().unwrap(),
             scope: "gateway|org".into(),
+            sign_in: None,
             include_local: false,
             sources: source_memo::SourceMemo::off(),
         };
@@ -2337,6 +2403,7 @@ mod tests {
             data: std::path::PathBuf::new(),
             store: Store::in_memory().unwrap(),
             scope: "gateway|org".into(),
+            sign_in: None,
             include_local: false,
             sources: source_memo::SourceMemo::off(),
         };
@@ -2415,6 +2482,7 @@ mod tests {
             data: std::path::PathBuf::new(),
             store: Store::in_memory().unwrap(),
             scope: "gateway|org".into(),
+            sign_in: None,
             include_local: false,
             sources: source_memo::SourceMemo::off(),
         };
@@ -2491,6 +2559,7 @@ mod tests {
             data: std::path::PathBuf::new(),
             store: Store::in_memory().unwrap(),
             scope: "gateway|org".into(),
+            sign_in: None,
             include_local: false,
             sources: source_memo::SourceMemo::off(),
         };
@@ -2527,14 +2596,15 @@ mod tests {
 
     #[test]
     fn a_summary_is_one_row_of_this_scope_only() {
-        let store = CodeStore {
+        let mut store = CodeStore {
             data: std::path::PathBuf::new(),
             store: Store::in_memory().unwrap(),
             scope: "gateway|org".into(),
+            sign_in: None,
             include_local: false,
             sources: source_memo::SourceMemo::off(),
         };
-        let insert = |id: &str, scope: &str| {
+        let insert = |store: &CodeStore, id: &str, scope: SessionOwner| {
             let summary = serde_json::from_value(serde_json::json!({
                 "id": id, "projectId": "p", "title": "Deploy the docs", "agent": "claude", "model": null,
                 "permissionMode": "default", "via": "nexus", "status": "idle", "costUsd": 0.0, "nexusSessions": [],
@@ -2547,7 +2617,7 @@ mod tests {
                     summary,
                     native_id: format!("native-{id}"),
                     native_started: false,
-                    scope: scope.into(),
+                    scope,
                     fork_from: None,
                     seed: None,
                     automatic_title: false,
@@ -2556,14 +2626,24 @@ mod tests {
                 })
                 .unwrap();
         };
-        insert("mine", "gateway|org");
-        insert("theirs", "gateway|other-org");
+        insert(&store, "mine", "gateway|org".into());
+        insert(&store, "theirs", "gateway|other-org".into());
         assert_eq!(
             store.summary("mine").unwrap().map(|summary| summary.title),
             Some("Deploy the docs".into())
         );
         assert_eq!(store.summary("theirs").unwrap(), None);
         assert_eq!(store.summary("gone").unwrap(), None);
+
+        // One that names its person is only in that person's list.
+        let ada = nexus_workbench::session_owner::Maker::SignIn("ada".into());
+        insert(&store, "adas", SessionOwner::new("gateway|org", ada));
+        for (sign_in, sees) in [(Some("ada"), true), (Some("bea"), false), (None, false)] {
+            store = store.seen_by(sign_in.map(str::to_owned));
+            assert_eq!(store.summary("adas").unwrap().is_some(), sees, "{sign_in:?}");
+            let listed = store.reader().visible_threads().unwrap().len();
+            assert_eq!(listed, 1 + usize::from(sees), "{sign_in:?}");
+        }
     }
 
     #[test]
@@ -2572,6 +2652,7 @@ mod tests {
             data: std::path::PathBuf::new(),
             store: Store::in_memory().unwrap(),
             scope: "gateway|org".into(),
+            sign_in: None,
             include_local: false,
             sources: source_memo::SourceMemo::off(),
         };

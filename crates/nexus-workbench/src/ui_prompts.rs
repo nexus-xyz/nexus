@@ -2,6 +2,9 @@
 //! `approval` event with a `feature`, and it is open for as long as its run waits. The first answer wins: it takes the
 //! prompt out of the run's open ones. The run's end takes it out too, and drops [`UiAnswers`]' other side.
 //!
+//! Work that an app does by itself, such as a step in the browser, waits for no person. It opens no prompt, and the
+//! session stays at work ([`Workbench::open_app_work`]). It ends with the run too.
+//!
 //! What an app answers never reaches the log: the prompt closes with `allow` and nothing more.
 
 use serde_json::Value;
@@ -12,6 +15,9 @@ use crate::{Asked, REQUEST_GONE, Result, Workbench, now_ms};
 
 /// The message of a prompt that closed because no app took it.
 pub const UNAVAILABLE: &str = "ui_unavailable";
+
+/// The message of a prompt whose work the app could not do. What the app says goes to the agent only.
+pub const FAILED: &str = "ui_failed";
 
 /// The work a tool needs an app for.
 #[derive(Debug, Clone)]
@@ -30,6 +36,8 @@ pub struct UiAsk {
 pub enum UiAnswer {
     /// The app did the work, and this is its answer.
     Done(Value),
+    /// The app could not do it, and says why to the agent.
+    Failed(String),
     /// The person said no.
     Denied,
     /// No app took it in time.
@@ -85,6 +93,25 @@ impl Workbench {
         Ok(answers)
     }
 
+    /// The session's running agent waits for work `id` that an app does by itself.
+    pub fn open_app_work(&self, session: &str, id: &str) -> Result<UiAnswers> {
+        const NOT_RUNNING: &str = "The session's agent is not running.";
+        let live = self.live(session).ok_or(NOT_RUNNING)?;
+        let (answer, answers) = oneshot::channel();
+        let mut state = live.state();
+        if state.done {
+            return Err(NOT_RUNNING.into());
+        }
+        state.app_work.insert(id.to_owned(), answer);
+        Ok(answers)
+    }
+
+    /// Gives work `id` its answer. False: it ended before.
+    pub fn close_app_work(&self, session: &str, id: &str, answer: UiAnswer) -> bool {
+        let waits = self.live(session).and_then(|live| live.state().app_work.remove(id));
+        waits.is_some_and(|waits| waits.send(answer).is_ok())
+    }
+
     /// Closes prompt `request`. False: it closed before.
     pub fn close_ui_prompt(&self, session: &str, request: &str, answer: UiAnswer) -> Result<bool> {
         let Some(live) = self.live(session) else {
@@ -99,6 +126,7 @@ impl Workbench {
         };
         let (decision, message) = match &answer {
             UiAnswer::Done(_) => (Decision::Allow, None),
+            UiAnswer::Failed(_) => (Decision::Deny, Some(FAILED.to_owned())),
             UiAnswer::Denied => (Decision::Deny, None),
             UiAnswer::Unavailable => (Decision::Deny, Some(UNAVAILABLE.to_owned())),
         };

@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::fs::{self, File};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicUsize, Ordering},
@@ -74,6 +74,10 @@ fn stderr_hook_redacts_across_reads_and_flushes_at_eof() {
             &SpawnFacts {
                 session_mcp: &mcp,
                 project_settings_limited: Some(true),
+                instructions_base: None,
+                startup_memory: None,
+                project_instructions: None,
+                project_root: Path::new("."),
             },
         )
         .expect("prepare");
@@ -790,6 +794,7 @@ async fn persisted_muse_refusals_end_the_turn_before_host_launch() {
                     WbEvent::Rewind {
                         before: 1,
                         cursor: Some("cursor".into()),
+                        files: None,
                     },
                 )
                 .expect("record rewind");
@@ -930,7 +935,7 @@ async fn a_message_edit_can_resume_the_replacement_muse_conversation() {
         .expect("rewind for edit");
     assert!(f.events(&thread).iter().any(|row| matches!(
         row.event,
-        WbEvent::Rewind { before, cursor: None } if before == original.seq
+        WbEvent::Rewind { before, cursor: None, .. } if before == original.seq
     )));
 
     f.wb.send(&thread, "Edited prompt").await.expect("send replacement");
@@ -974,6 +979,7 @@ async fn a_replayed_rewind_starts_a_fresh_muse_conversation() {
         WbEvent::Rewind {
             before: discarded.seq,
             cursor: Some("native cursor".into()),
+            files: None,
         },
     )
     .expect("previous native rewind");

@@ -1,0 +1,47 @@
+@import "pdfjs-dist/web/pdf_viewer.css";
+
+/* pdf.js's pages, on the paper that the person picked. */
+[data-paper] .pdfViewer .page {
+  --page-bg-color: var(--color-page);
+}
+/* A page that is still being drawn has the file's own white. */
+[data-paper]:not([data-paper="light"]) .pdfViewer .canvasWrapper canvas:not([data-themed]) {
+  visibility: hidden;
+}
+/* The selection is drawn by its lines: the browser's own leaves gaps and doubles where runs overlap. */
+[data-paper] .textLayer ::selection,
+[data-paper] .textLayer::selection {
+  background: transparent;
+}
+[data-paper] .annotationLayer .linkAnnotation > a:hover {
+  background: var(--color-page-selection);
+  opacity: 0.5;
+  box-shadow: none;
+}
+/* A note is see-through under the pointer, after a moment, and all of them while Alt is held: what is under it can be read.
+   Its edge stays, so that it is still found. */
+.pdf-card {
+  transition: background-color var(--hover-out), color var(--hover-out);
+  outline: 1px solid var(--note);
+  outline-offset: -1px;
+  background-color: var(--note);
+}
+.pdf-card[data-rest]:hover,
+[data-peek] .pdf-card[data-rest] {
+  background-color: color-mix(in srgb, var(--note) 16%, transparent);
+  color: color-mix(in srgb, var(--color-page-ink) 24%, transparent);
+  box-shadow: none;
+}
+.pdf-card[data-rest]:hover {
+  transition: background-color var(--hover) 150ms, color var(--hover) 150ms;
+}
+/* The next press puts a note there. */
+[data-tool] .textLayer,
+[data-tool] .textLayer *,
+[data-tool] .annotationLayer * {
+  cursor: crosshair;
+}
+[data-tool="pen"],
+[data-tool="eraser"] {
+  touch-action: none;
+}

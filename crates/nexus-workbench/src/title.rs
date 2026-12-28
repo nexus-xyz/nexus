@@ -261,6 +261,10 @@ impl Protocol for Titled {
         self.inner.launch_model(model);
     }
 
+    fn live_default_model_refusal(&self) -> Option<&'static str> {
+        self.inner.live_default_model_refusal()
+    }
+
     fn require_launch_model(&mut self, model: &str) {
         self.inner.require_launch_model(model);
     }
@@ -276,6 +280,10 @@ impl Protocol for Titled {
 
     fn can_run_unreserved_steer(&self) -> bool {
         self.inner.can_run_unreserved_steer()
+    }
+
+    fn withdraw_notices(&mut self) -> Vec<Out> {
+        self.inner.withdraw_notices()
     }
 
     fn say_with_seq(&mut self, mut say: Say, seq: Option<i64>) -> Vec<Out> {
@@ -316,6 +324,10 @@ impl Protocol for Titled {
 
     fn live_steering(&self) -> Option<bool> {
         self.inner.live_steering()
+    }
+
+    fn person_steering(&self) -> Option<bool> {
+        self.inner.person_steering()
     }
 
     fn wake_at(&self, last_line: tokio::time::Instant) -> Option<tokio::time::Instant> {

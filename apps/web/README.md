@@ -9,7 +9,7 @@ It is early. Today it does chats, the Code sessions that run on cloud machines, 
 conversation with the Assistant. The sidebar lists them, one opens with its messages, and a message streams its answer from Gateway. Everything else in
 Desktop is not here yet ("Code sessions" and "What is left" below).
 
-Opened on its own, with no nexus.inc session, the bundle shows a sign-in screen. "Look around with sample chats"
+Opened on its own, with no nexus.inc session, the bundle shows a sign-in screen. "Look around with sample sessions"
 shows the interface with made-up chats and a written answer, no account needed. "Build and run" below opens it this
 way.
 
@@ -57,6 +57,8 @@ browser ── nexus.inc/<org>/... ─────────── nexus.inc w
   Single-threaded builds on the repo's pinned Rust and needs neither.
 - **One account per address.** The switcher at the top of the sidebar reads the person's accounts (`GET /v1/orgs`). A
   pick goes to the other account's address, and the page loads for it (`src/accounts.rs`).
+- **The app asks for notifications.** Gateway pushes none to an open browser. The app reads the unread count each minute
+  and an open Inbox each five seconds, and nothing while the tab is out of sight (`src/inbox.rs`).
 - **No code highlighting.** gpui-kit's `tree-sitter-languages` feature does not build for WebAssembly yet, so this
   crate depends on gpui-kit without it.
 
@@ -77,16 +79,16 @@ apps/web/scripts/build.sh --dev    # faster, larger, readable panics
 python3 -m http.server -d apps/web/dist 8765   # open http://127.0.0.1:8765
 ```
 
-Served this way it has no nexus.inc session, so use "Look around with sample chats". To try it signed in, run
+Served this way it has no nexus.inc session, so use "Look around with sample sessions". To try it signed in, run
 nexus.inc's web app locally with `NEXUS_GPUI_WEB_URL=http://127.0.0.1:8765` and open a workspace, such as
 `http://localhost:3000/<org>`.
 
 ## Addresses
 
 Each chat has its own address, in nexus.inc's scheme: `<base>/<org>` for a new chat, `<base>/<org>/sessions/<id>` for
-a chat, `<base>/<org>/board` for Channels as they were last open, `<base>/<org>/settings/preferences` for Settings, and
-`<base>/<org>/agent` for the Assistant, with `?c=<id>` for one conversation (`src/route.rs`). Opening a chat adds its
-address to the tab's history; Back, Forward and reload reopen it, and
+a chat, `<base>/<org>/board` for Channels as they were last open, `<base>/<org>/notifications` for the Inbox,
+`<base>/<org>/settings/preferences` for Settings, and `<base>/<org>/agent` for the Assistant, with `?c=<id>` for one
+conversation (`src/route.rs`). Opening a chat adds its address to the tab's history; Back, Forward and reload reopen it, and
 the tab's title is the chat's. The sample chats use the org `preview`.
 
 The page names the base: `<meta name="nexus-base" content="">` serves the app from the root (nexus.inc's scheme), a path
@@ -115,8 +117,10 @@ chat's address finds nothing: `web/vercel.json` does this for the bundle's own h
   in the composer, and Ctrl or Cmd + K everywhere.
 - Under 640 px wide the window shows one column: the chat list, or the open chat with a way back. A home address
   opens on the list's column from the first frame; a chat's address on the chat.
+- `/<org>/usage` shows the organization's totals for this UTC month, to a person who may see them (`src/usage.rs`). Any
+  other page of the organization keeps its address and says that it is not here (`src/elsewhere.rs`).
 - An address that names someone else's organization says "You don't have access to <org>", with links to the
-  person's own workspace, the account picker and Sign out. A chat that is not there says "Chat not found" at the
+  person's own workspace, the account picker and Sign out. A session that is not there says "Session not found" at the
   same address.
 - Chinese, Japanese, Korean and emoji draw with the browser's fonts. Greek, Arabic, Hebrew, Thai, Devanagari,
   Bengali, Tamil, rarer Latin and Cyrillic letters, arrows and symbols draw with Noto fallback fonts. The app fetches
@@ -146,7 +150,7 @@ reactions, direct messages, files, search, groups and unread marks work as in De
 
 - The groups, the marks of what is read, and the width of the thread are kept in this browser. Desktop keeps its own.
 - Escape goes back to the chat, which kept its place.
-- "Start session" on a message opens a new chat with the message as a quote.
+- "Start session" on a message opens a new session with the message as a quote.
 
 Left out: the private Nexus pane beside a channel, which runs on code that does not build for the browser yet, and an
 address for each channel.
@@ -255,6 +259,7 @@ lints the WebAssembly build, runs them and builds the bundle.
 | `src/shell.rs` | Desktop's frame, head and sidebar, from `nexus-desktop-sidebar` and `nexus-desktop-ui`, with the cloud chats. |
 | `src/chat_list.rs` | The chats in the sidebar, the archive, and each row's menu. |
 | `src/session_rows.rs` | A project in the sidebar with its Code sessions. |
+| `src/inbox.rs` | The Inbox: its row and count, when it reads, marks, and the page a row opens. |
 | `src/channels.rs` | Channels: when they are offered, how they open and close, and who is signed in to them. |
 | `src/assistant.rs` | The conversation with the Assistant: what it holds, its calls, its composer. |
 | `src/assistant_place.rs` | The Assistant in the window: its row, its address, New conversation. |

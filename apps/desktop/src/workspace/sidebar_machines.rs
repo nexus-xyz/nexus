@@ -181,6 +181,37 @@ impl Workspace {
             .filter(move |session| session.shown_aside(now, self.session_open(session)) == Some(group))
     }
 
+    /// The row of a cloud session not read yet that goes by `id` ([`Self::names_session`]): what it draws from, so select
+    /// mode picks it as it picks a read one (`sidebar_select.rs`). None for one this window still starts: its session
+    /// is not made yet.
+    pub(super) fn unread_row(&self, id: &str) -> Option<CodeSession> {
+        let own = self.starting_machines();
+        self.unread_cloud_machines()
+            .filter(|machine| !own.contains(&machine.id.as_str()))
+            .filter_map(|machine| self.unread_session(machine))
+            .find(|session| self.names_session(id, session))
+    }
+
+    /// Session `id` as its sidebar row has it: read from its machine (or the archive), else a cloud one's row before
+    /// its machine is read.
+    pub(super) fn row_session(&self, id: &str) -> Option<std::borrow::Cow<'_, CodeSession>> {
+        self.session_by_id(id)
+            .map(std::borrow::Cow::Borrowed)
+            .or_else(|| self.unread_row(id).map(std::borrow::Cow::Owned))
+    }
+
+    /// The ids of the rows the cloud projects draw before their machines are read ([`Self::render_cloud_projects`]),
+    /// those on a repository with no project in the list.
+    pub(super) fn unread_loose_ids(&self, cx: &App) -> Vec<String> {
+        let own = self.starting_machines();
+        self.unread_cloud_machines_in(None, cx)
+            .into_iter()
+            .filter(|machine| !own.contains(&machine.id.as_str()))
+            .filter_map(|machine| self.unread_session(machine))
+            .map(|session| session.id)
+            .collect()
+    }
+
     /// Whether unread session `session` shows in the list, not in a group put aside.
     fn unread_active(&self, session: &CodeSession) -> bool {
         session

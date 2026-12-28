@@ -1,0 +1,47 @@
+name: Keep what was built
+description: Puts files of an artifact into the cache, after its SHA256SUMS. The job that built them ran the engine's code, so it writes no cache, and a job with this runs nothing of theirs.
+inputs:
+  artifact:
+    description: Its name
+    required: true
+  run:
+    description: The run that has it. Empty, this one
+    default: ''
+  files:
+    description: Which of its files, with a space between. `*` works
+    required: true
+  path:
+    description: The folder that the cache holds
+    required: true
+  key:
+    description: The cache's key
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: ${{ inputs.artifact }}
+        path: ${{ github.workspace }}/to-keep
+        run-id: ${{ inputs.run || github.run_id }}
+        github-token: ${{ github.token }}
+    - shell: bash
+      working-directory: ${{ github.workspace }}
+      env:
+        FILES: ${{ inputs.files }}
+        INTO: ${{ inputs.path }}
+      run: |
+        mkdir -p "$INTO"
+        into=$(cd "$INTO" && pwd)
+        cd to-keep
+        if command -v sha256sum > /dev/null; then sha256sum -c SHA256SUMS; else shasum -a 256 -c SHA256SUMS; fi
+        for file in $FILES; do
+          # A file that is not in the list was not checked.
+          grep -qE "^[0-9a-f]{64} [ *]$file$" SHA256SUMS || { echo "::error::$file is not in SHA256SUMS"; exit 1; }
+          cp "$file" "$into/" && chmod +x "$into/$file"
+        done
+        cd .. && rm -rf to-keep
+    - uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+      with:
+        path: ${{ inputs.path }}
+        key: ${{ inputs.key }}

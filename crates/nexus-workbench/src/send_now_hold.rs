@@ -51,6 +51,22 @@ pub(crate) fn step(waits: bool, stopped: bool, holds: bool) -> Step {
 }
 
 impl Workbench {
+    /// Message `seq` was sent to join the turn. When a notice's hold put it in the queue instead, it joins once the hold
+    /// lets go. A message that waits for another reason stays there.
+    pub(crate) fn steer_when_released(&self, thread_id: &str, seq: i64) {
+        let Some(live) = self.live(thread_id) else {
+            return;
+        };
+        let held = {
+            let state = live.state();
+            let stopped = state.turns.front().is_some_and(|turn| turn.stopped_by_person);
+            waits(&state, seq) && state.steered_notices.holds() && !stopped
+        };
+        if held {
+            self.send_now_when_released(thread_id, &live, seq);
+        }
+    }
+
     /// Sends queued message `seq` into the turn once no notice holds it, for at most the hold's longest grace.
     pub(crate) fn send_now_when_released(&self, thread_id: &str, live: &Arc<Live>, seq: i64) {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {

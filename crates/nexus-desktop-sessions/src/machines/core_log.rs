@@ -220,6 +220,8 @@ impl Machines {
                 queue(Some(push.queue));
                 self.changed(machine);
             }
+            // The windows know what an agent asks for from the session's summary.
+            WatchItem::Push(SessionPush::Requests(_)) => {}
             // The client watches again by itself. Until `sessionLive` comes, the relay tells the text.
             WatchItem::Push(SessionPush::Lagged(_)) | WatchItem::Started { .. } => live(false),
             // `Restarted`: the server's log is shorter than it was. The machine has the whole of it.

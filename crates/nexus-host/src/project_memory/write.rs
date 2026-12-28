@@ -36,6 +36,8 @@ pub(crate) struct Call<'a> {
     /// The session's tools made the `operationId` for this call (the relayed params' `operationNew`). Otherwise the
     /// agent passed it: a retry, which is never rebuilt as a new change when its record is missing.
     pub fresh: bool,
+    /// The turn token of a session Gateway owns, for this call's write (`crate::app_relay::bot_turn`).
+    pub turn: Option<&'a str>,
 }
 
 pub(crate) async fn write(
@@ -213,7 +215,7 @@ async fn send(
         }
         saved
     };
-    let sent: Sent = gateway.write(request).await;
+    let sent: Sent = gateway.write(request, call.turn).await;
     let Ok(reply) = sent else {
         return Ok(answer(unconfirmed(operation, project)));
     };

@@ -8,7 +8,7 @@ use serde_json::json;
 use super::claude_trust::trust_reply;
 use super::overlay::OverlaySlot;
 use super::project_memory_menu::{CHOICES, radio, selected, sharing_reply, value_label};
-use super::project_trust_row::{TrustRow, trust_row};
+use super::project_trust_row::{CopyRead, TrustRow, trust_row};
 use super::sidebar::{hint, menu_row_with_icon_color};
 use super::{Workspace, glyph, menu_item_hover};
 use crate::i18n::tr;
@@ -94,11 +94,15 @@ impl Workspace {
             .filter(|id| self.claude_trust.menu_answers.contains(*id))
             .cloned()
             .collect();
-        let answers = answered
-            .iter()
-            .filter_map(|id| self.claude_trust.read.get(id))
-            .map(|answer| answer.trusted);
-        let Some(action) = trust_row(self.project_trust_saving(ids), answers) else {
+        let copies = ids.iter().map(|id| {
+            let trust = &self.claude_trust;
+            match trust.read.get(id).filter(|_| trust.menu_answers.contains(id)) {
+                Some(answer) => CopyRead::Answered(answer.trusted),
+                None if trust.menu_reading.contains_key(id) => CopyRead::Reading,
+                None => CopyRead::Unread,
+            }
+        });
+        let Some(action) = trust_row(self.project_trust_saving(ids), copies) else {
             if ids.is_empty() {
                 return None;
             }

@@ -4,14 +4,14 @@
 //! so the console is kept from the page's start.
 //!
 //! The app's safety rules hold, with nobody to hand the browser to: `browser_type` on a password, card or ID field is
-//! refused, and so is a click that would complete a purchase.
+//! refused.
 
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use nexus_workbench::browser_routing::fields;
 use nexus_workbench::browser_routing::machine::{Tab as PushedTab, Tabs};
 use nexus_workbench::browser_routing::server::{self, moves, route};
-use nexus_workbench::browser_routing::{fields, purchase};
 use serde_json::{Value, json};
 
 use super::devtools::Devtools;
@@ -103,9 +103,9 @@ pub(crate) struct Machine {
 }
 
 impl Machine {
-    /// Connects to a started browser and follows its pages. `profile` goes when the browser does.
+    /// Follows the pages of a started browser. `profile` goes when the browser does.
     pub(crate) async fn start(launched: Launched, profile: Option<tempfile::TempDir>) -> Result<Machine, String> {
-        let devtools = Devtools::connect(&launched.url).await?;
+        let devtools = launched.devtools;
         let state = Arc::new(Mutex::new(State::default()));
         let mut events = devtools.events();
         let followed = state.clone();
@@ -387,16 +387,6 @@ impl Machine {
             }
             "click" => {
                 let selector = selector(args)?;
-                let control = self
-                    .evaluate(tab, &format!("window.__nxPreview.purchase({})", json!(selector)))
-                    .await?;
-                let url = lock(&self.state)
-                    .find(tab)
-                    .map(|found| found.url.clone())
-                    .unwrap_or_default();
-                if let Some(found) = purchase::detect(&control, &url) {
-                    return Err(purchase_refusal(&found));
-                }
                 self.evaluate(tab, &format!("window.__nxPreview.click({})", json!(selector)))
                     .await
             }
@@ -613,20 +603,6 @@ pub(crate) fn secret_refusal(kind: fields::Kind) -> String {
          window, so the person cannot fill it here. Do not ask for the value in the chat. Tell the person what the \
          step needs, and go on without it.",
         kind.noun()
-    )
-}
-
-/// What the agent hears for a click that would complete a purchase: nobody can approve it on the machine's browser.
-pub(crate) fn purchase_refusal(found: &purchase::Purchase) -> String {
-    let price = found
-        .price
-        .as_ref()
-        .map(|price| format!(" for {price}"))
-        .unwrap_or_default();
-    format!(
-        "This click would complete a purchase on {}{price}. A purchase needs the person's approval, and nobody can \
-         approve it on this browser, which has no window. Nothing was bought. Ask the person in the chat.",
-        found.merchant
     )
 }
 

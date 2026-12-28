@@ -46,7 +46,7 @@ pub(super) struct ConnectorsPage {
     pub(super) access_review: Option<access_review::AccessReview>,
     pub(super) chat: Option<Load<bool>>,
     pub(super) chat_editor: chat_review::Editor,
-    /// The open row's connector.
+    /// The connector whose details are open.
     pub(super) open: Option<String>,
     /// A key form's inputs (`<connector>|<scope>|<field>`) and the teams inputs (`<connector>|teams`).
     pub(super) inputs: HashMap<String, Entity<InputState>>,
@@ -174,25 +174,22 @@ impl ConnectorsPage {
         });
     }
 
-    /// Open or close a row. Opening makes the inputs its forms need.
+    /// Open or close a connector's details. Opening makes the inputs its forms need.
     pub(super) fn toggle(&mut self, card: &Card, window: &mut Window, cx: &mut Context<Self>) {
-        self.access_review = None;
         if self.open.as_deref() == Some(card.connector.name.as_str()) {
-            if self.side == Side::Mine {
-                self.dismiss(window, cx);
-            } else {
-                self.open = None;
-                cx.notify();
-            }
+            self.dismiss(window, cx);
             return;
         }
+        self.drop_reviews();
         self.open = Some(card.connector.name.clone());
-        if self.side == Side::Mine {
-            self.drawer.open(window, cx);
-        }
+        self.drawer.open(window, cx);
         self.confirm = None;
         let name = &card.connector.name;
-        if (self.side == Side::Org || !card.connector.operations.is_empty()) && !self.abilities.contains_key(name) {
+        let needs_detail = match self.side {
+            Side::Org => !matches!(self.abilities.get(name), Some(Load::Loading)),
+            Side::Mine => !card.connector.operations.is_empty() && !self.abilities.contains_key(name),
+        };
+        if needs_detail {
             self.load_abilities(name.clone(), cx);
         }
         for scope in ["user", "org"] {
@@ -212,11 +209,18 @@ impl ConnectorsPage {
 
     /// Read what a connector lets agents do: the list's operations carry no effect, so Read and Change need its detail.
     fn load_abilities(&mut self, name: String, cx: &mut Context<Self>) {
+        self.chat_editor.details.remove(&name);
         self.abilities.insert(name.clone(), Load::Loading);
         let path = wire::connector(&name);
         self.read_current(&path, cx, move |this, answer, _| {
             match answer {
                 Ok(answer) => {
+                    if let Some(info) = nexus_desktop_core::agent_cards::remember_connector(&answer)
+                        && let Load::Ready(catalog) = &mut this.catalog
+                        && let Some(row) = catalog.iter_mut().find(|c| c.name == name)
+                    {
+                        row.presentation = info;
+                    }
                     this.abilities
                         .insert(name.clone(), Load::Ready(parse_abilities(&answer)));
                     if this.side == Side::Org && answer["name"].as_str() == Some(name.as_str()) {
@@ -229,6 +233,14 @@ impl ConnectorsPage {
                         this.abilities.insert(name.clone(), Load::Failed(plain(&error).into()));
                     }
                 }
+            }
+            if !this.chat_editor.current_additions(&name) {
+                this.chat_editor.draft = None;
+                this.chat_editor.review = None;
+                this.notice = Some((
+                    name.clone(),
+                    Err("Could not verify the selected writes. Select them again.".into()),
+                ));
             }
         });
     }
@@ -265,7 +277,25 @@ impl ConnectorsPage {
         self.busy = Some(format!("{connector}|availability"));
         let path = wire::availability(&connector);
         let revision = self.revision;
-        let request = self.ctx.gateway.request(Verb::Put, path, Some(body));
+        // With a version, the Gateway refuses the save when another admin saved first.
+        let request: crate::backend::Request = match &reviewed.version {
+            Some(version) => {
+                let key = uuid::Uuid::new_v4().to_string();
+                let write = self
+                    .ctx
+                    .gateway
+                    .write_matched(Verb::Put, path, Some(body), key, format!("\"{version}\""));
+                Box::pin(async move {
+                    write.await.map_err(|error| match error {
+                        nexus_client::Error::Core(error) if error.status == 412 => {
+                            "Someone else changed this. Review the current access before saving again.".to_string()
+                        }
+                        error => error.to_string(),
+                    })
+                })
+            }
+            None => Box::pin(self.ctx.gateway.request(Verb::Put, path, Some(body))),
+        };
         fetch(cx, request, move |this, answer, cx| {
             if revision != this.revision || !this.ctx.gateway.current() {
                 this.busy = None;
@@ -300,19 +330,26 @@ impl ConnectorsPage {
                 Err(error) => {
                     this.inputs.remove(&format!("{connector}|teams"));
                     this.done(&connector, Err(error));
+                    // Show the rule as it is now. The write is never replayed.
+                    this.load(cx);
                 }
             }
         });
         cx.notify();
     }
 
+    pub(super) fn account_action_busy(&self) -> bool {
+        self.busy.is_some()
+            || !self.refresh_errors.is_empty()
+            || self.access_review.is_some()
+            || self.chat_editor.draft.is_some()
+            || self.chat_editor.review.is_some()
+    }
+
     fn may_manage_account(&self, scope: &str) -> bool {
         let Load::Ready(rights) = &self.me else { return false };
-        self.busy.is_none()
-            && self.refresh_errors.is_empty()
+        !self.account_action_busy()
             && self.ctx.gateway.current()
-            && self.access_review.is_none()
-            && self.chat_editor.review.is_none()
             && match (self.side, scope) {
                 (Side::Mine, "user") => rights.own,
                 (Side::Org, "org") => rights.manage,

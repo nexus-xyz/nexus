@@ -90,7 +90,6 @@ serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 toml = { version = "=1.1.8", default-features = false, features = ["std", "parse", "serde"] }
 tokio = { version = "=1.53.3", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
 futures = "=0.3.34"
-# The browser's purchase rule (src/browser_routing/purchase.rs): prices as pages write them. The app's version.
 regex = "=1.13.1"
 rusqlite = { version = ">=0.40.2, <0.42", features = ["backup", "bundled", "functions", "hooks"] }
 unicase = "=2.10.0"
@@ -126,6 +125,12 @@ tokio = { version = "=1.53.3", features = ["test-util"] }
 # Signals to the agent's whole process group (its MCP servers and shells die with it), and a pseudo-terminal's
 # settings (`pty.rs`) and directory-relative secret cleanup.
 nix = { version = "=0.31.3", default-features = false, features = ["signal", "hostname", "term", "user", "fs", "dir"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# `openat2` and `renameat2`: a cloud machine moves what a setup script made without following its links or replacing
+# anything (src/clone/setup_copy/beneath.rs). The version nexus-host pins.
+# Takes access lists off a clone that a cloud machine's setup user had (`setup_user`); nix has no call for them.
+rustix = { version = "=1.1.6", features = ["fs"] }
 
 [[test]]
 name = "it"

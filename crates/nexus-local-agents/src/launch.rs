@@ -132,6 +132,39 @@ pub fn replace_model(agent: Agent, args: &[String], model: &str) -> Vec<String> 
     out
 }
 
+/// The agent's arguments without the model it was given, so that it uses its own default.
+pub fn without_model(agent: Agent, args: &[String]) -> Vec<String> {
+    let short = local(agent).takes_short_model_flags();
+    let mut out = Vec::with_capacity(args.len());
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        if arg == "--" {
+            out.push(arg.clone());
+            break;
+        }
+        if arg.starts_with("--model=") {
+            continue;
+        }
+        if arg == "--model" || (short && arg == "-m") {
+            rest.next();
+            continue;
+        }
+        if agent == Agent::Codex
+            && (arg == "-c" || arg == "--config")
+            && rest.as_slice().first().is_some_and(|next| {
+                next.strip_prefix("model")
+                    .is_some_and(|value| value.trim_start().starts_with('='))
+            })
+        {
+            rest.next();
+            continue;
+        }
+        out.push(arg.clone());
+    }
+    out.extend(rest.cloned());
+    out
+}
+
 /// A TOML basic string, for Codex's `-c key=value` overrides.
 pub(crate) fn toml(value: &str) -> String {
     serde_json::to_string(value).unwrap_or_default()
@@ -160,7 +193,7 @@ pub(crate) fn usage_url(usage: &UsageSink) -> String {
 }
 
 /// The credential a launch on `route` runs on. Through Gateway: the session Gateway opened, with the caller's Nexus key.
-/// On the plan: the agent's own login, reporting each call's usage to that session. `core_url` loses one trailing
+/// On the plan: the agent's own login, reporting each call's usage to that session. Without a key, it reports none. `core_url` loses one trailing
 /// slash, and an empty team is none.
 pub fn credential(route: Route, core_url: &str, api_key: &str, session_id: &str, team: Option<&str>) -> Credential {
     let core_url = core_url.strip_suffix('/').unwrap_or(core_url).to_string();
@@ -174,7 +207,7 @@ pub fn credential(route: Route, core_url: &str, api_key: &str, session_id: &str,
         },
         Route::Subscription => Credential::AgentLogin {
             account_dir: None,
-            usage: Some(UsageSink {
+            usage: (!api_key.is_empty()).then(|| UsageSink {
                 core_url,
                 token,
                 session_id: session_id.to_string(),

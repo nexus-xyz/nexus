@@ -252,6 +252,7 @@ pub mod tests {
                 "",
             ),
             ("api.github.com", "plain", "visible", Vec::new(), later, -1, ""),
+            ("plain.example.net", "plain_only", "visible", Vec::new(), later, -1, ""),
             (
                 "github.com",
                 "expired",
@@ -377,9 +378,18 @@ pub mod tests {
         std::fs::create_dir_all(&folder).expect("folder");
         let path = folder.join("Cookies");
         fixture(&path, &derive(b"test keyring password", 1));
-        let read = read(&path, &["api.github.com".into()], &mut || Err("No keyring.".into())).expect("read");
+        let read = read(&path, &["plain.example.net".into()], &mut || Err("No keyring.".into())).expect("read");
         assert_eq!(read.cookies.len(), 1);
         assert!(read.warning.is_none(), "no encrypted row, so the keyring is not asked");
+        // api.github.com also takes .github.com's domain cookie, as the browser sends it there.
+        let read = read_all(&path, &["api.github.com".into()]);
+        let mut names: Vec<&str> = read.cookies.iter().map(|cookie| cookie.name.as_str()).collect();
+        names.sort();
+        if cfg!(target_os = "macos") {
+            assert_eq!(names, ["plain"]);
+        } else {
+            assert_eq!(names, ["logged_in", "plain"]);
+        }
         let read = read_all(&path, &["github.com".into()]);
         assert_eq!(read.warning.as_deref(), Some("No keyring."));
         assert!(read.cookies.iter().all(|cookie| cookie.name != "user_session"));

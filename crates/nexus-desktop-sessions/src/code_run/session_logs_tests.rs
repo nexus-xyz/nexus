@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use nexus_protocol_client::transport::ServerSide;
+use nexus_protocol_client::transport::{ServerSide, pair_that_answers_pings};
 use nexus_workbench::core_test::{Facts, PlayedSession};
 use nexus_workbench::event::ThreadSummary;
 use nexus_workbench::{Config, Workbench};
@@ -15,12 +15,12 @@ use super::*;
 use crate::code::CodeStore;
 use crate::machines::tests::until;
 
-const SCOPE: &str = "gateway|session-logs";
+pub(crate) const SCOPE: &str = "gateway|session-logs";
 
 /// This app with its store in a folder and one running session.
 pub(crate) struct App {
     host: Arc<GpuiHost>,
-    api: Api,
+    pub(crate) api: Api,
     pub(crate) session: PlayedSession,
     store: CodeStore,
     pub(crate) reader: CodeReader,
@@ -111,7 +111,7 @@ impl App {
 
     /// The engine is one the test plays.
     pub(crate) fn is_served(&self) -> MemoryServer {
-        let (transport, connections) = pair();
+        let (transport, connections) = pair_that_answers_pings();
         let runtime = tokio::runtime::Handle::current();
         let connect = {
             let runtime = runtime.clone();

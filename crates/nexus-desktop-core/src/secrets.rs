@@ -27,6 +27,10 @@ fn service() -> String {
         .unwrap_or_else(|| SERVICE.to_string())
 }
 
+/// For the person, when the sealed file of an engine does not open.
+pub const BROKEN: &str =
+    "Nexus could not open its file of saved sign-ins and keys. Start a new file, then enter them again.";
+
 /// Where tokens live: the OS store, or memory (tests, and `NEXUS_DESKTOP_KEYCHAIN=memory` for measurements that must
 /// not touch the person's keychain).
 #[derive(Debug, Clone)]
@@ -42,6 +46,8 @@ pub enum Vault {
     /// Windows with the agent sandbox on: a sealed file that restricted processes cannot read
     /// (`crate::sealed_vault`).
     Sealed(std::sync::Arc<crate::sealed_vault::SealedVault>),
+    /// The same for a local engine that another app starts: a file of its own (`crate::engine_vault`).
+    Engine(std::sync::Arc<crate::engine_vault::EngineVault>),
     Memory(std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, String>>>),
 }
 
@@ -94,6 +100,11 @@ impl Vault {
         }
     }
 
+    /// On Linux: whether an agent that reaches the session bus could ask the Secret Service for these secrets.
+    pub fn in_linux_keyring(&self) -> bool {
+        cfg!(target_os = "linux") && matches!(self, Vault::Keyring(_) | Vault::Own(_) | Vault::Os)
+    }
+
     pub fn get(&self, gateway: &str) -> Option<String> {
         self.try_get(gateway).ok().flatten()
     }
@@ -105,6 +116,7 @@ impl Vault {
             Vault::File(path) => Ok(read_file(path)?.remove(gateway)),
             Vault::Keyring(keyring) => keyring.try_get(gateway),
             Vault::Sealed(sealed) => sealed.try_get(gateway),
+            Vault::Engine(engine) => engine.try_get(gateway),
             Vault::Os => match Entry::new(&service(), gateway).and_then(|entry| entry.get_password()) {
                 Ok(token) => Ok(Some(token)),
                 Err(Error::NoEntry) => Ok(None),
@@ -119,12 +131,60 @@ impl Vault {
         }
     }
 
+    /// [`Vault::try_get`] past what this process holds: another program can change the store while this one runs.
+    pub(crate) fn try_get_now(&self, account: &str) -> Result<Option<String>, String> {
+        match self {
+            Vault::Own(own) => own.read_now(account),
+            other => other.try_get(account),
+        }
+    }
+
+    /// Finishes the moves from the old store, before an agent starts in the sandbox.
+    pub fn clear_moved(&self) -> Result<(), String> {
+        match self {
+            Vault::Sealed(sealed) => sealed.clear_moved(),
+            Vault::Engine(engine) => engine.clear_moved(),
+            _ => Ok(()),
+        }
+    }
+
+    /// Whether the store is a sealed file that is there and does not open. Every read and save is an `Err` then.
+    pub fn is_broken(&self) -> bool {
+        match self {
+            Vault::Sealed(sealed) => sealed.is_broken(),
+            Vault::Engine(engine) => engine.is_broken(),
+            _ => false,
+        }
+    }
+
+    /// Sets a sealed file that never opens again aside, and starts a new one. It changes no other store, and no file that
+    /// opens. Only on the person's action.
+    pub fn start_fresh(&self) -> Result<(), String> {
+        match self {
+            Vault::Sealed(sealed) => sealed.start_fresh(),
+            Vault::Engine(engine) => engine.start_fresh(),
+            _ => Ok(()),
+        }
+    }
+
     /// Like [`Vault::get`], but on macOS never from an older Nexus install's items, so it never shows a keychain
     /// dialog. For a secret this app can make again at no cost, such as the notification device token.
     pub fn get_own(&self, account: &str) -> Option<String> {
         match self {
             Vault::Own(own) => own.peek(account),
             other => other.get(account),
+        }
+    }
+
+    /// [`Vault::get_own`] for a process that nobody watches: a store that would have to ask the person answers nothing.
+    pub fn get_unasked(&self, account: &str) -> Option<String> {
+        use crate::own_keychain::Store as _;
+        match self {
+            Vault::Os => crate::own_keychain::OsStore
+                .read_unasked(&service(), account)
+                .ok()
+                .flatten(),
+            other => other.get_own(account),
         }
     }
 
@@ -135,9 +195,13 @@ impl Vault {
             }),
             Vault::Keyring(keyring) => keyring.set(gateway, token),
             Vault::Sealed(sealed) => sealed.set(gateway, token),
-            Vault::Os => Entry::new(&service(), gateway)
-                .and_then(|entry| entry.set_password(token))
-                .map_err(|error| format!("The keychain did not save the sign-in: {error}")),
+            Vault::Engine(engine) => engine.set(gateway, token),
+            Vault::Os => crate::os_entries::save(&service(), gateway, token).map_err(|error| {
+                format!(
+                    "The keychain did not save the sign-in: {}",
+                    crate::os_entries::said(&error)
+                )
+            }),
             Vault::Own(own) => own
                 .write(gateway, token)
                 .map_err(|error| format!("The keychain did not save the sign-in: {error}")),
@@ -150,6 +214,37 @@ impl Vault {
         }
     }
 
+    /// [`Vault::set`] for a process that nobody watches: a store that would have to ask the person is an `Err`.
+    pub fn set_unasked(&self, account: &str, secret: &str) -> Result<(), String> {
+        self.unasked_do(account, || self.set(account, secret))
+    }
+
+    /// [`Vault::delete`] for a process that nobody watches: a store that would have to ask the person is an `Err`.
+    pub fn delete_unasked(&self, account: &str) -> Result<(), String> {
+        self.unasked_do(account, || self.delete(account))
+    }
+
+    #[cfg_attr(
+        not(target_os = "linux"),
+        expect(unused_variables, reason = "only Linux looks first")
+    )]
+    fn unasked_do(&self, account: &str, work: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+        #[cfg(target_os = "macos")]
+        let _quiet = security_framework::os::macos::keychain::SecKeychain::disable_user_interaction()
+            .map_err(|error| error.to_string())?;
+        // A locked keyring shows its dialog at a write, and says so at this read without one.
+        #[cfg(target_os = "linux")]
+        match self {
+            Vault::Keyring(keyring) => drop(keyring.store.read_unasked(&keyring.service, account)?),
+            Vault::Os => {
+                use crate::own_keychain::Store as _;
+                drop(crate::own_keychain::OsStore.read_unasked(&service(), account)?);
+            }
+            _ => {}
+        }
+        work()
+    }
+
     /// Delete the entry; one that is not there is fine.
     pub fn delete(&self, gateway: &str) -> Result<(), String> {
         match self {
@@ -158,10 +253,13 @@ impl Vault {
             }),
             Vault::Keyring(keyring) => keyring.delete(gateway),
             Vault::Sealed(sealed) => sealed.delete(gateway),
-            Vault::Os => match Entry::new(&service(), gateway).and_then(|entry| entry.delete_credential()) {
-                Ok(()) | Err(Error::NoEntry) => Ok(()),
-                Err(error) => Err(format!("The keychain did not delete the sign-in: {error}")),
-            },
+            Vault::Engine(engine) => engine.delete(gateway),
+            Vault::Os => crate::os_entries::delete(&service(), gateway).map_err(|error| {
+                format!(
+                    "The keychain did not delete the sign-in: {}",
+                    crate::os_entries::said(&error)
+                )
+            }),
             Vault::Own(own) => own
                 .delete(gateway)
                 .map_err(|error| format!("The keychain did not delete the sign-in: {error}")),
@@ -384,6 +482,11 @@ pub fn marker(token: &str) -> String {
     "nexus-desktop".hash(&mut hasher);
     token.hash(&mut hasher);
     format!("desktop:{:016x}", hasher.finish())
+}
+
+/// The fingerprint that the session engine knows a sign-in by, in its store too. Never the token.
+pub fn sign_in(token: &str) -> String {
+    nexus_workbench::session_choice::sign_in_identity(token)
 }
 
 #[cfg(test)]

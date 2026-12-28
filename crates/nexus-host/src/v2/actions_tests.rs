@@ -11,7 +11,7 @@ use super::watch_tests::{call, frame, made};
 use crate::server::Peer;
 
 /// The features of a host's hello to a client at `peer`.
-async fn joins(host: &mut Host, peer: Peer) -> Value {
+pub(super) async fn joins(host: &mut Host, peer: Peer) -> Value {
     host.peer = peer;
     host.connect().await;
     let client = json!({"name": "A script", "version": "1"});
@@ -21,7 +21,7 @@ async fn joins(host: &mut Host, peer: Peer) -> Value {
 }
 
 /// The app's own service on the person's computer, signed in, with the sessions `a` and `b`.
-async fn service() -> Host {
+pub(super) async fn service() -> Host {
     let mut host = made(&["a", "b"], json!({})).await;
     let server = Arc::get_mut(&mut host.server).expect("no client yet");
     server.local = server.tools_host.clone();

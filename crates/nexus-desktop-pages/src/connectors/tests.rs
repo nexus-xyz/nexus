@@ -20,7 +20,7 @@ fn catalog() -> Value {
             }
         },
         { "name": "notion", "description": "Pages.", "connects": ["user"], "form": null, "oauth": true, "usable": null },
-        { "name": "github", "description": "Its repositories.", "connects": [], "usable": false },
+        { "name": "github", "displayName":"GitHub", "description": "Its repositories.", "connects": [], "usable": false },
         { "name": "old-thing", "description": "Old.", "connects": ["user"], "offered": false },
         { "description": "no name, skipped" }
     ]})
@@ -128,6 +128,7 @@ fn groups_offered_tools_by_access_and_keeps_account_management() {
         level: "disabled".into(),
         teams: vec![],
         default: true,
+        version: None,
     }];
     let groups = group_cards(&connectors, &[], Some(&chosen), admin);
     let ids: Vec<Group> = groups.iter().map(|(group, _)| *group).collect();
@@ -142,7 +143,7 @@ fn groups_offered_tools_by_access_and_keeps_account_management() {
 #[test]
 fn gateway_managed_tools_are_visible_without_account_permissions() {
     let connectors = parse_connectors(&json!({ "connectors": [{
-        "name": "github", "offered": true, "usable": true, "connects": [],
+        "name": "github", "displayName":"GitHub", "offered": true, "usable": true, "connects": [],
         "operations": [
             { "name": "pulls", "summary": "List a repository's pull requests." },
             { "name": "issues" },
@@ -164,7 +165,7 @@ fn gateway_managed_tools_are_visible_without_account_permissions() {
 fn uncertain_access_never_looks_available() {
     for usable in [Value::Null, json!("true"), json!(1)] {
         let connectors = parse_connectors(&json!({ "connectors": [{
-            "name": "github", "offered": true, "usable": usable, "connects": []
+            "name": "github", "displayName":"GitHub", "offered": true, "usable": usable, "connects": []
         }] }));
         let groups = group_cards(&connectors, &[], None, Rights::default());
         assert_eq!(groups[0].0, Group::Unknown);
@@ -275,6 +276,7 @@ fn a_row_says_one_status_or_offers_connect() {
         level: level.into(),
         teams: vec![],
         default: false,
+        version: None,
     };
     let everyone = chosen("enabled_for_all");
     let for_all = card(&jira, &[], Some(&everyone), admin);
@@ -359,52 +361,38 @@ fn the_filter_matches_a_name_an_id_or_a_line() {
 }
 
 #[test]
-fn every_gateway_connector_has_a_logo_but_three() {
-    assert!(view::service_mark("google-drive").is_some());
-    // The Gateway's connectors, by their catalogue ids.
-    let ids = [
-        "airtable",
-        "asana",
-        "bitbucket",
-        "cloudflare",
-        "confluence",
-        "datadog",
-        "dropbox",
-        "figma",
-        "github",
-        "gitlab",
-        "gmail",
-        "google-calendar",
-        "google-drive",
-        "google-sheets",
-        "hubspot",
-        "intercom",
-        "jira",
-        "linear",
-        "notion",
-        "okta",
-        "pagerduty",
-        "postgres",
-        "quickbooks",
-        "sentry",
-        "shopify",
-        "slack",
-        "snowflake",
-        "stripe",
-        "zendesk",
-        "zoom",
-    ];
-    for id in ids {
-        assert!(
-            crate::assets::connector(&connector_name(id)).is_some(),
-            "{id} reads as {} and has no mark",
-            connector_name(id)
-        );
-    }
-    // simple-icons carries no mark for these: their rows keep a letter tile.
-    for id in ["salesforce", "teams", "outlook"] {
-        assert!(crate::assets::connector(&connector_name(id)).is_none(), "{id}");
-    }
+fn unknown_connector_uses_catalog_metadata() {
+    let rows = parse_connectors(
+        &json!({"connectors":[{"name":"weather-db","displayName":"SkyDB","purpose":"Read forecasts","category":"Weather","icon":{"path":"M0 0L1 1Z","hex":"123456"}}]}),
+    );
+    let groups = group_cards(&rows, &[], None, Rights::default());
+    let row = &groups[0].1[0];
+    assert_eq!(row.name, "SkyDB");
+    assert_eq!(row.line, "Read forecasts");
+    assert_eq!(row.connector.category.as_deref(), Some("Weather"));
+    assert_eq!(row.connector.presentation.icon, Some(("M0 0L1 1Z".into(), 0x123456)));
+    assert!(crate::assets::connector("weather-db").is_some());
+    assert!(!nexus_desktop_core::agent_cards::valid_icon_path("M0 0\"/>"));
+}
+
+#[test]
+fn catalog_fields_can_arrive_independently() {
+    use nexus_desktop_core::agent_cards::{connector_presentation, remember_connector};
+
+    let rows = parse_connectors(&json!({ "connectors": [{
+        "name": "github", "purpose": "Check pull request status", "category": "Code",
+        "icon": { "path": "M0 0L1 1Z", "hex": "181818" }
+    }] }));
+    assert_eq!(rows[0].presentation.purpose, "Check pull request status");
+    assert!(matches!(crate::assets::connector("github"), Some((_, None))));
+
+    remember_connector(&json!({ "name": "github", "displayName": "GitHub", "icon": null }));
+    let detail = connector_presentation("github").expect("catalog entry");
+    assert_eq!(detail.display_name, "GitHub");
+    assert_eq!(detail.purpose, "Check pull request status");
+    assert_eq!(detail.category, "Code");
+    assert!(detail.icon.is_none());
+    nexus_desktop_core::agent_cards::clear_connector_catalog();
 }
 
 #[test]
@@ -431,7 +419,7 @@ fn short_lines_names_and_refusals() {
 }
 
 #[test]
-fn a_persons_page_groups_by_what_they_do_next_and_never_shows_the_organizations_accounts() {
+fn a_persons_page_groups_by_what_they_do_next_and_shows_shared_accounts_as_connected() {
     let member = Rights {
         manage: false,
         own: true,
@@ -447,7 +435,7 @@ fn a_persons_page_groups_by_what_they_do_next_and_never_shows_the_organizations_
     let connections = parse_connections(&json!({ "connections": [
         { "connector": "linear", "scope": "user", "account": "mine", "status": "needs_reconnect" },
         { "connector": "jira", "scope": "org", "account": "acme" },
-        { "connector": "old-thing", "scope": "user", "account": "kept" }
+        { "connector": "old-thing", "scope": "org", "account": "kept" }
     ]}));
     let shelves = mine_shelves(&connectors, &connections, member);
     let named: Vec<(Shelf, Vec<&str>)> = shelves
@@ -457,21 +445,24 @@ fn a_persons_page_groups_by_what_they_do_next_and_never_shows_the_organizations_
     assert_eq!(
         named,
         vec![
-            (Shelf::Connected, vec!["Linear"]),
-            (Shelf::Ready, vec!["Jira", "Notion"]),
+            (Shelf::Connected, vec!["Linear", "Jira"]),
+            (Shelf::Ready, vec!["Notion"]),
             (Shelf::Unavailable, vec!["GitHub"]),
             (Shelf::Preview, vec!["Old Thing"]),
         ]
     );
-    // Jira's organization account is the organization's page's, not the person's.
-    let jira = &shelves[1].1[0];
-    assert!(jira.org.is_empty() && jira.mine.is_empty());
+    // Jira's account is the organization's: the tile says so, and the person can still connect their own.
+    let jira = &shelves[0].1[1];
+    assert!(jira.mine.is_empty());
+    assert_eq!(jira.org[0].account, "acme");
+    assert_eq!(owners_label(jira, "Acme"), "Shared by Acme");
+    assert_eq!(owners_label(&shelves[0].1[0], "Acme"), "Only you, in Acme");
     // A connector that accepts personal accounts does not prove the organization provides an account.
     let reader = Rights::default();
     for connector in &connectors[..2] {
         let shelves = mine_shelves(std::slice::from_ref(connector), &connections, reader);
         assert_eq!(shelves[0].0, Shelf::Restricted);
-        assert!(shelves[0].1[0].mine.is_empty());
+        assert!(shelves[0].1[0].mine.is_empty() && shelves[0].1[0].org.is_empty());
         assert!(!quick_connect(&shelves[0].1[0], reader));
     }
     let managed = parse_connectors(&json!({"connectors":[{"name":"internal", "usable":true,"connects":[]}]}));
@@ -506,6 +497,7 @@ fn each_answer_says_what_it_means() {
         level: level.into(),
         teams: vec![],
         default,
+        version: None,
     };
     assert_eq!(LEVELS.map(|(_, label)| label), ["Off", "Their own account", "Everyone"]);
     assert_eq!(

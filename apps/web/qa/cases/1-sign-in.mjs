@@ -21,9 +21,10 @@ async function signedOutElsewhere(t, how) {
 
 export default {
   async "signed in"(t) {
+    t.gateway.notices = [];
     const app = await t.open("/acme");
-    const text = await app.text();
-    t.check(text.chats.length === 4, `4 chats listed, got ${text.chats.length}`);
+    const text = await app.until((now) => now.chats.length === 5);
+    t.check(text.chats[0] === "Inbox" && text.chats.length === 5, `the Inbox and 4 chats listed, got ${text.chats}`);
     t.check(app.url === "/acme", `address /acme, got ${app.url}`);
     t.check((await app.page.title()).includes("Nexus"), `title ${await app.page.title()}`);
     const errors = app.console.filter((line) => !line.startsWith("warning"));

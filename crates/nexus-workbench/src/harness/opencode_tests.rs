@@ -86,15 +86,25 @@ fn each_modes_serialized_rules_put_specific_allows_after_the_server_wildcards() 
                 .collect();
             assert_eq!(actual, expected);
         };
-        for (mode, agent, edit, rest, effect) in [
-            (PermissionMode::Default, "build", "ask", "ask", "ask"),
-            (PermissionMode::AcceptEdits, "build", "allow", "ask", "ask"),
-            (PermissionMode::Plan, "plan", "ask", "ask", "deny"),
-            (PermissionMode::BypassPermissions, "build", "allow", "allow", "allow"),
+        for (mode, agent, edit, rest, outside, effect) in [
+            (PermissionMode::Default, "build", "ask", "ask", "ask", "ask"),
+            (PermissionMode::AcceptEdits, "build", "allow", "ask", "ask", "ask"),
+            (PermissionMode::Auto, "build", "allow", "allow", "ask", "ask"),
+            (PermissionMode::Plan, "plan", "ask", "ask", "ask", "deny"),
+            (
+                PermissionMode::BypassPermissions,
+                "build",
+                "allow",
+                "allow",
+                "allow",
+                "allow",
+            ),
         ] {
-            for allow_reads in [false, true] {
+            for setting in [false, true] {
+                // Auto allows the read-only Nexus tools without the Settings option.
+                let allow_reads = setting || mode == PermissionMode::Auto;
                 let mut env = HashMap::new();
-                with_mode(&mut env, mode, &mcp, allow_reads);
+                with_mode(&mut env, mode, &mcp, setting);
                 let config = config(&env);
                 assert_eq!(config["default_agent"], agent);
                 check_rules(
@@ -104,7 +114,7 @@ fn each_modes_serialized_rules_put_specific_allows_after_the_server_wildcards() 
                         ("edit", edit),
                         ("bash", if terminal { "deny" } else { rest }),
                         ("webfetch", rest),
-                        ("external_directory", rest),
+                        ("external_directory", outside),
                     ],
                     allow_reads,
                 );

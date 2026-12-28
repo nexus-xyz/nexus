@@ -16,6 +16,43 @@ mod macos;
 use std::path::{Path, PathBuf};
 
 use nexus_desktop_updates::cef::Files;
+use nexus_desktop_updates::http::System;
+
+/// This computer's system as the feed's `next` names the oldest one (`http::System`). It may run a system command.
+pub fn system() -> System {
+    if cfg!(target_os = "linux") {
+        return System {
+            name: "glibc",
+            version: glibc(),
+        };
+    }
+    System {
+        name: if cfg!(windows) { "Windows" } else { "macOS" },
+        version: nexus_desktop_core::crash::read_os_version(),
+    }
+}
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn glibc() -> Option<String> {
+    // SAFETY: glibc returns its own version, a constant NUL-terminated string.
+    let version = unsafe { std::ffi::CStr::from_ptr(libc::gnu_get_libc_version()) };
+    version.to_str().ok().map(str::to_string)
+}
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+fn glibc() -> Option<String> {
+    None
+}
+
+/// Whether this copy is our Linux package as a system package or an AppImage holds it: CEF beside the binary, without
+/// `install.sh` (packaging/linux/README.md). It does not update itself.
+pub fn system_package(exe: &Path) -> bool {
+    cfg!(target_os = "linux")
+        && exe
+            .parent()
+            .is_some_and(|dir| dir.join("libcef.so").is_file() && !dir.join("install.sh").exists())
+        && !exe.components().any(|part| part.as_os_str() == "target")
+}
 
 /// What starts the app again once this copy quits.
 #[derive(Debug, PartialEq, Eq)]
@@ -224,6 +261,32 @@ fn unpack(staging: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
         return Err("The update has no app in it.".into());
     }
     Ok(folder)
+}
+
+#[cfg(test)]
+mod system_tests {
+    use super::*;
+
+    /// Read from the computer that runs the test: a version that the guard cannot use would keep everybody there from
+    /// the app after this one.
+    #[test]
+    fn this_computers_system_is_read_as_the_feed_names_one() {
+        let system = system();
+        let (name, oldest) = if cfg!(windows) {
+            ("Windows", "10.0")
+        } else if cfg!(target_os = "macos") {
+            ("macOS", "11.0")
+        } else {
+            ("glibc", "2.17")
+        };
+        assert_eq!(system.name, name);
+        let version = system.version.expect("the system's version");
+        assert!(nexus_desktop_updates::manifest::opens_on(oldest, &version), "{version}");
+        assert!(
+            !nexus_desktop_updates::manifest::opens_on("99.0", &version),
+            "{version}"
+        );
+    }
 }
 
 #[cfg(test)]

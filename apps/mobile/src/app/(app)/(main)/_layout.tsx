@@ -2,6 +2,7 @@ import { Stack, router, useRoute } from "expo-router";
 import { Platform, Pressable, StyleSheet, useColorScheme } from "react-native";
 import { useReducedMotion } from "react-native-reanimated";
 import { ToastProvider } from "@/toast";
+import { BOTS } from "@/bots-flag";
 import { haptic } from "@/haptics";
 import { Icon } from "@/icon";
 import { isSettingsSheet } from "@/settings-sheet";
@@ -126,6 +127,9 @@ export default function MainLayout() {
         <Stack.Screen name="recover-device" options={{ title: "Recover device access" }} />
         <Stack.Screen name="audit" options={{ title: "Audit log" }} />
         <Stack.Screen name="teams" options={{ title: "Teams" }} />
+        {/* A build without bots leaves their files out (`scripts/route-blocklist.js`), so it names no screen for them. */}
+        {BOTS ? <Stack.Screen name="bots" options={{ title: "Bots" }} /> : null}
+        {BOTS ? <Stack.Screen name="bot-overview/[id]" options={{ title: "" }} /> : null}
         <Stack.Screen name="team/[slug]" options={{ title: "" }} />
         <Stack.Screen name="analytics" options={{ title: "Analytics" }} />
         <Stack.Screen name="gateway" options={{ title: "Nexus Gateway" }} />

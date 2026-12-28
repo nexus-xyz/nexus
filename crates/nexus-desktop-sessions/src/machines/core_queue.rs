@@ -36,6 +36,8 @@ struct Waiting {
     turn: String,
     seq: i64,
     text: String,
+    /// It waits for the person, not for the turn that runs.
+    held: bool,
 }
 
 /// What waits on Gateway in one session.
@@ -75,6 +77,7 @@ impl CoreQueue {
                 turn: one.turn,
                 seq,
                 text: one.text,
+                held: one.held,
             });
         }
         left
@@ -91,8 +94,10 @@ impl CoreQueue {
         self.told
     }
 
-    pub(super) fn shown(&self) -> Vec<(i64, String)> {
-        self.waiting.iter().map(|one| (one.seq, one.text.clone())).collect()
+    /// Each message that waits, and whether it waits for the person.
+    pub(super) fn shown(&self) -> Vec<(i64, String, bool)> {
+        let shown = |one: &Waiting| (one.seq, one.text.clone(), one.held);
+        self.waiting.iter().map(shown).collect()
     }
 
     fn at(&self, seq: i64) -> Option<usize> {
@@ -129,8 +134,11 @@ impl CoreQueue {
 }
 
 /// Adds what waits on Gateway to a session's transcript, behind what waits on its machine.
-pub(super) fn show(transcript: &mut Transcript, waiting: Vec<(i64, String)>) {
-    for (seq, text) in waiting {
+pub(super) fn show(transcript: &mut Transcript, waiting: Vec<(i64, String, bool)>) {
+    for (seq, text, held) in waiting {
+        if held {
+            transcript.queue.hold(seq);
+        }
         transcript.blocks.push(Block::Queued { seq, text });
         transcript.starts.push(seq);
     }

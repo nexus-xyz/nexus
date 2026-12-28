@@ -1,0 +1,38 @@
+# Runs the full checks on a draft pull request when it gets the `full-ci` label.
+#
+# crates, cli, desktop and web do not start on a label themselves. GitHub reads the required checks from a workflow's
+# newest run on the commit only, so a run that a label starts and that skips its jobs hides the green run before it, and
+# the pull request cannot enter the merge queue. This workflow has no required check, so its own runs hide nothing.
+#
+# It calls the four instead of re-running them. The person who sets the label then starts the run, so it gets the same
+# machines as their push. Our machines refuse a run that a workflow's token started. The checks are named
+# `full-ci / crates` and so on. Each call cancels the lint run of the same workflow, and a later push cancels the call.
+name: full-ci
+
+on:
+  pull_request:
+    types: [labeled]
+
+permissions: {}
+
+jobs:
+  crates:
+    name: full-ci
+    if: ${{ github.event.label.name == 'full-ci' && github.event.pull_request.draft }}
+    permissions: { contents: read, actions: read, pull-requests: read }
+    uses: ./.github/workflows/crates.yml
+  cli:
+    name: full-ci
+    if: ${{ github.event.label.name == 'full-ci' && github.event.pull_request.draft }}
+    permissions: { contents: read, actions: read, pull-requests: read }
+    uses: ./.github/workflows/cli.yml
+  desktop:
+    name: full-ci
+    if: ${{ github.event.label.name == 'full-ci' && github.event.pull_request.draft }}
+    permissions: { contents: read, actions: read, pull-requests: read }
+    uses: ./.github/workflows/desktop.yml
+  web:
+    name: full-ci
+    if: ${{ github.event.label.name == 'full-ci' && github.event.pull_request.draft }}
+    permissions: { contents: read, actions: read, pull-requests: read }
+    uses: ./.github/workflows/web.yml

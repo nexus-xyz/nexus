@@ -416,6 +416,7 @@ impl Conversation {
             turn: None,
             team: None,
             web_search: self.web_search.filter(|_| settings),
+            delivery: None,
             idempotency_key: key.clone(),
         };
         let answer = change::<SendSessionMessage>(client, args);
@@ -528,10 +529,12 @@ impl Conversation {
         .detach();
     }
 
-    /// Lets the held messages go, in order: the first one now, when nothing is being answered.
+    /// The first message that no person holds goes now, and the others follow it.
     pub fn resume_waiting(&mut self, cx: &mut Context<Self>) {
-        for message in self.waiting().iter().filter(|message| message.held) {
-            self.change_waiting(&message.key, QueueChange::Hold { held: false }, cx);
+        let waiting = self.waiting();
+        let resumes = waiting.iter().map(|message| message.resumes);
+        if let Some(at) = nexus_view_models::waiting::resume(resumes, self.is_stoppable(cx), false) {
+            self.change_waiting(&waiting[at].key, QueueChange::SendNow, cx);
         }
     }
 

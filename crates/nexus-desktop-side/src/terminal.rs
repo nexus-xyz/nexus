@@ -841,7 +841,7 @@ impl Terminal {
                         menu.child(
                             row(
                                 "terminal-add-to-chat",
-                                "Add to Chat",
+                                "Add to session",
                                 shortcut_label::label(shortcut_label::ADD_IDE_SELECTION),
                                 true,
                             )

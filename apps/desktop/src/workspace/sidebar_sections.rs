@@ -634,7 +634,6 @@ impl Workspace {
                 .map(|(((session, depth), (top, last)), family)| {
                     let row =
                         self.render_session_row_at(sb, session, *depth, *family, None, now_ms, palette, window, cx);
-                    let row = super::sidebar::rail_work::with_project_letter(self, row, session, *depth, palette);
                     let open = super::sidebar_filter::Open::Code(session.id.clone());
                     let row = self.filter_cursor_mark(sb, row, &open, palette);
                     // A section's row is a drop target as a project's is (`session_drop.rs`): it takes any session.
@@ -929,14 +928,14 @@ impl Workspace {
                         .absolute()
                         .top_0()
                         .bottom_0()
-                        .right(px(4.))
+                        .right(px(5.))
                         .w(px(ACTIONS))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
                 )
             })
             // The new design marks a section with a list, beside the projects' folders.
             .when(crate::paths::new_design(), |head| {
-                head.child(super::glyph(Lucide::List, palette.icon))
+                head.child(crate::ui::buttons::icon_slot(super::glyph(Lucide::List, palette.icon)))
             })
             .child(name)
             .when_some(hidden_state, |head, state| {

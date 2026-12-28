@@ -888,61 +888,19 @@ impl Gateway {
         });
     }
 
-    /// Read all: mark read every unread notification, those on screen (`known`) and those on pages not yet loaded.
-    /// Gateway has no bulk mark, so each is one `POST /v1/notifications/{id}/read`, a few at a time.
+    /// Read all: mark read every unread notification, those on screen (`known`) and those on pages not yet loaded
+    /// (`nexus_client::notifications::mark_all_read`).
     pub fn read_all_notifications(&self, known: Vec<String>) {
-        /// The unread pages read for ids: 50 a page, so up to 1,000 notifications.
-        const MAX_PAGES: usize = 20;
-        /// The marks in flight at once.
-        const PARALLEL: usize = 8;
         let gateway = self.clone();
         let mut write = self.begin_write(nexus_client::notifications::INBOX);
         let client = write.client();
         self.inner.runtime.spawn_boxed(async move {
-            use futures::StreamExt;
-            let mut results = Vec::new();
-            let mut ids = known;
-            let mut cursor: Option<String> = None;
-            for _ in 0..MAX_PAGES {
-                let path = match &cursor {
-                    Some(cursor) => nexus_client::notifications::unread_after(cursor),
-                    None => nexus_client::notifications::UNREAD.to_string(),
-                };
-                match client.get(&path).await {
-                    Ok(value) => {
-                        let page = crate::inbox::Page::from_json(&value);
-                        ids.extend(page.items.into_iter().filter(|item| !item.read).map(|item| item.id));
-                        cursor = page.next_cursor;
-                    }
-                    Err(error) => {
-                        results.push(Err(error.to_string()));
-                        break;
-                    }
-                }
-                if cursor.is_none() {
-                    break;
-                }
-            }
-            let mut seen = std::collections::HashSet::new();
-            ids.retain(|id| seen.insert(id.clone()));
-            let marks = futures::stream::iter(ids)
-                .map(|id| {
-                    let client = client.clone();
-                    async move {
-                        let path = nexus_client::notifications::mark(&id, crate::inbox::Mark::Read.path());
-                        client
-                            .post(&path, json!({}))
-                            .await
-                            .map_err(|error| error.to_string())
-                            .and_then(|item| {
-                                crate::inbox::Item::from_json(&item).ok_or_else(|| "Gateway sent no item.".into())
-                            })
-                    }
-                })
-                .buffer_unordered(PARALLEL)
-                .collect::<Vec<_>>()
-                .await;
-            results.extend(marks);
+            let marks = nexus_client::notifications::mark_all_read(&client, known).await;
+            let results = marks.into_iter().map(|item| {
+                item.map_err(|error| error.to_string())
+                    .and_then(|item| crate::inbox::Item::from_json(&item).ok_or_else(|| "Gateway sent no item.".into()))
+            });
+            let results = results.collect();
             write.finish();
             let (epoch, expected) = write.scope();
             gateway.send_read(epoch, expected, Event::NotificationsRead(results));
@@ -1169,7 +1127,7 @@ impl Gateway {
     /// The start-readiness spend check has its own deadline, below the client's general request timeout.
     pub fn start_budget_snapshot(&self) -> impl std::future::Future<Output = Result<Value, String>> + 'static {
         let client = self.client();
-        let task = self.inner.runtime.spawn_boxed(async move {
+        let check = async move {
             tokio::time::timeout(
                 std::time::Duration::from_secs(25),
                 client.get(nexus_client::spend::SPEND),
@@ -1177,8 +1135,14 @@ impl Gateway {
             .await
             .map_err(|_| "The budget check timed out.".to_string())?
             .map_err(|error| error.to_string())
-        });
-        async move { task.await.map_err(|error| error.to_string())? }
+        };
+        let task = (!self.offline()).then(|| self.inner.runtime.spawn_boxed(check));
+        async move {
+            let Some(task) = task else {
+                return std::future::pending().await;
+            };
+            task.await.map_err(|error| error.to_string())?
+        }
     }
 
     /// Always fresh. Presence must not read an online snapshot from a warm cache.
@@ -1189,7 +1153,7 @@ impl Gateway {
         body: Option<Value>,
     ) -> impl std::future::Future<Output = nexus_client::Result<Value>> + 'static {
         let client = self.client();
-        let task = self.inner.runtime.spawn_boxed(async move {
+        let call = async move {
             let body = body.unwrap_or_else(|| json!({}));
             match verb {
                 Verb::Get => client.get(&path).await,
@@ -1198,8 +1162,12 @@ impl Gateway {
                 Verb::Patch => client.patch(&path, body).await,
                 Verb::Delete => client.delete(&path).await,
             }
-        });
+        };
+        let task = (!self.offline()).then(|| self.inner.runtime.spawn_boxed(call));
         async move {
+            let Some(task) = task else {
+                return std::future::pending().await;
+            };
             task.await
                 .map_err(|error| nexus_client::Error::from(nexus_client::error::Transport::Other(error.to_string())))?
         }
@@ -1622,6 +1590,15 @@ impl Gateway {
     /// A fingerprint of the signed-in credential (`nexus_desktop_core::secrets::marker`): tells two sign-ins apart,
     /// reveals nothing usable. `None` while signed out or when a pinned execution side was revoked.
     pub fn marker(&self) -> Option<String> {
+        self.of_the_key(nexus_desktop_core::secrets::marker)
+    }
+
+    /// The fingerprint that the session engine knows the credential by, as [`Self::marker`].
+    pub fn signed_in_as(&self) -> Option<String> {
+        self.of_the_key(nexus_desktop_core::secrets::sign_in)
+    }
+
+    fn of_the_key(&self, fingerprint: impl FnOnce(&str) -> String) -> Option<String> {
         let client = self.inner.client.lock().expect("client lock");
         if self
             .side
@@ -1630,11 +1607,7 @@ impl Gateway {
         {
             return None;
         }
-        client
-            .options()
-            .api_key
-            .as_deref()
-            .map(nexus_desktop_core::secrets::marker)
+        client.options().api_key.as_deref().map(fingerprint)
     }
 
     fn frozen_session_artifacts(&self) -> FrozenSessionArtifacts {
@@ -1969,7 +1942,7 @@ impl Gateway {
             }
             self.set_token(Some(token.clone()));
         }
-        crate::keychain::save_token(&self.inner.url, &token);
+        crate::keychain::save_new_sign_in(&self.inner.url, &token);
         crate::paths::set_sign_in_minted(&self.inner.url, true);
         self.allow_future_restore();
         // "Enable Remote control on this computer?" asks for a recent sign-in.
@@ -2096,7 +2069,7 @@ impl Gateway {
             match me {
                 Ok(_) => {
                     let _write = gateway.inner.credential_writes.lock().await;
-                    crate::keychain::save_token(&gateway.inner.url, &key);
+                    crate::keychain::save_new_sign_in(&gateway.inner.url, &key);
                     // The person's own key: sign-out forgets it here and never revokes it.
                     crate::paths::set_sign_in_minted(&gateway.inner.url, false);
                     gateway.allow_future_restore();

@@ -45,6 +45,7 @@ mod empty;
 mod entries;
 mod files_detach;
 mod fix_terminal;
+mod focus_reading;
 mod ide_project;
 pub(super) mod ide_selection;
 mod ide_terminal;
@@ -235,6 +236,7 @@ pub(crate) struct RetainedPrivateTerminals {
     parked_browsers: Vec<ParkedBrowser>,
     browser_source: Option<crate::side::browser::agent::LocalOrigin>,
     browser_authority: Option<crate::backend::ExecutionAuthority>,
+    browser_sign_in: Option<String>,
     home_browser: String,
     sets: HashMap<PathBuf, RetainedTerminalSet>,
     terminal_factory: TerminalSetFactory,
@@ -310,7 +312,10 @@ impl RetainedPrivateTerminals {
             return false;
         }
         match crate::code::CodeStore::open_in(&origin.data, origin.scope.clone()) {
-            Ok(Some(code)) => code.summary(&key.session).map_or(true, |summary| summary.is_some()),
+            Ok(Some(code)) => code
+                .seen_by(self.browser_sign_in.clone())
+                .summary(&key.session)
+                .map_or(true, |summary| summary.is_some()),
             _ => true,
         }
     }
@@ -345,6 +350,8 @@ pub(super) struct SidePane {
     pub layout: nexus_desktop_core::pane_layout::Visibility,
     /// The Workbench takes the whole content area: no session, no composer. Not remembered.
     pub maximized: bool,
+    /// Focus reading on a PDF in Files, with the layout it found (`focus_reading.rs`). Not remembered.
+    focus_reading: Option<focus_reading::FocusReading>,
     pub(super) ide_beta: bool,
     ide: Option<BeforeIde>,
     /// The bottom panel holds the folder's terminals (`NEXUS_DESKTOP_BOTTOM_PANEL=on`). Off, they are the Workbench's
@@ -513,6 +520,7 @@ impl SidePane {
             session_tool: Tool::Changes,
             layout: Default::default(),
             maximized: false,
+            focus_reading: None,
             ide_beta: crate::services::config::ide_beta_enabled(),
             ide: None,
             bottom_beta: crate::services::config::bottom_panel_enabled(),
@@ -838,6 +846,7 @@ impl Workspace {
             parked_browsers,
             browser_source,
             browser_authority: self.gateway_account_authority.clone(),
+            browser_sign_in: self.gateway.signed_in_as(),
             home_browser,
             sets,
             terminal_factory: self.side.terminal_factory,
@@ -1270,12 +1279,6 @@ impl Workspace {
                     }
                     BrowserEvent::Activity(tab) => this.native_browser_activity(&session, tab, cx),
                     BrowserEvent::Permission => cx.notify(),
-                    // An approved purchase's receipt goes in the session's log (`browser/agent/checkout.rs`).
-                    BrowserEvent::Receipt(receipt) => {
-                        if let Some(runs) = this.runs(&session) {
-                            runs.receipt(session.clone(), receipt.clone());
-                        }
-                    }
                 }
             },
         );
@@ -1683,7 +1686,8 @@ impl Workspace {
             _ => None,
         };
         // A server's session commits there; this computer's need this build to run the sessions.
-        let can_commit = thread.as_deref().is_some_and(|thread| self.runs(thread).is_some());
+        let runs = thread.as_deref().and_then(|thread| self.runs(thread));
+        let can_commit = runs.is_some();
         // The place reads the store and the folder's git files: only for a tool made now, never on every frame. Where it
         // is (here or a server) was settled with the scope (`self.side.server`).
         if self.side.open && self.side.changes.is_none() {
@@ -1697,6 +1701,7 @@ impl Workspace {
             let reason = self.account_control_reason();
             changes.update(cx, |changes, cx| {
                 changes.set_can_commit(can_commit, cx);
+                changes.set_picks_files(runs.is_some_and(|runs| runs.picks_files()), cx);
                 changes.set_write_refusal(reason, cx);
             });
         }
@@ -1819,16 +1824,16 @@ impl Workspace {
         };
         match event {
             ChangesEvent::Fix(key, fix) => self.run_setup_fix(key.clone(), fix.clone(), window, cx),
-            ChangesEvent::Commit { message, repo } => {
+            ChangesEvent::Commit { message, repo, files } => {
                 let Some((thread, runs)) = thread.and_then(|thread| Some((thread.clone(), self.runs(&thread)?))) else {
                     return;
                 };
-                let answer = runs.commit(thread, repo.clone(), message.clone());
+                let answer = runs.commit(thread, repo.clone(), message.clone(), files.clone());
                 changes.update(cx, |changes, cx| changes.committed(answer, window, cx));
             }
-            ChangesEvent::WriteIt { repo } => {
-                let work = thread
-                    .and_then(|thread| self.write_draft(&thread, repo.clone(), nexus_workbench::draft::Kind::Commit));
+            ChangesEvent::WriteIt { repo, files } => {
+                let kind = nexus_workbench::draft::Kind::Commit;
+                let work = thread.and_then(|thread| self.write_draft(&thread, repo.clone(), kind, files.clone()));
                 changes.update(cx, |changes, cx| changes.drafted(work, window, cx));
             }
             ChangesEvent::Comment(comment) => {
@@ -2019,6 +2024,10 @@ impl Workspace {
         }
         if self.side.server.is_some() {
             return self.ensure_server_terminal(window, cx);
+        }
+        // A cloud session not made yet: its project's shell would run on this computer, not on the machine.
+        if super::cloud_unmade::open(self) {
+            return None;
         }
         Some(self.ensure_local_terminal(window, cx))
     }
@@ -2369,8 +2378,8 @@ impl Workspace {
             return false;
         }
         if self.ide_active() {
-            let asleep = super::cloud_asleep::NO_SHELL;
-            self.show_notice(crate::i18n::tr(asleep), None, nexus_desktop_core::notice::NOTICE, cx);
+            let asleep = super::cloud_asleep::no_shell(self);
+            self.show_notice(asleep, None, nexus_desktop_core::notice::NOTICE, cx);
         } else {
             self.manual_workbench();
             self.side.open = true;
@@ -2402,6 +2411,13 @@ impl Workspace {
         self.side.server.as_deref()
     }
 
+    /// A cloud session not made yet has no shell: its Commands tab says why ([`super::cloud_unmade`]).
+    fn show_cloud_unmade_note(&mut self, cx: &mut Context<Self>) {
+        self.side.open = true;
+        self.side.tool = Tool::Terminal;
+        cx.notify();
+    }
+
     /// Run `command` in a new terminal of the folder's set, named `name` or after the command, shown and focused: Run on
     /// a shell block (`code_block.rs`) and a project command, as the Nexus app's `runInTerminal`. The first terminal of
     /// a folder runs it itself.
@@ -2430,6 +2446,10 @@ impl Workspace {
         if self.route_commands_action(window, cx, move |commands, cx| {
             commands.run(detached_command, detached_name, cx)
         }) {
+            return;
+        }
+        if super::cloud_unmade::open(self) {
+            self.show_cloud_unmade_note(cx);
             return;
         }
         if self.side.bottom_beta && !self.side.shows_commands() {
@@ -2673,6 +2693,122 @@ impl Workspace {
         self.toggle_maximize_side(window, cx);
     }
 
+    /// ⌥⌘F (Ctrl+Alt+F), the PDF's View menu or its Exit button: focus reading on, or off.
+    pub(super) fn on_toggle_focus_reading(
+        &mut self,
+        _: &crate::side::file_view::ToggleFocusReading,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.side.focus_reading.is_some() {
+            self.leave_focus_reading(cx);
+        } else {
+            self.enter_focus_reading(window, cx);
+        }
+    }
+
+    /// Whether focus reading is offered: a PDF shown in the Workbench's own Files, not the IDE's editor.
+    fn focus_reading_offered(&self, cx: &App) -> bool {
+        self.side.open
+            && self.side.tool == Tool::Files
+            && !self.side.side_chat_visible
+            && !self.workbench_hidden()
+            && !self.ide_active()
+            && self
+                .side
+                .files
+                .as_ref()
+                .is_some_and(|files| files.read(cx).shows_pdf(cx))
+    }
+
+    pub(super) fn focus_reading(&self) -> bool {
+        self.side.focus_reading.is_some()
+    }
+
+    /// Whether Escape belongs to the PDF shown in the Workbench's Files: its find bar, a menu, a link preview or its
+    /// contents' filter has something to close or clear.
+    pub(super) fn pdf_takes_escape(&self, window: &Window, cx: &App) -> bool {
+        self.side.open
+            && self.side.tool == Tool::Files
+            && self
+                .side
+                .files
+                .as_ref()
+                .is_some_and(|files| files.read(cx).pdf_takes_escape(window, cx))
+    }
+
+    fn focus_layout(&self) -> focus_reading::Layout {
+        focus_reading::Layout {
+            sidebar_open: self.sidebar.open,
+            maximized: self.side.maximized,
+        }
+    }
+
+    /// Lay the window out as `layout`. The sidebar slides as ⌘B slides it, the Workbench as Expand grows it, and
+    /// neither is saved: focus reading never changes what the next launch opens.
+    fn set_focus_layout(&mut self, layout: focus_reading::Layout) {
+        if self.sidebar.open != layout.sidebar_open {
+            self.sidebar.open = layout.sidebar_open;
+            self.sidebar.toggles += 1;
+        }
+        self.side.maximized = layout.maximized;
+    }
+
+    fn enter_focus_reading(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.side.focus_reading.is_some() || !self.focus_reading_offered(cx) {
+            return;
+        }
+        let mut layout = self.focus_layout();
+        self.side.focus_reading = Some(focus_reading::FocusReading::enter(&mut layout));
+        self.set_focus_layout(layout);
+        self.side.plus_menu = false;
+        if let Some(files) = &self.side.files {
+            files.update(cx, |files, cx| {
+                files.set_pdf_focus(crate::side::file_view::PdfFocus::On, cx);
+                // The page takes the keys, so Escape leaves at once.
+                files.focus_pdf(window, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    /// Focus reading off: the sidebar and the Workbench as it found them, and the tabs and header back.
+    pub(super) fn leave_focus_reading(&mut self, cx: &mut Context<Self>) {
+        let Some(focus) = self.side.focus_reading.take() else {
+            return;
+        };
+        let mut layout = self.focus_layout();
+        focus.leave(&mut layout);
+        self.set_focus_layout(layout);
+        self.offer_focus_reading(cx);
+        cx.notify();
+    }
+
+    /// On every frame: focus reading ends with the PDF (another file, the tree, another tool, the Workbench hidden) or
+    /// once the sidebar or the Workbench's size changes under it, and the Files tool learns whether to offer it.
+    pub(super) fn keep_focus_reading(&mut self, cx: &mut Context<Self>) {
+        if self.side.focus_reading.is_some()
+            && !(self.focus_reading_offered(cx) && focus_reading::FocusReading::holds(self.focus_layout()))
+        {
+            self.leave_focus_reading(cx);
+        }
+        self.offer_focus_reading(cx);
+    }
+
+    fn offer_focus_reading(&self, cx: &mut Context<Self>) {
+        use crate::side::file_view::PdfFocus;
+        let focus = if !self.focus_reading_offered(cx) {
+            PdfFocus::Unavailable
+        } else if self.side.focus_reading.is_some() {
+            PdfFocus::On
+        } else {
+            PdfFocus::Off
+        };
+        if let Some(files) = &self.side.files {
+            files.update(cx, |files, cx| files.set_pdf_focus(focus, cx));
+        }
+    }
+
     /// Ctrl+Alt+1 to 6: the Workbench's tool, on a screen that has a Workbench.
     fn pick_tool_key(&mut self, tool: Tool, window: &mut Window, cx: &mut Context<Self>) {
         if self.workbench_hidden() {
@@ -2868,6 +3004,7 @@ impl Workspace {
         } else {
             self.side_width(window).min(full)
         };
+        let covers = drawer_layout && width >= full;
         let side_chat = self.side.side_chat_visible.then(|| self.open_side_chat()).flatten();
         let in_side_chat = side_chat.is_some() || self.side.side_chat_visible && self.waiting_side_chat().is_some();
         let tools = if self.side.home.home {
@@ -2951,6 +3088,7 @@ impl Workspace {
         } else {
             0.
         };
+        let end = if in_title { crate::ui::window_head::TRAIL } else { 6. };
         // The page's header has its own Full view, the same state as maximizing on Artifacts: one control, not two.
         let maximize = !empty
             && match self.side.tool {
@@ -2987,17 +3125,19 @@ impl Workspace {
             + buttons as f32 * 32.
             + follow_width
             + window_controls
-            + 10.
+            + 4.
+            + end
             + 16.
             > pane_width;
-        // The first tab's icon sits 12px in (`side::INSET`), as the tools' content below it.
+        // The first tab's icon sits 12px in (`side::INSET`), as the tools' content below it. In the title bar the close
+        // button takes the place of the one that opened the Workbench.
         let header = h_flex()
             .flex_none()
             .w_full()
             .when(in_title, |header| header.h_full())
             .when(!in_title, |header| header.h(px(36.)))
             .pl(px(crate::side::INSET - 8.))
-            .pr(px(6.))
+            .pr(px(end))
             .gap(px(6.))
             // A narrow pane scrolls its tabs rather than push the buttons on the right out of it.
             .child(
@@ -3079,6 +3219,7 @@ impl Workspace {
                 Tool::Changes => self.side.changes.clone().map(|view| view.into_any_element()),
                 Tool::Files => Some(self.render_files_body(palette, cx)),
                 // A server's session shows its Commands when its host shares them, else its own shell or a note.
+                Tool::Terminal if super::cloud_unmade::open(self) => super::cloud_unmade::tab(self, palette),
                 Tool::Terminal if self.side.has_commands() => Some(self.render_commands_body(palette, cx)),
                 Tool::Terminal if self.side.server.is_some() && self.side.terminal().is_none() => {
                     Some(crate::side::note(crate::side::server::NO_TERMINAL, palette).into_any_element())
@@ -3124,7 +3265,10 @@ impl Workspace {
             body
         };
         let head = connection_header.unwrap_or_else(|| header.into_any_element());
-        let (pane_head, title_head) = if in_title {
+        // Focus reading leaves the PDF alone: no tabs, no head.
+        let (pane_head, title_head) = if self.focus_reading() {
+            (None, None)
+        } else if in_title {
             (None, Some(head))
         } else {
             (Some(head), None)
@@ -3214,8 +3358,22 @@ impl Workspace {
                     .capture_key_down(cx.listener(|this, _, _, _| this.manual_workbench()))
                     .child(self.side_body_switch(connection_body.unwrap_or(body), in_side_chat, frame.moving)),
             )
-            // One hairline on its left edge, except where it fills the whole area at rest.
-            .when(!settled_full, |pane| pane.child(super::hairline(palette).left_0()))
+            // One hairline on its left edge, except where it fills the whole area. A drawer starts under the window's head,
+            // so where it lies over part of the session its top edge has one too: the left one would end in nothing.
+            .when(!settled_full && !covers, |pane| {
+                pane.child(super::hairline(palette).left_0())
+                    .when(drawer_layout, |pane| {
+                        pane.child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .right_0()
+                                .h(px(crate::tokens::HAIRLINE))
+                                .bg(palette.border),
+                        )
+                    })
+            })
             .when(frame.kind == Kind::Docked && !growing, |pane| pane.child(edge))
             .into_any_element();
         // The head in the title bar keeps the pane's width and moves with it: it slides in and out, and grows and
@@ -3659,7 +3817,7 @@ impl Workspace {
         }
         Some(
             bar_button("toggle-side-pane", Lucide::PanelRightOpen, palette)
-                .mr(px(8.))
+                .mr(px(crate::ui::window_head::TRAIL))
                 .debug_selector(|| "toggle-side-pane".into())
                 .tip_icon_with("Show the Workbench", |window, cx| {
                     crate::key_bindings::tooltip("Show the Workbench", "toggle-side-pane").build(window, cx)
@@ -3679,12 +3837,16 @@ mod command_key_tests;
 #[cfg(test)]
 mod bottom_panel_tests;
 #[cfg(test)]
+mod cloud_unmade_tests;
+#[cfg(test)]
 mod home_tests;
 #[cfg(test)]
 mod install_terminal_tests;
 #[cfg(test)]
 mod screen_tests;
 
+#[cfg(test)]
+mod focus_reading_tests;
 #[cfg(test)]
 mod head_rule_tests;
 #[cfg(test)]

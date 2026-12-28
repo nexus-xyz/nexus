@@ -470,12 +470,19 @@ fn actions_row(
             };
             action_button(id, icon, action.label(), action == SubsessionCardAction::Merge, palette)
         };
-        button
+        let selector = format!("subsession-{action:?}-{child}");
+        let button = button
+            .debug_selector(move || selector)
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
                 this.subsession_card_action(&child, action, window, cx);
-            }))
-            .into_any_element()
+            }));
+        match (&card.request, action) {
+            (Some(request), SubsessionCardAction::Allow | SubsessionCardAction::AllowSession) => {
+                crate::ui::aimed::aimed(&format!("{action:?}"), request, button).into_any_element()
+            }
+            _ => button.into_any_element(),
+        }
     });
     let buttons: Vec<AnyElement> = buttons.collect();
     let more = (!placed.more.is_empty()).then(|| more_menu(&placed.more, ix, child, menu_open, palette, cx));

@@ -154,6 +154,8 @@ pub struct PullRequestStatus {
 pub struct Comment {
     pub id: String,
     pub author: String,
+    /// See [`Review::writer`].
+    pub writer: bool,
     pub body: String,
 }
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -168,11 +170,24 @@ pub struct Review {
     /// GitHub's id of the review; a reviewer's next review has a new one.
     pub id: String,
     pub author: String,
+    /// The author belongs to the repository: its owner, a member of the organization that owns it, or someone it
+    /// invited. Anyone may review a public repository's pull request, so only a writer's words reach the agent. False
+    /// when the host does not say.
+    #[serde(skip)]
+    pub writer: bool,
     /// `APPROVED`, `CHANGES_REQUESTED`, `COMMENTED`, `DISMISSED` or `PENDING`.
     pub state: String,
     pub body: String,
     pub submitted_at: Option<String>,
 }
+/// Whether GitHub says the author of a review or a comment belongs to the repository ([`Review::writer`]).
+fn writer(said: &Value) -> bool {
+    matches!(
+        said["authorAssociation"].as_str(),
+        Some("OWNER" | "MEMBER" | "COLLABORATOR")
+    )
+}
+
 /// The latest run of each check, in the order GitHub first lists them. The rollup keeps every run of a check: a
 /// re-run, or one that a newer run cancelled. Only the latest run per workflow and name counts, as `gh pr checks`
 /// and GitHub's checks list show; an older cancelled run is not a failure. A check with no name is kept as it is.
@@ -267,6 +282,7 @@ pub fn parse(value: Value) -> Result<PullRequestStatus, String> {
                     String::from,
                 ),
                 author,
+                writer: writer(review),
                 state: review["state"].as_str().unwrap_or("COMMENTED").to_string(),
                 body: review["body"].as_str().unwrap_or_default().trim().to_string(),
                 submitted_at,
@@ -282,6 +298,7 @@ pub fn parse(value: Value) -> Result<PullRequestStatus, String> {
             Some(Comment {
                 id: comment["id"].as_str().filter(|id| !id.is_empty())?.to_string(),
                 author: comment["author"]["login"].as_str().unwrap_or("someone").to_string(),
+                writer: writer(comment),
                 body: comment["body"].as_str().unwrap_or_default().trim().to_string(),
             })
         })
@@ -375,7 +392,7 @@ mod tests {
     fn reads_each_reviewers_latest_review_and_the_mergeability() {
         let result = parse(json!({"number":42,"title":"Sample","url":"https://github.com/example/repo/pull/42","state":"OPEN",
             "reviewDecision":"CHANGES_REQUESTED","mergeable":"CONFLICTING","latestReviews":[
-            {"id":"PRR_1","author":{"login":"alice"},"state":"CHANGES_REQUESTED","body":" Rename it. ","submittedAt":"2026-10-29T10:00:00Z"},
+            {"id":"PRR_1","author":{"login":"alice"},"authorAssociation":"MEMBER","state":"CHANGES_REQUESTED","body":" Rename it. ","submittedAt":"2026-10-29T10:00:00Z"},
             {"author":{"login":"bob"},"state":"APPROVED","body":"","submittedAt":"2026-10-29T11:00:00Z"}
         ]}))
         .expect("status");
@@ -384,13 +401,15 @@ mod tests {
         assert_eq!(result.reviews[0].id, "PRR_1");
         assert_eq!(result.reviews[0].body, "Rename it.");
         assert_eq!(result.reviews[1].id, "bob@2026-10-29T11:00:00Z");
+        // Only a tie that GitHub states counts: bob's review names none.
+        assert_eq!((result.reviews[0].writer, result.reviews[1].writer), (true, false));
     }
     #[test]
     fn reads_the_comments_of_others_that_are_not_hidden() {
         let result = parse(
             json!({"number":42,"title":"Sample","url":"https://github.com/example/repo/pull/42","state":"OPEN",
                 "comments":[
-                    {"id":"IC_1","author":{"login":"alice"},"body":" Why this name? ","viewerDidAuthor":false},
+                    {"id":"IC_1","author":{"login":"alice"},"authorAssociation":"CONTRIBUTOR","body":" Why this name? ","viewerDidAuthor":false},
                     {"id":"IC_2","author":{"login":"me"},"body":"Pushed a fix.","viewerDidAuthor":true},
                     {"id":"IC_3","author":{"login":"bot"},"body":"spam","isMinimized":true},
                     {"author":{"login":"old"},"body":"no id"}
@@ -402,7 +421,8 @@ mod tests {
             [Comment {
                 id: "IC_1".into(),
                 author: "alice".into(),
-                body: "Why this name?".into()
+                body: "Why this name?".into(),
+                writer: false,
             }]
         );
         assert!(!serde_json::to_string(&result).expect("json").contains("comments"));

@@ -257,7 +257,7 @@ impl Workbench {
             let at = requests
                 .waiting
                 .iter()
-                .position(|w| w.caller == thread_id && w.request.id == request && self.in_scope(&w.scope))
+                .position(|w| w.caller == thread_id && w.request.id == request && self.in_org(&w.scope))
                 .ok_or(NOT_WAITING)?;
             requests.waiting.remove(at)
         };
@@ -294,7 +294,7 @@ impl Workbench {
         match outcome {
             Ok(outcome) => {
                 let title = self.record(thread_id).map(|r| r.summary.title).unwrap_or_default();
-                self.tell_app_action(thread_id, &title, action, &outcome.result, None);
+                self.tell_app_action(thread_id, &title, action, &outcome.result, None, None);
                 let done = json!({"status": "done", "result": outcome.result});
                 self.tell_agent(thread_id, request, &done);
                 Ok(done)

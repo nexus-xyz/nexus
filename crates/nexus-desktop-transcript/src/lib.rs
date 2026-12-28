@@ -7,6 +7,7 @@
 
 pub mod agent_questions;
 pub mod answer_footer;
+pub mod app_action_row;
 pub mod attached_files;
 pub mod code_blocks;
 pub mod code_folds;
@@ -21,6 +22,7 @@ pub mod message_fold;
 pub mod message_versions;
 pub mod now_line;
 pub mod permission_input;
+pub mod prompt_history;
 pub mod prompts;
 pub mod read;
 pub mod reading;
