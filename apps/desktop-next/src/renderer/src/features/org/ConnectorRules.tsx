@@ -4,13 +4,14 @@ import { ConnectorActions } from '@/features/connector-actions'
 import { CardTitle, confirm, Loaded, Note, Row, SaveButton, Section } from '@/features/settings'
 import { useAccess } from '@/models/access'
 import { call } from '@/services/platform'
-import { Badge, Button, Input, Select, Sheet, Switch } from '@/ui'
+import { Badge, Button, Select, Sheet, Switch } from '@/ui'
 import { ServiceMark } from '@/ui/ServiceMark'
 import type { Availability, ChatPolicy, Connection, Connector } from '@shared/rest/connections'
-import { teamsOf } from '@shared/rest/connectorRules'
+import { opensToAll, orderedTeams } from './connectorTeams'
 import { groupOf, GROUPS, inOrder } from './connectorWords'
 import { Account, DRAWER, KeyForm, useConnect } from './ConnectorAccounts'
 import { useConnectorFilters } from './ConnectorFilters'
+import { TeamPick } from './TeamPick'
 import { ConnectorRequestsDecided, ConnectorRequestsOpen, showsOpenRequests, useConnectorRequests } from './ConnectorRequests'
 import { RefreshConnectors, useAccounts, useCatalog } from './Connections'
 import { AutomationGrants, WorkspaceInstalls } from './ConnectorInstalls'
@@ -118,7 +119,7 @@ function useChange(rule: Availability, name: string) {
   return (availability: string, teams: string[]) =>
     confirm({
       title: `Change access to ${name}?`,
-      body: `Now: ${short(rule.availability, rule.teams)}. After: ${short(availability, teams)}. ${consequence({ ...rule, availability, teams, byDefault: false }, access.orgName)}`,
+      body: `Now: ${short(rule.availability, rule.teams)}. After: ${short(availability, teams)}. ${opensToAll(rule.teams, availability, teams) ? `This opens it to every team in ${access.orgName}. ` : ''}${consequence({ ...rule, availability, teams, byDefault: false }, access.orgName)}`,
       action: 'Change',
       run: () => call('connections.setRule', { base: rule, availability, teams }),
     })
@@ -164,15 +165,20 @@ function Line({ open, ...facts }: Facts & { open(): void }) {
 function Rule({ close, ...facts }: Facts & { close(): void }) {
   const { rule, known, connector, accounts, policy } = facts
   const access = useAccess()
-  const [typed, setTyped] = useState(rule.teams.join(', '))
+  const allTeams = useQuery({ queryKey: ['teams', 'tree'], queryFn: () => call('teams.tree'), retry: false })
+  const [picked, setPicked] = useState(() => orderedTeams(rule.teams))
   const [choosing, setChoosing] = useState(false)
   const { name } = connector
-  const teams = teamsOf(typed)
-  // A team that was deleted is there by its id. It stays as it is until the teams are typed again.
-  const typedNew = typed.trim() !== rule.teams.join(', ')
+  const saved = orderedTeams(rule.teams)
+  const teams = allTeams.data
+  // A team that was deleted is there by its id. It stays until someone removes it.
+  const changed = picked.join() !== saved.join()
   const count = allowed(facts)
   const change = useChange(rule, name)
   const on = rule.availability !== 'disabled'
+  // The server refuses a save that names a deleted team.
+  const gone = teams && changed ? picked.filter((slug) => !teams.some((team) => team.slug === slug)) : []
+  const teamsHint = allTeams.isError && !teams ? <span role="alert">Couldn&apos;t load the teams. Refresh to try again.</span> : !teams ? 'Loading teams…' : gone.length ? `No longer in the list: ${gone.join(', ')}. Remove ${gone.length === 1 ? 'it' : 'them'} to save.` : undefined
   return (
     <Sheet open onOpenChange={(open) => !open && close()} title={name} description={connector.purpose || undefined} className={DRAWER}>
       {rule.offered ? (
@@ -181,9 +187,9 @@ function Rule({ close, ...facts }: Facts & { close(): void }) {
             <Level rule={rule} name={name} />
           </Row>
           {on && (
-            <Row label="Teams" hint={typedNew && !teams ? 'Use short names, such as core, platform' : undefined}>
-              <SaveButton aria-label={`Save the teams of ${name}`} disabled={!teams} changed={typedNew && teams?.join() !== rule.teams.join()} onClick={() => teams && change(rule.availability, teams)} />
-              <Input aria-label={`Teams that can use ${name}`} aria-invalid={(typedNew && !teams) || undefined} placeholder="All teams" value={typed} onChange={(e) => setTyped(e.target.value)} className="w-44" />
+            <Row label="Teams" hint={teamsHint}>
+              <SaveButton aria-label={`Save the teams of ${name}`} disabled={!teams || gone.length > 0} changed={changed} onClick={() => change(rule.availability, picked)} />
+              <TeamPick name={name} teams={teams ?? []} saved={rule.teams} picked={picked} onChange={setPicked} disabled={!teams} />
             </Row>
           )}
         </Section>

@@ -2,6 +2,7 @@ import { newIdempotencyKey, type CoreClient } from "@nexus/kit";
 import { openCloudRelay, relayApprove, relayRename, relayReserveSleep, relaySend, relaySendFiles, relayStop, relayTaskOutput, relayTaskStop, relayThreadEvents, type CloudRelay, type RelayApproval, type RelayFile, type RelaySocket, type SleepReservation } from "@nexus/kit/cloud-relay";
 import { steerRoute, type CloudRow } from "./cloud-sessions";
 import type { SessionCommands } from "./core-session";
+import { MessageKeys } from "./message-keys";
 
 type Core = Pick<CoreClient, "sendCloudSessionMessage" | "answerCloudSession" | "stopCloudSession" | "cloudMachine" | "wakeCloudMachine" | "cloudMachineConnect">;
 export type SteerTarget = Pick<CloudRow, "sessionId" | "machineId" | "threadId">;
@@ -24,6 +25,7 @@ export class CloudSteer {
   private closed = false;
   /** A message's key, kept while it may not have reached Gateway, so a retry of the same text is the same message. */
   private sendKey: { text: string; key: string } | undefined;
+  private readonly hostKeys = new MessageKeys();
 
   constructor(
     private readonly core: Core,
@@ -39,7 +41,7 @@ export class CloudSteer {
       return;
     }
     if (files.length) await this.sendFiles(target, text, files, queued);
-    else await relaySend(await this.host(target), thread(target), text, queued);
+    else await this.hostKeys.send(thread(target), text, async (key) => relaySend(await this.host(target), thread(target), text, queued, key));
   }
 
   async sendFiles(target: SteerTarget, text: string, files: readonly RelayFile[], queued: boolean): Promise<void> {

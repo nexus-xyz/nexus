@@ -74,15 +74,14 @@ const folderOf = await buildPage({ names: true })
 const fake = await startFake({ page: folderOf.folder })
 const browser = await openBrowser()
 try {
-  const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, reducedMotion: 'reduce' })
-  page.setDefaultTimeout(30_000)
-  await page.addInitScript(HOOK)
-  await counts(page)
-  await repaints(page)
-  await longList(page)
-  await heavy(page)
-  await turns(page)
-  await sizes(page)
+  // Side by side, each in a browser window of its own. What goes on where another one ended is in one row with it.
+  await Promise.all(
+    [[counts, repaints], [longList], [heavy, turns], [sizes]].map(async (row) => {
+      const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, reducedMotion: 'reduce' })
+      page.setDefaultTimeout(30_000)
+      for (const part of row) await part(page)
+    }),
+  )
 } finally {
   await Promise.all([browser.close(), fake.close(), folderOf.remove()])
 }
@@ -90,6 +89,7 @@ if (problems.length) console.error(problems.join('\n'))
 process.exit(problems.length ? 1 : 0)
 
 async function counts(page: Page) {
+  await page.addInitScript(HOOK)
   // The page takes the world of its tab's name, and the agent below works in the same one.
   await page.addInitScript("sessionStorage.setItem('nexus.tab', 'draws')")
   await page.goto(`${fake.origin}/?world=long#/session/cs_long`)
