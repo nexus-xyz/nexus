@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react'
 import { LocalBanner } from '@/features/local-banner'
 import { allLimits, readBefore } from '@/lib/limits'
 import { AllowDevice, bareAgent, InstallStep, inOrder, isHere, type Manages, nameOf, openWhen, PlanRow, PlanWaiting, runsWhere, useConnecting } from '@/features/plans'
-import { AskAdmin, confirm, Loaded, One, Options, Row, Section, Status, useSave, useWeb } from '@/features/settings'
+import { AskAdmin, confirm, Loaded, One, Options, Row, Section, Status, useSave } from '@/features/settings'
 import { useAccess } from '@/models/access'
 import { OWN_CLOUD } from '@shared/planLogins'
 import { useCloudToo, useOwnCloud, useSignInAgain } from '@/models/cloudPlans'
@@ -231,9 +231,9 @@ const payer = (agent: Agent) => {
   return route && payerName(route)
 }
 
-const command = (text: string) => <code className="selectable font-hint">{text}</code>
+const command = (text: string) => <code className="selectable break-all font-hint">{text}</code>
 const CopyButton = ({ text, label }: { text: string; label?: string }) => (
-  <Button size="sm" icon={Copy} aria-label={label} onClick={() => void navigator.clipboard.writeText(text).then(() => notify('Copied'))}>
+  <Button size="sm" icon={Copy} aria-label={label} onClick={() => void navigator.clipboard.writeText(text).then(() => notify('Copied'), failed("Couldn't copy the command"))}>
     Copy
   </Button>
 )
@@ -254,7 +254,7 @@ function usePays(agent: Agent) {
 }
 
 function Detail({ agent, plansAllowed, installed, back }: { agent: Agent; plansAllowed: boolean; installed?: boolean; back(): void }) {
-  const web = useWeb()
+  const gateway = useSignedIn()?.gateway
   const access = useAccess()
   const pays = usePays(agent)
   const locked = planLocked(agent, plansAllowed)
@@ -293,9 +293,39 @@ function Detail({ agent, plansAllowed, installed, back }: { agent: Agent; plansA
         <Row label="Start a session" hint={command(`nexus ${agent.agent}`)}>
           <CopyButton text={`nexus ${agent.agent}`} label={`Copy the start command for ${agent.name}`} />
         </Row>
-        {/* The website has a setup page for these two only, for a session Nexus pays for. */}
-        {agent.route === 'gateway' && (agent.agent === 'claude' || agent.agent === 'codex') && <Row label="Set up any terminal" hint="Environment variables and config." open={() => web.open(`/connect/${agent.agent}`)} away />}
       </Section>
+      {agent.route === 'gateway' && (agent.agent === 'claude' || agent.agent === 'codex') && (
+        <TerminalSetup agent={agent.agent} gateway={gateway} />
+      )}
     </One>
+  )
+}
+
+function TerminalSetup({ agent, gateway }: { agent: 'claude' | 'codex'; gateway?: string }) {
+  const [shown, setShown] = useState(false)
+  const claude = agent === 'claude'
+  const origin = gateway && URL.canParse(gateway) ? new URL(gateway).origin : ''
+  const steps = [
+    ...(origin.startsWith('https://') && !origin.includes("'") ? [['Install Nexus with Node.js 22.6 or later', `curl -fsSL '${origin}/install.sh' | bash`]] : []),
+    claude ? ['Install Claude Code', 'curl -fsSL https://claude.ai/install.sh | bash'] : ['Install Codex', 'npm install -g @openai/codex'],
+    ['Sign in and approve the code in Nexus', 'nexus auth login'],
+    ['Send a paid test request', claude
+      ? 'nexus claude --api --model claude-haiku-5-5 -p "Reply with the single word pong"'
+      : 'nexus codex --api exec -m gpt-6-luna --skip-git-repo-check "Reply with the single word pong"'],
+    [`Look for ${agent} in your spending`, 'nexus spend'],
+    ['Start through Nexus Gateway', `nexus ${agent} --api`],
+    ['Go back to your usual settings', agent],
+  ]
+  return (
+    <Section>
+      <Row label="Set up any terminal">
+        <Button size="sm" aria-expanded={shown} onClick={() => setShown(!shown)}>{shown ? 'Hide steps' : 'Show steps'}</Button>
+      </Row>
+      {shown && steps.map(([label, text]) => (
+        <Row key={label} label={label} hint={command(text)}>
+          <CopyButton text={text} label={`Copy command: ${label}`} />
+        </Row>
+      ))}
+    </Section>
   )
 }
