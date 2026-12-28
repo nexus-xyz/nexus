@@ -133,9 +133,11 @@ fn key_bindings_with(canon: bool) -> Vec<KeyBinding> {
         // In an edited file in Files, save it instead (`side/file_view.rs`): the deeper context wins.
         KeyBinding::new(shortcut!("s"), side::file_view::SaveFile, Some("FileView")),
         KeyBinding::new("alt-shift-f", side::file_view::FormatDocument, Some("FileView")),
-        // On a PDF page with focus (`side/file_view.rs`): copy its selected text, turn its pages, and zoom it instead
-        // of the app's text size (`zoom.rs`).
+        // On a PDF page with focus (`side/file_view.rs`): copy its selected text (with its citation, before the
+        // session's Copy branch), turn its pages, zoom it instead of the app's text size (`zoom.rs`), and go back and
+        // forward over its jumps before the window's history.
         KeyBinding::new(shortcut!("c"), side::file_view::CopyPdfText, Some("PdfPage")),
+        KeyBinding::new(shortcut!("shift-c"), side::file_view::CopyPdfCitation, Some("PdfPage")),
         KeyBinding::new("left", side::file_view::PdfPreviousPage, Some("PdfPage")),
         KeyBinding::new("right", side::file_view::PdfNextPage, Some("PdfPage")),
         KeyBinding::new(shortcut!("="), side::file_view::PdfZoomIn, Some("PdfPage")),
@@ -143,6 +145,35 @@ fn key_bindings_with(canon: bool) -> Vec<KeyBinding> {
         KeyBinding::new(shortcut!("shift-="), side::file_view::PdfZoomIn, Some("PdfPage")),
         KeyBinding::new(shortcut!("-"), side::file_view::PdfZoomOut, Some("PdfPage")),
         KeyBinding::new(shortcut!("0"), side::file_view::PdfActualSize, Some("PdfPage")),
+        KeyBinding::new(GO_BACK, side::file_view::PdfBack, Some("PdfPage")),
+        KeyBinding::new(GO_FORWARD, side::file_view::PdfForward, Some("PdfPage")),
+        // Its contents open and close from the page and from the contents' own filter.
+        KeyBinding::new(
+            side::file_view::CONTENTS_KEYS,
+            side::file_view::TogglePdfContents,
+            Some("PdfPage"),
+        ),
+        KeyBinding::new(
+            side::file_view::CONTENTS_KEYS,
+            side::file_view::TogglePdfContents,
+            Some("PdfContents"),
+        ),
+        // Find in it, and its next and previous match, from the page and from the find bar's field, before the
+        // session's find.
+        KeyBinding::new(shortcut!("f"), side::file_view::FindInPdf, Some("PdfPage")),
+        KeyBinding::new(shortcut!("f"), side::file_view::FindInPdf, Some("PdfFind")),
+        KeyBinding::new(shortcut!("g"), side::file_view::FindNextInPdf, Some("PdfPage")),
+        KeyBinding::new(shortcut!("g"), side::file_view::FindNextInPdf, Some("PdfFind")),
+        KeyBinding::new(
+            shortcut!("shift-g"),
+            side::file_view::FindPreviousInPdf,
+            Some("PdfPage"),
+        ),
+        KeyBinding::new(
+            shortcut!("shift-g"),
+            side::file_view::FindPreviousInPdf,
+            Some("PdfFind"),
+        ),
         KeyBinding::new("f12", gpui_kit::component::input::GoToDefinition, Some("FileView")),
         KeyBinding::new(
             "ctrl-space",
@@ -659,6 +690,132 @@ mod tests {
                 found.action().partial_eq(expected),
                 "{keys} runs {}",
                 found.action().name()
+            );
+        }
+    }
+
+    /// On a PDF page Back and Forward go over its jumps first; the window's history comes next, for when there are none.
+    #[test]
+    fn back_and_forward_keys_on_a_pdf_page_go_over_its_jumps_then_the_window() {
+        let keymap = Keymap::new(key_bindings());
+        let stack = ["Workspace", "FileView", "PdfPage"].map(|context| KeyContext::parse(context).unwrap());
+        for (keys, first, then) in [
+            (
+                GO_BACK,
+                &side::file_view::PdfBack as &dyn Action,
+                &GoBack as &dyn Action,
+            ),
+            (GO_FORWARD, &side::file_view::PdfForward, &GoForward),
+        ] {
+            let (bindings, _) = keymap.bindings_for_input(&[Keystroke::parse(keys).unwrap()], &stack);
+            let actions: Vec<_> = bindings.iter().map(|binding| binding.action()).collect();
+            assert!(actions.first().is_some_and(|action| action.partial_eq(first)), "{keys}");
+            assert!(actions.get(1).is_some_and(|action| action.partial_eq(then)), "{keys}");
+        }
+    }
+
+    /// On a PDF page ⇧⌘C copies the selection with its citation; elsewhere it stays the session's Copy branch.
+    #[test]
+    fn copy_with_citation_on_a_pdf_page_comes_before_copy_branch() {
+        let session_keys = workspace::key_bindings::bindings(&nexus_desktop_core::key_bindings::Bindings::new());
+        let keymap = Keymap::new(key_bindings().into_iter().chain(session_keys).collect());
+        let keys = shortcut!("shift-c");
+        let stroke = [Keystroke::parse(keys).unwrap()];
+        let stack = ["Workspace", "FileView", "PdfPage"].map(|context| KeyContext::parse(context).unwrap());
+        let (bindings, _) = keymap.bindings_for_input(&stroke, &stack);
+        let actions: Vec<_> = bindings.iter().map(|binding| binding.action()).collect();
+        assert!(
+            actions
+                .first()
+                .is_some_and(|action| action.partial_eq(&side::file_view::CopyPdfCitation)),
+            "{keys} runs {:?}",
+            actions.iter().map(|action| action.name()).collect::<Vec<_>>()
+        );
+        let (outside, _) = keymap.bindings_for_input(&stroke, &stack[..2]);
+        assert!(
+            outside
+                .first()
+                .is_some_and(|binding| !binding.action().partial_eq(&side::file_view::CopyPdfCitation)),
+            "outside a PDF page {keys} is not the PDF's"
+        );
+    }
+
+    /// ⌥⌘3 (Ctrl+Shift+3 off a Mac) opens and closes a PDF's contents from its page and from the contents' filter, a
+    /// text box inside them; outside a PDF the keys stay whatever they were.
+    #[test]
+    fn the_contents_key_toggles_a_pdfs_contents_from_its_page_and_its_filter() {
+        let session_keys = workspace::key_bindings::bindings(&nexus_desktop_core::key_bindings::Bindings::new());
+        let keymap = Keymap::new(key_bindings().into_iter().chain(session_keys).collect());
+        let stroke = [Keystroke::parse(side::file_view::CONTENTS_KEYS).unwrap()];
+        for stack in [
+            &["Workspace", "FileView", "PdfPage"][..],
+            &["Workspace", "FileView", "PdfContents", "Input"],
+        ] {
+            let stack: Vec<KeyContext> = stack
+                .iter()
+                .map(|context| KeyContext::parse(context).unwrap())
+                .collect();
+            let (bindings, pending) = keymap.bindings_for_input(&stroke, &stack);
+            assert!(!pending, "{stack:?}");
+            assert!(
+                bindings
+                    .first()
+                    .is_some_and(|binding| binding.action().partial_eq(&side::file_view::TogglePdfContents)),
+                "{stack:?} runs {:?}",
+                bindings
+                    .iter()
+                    .map(|binding| binding.action().name())
+                    .collect::<Vec<_>>()
+            );
+        }
+        let outside = ["Workspace", "FileView"].map(|context| KeyContext::parse(context).unwrap());
+        let (bindings, _) = keymap.bindings_for_input(&stroke, &outside);
+        assert!(
+            bindings
+                .iter()
+                .all(|binding| !binding.action().partial_eq(&side::file_view::TogglePdfContents))
+        );
+    }
+
+    /// ⌘F finds in a PDF, and ⌘G and ⇧⌘G go to its next and previous match (Ctrl off a Mac), from its page and from the
+    /// find bar's field, before the session's own find; outside a PDF the keys stay the session's.
+    #[test]
+    fn the_find_keys_find_in_a_pdf_from_its_page_and_its_find_bar_before_the_sessions_find() {
+        let session_keys = workspace::key_bindings::bindings(&nexus_desktop_core::key_bindings::Bindings::new());
+        let keymap = Keymap::new(key_bindings().into_iter().chain(session_keys).collect());
+        let keys: [(&str, &dyn Action); 3] = [
+            (shortcut!("f"), &side::file_view::FindInPdf),
+            (shortcut!("g"), &side::file_view::FindNextInPdf),
+            (shortcut!("shift-g"), &side::file_view::FindPreviousInPdf),
+        ];
+        for (keys, action) in keys {
+            let stroke = [Keystroke::parse(keys).unwrap()];
+            for stack in [
+                &["Workspace", "FileView", "PdfPage"][..],
+                &["Workspace", "FileView", "PdfFind", "Input"],
+            ] {
+                let stack: Vec<KeyContext> = stack
+                    .iter()
+                    .map(|context| KeyContext::parse(context).unwrap())
+                    .collect();
+                let (bindings, pending) = keymap.bindings_for_input(&stroke, &stack);
+                assert!(!pending, "{keys} in {stack:?}");
+                assert!(
+                    bindings
+                        .first()
+                        .is_some_and(|binding| binding.action().partial_eq(action)),
+                    "{keys} in {stack:?} runs {:?}",
+                    bindings
+                        .iter()
+                        .map(|binding| binding.action().name())
+                        .collect::<Vec<_>>()
+                );
+            }
+            let outside = ["Workspace", "FileView"].map(|context| KeyContext::parse(context).unwrap());
+            let (bindings, _) = keymap.bindings_for_input(&stroke, &outside);
+            assert!(
+                bindings.iter().all(|binding| !binding.action().partial_eq(action)),
+                "outside a PDF {keys} is not the PDF's"
             );
         }
     }

@@ -712,13 +712,18 @@ impl NexusWeb {
             self.assistant = AssistantOpen::served_by(gateway::assistant(base));
         }
         let config = nexus_protocol_client::Config::new("web-gpui", env!("CARGO_PKG_VERSION"), sign_in.clone());
-        let client = nexus_desktop_protocol::connect(config, &socket, cx);
+        let hold = crate::hold::Hold::default();
+        let transport = crate::hold::Held {
+            inner: nexus_protocol_client::transport::BrowserTransport::new(&socket),
+            hold: hold.clone(),
+        };
+        let client = nexus_desktop_protocol::connect_over(config, transport, cx);
         self.cloud
             .update(cx, |cloud, cx| cloud.connect(client.clone(), sign_in.make_chat(), cx));
         self.read_orgs = Some(sign_in.read_orgs());
         self.inbox = Inbox::served_by(sign_in.caller());
         self.usage.read = Some(sign_in.read_usage());
-        self.look_for_protocol(client, cx);
+        self.look_for_protocol(client, hold, cx);
         self.follow_network(cx);
         self._sign_in = Some(cx.spawn(async move |this, cx| {
             use futures::StreamExt as _;
@@ -730,9 +735,15 @@ impl NexusWeb {
         }));
     }
 
-    /// Until the first connection: when a try fails, finds out whether this Gateway has the core protocol at all.
+    /// Until the first connection: when a try fails, finds out whether this Gateway has the core protocol at all. A
+    /// Gateway without it is left alone for an hour (`hold`), and the try that the hold refuses asks nothing.
     #[cfg(target_family = "wasm")]
-    fn look_for_protocol(&self, client: nexus_protocol_client::Client, cx: &mut Context<Self>) {
+    fn look_for_protocol(
+        &self,
+        client: nexus_protocol_client::Client,
+        hold: crate::hold::Hold,
+        cx: &mut Context<Self>,
+    ) {
         use futures::StreamExt as _;
         use nexus_protocol_client::Status;
         let cloud = self.cloud.downgrade();
@@ -743,7 +754,10 @@ impl NexusWeb {
             while let Some(status) = changes.next().await {
                 match status {
                     Status::Up | Status::Closed => return,
-                    Status::Waiting { .. } if gateway::lacks_protocol().await => {
+                    Status::Waiting { .. }
+                        if hold.left(web_time::Instant::now()).is_none() && gateway::lacks_protocol().await =>
+                    {
+                        hold.start(web_time::Instant::now());
                         cloud.update(cx, |cloud, cx| cloud.unsupported(cx)).ok();
                     }
                     _ => {}

@@ -19,6 +19,21 @@ The shared crates are in `crates/`, members of this Cargo workspace: `nexus-work
   Drag a channel onto a group or right-click it to move it.
   Drag the divider to resize a thread. In workspaces with thread sessions enabled, send a request with
   `@nexus` to start a session or continue one you started. The **Nexus** pane lets you draft a message privately.
+- Opens PDFs in Files. Click the page indicator and enter a printed label, such as `iv` or `56`.
+  When the label differs, the position in the file appears in parentheses.
+  Use `#70` to go to the 70th page of the file, even if the book repeats a label.
+  PDFs without labels use file positions.
+  After following a link or going to a page, ⌘[, the mouse's back button or the "Back to page N" chip returns to the
+  line you were reading, at any zoom or layout; ⌘] goes forward again. Scrolling and ← / → are not jumps.
+  A PDF on this computer opens again at the line you were reading, with its zoom and layout, even after a restart.
+  Changing the layout or fitting the zoom keeps that line in place.
+  A PDF with a table of contents shows a Contents button (⌥⌘3) that opens it beside the pages: type to filter it,
+  ↑ / ↓ and Enter to jump, Escape to clear. The section you are reading is marked, and a jump from it is one Back
+  returns from. It stays open for that PDF the next time; in a narrow pane it lies over the pages.
+  ⌘F finds text in a PDF as you type, in any case and across line breaks and hyphenated words: the bar counts the
+  matches ("12 of 41"), every match in view is tinted and the current one more strongly. ⌘G / Enter and ⇧⌘G / ⇧Enter
+  go to the next and previous match, round at the ends; the list button shows every match with its printed page and
+  the words around it. Back returns from the first jump. Escape closes the bar and clears the tints.
 - Searches projects from the magnifier in the Projects row. The input replaces the label beside its button.
   It matches project names, branches, and session titles. Chats stay unchanged; Escape clears, then closes search.
 - Sends a message and streams the answer as Markdown, with code highlighting.
@@ -139,7 +154,7 @@ A machine session's window closes when the sign-in changes, or when the session 
 While the machine sleeps or its connection is down, the window says so and stays open.
 It reads again when the machine answers. Opening or showing the window does not wake the machine.
 Saving a file or typing in a command does, as in the main window. Unsaved edits move with the window.
-Transfers preserve filters, expanded folders, Show all, file/line selection, preview mode, image zoom and PDF page.
+Transfers preserve filters, expanded folders, Show all, file/line selection, preview mode, image zoom and the PDF's line, zoom and layout.
 Fresh views reread the original session folder. Open in editor keeps that folder/path/line and uses the current saved editor.
 Agent completion refreshes detached file lists, including after the source window closes.
 Files and Browser return independently, including when their shared destination waits for Account or local store readiness.

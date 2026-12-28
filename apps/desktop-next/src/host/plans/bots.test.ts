@@ -46,7 +46,10 @@ async function app({ connected = true, agents = [] as AgentStatus[], keys = memo
   const gateway = {
     get: async (path: string) => {
       reads.push(path)
-      if (path === '/v1/plan-logins' && logins) return logins
+      if (path.startsWith('/v1/plan-logins') && logins) {
+        if (logins instanceof Error) throw logins
+        return logins
+      }
       if (path === '/v1/bots') return { bots }
       if (path.includes('/runs')) return { runs }
       if (path === '/v1/cloud/machines') return { machines: ['cs_1', 'cs_2', 'cs_3'].map((id) => ({ id: id.replace('cs_', 'cm_'), sessionId: id, state: 'ready', hostOnline: true })) }
@@ -137,9 +140,29 @@ it('leaves a server alone that starts no such runs, and asks nothing while no bo
   await next.plans.bots.start(true)
   expect(asked).toHaveLength(1)
 })
-it('starts none on a server that has a word for plans in the cloud: that login goes to sessions only', async () => {
+it.each([
+  ['has Claude on for sessions', () => ({ makers: [{ maker: 'claude', offer: 'on' }], logins: [] })],
+  ['wants a new sign-in for the plans', () => new GatewayError('no', 403, 'sign_in_required', null)],
+])('starts them the same on a server that %s, and gives the login again when the machine wakes', async (_, answer) => {
   const { plans } = await app()
-  logins = { makers: [{ maker: 'claude', offer: 'on' }], logins: [] }
+  logins = answer()
+  await plans.readAgain()
+  // To an app that does not say it, the server is silent about Claude.
+  expect(reads).toContain('/v1/plan-logins?bots=true')
+  expect(plans.view.bots).toBe(true)
+  answers = [started('cs_1')]
+  await plans.bots.start(true)
+  await vi.waitFor(() => expect(given).toEqual(['cm_1']))
+  await plans.give('cs_1', true)
+  await vi.waitFor(() => expect(given).toEqual(['cm_1', 'cm_1']))
+  // The person's own session never gets it this way there.
+  await plans.runs('cs_2', plans.view.approvals[0]!.id)
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  expect(given).toEqual(['cm_1', 'cm_1'])
+})
+it.each(['off', 'organization'])('starts none where the server says %s', async (offer) => {
+  const { plans } = await app()
+  logins = { makers: [{ maker: 'claude', offer }], logins: [] }
   await plans.readAgain()
   expect(plans.view.bots).toBeUndefined()
   await plans.bots.start(true)
