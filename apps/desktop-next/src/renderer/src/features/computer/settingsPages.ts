@@ -10,7 +10,11 @@ defineSettingsSection({
   id: 'projects',
   label: 'Projects',
   words: 'folders repositories git',
-  finds: () => useLists.getState().projects.filter(({ server }) => server === 'local').map(({ id, name }) => ({ anchor: `project-${id}`, label: name, words: 'project settings', minor: true })),
+  finds: () => {
+    const { visible, aliases } = useLists.getState().joined
+    const parents = new Set(aliases.values())
+    return visible.filter(({ server, id }) => server === 'local' || parents.has(id)).map(({ id, name }) => ({ anchor: `project-${id}`, label: name, words: 'project settings', minor: true }))
+  },
   rows: [
     { anchor: 'worktrees', label: 'Worktrees', words: 'folder where path location' },
     { anchor: 'reviews', label: 'Review folder', words: 'pull requests code review where path' },

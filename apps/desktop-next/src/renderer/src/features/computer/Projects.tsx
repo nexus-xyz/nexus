@@ -24,6 +24,7 @@ const ARCHIVED = ['project', 'archived']
 
 export function Projects() {
   const projects = useLists((s) => s.projects)
+  const { aliases, visible } = useLists((s) => s.joined)
   const loaded = useLists((s) => s.loaded.local)
   const data = useDesktopData()
   const offered = useOffered('engineSettings')
@@ -32,6 +33,17 @@ export function Projects() {
   /** Kept with its name: a project that is archived or comes back is for a moment in no list. */
   const [open, setOpen] = useState<LocalProject | null>(null)
   const local = projects.filter((p) => p.server === 'local')
+  const [group, setGroup] = useState<LocalProject>()
+  const parents = new Set(aliases.values())
+  if (group && parents.has(group.id) && !open) return (
+    <One from="Projects" title={group.name} back={() => setGroup(undefined)}>
+      <Section title="On this computer">
+        {local.filter((folder) => aliases.get(folder.id) === group.id).map((folder) => (
+          <Listed key={folder.id} project={folder} open={() => setOpen(folder)} />
+        ))}
+      </Section>
+    </One>
+  )
   if (open) return <Project project={open.id} name={[...local, ...archived].find((p) => p.id === open.id)?.name ?? open.name} back={() => setOpen(null)} />
   const add = async () => {
     const folder = await call('app.pickFolder')
@@ -58,7 +70,10 @@ export function Projects() {
           </>
         }
       >
-        {local.map((project) => (
+        {visible.filter(({ id }) => parents.has(id)).map((parent) => (
+          <Row key={parent.id} anchor={`project-${parent.id}`} icon={ProjectIcon} label={parent.name} open={() => setGroup(parent)} />
+        ))}
+        {local.filter((folder) => !aliases.has(folder.id)).map((project) => (
           <Listed key={project.id} project={project} open={() => setOpen(project)} />
         ))}
         {local.length === 0 && <Row label={loaded ? 'No projects yet' : 'Loading projects…'} hint={loaded ? 'Add a folder to start a session in it.' : undefined} />}

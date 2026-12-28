@@ -4,8 +4,7 @@ import type { Shots } from './shots'
 const setup = {
   path: '/settings?section=agents',
   run: async (page: Page) => {
-    await page.getByRole('button', { name: 'Codex', exact: true }).click()
-    await page.getByRole('button', { name: 'Show steps' }).click()
+    await page.getByRole('button', { name: 'Show steps' }).last().click()
     await page.getByText('nexus spend').scrollIntoViewIfNeeded()
   },
 }

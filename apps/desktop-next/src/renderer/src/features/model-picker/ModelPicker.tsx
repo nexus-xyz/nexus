@@ -3,8 +3,8 @@ import { Zap } from 'lucide-react'
 import { Chip } from '@/features/composer'
 import { lookAtAgents } from '@/models/agents'
 import { loadPart, part } from '@/models/registry'
-import { agentName, modelName } from '@/lib/format'
-import { AgentMark, Icon, Popover, PopoverContent, PopoverTrigger } from '@/ui'
+import { agentName, modelName, planOf } from '@/lib/format'
+import { AgentMark, Icon, Popover, PopoverContent, PopoverTrigger, Tooltip } from '@/ui'
 import { setOpen as setActiveOpen, usePicker } from './active'
 import { effortWord } from './efforts'
 import { after, walked } from './modes'
@@ -52,16 +52,20 @@ export function ModelPicker(props: PickerProps) {
   // The row knows the model before its list is there.
   const known = choices?.model.find(({ value }) => value === model)?.name ?? (model ? modelName(model) : agentName(agent))
   const level = effortWord(choices?.effort, effort)
+  const { provider } = props
+  const pays = provider?.startsWith('subscription') ? `On your ${planOf(agent)} plan` : provider === 'nexus' ? 'On Nexus credits' : 'Model and effort'
   return (
     <>
       <Popover open={open} onOpenChange={setOpen}>
-        <PopoverTrigger asChild>
-          <Chip onPointerEnter={() => void loadPart(Panel)} className="text-foreground!" aria-label={`Model: ${[known, level].filter(Boolean).join(' ')}${fast ? ', fast mode' : ''}`} mark={<AgentMark of={agent} size={15} />} after={fast && <Icon icon={Zap} size={13} className="text-icon" />}>
-            {known}
-            {level && ' '}
-            {level && <span className="ml-0.5 text-muted-foreground">{level}</span>}
-          </Chip>
-        </PopoverTrigger>
+        <Tooltip label={pays}>
+          <PopoverTrigger asChild>
+            <Chip onPointerEnter={() => void loadPart(Panel)} className="text-foreground!" aria-label={`Model: ${[known, level].filter(Boolean).join(' ')}${fast ? ', fast mode' : ''}`} mark={<AgentMark of={agent} size={15} />} after={fast && <Icon icon={Zap} size={13} className="text-icon" />}>
+              {known}
+              {level && ' '}
+              {level && <span className="ml-0.5 text-muted-foreground">{level}</span>}
+            </Chip>
+          </PopoverTrigger>
+        </Tooltip>
         <PopoverContent align="end" need={300} className="flex max-h-(--radix-popover-content-available-height) w-[420px] max-w-(--radix-popover-content-available-width) flex-col overflow-hidden p-0">
           <Panel {...props} onClose={() => setOpen(false)} />
         </PopoverContent>

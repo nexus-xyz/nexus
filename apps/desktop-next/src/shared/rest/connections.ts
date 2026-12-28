@@ -102,6 +102,8 @@ declare module './api' {
     /** `base`: the rule as the person saw it. Refused when it is another one by now. */
     'connections.setRule': { params: { base: Availability; availability: string; teams: string[] }; result: void }
     /** The switch, or the whole list. `base`: as the person saw them. */
+    'connections.agentWrites': { params: void; result: { enabled: boolean; waiting: boolean } | null }
+    'connections.setAgentWrites': { params: { enabled: boolean }; result: void }
     'connections.setChatWrites': { params: { base: ChatPolicy; enabled?: boolean; writes?: ChatWrite[] }; result: void }
   }
 }
@@ -120,6 +122,8 @@ export default defineLater<'connections'>(
     'connections.disconnect': true,
     'connections.rules': true,
     'connections.setRule': true,
+    'connections.agentWrites': true,
+    'connections.setAgentWrites': true,
     'connections.setChatWrites': true,
   },
   // Only the connector pages and the first steps need these.

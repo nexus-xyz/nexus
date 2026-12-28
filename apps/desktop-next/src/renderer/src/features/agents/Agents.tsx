@@ -1,77 +1,38 @@
 import { useQuery } from '@tanstack/react-query'
-import { Copy } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { LocalBanner } from '@/features/local-banner'
 import { allLimits, readBefore } from '@/lib/limits'
 import { AllowDevice, bareAgent, InstallStep, inOrder, isHere, type Manages, nameOf, openWhen, PlanRow, PlanWaiting, runsWhere, useConnecting } from '@/features/plans'
-import { AskAdmin, confirm, Loaded, One, Options, Row, Section, Status, useSave } from '@/features/settings'
-import { useAccess } from '@/models/access'
+import { confirm, Row, Section } from '@/features/settings'
 import { OWN_CLOUD } from '@shared/planLogins'
 import { useCloudToo, useOwnCloud, useSignInAgain } from '@/models/cloudPlans'
 import { useSignedIn } from '@/models/account'
 import { changeAgent, checkAgent, lookAtAgents, namesAccounts, tellsOfAgents, useAgents } from '@/models/agents'
-import { useConnection, useLocalReady } from '@/models/connection'
-import { navigate } from '@/models/navigation'
+import { useConnection } from '@/models/connection'
 import { failed, notify } from '@/models/notices'
 import { disconnectPlan, type PlanAccount, type PlanMaker, usePlans } from '@/models/plans'
 import { call, platform } from '@/services/platform'
-import type { LocalAgent } from '@shared/contract'
-import { AgentMark, Button, EmptyState } from '@/ui'
+import { AgentMark, Button } from '@/ui'
 import { NexusBudget } from './NexusBudget'
 import { OwnAgents } from './OwnAgents'
 import { PlanDevices } from './PlanDevices'
 import { SignInAgain } from './SignInAgain'
 import { WebPlans } from './WebPlans'
 import type { AgentChange } from '@shared/nexus-kit/protocol/types'
-import type { Agent } from '@shared/rest/agents'
 import { resetsOn } from '@shared/view-models'
 import { optionalMillis } from '@shared/view-models/time'
-import { paysLine, planLocked } from '@shared/rest/agentsWords'
 
-/** The person's plans, and who pays for each coding agent. An agent opens on its own page. */
+/** The person's plans, on which devices they work, and the agents they added. Which of them pays is picked with the model. */
 export function Agents() {
-  const [open, setOpen] = useState<string>()
-  // Back from one, its row takes the keyboard again.
-  const [last, setLast] = useState<string>()
   const signedIn = !!useSignedIn()
-  const local = useLocalReady()
-  const access = useQuery({ queryKey: ['agents'], queryFn: () => call('agents.access'), enabled: signedIn })
-  const found = useQuery({ queryKey: ['local-agents'], queryFn: () => call('local.agents'), enabled: local && platform().has.localEngine }).data
-  /** Undefined: nobody knows (a browser, or the engine is not up). */
-  const installed = ({ agent }: Agent) => {
-    const status = statuses?.find((one) => one.agent === agent)
-    return status?.checkedAt ? status.install.state !== 'missing' : found && found.some((one: LocalAgent) => one.agent === agent && one.installed)
-  }
-  const statuses = useAgents((s) => s.agents)
-  const allowed = access.data?.plansAllowed !== false
-  const one = access.data?.agents.find(({ agent }) => agent === open)
-  if (one) return <Detail agent={one} plansAllowed={allowed} installed={installed(one)} back={() => (setLast(open), setOpen(undefined))} />
+  const allowed = useQuery({ queryKey: ['agents'], queryFn: () => call('agents.access'), enabled: signedIn }).data?.plansAllowed !== false
   return (
     <>
       {platform().has.localEngine ? <MyPlans allowed={allowed} /> : <WebPlans allowed={allowed} />}
       {signedIn && <PlanDevices />}
       <OwnAgents />
-      {signedIn && (
-        <Section title="Billing" anchor="who-pays">
-          <Loaded query={access} what="your agents" rows={5} empty={<EmptyState title="No coding agents" description="This Nexus server offers no coding agents." />} isEmpty={({ agents }) => agents.length === 0}>
-            {({ agents }) =>
-              [...agents.filter((agent) => installed(agent) !== false), ...agents.filter((agent) => installed(agent) === false)].map((agent) => (
-                <div key={agent.agent} data-anchor={agent.agent} ref={(row) => (agent.agent === last ? (row?.querySelector('button')?.focus(), setLast(undefined)) : undefined)}>
-                  <Row lead={
-                      // Its name stands under those of the plans.
-                      <span className="flex w-7 shrink-0 justify-center">
-                        <AgentMark of={agent.agent} size={18} />
-                      </span>
-                    } label={agent.name} open={() => setOpen(agent.agent)}>
-                    {installed(agent) === false ? <span className="text-sm text-faint">Not installed</span> : needsKey(agent) ? <Status tone="waiting">Needs a key</Status> : <span className="text-sm text-muted-foreground">{payer(agent)}</span>}
-                  </Row>
-                </div>
-              ))
-            }
-          </Loaded>
-          <NexusBudget />
-        </Section>
-      )}
+      {signedIn && <TerminalSetup />}
+      {signedIn && <NexusBudget />}
     </>
   )
 }
@@ -223,90 +184,27 @@ const Allow = () => (
   </AllowDevice>
 )
 
-/** Nexus refuses its calls until a provider's key is there. Who pays stays the person's choice. */
-const needsKey = (agent: Agent) => agent.route === 'gateway' && agent.routes.some((r) => r.route === 'gateway' && !r.available)
-const payerName = (r: Agent['routes'][number]) => (r.route === 'gateway' ? 'Nexus' : `Your ${r.plan || 'own'} plan`)
-const payer = (agent: Agent) => {
-  const route = agent.routes.find((r) => r.route === agent.route)
-  return route && payerName(route)
-}
-
-const command = (text: string) => <code className="selectable break-all font-hint">{text}</code>
-const CopyButton = ({ text, label }: { text: string; label?: string }) => (
-  <Button size="sm" icon={Copy} aria-label={label} onClick={() => void navigator.clipboard.writeText(text).then(() => notify('Copied'), failed("Couldn't copy the command"))}>
-    Copy
-  </Button>
-)
-
-/** Saves who pays. An older Gateway has no way to. */
-function usePays(agent: Agent) {
-  const [unsupported, setUnsupported] = useState(false)
-  const save = useSave(['agents'])
-  const pick = (route: string) =>
-    route !== agent.route &&
-    void save.save(() =>
-      call('agents.route', { agent: agent.agent, route: route as Agent['route'] }).catch((error: Error & { status?: number }) => {
-        if (error.status === 404 || error.status === 405) setUnsupported(true)
-        throw error
-      }),
-    )
-  return { pick, status: save.status, busy: save.busy, refused: unsupported && `This Nexus server can't save billing for ${agent.name}. In a terminal, run nexus ${agent.agent} --subscription or nexus ${agent.agent} --api.` }
-}
-
-function Detail({ agent, plansAllowed, installed, back }: { agent: Agent; plansAllowed: boolean; installed?: boolean; back(): void }) {
+function TerminalSetup() {
+  const [agent, setAgent] = useState<'claude' | 'codex'>()
   const gateway = useSignedIn()?.gateway
-  const access = useAccess()
-  const pays = usePays(agent)
-  const locked = planLocked(agent, plansAllowed)
   return (
-    <One from="Agents and plans" back={back} mark={<AgentMark of={agent.agent} size={28} />} title={agent.name}>
-      <Section title="Billing" action={pays.status} foot={pays.refused || (agent.from === 'organization' && 'Set by your organization.')}>
-        <Options
-          label={`Billing for ${agent.name}`}
-          value={agent.route}
-          disabled={pays.busy}
-          onPick={pays.pick}
-          options={agent.routes.map((r) => {
-            const line = paysLine({ ...agent, route: r.route })
-            const off = r.route === agent.route ? '' : r.route === 'subscription' ? locked : r.available ? '' : line
-            return { value: r.route, label: payerName(r), hint: r.route === 'subscription' && locked ? `Not available: ${locked}` : line, lock: off }
-          })}
-        />
-        {needsKey(agent) && (
-          <Row label="Provider key">
-            {access.can('provider_keys.manage') ? (
-              <Button size="sm" variant="primary" onClick={() => navigate('settings', { section: 'providers' })}>
-                Add the key
-              </Button>
-            ) : (
-              <AskAdmin message={`${agent.name} needs a provider key before Nexus can run it for us. Could you add one in Nexus, under Settings › Models › Provider keys?`} />
-            )}
-          </Row>
-        )}
-      </Section>
-      <Section title="Terminal">
-        {agent.install && !installed && (
-          <Row label="Install" hint={command(agent.install)}>
-            <CopyButton text={agent.install} label={`Copy the install command for ${agent.name}`} />
-          </Row>
-        )}
-        <Row label="Start a session" hint={command(`nexus ${agent.agent}`)}>
-          <CopyButton text={`nexus ${agent.agent}`} label={`Copy the start command for ${agent.name}`} />
+    <Section title="Set up any terminal" foot="The test request uses Nexus Gateway and may incur a charge.">
+      {(['claude', 'codex'] as const).map((id) => (
+        <Row key={id} label={id === 'claude' ? 'Claude Code' : 'Codex'} lead={<AgentMark of={id} />}>
+          <Button size="sm" aria-expanded={agent === id} onClick={() => setAgent(agent === id ? undefined : id)}>
+            {agent === id ? 'Hide steps' : 'Show steps'}
+          </Button>
         </Row>
-      </Section>
-      {agent.route === 'gateway' && (agent.agent === 'claude' || agent.agent === 'codex') && (
-        <TerminalSetup agent={agent.agent} gateway={gateway} />
-      )}
-    </One>
+      ))}
+      {agent && <Commands agent={agent} gateway={gateway} />}
+    </Section>
   )
 }
 
-function TerminalSetup({ agent, gateway }: { agent: 'claude' | 'codex'; gateway?: string }) {
-  const [shown, setShown] = useState(false)
+function Commands({ agent, gateway }: { agent: 'claude' | 'codex'; gateway?: string }) {
   const claude = agent === 'claude'
   const origin = gateway && URL.canParse(gateway) ? new URL(gateway).origin : ''
-  const steps = [
-    ...(origin.startsWith('https://') && !origin.includes("'") ? [['Install Nexus with Node.js 22.6 or later', `curl -fsSL '${origin}/install.sh' | bash`]] : []),
+  const steps: [string, string][] = [
     claude ? ['Install Claude Code', 'curl -fsSL https://claude.ai/install.sh | bash'] : ['Install Codex', 'npm install -g @openai/codex'],
     ['Sign in and approve the code in Nexus', 'nexus auth login'],
     ['Send a paid test request', claude
@@ -316,16 +214,12 @@ function TerminalSetup({ agent, gateway }: { agent: 'claude' | 'codex'; gateway?
     ['Start through Nexus Gateway', `nexus ${agent} --api`],
     ['Go back to your usual settings', agent],
   ]
-  return (
-    <Section>
-      <Row label="Set up any terminal">
-        <Button size="sm" aria-expanded={shown} onClick={() => setShown(!shown)}>{shown ? 'Hide steps' : 'Show steps'}</Button>
-      </Row>
-      {shown && steps.map(([label, text]) => (
-        <Row key={label} label={label} hint={command(text)}>
-          <CopyButton text={text} label={`Copy command: ${label}`} />
-        </Row>
-      ))}
-    </Section>
-  )
+  if (origin.startsWith('https://') && !origin.includes("'")) steps.unshift(['Install Nexus with Node.js 22.6 or later', `curl -fsSL '${origin}/install.sh' | bash`])
+  return steps.map(([label, text]) => (
+    <Row key={label} label={label} hint={<code className="selectable break-all font-hint">{text}</code>}>
+      <Button size="sm" aria-label={`Copy command: ${label}`} onClick={() => void navigator.clipboard.writeText(text).then(() => notify('Copied'), failed("Couldn't copy the command"))}>
+        Copy
+      </Button>
+    </Row>
+  ))
 }
