@@ -23,13 +23,11 @@ export const canRepeat = ({ at }: Unanswered, now = Date.now()) => now >= at && 
 /** The person looked at their receipts: the next purchase is a new one. */
 export const checkedReceipts = () => purchases.put('credits', undefined)
 
-/** Whether this answer says that no charge was made for the key. */
-function refused(status: number | undefined, again: boolean) {
+/** Whether this answer to a first send says that no charge was made for the key. */
+function refused(status: number | undefined) {
   if (status === undefined || status < 400 || status >= 500) return false
-  // The key is busy, was cut off, or names something else: an earlier send may have charged.
-  if (status === 408 || status === 409 || status === 422) return false
-  // These can turn a repeat away before its key is looked at, so they say nothing of the first send.
-  return !(again && (status === 401 || status === 403 || status === 429))
+  // The key is busy, was cut off, or names something else: it may have charged.
+  return status !== 408 && status !== 409 && status !== 422
 }
 
 /** Buys credits. After no answer, the same amount goes with the same key, and no other amount goes. */
@@ -48,7 +46,9 @@ export async function buyCredits(amountUsd: string) {
     over()
     return answer
   } catch (error) {
-    if (refused((error as { status?: number }).status, !!was)) over()
+    // A repeat that is refused says nothing of the first send. A new organization's limit even refuses it because the
+    // first one went through.
+    if (!was && refused((error as { status?: number }).status)) over()
     throw error
   }
 }

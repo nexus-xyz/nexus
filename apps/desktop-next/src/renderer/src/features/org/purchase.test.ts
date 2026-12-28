@@ -97,10 +97,10 @@ describe('an answer', () => {
     expect(keys()[1]).not.toBe(keys()[0])
   })
 
-  it('that leaves the charge open keeps the key: busy, cut off, or a repeat turned away', async () => {
+  it('that leaves the charge open keeps the key: busy, cut off, or a repeat that is refused', async () => {
     server.answer = lost
     await buy()
-    for (const status of [409, 401, 429, 503]) {
+    for (const status of [409, 400, 401, 402, 429, 503]) {
       server.answer = says(status)
       await buy()
     }

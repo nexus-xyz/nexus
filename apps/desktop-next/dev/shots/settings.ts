@@ -18,7 +18,7 @@ async function unanswered(page: Page) {
   await page.getByRole('button', { name: 'Try again' }).scrollIntoViewIfNeeded()
 }
 
-const orgPill =(page: Page) => page.getByRole('radiogroup', { name: 'Whose settings' })
+const orgPill = (page: Page) => page.getByRole('radiogroup', { name: 'Whose settings' })
 const orgs = (world: string, section: string, open: boolean, extra: object = {}) => ({
   world,
   path: `/settings?section=${section}`,
