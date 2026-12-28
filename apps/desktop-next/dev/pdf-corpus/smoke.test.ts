@@ -3,10 +3,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
 import { bookOf } from '../fake/pdf'
-import { brokenAfter, sentences } from './checks-text'
+import { checkPrintedNumbers, proseBeforeCaption } from './checks-doc'
+import { brokenAfter, selectionWordTest, sentences } from './checks-text'
 import { readManifest } from './ctx'
 import { chosen, FEATURES, jsonOf, NOT_IN_THIS_APP, runPdf, table } from './run'
-import { expectedLabels, expectedOutline } from './truth'
+import { appendWord, expectedLabels, expectedOutline, type Line } from './truth'
 
 // The runner runs on a PDF made up here, so that it cannot rot unseen: every feature must answer with a verdict, and none
 // may throw. What the features find on real documents is for a corpus run (corpus.test.ts), not for this test.
@@ -78,4 +79,47 @@ it('reads a manifest and filters it', () => {
   } finally {
     rmSync(folder, { recursive: true, force: true })
   }
+})
+
+it('skips matching file numbers and rejects unsupported labels', () => {
+  const same: [number, number][] = [[1, 1], [2, 2], [3, 3], [4, 4]]
+  expect(checkPrintedNumbers(same, undefined).verdict).toBe('skip')
+  expect(checkPrintedNumbers(same, ['1']).verdict).toBe('skip')
+  expect(checkPrintedNumbers(same, ['i']).verdict).toBe('fail')
+  expect(checkPrintedNumbers([], ['i']).verdict).toBe('fail')
+  expect(checkPrintedNumbers([[1, 3], [2, 5], [3, 8], [4, 9]], undefined).verdict).toBe('skip')
+})
+
+it('requires steady printed labels and checks any label shown on an outlier', () => {
+  const found: [number, number][] = [[2, 1], [3, 2], [4, 3], [5, 8]]
+  expect(checkPrintedNumbers(found, undefined).verdict).toBe('fail')
+  expect(checkPrintedNumbers(found, ['', '1', '2', '3']).verdict).toBe('pass')
+  expect(checkPrintedNumbers(found, ['', '1', '2', '3', '4']).verdict).toBe('fail')
+})
+
+it('joins touching ligature fragments and preserves their full height', () => {
+  const line: Line = { rect: [0, 0, 40, 10], words: [] }
+  appendWord(line, { text: 'difﬁ', rect: [0, 2, 10, 10] })
+  appendWord(line, { text: 'cult', rect: [9.9, 0, 20, 8] })
+  appendWord(line, { text: 'ﬁ', rect: [20, 0, 25, 10] })
+  appendWord(line, { text: 'next', rect: [26, 0, 40, 10] })
+  expect(line.words.map((word) => word.text)).toEqual(['difﬁcult', 'ﬁ', 'next'])
+  expect(line.words[0]?.rect).toEqual([0, 0, 20, 10])
+})
+
+it('accepts attached scripts and footnotes but detects a missing word space', () => {
+  const rect = [0, 0, 100, 10] as const
+  const words = 'inf n choose 2 max 1≤i of the'.split(' ').map((text) => ({ text, rect }))
+  const known = selectionWordTest({ rect, lines: [{ rect, words }] })
+  expect(['infn', 'choose2', 'max1', 'ofthe'].map(known)).toEqual([true, true, true, false])
+})
+
+it('distinguishes section prose from text beside a figure', () => {
+  const line = (x: number, y: number): Line => ({
+    rect: [x, y, x + 100, y + 10],
+    words: Array.from({ length: 6 }, () => ({ text: 'word', rect: [x, y, x + 10, y + 10] as const })),
+  })
+  const caption = line(0, 100)
+  expect(proseBeforeCaption([line(0, 20), line(50, 40)], 10, caption)).toBe(true)
+  expect(proseBeforeCaption([line(0, 12), line(0, 20), line(51, 40), caption], 10, caption)).toBe(false)
 })

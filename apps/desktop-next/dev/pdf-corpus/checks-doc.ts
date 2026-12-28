@@ -21,10 +21,7 @@ export async function labels(ctx: Ctx): Promise<Outcome> {
   if (!json) return skip('qpdf could not read the file')
   const n = ctx.pages
   const expected = expectedLabels(json, n)
-  if (!expected) {
-    const shown = Array.from({ length: n }, (_, at) => printed(ctx.labels, at + 1)).filter(Boolean).length
-    return shown === 0 ? printedNumbers(ctx) : fail(`the PDF has no usable /PageLabels but the reader shows ${shown} labels`)
-  }
+  if (!expected) return printedNumbers(ctx)
   const wrong: string[] = []
   let count = 0
   expected.forEach((want, at) => {
@@ -69,15 +66,31 @@ async function printedNumbers(ctx: Ctx): Promise<Outcome> {
     const number = truth && printedNumber(truth)
     if (number !== undefined) found.push([page, number])
   }
+  return checkPrintedNumbers(found, ctx.labels)
+}
+
+export function checkPrintedNumbers(found: [number, number][], labels: Ctx['labels']): Outcome {
   const offsets = new Map<number, number>()
   for (const [page, number] of found) offsets.set(page - number, (offsets.get(page - number) ?? 0) + 1)
   const [offset, agree] = [...offsets].reduce<[number, number] | undefined>((best, one) => (!best || one[1] > best[1] ? one : best), undefined) ?? []
-  if (offset === undefined || agree === undefined) return skip('the PDF has no /PageLabels and prints no page numbers that poppler finds')
-  if (found.length < 4 || agree * 10 < found.length * 6) return skip(`the PDF has no /PageLabels; ${found.length} sampled pages print a number but not at one steady offset`)
+  const shown = (labels ?? []).flatMap((label, at) => label ? [[at + 1, label] as const] : [])
+  if (offset === undefined || agree === undefined || found.length < 4 || agree * 10 < found.length * 6) {
+    const reason = found.length ? `prints a number on ${found.length} sampled pages but not at one steady offset` : 'prints no page numbers that poppler finds'
+    const detail = `the PDF has no /PageLabels and ${reason}`
+    const first = shown[0]
+    return first ? fail(`${detail}, but the reader shows ${shown.length} labels (p.${first[0]} shows ${JSON.stringify(first[1])})`) : skip(detail)
+  }
+  if (offset === 0) {
+    const other = shown.find(([page, label]) => label !== String(page))
+    return other ? fail(`printed numbers equal page numbers, but the reader shows p.${other[0]} as ${JSON.stringify(other[1])}`) : skip('no /PageLabels; printed numbers equal page numbers; nothing to show')
+  }
   const wrong = found
-    .filter(([page, number]) => page - number === offset && printed(ctx.labels, page) !== String(number))
+    .filter(([page, number]) => {
+      const label = printed(labels, page)
+      return (page - number === offset || label !== undefined) && label !== String(number)
+    })
     .slice(0, 3)
-    .map(([page, number]) => `p.${page} prints ${number}, the reader shows ${JSON.stringify(printed(ctx.labels, page))}`)
+    .map(([page, number]) => `p.${page} prints ${number}, the reader shows ${JSON.stringify(printed(labels, page))}`)
   const detail = `no /PageLabels; ${agree} of ${found.length} sampled pages print their number at an offset of ${offset} (p.${found[0]![0]} prints ${found[0]![1]})`
   return wrong.length ? fail(`${detail}, but the reader does not show them: ${wrong.join(' | ')}`) : pass(`${detail}; the reader shows them`)
 }
@@ -192,6 +205,19 @@ async function internalLinks(ctx: Ctx, page: number): Promise<{ links: Link[]; d
   return { links, dead }
 }
 
+/** A section can land above a figure. Ignore prose in a neighbouring column. */
+export function proseBeforeCaption(lines: Line[], lands: number, caption: Line): boolean {
+  const [left, top, right] = caption.rect
+  let count = 0
+  for (const line of lines) {
+    const [x, y, end] = line.rect
+    if (y <= lands + 2 || y >= top || line.words.length < 6) continue
+    const overlap = Math.min(end, right) - Math.max(x, left)
+    if (overlap >= 0.5 * Math.min(end - x, right - left) && ++count >= 2) return true
+  }
+  return false
+}
+
 export async function links(ctx: Ctx): Promise<Outcome> {
   if (!ctx.poppler) return skip('pdftotext is not installed')
   let [internal, testable, landed, bands, covered, dead] = [0, 0, 0, 0, 0, 0]
@@ -212,11 +238,12 @@ export async function links(ctx: Ctx): Promise<Outcome> {
       const height = (await ctx.size(to))[1]
       const lands = link.to.down > 0 ? link.to.down * height : undefined
       if (bandTests < 80 && target && lands !== undefined) {
-        const caption = linesOf(target)
+        const lines = linesOf(target)
+        const caption = lines
           .filter((line) => isCaption(line) && line.rect[1] >= lands - 30 && line.rect[1] <= lands + 450)
           .reduce<Line | undefined>((best, line) => (!best || Math.abs(line.rect[1] - lands) < Math.abs(best.rect[1] - lands) ? line : best), undefined)
         const key = caption && `${to}:${Math.trunc(caption.rect[1])}`
-        if (caption && key && !bandSeen.includes(key)) {
+        if (caption && key && !bandSeen.includes(key) && !proseBeforeCaption(lines, lands, caption)) {
           bandSeen.push(key)
           bandTests++
           bands++
