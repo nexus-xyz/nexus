@@ -2489,6 +2489,29 @@ fn footprint_mb() -> f64 {
     info[9] as f64 / 1_048_576.
 }
 
+/// Set PDF_SAMPLE to a 621-page PDF larger than the connection limit.
+#[gpui_kit::test]
+#[ignore]
+fn local_pdf_limit_allows_a_large_book_to_lay_out(cx: &mut TestAppContext) {
+    let Ok(book) = std::env::var("PDF_SAMPLE") else {
+        return;
+    };
+    let book = std::path::PathBuf::from(book);
+    assert!(book.metadata().unwrap().len() > output_files::MAX_PDF);
+    init(cx);
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let saved = FileViewState {
+        path: book.file_name().unwrap().to_str().unwrap().into(),
+        ..Default::default()
+    };
+    let view = open_laid_out(&host, book.parent().unwrap(), saved, cx);
+    view.update(cx, |view, _| {
+        let pdf = pdf_of(view);
+        assert_eq!(pdf.pages, Some(621));
+        assert!(pdf.canvas.as_ref().is_some_and(|canvas| canvas.layout.is_some()));
+    });
+}
+
 /// A hundred pages turned one page at a time on a real book barely grows the process: each page let go is freed.
 /// `PDF_SAMPLE=book.pdf cargo test -p nexus-desktop-side -- one_page_footprint --ignored --nocapture`.
 #[cfg(target_os = "macos")]

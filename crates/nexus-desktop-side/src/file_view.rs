@@ -1628,10 +1628,10 @@ fn meta(preview: &Preview, remote: bool) -> String {
 
 /// What a file over the preview limit says: a PDF's limit for a PDF, the media limit for anything else.
 fn too_large(remote: bool, media_type: &str) -> String {
-    let limit = if media_type == "application/pdf" {
-        output_files::MAX_PDF
-    } else {
-        output_files::MAX_MEDIA
+    let limit = match (media_type, remote) {
+        ("application/pdf", false) => output_files::MAX_LOCAL_PDF,
+        ("application/pdf", true) => output_files::MAX_PDF,
+        _ => output_files::MAX_MEDIA,
     };
     format!(
         "This file exceeds the {} MB preview limit. {}",
@@ -3213,6 +3213,18 @@ mod tests {
     }
 
     #[test]
+    fn local_pdf_limit_message_distinguishes_remote_previews() {
+        assert_eq!(
+            too_large(false, "application/pdf"),
+            "This file exceeds the 4096 MB preview limit. Use Open in default app to view the full file."
+        );
+        assert_eq!(
+            too_large(true, "application/pdf"),
+            "This file exceeds the 64 MB preview limit. Open it on its machine."
+        );
+    }
+
+    #[test]
     fn the_messages_are_the_nexus_desktop() {
         assert_eq!(
             too_large(false, "image/png"),
@@ -3221,10 +3233,6 @@ mod tests {
         assert_eq!(
             too_large(true, "image/png"),
             "This file exceeds the 16 MB preview limit. Open it on its machine."
-        );
-        assert_eq!(
-            too_large(false, "application/pdf"),
-            "This file exceeds the 64 MB preview limit. Use Open in default app to view the full file."
         );
         assert_eq!(
             unsupported(false, true),
