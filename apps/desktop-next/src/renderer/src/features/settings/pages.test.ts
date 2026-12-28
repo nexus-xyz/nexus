@@ -94,7 +94,7 @@ describe("the settings' list", () => {
       ['Tools: Skills', '> Browse', '> Import settings', '> Installed'],
       ['Environments: Projects'],
       ['Environments: Schedules'],
-      ['Environments: This computer'],
+      ['Environments: This computer', 'This computer', 'Remote control'],
       ['Environments: Cloud machines', '> Sleep'],
       ['Privacy'],
       ['Advanced', '> Hooks', '> Nexus server', '> Servers', '> History', '> API keys', '> Developer apps'],
