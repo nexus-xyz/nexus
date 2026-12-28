@@ -171,7 +171,10 @@ pub fn bots_override() -> Option<bool> {
 /// no memory route and binds no session to a project cache. On, memory still shows only where Gateway serves its routes:
 /// a 404 or 405 from them reads as "not on here", and the app hides it and keeps its cache.
 pub fn project_memory_enabled() -> bool {
-    project_memory_ui(std::env::var(UI_PROJECT_MEMORY).ok().as_deref(), crate::channel::VERSION)
+    project_memory_ui(
+        std::env::var(UI_PROJECT_MEMORY).ok().as_deref(),
+        crate::channel::VERSION,
+    )
 }
 
 /// [`project_memory_enabled`] for a `NEXUS_UI_PROJECT_MEMORY` value and a build version.
