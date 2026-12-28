@@ -7,8 +7,8 @@ const path = require("node:path");
 /** The same reading as the app's `guestEnabled`. */
 const on = (flag) => flag?.trim().toLowerCase() === "on";
 
-/** The bot screens: a bot's chat beside Chat, the list of bots, and one bot's page (`src/bots-flag.ts`). */
-const BOT_ROUTES = ["(app)/(drawer)/(chat)/bot/", "(app)/(main)/bots.tsx", "(app)/(main)/bot-overview/"];
+/** The bot screens: a bot's chat beside Chat, the list of bots, one bot's page and its memory (`src/bots-flag.ts`). */
+const BOT_ROUTES = ["(app)/(drawer)/(chat)/bot/", "(app)/(main)/bots.tsx", "(app)/(main)/bot-overview/", "(app)/(main)/bot-memory/"];
 
 /**
  * The files and folders under src/app (a folder ends in "/") that a build with this environment leaves out:

@@ -128,6 +128,7 @@ export default function BotOverview() {
       <AdminHead title={bot.name} purpose={bot.job} />
       <Section>
         <Row label={`Message ${bot.name}`} icon="comment" href={botChatHref(bot.id)} />
+        <Row label="Memory" detail="What it remembers between runs" icon="history" href={{ pathname: "/bot-memory/[id]", params: { id: bot.id } }} />
       </Section>
       <Section footer={blocked}>
         <Fact label="State" value={status} />
