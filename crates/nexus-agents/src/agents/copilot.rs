@@ -42,6 +42,8 @@ static COPILOT: AgentEntry = AgentEntry {
         configured_provider: None,
         gateway: None,
         accepts_subscription_usage: true,
+        // Copilot reports no cost of its own, and Nexus shows only the cost an agent reports.
+        estimates_call_cost: false,
         plan_overrides: &[
             "COPILOT_PROVIDER_BASE_URL",
             "COPILOT_PROVIDER_API_KEY",

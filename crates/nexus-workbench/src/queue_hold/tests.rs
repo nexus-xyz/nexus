@@ -29,8 +29,11 @@ impl CallGate {
 struct Quiet {
     before_failed_launch: Mutex<Option<BeforeFailedLaunch>>,
     during_starting: Mutex<Option<DuringStarting>>,
+    at_a_notice: Mutex<Option<DuringStarting>>,
     launch_gate: Mutex<Option<CallGate>>,
     ended_gate: Mutex<Option<CallGate>>,
+    /// The price of each model call; `None` leaves calls unpriced.
+    call_price: Option<f64>,
 }
 
 impl Host for Quiet {
@@ -58,10 +61,14 @@ impl Host for Quiet {
     }
 
     fn price(&self, _: &str, _: &Usage) -> Option<f64> {
-        None
+        self.call_price
     }
 
     fn emit(&self, event: Emit) {
+        if matches!(&event, Emit::Event(stored) if matches!(stored.event, WbEvent::Notice { .. })) {
+            let shown = self.at_a_notice.lock().expect("notice hook").take();
+            shown.into_iter().for_each(|shown| shown());
+        }
         if matches!(event, Emit::Thread(summary) if summary.status == ThreadStatus::Starting)
             && let Some(during_starting) = self.during_starting.lock().expect("starting hook").take()
         {
@@ -128,9 +135,29 @@ fn fixture_with(store: Store, host: Arc<Quiet>) -> (Workbench, Arc<Live>) {
 #[cfg(feature = "vibe")]
 #[test]
 fn refusing_vibes_default_keeps_the_paired_thinking_level() {
-    use crate::event::{Effort, SessionAgent};
+    use crate::driver::Start;
+    use crate::event::{Effort, PermissionMode, SessionAgent};
+    use crate::harness::Harness as _;
+
     let (workbench, _) = fixture();
-    let (mut live, _input) = test_live(Quiet::default());
+    let start = Start {
+        on_subscription: true,
+        mode: PermissionMode::Default,
+        model: Some("chosen"),
+        effort: Some(Effort::High),
+        fast: false,
+        native_id: "native-t",
+        resume: false,
+        fork: false,
+        cwd: ".",
+        rewind: None,
+        rewind_required: false,
+        instructions: None,
+        prompt: None,
+        name: None,
+    };
+    let protocol = nexus_agents::Vibe.protocol(&start);
+    let (mut live, _input) = crate::test_live::live_in(protocol, "scope-a");
     Arc::get_mut(&mut live).expect("fixture owns the live session").agent = SessionAgent::Vibe;
     workbench
         .inner
@@ -165,6 +192,16 @@ fn user_input(text: &str) -> Say {
         text: text.into(),
         images: vec![],
     }
+}
+
+/// The messages the log says wait for the person.
+fn kept(workbench: &Workbench) -> Vec<i64> {
+    let events = workbench.events("t", 0).expect("events");
+    let holds = events.into_iter().filter_map(|stored| match stored.event {
+        WbEvent::QueueNoticeHold { seq, held: true } => Some(seq),
+        _ => None,
+    });
+    holds.collect()
 }
 
 fn result() -> Out {
@@ -249,14 +286,8 @@ async fn a_reaped_run_drains_its_result_without_opening_the_queued_turn() {
             _ => None,
         })
         .collect();
-    assert_eq!(
-        lifecycle,
-        [
-            "start",
-            "completed",
-            "The agent stopped before it read your last message. Send it again to continue."
-        ]
-    );
+    assert_eq!(lifecycle, ["start", "completed"]);
+    assert_eq!(kept(&workbench), [seq]);
     assert_eq!(
         workbench.record("t").expect("session").summary.status,
         ThreadStatus::Idle
@@ -286,9 +317,9 @@ async fn stopping_before_the_launch_opens_a_turn_keeps_the_prompt_unread() {
             &events[..],
             [
                 crate::event::StoredEvent { event: WbEvent::TurnStart { turn_id: start }, .. },
+                crate::event::StoredEvent { event: WbEvent::QueueNoticeHold { seq: 1, held: true }, .. },
                 crate::event::StoredEvent { event: WbEvent::TurnEnd { turn_id: end, status: TurnStatus::Interrupted, .. }, .. },
-                crate::event::StoredEvent { event: WbEvent::Notice { text, .. }, .. }
-            ] if start == end && text == "The agent stopped before it read your last message. Send it again to continue."
+            ] if start == end
         ),
         "{events:#?}"
     );
@@ -327,7 +358,7 @@ async fn a_linked_message_waits_for_a_retiring_run_and_attempts_a_fresh_launch()
 }
 
 #[tokio::test]
-async fn a_retry_that_cannot_launch_reports_the_original_prompt_unread() {
+async fn a_retry_that_cannot_launch_keeps_the_original_prompt() {
     let (workbench, live) = fixture();
     let say = user_input("the unread prompt");
     live.state().resend = crate::resume_recovery::Resend::keep(
@@ -364,11 +395,7 @@ async fn a_retry_that_cannot_launch_reports_the_original_prompt_unread() {
 
     // The failed resume consumed the line but exited before initialization.
     workbench.finish("t", &live, (1, None), Instant::now()).await;
-    let events = workbench.events("t", 0).expect("events");
-    assert!(events.iter().any(|event| matches!(
-        &event.event,
-        WbEvent::Notice { text, .. } if text == "The agent could not start, so it did not read your last message. Send it again to continue."
-    )), "{events:#?}");
+    assert_eq!(kept(&workbench), [1]);
 }
 
 fn queue_inbox_message(workbench: &Workbench) -> i64 {
@@ -437,7 +464,7 @@ async fn quitting_before_checkpoint_delivery_restores_the_inbox_message() {
 }
 
 #[tokio::test]
-async fn quitting_counts_only_the_persons_steer_on_a_waiting_linked_turn() {
+async fn quitting_keeps_only_the_persons_steer_on_a_waiting_linked_turn() {
     let (workbench, live, _hold, _, _) = checkpoint_held_inbox().await;
     workbench
         .send("t", "my follow-up")
@@ -447,19 +474,9 @@ async fn quitting_counts_only_the_persons_steer_on_a_waiting_linked_turn() {
     live.state().stop = Some(StopReason::Quit);
     workbench.finish("t", &live, (0, None), Instant::now()).await;
 
-    let notices: Vec<_> = workbench
-        .events("t", 0)
-        .expect("events")
-        .into_iter()
-        .filter_map(|stored| match stored.event {
-            WbEvent::Notice { text, .. } => Some(text),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(
-        notices,
-        ["The agent stopped before it read your last message. Send it again to continue."]
-    );
+    let events = workbench.events("t", 0).expect("events");
+    let mine = |stored: &&crate::event::StoredEvent| matches!(&stored.event, WbEvent::User { text, .. } if text == "my follow-up");
+    assert_eq!(kept(&workbench), [events.iter().find(mine).expect("follow-up").seq]);
 }
 
 #[tokio::test]
@@ -542,6 +559,43 @@ async fn an_acp_tightening_refused_live_is_saved_when_the_agent_exits() {
             .permission_mode,
         Default
     );
+}
+
+#[cfg(feature = "copilot")]
+#[test]
+fn copilot_calls_carry_no_estimated_cost() {
+    use crate::event::SessionAgent;
+
+    let host = Arc::new(Quiet {
+        call_price: Some(0.5),
+        ..Quiet::default()
+    });
+    let (workbench, _) = fixture_with(Store::in_memory().expect("store"), host);
+    let cost_of = |agent: SessionAgent| {
+        let (mut live, _input) = test_live(Quiet::default());
+        Arc::get_mut(&mut live).expect("test owns the live session").agent = agent;
+        workbench
+            .inner
+            .live
+            .lock()
+            .expect("live registry")
+            .insert("t".into(), live.clone());
+        let call = Out::Call {
+            model: "fixture".into(),
+            usage: Usage {
+                input_tokens: 700,
+                output_tokens: 20,
+                ..Usage::default()
+            },
+            parent: None,
+        };
+        workbench.handle("t", &live, call).expect("handle the call");
+        let state = live.state();
+        state.confirmed + state.estimate
+    };
+
+    assert_eq!(cost_of(SessionAgent::Claude), 0.5);
+    assert_eq!(cost_of(SessionAgent::Copilot), 0.0);
 }
 
 #[tokio::test]
@@ -780,5 +834,33 @@ async fn send_now_during_a_notice_goes_behind_a_turn_the_agent_already_has() {
     assert_eq!(waiting, [seqs[1], seqs[0]]);
 }
 
+mod one_owner;
 mod shutdown;
+mod stop_in_line;
 mod turn_rules;
+
+/// A keyed child that is started again has the id of the deleted one, and counts its messages from the start.
+#[tokio::test]
+async fn a_kept_message_does_not_get_the_words_of_one_in_a_deleted_session() {
+    let (workbench, live) = fixture();
+    workbench.inner.live.lock().expect("live registry").clear();
+    let record = workbench.record("t").expect("session");
+    let keep = |text: &str| {
+        let said = serde_json::from_value(json!({"kind": "user", "text": text})).expect("message");
+        let seq = workbench.append("t", said).expect("saved message").seq;
+        workbench.keep("t", &[seq]).expect("kept message");
+        seq
+    };
+    let old = keep("Old words");
+    workbench
+        .edit_kept("t", old, "Old words, again", vec![])
+        .expect("rewrite");
+    workbench.delete_thread_with_options("t", true).await.expect("delete");
+
+    workbench.store().insert_thread(&record).expect("session again");
+    assert_eq!(keep("New words"), old, "the number is used again");
+    let mut state = live.state();
+    workbench.take_back_line("t", &mut state).expect("the line");
+    let held = state.turns.front().and_then(|turn| turn.held.as_ref());
+    assert!(matches!(held, Some(Say::User { text, .. }) if text == "New words"));
+}
