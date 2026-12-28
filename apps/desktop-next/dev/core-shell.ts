@@ -50,6 +50,25 @@ for (const folder of folders) {
   git('commit', '-m', 'First')
 }
 
+/** Keeps the last presses, moves of the focus, and menus that came or went. A step that fails prints them: a picture does
+ *  not say why a menu is not there. */
+const RECORD = `(() => {
+  const seen = globalThis.seen = []
+  const say = (what) => { seen.push(Math.round(performance.now()) + ' ' + what); if (seen.length > 80) seen.shift() }
+  const name = (node) => String(node?.closest?.('[aria-label]')?.getAttribute('aria-label') ?? node?.textContent ?? 'the window').replace(/\\s+/g, ' ').slice(0, 40)
+  for (const kind of ['pointerdown', 'pointerup', 'click', 'focusin', 'focusout', 'blur', 'resize']) addEventListener(kind, (event) => (kind !== 'blur' || event.target === window) && say(kind + ' ' + name(event.target)), true)
+  const has = (node, what) => node.matches?.(what) || node.querySelector?.(what)
+  new MutationObserver((all) => {
+    for (const { type, target, addedNodes, removedNodes } of all) {
+      if (type === 'attributes') { if (target.matches('[aria-haspopup=menu], [role=menu]')) say(name(target) + ' is ' + target.dataset.state); continue }
+      for (const [nodes, how] of [[addedNodes, 'came'], [removedNodes, 'went']]) for (const node of nodes) {
+        if (has(node, '[role=menu]')) say('a menu ' + how)
+        for (const more of node.querySelectorAll?.('[aria-label^="More for"]') ?? []) say(name(more) + ' ' + how)
+      }
+    }
+  }).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-state'] })
+})()`
+
 let app!: ElectronApplication
 let page!: Page
 async function open() {
@@ -58,6 +77,7 @@ async function open() {
   page.setDefaultTimeout(45_000)
   await page.locator('html[data-ready]').waitFor()
   await page.evaluate('globalThis.__name = (value) => value')
+  await page.evaluate(RECORD)
 }
 
 const sidebar = () => page.getByRole('navigation', { name: 'Sessions' })
@@ -289,6 +309,7 @@ for (const [step, act_] of Object.entries(steps).filter(([name], at) => !words.l
     const picture = `out/smoke/core-shell${process.env.ROUND ?? ''}.png`
     await page.screenshot({ path: picture }).catch(() => {})
     console.error(`✗ ${step}\n${String(error).split('\n').slice(0, 8).join('\n')}\nSee ${picture}`)
+    console.error(`What the page saw last, in ms:\n${((await page.evaluate('seen').catch(() => [])) as string[]).join('\n')}`)
     console.error((await readFile(join(home, 'nexus', 'service.log'), 'utf8').catch(() => 'The engine wrote no log.')).slice(-1500))
     break
   }

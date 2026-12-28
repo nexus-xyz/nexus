@@ -44,6 +44,7 @@ export interface Settings {
   gallery: boolean
   /** A soft sound when the person sends and when an answer is there (./cue.ts). */
   sounds: boolean
+  agentLogos: boolean
   /** The IDE's editor takes vim's keys. */
   vim: boolean
 }
@@ -76,6 +77,7 @@ function read(): Settings {
     pinPrompt: saved.pinPrompt === true,
     gallery: saved.gallery !== false,
     sounds: saved.sounds !== false,
+    agentLogos: saved.agentLogos !== false,
     vim: saved.vim === true,
     setupLeft: Array.isArray(saved.setupLeft) ? saved.setupLeft.filter((step) => typeof step === 'string') : [],
   }
@@ -141,6 +143,7 @@ export function applySettings() {
     if (now.width !== was?.width) document.documentElement.dataset.width = now.width
     if (now.widthShare !== was?.widthShare) document.documentElement.style.setProperty('--lane-share', `${now.widthShare}%`)
     if (now.widthChars !== was?.widthChars) document.documentElement.style.setProperty('--lane-most', `${now.widthChars * CHAR + GUTTERS}px`)
+    if (now.agentLogos !== was?.agentLogos) document.documentElement.toggleAttribute('data-hide-agent-logos', !now.agentLogos)
     if (now.reduceMotion !== was?.reduceMotion) document.documentElement.toggleAttribute('data-reduce-motion', now.reduceMotion)
   }
   apply(useSettings.getState())
@@ -152,7 +155,7 @@ export function applySettings() {
     if (key !== 'nexus.settings') return
     const saved = read()
     const now = useSettings.getState()
-    const shared = ['theme', 'seeThrough', 'blur', 'zoom', 'replies', 'followEdits', 'width', 'widthShare', 'widthChars', 'reduceMotion', 'pinPrompt', 'sounds', 'vim', 'team', 'setupLeft'] as const
+    const shared = ['theme', 'seeThrough', 'blur', 'zoom', 'replies', 'followEdits', 'width', 'widthShare', 'widthChars', 'reduceMotion', 'pinPrompt', 'agentLogos', 'sounds', 'vim', 'team', 'setupLeft'] as const
     if (shared.some((key) => saved[key] !== now[key])) useSettings.setState(Object.fromEntries(shared.map((key) => [key, saved[key]])))
   })
 }

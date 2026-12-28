@@ -2,10 +2,11 @@
 //!
 //! The fetch asks Gateway for a new token for the repository that cloned into the folder ([`TokenSource`]), off the
 //! readiness path: the token the clone got may have run out during a long setup, and a host that restarted has none.
-//! A withdrawn grant is a stop for every machine token: the fetch then uses no token of the setup's, the clone's
-//! included. Only a failed ask falls back to the clone's own token. With no machine token, the fetch signs in as the
-//! machine's other clones do: through the push grant's helper when the machine has one ([`push_grant_helper`]), else
-//! with the person's GitHub CLI sign-in.
+//! The clone's own token is not kept for this: a project may have many repositories, and each kept token would live
+//! in memory through the whole setup. A failed ask is made again instead ([`ASK_AGAIN`]).
+//! A withdrawn grant is a stop for every machine token, and is not asked again. With no machine token, the fetch signs
+//! in as the machine's other clones do: through the push grant's helper when the machine has one
+//! ([`push_grant_helper`]), else with the person's GitHub CLI sign-in.
 //!
 //! The setup's grant ends once the project is ready (`TokenSource::done`). That end waits for the asks that started,
 //! at most [`ASKS_WAIT`] ([`tokens_asked`]), so a fetch is not refused a token because the grant ended first.
@@ -19,6 +20,12 @@ use crate::cloud_setup::{TokenError, TokenSource};
 
 /// How long the setup's grant waits for the history fetches' asks before it ends.
 pub const ASKS_WAIT: Duration = Duration::from_secs(20);
+
+/// The waits before an ask that failed is made again. Together shorter than [`ASKS_WAIT`], so the grant still stands.
+#[cfg(not(test))]
+const ASK_AGAIN: [Duration; 3] = [Duration::from_secs(1), Duration::from_secs(3), Duration::from_secs(6)];
+#[cfg(test)]
+const ASK_AGAIN: [Duration; 3] = [Duration::from_millis(5); 3];
 
 /// git's helper for github.com through the machine's push grant (`nexus-host git-credential`), when it has one.
 static PUSH_HELPER: Mutex<Option<String>> = Mutex::new(None);
@@ -71,21 +78,27 @@ impl Drop for Asking {
     }
 }
 
-/// The machine token a history fetch uses after Gateway's `answer`: the new one; none after a withdrawal, never the
-/// clone's own; the clone's own (`cached`) only after a failed ask.
-pub(super) fn chosen(answer: Result<String, TokenError>, cached: Option<GithubAuth>) -> Option<GithubAuth> {
-    match answer {
-        Ok(token) => GithubAuth::new(&token).or_else(|| {
-            eprintln!("nexus-workbench: Gateway's token for the history has an unexpected shape");
-            cached
-        }),
-        Err(TokenError::Withdrawn(why)) => {
-            eprintln!("nexus-workbench: the history is fetched with no token of the setup's: {why}");
-            None
-        }
-        Err(TokenError::Failed(why)) => {
-            eprintln!("nexus-workbench: no new token for the history: {why}");
-            cached
+/// A machine token for a history fetch, asked with `ask`: a failed ask is made again after each wait of [`ASK_AGAIN`].
+/// None after a withdrawal, or when every ask failed.
+pub(super) fn new_token(ask: impl Fn() -> Result<String, TokenError>) -> Option<GithubAuth> {
+    let mut waits = ASK_AGAIN.iter();
+    loop {
+        match ask() {
+            Ok(token) => {
+                let auth = GithubAuth::new(&token);
+                if auth.is_none() {
+                    eprintln!("nexus-workbench: Gateway's token for the history has an unexpected shape");
+                }
+                return auth;
+            }
+            Err(TokenError::Withdrawn(why)) => {
+                eprintln!("nexus-workbench: the history is fetched with no token of the setup's: {why}");
+                return None;
+            }
+            Err(TokenError::Failed(why)) => {
+                eprintln!("nexus-workbench: no new token for the history: {why}");
+                std::thread::sleep(*waits.next()?);
+            }
         }
     }
 }
@@ -127,22 +140,15 @@ pub(super) fn origin_is(urls: &str, repo: &str) -> bool {
     path.strip_suffix(".git").unwrap_or(path).eq_ignore_ascii_case(repo)
 }
 
-/// Asks `source` for a new token on a thread of its own, then fetches `dest`'s history with the token [`chosen`] picks.
-/// Without a runtime to ask on (a test with none), the fetch goes on with `cached`.
-pub(super) fn ask_then_deepen(
-    dest: PathBuf,
-    path: String,
-    github_https: bool,
-    cached: Option<GithubAuth>,
-    source: Arc<dyn TokenSource>,
-) {
+/// Asks `source` for a new token on a thread of its own, then fetches `dest`'s history with it ([`new_token`]).
+/// Without a runtime to ask on (a test with none), the fetch goes on with none.
+pub(super) fn ask_then_deepen(dest: PathBuf, path: String, github_https: bool, source: Arc<dyn TokenSource>) {
     let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-        return super::spawn_deepen(dest, path, github_https, cached);
+        return super::spawn_deepen(dest, path, github_https, None);
     };
     let asking = Asking::start();
     std::thread::spawn(move || {
-        let answer = runtime.block_on(source.token());
-        let auth = chosen(answer, cached);
+        let auth = new_token(|| runtime.block_on(source.token()));
         drop(asking);
         super::spawn_deepen(dest, path, github_https, auth);
     });

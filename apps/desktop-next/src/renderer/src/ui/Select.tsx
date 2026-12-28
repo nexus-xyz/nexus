@@ -2,6 +2,7 @@ import * as S from '@radix-ui/react-select'
 import { Check, ChevronsUpDown } from 'lucide-react'
 import { cn } from '@/lib/cn'
 import { stayWhereTheyAre } from './afterClose'
+import { MenuFill } from './Highlight'
 import { Icon } from './Icon'
 import { usePortalContainer } from './portal'
 import { menuContent, menuItem } from './menuStyles'
@@ -40,7 +41,8 @@ export function Select<V extends string>({ value, onValueChange, options, placeh
       </S.Trigger>
       <S.Portal container={container}>
         <S.Content onCloseAutoFocus={stayWhereTheyAre} position="popper" sideOffset={6} collisionPadding={12} className={cn(menuContent, 'max-w-80 min-w-[var(--radix-select-trigger-width)]')}>
-          <S.Viewport>
+          <S.Viewport className="isolate">
+            <MenuFill />
             {options.map((o) => (
               <S.Item key={o.value} value={o.value} disabled={o.disabled} className={menuItem}>
                 <span className="min-w-0 truncate">

@@ -1,3 +1,6 @@
+import { useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
+import { useCopy, usePlaceChoice } from '@/models/copies'
 import { Ellipsis, FolderCog, Laptop, Shield } from 'lucide-react'
 import type { GatewayProject } from '@shared/rest/projects'
 import { Row, Section } from '@/features/settings'
@@ -12,6 +15,11 @@ import { copiesOf } from './words'
 /** The project's repositories on this computer. The person's own, admin or not. */
 export function Here({ project }: { project: GatewayProject }) {
   const local = useLists((s) => s.projects).filter(({ server }) => server === 'local')
+  const folders = useLists((s) => s.joined.candidates.get(project.id)) ?? []
+  const saved = useCopy((s) => s[project.id])
+  const active = folders.find(({ id }) => id === saved)
+  const [changing, setChanging] = useState(false)
+  const paths = useQuery({ queryKey: ['project-folders', folders.map(({ id }) => id).join()], queryFn: () => call('local.projectFolders'), enabled: folders.length > 0 }).data
   const folder = async () => {
     const picked = await call('app.pickFolder')
     if (picked) await addProject(picked)
@@ -29,12 +37,27 @@ export function Here({ project }: { project: GatewayProject }) {
         )
       }
     >
+      {active && <Row label="Project folder" hint={paths?.[active.id] ?? active.name}>
+        <Button size="sm" onClick={() => setChanging(!changing)}>{changing ? 'Cancel' : 'Change'}</Button>
+        <Button size="sm" variant="ghost" onClick={() => useCopy.put(project.id, undefined)}>Forget</Button>
+      </Row>}
+      {(!active || changing) && folders.map(({ id, name }) => (
+        <Row key={id} label={paths?.[id] ?? name}>
+          <Button size="sm" onClick={() => { useCopy.put(project.id, id); setChanging(false) }}>Use this folder</Button>
+        </Row>
+      ))}
       {project.repos.map((repo) => {
         const copies = copiesOf(repo.name, local)
         return copies.length ? (
           copies.map((copy) => (
             <Row key={copy.id} icon={Laptop} label={copy.name} hint={repo.name}>
-              <Button size="sm" aria-label={`New session in ${copy.name}`} onClick={() => navigate('home', { project: copy.id })}>
+              <Button size="sm" aria-label={`New session in ${copy.name}`} onClick={() => {
+                if (folders.includes(copy)) {
+                  useCopy.put(project.id, copy.id)
+                  usePlaceChoice.put(project.id, 'local')
+                }
+                navigate('home', { project: copy.id })
+              }}>
                 New session
               </Button>
               <Menu>

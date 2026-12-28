@@ -95,8 +95,8 @@ declare module './api' {
     /** Gateway demands a reason to refuse. */
     'catalog.decide': { params: { id: string; action: Decision; reason?: string }; result: void }
     /** The setups the person published, by slug; a setup published from here takes the skill's name. */
-    'catalog.published': { params: void; result: { slug: string; handle: string }[] }
-    'catalog.publish': { params: { id: string; name: string; description: string; version: number }; result: { handle: string; slug: string } }
+    'catalog.published': { params: void; result: { slug: string; handle: string; unlisted: boolean }[] }
+    'catalog.publish': { params: { id: string; name: string; description: string; version: number; details?: { title: string; slug: string; summary: string; visibility: 'public' | 'unlisted'; update: boolean } }; result: { handle: string; slug: string } }
     /** Several skills and MCP servers as one setup, under the name "My setup". A server that may hold a key is refused. */
     'catalog.publishSetup': { params: { skills: { id: string; version: number }[]; servers: McpServerInput[] }; result: { handle: string; slug: string } }
     /** The kinds this Gateway refuses; their chips are left out. */
@@ -104,6 +104,8 @@ declare module './api' {
     'catalog.picks': { params: void; result: Card[] }
     /** `refused`: the Gateway doesn't know this kind. */
     'catalog.browse': { params: { sort: 'installs' | 'recent'; kind?: string; q?: string; cursor?: string }; result: { items: Card[]; next: string; refused: boolean } }
+    'catalog.installed': { params: void; result: { handle: string; slug: string; title: string; version: number; latest?: number; update: boolean }[] | null }
+    'catalog.uninstall': { params: { handle: string; slug: string }; result: void }
     'catalog.preview': { params: { handle: string; slug: string }; result: Install }
     /** `renew`: the item changed since it was reviewed. Nothing was recorded. */
     'catalog.install': { params: { item: Install; referrer?: string }; result: { renew: boolean } }
@@ -128,6 +130,8 @@ export default defineLater<'catalog'>(
     'catalog.refusedKinds': true,
     'catalog.picks': true,
     'catalog.browse': true,
+    'catalog.installed': true,
+    'catalog.uninstall': true,
     'catalog.preview': true,
     'catalog.install': true,
   },

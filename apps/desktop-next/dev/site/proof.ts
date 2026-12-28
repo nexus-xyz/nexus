@@ -150,6 +150,7 @@ async function walk() {
     await person(page).click()
     await page.getByRole('menuitem', { name: 'More on Nexus' }).press('ArrowRight')
     await page.getByRole('menuitem', { name: 'Meetings' }).waitFor()
+    is(await page.getByRole('menuitem', { name: 'Assistant', exact: true }).count(), 0, 'Nexus already opens the assistant')
     // A view that this page has not had yet, with a message box of its own.
     // It guards Chromium: in WebKit this passes without the rule in Composer.tsx too, though there the rows did close after Back.
     await page.evaluate(() => (history.pushState(null, '', '/app/acme/sessions/cs_docs'), dispatchEvent(new PopStateEvent('popstate', { state: null }))))

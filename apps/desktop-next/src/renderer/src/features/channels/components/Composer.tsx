@@ -1,8 +1,7 @@
 import { useRef, useState, type KeyboardEvent } from 'react'
 import { ArrowUp, Bold, Code, Italic, Link, List, Paperclip, Strikethrough, X } from 'lucide-react'
 import type { BoardPerson } from '@shared/rest/board'
-import { cn } from '@/lib/cn'
-import { Avatar, Icon, IconButton, Spinner, TextBox } from '@/ui'
+import { Avatar, Highlight, Icon, IconButton, Spinner, TextBox } from '@/ui'
 import { attach, clearFiles, dropFile, useFiles } from '../files'
 import { destination, send, setDraft, useDrafts } from '../send'
 import { useTakesSessions } from '../board'
@@ -81,9 +80,10 @@ export function Composer({ channel, re, placeholder, people }: { channel: string
   return (
     <div className="relative mx-auto w-full max-w-lane px-4 pb-3">
       {offered.length > 0 && (
-        <div role="listbox" aria-label="People" className="absolute bottom-full left-4 z-10 mb-1 flex w-64 flex-col gap-px rounded-md bg-menu floats p-1 shadow-pop ring-1 ring-ring-menu">
+        <div role="listbox" aria-label="People" className="absolute bottom-full left-4 isolate z-10 mb-1 flex w-64 flex-col gap-px rounded-md bg-menu floats p-1 shadow-pop ring-1 ring-ring-menu">
+          <Highlight of='[aria-selected="true"]' className="highlight-quick" />
           {offered.map((person, i) => (
-            <button key={person.actor} type="button" role="option" aria-selected={i === active} onMouseDown={(e) => e.preventDefault()} onClick={() => put(person)} className={cn('flex h-8 items-center gap-2 rounded-control px-2 text-left text-sm', i === active && 'bg-selected')}>
+            <button key={person.actor} type="button" role="option" aria-selected={i === active} onMouseDown={(e) => e.preventDefault()} onClick={() => put(person)} className="flex h-8 items-center gap-2 rounded-control px-2 text-left text-sm">
               <Avatar name={person.name} size={20} />
               <span className="min-w-0 flex-1 truncate">{person.name}</span>
               <span className="text-xs text-faint">@{person.handle}</span>

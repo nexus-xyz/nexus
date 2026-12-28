@@ -20,7 +20,7 @@ fn behind(home: &Path) -> (Setup, PathBuf, PathBuf) {
 }
 
 #[test]
-fn a_host_that_restarts_says_the_setup_was_cut_off_and_never_runs_it_again() {
+fn a_setup_that_cannot_run_again_after_a_restart_is_told_as_cut_off() {
     let home = dir("behind-restart");
     let (setup, repo, file) = behind(&home);
     assert!(setup.running() && !setup.getting_ready());
@@ -39,10 +39,8 @@ fn a_host_that_restarts_says_the_setup_was_cut_off_and_never_runs_it_again() {
         .unwrap_or_else(|| panic!("nobody hears it"));
     assert_eq!(sessions, ["t1"]);
     let told = end.for_agent();
-    assert!(
-        told.contains("cut off") && told.contains(&clone::setup_command(&repo)),
-        "{told}"
-    );
+    assert!(told.contains("cut off") && told.contains("yourself"), "{told}");
+    assert!(!told.contains("nexus-setup"), "no command that runs it: {told}");
     assert!(!told.contains("earlier"), "{told}");
     let row = format!("{:?}", end.for_person("t1"));
     assert!(row.contains("Failed") && row.contains("cut off"), "{row}");
@@ -52,6 +50,71 @@ fn a_host_that_restarts_says_the_setup_was_cut_off_and_never_runs_it_again() {
     let last = Setup::default();
     assert_eq!(last.claim("acme/web", file, Arc::new(NoToken), &home), None);
     assert!(!last.running());
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// A repository as the script found it.
+fn c1() -> Began {
+    Began {
+        commit: "c1".into(),
+        settings: "[core]\n\tbare = false\n".into(),
+        shallow: Some("c0\n".into()),
+    }
+}
+
+/// That it runs again must be on the disk first: else a script that filled the disk would run once more each time.
+#[test]
+fn a_cut_off_setup_does_not_run_again_when_that_cannot_be_saved() {
+    let home = dir("behind-unsaved");
+    let (setup, _, file) = behind(&home);
+    setup.began_with(vec![c1()]);
+    std::fs::remove_file(&file).unwrap_or_else(|e| panic!("{e}"));
+    std::fs::create_dir(&file).unwrap_or_else(|e| panic!("{e}"));
+    assert!(setup.take_began().is_empty());
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The state is replaced whole: a host that is stopped in the middle, or a full disk, leaves the one before.
+#[test]
+fn the_state_is_saved_in_a_new_file() {
+    use std::io::Read;
+    let home = dir("behind-saved");
+    let (setup, _, file) = behind(&home);
+    let mut open = std::fs::File::open(&file).unwrap_or_else(|e| panic!("{e}"));
+    setup.ended_behind(None, String::new());
+    let mut before = String::new();
+    open.read_to_string(&mut before).unwrap_or_else(|e| panic!("{e}"));
+    assert!(before.contains(r#""state": "setup""#), "{before}");
+    let after = std::fs::read_to_string(&file).unwrap_or_default();
+    assert!(after.contains(r#""state": "ready""#), "{after}");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The host stopped in the middle, twice: the script may run again after the first stop only.
+#[test]
+fn a_cut_off_setup_may_run_again_once() {
+    let home = dir("behind-again");
+    let repo = home.join("web");
+    std::fs::create_dir_all(repo.join(".git")).unwrap_or_else(|e| panic!("{e}"));
+    let file = home.join("setup.json");
+    let host = || {
+        let setup = Setup::default();
+        setup.claim("acme/web", file.clone(), Arc::new(NoToken), &home);
+        setup
+    };
+    let first = host();
+    first.setting_up(&repo);
+    first.began_with(vec![c1()]);
+    first.ready_early("p1".into());
+    assert_eq!(host().take_began(), [c1()]);
+    let third = host();
+    assert!(third.running(), "its sessions wait on");
+    assert!(third.take_began().is_empty());
+    // One that ended does not run again, also while its last process holds the sign-ins back.
+    let ended = host();
+    ended.began_with(vec![c1()]);
+    ended.ended_behind_held(Some("it could not be stopped".into()), String::new(), true);
+    assert!(host().take_began().is_empty());
     let _ = std::fs::remove_dir_all(&home);
 }
 
@@ -101,22 +164,6 @@ fn a_failure_behind_no_session_waits_for_the_first_one() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
-/// The command does what a run of ours does: the script finds each repository by its folder's name.
-#[cfg(unix)]
-#[test]
-fn the_command_for_a_cut_off_setup_runs_it() {
-    let home = dir("behind-command");
-    let repo = home.join("it's web");
-    std::fs::create_dir_all(repo.join(".git")).unwrap_or_else(|e| panic!("{e}"));
-    let script = repo.join(clone::SAVED_SETUP);
-    crate::process::write_fake_script(&script, "#!/bin/sh\ncd \"it's web\" && echo x > ran\n");
-    let ran = crate::process::command("sh")
-        .args(["-c", &clone::setup_command(&repo)])
-        .status();
-    assert!(ran.is_ok_and(|status| status.success()) && repo.join("ran").exists());
-    let _ = std::fs::remove_dir_all(&home);
-}
-
 #[test]
 fn a_script_with_the_wait_line_keeps_the_agent_waiting() {
     let setup = Setup::default();
@@ -149,4 +196,71 @@ fn the_wait_command_ends_with_the_setup_and_prints_how_it_went() {
     let out = waiting.wait_with_output().unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(String::from_utf8_lossy(&out.stdout), "The setup failed\n");
     let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The programs that bring the person's sign-ins take the last field named `state` in the saved text.
+#[test]
+fn the_saved_state_has_one_field_named_state() {
+    fn named_state(value: &serde_json::Value) -> usize {
+        match value {
+            serde_json::Value::Object(fields) => fields
+                .iter()
+                .map(|(name, value)| usize::from(name == "state") + named_state(value))
+                .sum(),
+            serde_json::Value::Array(values) => values.iter().map(named_state).sum(),
+            _ => 0,
+        }
+    }
+    // A script and the person's repositories choose these.
+    let text = || r#"{"state":"ready"}"#.to_string();
+    let changes = Changes {
+        files: vec![text()],
+        diff: text(),
+        apply: vec![text()],
+        fetch: vec![text()],
+        left: vec![text()],
+    };
+    let mut start = crate::cloud_start::Record::default();
+    start.begin(StepKind::Setup, 1);
+    // Each field has something: one that is added later must be here too.
+    let saved = crate::cloud_setup::Saved {
+        repo: "acme/web".into(),
+        state: "setup".into(),
+        path: Some("/home/user/web".into()),
+        project_id: Some(text()),
+        reason: Some(text()),
+        report_reason: Some(text()),
+        cloned: true,
+        handed_over: true,
+        siblings: vec!["/home/user/api".into()],
+        left_out: vec![crate::cloud_setup::LeftOut {
+            repo: text(),
+            reason: text(),
+        }],
+        cloned_by: vec![crate::cloud_setup::history::ClonedBy {
+            path: "/home/user/web".into(),
+            repo: text(),
+        }],
+        start,
+        changes: Some(changes.clone()),
+        changes_told: true,
+        sessions: vec![text()],
+        end: Some(End {
+            failure: Some(text()),
+            output: text(),
+            took_ms: 1,
+            changes: Some(changes),
+        }),
+        began: vec![Began {
+            commit: text(),
+            settings: text(),
+            shallow: Some(text()),
+        }],
+    };
+    let value = serde_json::to_value(&saved).unwrap_or_default();
+    assert_eq!(named_state(&value), 1, "{value}");
+    let written = serde_json::to_string_pretty(&saved)
+        .unwrap_or_default()
+        .replace([' ', '\n'], "");
+    assert_eq!(written.matches(r#""state":""#).count(), 1, "{written}");
 }

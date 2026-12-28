@@ -1,3 +1,4 @@
+import { navigate } from '@/models/navigation'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Copy } from 'lucide-react'
 import { useState } from 'react'
@@ -136,7 +137,7 @@ export function ApiKeys() {
       </Loaded>
       <Section title="For developers" anchor="api">
         <Row label="API reference" open={() => web.openSite('/api')} away />
-        <Row label="Developer apps" hint="Register a fork of a Nexus app and get its client ID." open={() => web.open('/settings/developer')} away />
+        <Row label="Developer apps" hint="Register a fork of a Nexus app and get its client ID." open={() => navigate('settings', { section: 'developer' })} />
       </Section>
     </>
   )

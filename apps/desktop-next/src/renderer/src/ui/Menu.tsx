@@ -4,6 +4,7 @@ import { forwardRef, type ReactNode } from 'react'
 import { cn } from '@/lib/cn'
 import { BoxSide, useBoxSide } from './clear'
 import { Comes, useAhead } from './Comes'
+import { MenuFill } from './Highlight'
 import { Icon, type IconType } from './Icon'
 import { Keys, type Caps } from './Keys'
 import { AfterCloseProvider, useAfterClose, useSelect } from './afterClose'
@@ -39,6 +40,7 @@ const Panel = forwardRef<HTMLDivElement, MenuContentProps>(function Panel({ chil
   const box = useBoxSide()
   return (
       <M.Content ref={ref} {...rest} onCloseAutoFocus={onCloseAutoFocus} align={align} side={box.side ?? side} sideOffset={6} collisionPadding={12} className={cn(menuContent, className)} style={width ? { minWidth: width } : undefined}>
+        <MenuFill />
         {box.mark}
         <AfterCloseProvider value={keep}>
           <BoxSide value={undefined}>
@@ -94,13 +96,14 @@ export function MenuSub({ label, icon, children }: { label: string; icon?: IconT
   useAhead(children)
   return (
     <M.Sub>
-      <M.SubTrigger className={cn(menuItem, 'data-[state=open]:bg-selected')}>
+      <M.SubTrigger className={menuItem}>
         {icon && <Icon icon={icon} className="text-icon" />}
         <span className="min-w-0 flex-1 fade-end">{label}</span>
         <Icon icon={ChevronRight} size={14} className="text-faint" />
       </M.SubTrigger>
       <M.Portal container={container}>
         <M.SubContent sideOffset={6} alignOffset={-5} collisionPadding={12} className={menuContent}>
+          <MenuFill />
           <Comes>{children}</Comes>
         </M.SubContent>
       </M.Portal>

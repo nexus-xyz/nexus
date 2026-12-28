@@ -39,16 +39,16 @@ it('shows the project and the choices of the last run to the person who made the
   const open = async () => {
     vi.resetModules()
     const { setAuth } = await import('@/models/account')
-    const { keepLast, keepLastWithNexus, lastProject, lastWithNexus } = await import('./start')
+    const { keepLast, lastProject } = await import('./start')
     const { keepUsual, lastStart } = await import('./startWith')
     return {
       as: (user: string) => setAuth({ status: 'signed-in', account: { gateway: 'https://gw', user, org: 'acme', orgName: null, userName: null, email: null, avatar: null } }),
       out: () => setAuth({ status: 'signed-out' }),
-      choose: (id: string) => (keepLast(id), keepLastWithNexus(true), keepUsual({ id, server: 'local' }, { start: { of: id }, choices: { base: [] } } as unknown as Parameters<typeof keepUsual>[1])),
-      shows: () => [lastProject(), lastWithNexus(), (lastStart({ id: 'any', server: 'local' })?.start as unknown as { of: string } | undefined)?.of],
+      choose: (id: string) => (keepLast(id), keepUsual({ id, server: 'local' }, { start: { of: id }, choices: { base: [] } } as unknown as Parameters<typeof keepUsual>[1])),
+      shows: () => [lastProject(), (lastStart({ id: 'any', server: 'local' })?.start as unknown as { of: string } | undefined)?.of],
     }
   }
-  const nothing = ['', false, undefined]
+  const nothing = ['', undefined]
   const first = await open()
   first.as('ana')
   first.choose('ana-project')
@@ -58,11 +58,11 @@ it('shows the project and the choices of the last run to the person who made the
   expect(second.shows()).toEqual(nothing)
   second.choose('ben-project')
   second.as('ana')
-  expect(second.shows()).toEqual(['ana-project', true, 'ana-project'])
+  expect(second.shows()).toEqual(['ana-project', 'ana-project'])
   second.out()
   expect(second.shows()).toEqual(nothing)
   const third = await open()
   third.as('ben')
-  expect(third.shows()).toEqual(['ben-project', true, 'ben-project'])
+  expect(third.shows()).toEqual(['ben-project', 'ben-project'])
   vi.unstubAllGlobals()
 })

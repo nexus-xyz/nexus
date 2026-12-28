@@ -5,8 +5,7 @@ import { openTool } from '@/models/pane'
 import { isProjectPlace } from '@/models/workbench/place'
 import { focusFile, openFile, setFilesView, useFileList, useFilesView, useFileStatus } from '@/models/workbench/files'
 import { sayError } from '@/models/workbench/server'
-import { cn } from '@/lib/cn'
-import { Dialog, SearchField, Skeleton } from '@/ui'
+import { Dialog, Highlight, SearchField, Skeleton } from '@/ui'
 import { byName, recentFirst } from '../tree'
 
 declare module '@/models/registry' {
@@ -73,7 +72,8 @@ export function GoToFile({ session, close }: OverlayProps<'go-to-file'>) {
         ) : !rows.length ? (
           <p className="py-2 text-sm text-muted-foreground">{query ? 'No files match' : 'This folder is empty'}</p>
         ) : (
-          <ul id="go-to-file-rows" role="listbox" aria-label="Files" className="scroll-y h-full overflow-y-auto">
+          <ul id="go-to-file-rows" role="listbox" aria-label="Files" className="scroll-y relative isolate h-full overflow-y-auto">
+            <Highlight of='[aria-selected="true"]' className="highlight-quick" />
             {rows.map(({ path, why }, i) => (
               <li
                 key={path}
@@ -84,7 +84,7 @@ export function GoToFile({ session, close }: OverlayProps<'go-to-file'>) {
                 ref={i === picked ? (row) => row?.scrollIntoView({ block: 'nearest' }) : undefined}
                 onPointerMove={() => setAt(i)}
                 onClick={() => open(path)}
-                className={cn('flex cursor-pointer items-baseline gap-2 rounded-control px-2 py-1.5', i === picked && 'bg-selected')}
+                className="flex cursor-pointer items-baseline gap-2 rounded-control px-2 py-1.5"
               >
                 <span className="shrink-0 text-sm">{path.slice(path.lastIndexOf('/') + 1)}</span>
                 <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{path.slice(0, Math.max(path.lastIndexOf('/'), 0))}</span>

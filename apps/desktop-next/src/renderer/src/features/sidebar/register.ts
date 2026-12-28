@@ -8,7 +8,8 @@ import { useAccount, useStanding } from '@/models/account'
 import { navigate, routes, useNavigation, useRoute } from '@/models/navigation'
 import { openOverlay } from '@/models/overlay'
 import { defineCommand, defineMenuItem, defineOverlay, defineRailTab, part } from '@/models/registry'
-import { knownSession, sessionOf, togglePinnedProject, useArrangement } from '@/models/sessions'
+import { pinnedProject as pinned } from '@/models/sessions/arrangement'
+import { knownSession, sessionOf, togglePinnedProject } from '@/models/sessions'
 import { platform } from '@/services/platform'
 import { Work } from './components/Work'
 import { CONVERSATION_ROUTES, isConversation, openChannels, openWork, watchConversations, WORK_ROUTES } from './conversations'
@@ -88,7 +89,6 @@ defineCommand({
 defineCommand({ id: 'account.switch', label: 'Switch account', icon: Users, keys: 'Account+O', group: 'Window', when: () => useAccount.getState().auth.status === 'signed-in', run: switchAccount })
 defineCommand({ id: 'section.new', label: 'New section', icon: LayoutList, group: 'Sessions', run: () => void newSection() })
 
-const pinned = (project: string) => useArrangement.getState().pinnedProjects.includes(project)
 defineMenuItem({ id: 'project.new-session', menu: 'project', label: 'New session', icon: SquarePen, order: 10, run: ({ project }) => navigate('home', { project }) })
 defineMenuItem({ id: 'project.pin', menu: 'project', label: 'Pin project', icon: Pin, order: 20, when: ({ project }) => !pinned(project), run: ({ project }) => togglePinnedProject(project) })
 defineMenuItem({ id: 'project.unpin', menu: 'project', label: 'Unpin project', icon: PinOff, order: 20, when: ({ project }) => pinned(project), run: ({ project }) => togglePinnedProject(project) })

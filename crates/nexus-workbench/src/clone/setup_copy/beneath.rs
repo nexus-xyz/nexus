@@ -2,7 +2,7 @@
 //! link on the way, and the last name is used from that open folder. So a path always means the entry it names, and
 //! a move never replaces anything.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::io::{Error, Read, Result};
 use std::os::fd::{AsRawFd, OwnedFd};
@@ -99,6 +99,33 @@ fn drop_access_lists(folder: &OwnedFd, name: &OsStr) -> Result<()> {
     Ok(())
 }
 
+/// Moves `name` from `source` to `target`, and answers false when something is there.
+fn moved_unless_taken(source: &OwnedFd, target: &OwnedFd, name: &OsStr, kind: FileType) -> Result<bool> {
+    match rustix::fs::renameat_with(source, name, target, name, RenameFlags::NOREPLACE) {
+        Ok(()) => Ok(true),
+        Err(Errno::EXIST) => Ok(false),
+        // A file system may not know this kind of move. A cloud machine's first one (FUSE) may be such.
+        Err(Errno::INVAL | Errno::NOSYS | Errno::OPNOTSUPP) => moved_in_steps(source, target, name, kind),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// [`moved_unless_taken`] with what every file system has. A folder can only take the place of an empty folder, and a
+/// second name for a file or a link is never made over another one.
+fn moved_in_steps(source: &OwnedFd, target: &OwnedFd, name: &OsStr, kind: FileType) -> Result<bool> {
+    let done = if kind == FileType::Directory {
+        rustix::fs::renameat(source, name, target, name)
+    } else {
+        rustix::fs::linkat(source, name, target, name, AtFlags::empty())
+            .and_then(|()| rustix::fs::unlinkat(source, name, AtFlags::empty()))
+    };
+    match done {
+        Ok(()) => Ok(true),
+        Err(Errno::EXIST | Errno::NOTEMPTY | Errno::NOTDIR) => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
 /// The names in `folder`, without `.` and `..`.
 fn names_in(folder: &OwnedFd) -> Result<Vec<OsString>> {
     let mut names = Vec::new();
@@ -180,6 +207,31 @@ impl Root {
             .unwrap_or_default()
     }
 
+    /// All that is below, but for this folder's `.git`; each with whether it is a folder that holds something.
+    pub(super) fn all(&self) -> Result<HashMap<PathBuf, bool>> {
+        let mut found = HashMap::new();
+        let mut folders = vec![PathBuf::new()];
+        while let Some(at) = folders.pop() {
+            let folder = self.folder(&at)?;
+            let mut held = false;
+            for name in names_in(&folder)? {
+                if at.as_os_str().is_empty() && name == ".git" {
+                    continue;
+                }
+                held = true;
+                let inside = at.join(&name);
+                if stat_in(&folder, &name)?.is_some_and(|stat| kind(&stat) == FileType::Directory) {
+                    folders.push(inside.clone());
+                }
+                found.insert(inside, false);
+            }
+            if held && let Some(filled) = found.get_mut(&at) {
+                *filled = true;
+            }
+        }
+        Ok(found)
+    }
+
     /// Whether `relative` is missing, or a folder that holds nothing.
     pub(super) fn is_empty_or_missing(&self, relative: &Path) -> bool {
         match self.stat(relative) {
@@ -190,11 +242,17 @@ impl Root {
 
     /// Makes everything below this folder safe to read and to move: only files, folders and links stay, nothing is
     /// named `.git` (git would run what its config names) but this folder's own, no access list is left, and the owner
-    /// may enter each folder. One folder that fails does not stop the others.
-    pub(super) fn tidy(&self) -> Tidied {
+    /// may enter each folder. One folder that fails does not stop the others. Only in the folders that `within` has too,
+    /// when it is given.
+    pub(super) fn tidy(&self, within: Option<&Root>) -> Tidied {
         let mut tidied = Tidied::default();
         let mut folders = vec![PathBuf::new()];
         while let Some(at) = folders.pop() {
+            // One that cannot be opened is there all the same.
+            let missing = |within: &Root| matches!(within.folder(&at), Err(Errno::NOENT | Errno::NOTDIR));
+            if within.is_some_and(missing) {
+                continue;
+            }
             match self.tidy_folder(&at, &mut folders) {
                 Ok(left) if left == 0 && !at.as_os_str().is_empty() => tidied.empty.push(at),
                 Ok(_) => {}
@@ -319,10 +377,8 @@ impl Root {
             let had = open_up(&open)?;
             folder = Some((open, had));
         }
-        match rustix::fs::renameat_with(&source, name, &target, name, RenameFlags::NOREPLACE) {
-            Ok(()) => {}
-            Err(Errno::EXIST) => return Ok(Moved::Taken),
-            Err(error) => return Err(error.into()),
+        if !moved_unless_taken(&source, &target, name, kind(&stat))? {
+            return Ok(Moved::Taken);
         }
         if let Some((folder, had)) = folder {
             set_permissions(&folder, had)?;
@@ -341,5 +397,56 @@ impl std::io::Write for HashWriter<'_> {
 
     fn flush(&mut self) -> Result<()> {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The move for a file system without the one that never replaces: it does not replace either.
+    #[test]
+    fn a_move_in_steps_never_replaces_what_is_there() {
+        let root = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let (from, to) = (root.path().join("from"), root.path().join("to"));
+        for folder in [&from, &to] {
+            std::fs::create_dir(folder).unwrap_or_else(|e| panic!("{e}"));
+        }
+        let write = |path: PathBuf, text: &str| std::fs::write(path, text).unwrap_or_else(|e| panic!("{e}"));
+        let folder = |path: PathBuf| std::fs::create_dir(path).unwrap_or_else(|e| panic!("{e}"));
+        let link = |to: &str, path: PathBuf| std::os::unix::fs::symlink(to, path).unwrap_or_else(|e| panic!("{e}"));
+        let read = |path: PathBuf| std::fs::read_to_string(path).unwrap_or_default();
+        let (source, target) = [&from, &to]
+            .map(|path| Root::open(path).unwrap_or_else(|e| panic!("{e}")).0)
+            .into();
+        let step = |name: &str, kind| {
+            moved_in_steps(&source, &target, OsStr::new(name), kind).unwrap_or_else(|e| panic!("{name}: {e}"))
+        };
+
+        write(from.join("file"), "new");
+        link("nowhere", from.join("link"));
+        folder(from.join("full"));
+        write(from.join("full/inside"), "new");
+        assert!(step("file", FileType::RegularFile) && step("link", FileType::Symlink));
+        assert!(step("full", FileType::Directory));
+        assert_eq!(read(to.join("file")), "new");
+        assert_eq!(read(to.join("full/inside")), "new");
+        assert!(to.join("link").is_symlink());
+        assert_eq!(std::fs::read_dir(&from).map(Iterator::count).unwrap_or(9), 0);
+
+        // Something is at each place now.
+        write(from.join("file"), "newer");
+        write(from.join("link"), "newer");
+        folder(from.join("full"));
+        write(from.join("full/other"), "newer");
+        assert!(!step("file", FileType::RegularFile) && !step("link", FileType::RegularFile));
+        assert!(!step("full", FileType::Directory));
+        folder(from.join("late"));
+        write(to.join("late"), "a file");
+        assert!(!step("late", FileType::Directory));
+        assert_eq!(read(to.join("file")), "new");
+        assert!(to.join("link").is_symlink() && !to.join("full/other").exists());
+        assert_eq!(read(to.join("late")), "a file");
+        assert_eq!(read(from.join("full/other")), "newer");
     }
 }

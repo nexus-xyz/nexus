@@ -28,10 +28,8 @@ export const rows: Checks = {
         await until(async () => assert.ok((await windows(app))[0]!.visible))
         await until(async () => assert.equal(await page.evaluate(() => location.hash), at))
       }
-      await page.locator('main').getByRole('button', { name: 'docs', exact: true }).click()
-      await page.getByRole('option', { name: 'No project' }).or(page.getByRole('menuitemcheckbox', { name: 'No project' })).first().click()
-      await page.locator('main').getByRole('button', { name: 'Local', exact: true }).click()
-      await page.getByRole('menuitemcheckbox', { name: /^Nexus/ }).click()
+      await page.getByRole('region', { name: 'Bots' }).getByRole('button', { name: /^Nexus/ }).first().click()
+      await page.locator('[placeholder="Message Nexus"]:visible').waitFor()
       await box(page).fill('What is left today?')
       await box(page).press('Enter')
       await page.waitForURL(/#\/session\/(?!new_)/)

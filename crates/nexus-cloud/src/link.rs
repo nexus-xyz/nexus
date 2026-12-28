@@ -379,12 +379,15 @@ IFS= read -r md64 || md64=-
 github="$(unpack "$github64")" || github=""
 # While the machine sets its repository up itself, the project's setup script runs as its own user. Nothing
 # secret is written until that setup is ready, failed or withdrawn (`provisioned=wait`: the app asks again). A machine
-# whose host never saved a state (an older host) holds it only while `cloud.json` is new.
+# whose host never saved a state (an older host) holds it only while `cloud.json` is new. A saved state that cannot
+# be read holds it too.
 if [ -f "$root/cloud.json" ] && grep -q '"setup"' "$root/cloud.json" 2>/dev/null; then
   st="$(tr -d ' \n' < "$root/setup.json" 2>/dev/null | sed -n 's/.*"state":"\([a-z]*\)".*/\1/p')"
   case "$st" in
     ready|failed|withdrawn) ;;
-    "") if [ -n "$(find "$root/cloud.json" -mmin -5 2>/dev/null)" ]; then echo "provisioned=wait"; exit 0; fi ;;
+    "") if [ -e "$root/setup.json" ] || [ -n "$(find "$root/cloud.json" -mmin -5 2>/dev/null)" ]; then
+        echo "provisioned=wait"; exit 0
+      fi ;;
     *) echo "provisioned=wait"; exit 0 ;;
   esac
 fi
@@ -734,7 +737,9 @@ if [ -f "$root/cloud.json" ] && grep -q '"setup"' "$root/cloud.json" 2>/dev/null
   st="$(tr -d ' \n' < "$root/setup.json" 2>/dev/null | sed -n 's/.*"state":"\([a-z]*\)".*/\1/p')"
   case "$st" in
     ready|failed|withdrawn) ;;
-    "") if [ -n "$(find "$root/cloud.json" -mmin -5 2>/dev/null)" ]; then echo "provisioned=wait"; exit 0; fi ;;
+    "") if [ -e "$root/setup.json" ] || [ -n "$(find "$root/cloud.json" -mmin -5 2>/dev/null)" ]; then
+        echo "provisioned=wait"; exit 0
+      fi ;;
     *) echo "provisioned=wait"; exit 0 ;;
   esac
 fi

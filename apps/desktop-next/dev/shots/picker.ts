@@ -57,8 +57,8 @@ const ringOf = (world: string, name: RegExp, model: RegExp, says: RegExp) => ({
     await page.getByText('Plans in Settings').waitFor()
     const card = await page.getByRole('dialog').filter({ hasText: 'Plans in Settings' }).boundingBox()
     if (!card || card.y < 0 || card.y + card.height > page.viewportSize()!.height) throw new Error('The card is cut by the window')
-    const foot = await page.getByRole('button', { name: 'Usage in Settings' }).boundingBox()
-    if (!foot || foot.y + foot.height > card.y + card.height) throw new Error('The links at its foot are out of sight')
+    const foot = await page.getByRole('button', { name: 'Plans in Settings' }).boundingBox()
+    if (!foot || foot.y + foot.height > card.y + card.height) throw new Error('The link at its foot is out of sight')
   },
 })
 export default {
@@ -376,11 +376,10 @@ export default {
   ringOut: ringOf('six', /^ed@/, /Opus/, /5 hours: used up/),
   ringFull: ringOf('six', /^bo@/, /Opus/, /100% left/),
   ringOld: ringOf('odd', /^old@/, /Opus/, /Week: 38% left/),
-  ringNone: ringOf('odd', /^none@/, /Opus/, /usage isn't available/),
   ringSwitch: {
     world: 'accounts-leaves',
     run: async (page) => {
-      await page.getByRole('button', { name: /^Billed to your Claude plan/ }).click()
+      await page.getByRole('button', { name: /^Your Claude plan/ }).click()
       await page.getByRole('button', { name: 'Near a limit, sessions move to another account' }).waitFor()
     },
   },

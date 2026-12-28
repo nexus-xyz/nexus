@@ -48,6 +48,12 @@ Services' marks (src/renderer/src/ui/assets/services)
   Marks with colours of their own: Airtable, Chrome, Cloudflare, Figma, GitLab, Gmail, Google Calendar, Google Drive,
     PostgreSQL, PostHog, Shopify and Slack. The drawings are from gilbarbara/logos (CC0-1.0), https://github.com/gilbarbara/logos,
     by @iconify-json/logos 1.2.21. CC0 covers the drawings and not the trademarks.
+  Microsoft Teams and Salesforce marks, with colours of their own: gilbarbara/logos too (CC0-1.0).
+  Google Contacts, Google Tasks, Microsoft To Do, OneDrive and Outlook marks, with colours of their own
+    The drawings are from Wikimedia Commons, which lists them as too simple for copyright (public domain).
+    Trademarks of Google LLC and of the Microsoft group of companies, unaltered. They only name the service.
+  X mark: a simple-icons 16.41 icon (CC0-1.0), with a wider canvas.
+  Nexus Inbox: the Nexus mark, see "Nexus's own marks".
   GitHub mark, unaltered: https://brand.github.com/foundations/logo
   Context7 and Firecrawl marks
     The drawings are the ones that Nexus Gateway's catalog serves for these connectors.

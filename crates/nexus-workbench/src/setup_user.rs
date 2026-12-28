@@ -8,8 +8,8 @@
 //! 2. closes its own home to other users except to pass through it (`o=x`: no listing, no reading of what is private,
 //!    which is everything the host and the machine's preparation write: they run with umask 077) and makes `~/.nexus`
 //!    0700;
-//! 3. copies each of the project's clones and hands the copies to the user (`chown -hR`), so the setup can install into
-//!    them ([`crate::clone`]'s `setup_copy`). The clones stay the host's;
+//! 3. gives the user a layer over each of the project's clones ([`Layer`]), or a copy of it (`chown -hR`), so the setup
+//!    can install there ([`crate::clone`]'s `setup_copy`). The clones stay the host's;
 //! 4. runs the script through `sudo setpriv` as the user, with no new privileges (no sudo, no setuid program), its own
 //!    home and a short list of variables ([`command`]). It runs in the project's folder (`clone::project_folder`),
 //!    outside the host's home, which links each clone by its folder name: the user may list that folder, and enters
@@ -24,8 +24,9 @@
 //! A machine that cannot copy (a full disk) or mount ([`can_mount`]) hands over the clones themselves, and takes them
 //! back in step 6 before git reads their config as the host. Until step 5 left no process, they stay the user's.
 //!
-//! While an agent works beside the script, the user also sees only its own processes ([`MOUNT`]) and reaches only its own
-//! local ports ([`ports`]).
+//! While an agent works beside the script, the user also sees only its own processes and no system bus ([`MOUNT`]),
+//! reaches only its own local ports ([`ports`]), and has a limit on its memory ([`MOST_MEMORY`]). What it writes in memory
+//! is its own, counts for that limit and ends with it.
 //!
 //! The host's state (`setup.json`) and the files the preparation waits on stay in `~/.nexus/host`, which the user can
 //! neither read nor write.
@@ -36,6 +37,8 @@ use std::time::{Duration, Instant};
 use crate::project_env::{self, Secrets};
 use crate::{git, process};
 
+#[cfg(all(test, target_os = "linux"))]
+mod memory_tests;
 pub(crate) mod ports;
 
 /// The OS user the setup script runs as.
@@ -77,18 +80,151 @@ mkdir -p "$config"
 pub(crate) struct Mount {
     pub(crate) copy: std::path::PathBuf,
     pub(crate) clone: std::path::PathBuf,
+    /// `copy` names a layer ([`Layer`]) over the clone, not a whole copy.
+    pub(crate) layer: bool,
 }
 
-/// As root, in a mount namespace of its own: puts `$1` copies in place of their clones (two arguments each), then runs
-/// the rest. When a mount fails nothing runs, so a script never runs in a clone by mistake. With `hide` first, the run
-/// sees no process but its user's own: an agent works on the machine meanwhile, and a command line may hold what is not
-/// the script's.
-const MOUNT: &str = r#"set -eu
-[ "$1" != hide ] || mount -t proc -o nosuid,nodev,noexec,hidepid=2 proc /proc
-n="$2"; shift 2
-while [ "$n" -gt 0 ]; do mount --bind -- "$1" "$2"; shift 2; n=$((n - 1)); done
+/// The folders of a layer over a clone, beside each other and with one name: all that a run writes at the clone's path
+/// goes in the first, and the clone itself is only read.
+pub(crate) struct Layer(std::path::PathBuf);
+
+impl Layer {
+    pub(crate) fn at(copy: &Path) -> Layer {
+        Layer(copy.to_path_buf())
+    }
+
+    fn named(&self, end: &str) -> std::path::PathBuf {
+        let mut name = self.0.clone().into_os_string();
+        name.push(end);
+        name.into()
+    }
+
+    /// What the run wrote, and nothing else. What it removed is a mark there.
+    pub(crate) fn written(&self) -> std::path::PathBuf {
+        self.named(".new")
+    }
+
+    /// Makes its folders, for a layer over `clone`. They are empty, so this takes no time whatever the clone holds.
+    pub(crate) fn make(&self, clone: &Path) -> std::io::Result<()> {
+        for end in ["", ".new", ".work", ".seen"] {
+            crate::private_fs::create_dir(&self.named(end))?;
+        }
+        std::os::unix::fs::symlink(clone, self.named(".clone"))?;
+        // The run finds this folder in place of the clone's own.
+        std::fs::set_permissions(self.written(), std::fs::metadata(clone)?.permissions())
+    }
+
+    /// Shows the host the clone with what the run wrote, at the layer's own name. Call it once none of the run's
+    /// processes is left and what it wrote is the host's again.
+    pub(crate) fn show(&self) -> Result<(), String> {
+        sudo(&[
+            "sh".as_ref(),
+            "-c".as_ref(),
+            SHOW_LAYER.as_ref(),
+            "sh".as_ref(),
+            self.0.as_os_str(),
+        ])
+    }
+
+    /// Ends [`Layer::show`]. Nothing to do when nothing is shown.
+    pub(crate) fn hide(&self) -> Result<(), String> {
+        use std::os::unix::fs::MetadataExt;
+        let disk = |path: &Path| std::fs::symlink_metadata(path).map(|meta| meta.dev()).ok();
+        if self.0.parent().and_then(disk) == disk(&self.0) {
+            return Ok(());
+        }
+        // A process that starts just now holds every open file for a moment: the folder is empty at once all the same.
+        const HIDE: &str = r#"umount -- "$1" 2>/dev/null || umount --lazy -- "$1""#;
+        sudo(&[
+            "sh".as_ref(),
+            "-c".as_ref(),
+            HIDE.as_ref(),
+            "sh".as_ref(),
+            self.0.as_os_str(),
+        ])
+    }
+}
+
+/// How a layer is mounted. `redirect_dir`, `metacopy`: each folder and file in it is whole, never a note about the
+/// clone's, so it can be moved.
+macro_rules! layer_options {
+    () => {
+        "index=off,metacopy=off,redirect_dir=off,xino=off"
+    };
+}
+
+/// As root (`sh -c SHOW_LAYER sh <layer>`). The folders are named from their own folder: a path may hold what a mount
+/// option cannot.
+const SHOW_LAYER: &str = concat!(
+    r#"set -eu
+cd "$(dirname "$1")"; n="$(basename "$1")"
+mount -t overlay -o "nosuid,nodev,noexec,lowerdir=$n.clone,upperdir=$n.new,workdir=$n.work,"#,
+    layer_options!(),
+    r#"" overlay "$1"
+"#
+);
+
+/// As root, in a mount namespace of its own: puts `$6` copies in place of their clones (three arguments each), then runs
+/// the rest. When a mount fails nothing runs, so a script never runs in a clone by mistake. A layer shows the clone's
+/// files as the user's own (`$3`; they are `$4:$5`'s on the disk), which changes nothing in the clone. With `hide` first, the run
+/// sees no process but its user's own, has no system bus, and has shared memory of its own that ends with it: an agent
+/// works on the machine meanwhile.
+///
+/// For that, each file system in memory is looked for as the run starts. The run can write in none of them, and has an
+/// empty folder of its own at each folder there that everybody may write in. A folder that somebody makes there later
+/// is not one of its own, so it cannot write in that one. No run where `$2` (the user's home), a copy, a clone or a
+/// folder for temporary files is in memory: those stay.
+const MOUNT: &str = concat!(
+    r#"set -eu
+hide="$1"
+on_disk() {
+  on="$(stat -f -c %T -- "$1")"
+  case "$on" in tmpfs | ramfs) echo "$1 is in memory" >&2; exit 1 ;; esac
+}
+if [ "$hide" = hide ]; then
+  mount -t proc -o nosuid,nodev,noexec,hidepid=2 proc /proc
+  for bus in /run/dbus /var/run/dbus; do
+    [ ! -d "$bus" ] || mount -t tmpfs -o ro,nosuid,nodev,noexec,size=4k,mode=755 tmpfs "$bus"
+    [ ! -e "$bus/system_bus_socket" ]
+  done
+  for socket in /run/systemd/private /run/systemd/io.systemd.*; do
+    [ ! -S "$socket" ] || mount --bind /dev/null "$socket"
+  done
+  for stays in /tmp /var/tmp "$2"; do on_disk "$stays"; done
+  mounts="$(cat /proc/self/mountinfo)"
+  while read -r id _ _ _ at options rest; do
+    case "${rest#*- }" in "tmpfs "* | "ramfs "* | "devtmpfs "* | "hugetlbfs "*) ;; *) continue ;; esac
+    at="$(printf '%b' "$at")"
+    [ -d "$at" ] || [ -f "$at" ] || continue
+    # Another mount is over this one: nobody reaches it.
+    [ "$(sed -n 's/^mnt_id:[[:space:]]*//p' /proc/self/fdinfo/3 3< "$at")" = "$id" ] || continue
+    case ",$options," in *,ro,*) ;; *) mount -o "remount,bind,$options,ro" "$at" ;; esac
+    [ -d "$at" ] || continue
+    find "$at" -xdev -type d -perm -0002 -prune -print 2>/dev/null | while IFS= read -r shared; do
+      mount -t tmpfs -o nosuid,nodev,mode=1777 tmpfs "$shared" || [ ! -d "$shared" ]
+    done
+  done <<MOUNTS
+$mounts
+MOUNTS
+  [ ! -d /dev/mqueue ] || mount -t mqueue -o nosuid,nodev,noexec mqueue /dev/mqueue
+fi
+user="$3"; uid="$4"; gid="$5"; n="$6"; shift 6
+while [ "$n" -gt 0 ]; do
+  if [ "$hide" = hide ]; then on_disk "$2"; on_disk "$3"; fi
+  if [ "$1" = layer ]; then (
+    cd "$(dirname "$2")"; l="$(basename "$2")"
+    mount --bind -o "X-mount.idmap=u:$uid:$(id -u "$user"):1 g:$gid:$(id -g "$user"):1" -- "$3" "$l.seen"
+    mount -t overlay -o "lowerdir=$l.seen,upperdir=$l.new,workdir=$l.work,"#,
+    layer_options!(),
+    r#"" overlay "$3"
+  ); else
+    mount --bind -- "$2" "$3"
+  fi
+  shift 3; n=$((n - 1))
+done
 exec "$@"
-"#;
+"#
+);
 
 /// The arguments that run what follows them with `mounts` in place. Nothing without any.
 fn mounted(mounts: &[Mount], hide: bool) -> Vec<std::ffi::OsString> {
@@ -100,6 +236,7 @@ fn mounted(mounts: &[Mount], hide: bool) -> Vec<std::ffi::OsString> {
         "--mount",
         "--propagation",
         "private",
+        if hide { "--ipc" } else { "--" },
         "sh",
         "-c",
         MOUNT,
@@ -109,8 +246,13 @@ fn mounted(mounts: &[Mount], hide: bool) -> Vec<std::ffi::OsString> {
     .map(std::ffi::OsString::from)
     .collect();
     args.push(if hide { "hide" } else { "show" }.into());
+    args.push(HOME.into());
+    args.push(USER.into());
+    args.push(nix::unistd::getuid().to_string().into());
+    args.push(nix::unistd::getgid().to_string().into());
     args.push(mounts.len().to_string().into());
     for mount in mounts {
+        args.push(if mount.layer { "layer" } else { "copy" }.into());
         args.push(mount.copy.clone().into_os_string());
         args.push(mount.clone.clone().into_os_string());
     }
@@ -148,6 +290,12 @@ const GROUP: &str = "nexus-setup-run-";
 
 /// The most processes and threads of a script, as systemd counts it: half of what the machine can have.
 const MOST_PROCESSES: &str = "TasksMax=50%";
+
+/// The most memory of a script beside an agent, of what the machine has. The host and the agent keep the rest.
+const MOST_MEMORY: &str = "MemoryMax=75%";
+
+/// It does not move to the disk what is over that.
+const NO_SWAP: &str = "MemorySwapMax=0";
 
 /// One process that runs out of memory ends alone, as under the host's own service: the script goes on.
 const OUT_OF_MEMORY: &str = "OOMPolicy=continue";
@@ -268,7 +416,7 @@ fn command(
     if grouped {
         command
             .args(["systemd-run", "--scope", "--quiet", "--collect"])
-            .args(["-p", MOST_PROCESSES, "-p", OUT_OF_MEMORY])
+            .args(limits(hide))
             .arg(format!("--unit={GROUP}{run_id}"))
             .arg("--");
     }
@@ -291,26 +439,31 @@ fn command(
     command
 }
 
-/// Whether this machine gives a script a control group of its own.
-fn can_group() -> bool {
-    Path::new("/run/systemd/system").is_dir()
-        && sudo(
-            &[
-                "systemd-run",
-                "--scope",
-                "--quiet",
-                "--collect",
-                "-p",
-                MOST_PROCESSES,
-                "-p",
-                OUT_OF_MEMORY,
-                "--",
-                "true",
-            ]
-            .map(AsRef::as_ref),
-        )
-        .inspect_err(|why| eprintln!("nexus-workbench: the setup script gets no limit on its processes: {why}"))
-        .is_ok()
+/// What a script's control group may have; `hide`: beside an agent.
+fn limits(hide: bool) -> Vec<&'static str> {
+    let mut limits = vec!["-p", MOST_PROCESSES, "-p", OUT_OF_MEMORY];
+    if hide {
+        limits.extend(["-p", MOST_MEMORY, "-p", NO_SWAP]);
+    }
+    limits
+}
+
+/// Whether the group that runs this has a limit on its memory: a kernel may not keep one. One with no file for swap has
+/// no swap.
+const MEMORY_IS_LIMITED: &str = r#"group="/sys/fs/cgroup$(cut -d: -f3- /proc/self/cgroup)"
+most="$(cat "$group/memory.max")" && [ "$most" != max ] || exit 1
+[ ! -e "$group/memory.swap.max" ] || [ "$(cat "$group/memory.swap.max")" = 0 ]"#;
+
+/// Whether this machine gives a script a control group of its own, with the [`limits`] it has beside an agent when
+/// `hide`. Err: why not.
+pub(crate) fn can_group(hide: bool) -> Result<(), String> {
+    if !Path::new("/run/systemd/system").is_dir() {
+        return Err("the machine has no systemd".into());
+    }
+    let mut args = vec!["systemd-run", "--scope", "--quiet", "--collect"];
+    args.extend(limits(hide));
+    args.extend(["--", "sh", "-c", if hide { MEMORY_IS_LIMITED } else { "true" }]);
+    sudo(&args.into_iter().map(AsRef::as_ref).collect::<Vec<_>>())
 }
 
 /// How `end` ended a run's processes, and how the script went.
@@ -336,8 +489,13 @@ pub(crate) fn run(
     end: fn() -> Result<(), String>,
 ) -> Run {
     let exports = !secrets.is_empty();
+    // Asked before with `hide`.
+    let grouped = hide
+        || can_group(false)
+            .inspect_err(|why| eprintln!("nexus-workbench: the setup script gets no limit on its processes: {why}"))
+            .is_ok();
     let ran = git::output_ending_all_until_silent(
-        command(script, dest, mounts, hide, path, run_var, run_id, exports, can_group()),
+        command(script, dest, mounts, hide, path, run_var, run_id, exports, grouped),
         exports.then(|| secrets.export_input()),
         silence,
         &|| {
@@ -535,13 +693,13 @@ fn left(uid: u32) -> Result<usize, String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
     /// Whether this machine lets the tests be root without a password (CI, a root container): only then can they make
     /// the user. Elsewhere they say so and pass.
-    fn can_sudo() -> bool {
+    pub(crate) fn can_sudo() -> bool {
         let ok = process::command("sudo")
             .args(["-n", "true"])
             .stdin(std::process::Stdio::null())
@@ -869,7 +1027,7 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
         assert_eq!(mode(Path::new(HOME)), 0o755);
 
         // The host is killed while the script runs (a crash, an update). The script goes
-        // on, in its copy: the clone has nothing half made.
+        // on, in its layer: the clone has nothing half made.
         std::fs::remove_dir_all(repo.join("node_modules")).unwrap_or_else(|e| panic!("{e}"));
         write(
             &repo.join(crate::clone::SAVED_SETUP),
@@ -888,7 +1046,7 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
                 .into_iter()
                 .flatten()
                 .flatten()
-                .any(|run| run.path().join("0/node_modules/half").exists())
+                .any(|run| run.path().join("0.new/node_modules/half").exists())
         };
         let started = std::time::Instant::now();
         while !half() && started.elapsed() < Duration::from_secs(30) {
@@ -923,7 +1081,12 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
         // An agent works in the clone while the script runs, and the script sees none of the host's processes.
         write(
             &repo.join(crate::clone::SAVED_SETUP),
-            "#!/bin/sh\ncd web\nps -e -o user:32= | sort -u > users.txt\necho v4 > lock.txt\ncat work.txt > found.txt\nexit 0\n",
+            "#!/bin/sh\ncd web\nps -e -o user:32= | sort -u > users.txt\necho v4 > lock.txt\ncat work.txt > found.txt\n\
+             ls /run/dbus > bus.txt\ngroup=/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)\ncat $group/memory.max > memory.txt\n\
+             cat $group/memory.swap.max > swap.txt\n\
+             head -c 50000000 /dev/zero > /dev/shm/nexus-left && ipcmk -M 1000000\n\
+             echo yes > kept.txt\n\
+             sed -n 's/^shmem //p' $group/memory.stat > shared.txt\nexit 0\n",
             0o755,
         );
         let worked = std::cell::Cell::new(false);
@@ -938,6 +1101,28 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
         let read = |file: &str| std::fs::read_to_string(repo.join(file)).unwrap_or_default();
         assert_eq!(read("users.txt").trim(), USER, "the script saw other processes");
         assert_eq!(read("found.txt"), "", "the script saw the agent's work");
+        assert_eq!(read("bus.txt"), "", "the script has a system bus");
+        assert!(
+            read("memory.txt").trim().parse::<u64>().is_ok(),
+            "{}",
+            read("memory.txt")
+        );
+        // Its shared memory counts for the limit while it runs, and is gone after it.
+        let shared = read("shared.txt").trim().parse::<u64>().unwrap_or(0);
+        assert!(shared >= 50_000_000, "{shared}");
+        assert!(["", "0"].contains(&read("swap.txt").trim()), "{}", read("swap.txt"));
+        assert_eq!(read("kept.txt"), "yes\n");
+        assert!(!Path::new("/dev/shm/nexus-left").exists());
+        let segments = std::fs::read_to_string("/proc/sysvipc/shm").unwrap_or_default();
+        let uid = uid_of(USER).ok().flatten().unwrap_or_else(|| panic!("no {USER}"));
+        let theirs = |line: &&str| line.split_whitespace().nth(7) == Some(&uid.to_string());
+        assert!(
+            segments
+                .lines()
+                .next()
+                .is_some_and(|names| names.split_whitespace().nth(7) == Some("uid"))
+        );
+        assert_eq!(segments.lines().skip(1).filter(theirs).count(), 0, "{segments}");
         assert_eq!(
             (read("work.txt"), read("lock.txt")),
             ("the agent's\n".into(), "v1\n".into())
@@ -947,6 +1132,8 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
             Some(vec!["web/lock.txt".to_string()])
         );
 
+        a_cut_setup_runs_again_from_where_it_began(&repo, &home, path);
+        super::memory_tests::the_script_leaves_nothing_in_memory(&repo, &home, path);
         ports::tests::the_script_reaches_only_its_own_ports_while_an_agent_works(&repo, &home, path);
 
         // One that fails delivers nothing, so the next one starts clean.
@@ -986,6 +1173,41 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
         a_cut_setup_is_taken_back(&root, &home, &repo, path, &secrets);
         the_user_has_no_service_manager(&repo, &home, path);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The host stopped while the script ran beside the agent. It runs again from where it began: it sees
+    /// nothing of the agent's work, and that stays. Part of the one test above.
+    fn a_cut_setup_runs_again_from_where_it_began(repo: &Path, home: &Path, path: &str) {
+        let began = crate::clone::as_they_are(&[repo], path);
+        assert_eq!(began.len(), 1);
+        commit(repo, &[("agent.txt", "committed\n"), ("lock.txt", "the agent's\n")]);
+        write(&repo.join("draft.txt"), "draft\n", 0o644);
+        write(
+            &repo.join(crate::clone::SAVED_SETUP),
+            "#!/bin/sh\ncd web\nls > again.txt\ncat lock.txt >> again.txt\ngit log --format=%s | wc -l >> again.txt\n\
+             id -un >> again.txt\nexit 0\n",
+            0o755,
+        );
+        let mut report = crate::clone::RunReport::default();
+        let name = crate::clone::SAVED_SETUP_NAME;
+        crate::clone::setup_again(repo, &[], name, home, path, &Secrets::default(), &began, &mut report)
+            .unwrap_or_else(|| panic!("this machine cannot keep the run apart"))
+            .unwrap_or_else(|e| panic!("{e}"));
+        let read = |file: &str| std::fs::read_to_string(repo.join(file)).unwrap_or_default();
+        assert_eq!(read("again.txt"), format!("again.txt\nlock.txt\nv1\n1\n{USER}\n"));
+        assert_eq!(
+            (read("agent.txt"), read("lock.txt"), read("draft.txt")),
+            ("committed\n".into(), "the agent's\n".into(), "draft\n".into())
+        );
+        assert!(report.changes.is_none());
+        let back = process::command("git")
+            .args(["reset", "--quiet", "--hard", &began[0].commit])
+            .current_dir(repo)
+            .status();
+        assert!(back.is_ok_and(|status| status.success()));
+        for file in ["again.txt", "draft.txt"] {
+            std::fs::remove_file(repo.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
+        }
     }
 
     /// The host the test above kills: one setup run in `NEXUS_TEST_HOME`, in a process of its own.

@@ -5,8 +5,9 @@
 //! has the line [`WAIT_MARK`], or when the script cannot have copies of its own ([`crate::clone`]).
 //!
 //! The saved state stays `setup` until the script ends, so the machine's preparation over SSH holds the person's
-//! sign-ins back as before. A host that restarts meanwhile does not run the script again: a new copy would hold what
-//! the agent made since. The setup then counts as cut off, and the agent gets the command that runs it.
+//! sign-ins back as before. A host that restarts meanwhile runs the script again, once, and apart from the agent as
+//! before: its copies are the repositories as the first run found them, so they hold nothing the agent made since.
+//! Where that cannot be had, the setup counts as cut off, and the agent installs what its task needs.
 //!
 //! The agent hears it with its first message, with one command that waits for the end ([`WAIT`]). A session shows the
 //! setup's row while it runs and how it ended.
@@ -17,7 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use super::changes::fenced;
 use super::{Changes, Inner, Phase, Setup, save, script_lives};
-use crate::clone;
+use crate::clone::Began;
 use crate::cloud_start::StepKind;
 use crate::event::{SetupStatus, WbEvent};
 use crate::now_ms;
@@ -51,8 +52,6 @@ pub(super) struct Behind {
 pub(crate) struct End {
     /// Why it failed.
     pub(crate) failure: Option<String>,
-    /// The command that runs it, when it was cut off ([`CUT_OFF`]).
-    pub(crate) again: Option<String>,
     /// The end of what it printed, with no secret.
     pub(crate) output: String,
     pub(crate) took_ms: u64,
@@ -93,6 +92,19 @@ impl Setup {
         });
         inner.start.begin(StepKind::Agent, now_ms());
         save(&inner, "ready");
+    }
+
+    /// The script begins with `repos`. Before [`Setup::ready_early`], which saves them.
+    pub(super) fn began_with(&self, repos: Vec<Began>) {
+        self.inner().began = repos;
+    }
+
+    /// What the script that was cut off began with, once: from then on, it does not run again. Nothing when that cannot
+    /// be saved.
+    pub(super) fn take_began(&self) -> Vec<Began> {
+        let mut inner = self.inner();
+        let began = std::mem::take(&mut inner.began);
+        if save(&inner, "ready") { began } else { Vec::new() }
     }
 
     /// Session `thread_id` was told the setup runs. False when the setup ended meanwhile.
@@ -137,15 +149,15 @@ impl Setup {
         let mut inner = self.inner();
         let behind = inner.behind.take()?;
         inner.held = held;
-        let again = inner
-            .path
-            .as_deref()
-            .filter(|_| failure.as_deref() == Some(CUT_OFF))
-            .map(clone::setup_command);
+        // It ended: a host that starts while its last process is held back does not run it again.
+        inner.began = Vec::new();
         let end = End {
             // The log is an earlier run's then.
-            output: if again.is_some() { String::new() } else { tail(&output) },
-            again,
+            output: if failure.as_deref() == Some(CUT_OFF) {
+                String::new()
+            } else {
+                tail(&output)
+            },
             failure,
             took_ms: u64::try_from(now_ms() - behind.since).unwrap_or(0),
             changes: inner.changes.clone(),
@@ -180,7 +192,8 @@ impl Setup {
         format!(
             "The project's setup still runs in the background. The code is here, and you can read, search and edit it \
              now. What the setup installs (dependencies, tools, built files) is not here yet. Do not install it \
-             yourself meanwhile.\nBefore you build, test or run the project, wait for the setup with this command:\nsh \
+             yourself meanwhile.\nA local server that answers before the setup ended may be one the setup started, not \
+             yours. Use the address that your own command printed.\nBefore you build, test or run the project, wait for the setup with this command:\nsh \
              {}\nIt ends when the setup ends, and prints how it went. If a time limit stops the command, run it \
              again.\n{what}",
             home.join(WAIT).display()
@@ -193,18 +206,16 @@ impl End {
     pub(crate) fn for_agent(&self) -> String {
         let mut text = match &self.failure {
             None => "The project's setup ended. What it installed is in the folder now.".to_string(),
-            Some(why) => match &self.again {
-                Some(again) => format!(
-                    "{why} It did not finish, and Nexus does not run it again. What it should install may not be in \
-                     the folder. When the task needs it, run it yourself:\n{again}"
-                ),
-                // The reason holds the script's last line.
-                None => format!(
-                    "The project's setup failed. What it made before that may be in the folder only in part. Install what the task needs \
-                     yourself.\n{}",
-                    fenced(&format!("{why}\n\nThe end of its output:\n{}", self.output.trim_end()))
-                ),
-            },
+            Some(why) if why == CUT_OFF => format!(
+                "{why} It did not finish, and Nexus does not run it again. What it should install may not be in the \
+                 folder. Install what the task needs yourself."
+            ),
+            // The reason holds the script's last line.
+            Some(why) => format!(
+                "The project's setup failed. What it made before that may be in the folder only in part. Install what \
+                 the task needs yourself.\n{}",
+                fenced(&format!("{why}\n\nThe end of its output:\n{}", self.output.trim_end()))
+            ),
         };
         if let Some(changes) = &self.changes {
             text.push('\n');
@@ -227,7 +238,7 @@ impl End {
         // The reason first: a script that never started printed nothing.
         let output = match &self.failure {
             None => self.output.clone(),
-            Some(why) => format!("{why}\n{}", self.again.as_ref().unwrap_or(&self.output)),
+            Some(why) => format!("{why}\n{}", self.output),
         };
         let mut events = vec![row(thread_id, status, output, Some(self.took_ms))];
         if let Some(changes) = &self.changes {

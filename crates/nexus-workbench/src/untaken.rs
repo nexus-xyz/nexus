@@ -13,6 +13,7 @@
 //! A message that the agent did not take is kept ([`crate::kept_line`]) and goes to it with the turn that resumes. One
 //! that nobody can tell about waits for the person: Nexus never gives the agent the same message twice by itself.
 
+use std::collections::HashMap;
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
 
@@ -21,6 +22,7 @@ use serde_json::Value;
 use crate::Workbench;
 use crate::event::{Cut, NoticeKind, SessionAgent, StoredEvent, TurnStatus, WbEvent};
 use crate::store::ThreadRecord;
+use crate::turn_results::message_turn_id;
 
 /// The last events of a session that say what its last turn was given.
 pub(crate) const TAIL: usize = 300;
@@ -42,6 +44,20 @@ struct Given {
     given_before: bool,
 }
 
+impl Given {
+    fn new(seq: i64, at: i64, text: &str) -> Self {
+        Self {
+            seq,
+            at,
+            text: text.to_owned(),
+            read: false,
+            worked: false,
+            kept: false,
+            given_before: false,
+        }
+    }
+}
+
 /// What began a turn.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 enum Opener {
@@ -53,6 +69,7 @@ enum Opener {
 
 #[derive(Debug, Clone, Default)]
 struct Turn {
+    id: String,
     start: i64,
     opener: Opener,
     /// The agent did something in it.
@@ -120,6 +137,8 @@ fn is_work(event: &WbEvent) -> bool {
 /// Reads the last turn of a session from `events`, its last ones. None unless a stop of Nexus cut it, with nothing since.
 fn cut_turn(events: &[StoredEvent]) -> Option<CutTurn> {
     let mut given: Vec<Given> = Vec::new();
+    // The person's messages with their last words, also those that `settle` took out.
+    let mut said: HashMap<i64, String> = HashMap::new();
     let mut opener = Opener::Other;
     let mut open: Option<Turn> = None;
     // The turn that ended last, and the stop that cut it.
@@ -130,7 +149,7 @@ fn cut_turn(events: &[StoredEvent]) -> Option<CutTurn> {
         match &stored.event {
             WbEvent::User { .. } | WbEvent::TurnStart { .. } => {
                 if let Some((turn, _)) = ended.take() {
-                    settle(&mut given, &turn);
+                    settle(&mut given, &turn, opener);
                 }
                 cut = None;
             }
@@ -138,21 +157,15 @@ fn cut_turn(events: &[StoredEvent]) -> Option<CutTurn> {
         }
         match &stored.event {
             WbEvent::User { text, from: None, .. } => {
-                given.push(Given {
-                    seq: stored.seq,
-                    at: stored.at,
-                    text: text.clone(),
-                    read: false,
-                    worked: false,
-                    kept: false,
-                    given_before: false,
-                });
+                said.insert(stored.seq, text.clone());
+                given.push(Given::new(stored.seq, stored.at, text));
                 if open.is_none() {
                     opener = Opener::Message(stored.seq);
                 }
             }
             WbEvent::User { .. } if open.is_none() => opener = Opener::Other,
             WbEvent::QueueEdit { seq, text } => {
+                said.insert(*seq, text.clone());
                 if let Some(message) = find(&mut given, *seq) {
                     message.text.clone_from(text);
                 }
@@ -173,6 +186,9 @@ fn cut_turn(events: &[StoredEvent]) -> Option<CutTurn> {
             WbEvent::QueueDelivered { seq } => {
                 if let Some(message) = find(&mut given, *seq) {
                     message.at = stored.at;
+                } else if let Some(text) = said.get(seq) {
+                    // It waited through more than one turn, and the agent gets it only now.
+                    given.push(Given::new(*seq, stored.at, text));
                 }
                 if let Some(turn) = open.as_mut().filter(|turn| !turn.worked) {
                     turn.opener = Opener::Message(*seq);
@@ -183,9 +199,10 @@ fn cut_turn(events: &[StoredEvent]) -> Option<CutTurn> {
                     message.read = true;
                 }
             }
-            WbEvent::TurnStart { .. } => {
+            WbEvent::TurnStart { turn_id } => {
                 turns += 1;
                 open = Some(Turn {
+                    id: turn_id.clone(),
                     start: stored.seq,
                     opener: std::mem::take(&mut opener),
                     worked: false,
@@ -213,7 +230,18 @@ fn cut_turn(events: &[StoredEvent]) -> Option<CutTurn> {
             },
         }
     }
-    let (turn, status) = ended?;
+    let (mut turn, status) = ended?;
+    if turn.opener == Opener::Other {
+        // A message that waited begins its turn before the agent gets it, and only then says `QueueDelivered`. The
+        // turn has its id from the message.
+        let begins = |stored: &&StoredEvent| {
+            matches!(stored.event, WbEvent::User { from: None, .. })
+                && message_turn_id(&stored.thread_id, stored.seq) == turn.id
+        };
+        if let Some(message) = events.iter().rev().find(begins) {
+            turn.opener = Opener::Message(message.seq);
+        }
+    }
     (status == TurnStatus::Interrupted).then_some(())?;
     Some(CutTurn {
         by: cut?,
@@ -228,10 +256,13 @@ fn find(given: &mut [Given], seq: i64) -> Option<&mut Given> {
 }
 
 /// `turn` ended and the session went on: what began it is answered, or the person saw how it ended. What came before it
-/// had a whole turn to be read. A message sent into it can still be on its way.
-fn settle(given: &mut Vec<Given>, turn: &Turn) {
+/// had a whole turn to be read. A message sent into it can still be on its way. So can `next`, which begins the turn after
+/// it: an older message that waited goes only now.
+fn settle(given: &mut Vec<Given>, turn: &Turn, next: Opener) {
     given.retain(|message| {
-        message.kept || !(message.read || message.seq < turn.start || turn.opener == Opener::Message(message.seq))
+        message.kept
+            || next == Opener::Message(message.seq)
+            || !(message.read || message.seq < turn.start || turn.opener == Opener::Message(message.seq))
     });
 }
 
@@ -303,6 +334,7 @@ fn judge(cut: CutTurn, owed: &[i64], started: bool, transcript: impl FnOnce() ->
         && !turn.worked
         && (found.lost.contains(&seq)
             || found.unsure.contains(&seq)
+            || owed.contains(&seq)
             || given.iter().any(|message| message.seq == seq && waits(message)))
     {
         found.opener = Some(seq);
