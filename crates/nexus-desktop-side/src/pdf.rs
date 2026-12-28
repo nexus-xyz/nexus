@@ -30,6 +30,9 @@ use nexus_workbench::output_files::pdf_scale;
 
 use super::pdf_theme::Theme;
 
+#[path = "pdf_accents.rs"]
+mod accents;
+
 /// Pages drawn side by side (one, or a book's two-page spread): each page's image, their size together in logical
 /// pixels, the document's page count, their text, each glyph with its box, and their links. Boxes are from the top
 /// left of the pages together, so a selection can run from the left page onto the right one.
@@ -364,6 +367,7 @@ pub(super) fn content_of(sheet: &Page<'_>, start: Affine) -> (String, Vec<PageGl
     );
     let mut text = TextRuns::default();
     interpret_page(sheet, &mut context, &mut text);
+    accents::compose(&mut text.glyphs);
     let joined = text.runs.join(" ").split_whitespace().collect::<Vec<_>>().join(" ");
     (joined, text.glyphs, text.ink)
 }
