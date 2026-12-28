@@ -28,6 +28,21 @@ export type Measure = (letter: string, family: string) => number
 const BAND_ABOVE = 0.74
 const BAND_BELOW = 0.22
 
+// Allow a space drawn over a glyph to extend this many ems past its right edge.
+const SWALLOWED_EM = 0.05
+// These ligatures rarely end a word. Keep spaces after ﬀ, as in “staﬀ meeting”.
+const MID_LIGATURE = /[ﬁ-ﬄ]$/u
+
+/** A separate run preserves the position of a space drawn over the preceding glyph.
+ * Inside a run, pdf.js loses that position, so look for a ligature followed by a lowercase letter. */
+export function swallowed(previous: Glyph | undefined, box: Box, where: 'run' | 'apart', next: string | undefined): boolean {
+  if (!previous?.text.trim()) return false
+  if (where === 'run') return MID_LIGATURE.test(previous.text) && /^\p{Ll}/u.test(next ?? '')
+  const [left, top, right, bottom] = previous.box
+  const overlap = Math.min(bottom, box[3]) - Math.max(top, box[1])
+  return overlap >= 0.5 * Math.min(bottom - top, box[3] - box[1]) && box[0] >= left - 0.01 && box[2] <= right + SWALLOWED_EM * Math.max(previous.em, 1)
+}
+
 const isRun = (item: TextItem | TextMarkedContent): item is TextItem => 'str' in item
 const split = typeof Intl === 'object' && 'Segmenter' in Intl ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : undefined
 /** The letters of a run as a reader sees them: an accent stays with its letter. */
@@ -64,7 +79,7 @@ export function pageText(content: TextContent, viewport: { width: number; height
     let offset = 0
     let end = 0
     for (const [n, part] of parts.entries()) {
-      run.offsets.push(offset)
+      const at = offset
       offset += part.length
       const start = end
       end += (total > 0 ? widths[n]! / total : 1 / parts.length) * length
@@ -75,14 +90,25 @@ export function pageText(content: TextContent, viewport: { width: number; height
           xs.push(x + ax * s + px * h)
           ys.push(y + ay * s + py * h)
         }
-      glyphs.push({ text: part, box: [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)], em })
+      const box: Box = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]
+      const before = glyphs.at(-1)
+      if (before && !part.trim() && swallowed(before, box, n > 0 ? 'run' : 'apart', parts[n + 1])) {
+        // Give the ligature the space's share of this run so the gap cannot split the word again.
+        if (n > 0) {
+          const [left, top, right, bottom] = before.box
+          before.box = [Math.min(left, box[0]), Math.min(top, box[1]), Math.max(right, box[2]), Math.max(bottom, box[3])]
+        }
+        continue
+      }
+      run.offsets.push(at)
+      glyphs.push({ text: part, box, em })
     }
     runs.push(run)
   }
   return { glyphs, runs, width: viewport.width, height: viewport.height }
 }
 
-/** The glyph at `offset` in run `run`: the last one that starts at or before it. */
+/** The glyph at `offset` in run `run`: the first one that starts at or after it. */
 export function glyphAtOffset(page: PageText, run: number, offset: number): number {
   const at = page.runs[run]
   if (!at) return page.glyphs.length
