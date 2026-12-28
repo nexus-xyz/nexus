@@ -2,9 +2,9 @@ use std::os::unix::fs::PermissionsExt;
 
 use super::*;
 
-/// This file is two modules of `setup_copy.rs`.
+/// This file is three modules of `setup_copy.rs`.
 fn layers() -> bool {
-    module_path!().ends_with("::layered") && crate::setup_user::tests::can_sudo()
+    !module_path!().ends_with("::copied") && crate::setup_user::tests::can_sudo()
 }
 
 fn write(path: &Path, text: &str) {
@@ -47,6 +47,8 @@ fn git(repo: &Path, args: &[&str]) -> String {
 /// A home with a clone `web` that ignores `node_modules` and tracks `lock.txt`, and `dist`, a link out of the clone.
 struct Rig {
     home: tempfile::TempDir,
+    /// Where the layers of a home folder on FUSE are kept.
+    outside: tempfile::TempDir,
     web: PathBuf,
 }
 
@@ -62,11 +64,16 @@ impl Rig {
         git(&web, &["init", "-q"]);
         git(&web, &["add", "-A"]);
         git(&web, &["commit", "-qm", "x"]);
-        Rig { home, web }
+        let outside = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        Rig { home, outside, web }
     }
 
     fn copies(&self, id: &str) -> Copies {
-        let how = if layers() { How::Layer } else { How::Copy };
+        let how = match layers() {
+            false => How::Copy,
+            true if module_path!().ends_with("::below") => How::Below(self.outside.path()),
+            true => How::Layer,
+        };
         Copies::make(self.home.path(), id, &[&self.web], how, &path()).unwrap_or_else(|e| panic!("{e}"))
     }
 
@@ -623,8 +630,15 @@ fn a_copy_that_was_left_goes_and_the_clone_stays() {
             .unwrap_or_else(|e| panic!("{e}"));
     }
     write(&copies.repos[0].copy.join("made.txt"), "x");
+    // It was killed while it brought in what the run made.
+    write(&copies.stage.join("web.in/node_modules/half"), "x");
     std::mem::forget(copies);
-    clear_left(rig.home.path());
+    // Another home folder's run stays.
+    write(&rig.outside.path().join("nexus-setup-other/kept"), "x");
+    clear_left(rig.home.path(), rig.outside.path());
+    assert!(!rig.web.join("node_modules").exists());
+    let outside = std::fs::read_dir(rig.outside.path()).map(|entries| entries.count());
+    assert_eq!(outside.ok(), Some(1));
     let left = std::fs::read_dir(rig.home.path().join(COPIES)).map(|entries| entries.count());
     assert_eq!(left.ok(), Some(0));
     assert_eq!(git(&rig.web, &["status", "--porcelain"]), "");
@@ -760,7 +774,8 @@ fn a_copy_of_the_beginning_ends_its_history_where_it_ended_then() {
         let home = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
         git(home.path(), &["clone", "-q", kind, &from, "web"]);
         let web = home.path().join("web");
-        let rig = Rig { home, web };
+        let outside = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let rig = Rig { home, outside, web };
         let began = now(&rig.web);
         let commits = git(&rig.web, &["log", "--format=%H"]);
         if let Some(more) = more {
@@ -822,8 +837,7 @@ fn a_large_file_that_did_not_change_is_not_told() {
     let rig = Rig::new();
     git(&rig.web, &["config", "filter.big.clean", "echo small"]);
     write(&rig.web.join(".gitattributes"), "*.big filter=big\n");
-    let file = std::fs::File::create(rig.web.join("a.big")).unwrap_or_else(|e| panic!("{e}"));
-    file.set_len(COMPARED + 1).unwrap_or_else(|e| panic!("{e}"));
+    write(&rig.web.join("a.big"), &"\0".repeat(COMPARED as usize + 1));
     git(&rig.web, &["add", "-A"]);
     git(&rig.web, &["commit", "-qm", "big"]);
     let same = rig.run("r1", |_| {}, |_| {});

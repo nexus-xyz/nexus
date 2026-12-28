@@ -469,6 +469,9 @@ export default {
   cloud: at('cloud-machines', 'Your machines'),
   instructions: at('instructions', /Cloud sessions read these/),
   narrow: at('api-keys', 'CI deploy bot', { size: [900, 640] }),
+  'identity-phone': at('general', 'Organization name', { size: [390, 844] }),
+  'managers-phone': { path: '/settings?section=members', size: [390, 844], run: async (page) => page.getByText('Who can manage billing').scrollIntoViewIfNeeded() },
+  managers: { path: '/settings?section=members', run: async (page) => page.getByText('Who can manage billing').scrollIntoViewIfNeeded() },
   general: at('general', 'Session retention'),
   members: at('members', 'Email domains'),
   teams: at('teams', 'New team'),
@@ -611,6 +614,14 @@ export default {
       await page.getByRole('group', { name: 'Failed today' }).getByText(/3 blocked/).waitFor()
     },
   },
+  'overview-phone': {
+    path: '/settings?section=overview',
+    size: [390, 844],
+    run: async (page) => {
+      await page.getByText('Set up any terminal').waitFor()
+      await page.getByText('~$1.20 on plan').scrollIntoViewIfNeeded()
+    },
+  },
   'overview-setup': {
     world: 'setup-left',
     path: '/settings?section=overview',
@@ -620,14 +631,13 @@ export default {
       await page.getByRole('table', { name: 'Newest agent sessions' }).getByText('Kim Park').waitFor()
     },
   },
-  /** A member: what is left for them and their own sessions, and nobody's calls. */
+  /** Members cannot open the organization's costs, even by address. */
   'overview-member': {
     world: 'member',
     path: '/settings?section=overview',
     run: async (page) => {
-      await page.getByRole('group', { name: 'Left for you' }).getByText('$41.80').waitFor()
-      await page.getByRole('region', { name: 'Your newest agent sessions' }).getByText('Opus 5.6').first().waitFor()
-      await page.getByRole('group', { name: 'Failed today' }).getByText(/3 blocked/).waitFor()
+      await page.getByText('External sharing', { exact: true }).first().waitFor()
+      if (await page.getByText('Newest agent sessions').count()) throw new Error('A member sees session costs')
       if (await page.getByText('Calls in the last hour').count()) throw new Error("A member sees the organization's calls")
     },
   },
@@ -690,7 +700,7 @@ export default {
     run: async (page) => {
       await page.getByRole('button', { name: /^Details of the call/ }).first().click()
       await page.getByRole('button', { name: 'All calls of this session' }).click()
-      await page.getByRole('button', { name: 'Clear the filter on Session: cs_login' }).waitFor()
+      await page.getByRole('button', { name: 'Clear the filter on Selected session' }).waitFor()
     },
   },
   'usage-agents': at('usage-agents', 'Personal subscriptions', { size: [1280, 1500] }),

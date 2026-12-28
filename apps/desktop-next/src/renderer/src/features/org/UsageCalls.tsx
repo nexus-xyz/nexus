@@ -30,7 +30,7 @@ const Status = ({ call: c }: { call: Call }) => <Badge tone={c.status === 'settl
 const CHIPS: [keyof CallFilters, (value: string) => string][] = [
   ['day', day],
   ['team', (team) => (team === 'unassigned' ? 'No team' : `Team: ${team}`)],
-  ['session', (session) => `Session: ${session}`],
+  ['session', () => 'Selected session'],
 ]
 const setFilters = (filters: CallFilters) => useView.setState({ filters })
 

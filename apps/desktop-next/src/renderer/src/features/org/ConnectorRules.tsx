@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 import { ConnectorActions } from '@/features/connector-actions'
-import { CardTitle, confirm, Loaded, Note, Row, SaveButton, Section, useWeb } from '@/features/settings'
+import { CardTitle, confirm, Loaded, Note, Row, SaveButton, Section } from '@/features/settings'
 import { useAccess } from '@/models/access'
 import { call } from '@/services/platform'
 import { Badge, Button, Input, Select, Sheet, Switch } from '@/ui'
@@ -13,6 +13,7 @@ import { Account, DRAWER, KeyForm, useConnect } from './ConnectorAccounts'
 import { useConnectorFilters } from './ConnectorFilters'
 import { ConnectorRequests } from './ConnectorRequests'
 import { RefreshConnectors, useAccounts, useCatalog } from './Connections'
+import { AutomationGrants, WorkspaceInstalls } from './ConnectorInstalls'
 import { WriteChoice } from './WriteChoice'
 
 const LEVELS = [
@@ -36,10 +37,9 @@ function consequence(rule: Availability, org: string): string {
 /** "Everyone, only core and platform" */
 const short = (availability: string, teams: string[]) => [LEVELS.find((l) => l.value === availability)?.label ?? availability, availability !== 'disabled' && teams.length > 0 && `only ${teams.join(', ')}`].filter(Boolean).join(', ')
 
-/** What the organization allows. Slack's own page is on the website. */
+/** What the organization allows. */
 export function ConnectorRulesPage() {
   const access = useAccess()
-  const web = useWeb()
   const rules = useQuery({ queryKey: ['connections', 'rules'], queryFn: () => call('connections.rules') })
   const catalog = useCatalog()
   const accounts = useAccounts()
@@ -47,12 +47,14 @@ export function ConnectorRulesPage() {
   const [open, setOpen] = useState<string>()
   return (
     <>
-      {access.can('chat_apps.manage') && (
-        <Section>
-          <Row anchor="slack" lead={<ServiceMark id="slack" name="Slack" />} label="Slack" hint="Use Nexus in your organization's Slack." open={() => web.open('/settings/connectors/slack')} away />
-        </Section>
-      )}
       <ConnectorRequests />
+      {access.can('chat_apps.manage') && (
+        <>
+          <WorkspaceInstalls vendor="slack" anchor="slack" />
+          <WorkspaceInstalls vendor="linear" anchor="linear" />
+        </>
+      )}
+      {access.can('policy.manage') && <AutomationGrants />}
       <Loaded query={rules} what="the organization's rules">
         {(data) => {
           const lines = inOrder(
@@ -93,7 +95,6 @@ export function ConnectorRulesPage() {
 }
 
 function Changes({ policy }: { policy: ChatPolicy | null }) {
-  const web = useWeb()
   return (
     <Section title="Write access">
       <Row label="Write access in sessions" hint={!policy ? "What is allowed didn't load whole, so it can't be changed here. Refresh to try again." : policy.enabled ? 'Nexus can make the changes you allow for each connector below.' : 'Nexus can only read. Bots and automations have their own permissions.'}>
@@ -105,7 +106,6 @@ function Changes({ policy }: { policy: ChatPolicy | null }) {
           />
         )}
       </Row>
-      <Row label="Bots and automations" open={() => web.open('/settings/connectors')} away />
     </Section>
   )
 }

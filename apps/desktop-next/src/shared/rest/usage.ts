@@ -103,7 +103,7 @@ declare module './api' {
     'usage.spend': { params: void; result: Spend }
     'usage.report': { params: { from: string; to: string; groupBy: 'team' | 'person' | 'model' | 'product' | 'key'; team?: string; under?: string; depth?: 1; product?: string }; result: Report }
     /** Gateway's CSV of the report or of the calls, whole (100,000 rows at most). */
-    'usage.calls': { params: { cursor?: string } & CallsOf; result: { calls: Call[]; nextCursor: string } }
+    'usage.calls': { params: { cursor?: string; limit?: number } & CallsOf; result: { calls: Call[]; nextCursor: string } }
     /** null: no call has this id. */
     'usage.call': { params: { id: string }; result: Call | null }
     'usage.budgets': { params: void; result: Budgets }

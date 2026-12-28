@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
+import { actionName } from '@/features/connector-actions'
 import { Loaded, One, Row, Section, useSave } from '@/features/settings'
 import { useAccess } from '@/models/access'
 import { call } from '@/services/platform'
@@ -49,7 +50,7 @@ export function ReviewSettings({ repo, back }: { repo: string; back(): void }) {
               </Section>
               <Section title="GitHub permissions">
                 {state.grants.map(({ action, granted }) => (
-                  <Row label={action.replaceAll('_', ' ')} key={action}><Badge>{granted === null ? 'Unknown' : granted ? 'Allowed' : 'Not allowed'}</Badge></Row>
+                  <Row label={actionName('github', action)} key={action}><Badge>{granted === null ? 'Unknown' : granted ? 'Allowed' : 'Not allowed'}</Badge></Row>
                 ))}
                 {!state.grants.length && <Row label="Permissions are unavailable" />}
               </Section>

@@ -31,3 +31,12 @@ it('takes the older link where Gateway has no such path, and any other refusal s
   for (const status of [404, 405]) expect(await install(() => Promise.reject(new GatewayError('no', status, null, null))).answer).toEqual({ url: 'https://github.example/old', connects: false })
   await expect(install(() => Promise.reject(new GatewayError('Only owners and admins', 403, 'role_required', null))).answer).rejects.toThrow('Only owners and admins')
 })
+
+it('separates unavailable billing permissions from an empty list and changes one admin', async () => {
+  const paths: string[] = []
+  const rest = { get: async () => ({ managers: [] }), put: async (path: string) => paths.push(path), delete: async (path: string) => paths.push(path) } as unknown as Rest
+  expect(await org['org.managers']!(undefined, rest)).toEqual([])
+  expect(await org['org.managers']!(undefined, { get: async () => { throw new Error() } } as unknown as Rest)).toBeNull()
+  for (const allow of [true, false]) await org['org.manager']!({ user: 'ana', allow }, rest)
+  expect(paths).toEqual(['/v1/billing/managers/ana', '/v1/billing/managers/ana'])
+})

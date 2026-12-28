@@ -13,6 +13,9 @@ export interface AgentRun {
   tookMs: number | null
   /** `subscription` (their own plan), `byok` (the organization's key) or `nexus`. */
   access: string
+  billed?: number
+  estimate?: number
+  gateway?: boolean
 }
 export interface Today {
   calls: number

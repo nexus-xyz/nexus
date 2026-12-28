@@ -5,12 +5,13 @@ import { agentName, modelName } from '@/lib/format'
 import { AskAdmin, Loaded, Row, Section, Table } from '@/features/settings'
 import { useAccess } from '@/models/access'
 import { navigate, replaceRoute } from '@/models/navigation'
-import { scopedStore } from '@/models/scope'
+import { kept } from '@/models/kept'
+import { useView } from './usageDays'
 import { call } from '@/services/platform'
 import { AgentMark, Badge, Button, Icon } from '@/ui'
 import type { AgentRun } from '@shared/rest/overview'
 import { count, resetDay, usd } from './format'
-import { newest, rate, routesOf, took, versusYesterday, working } from './overviewNumbers'
+import { hourCalls, newest, rate, routesOf, took, versusYesterday, working } from './overviewNumbers'
 
 /** How often the figures are read again. */
 const AGAIN = 30_000
@@ -75,35 +76,37 @@ function Figures() {
   )
 }
 
-/** Put away until the app closes. */
-const useAway = scopedStore<{ away: boolean }>(() => ({ away: false }))
+/** Whether the checklist is put away, on this computer. */
+const useSetup = kept<boolean>('overview-setup')
 
 function Setup() {
   const access = useAccess()
-  const away = useAway((s) => s.away)
+  const away = useSetup((s) => s.hidden)
   // A read that fails counts as not done: the step's own page says why.
   const keys = useQuery({ queryKey: ['providers'], queryFn: () => call('providers.list'), retry: false })
   const people = useQuery({ queryKey: ['members'], queryFn: () => call('members.list'), retry: false })
   const code = useQuery({ queryKey: ['repositories'], queryFn: () => call('org.repositories'), retry: false })
-  if (away || keys.isPending || people.isPending || code.isPending) return null
+  if (keys.isPending || people.isPending || code.isPending) return null
   const steps = [
     { label: 'Invite your team', done: (people.data?.length ?? 0) > 1, section: 'members', can: access.can('members.invite'), action: 'Invite people' },
     { label: 'Connect a repository', done: !!code.data?.repositories.length, section: 'repositories', can: access.can('repositories.manage'), action: 'Open Repositories' },
     { label: 'Add a provider key', done: !!keys.data?.providers.some((one) => one.key !== 'none' && one.key !== 'nexus'), section: 'providers', can: access.can('provider_keys.manage'), action: 'Open Provider keys' },
   ]
   const done = steps.filter((one) => one.done).length
-  if (done === steps.length) return null
+  const terminal = <Row label="Set up any terminal" open={() => navigate('settings', { section: 'agents' })} />
+  if (away || done === steps.length) return <Section>{terminal}</Section>
   return (
     <Section
       title="Finish setup"
       hint={`${done} of ${steps.length} done`}
       anchor="setup"
       action={
-        <Button size="sm" variant="ghost" onClick={() => useAway.setState({ away: true })}>
-          Hide for now
+        <Button size="sm" variant="ghost" onClick={() => useSetup.put('hidden', true)}>
+          Hide setup
         </Button>
       }
     >
+      {terminal}
       {steps.map((one) => (
         <Row
           key={one.label}
@@ -129,11 +132,11 @@ function Setup() {
 }
 
 function Calls() {
-  const calls = useQuery({ queryKey: ['overview', 'calls'], queryFn: async () => ({ ...(await call('usage.calls', {})), at: Date.now() }), refetchInterval: AGAIN })
+  const calls = useQuery({ queryKey: ['overview', 'calls'], queryFn: ({ signal }) => hourCalls((cursor) => call('usage.calls', { cursor, limit: 200 }), Date.now(), signal), refetchInterval: AGAIN })
   const runs = useRuns()
   const routes = calls.data && routesOf(calls.data.calls, runs.data?.runs ?? [], calls.data.at)
   return (
-    <Section title={!routes || routes.lastHour || !routes.rows.length ? 'Calls in the last hour' : 'Latest calls'} anchor="last-hour" action={<Button size="sm" onClick={() => replaceRoute('settings', { section: 'usage-calls' })}>All calls</Button>}>
+    <Section title={!routes || (routes.lastHour && calls.data?.whole) || !routes.rows.length ? 'Calls in the last hour' : 'Latest calls'} anchor="last-hour" action={<Button size="sm" onClick={() => replaceRoute('settings', { section: 'usage-calls' })}>All calls</Button>}>
       <Loaded query={calls} what="the calls">
         {() => (
           <Table
@@ -144,9 +147,10 @@ function Calls() {
             columns={[
               { head: 'From', grow: true, cell: (one) => one.from },
               { head: 'Model', cell: (one) => one.model },
-              { head: 'People', end: true, cell: (one) => (one.people ? count(one.people) : '–') },
-              { head: 'Blocked', end: true, cell: (one) => count(one.blocked) },
+              { head: 'People', wide: true, end: true, cell: (one) => (one.people ? count(one.people) : '–') },
+              { head: 'Blocked', wide: true, end: true, cell: (one) => count(one.blocked) },
               { head: 'Calls', end: true, cell: (one) => count(one.calls) },
+              { head: 'Cost', end: true, cell: (one) => usd(one.micros / 1_000_000) },
             ]}
           />
         )}
@@ -175,11 +179,26 @@ function Runs({ all }: { all: boolean }) {
               { head: 'Model', wide: true, cell: (one) => (one.model ? modelName(one.model) : '–') },
               { head: 'Paid by', wide: true, cell: (one) => PAID[one.access] ?? '–' },
               { head: 'Status', cell: (one) => <Badge tone={one.status === 'failed' ? 'danger' : one.status === 'running' ? 'success' : 'neutral'}>{STATUS[one.status] ?? one.status}</Badge> },
-              { head: 'Time', end: true, cell: (one) => took(one, runs.dataUpdatedAt) },
+              ...(all ? [{ head: 'Cost', end: true, cell: (one: AgentRun) => <SessionCost run={one} /> }] : []),
+              { head: 'Time', wide: true, end: true, cell: (one) => took(one, runs.dataUpdatedAt) },
             ]}
           />
         )}
       </Loaded>
     </Section>
+  )
+}
+
+function SessionCost({ run }: { run: AgentRun }) {
+  if (run.estimate !== undefined) return <span>~{usd(run.estimate)} on plan</span>
+  const cost = run.billed === undefined ? undefined : usd(run.billed)
+  if (!run.gateway) return cost ?? '–'
+  return (
+    <button type="button" className="underline underline-offset-2" onClick={() => {
+      useView.setState({ runs: false, filters: { session: run.id } })
+      replaceRoute('settings', { section: 'usage-calls' })
+    }}>
+      {cost ?? 'Calls'}
+    </button>
   )
 }

@@ -66,6 +66,9 @@ export interface DesignDetail {
 
 declare module './api' {
   interface RestApi {
+    'org.identity': { params: { name: string } | { imageUrl: null } | { data: string; type: string }; result: { name: string; logo: string } }
+    'org.managers': { params: void; result: string[] | null }
+    'org.manager': { params: { user: string; allow: boolean }; result: void }
     'org.settings': { params: void; result: OrgSettings }
     /** One setting by its name on Gateway. */
     'org.setSetting': { params: { name: string; value: unknown }; result: void }
@@ -84,7 +87,7 @@ declare module './api' {
 }
 
 export default defineLater<'org'>(
-  { 'org.settings': true, 'org.setSetting': true, 'org.placement': true, 'org.setPlacement': true, 'org.reviewLevel': true, 'org.setReviewLevel': true, 'org.repositories': true, 'org.installGithub': true, 'org.designSystems': true, 'org.designSystem': true, 'org.makeDefaultDesignSystem': true },
+  { 'org.identity': true, 'org.managers': true, 'org.manager': true, 'org.settings': true, 'org.setSetting': true, 'org.placement': true, 'org.setPlacement': true, 'org.reviewLevel': true, 'org.setReviewLevel': true, 'org.repositories': true, 'org.installGithub': true, 'org.designSystems': true, 'org.designSystem': true, 'org.makeDefaultDesignSystem': true },
   // Only its pages need these, so they load with the first call.
   async () => (await import('./org/calls')).default,
 )
