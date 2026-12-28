@@ -78,7 +78,7 @@ describe("the phone app's calls to Gateway against openapi.json", () => {
     const sources = (readdirSync(SRC, { recursive: true }) as string[]).filter((file) => /\.tsx?$/.test(file) && !/\.(test|d)\.tsx?$/.test(file));
     const callers = sources.filter((file) => readFileSync(join(SRC, file), "utf8").includes("openCloudSocket")).sort();
     expect(callers).toEqual(["cloud-socket.ts", "use-cloud-steer.ts"]);
-    expect(readFileSync(join(SRC, "use-cloud-steer.ts"), "utf8")).toMatch(/new CloudSteer\(core, openCloudSocket\)/);
+    expect(readFileSync(join(SRC, "use-cloud-steer.ts"), "utf8")).toMatch(/new CloudSteer\(core, openCloudSocket[,)]/);
     expect(readFileSync(join(SRC, "cloud-steer.ts"), "utf8")).toMatch(/core\.cloudMachineConnect\(machineId, this\.open\)/);
   });
 

@@ -1,7 +1,7 @@
 import type { CloudMachine } from "@nexus/kit";
 import { RELAY_CALL_MS, relayGitState, type RelaySocket } from "@nexus/kit/cloud-relay";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { readCloudChanges } from "./cloud-changes";
+import { cloudChanges } from "./cloud-changes";
 import { cloudStatusWord, steerRoute, stillWaking, turnOpen, WAKING } from "./cloud-sessions";
 import { cloudSideChats } from "./cloud-side-chats";
 import { CloudSteer } from "./cloud-steer";
@@ -291,7 +291,7 @@ describe("running Changes calls on a session's machine", () => {
     const client = core(host, [machine({ state: "sleeping", hostOnline: false }), machine()]);
     const steer = new CloudSteer(client, host.socket, async () => { host.refuse = false; });
     const onWake = vi.fn(() => expect(host.calls).toEqual([]));
-    const result = await steer.runOnMachine(gateway, readCloudChanges, onWake);
+    const result = await cloudChanges(steer, gateway).read(onWake);
     expect(onWake).toHaveBeenCalledTimes(1);
     expect(client.wakeCloudMachine).toHaveBeenCalledExactlyOnceWith("cm_1", expect.any(String));
     expect(host.calls.at(-1)).toEqual({ call, args: { threadId: "t_1", ...args } });
@@ -321,7 +321,7 @@ describe("running Changes calls on a session's machine", () => {
       host.refuse = false;
       steer.dispose();
     });
-    const result = steer.runOnMachine(gateway, readCloudChanges);
+    const result = cloudChanges(steer, gateway).read();
     await expect(result).rejects.toThrow();
     expect(client.wakeCloudMachine).toHaveBeenCalledTimes(1);
     expect(host.calls).toEqual([]);
