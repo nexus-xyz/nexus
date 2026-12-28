@@ -606,6 +606,65 @@ fn an_undo_after_a_newer_move_changes_nothing(cx: &mut TestAppContext) {
     });
 }
 
+/// #2099: another window's save that lands between an agent's read of the groups file and its save counts. An undo
+/// then changes nothing and shows no notice, and a link answers that window's pick as the project the folder was in.
+#[gpui_kit::test]
+fn a_save_between_an_agents_read_and_its_save_counts(cx: &mut TestAppContext) {
+    use crate::workspace::sidebar_groups::BEFORE_NEXT_SAVE;
+    use nexus_workbench::app_actions::WindowCommand;
+    let (workspace, backend, cx) = fixture(cx);
+    crate::projects_mode::save(&scope("agent-race", "p1"), Mode::Gateway).unwrap();
+    read(&workspace, account("agent-race", "p1"), cx);
+    answer(&backend, Ok(seeded()), cx);
+    let other_window_moves_to = |gateway: &'static str| {
+        BEFORE_NEXT_SAVE.with(|before| {
+            before.set(Some(Box::new(move || {
+                let mut other = crate::project_groups::load("agent-race").unwrap();
+                other.set_gateway_link("l-mine", gateway);
+                crate::project_groups::save("agent-race", &other).unwrap();
+            })))
+        })
+    };
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.load_groups("agent-race", None);
+        workspace.projects = vec![folder("l-mine", Some("https://github.com/me/notes"), false)];
+        let link = WindowCommand::LinkFolder {
+            project_id: "l-mine".into(),
+            gateway_project_id: "web".into(),
+            restore: false,
+            if_rev: None,
+        };
+        let first = workspace.on_window_command(&link, window, cx).expect("linked");
+        let undo = WindowCommand::UnlinkFolder {
+            project_id: "l-mine".into(),
+            if_rev: first["rev"].as_u64(),
+        };
+        other_window_moves_to("pay");
+        let refused = workspace.on_window_command(&undo, window, cx).expect_err("refused");
+        assert!(
+            refused.message.contains("this undo would put back an old pick"),
+            "{}",
+            refused.message
+        );
+        assert!(workspace.notice.is_none(), "a refused undo is no failure to show");
+        assert_eq!(
+            crate::project_groups::load("agent-race")
+                .unwrap()
+                .gateway_link("l-mine"),
+            Some("pay"),
+            "the other window's move stays"
+        );
+
+        other_window_moves_to("ci");
+        let out = workspace.on_window_command(&link, window, cx).expect("linked");
+        assert_eq!(
+            out["was"].as_str(),
+            Some("ci"),
+            "the file's pick when the save took its lock"
+        );
+    });
+}
+
 /// D167 (#2093 blocker): an undo whose save fails leaves no pick behind, so a later change in this window cannot save
 /// it over a newer pick another window made.
 #[gpui_kit::test]

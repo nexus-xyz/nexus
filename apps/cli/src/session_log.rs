@@ -61,10 +61,8 @@ const TAIL: Duration = Duration::from_millis(500);
 /// How long a closing run waits for Gateway to confirm what is left. The rest waits in the log for the next run.
 const DRAIN: Duration = Duration::from_secs(10);
 
-/// Never in this build ([`nexus_workbench::session_sync::AVAILABLE`]): no run keeps a session log, syncs or answers
-/// the phone, whatever [`SWITCH`] says.
 pub fn enabled(ctx: &Context) -> bool {
-    nexus_workbench::session_sync::AVAILABLE && on_by(ctx.var(SWITCH).as_deref())
+    on_by(ctx.var(SWITCH).as_deref())
 }
 
 /// Whether the person turned session sync on by name (`NEXUS_SESSION_SYNC=1`), not only by default. A run says why it

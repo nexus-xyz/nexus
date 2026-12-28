@@ -134,17 +134,9 @@ fn connect_github_in_settings(cx: &mut TestAppContext) -> bool {
     cx.read(|cx| cx.has_global::<crate::CloudSetupChanged>())
 }
 
-/// Today: the page sees its own account land, and tells nothing else, so the cloud setup card still says "Still to
-/// do: GitHub". When the open bug below is fixed this test fails: delete it, and drop the `#[ignore]` of the next one.
-#[gpui_kit::test]
-fn today_github_connected_in_settings_leaves_the_cloud_setup_stale(cx: &mut TestAppContext) {
-    assert!(!connect_github_in_settings(cx));
-}
-
 /// Connect spec CN-seen-everywhere, journey `github-connected-in-settings`: GitHub connected in Settings clears the
 /// cloud setup card and the repository list's ask at once.
 #[gpui_kit::test]
-#[ignore = "open bug: connectors/state.rs watch_oauth never publishes CloudSetupChanged, so the setup card stays"]
 fn github_connected_in_settings_tells_the_cloud_setup(cx: &mut TestAppContext) {
     assert!(connect_github_in_settings(cx));
 }

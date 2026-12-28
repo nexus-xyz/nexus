@@ -6,6 +6,7 @@
 //! and nexus.inc's session are here.
 
 use nexus_client_core::Error;
+pub use nexus_client_core::account::Account;
 pub use nexus_client_core::chat::{ChatDetail, ChatMessage as Message, ChatSummary};
 use serde::Deserialize;
 
@@ -17,6 +18,9 @@ pub const CLIENT: &str = concat!("web-gpui/", env!("CARGO_PKG_VERSION"));
 pub struct Session {
     pub token: String,
     pub tenant: Tenant,
+    /// Who this is, once Gateway has said (`GET /v1/tenants/me`).
+    #[serde(skip)]
+    pub account: Option<Account>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -298,6 +302,11 @@ mod browser {
             return Err(refusal);
         }
         serde_json::from_slice(&answer.body).map_err(|error| Failure::Other(format!("unreadable answer ({error})")))
+    }
+
+    /// Who `token` is signed in as.
+    pub async fn account(token: &str) -> std::result::Result<Account, Failure> {
+        Ok(nexus_client_core::account::read(&Fetch::signed_in(token)).await?)
     }
 
     pub async fn chats(token: &str) -> std::result::Result<Vec<ChatSummary>, Failure> {

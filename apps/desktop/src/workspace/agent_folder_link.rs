@@ -11,6 +11,10 @@ use serde_json::{Value, json};
 use super::Workspace;
 use crate::code::CodeProject;
 
+/// An undo refused because a newer pick or drop of the folder came since the change it undoes.
+const STALE_UNDO: &str =
+    "The folder's project changed since that step, so this undo would put back an old pick. Nothing changed.";
+
 /// Why the window refuses to link `local` to `gateway` (None: unlink), given what it knows: whether it is in Gateway
 /// mode, whether the organization's `project-groups.json` is read (before the account read it has nowhere to save),
 /// the Gateway projects it lists (None before the first list), and this computer's projects. `gateway`'s flag is an
@@ -104,16 +108,14 @@ pub(super) fn link(
         return Err(OrchError::new(OrchCode::Failed, notice));
     }
     // An undo puts the folder back only as the change it undoes left it: a newer pick or drop, from any window, stays.
+    let stale_undo = || OrchError::new(OrchCode::Failed, STALE_UNDO);
     if let Some(expected) = if_rev
         && workspace.groups.groups.gateway_link_rev(local) != Some(expected)
     {
-        return Err(OrchError::new(
-            OrchCode::Failed,
-            "The folder's project changed since that step, so this undo would put back an old pick. Nothing changed.",
-        ));
+        return Err(stale_undo());
     }
     let shown = workspace.groups.groups.gateway_link(local).map(str::to_string);
-    let was = on_disk.unwrap_or_else(|| shown.clone());
+    let mut was = on_disk.unwrap_or_else(|| shown.clone());
     let differs = shown.as_deref() != gateway;
     // An undo whose save fails leaves nothing behind: a pick kept unsaved would save with a later change, over a newer
     // pick another window made meanwhile, with no revision check then.
@@ -121,12 +123,17 @@ pub(super) fn link(
     // A pick whose save failed, or one made before a failed first read, is still here unsaved (`GroupsState::reread`):
     // this call saves it, a retry of it included. What changed is the file's: a retry that writes this folder's pick
     // changed it, and an unlink of a pick that never saved changed nothing, so it has no undo (#2089).
-    let changed = was.as_deref() != gateway;
+    let mut changed = was.as_deref() != gateway;
     if differs || changed || workspace.groups.unsaved || workspace.groups.groups.has_changed_picks() {
         match (differs, gateway) {
             (false, _) => {}
             (true, Some(gateway)) => workspace.groups.groups.set_gateway_link(local, gateway),
             (true, None) => drop(workspace.groups.groups.remove_gateway_link(local)),
+        }
+        // The check above read the file before this save took its lock: the save checks again under the lock, so a
+        // pick another window saved in between stays (#2099).
+        if let Some(expected) = if_rev {
+            workspace.groups.groups.expect_pick_rev(local, expected);
         }
         // A save that fails answers the failure: the agent must not report a link that is gone at the next launch.
         let saved = workspace
@@ -137,9 +144,19 @@ pub(super) fn link(
             if let Some((groups, unsaved)) = before_undo {
                 workspace.groups.groups = groups;
                 workspace.groups.unsaved = unsaved;
+                // Refused under the lock, as the check above refuses: the undo ends as it should, with no notice.
+                if notice.contains(project_groups::PICK_CHANGED) {
+                    return Err(stale_undo());
+                }
             }
             workspace.notice = Some(notice.clone().into());
             return Err(OrchError::new(OrchCode::Failed, notice));
+        }
+        // The folder's project as the file had it when the save took its lock, not when this call read it: another
+        // window's save in between is what an undo goes back to (#2099).
+        if let Some(before) = workspace.groups.groups.pick_before_save(local) {
+            was = before.map(str::to_string);
+            changed = was.as_deref() != gateway;
         }
         workspace.link_project_folders(cx);
     }

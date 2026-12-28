@@ -32,7 +32,7 @@ export function turns(id, count) {
 export class Gateway {
   constructor(dist) {
     this.dist = path.resolve(dist);
-    this.log = [];
+    this.log = []; this.files = [];
     this.faults = [];
     /** How the next answers stream: `end` is finish, drop, stall, malformed, error or early. */
     this.stream = { words: WORDS, gapMs: 25, end: "finish", at: 10 };
@@ -101,6 +101,7 @@ export class Gateway {
     }
     const bearer = req.headers.authorization?.replace("Bearer ", "");
     if (!bearer || this.expired.has(bearer)) return json(401, { error: { message: "This sign-in has expired", code: "unauthorized" } });
+    if (route === "/v1/tenants/me") return json(200, { user: { name: "Sam Rivera", email: "sam@example.com" }, tenant: { name: "Acme", kind: "company" } });
     const summary = ({ id, title, updatedAt }) => ({ id, title, updatedAt });
     if (route === "/v1/chat/sessions" && req.method === "GET") return json(200, { sessions: asked.map(summary) });
     if (route === "/v1/chat/sessions" && req.method === "POST") {
@@ -150,6 +151,7 @@ export class Gateway {
   }
 
   file(req, res, route) {
+    this.files.push(route);
     if (route === "/favicon.ico") { res.writeHead(204); return res.end(); }
     let file = path.join(this.dist, route);
     const page = !path.extname(route);

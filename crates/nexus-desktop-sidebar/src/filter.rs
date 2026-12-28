@@ -7,9 +7,9 @@ use std::time::Duration;
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
-use nexus_desktop_services::model::SessionSummary;
-use nexus_desktop_sessions::code::{CodeProject, CodeSession};
+use nexus_client_core::chat::SessionSummary;
 use nexus_desktop_ui::i18n::tr;
+use nexus_session_types::code_sessions::{CodeProject, CodeSession};
 
 use crate::view::{Sidebar, SidebarEvent};
 

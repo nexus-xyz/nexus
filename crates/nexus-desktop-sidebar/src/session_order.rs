@@ -3,7 +3,7 @@
 //! the order does not name yet (a new one, or one back from Settled) shows on top, as it would with no order. Pinned
 //! sessions stay above the others: a drag moves a session only among the ones pinned as it is.
 
-use nexus_desktop_sessions::code::CodeSession;
+use nexus_session_types::code_sessions::CodeSession;
 
 /// `sessions`, in the store's order, arranged by `order`: pinned first; in each part, the ones `order` does not name
 /// first, as they came, then the named ones in `order`'s order. Pinned lead even with no order: a section gathers its

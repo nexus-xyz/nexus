@@ -12,7 +12,6 @@ import { CONFIRM_HREF, confirmLabel, UNCONFIRMED_TEXT } from "@/code-sessions";
 import { useCloudRowActions } from "@/cloud-row-menu";
 import { cloudHref, STALE, type CloudListRow } from "@/cloud-sessions";
 import { allEntries, drawerAgents, entrySections, filterCloudSessions, filterDrawerSessions, lockedSession, stateWord, type DrawerEntry } from "@/drawer-groups";
-import { COMPUTER_SESSIONS_ON_PHONE } from "@/phone-sessions";
 import { CONFIRM_FIRST } from "@/recovery-unlock";
 import { useCloudList } from "@/use-cloud-list";
 import { Glass } from "@/glass";
@@ -65,9 +64,8 @@ export default function Sessions() {
   const pins = useSessionPins(core, focused, layout.load()?.pinned ?? []);
   const [scope, setScope] = useState<"all" | "mine">("all");
   const [agent, setAgent] = useState<string | null>(null);
-  // From the drawer's "N locked sessions" row: only the sessions this phone cannot open. None while the phone shows no
-  // computer sessions (`phone-sessions.ts`), whatever an old link says.
-  const locked = useLocalSearchParams<{ locked?: string }>().locked === "1" && COMPUTER_SESSIONS_ON_PHONE;
+  // From the drawer's "N locked sessions" row: only the sessions this phone cannot open.
+  const locked = useLocalSearchParams<{ locked?: string }>().locked === "1";
   const [options, setOptions] = useState(false);
   const history = useSessionHistory(core, 50, scope === "all");
   const [menu, setMenu] = useState<{ chat: ChatSessionSummary; start: "rename" | "delete" } | null>(null);

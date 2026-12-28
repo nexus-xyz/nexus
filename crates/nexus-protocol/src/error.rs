@@ -127,7 +127,7 @@ pub const CODES: &[CodeInfo] = &[
     code(
         "access_revoked",
         "permission_error",
-        "The person lost access to the session. It ends a subscription.",
+        "The person lost access to the session, or remote control went off. It ends a subscription.",
     ),
     code(
         "session_deleted",
@@ -201,7 +201,7 @@ pub const CODES: &[CodeInfo] = &[
     code(
         "session_local",
         "invalid_request_error",
-        "The session lives on a person's computer. Gateway does not serve it.",
+        "The session lives on a person's computer, and Gateway does not serve it: remote control does not include it.",
     ),
     code(
         "session_ended",
@@ -212,6 +212,11 @@ pub const CODES: &[CodeInfo] = &[
         "host_offline",
         "server_error",
         "Gateway cannot reach the session's machine now.",
+    ),
+    code(
+        "computer_offline",
+        "invalid_request_error",
+        "The session's computer is offline, and this call does not wait for it.",
     ),
     code(
         "idempotency_key_required",

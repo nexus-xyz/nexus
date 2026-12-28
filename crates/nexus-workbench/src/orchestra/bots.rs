@@ -529,7 +529,9 @@ fn gateway(answer: Result<Value, nexus_client::Error>, what: &str) -> Result<Val
     }
 }
 
+// The Gateway tests run on Unix only: their helpers are unused on Windows.
 #[cfg(test)]
+#[cfg_attr(not(unix), allow(dead_code, unused_imports))]
 mod tests {
     #[cfg(unix)]
     use std::sync::{Arc, Mutex};

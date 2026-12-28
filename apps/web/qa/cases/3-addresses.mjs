@@ -55,7 +55,8 @@ export default {
     const app = await t.open("/acme", { ctx });
     const rows = await app.lines({ x: 20, y: 130, width: 190, height: 500 });
     const y = (rows.at(-1)[0] + rows.at(-1)[1]) / 2;
-    for (const [name, act] of [["Ctrl-click", async () => { await app.page.keyboard.down("Control"); await app.click(90, y); await app.page.keyboard.up("Control"); }], ["middle click", () => app.click(90, y, { button: "middle" })]]) {
+    const key = (await app.mac()) ? "Meta" : "Control";
+    for (const [name, act] of [["Ctrl-click", async () => { await app.page.keyboard.down(key); await app.click(90, y); await app.page.keyboard.up(key); }], ["middle click", () => app.click(90, y, { button: "middle" })]]) {
       const opened = ctx.waitForEvent("page", { timeout: 4000 }).catch(() => null);
       await act();
       const page = await opened;
@@ -76,7 +77,7 @@ export default {
     const { x } = app.composer;
     const seen = [];
     for (const [top, bottom] of lines) {
-      const opened = ctx.waitForEvent("page", { timeout: 1500 }).catch(() => null);
+      const opened = ctx.waitForEvent("page", { timeout: 5000 }).catch(() => null);
       await app.click(x - 300, (top + bottom) / 2);
       const page = await opened;
       if (page) { await page.waitForLoadState().catch(() => {}); seen.push({ url: page.url(), opener: await page.evaluate(() => window.opener !== null).catch(() => "?") }); await page.close(); } else seen.push(null);

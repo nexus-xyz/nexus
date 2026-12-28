@@ -1421,11 +1421,10 @@ impl Render for GeneralPage {
             ))
             .child(ui::settings_notice("Identity and branding", "Manage your organization’s name, logo and address in Nexus UI. Other supported settings stay editable here.", palette).mb(px(12.)))
             .child(self.render_org(palette, cx))
-            // Session sync is off in this build (`session_sync::AVAILABLE`): its rules are not shown.
-            .when(nexus_workbench::session_sync::AVAILABLE, |page| page.child(self.ctx.settings_fields.field("synced-sessions", ui::settings_notice("Synced coding sessions", "Manage content sync, encryption and recovery keys in your browser.", palette)
+            .child(self.ctx.settings_fields.field("synced-sessions", ui::settings_notice("Synced coding sessions", "Manage content sync, encryption and recovery keys in your browser.", palette)
                 .child(ui::web_link("general-sync-browser", "Manage session sync", palette).on_click({
                     let ctx = self.ctx.clone(); move |_, _, cx| ctx.open_web("settings/general#synced-sessions", cx)
-                })), None, cx)));
+                })), None, cx));
         match &self.settings {
             Load::Loading => {
                 page = page

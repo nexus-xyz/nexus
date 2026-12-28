@@ -403,7 +403,7 @@ impl Dest {
             }
             Dest::ApiKeys => "API keys that authenticate your tools and scripts against Gateway.",
             Dest::Developer => "Register a fork of a Nexus app and get its client ID.",
-            Dest::Devices => "The computers and phones signed in to your account.",
+            Dest::Devices => "The devices that can read your synced sessions, and pairing a new one.",
             Dest::Referrals => "Earn credit for your Personal account and track referral rewards.",
             Dest::Members => "People and their roles.",
             Dest::Teams => "Team membership and organization units.",
@@ -462,7 +462,16 @@ impl Dest {
                 "scopes",
                 "revoke",
             ],
-            Dest::Devices => &["phone", "computer", "trusted", "revoke", "sign in"],
+            Dest::Devices => &[
+                "encryption",
+                "end-to-end",
+                "pairing",
+                "trusted",
+                "qr code",
+                "revoke",
+                "browser",
+                "fingerprint",
+            ],
             Dest::Referrals => &["invite", "friend"],
             Dest::Members => &["users", "invite", "permissions", "access"],
             Dest::Teams => &["groups", "departments", "members"],
@@ -1198,10 +1207,6 @@ impl Dest {
                         ],
                         general,
                     ),
-                ]
-                .into_iter()
-                // Session sync is off in this build (`session_sync::AVAILABLE`): General does not show its rules.
-                .chain(nexus_workbench::session_sync::AVAILABLE.then(|| {
                     field(
                         "Synced coding sessions",
                         "Choose what leaves a person's computer when coding sessions sync.",
@@ -1215,9 +1220,8 @@ impl Dest {
                             "devices",
                         ],
                         general,
-                    )
-                }))
-                .collect()
+                    ),
+                ]
             }
             Dest::Data => {
                 vec![
@@ -1658,8 +1662,6 @@ mod tests {
             dest,
             Dest::Account
                 | Dest::Assistant
-                // The device list and revoking a device are desktop settings; the web has no Devices page.
-                | Dest::Devices
                 | Dest::Slack
                 | Dest::ConnectorRules
                 | Dest::LocalProviders

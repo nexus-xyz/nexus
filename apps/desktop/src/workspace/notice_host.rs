@@ -48,11 +48,22 @@ pub enum NoticeDo {
         session: String,
         dismiss: FocusHandle,
     },
+    /// Open: the page a theme from another device brings (`theme_layout.rs`). Its Dismiss is Not now.
+    ThemePage(nexus_desktop_ui::theme_layout::ThemePage),
 }
 
 impl NoticeDo {
     fn is_delete(&self) -> bool {
         matches!(self, Self::ForceDelete { .. } | Self::ConfirmDelete { .. })
+    }
+}
+
+/// The notice's Dismiss: Not now for a theme's page, which keeps that page closed.
+fn dismiss_label(theme_page: bool) -> SharedString {
+    if theme_page {
+        crate::i18n::tr("Not now")
+    } else {
+        "Dismiss".into()
     }
 }
 
@@ -389,6 +400,10 @@ impl NoticeHost {
         }
         let notice = self.closing.as_ref()?;
         let id = notice.id;
+        let theme_page = match &notice.action {
+            Some((_, NoticeDo::ThemePage(page))) => Some(page.clone()),
+            _ => None,
+        };
         let card = h_flex()
             .id("wb-notice")
             .debug_selector(|| "notice-card".into())
@@ -432,7 +447,7 @@ impl NoticeHost {
                 })
             }))
             .child(
-                ui::button("wb-notice-dismiss", "Dismiss", palette)
+                ui::button("wb-notice-dismiss", dismiss_label(theme_page.is_some()), palette)
                     .when_some(
                         notice.action.as_ref().and_then(|(_, action)| match action {
                             NoticeDo::ConfirmDelete { dismiss, .. } => Some(dismiss),
@@ -447,7 +462,11 @@ impl NoticeHost {
                         },
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.dismiss(Some(id), cx);
+                        if this.dismiss(Some(id), cx)
+                            && let Some(page) = &theme_page
+                        {
+                            super::theme_layout::not_now(page);
+                        }
                     })),
             );
         Some(
@@ -588,6 +607,7 @@ impl Workspace {
                 });
             }
             Some(NoticeDo::ConfirmDelete { session, .. }) => self.delete_session_on_runner(session, true, window, cx),
+            Some(NoticeDo::ThemePage(page)) => super::theme_layout::open_offered(self, &page, window, cx),
             None => {}
         }
         cx.notify();

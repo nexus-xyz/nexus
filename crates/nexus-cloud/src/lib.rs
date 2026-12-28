@@ -165,6 +165,12 @@ const LASTING: [&str; 4] = [
     "snapshot_data_expired",
 ];
 
+/// Whether Gateway's refusal `code` stands until the person acts or the period resets: a spent budget
+/// (`budget_exceeded`) or one of [`LASTING`]. Nothing tries it again by itself.
+pub(crate) fn lasts(code: &str) -> bool {
+    code == "budget_exceeded" || LASTING.contains(&code)
+}
+
 impl Error {
     /// Gateway's code for this refusal, so the app can word it.
     pub fn code(&self) -> Option<&str> {

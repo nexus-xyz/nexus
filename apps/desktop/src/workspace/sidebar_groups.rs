@@ -129,6 +129,10 @@ pub(super) fn save_file(org: &str, groups: &Groups) -> Result<Groups, String> {
     if FAIL_NEXT_SAVE.with(|fail| fail.replace(false)) {
         return Err("refused by the test".into());
     }
+    #[cfg(test)]
+    if let Some(before) = BEFORE_NEXT_SAVE.with(|before| before.take()) {
+        before();
+    }
     project_groups::save(org, groups)
 }
 
@@ -136,6 +140,8 @@ pub(super) fn save_file(org: &str, groups: &Groups) -> Result<Groups, String> {
 thread_local! {
     /// The next `save_file` on this thread fails, once.
     pub(super) static FAIL_NEXT_SAVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Runs once, just before the next `save_file` on this thread writes: another window's save in between.
+    pub(super) static BEFORE_NEXT_SAVE: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
 }
 
 impl GroupsState {

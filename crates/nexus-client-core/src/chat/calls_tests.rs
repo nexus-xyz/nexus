@@ -5,7 +5,7 @@ use futures::stream::{self, Iter};
 use serde_json::json;
 
 use super::*;
-use crate::error::Error;
+use crate::error::{Error, Transport};
 use crate::http::{Exchange, Streamed};
 
 /// One request as the fake Gateway got it: method, path, extra headers and JSON body.

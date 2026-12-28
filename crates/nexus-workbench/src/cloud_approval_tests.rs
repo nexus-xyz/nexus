@@ -1,3 +1,5 @@
+// The streaming tests run on Unix only: their imports are unused on Windows.
+#![cfg_attr(not(unix), allow(dead_code, unused_imports))]
 use futures::StreamExt;
 
 use super::*;
@@ -37,8 +39,11 @@ fn offers_only_claudes_own_approval_page() {
 }
 
 #[test]
-fn an_event_never_prints_its_token() {
+fn an_event_never_prints_its_token_or_url() {
     assert_eq!(format!("{:?}", Event::Approved(TOKEN.into())), "Approved(…)");
+    let link = "https://claude.com/cai/oauth/authorize?state=private";
+    assert_eq!(format!("{:?}", Event::Link(link.into())), "Link(…)");
+    assert_eq!(format!("{:?}", Event::OpenBrowser(link.into())), "OpenBrowser(…)");
 }
 
 /// A fake `claude` through `/bin/sh`: `script` is what it does when called as `claude setup-token`.

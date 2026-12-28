@@ -645,13 +645,13 @@ fn dispatch(args: &Args, json: bool, style: &Style, ctx: &Context, saved: &Confi
         }
         return Ok(0);
     }
-    // Devices: the person's devices, and revoking one.
+    // Devices for encrypted session sync: this computer, pairing, revoking.
     if (command == "devices" || command == "device")
         && (rest0 == Some("help") || (args.has("help") && rest.get(1).is_none()))
     {
         if json {
             return Ok(print(
-                &json!({ "usage": "nexus devices <command>", "commands": ["list", "revoke"] }),
+                &json!({ "usage": "nexus devices <command>", "commands": ["list", "pair", "revoke", "control"] }),
             ));
         }
         for line in crate::devices::devices_help(style) {
@@ -750,9 +750,8 @@ fn dispatch(args: &Args, json: bool, style: &Style, ctx: &Context, saved: &Confi
         return notices::notices_command(&rest, ctx, config, style, json, args);
     }
 
-    // The removed device commands ask Gateway nothing, so they answer signed out too: a login item that still starts one
-    // must not fail, and `serve --uninstall` removes it.
-    if (command == "devices" || command == "device") && rest0.is_some_and(crate::devices::removed) {
+    // Removing the login item of `devices serve` asks Gateway nothing, so it works signed out too.
+    if (command == "devices" || command == "device") && rest0 == Some("serve") {
         let cmd = Cmd {
             core: cli_client(&config.url, config.api_key.as_deref()),
             style,
@@ -761,7 +760,9 @@ fn dispatch(args: &Args, json: bool, style: &Style, ctx: &Context, saved: &Confi
             ctx,
             config,
         };
-        return crate::devices::devices_command(&rest, &cmd);
+        if crate::devices_serve::only_uninstalls(&cmd) {
+            return crate::devices::devices_command(&rest, &cmd);
+        }
     }
 
     let Some(api_key) = &config.api_key else {
@@ -1518,10 +1519,7 @@ fn device_login(url: &str, ui: &str, args: &Args, ctx: &Context, style: &Style, 
                         ctx.io.out(&line);
                     }
                     ctx.io.out("");
-                    // Session sync and Remote control are off in this build: the sign-in says nothing about them.
-                    if nexus_workbench::session_sync::AVAILABLE
-                        && let Some(line) = crate::this_computer::sign_in_line(style, &registered, had_key)
-                    {
+                    if let Some(line) = crate::this_computer::sign_in_line(style, &registered, had_key) {
                         ctx.io.out(&line);
                         // Under Gateway's trust the phone can reach this computer now: the person is asked to enable
                         // Remote control, and a yes makes this computer start sessions for the phone.

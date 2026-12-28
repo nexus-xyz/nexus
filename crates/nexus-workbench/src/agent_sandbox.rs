@@ -44,6 +44,7 @@ pub(crate) fn policy(agent: SessionAgent) -> Policy {
     HOOK.get().map_or(Policy::Exempt, |(_, classify)| classify(agent))
 }
 
+#[cfg(any(unix, test))]
 pub(crate) fn wrapped<'a>(spawn: &'a Spawn, agent: SessionAgent, thread: Option<&str>) -> io::Result<Cow<'a, Spawn>> {
     wrap_launch(spawn, agent, thread, policy(agent), &mut None)
 }
@@ -152,6 +153,16 @@ pub fn install_windows_probe_jobs() {
     });
 }
 
+pub(crate) fn wrap_probe(
+    spawn: &Spawn,
+    agent: SessionAgent,
+    policy: Policy,
+    deadline: Instant,
+    end: ProbeEnd,
+) -> io::Result<Option<Spawn>> {
+    wrap(spawn, agent, None, Use::Probe(policy, deadline, end))
+}
+
 /// Prepares an account command before the caller decides how to handle process errors.
 pub async fn prepare_probe(
     spawn: &Spawn,
@@ -164,7 +175,7 @@ pub async fn prepare_probe(
     }
     let spawn = spawn.clone();
     nexus_local_agents::probe::prepare_async(deadline, move || {
-        wrap(&spawn, agent, None, Use::Probe(policy(agent), deadline, end)).map(|protected| protected.unwrap_or(spawn))
+        wrap_probe(&spawn, agent, policy(agent), deadline, end).map(|protected| protected.unwrap_or(spawn))
     })
     .await
     .map(Cow::Owned)
@@ -242,7 +253,7 @@ fn wrap_probe_command(
             agent.entry().identity.name
         ))
     })?;
-    let Some(protected) = wrap(&spawn, agent, None, Use::Probe(policy(agent), deadline, end))? else {
+    let Some(protected) = wrap_probe(&spawn, agent, policy(agent), deadline, end)? else {
         return Ok(None);
     };
     let mut command = crate::process::command(&protected.program);
@@ -278,6 +289,9 @@ mod tests {
     const PROBE_PROGRAM: &str = "agent-sandbox-probe-test";
     #[cfg(unix)]
     const INFO_FOLDER: &str = "agent-sandbox-info-test";
+
+    #[cfg(unix)]
+    const CLOUD_MARKER: &str = "NEXUS_TEST_CLOUD_APPROVAL_STARTED";
 
     /// Tests run at the same time, so each waits until the first has set the launch hook and the probe hook.
     fn install_fixture() {
@@ -318,6 +332,8 @@ mod tests {
                         spawn.env.insert("SANDBOXED".into(), "1".into());
                         Ok(Some(spawn))
                     }
+                    #[cfg(unix)]
+                    _ if spawn.env.contains_key(CLOUD_MARKER) => Err(io::Error::other("cannot prepare sandbox")),
                     _ => Ok(None),
                 },
                 |_| Policy::Exempt,
@@ -338,6 +354,38 @@ mod tests {
         assert_eq!(wrapped_spawn.args, ["session-id"]);
         let error = wrapped(&spawn, SessionAgent::Claude, Some("blocked-session")).expect_err("blocked launch");
         assert_eq!(error.to_string(), "cannot prepare sandbox");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cloud_approval_refuses_to_start_without_its_sandbox() {
+        use crate::cloud_approval::{self, End, Event, Request};
+        use futures::StreamExt;
+
+        if let Some(marker) = std::env::var_os(CLOUD_MARKER) {
+            std::fs::write(marker, "started").expect("record that the fixture started");
+            return;
+        }
+        install_fixture();
+        let folder = tempfile::tempdir().expect("temporary folder");
+        let marker = folder.path().join("started");
+        let (approval, events) = cloud_approval::start(Request {
+            program: std::env::current_exe().expect("test executable"),
+            program_args: vec![
+                "--exact".into(),
+                "agent_sandbox::tests::cloud_approval_refuses_to_start_without_its_sandbox".into(),
+            ],
+            env: [(CLOUD_MARKER.into(), marker.to_string_lossy().into_owned())].into(),
+            cwd: folder.path().into(),
+            deadline: std::time::Duration::from_secs(5),
+        });
+        let got: Vec<Event> = futures::executor::block_on(events.collect());
+        drop(approval);
+        assert_eq!(
+            got,
+            vec![Event::Ended(End::NotStarted("cannot prepare sandbox".into()))]
+        );
+        assert!(!marker.exists(), "approval ran outside the sandbox");
     }
 
     #[cfg(unix)]

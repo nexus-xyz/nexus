@@ -559,11 +559,8 @@ impl KeepAwakePage {
             ))
             .child(ui::group_head("Activity scope", palette))
             .child(self.field("keep-awake-scope", scope, cx))
-            // Remote control is off in this build (`session_sync::AVAILABLE`): its row is not shown.
-            .when(nexus_workbench::session_sync::AVAILABLE, |page| {
-                page.child(ui::group_head("Remote control", palette))
-                    .child(remote_control)
-            })
+            .child(ui::group_head("Remote control", palette))
+            .child(remote_control)
             .child(ui::group_head("Now", palette))
             .child(self.now_card(palette, cx))
             .children(nexus_desktop_keep_awake::problem().map(|problem| ui::error_line(problem, palette)))

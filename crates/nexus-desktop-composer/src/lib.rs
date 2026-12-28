@@ -19,7 +19,8 @@ mod passing_note;
 pub mod picker;
 pub mod sent_files;
 pub mod slash_menu;
-pub mod status_marks;
+/// A session's state as a shape, at its old path: it moved to `nexus-desktop-ui`, which builds for the browser too.
+pub use nexus_desktop_ui::status_marks;
 pub mod strip;
 pub mod text_keys;
 pub mod tool_input;

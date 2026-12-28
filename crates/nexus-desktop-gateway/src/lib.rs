@@ -363,14 +363,7 @@ impl Account {
                 .map(String::from)
         };
         let email = field(user, "email").unwrap_or_default();
-        let name = field(user, "name")
-            .or_else(|| {
-                email
-                    .split('@')
-                    .next()
-                    .filter(|part| !part.is_empty())
-                    .map(String::from)
-            })
+        let name = nexus_client::account::person_name(field(user, "name").as_deref(), Some(&email))
             .unwrap_or_else(|| "You".into());
         let org = field(Some(tenant), "slug").or_else(|| field(Some(tenant), "id"))?;
         Some(Account {
@@ -606,7 +599,7 @@ impl Gateway {
         // The usage signals go with the signed-in client of the Gateway in use, after a switch too. Not in
         // the unit tests: their windows start a Gateway each, and the loop would outlive the test binary's last test.
         #[cfg(not(any(test, feature = "test-support")))]
-        runtime.spawn(nexus_desktop_core::signals::run(
+        runtime.spawn_boxed(nexus_desktop_core::signals::run(
             nexus_desktop_core::signals::App::DesktopGpui,
             || {
                 let inner = SIGNALS_INNER.lock().ok()?.upgrade()?;
@@ -619,7 +612,7 @@ impl Gateway {
         if nexus_desktop_core::daily_active::enabled()
             && let Some(dir) = crate::paths::own_data_dir()
         {
-            runtime.spawn(nexus_desktop_core::daily_active::run(dir, || {
+            runtime.spawn_boxed(nexus_desktop_core::daily_active::run(dir, || {
                 let inner = SIGNALS_INNER.lock().ok()?.upgrade()?;
                 inner.client.lock().ok().map(|client| client.clone())
             }));

@@ -272,6 +272,10 @@ impl StartApproval {
         cx.notify();
         match event {
             Event::Link(link) => self.approving.link = Some(link),
+            Event::OpenBrowser(link) => {
+                crate::external_link::open_in_browser(&link, cx).detach();
+                self.approving.link = Some(link);
+            }
             Event::Ended(end) => {
                 self.approving.handle = None;
                 self.approving.step = Step::Failed(failure(&end));
@@ -388,6 +392,10 @@ impl Plans {
         };
         match event {
             Event::Link(link) => approving.link = Some(link),
+            Event::OpenBrowser(link) => {
+                crate::external_link::open_in_browser(&link, cx).detach();
+                approving.link = Some(link);
+            }
             Event::Ended(end) => {
                 approving.handle = None;
                 if end != End::Cancelled {

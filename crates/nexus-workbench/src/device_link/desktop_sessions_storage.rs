@@ -37,6 +37,7 @@ impl Store {
     }
 
     /// Every session started under the desktop app's computer `computer_id`.
+    #[cfg(unix)]
     pub(crate) fn desktop_sessions(&self, computer_id: &str) -> Result<Vec<String>> {
         let mut query = self
             .db

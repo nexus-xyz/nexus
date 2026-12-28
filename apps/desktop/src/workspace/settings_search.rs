@@ -236,7 +236,7 @@ mod tests {
             ("default model", S::Page(PageId::Policy), "Chat default model"),
             ("web search", S::Page(PageId::Policy), "Web search"),
             ("BYOK", S::Page(PageId::Providers), "Providers"),
-            ("trusted", S::Page(PageId::Devices), "Devices"),
+            ("pairing", S::Page(PageId::Devices), "Devices"),
             ("resume", S::Page(PageId::LocalSessions), "History"),
         ] {
             assert_eq!(lands(query), (Some(section), label), "{query}");
