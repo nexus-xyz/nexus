@@ -193,6 +193,9 @@ jobs:
           echo "got=true" >> "$GITHUB_OUTPUT"
       - uses: ./.github/actions/desktop-next-set-up
         if: steps.kept.outputs.cache-hit == 'true' || steps.fetched.outputs.got == 'true'
+      # Boat's image has none, and without it the measurement ends with no message.
+      - name: A virtual screen
+        run: command -v xvfb-run > /dev/null || { sudo apt-get update -q && sudo apt-get install -yq xvfb; }
       - name: Let Electron make its sandbox
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - if: steps.kept.outputs.cache-hit == 'true' || steps.fetched.outputs.got == 'true'
