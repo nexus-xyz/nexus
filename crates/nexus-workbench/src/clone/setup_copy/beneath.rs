@@ -99,6 +99,33 @@ fn drop_access_lists(folder: &OwnedFd, name: &OsStr) -> Result<()> {
     Ok(())
 }
 
+/// Moves `name` from `source` to `target`, and answers false when something is there.
+fn moved_unless_taken(source: &OwnedFd, target: &OwnedFd, name: &OsStr, kind: FileType) -> Result<bool> {
+    match rustix::fs::renameat_with(source, name, target, name, RenameFlags::NOREPLACE) {
+        Ok(()) => Ok(true),
+        Err(Errno::EXIST) => Ok(false),
+        // A file system may not know this kind of move. A cloud machine's first one (FUSE) may be such.
+        Err(Errno::INVAL | Errno::NOSYS | Errno::OPNOTSUPP) => moved_in_steps(source, target, name, kind),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// [`moved_unless_taken`] with what every file system has. A folder can only take the place of an empty folder, and a
+/// second name for a file or a link is never made over another one.
+fn moved_in_steps(source: &OwnedFd, target: &OwnedFd, name: &OsStr, kind: FileType) -> Result<bool> {
+    let done = if kind == FileType::Directory {
+        rustix::fs::renameat(source, name, target, name)
+    } else {
+        rustix::fs::linkat(source, name, target, name, AtFlags::empty())
+            .and_then(|()| rustix::fs::unlinkat(source, name, AtFlags::empty()))
+    };
+    match done {
+        Ok(()) => Ok(true),
+        Err(Errno::EXIST | Errno::NOTEMPTY | Errno::NOTDIR) => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
 /// The names in `folder`, without `.` and `..`.
 fn names_in(folder: &OwnedFd) -> Result<Vec<OsString>> {
     let mut names = Vec::new();
@@ -344,10 +371,8 @@ impl Root {
             let had = open_up(&open)?;
             folder = Some((open, had));
         }
-        match rustix::fs::renameat_with(&source, name, &target, name, RenameFlags::NOREPLACE) {
-            Ok(()) => {}
-            Err(Errno::EXIST) => return Ok(Moved::Taken),
-            Err(error) => return Err(error.into()),
+        if !moved_unless_taken(&source, &target, name, kind(&stat))? {
+            return Ok(Moved::Taken);
         }
         if let Some((folder, had)) = folder {
             set_permissions(&folder, had)?;
@@ -366,5 +391,56 @@ impl std::io::Write for HashWriter<'_> {
 
     fn flush(&mut self) -> Result<()> {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The move for a file system without the one that never replaces: it does not replace either.
+    #[test]
+    fn a_move_in_steps_never_replaces_what_is_there() {
+        let root = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let (from, to) = (root.path().join("from"), root.path().join("to"));
+        for folder in [&from, &to] {
+            std::fs::create_dir(folder).unwrap_or_else(|e| panic!("{e}"));
+        }
+        let write = |path: PathBuf, text: &str| std::fs::write(path, text).unwrap_or_else(|e| panic!("{e}"));
+        let folder = |path: PathBuf| std::fs::create_dir(path).unwrap_or_else(|e| panic!("{e}"));
+        let link = |to: &str, path: PathBuf| std::os::unix::fs::symlink(to, path).unwrap_or_else(|e| panic!("{e}"));
+        let read = |path: PathBuf| std::fs::read_to_string(path).unwrap_or_default();
+        let (source, target) = [&from, &to]
+            .map(|path| Root::open(path).unwrap_or_else(|e| panic!("{e}")).0)
+            .into();
+        let step = |name: &str, kind| {
+            moved_in_steps(&source, &target, OsStr::new(name), kind).unwrap_or_else(|e| panic!("{name}: {e}"))
+        };
+
+        write(from.join("file"), "new");
+        link("nowhere", from.join("link"));
+        folder(from.join("full"));
+        write(from.join("full/inside"), "new");
+        assert!(step("file", FileType::RegularFile) && step("link", FileType::Symlink));
+        assert!(step("full", FileType::Directory));
+        assert_eq!(read(to.join("file")), "new");
+        assert_eq!(read(to.join("full/inside")), "new");
+        assert!(to.join("link").is_symlink());
+        assert_eq!(std::fs::read_dir(&from).map(Iterator::count).unwrap_or(9), 0);
+
+        // Something is at each place now.
+        write(from.join("file"), "newer");
+        write(from.join("link"), "newer");
+        folder(from.join("full"));
+        write(from.join("full/other"), "newer");
+        assert!(!step("file", FileType::RegularFile) && !step("link", FileType::RegularFile));
+        assert!(!step("full", FileType::Directory));
+        folder(from.join("late"));
+        write(to.join("late"), "a file");
+        assert!(!step("late", FileType::Directory));
+        assert_eq!(read(to.join("file")), "new");
+        assert!(to.join("link").is_symlink() && !to.join("full/other").exists());
+        assert_eq!(read(to.join("late")), "a file");
+        assert_eq!(read(from.join("full/other")), "newer");
     }
 }
