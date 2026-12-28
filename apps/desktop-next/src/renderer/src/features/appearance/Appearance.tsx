@@ -1,3 +1,4 @@
+import { Colours } from './Colours'
 import { Minus, Plus } from 'lucide-react'
 import type { Theme } from '@shared/contract'
 import type { ReplyStreaming } from '@shared/view-models'
@@ -47,7 +48,9 @@ export function Appearance() {
         </Block>
         {platform().has.desktop && <Transparency />}
         <TextSize />
+        <Row label="Agent logos" anchor="agent-logos"><Switch label="Agent logos" checked={useSettings((s) => s.agentLogos)} onCheckedChange={(agentLogos) => useSettings.setState({ agentLogos })} /></Row>
       </Section>
+      <Colours />
       <Section title="Conversation">
         <Width />
         <Block label="Reply streaming" anchor="replies">
