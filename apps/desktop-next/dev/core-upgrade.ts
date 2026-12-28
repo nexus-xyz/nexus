@@ -1006,7 +1006,7 @@ const steps: Record<string, () => Promise<void>> = {
     rmSync(file)
     let opens = true
     const atOnce = (async () => {
-      for (; opens; await wait(5)) await one.local.core().open().then((socket) => (socket.on('error', () => {}), socket.terminate()), () => {})
+      for (; opens; await wait(5)) await Promise.resolve(one.local.core().open()).then((socket) => socket.on('error', () => {}).terminate(), () => {})
     })()
     const said: string[] = []
     const last = await Engine.start(after!, { ...SOON, heard: (state) => said.push(state) })
