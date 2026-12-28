@@ -286,14 +286,22 @@ fn a_highlight_across_a_page_break_tints_its_share_of_each_page_and_flags_its_fi
     let dir = TempDir::new();
     std::fs::write(dir.0.join("passage.pdf"), passage_pdf()).unwrap();
     let (host, cx) = cx.add_window_view(|_, _| Host);
-    let view = open(&host, &dir, "passage.pdf", 0..3, cx);
+    // Leave the neighbouring page unread. The highlight needs it to recognise running headers.
+    let view = open(&host, &dir, "passage.pdf", 0..2, cx);
     view.update_in(cx, |view, window, cx| {
         let (deep, _) = word(view, 0, "deep");
         let (_, fewer) = word(view, 1, "fewer");
         select(view, (0, deep), (1, fewer));
         assert!(view.highlight_selection(Some(Hue::Mint), false, window, cx));
     });
-    cx.run_until_parked();
+    for _ in 0..400 {
+        view.update_in(cx, |view, window, cx| view.draw_pdf(window, cx));
+        cx.run_until_parked();
+        if view.update(cx, |view, _| !passages(view).is_empty()) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     view.update(cx, |view, _| {
         let notes = passages(view);
         let Kind::Passage(passage) = &notes[0].kind else {

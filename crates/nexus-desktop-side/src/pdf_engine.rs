@@ -264,6 +264,11 @@ impl Engine {
         }
     }
 
+    /// Allow another read after the canvas drops the completed page.
+    pub fn forget_text(&mut self, page: usize) {
+        self.texts.remove(&page);
+    }
+
     /// Index every page for find, once, from page `from` (from 0) round to the one before it: each page between other
     /// jobs, so pages to draw or read never wait on more than one page being indexed (a few milliseconds).
     pub fn index(&mut self, from: usize) {
