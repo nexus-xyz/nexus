@@ -113,6 +113,7 @@ fn retiring_a_strong_old_view_keeps_selection_but_releases_body_and_blocks_actio
         source: true,
         zoom: true,
         pdf_page: None,
+        pdf: None,
     };
     let view = host.update_in(cx, |_, window, cx| {
         cx.new(|cx| FileView::restore(place(dir.path()), original.clone(), Arc::new(|| true), window, cx))
@@ -394,6 +395,1156 @@ fn the_canvas_opens_the_pdf_lays_out_every_page_and_draws_the_ones_in_view(cx: &
         cx.run_until_parked();
     }
     assert_eq!(view.read_with(cx, |view, _| rendered(view)), settled);
+}
+
+#[gpui_kit::test]
+fn the_pdf_page_field_follows_printed_labels_but_saves_file_positions(cx: &mut TestAppContext) {
+    init(cx);
+    let dir = TempDir::new();
+    let catalog = "/PageLabels << /Nums [0 << /S /r >> 2 << /S /r >> 14 << /S /D >>] >>";
+    let bytes = super::super::pdf::tests::pdf_built(72, "", catalog, "");
+    std::fs::write(dir.path().join("pages.pdf"), bytes).unwrap();
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let view = host.update_in(cx, |_, window, cx| {
+        cx.new(|cx| {
+            FileView::restore(
+                place(dir.path()),
+                FileViewState {
+                    path: "pages.pdf".into(),
+                    ..Default::default()
+                },
+                Arc::new(|| true),
+                window,
+                cx,
+            )
+        })
+    });
+    cx.run_until_parked();
+    view.update_in(cx, |view, window, cx| {
+        view.width = 640.;
+        view.draw_pdf(window, cx);
+    });
+    cx.run_until_parked();
+    for (mode, input, file_page, shown) in [
+        (super::ReadMode::Continuous, "56", 70, "Page 56 (70 of 72)"),
+        (super::ReadMode::Book, "57", 71, "Page 57 (71 of 72)"),
+        (super::ReadMode::OnePage, "iv", 6, "Page iv (6 of 72)"),
+        (super::ReadMode::Continuous, "#56", 56, "Page 42 (56 of 72)"),
+    ] {
+        view.update_in(cx, |view, window, cx| {
+            view.set_mode(mode, cx);
+            view.start_goto(window, cx);
+            let State::Ready {
+                body: Body::Pdf(pdf), ..
+            } = &view.state
+            else {
+                panic!("expected a PDF")
+            };
+            pdf.goto.as_ref().unwrap().0.update(cx, |field, cx| {
+                field.set_value(input, window, cx);
+                cx.emit(super::InputEvent::PressEnter {
+                    secondary: false,
+                    shift: false,
+                });
+            });
+        });
+        cx.run_until_parked();
+        view.update_in(cx, |view, window, cx| view.draw_pdf(window, cx));
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            let State::Ready {
+                body: Body::Pdf(pdf), ..
+            } = &view.state
+            else {
+                panic!("expected a PDF")
+            };
+            assert!(pdf.goto.is_none());
+            assert_eq!(pdf.indicator(), shown);
+            assert_eq!(view.snapshot().pdf_page, Some(file_page));
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn back_after_following_a_link_returns_to_the_same_line_at_another_zoom_and_a_new_jump_forgets_forward(
+    cx: &mut TestAppContext,
+) {
+    init(cx);
+    let dir = TempDir::new();
+    // Forty pages, the first four numbered i to iv; on page i a link to page 30 (object 61), as a figure reference.
+    let catalog = "/PageLabels << /Nums [0 << /S /r >> 4 << /S /D >>] >>";
+    let link = "/Annots [<< /Type /Annot /Subtype /Link /Rect [72 600 300 620] /Dest [61 0 R /XYZ 0 792 null] >>]";
+    let bytes = super::super::pdf::tests::pdf_built(40, "", catalog, link);
+    std::fs::write(dir.path().join("book.pdf"), bytes).unwrap();
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let view = host.update_in(cx, |_, window, cx| {
+        cx.new(|cx| {
+            FileView::restore(
+                place(dir.path()),
+                FileViewState {
+                    path: "book.pdf".into(),
+                    ..Default::default()
+                },
+                Arc::new(|| true),
+                window,
+                cx,
+            )
+        })
+    });
+    fn with_pdf(view: &mut FileView) -> &mut super::PdfPages {
+        match &mut view.state {
+            State::Ready {
+                body: Body::Pdf(pdf), ..
+            } => pdf,
+            _ => panic!("expected a PDF"),
+        }
+    }
+    fn state(view: &mut FileView) -> (usize, Option<String>) {
+        let pdf = with_pdf(view);
+        (pdf.page, pdf.back_label())
+    }
+    let draw = |cx: &mut gpui_kit::VisualTestContext| {
+        view.update_in(cx, |view, window, cx| {
+            view.width = 640.;
+            view.draw_pdf(window, cx);
+        });
+        cx.run_until_parked();
+    };
+    // The render thread is a real thread: give it turns until page i's text, with its link, comes back.
+    let mut target = None;
+    for _ in 0..400 {
+        draw(cx);
+        target = view.update(cx, |view, _| {
+            let canvas = with_pdf(view).canvas.as_ref()?;
+            Some(canvas.texts.get(&0)?.links.first()?.target.clone())
+        });
+        if target.is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let target = target.expect("page i's link");
+    // Reading a little way down page i, the link is followed.
+    let before = view.update(cx, |view, cx| {
+        let pdf = with_pdf(view);
+        let canvas = pdf.canvas.as_mut().expect("the canvas opened");
+        canvas.scroll_to((0., 150.));
+        let before = canvas.spot(640.).expect("laid out");
+        assert_eq!(pdf.back_label(), None, "no jump yet");
+        view.follow(target, cx);
+        before
+    });
+    assert_eq!(before.page, 1);
+    assert!(before.down > 0.1, "{before:?}");
+    draw(cx);
+    let back_to_i = Some("Back to page i".to_string());
+    assert_eq!(view.update(cx, |view, _| state(view)), (30, back_to_i.clone()));
+    // Scrolling, turning a page and zooming are not jumps.
+    view.update(cx, |view, cx| {
+        let canvas = with_pdf(view).canvas.as_mut().unwrap();
+        let top = canvas.layout.as_ref().unwrap().pages[29][1];
+        canvas.scroll_to((0., top + 100.));
+        cx.notify();
+    });
+    draw(cx);
+    view.update(cx, |view, cx| view.turn(1, cx));
+    draw(cx);
+    view.update(cx, |view, cx| {
+        view.zoom_canvas(super::super::pdf_layout::Zoom::Scale(2.), None, cx)
+    });
+    draw(cx);
+    let turned = view.update(cx, |view, _| state(view));
+    assert_eq!(turned.1, back_to_i, "still one way back: {turned:?}");
+    // Back lands on the same line of page i at twice the zoom, and the chip leaves.
+    view.update(cx, |view, cx| assert!(view.travel(true, cx)));
+    draw(cx);
+    view.update(cx, |view, _| {
+        let pdf = with_pdf(view);
+        let after = pdf.canvas.as_ref().unwrap().spot(640.).unwrap();
+        assert_eq!(after.page, 1);
+        assert!((after.down - before.down).abs() < 1e-3, "{after:?} and {before:?}");
+        assert_eq!((pdf.page, pdf.back_label()), (1, None));
+    });
+    // Forward returns to where Back was pressed, and offers the way back again.
+    view.update(cx, |view, cx| assert!(view.travel(false, cx)));
+    draw(cx);
+    let forward = view.update(cx, |view, _| state(view));
+    assert_eq!(forward.1, back_to_i);
+    assert_eq!(forward.0, turned.0);
+    // A new jump after going back forgets the way forward.
+    view.update(cx, |view, cx| {
+        assert!(view.travel(true, cx));
+        view.go_to(10, cx);
+        assert!(!view.travel(false, cx), "nothing forward after a new jump");
+        assert_eq!(state(view).1, Some("Back to page i".to_string()));
+    });
+    // One page at a time keeps the same history, by page.
+    view.update(cx, |view, cx| {
+        view.set_mode(super::ReadMode::OnePage, cx);
+        view.go_to(5, cx);
+        assert_eq!(state(view), (5, Some("Back to page 6".to_string())));
+        assert!(view.travel(true, cx));
+        assert_eq!(state(view).0, 10);
+    });
+}
+
+/// Three pages of one passage: the first ends on a word hyphenated over the break, the last starts a new sentence.
+fn passage_pdf() -> Vec<u8> {
+    super::super::pdf::tests::pdf_pages(&[
+        "BT /F1 12 Tf 72 720 Td (Chapter 1) Tj ET \
+         BT /F1 12 Tf 72 96 Td (Shallow networks can approximate) Tj 0 -16 Td (any function, but deep ones gener-) Tj ET",
+        "BT /F1 12 Tf 72 720 Td (alize better with fewer) Tj 0 -16 Td (parameters.) Tj ET",
+        "BT /F1 12 Tf 72 720 Td (Every layer folds the input space.) Tj ET",
+    ])
+}
+
+#[gpui_kit::test]
+fn copying_a_selection_over_pages_not_read_yet_waits_for_their_text_and_joins_the_hyphenated_word(
+    cx: &mut TestAppContext,
+) {
+    init(cx);
+    let dir = TempDir::new();
+    std::fs::write(dir.path().join("passage.pdf"), passage_pdf()).unwrap();
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let saved = FileViewState {
+        path: "passage.pdf".into(),
+        ..Default::default()
+    };
+    let view = open_laid_out(&host, dir.path(), saved, cx);
+    // Only the first page shows in the view, so only its text is read.
+    first_page_read(&view, cx);
+    view.update_in(cx, |view, window, cx| {
+        let canvas = pdf_of(view).canvas.as_mut().unwrap();
+        assert!(!canvas.texts.contains_key(&1) && !canvas.texts.contains_key(&2));
+        // From the "S" of "Shallow" to the end of the third page.
+        let first = canvas.texts[&0]
+            .glyphs
+            .iter()
+            .position(|glyph| glyph.text == "S")
+            .unwrap();
+        let mark = |page, glyph| super::super::reader::Mark { page, glyph };
+        canvas.selection = Some((mark(0, first), mark(2, usize::MAX)));
+        view.copy_selection(&super::CopyPdfText, window, cx);
+        assert!(
+            cx.read_from_clipboard().is_none(),
+            "nothing copied before every page has its text"
+        );
+    });
+    cx.run_until_parked();
+    let copied = cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(
+        copied.as_deref(),
+        Some(
+            "Shallow networks can approximate any function, but deep ones generalize better with fewer parameters. \
+             Every layer folds the input space."
+        )
+    );
+}
+
+/// Five pages of a book, printed pages 60 to 64, with an author and a title. Each page has a running header and
+/// footer, the left pages' unlike the right pages'; the third page's last line, near its foot, breaks a word that the
+/// fourth goes on with.
+fn book_pdf() -> Vec<u8> {
+    let bodies = [
+        "(Page text.) Tj",
+        "(Page text.) Tj",
+        "(Shallow networks can approximate) Tj 0 -500 Td (any function, but deep ones gener-) Tj",
+        "(alize better with fewer) Tj 0 -16 Td (parameters.) Tj",
+        "(Page text.) Tj",
+    ];
+    let streams: Vec<String> = bodies
+        .iter()
+        .enumerate()
+        .map(|(n, body)| {
+            let number = 60 + n;
+            let (header, footer) = if n % 2 == 0 {
+                (format!("{number} 5 Loss functions"), "This work is subject to a license.")
+            } else {
+                (format!("5.3 Example 1: univariate regression {number}"), "Draft: please send errata.")
+            };
+            format!(
+                "BT /F1 9 Tf 72 680 Td ({header}) Tj ET BT /F1 12 Tf 72 600 Td {body} ET BT /F1 9 Tf 72 70 Td ({footer}) Tj ET"
+            )
+        })
+        .collect();
+    super::super::pdf::tests::pdf_described(
+        &streams.iter().map(String::as_str).collect::<Vec<_>>(),
+        "/PageLabels << /Nums [0 << /S /D /St 60 >>] >>",
+        "/Info << /Title (Understanding Deep Learning: A Primer) /Author (Simon J. D. Prince) >>",
+    )
+}
+
+#[gpui_kit::test]
+fn copying_with_citation_over_a_page_break_leaves_out_the_running_heads_and_cites_the_printed_pages(
+    cx: &mut TestAppContext,
+) {
+    init(cx);
+    let dir = TempDir::new();
+    std::fs::write(dir.path().join("book.pdf"), book_pdf()).unwrap();
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let saved = FileViewState {
+        path: "book.pdf".into(),
+        ..Default::default()
+    };
+    let view = open_laid_out(&host, dir.path(), saved, cx);
+    first_page_read(&view, cx);
+    let mark = |page, glyph| super::super::reader::Mark { page, glyph };
+    // From the "S" of "Shallow", after the 19 glyphs of "62 5 Loss functions" (its spaces are glyphs too), to the end
+    // of the fourth page.
+    let selection = (mark(2, 19), mark(3, usize::MAX));
+    view.update_in(cx, |view, window, cx| {
+        // A right click with nothing selected opens no menu.
+        view.open_pdf_menu(gpui_kit::point(gpui_kit::px(100.), gpui_kit::px(100.)), window, cx);
+        assert!(pdf_of(view).menu.is_none());
+        pdf_of(view).canvas.as_mut().unwrap().selection = Some(selection);
+        view.copy_with_citation(&super::CopyPdfCitation, window, cx);
+    });
+    cx.run_until_parked();
+    let cited = "Shallow networks can approximate any function, but deep ones generalize better with fewer parameters.\n\
+                 — Simon J. D. Prince, Understanding Deep Learning, pp. 62–63";
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|item| item.text()).as_deref(),
+        Some(cited)
+    );
+    view.update(cx, |view, _| {
+        let texts = &pdf_of(view).canvas.as_ref().unwrap().texts;
+        assert_eq!(texts[&2].glyphs[19].text, "S");
+        assert!(
+            (0..5).all(|page| texts.contains_key(&page)),
+            "the pages around were read too"
+        );
+    });
+    // ⌘C copies the passage alone; the right-click menu over the selection copies it with its citation, and closes.
+    view.update_in(cx, |view, window, cx| {
+        view.copy_selection(&super::CopyPdfText, window, cx);
+        let plain = cx.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(plain.as_deref(), cited.split('\n').next());
+        view.open_pdf_menu(gpui_kit::point(gpui_kit::px(100.), gpui_kit::px(100.)), window, cx);
+        assert!(
+            pdf_of(view).menu.is_some(),
+            "a right click over a selection opens the menu"
+        );
+        view.copy_pdf(true, cx);
+        assert!(pdf_of(view).menu.is_none(), "the menu closes once it copies");
+    });
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|item| item.text()).as_deref(),
+        Some(cited)
+    );
+}
+
+#[gpui_kit::test]
+fn a_drag_held_below_the_view_scrolls_it_and_carries_the_selection_onto_the_next_pages(cx: &mut TestAppContext) {
+    use gpui_kit::{Bounds, point, px, size};
+    init(cx);
+    let dir = TempDir::new();
+    std::fs::write(dir.path().join("passage.pdf"), passage_pdf()).unwrap();
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let saved = FileViewState {
+        path: "passage.pdf".into(),
+        ..Default::default()
+    };
+    let view = open_laid_out(&host, dir.path(), saved, cx);
+    first_page_read(&view, cx);
+    // The view as painted at the window's top left, 640 by 800; the press on the "S" of "Shallow", near its bottom.
+    let press = view.update(cx, |view, _| {
+        let canvas = pdf_of(view).canvas.as_mut().unwrap();
+        canvas
+            .view
+            .set(Some(Bounds::new(point(px(0.), px(0.)), size(px(640.), px(800.)))));
+        let [left, top, _, bottom] = canvas.texts[&0]
+            .glyphs
+            .iter()
+            .find(|glyph| glyph.text == "S")
+            .unwrap()
+            .rect;
+        let (x, y) = canvas.layout.as_ref().unwrap().place(0, left + 1., (top + bottom) / 2.);
+        let (scroll_x, scroll_y) = canvas.scrolled();
+        point(px(x - scroll_x), px(y - scroll_y))
+    });
+    // Pressed there, then held just below the view: the view scrolls on its own, each frame painting.
+    view.update_in(cx, |view, window, cx| {
+        view.select_on_canvas(press, true, false, window, cx);
+        view.select_on_canvas(point(px(320.), px(820.)), false, false, window, cx);
+    });
+    for _ in 0..60 {
+        cx.executor().advance_clock(std::time::Duration::from_millis(34));
+        view.update_in(cx, |view, window, cx| view.draw_pdf(window, cx));
+        cx.run_until_parked();
+    }
+    view.update_in(cx, |view, window, cx| {
+        let canvas = pdf_of(view).canvas.as_ref().unwrap();
+        assert!(canvas.scrolled().1 > 800., "scrolled {:?}", canvas.scrolled());
+        let (from, to) = canvas.selection.unwrap();
+        assert_eq!(from.page, 0);
+        assert_eq!(to.page, 2, "held below the view, the selection reaches the third page");
+        view.select_on_canvas(point(px(320.), px(820.)), false, true, window, cx);
+    });
+    let text = view.update(cx, |view, _| pdf_of(view).selected_text()).unwrap();
+    assert!(
+        text.starts_with("Shallow networks") && text.contains("generalize better with fewer parameters."),
+        "{text}"
+    );
+}
+
+/// Forty pages; on the first a reference to page 30 that lands 400 points up it, and a web link under it.
+fn linked_pdf() -> Vec<u8> {
+    let links = "/Annots [\
+         << /Type /Annot /Subtype /Link /Rect [72 600 300 620] /Dest [61 0 R /XYZ 0 400 null] >> \
+         << /Type /Annot /Subtype /Link /Rect [72 500 300 520] /A << /S /URI /URI (https://udlbook.github.io) >> >> ]";
+    super::super::pdf::tests::pdf_built(40, "", "", links)
+}
+
+#[gpui_kit::test]
+fn resting_on_a_link_previews_the_band_of_the_page_it_lands_on_and_a_click_still_jumps_and_records_history(
+    cx: &mut TestAppContext,
+) {
+    use super::pdf_canvas::{PREVIEW_DELAY, PREVIEW_GRACE};
+    use gpui_kit::{Bounds, point, px, size};
+    use std::time::Duration;
+    init(cx);
+    let dir = TempDir::new();
+    std::fs::write(dir.path().join("book.pdf"), linked_pdf()).unwrap();
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let saved = FileViewState {
+        path: "book.pdf".into(),
+        ..Default::default()
+    };
+    let view = open_laid_out(&host, dir.path(), saved, cx);
+    first_page_read(&view, cx);
+    let draw = |cx: &mut gpui_kit::VisualTestContext| {
+        view.update_in(cx, |view, window, cx| view.draw_pdf(window, cx));
+        cx.run_until_parked();
+    };
+    let drawn_30 = |view: &mut FileView| {
+        let canvas = pdf_of(view).canvas.as_ref().unwrap();
+        canvas.drawings_of(29)
+    };
+    // Resting on the reference: nothing until the delay has passed, then the preview of page 30.
+    view.update(cx, |view, cx| view.hover_link(0, 0, true, cx));
+    cx.executor().advance_clock(PREVIEW_DELAY - Duration::from_millis(50));
+    draw(cx);
+    view.update(cx, |view, _| {
+        let canvas = pdf_of(view).canvas.as_ref().unwrap();
+        assert_eq!(canvas.preview_page(), None, "not before the delay");
+        assert_eq!(drawn_30(view), 0, "and page 30 is not asked for");
+    });
+    cx.executor().advance_clock(Duration::from_millis(100));
+    for _ in 0..3 {
+        draw(cx);
+    }
+    view.update(cx, |view, _| {
+        let canvas = pdf_of(view).canvas.as_ref().unwrap();
+        assert_eq!(canvas.preview_page(), Some(29));
+        assert_eq!(canvas.previewed().map(|(_, link)| link.lands), Some(Some(392.)));
+        assert!(canvas.preview.is_some(), "page 30 drawn for the popover");
+        assert_eq!(drawn_30(view), 1);
+    });
+    // Leaving the link for the popover keeps it; leaving both closes it after the grace.
+    view.update(cx, |view, cx| {
+        view.hover_link(0, 0, false, cx);
+        view.hover_preview(true, cx);
+    });
+    cx.executor().advance_clock(PREVIEW_GRACE * 2);
+    draw(cx);
+    assert_eq!(
+        view.update(cx, |view, _| pdf_of(view).canvas.as_ref().unwrap().preview_page()),
+        Some(29)
+    );
+    view.update(cx, |view, cx| view.hover_preview(false, cx));
+    cx.executor().advance_clock(PREVIEW_GRACE + Duration::from_millis(10));
+    draw(cx);
+    assert_eq!(
+        view.update(cx, |view, _| pdf_of(view).canvas.as_ref().unwrap().preview_page()),
+        None
+    );
+    // Shown again, a click on the link closes it, jumps to page 30 and offers the way back, as before.
+    view.update(cx, |view, cx| view.hover_link(0, 0, true, cx));
+    cx.executor().advance_clock(PREVIEW_DELAY);
+    draw(cx);
+    let press = view.update(cx, |view, _| {
+        let canvas = pdf_of(view).canvas.as_mut().unwrap();
+        assert_eq!(canvas.preview_page(), Some(29));
+        canvas
+            .view
+            .set(Some(Bounds::new(point(px(0.), px(0.)), size(px(640.), px(800.)))));
+        let (x, y) = canvas.layout.as_ref().unwrap().place(0, 186., 182.);
+        let (scroll_x, scroll_y) = canvas.scrolled();
+        point(px(x - scroll_x), px(y - scroll_y))
+    });
+    view.update_in(cx, |view, window, cx| {
+        view.select_on_canvas(press, true, false, window, cx);
+        assert_eq!(
+            pdf_of(view).canvas.as_ref().unwrap().preview_page(),
+            None,
+            "a press closes it"
+        );
+        view.select_on_canvas(press, false, true, window, cx);
+    });
+    draw(cx);
+    view.update(cx, |view, _| {
+        let pdf = pdf_of(view);
+        assert_eq!((pdf.page, pdf.back_label()), (30, Some("Back to page 1".to_string())));
+    });
+}
+
+#[gpui_kit::test]
+fn leaving_a_link_before_its_preview_shows_asks_for_nothing_and_a_web_link_previews_its_address(
+    cx: &mut TestAppContext,
+) {
+    use super::super::pdf::LinkTarget;
+    use super::pdf_canvas::PREVIEW_DELAY;
+    init(cx);
+    let dir = TempDir::new();
+    std::fs::write(dir.path().join("book.pdf"), linked_pdf()).unwrap();
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let saved = FileViewState {
+        path: "book.pdf".into(),
+        ..Default::default()
+    };
+    let view = open_laid_out(&host, dir.path(), saved, cx);
+    first_page_read(&view, cx);
+    let draw = |cx: &mut gpui_kit::VisualTestContext| {
+        view.update_in(cx, |view, window, cx| view.draw_pdf(window, cx));
+        cx.run_until_parked();
+    };
+    // Passing over the reference: its timer comes due after the pointer left, and shows and asks for nothing.
+    view.update(cx, |view, cx| view.hover_link(0, 0, true, cx));
+    cx.executor().advance_clock(PREVIEW_DELAY / 2);
+    view.update(cx, |view, cx| view.hover_link(0, 0, false, cx));
+    cx.executor().advance_clock(PREVIEW_DELAY * 2);
+    draw(cx);
+    view.update(cx, |view, _| {
+        let canvas = pdf_of(view).canvas.as_ref().unwrap();
+        assert!(canvas.previewed().is_none());
+        assert_eq!(canvas.drawings_of(29), 0, "page 30 never asked for");
+    });
+    // From the reference straight onto the web link: only the web link's preview shows, with its address.
+    view.update(cx, |view, cx| view.hover_link(0, 0, true, cx));
+    cx.executor().advance_clock(PREVIEW_DELAY / 2);
+    view.update(cx, |view, cx| {
+        view.hover_link(0, 0, false, cx);
+        view.hover_link(0, 1, true, cx);
+    });
+    cx.executor().advance_clock(PREVIEW_DELAY);
+    draw(cx);
+    view.update(cx, |view, _| {
+        let canvas = pdf_of(view).canvas.as_ref().unwrap();
+        let target = canvas.previewed().map(|(_, link)| link.target.clone());
+        assert_eq!(target, Some(LinkTarget::Web("https://udlbook.github.io".into())));
+        assert_eq!(canvas.preview_page(), None, "no page drawn for a web link");
+        assert_eq!(canvas.drawings_of(29), 0);
+    });
+    // Escape closes it, and a scroll or a zoom closes one too.
+    view.update(cx, |view, cx| assert!(view.close_preview(cx)));
+    view.update(cx, |view, cx| view.hover_link(0, 1, true, cx));
+    cx.executor().advance_clock(PREVIEW_DELAY);
+    view.update(cx, |view, cx| {
+        view.zoom_canvas(super::super::pdf_layout::Zoom::Scale(2.), None, cx);
+        assert!(pdf_of(view).canvas.as_ref().unwrap().previewed().is_none());
+    });
+}
+
+/// Draw until the first page's text has come.
+fn first_page_read(view: &gpui_kit::Entity<FileView>, cx: &mut gpui_kit::VisualTestContext) {
+    for _ in 0..400 {
+        view.update_in(cx, |view, window, cx| view.draw_pdf(window, cx));
+        cx.run_until_parked();
+        if view.update(cx, |view, _| {
+            pdf_of(view).canvas.as_ref().unwrap().texts.contains_key(&0)
+        }) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("the first page's text never came");
+}
+
+fn pdf_of(view: &mut FileView) -> &mut super::PdfPages {
+    match &mut view.state {
+        State::Ready {
+            body: Body::Pdf(pdf), ..
+        } => pdf,
+        _ => panic!("expected a PDF"),
+    }
+}
+
+/// Open `path` in `dir` from `saved`, and draw it in a 640 px pane until its canvas has laid the pages out.
+fn open_laid_out(
+    host: &gpui_kit::Entity<Host>,
+    dir: &std::path::Path,
+    saved: FileViewState,
+    cx: &mut gpui_kit::VisualTestContext,
+) -> gpui_kit::Entity<FileView> {
+    let place = place(dir);
+    let view = host.update_in(cx, |_, window, cx| {
+        cx.new(|cx| FileView::restore(place, saved, Arc::new(|| true), window, cx))
+    });
+    for _ in 0..400 {
+        cx.run_until_parked();
+        view.update_in(cx, |view, window, cx| {
+            view.width = 640.;
+            view.draw_pdf(window, cx);
+        });
+        cx.run_until_parked();
+        let laid_out = view.update(cx, |view, _| {
+            let State::Ready {
+                body: Body::Pdf(pdf), ..
+            } = &view.state
+            else {
+                return false;
+            };
+            pdf.mode == super::ReadMode::OnePage || pdf.canvas.as_ref().is_some_and(|canvas| canvas.layout.is_some())
+        });
+        if laid_out {
+            return view;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("the PDF never laid out");
+}
+
+/// The page (from 1) at the canvas's reading line and how far down it, in points: what the reader sees there.
+fn line_read(view: &mut FileView) -> (usize, f32) {
+    let canvas = pdf_of(view).canvas.as_ref().expect("the canvas opened");
+    let layout = canvas.layout.as_ref().expect("laid out");
+    let (_, y) = canvas.scrolled();
+    let spot = canvas.spot(640.).expect("laid out");
+    // Across on the spot's page: in a spread, the side read.
+    let left = layout.pages[spot.page - 1][0] + 1.;
+    let (page, _, down) = layout.locate(left, y + super::super::pdf_layout::GAP);
+    (page + 1, down)
+}
+
+#[gpui_kit::test]
+fn a_pdf_opens_at_its_saved_spot_zoom_and_layout_and_a_shortened_one_at_its_last_page(cx: &mut TestAppContext) {
+    use super::super::pdf_layout::{Spot, Zoom};
+    use super::super::pdf_reading::Reading;
+    init(cx);
+    let dir = TempDir::new();
+    std::fs::write(dir.path().join("book.pdf"), super::super::pdf::tests::pdf(40)).unwrap();
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let saved = Reading {
+        spot: Spot { page: 30, down: 0.4 },
+        zoom: Zoom::Scale(1.5),
+        mode: super::ReadMode::Book,
+        ..Reading::default()
+    };
+    let state = FileViewState {
+        path: "book.pdf".into(),
+        pdf_page: Some(30),
+        pdf: Some(saved),
+        ..Default::default()
+    };
+    let view = open_laid_out(&host, dir.path(), state.clone(), cx);
+    view.update(cx, |view, _| {
+        let pdf = pdf_of(view);
+        assert_eq!(
+            (pdf.mode, pdf.zoom, pdf.page),
+            (super::ReadMode::Book, Zoom::Scale(1.5), 30)
+        );
+        let canvas = pdf.canvas.as_ref().unwrap();
+        let layout = canvas.layout.as_ref().unwrap();
+        assert_eq!(layout.scale, 1.5);
+        // Page 30 sits left of the spine in a spread wider than the pane: the view is across on it.
+        assert!(canvas.scrolled().0 <= layout.pages[29][0], "{:?}", canvas.scrolled());
+        let (page, down) = line_read(view);
+        assert_eq!(page, 30);
+        assert!((down - 0.4 * 792.).abs() * 1.5 < 1., "{down} points down page 30");
+        let again = view.snapshot();
+        assert_eq!(again.pdf_page, Some(30));
+        let reading = again.pdf.unwrap();
+        assert_eq!((reading.zoom, reading.mode), (saved.zoom, saved.mode));
+        assert!((reading.spot.down - 0.4).abs() < 1e-3, "{reading:?}");
+    });
+    // The same state for a PDF that has since lost pages opens at its last page.
+    std::fs::write(dir.path().join("book.pdf"), super::super::pdf::tests::pdf(12)).unwrap();
+    let short = open_laid_out(&host, dir.path(), state, cx);
+    short.update(cx, |view, _| {
+        assert_eq!(pdf_of(view).page, 12);
+        assert_eq!(view.snapshot().pdf.unwrap().spot, Spot::top(12));
+    });
+    // A state saved with only its page opens at that page's top, as before.
+    let old = FileViewState {
+        path: "book.pdf".into(),
+        pdf_page: Some(5),
+        ..Default::default()
+    };
+    let view = open_laid_out(&host, dir.path(), old, cx);
+    view.update(cx, |view, _| {
+        let pdf = pdf_of(view);
+        assert_eq!(
+            (pdf.mode, pdf.zoom, pdf.page),
+            (super::ReadMode::Continuous, Zoom::FitWidth, 5)
+        );
+        assert_eq!(view.snapshot().pdf.unwrap().spot, Spot::top(5));
+    });
+}
+
+#[gpui_kit::test]
+fn two_pdfs_closed_and_opened_again_each_open_where_they_were_left(cx: &mut TestAppContext) {
+    use super::super::pdf_layout::Zoom;
+    init(cx);
+    let dir = TempDir::new();
+    for name in ["first.pdf", "second.pdf"] {
+        std::fs::write(dir.path().join(name), super::super::pdf::tests::pdf(40)).unwrap();
+    }
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let only_path = |path: &str| FileViewState {
+        path: path.into(),
+        ..Default::default()
+    };
+    // The first is read in a book at 150%, a third of the way down page 20; the second one page at a time, on page 8.
+    let first = open_laid_out(&host, dir.path(), only_path("first.pdf"), cx);
+    first.update(cx, |view, cx| {
+        view.zoom_canvas(Zoom::Scale(1.5), None, cx);
+        view.set_mode(super::ReadMode::Book, cx);
+        pdf_of(view).show(super::super::pdf_layout::Spot {
+            page: 20,
+            down: 1. / 3.,
+        });
+    });
+    first.update_in(cx, |view, window, cx| view.draw_pdf(window, cx));
+    let second = open_laid_out(&host, dir.path(), only_path("second.pdf"), cx);
+    second.update(cx, |view, cx| {
+        view.set_mode(super::ReadMode::OnePage, cx);
+        view.go_to(8, cx);
+    });
+    second.update_in(cx, |view, window, cx| view.draw_pdf(window, cx));
+    cx.run_until_parked();
+    let left = [&first, &second].map(|view| view.update(cx, |view, _| view.snapshot().pdf.unwrap()));
+    for view in [&first, &second] {
+        view.update(cx, |view, cx| view.retire(cx));
+    }
+    cx.run_until_parked();
+    // Opened again from their paths alone, each comes back as it was left.
+    for (name, left) in ["first.pdf", "second.pdf"].into_iter().zip(left) {
+        let view = open_laid_out(&host, dir.path(), only_path(name), cx);
+        view.update(cx, |view, _| {
+            let pdf = pdf_of(view);
+            assert_eq!((pdf.mode, pdf.zoom), (left.mode, left.zoom), "{name}");
+            assert_eq!(pdf.page, left.spot.page, "{name}");
+        });
+        if left.mode == super::ReadMode::Book {
+            view.update(cx, |view, _| {
+                let (page, down) = line_read(view);
+                assert_eq!(page, 20);
+                assert!((down - 792. / 3.).abs() * 1.5 < 1., "{down} points down page 20");
+            });
+        }
+    }
+    assert_eq!(left[0].mode, super::ReadMode::Book);
+    assert_eq!((left[1].mode, left[1].spot.page), (super::ReadMode::OnePage, 8));
+}
+
+#[gpui_kit::test]
+fn switching_the_layout_and_fitting_the_zoom_keep_the_line_read(cx: &mut TestAppContext) {
+    use super::super::pdf_layout::{GAP, Zoom};
+    init(cx);
+    let dir = TempDir::new();
+    std::fs::write(dir.path().join("book.pdf"), super::super::pdf::tests::pdf(40)).unwrap();
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let state = FileViewState {
+        path: "book.pdf".into(),
+        ..Default::default()
+    };
+    let view = open_laid_out(&host, dir.path(), state, cx);
+    let draw = |cx: &mut gpui_kit::VisualTestContext| {
+        view.update_in(cx, |view, window, cx| view.draw_pdf(window, cx));
+        cx.run_until_parked();
+    };
+    // Pages 6 and 7 sit on either side of a spread in a book.
+    for read in [6, 7] {
+        // The reading line near the bottom of the page, so the next one fills most of the view.
+        let before = view.update(cx, |view, _| {
+            let canvas = pdf_of(view).canvas.as_mut().unwrap();
+            let layout = canvas.layout.as_ref().unwrap();
+            let [_, top, _, bottom] = layout.pages[read - 1];
+            canvas.scroll_to((0., top + 0.85 * (bottom - top) - GAP));
+            line_read(view)
+        });
+        assert_eq!(before.0, read);
+        draw(cx);
+        assert_eq!(
+            view.update(cx, |view, _| pdf_of(view).page),
+            read + 1,
+            "the page shown most"
+        );
+        let changes: [(&str, fn(&mut FileView, &mut Context<FileView>)); 4] = [
+            ("book pages", |view, cx| view.set_mode(super::ReadMode::Book, cx)),
+            ("fit page", |view, cx| view.zoom_canvas(Zoom::FitPage, None, cx)),
+            ("fit width", |view, cx| view.zoom_canvas(Zoom::FitWidth, None, cx)),
+            ("continuous", |view, cx| view.set_mode(super::ReadMode::Continuous, cx)),
+        ];
+        for (change, make) in changes {
+            view.update(cx, make);
+            draw(cx);
+            let (page, down) = view.update(cx, |view, _| line_read(view));
+            assert_eq!(page, read, "after {change}");
+            assert!((down - before.1).abs() < 1., "after {change}: {down} and {}", before.1);
+        }
+    }
+}
+
+/// Forty pages with an outline: 1 Introduction (page 1) with 1.1 (page 3) and 1.2 Loss functions (392 points down page
+/// 5); 2 Shallow networks (page 10, folded) with 2.1 Least squares loss (page 14); 3 Deep networks (page 20, by name).
+fn outlined_pdf() -> Vec<u8> {
+    let objects = [
+        "<< /Type /Outlines /First 84 0 R /Count 3 >>",
+        "<< /Title (1 Introduction) /Next 87 0 R /First 85 0 R /Count 2 /Dest [3 0 R /XYZ 0 792 null] >>",
+        "<< /Title (1.1 Supervised learning) /Next 86 0 R /Dest [7 0 R /XYZ 0 792 null] >>",
+        "<< /Title (1.2 Loss functions) /Dest [11 0 R /XYZ 0 400 null] >>",
+        "<< /Title (2 Shallow networks) /Next 89 0 R /First 88 0 R /Count -1 /Dest [21 0 R /XYZ 0 792 null] >>",
+        "<< /Title (2.1 Least squares loss) /Dest [29 0 R /XYZ 0 792 null] >>",
+        "<< /Title (3 Deep networks) /A << /S /GoTo /D (chapter.3) >> >>",
+    ]
+    .map(String::from);
+    let catalog = "/Outlines 83 0 R /Names << /Dests << /Names [(chapter.3) [41 0 R /Fit]] >> >>";
+    super::super::pdf::tests::pdf_with_objects(&[""; 40], catalog, &objects)
+}
+
+/// Open the outlined PDF from `saved` (its path filled in), laid out in a 640 px pane.
+fn open_outlined(
+    host: &gpui_kit::Entity<Host>,
+    dir: &std::path::Path,
+    saved: FileViewState,
+    cx: &mut gpui_kit::VisualTestContext,
+) -> gpui_kit::Entity<FileView> {
+    std::fs::write(dir.join("book.pdf"), outlined_pdf()).unwrap();
+    let saved = FileViewState {
+        path: "book.pdf".into(),
+        ..saved
+    };
+    open_laid_out(host, dir, saved, cx)
+}
+
+fn row_entries(view: &mut FileView) -> Vec<usize> {
+    pdf_of(view).contents.rows.iter().map(|row| row.entry).collect()
+}
+
+#[gpui_kit::test]
+fn a_contents_entry_jumps_to_its_line_records_history_and_the_current_section_follows_the_reading(
+    cx: &mut TestAppContext,
+) {
+    use super::super::pdf_layout::Spot;
+    init(cx);
+    let dir = TempDir::new();
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let view = open_outlined(&host, dir.path(), FileViewState::default(), cx);
+    let draw = |cx: &mut gpui_kit::VisualTestContext| {
+        view.update_in(cx, |view, window, cx| view.draw_pdf(window, cx));
+        cx.run_until_parked();
+    };
+    view.update_in(cx, |view, window, cx| {
+        let contents = &pdf_of(view).contents;
+        assert_eq!(contents.outline.len(), 6);
+        assert!(!contents.shows(), "closed until the reader opens it");
+        view.toggle_contents(window, cx);
+        assert!(pdf_of(view).contents.shows());
+        // Chapter 2 opens folded, as its outline says.
+        assert_eq!(row_entries(view), [0, 1, 2, 3, 5]);
+        view.jump_to_entry(2, window, cx);
+    });
+    draw(cx);
+    view.update(cx, |view, _| {
+        let (page, down) = line_read(view);
+        assert_eq!(page, 5);
+        assert!((down - 392.).abs() < 1., "{down} points down page 5");
+        let pdf = pdf_of(view);
+        assert_eq!(pdf.back_label(), Some("Back to page 1".to_string()));
+        assert_eq!(pdf.contents.current_row(pdf.spot(640.)), Some(2), "1.2 marked");
+        assert!(pdf.contents.shows(), "beside the pages it stays open");
+    });
+    // Back returns to the top of page 1, where the introduction is the current section.
+    view.update(cx, |view, cx| assert!(view.travel(true, cx)));
+    draw(cx);
+    view.update(cx, |view, _| {
+        let pdf = pdf_of(view);
+        assert_eq!(pdf.contents.current_row(pdf.spot(640.)), Some(0));
+    });
+    // Scrolled into 2.1, folded away: chapter 2's row stands for it.
+    view.update(cx, |view, _| pdf_of(view).show(Spot { page: 15, down: 0.5 }));
+    draw(cx);
+    view.update(cx, |view, _| {
+        let pdf = pdf_of(view);
+        assert_eq!(pdf.page, 15);
+        assert_eq!(pdf.contents.current_row(pdf.spot(640.)), Some(3));
+    });
+    // Opened again there, the contents unfold chapter 2 to show 2.1 itself.
+    view.update_in(cx, |view, window, cx| {
+        view.toggle_contents(window, cx);
+        view.toggle_contents(window, cx);
+        assert_eq!(row_entries(view), [0, 1, 2, 3, 4, 5]);
+        let pdf = pdf_of(view);
+        assert_eq!(pdf.contents.current_row(pdf.spot(640.)), Some(4));
+    });
+}
+
+#[gpui_kit::test]
+fn filtering_the_contents_keeps_parents_and_the_arrow_keys_and_enter_jump(cx: &mut TestAppContext) {
+    init(cx);
+    let dir = TempDir::new();
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let view = open_outlined(&host, dir.path(), FileViewState::default(), cx);
+    view.update_in(cx, |view, window, cx| {
+        view.toggle_contents(window, cx);
+        pdf_of(view).contents.filter_by("LOSS");
+        // Both chapters stay, open, around their matches.
+        assert_eq!(row_entries(view), [0, 2, 3, 4]);
+        assert_eq!(pdf_of(view).contents.chosen, Some(0), "the keys start on the first row");
+        for _ in 0..4 {
+            assert!(view.contents_key("down", window, cx));
+        }
+        assert_eq!(pdf_of(view).contents.chosen, Some(3), "and stop at the last");
+        assert!(view.contents_key("up", window, cx));
+        assert!(view.contents_key("down", window, cx));
+        assert!(view.contents_key("enter", window, cx));
+        assert_eq!(pdf_of(view).page, 14);
+        assert_eq!(pdf_of(view).back_label(), Some("Back to page 1".to_string()));
+        // Escape clears the filter; with none, in a wide pane, the key goes on.
+        assert!(view.contents_key("escape", window, cx));
+        assert_eq!(row_entries(view), [0, 1, 2, 3, 5]);
+        assert!(!view.contents_key("escape", window, cx));
+        assert!(!view.contents_key("a", window, cx));
+    });
+}
+
+#[gpui_kit::test]
+fn in_a_narrow_pane_the_contents_lie_over_the_pages_and_close_after_a_jump(cx: &mut TestAppContext) {
+    init(cx);
+    let dir = TempDir::new();
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let view = open_outlined(&host, dir.path(), FileViewState::default(), cx);
+    view.update_in(cx, |view, window, cx| {
+        view.width = 640.;
+        view.toggle_contents(window, cx);
+        let contents = &pdf_of(view).contents;
+        assert!(!contents.overlays(640.));
+        assert_eq!(
+            contents.pushes(640.),
+            contents.sidebar.width,
+            "beside the pages it takes their room"
+        );
+        view.width = 380.;
+        let contents = &pdf_of(view).contents;
+        assert!(contents.overlays(380.));
+        assert_eq!(contents.pushes(380.), 0., "over the pages it takes none");
+        assert!(contents.width(380.) <= 380. - 48.);
+        view.jump_to_entry(5, window, cx);
+        let pdf = pdf_of(view);
+        assert_eq!(pdf.page, 20, "the named chapter");
+        assert!(!pdf.contents.shows(), "closed after the jump");
+    });
+}
+
+#[gpui_kit::test]
+fn the_contents_open_with_a_pdf_only_once_opened_for_it_and_keep_their_width(cx: &mut TestAppContext) {
+    init(cx);
+    let dir = TempDir::new();
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let view = open_outlined(&host, dir.path(), FileViewState::default(), cx);
+    let saved = view.update_in(cx, |view, window, cx| {
+        assert!(!view.snapshot().pdf.unwrap().contents.open);
+        view.toggle_contents(window, cx);
+        pdf_of(view).contents.sidebar.width = 320.;
+        view.snapshot()
+    });
+    let contents = saved.pdf.unwrap().contents;
+    assert!(contents.open);
+    assert_eq!(contents.width, 320.);
+    let again = open_outlined(&host, dir.path(), saved.clone(), cx);
+    again.update(cx, |view, _| {
+        let contents = &pdf_of(view).contents;
+        assert!(contents.shows(), "opened again, it opens with its contents");
+        assert_eq!(contents.sidebar.width, 320.);
+    });
+    // A PDF without an outline has no contents to open, even with a state that had them open.
+    std::fs::write(dir.path().join("plain.pdf"), super::super::pdf::tests::pdf(4)).unwrap();
+    let plain = open_laid_out(
+        &host,
+        dir.path(),
+        FileViewState {
+            path: "plain.pdf".into(),
+            ..saved
+        },
+        cx,
+    );
+    plain.update_in(cx, |view, window, cx| {
+        assert!(!pdf_of(view).contents.shows());
+        view.toggle_contents(window, cx);
+        assert!(!pdf_of(view).contents.shows(), "the toggle does nothing");
+    });
+}
+
+/// Six pages: "loss function" once on page 2, then on page 3 broken over a line and once more after a word hyphenated
+/// over a line.
+fn find_pdf() -> Vec<u8> {
+    super::super::pdf::tests::pdf_pages(&[
+        "BT /F1 12 Tf 72 720 Td (Introduction) Tj ET",
+        "BT /F1 12 Tf 72 400 Td (The loss function measures) Tj 0 -16 Td (how wrong a model is.) Tj ET",
+        "BT /F1 12 Tf 72 400 Td (A loss) Tj 0 -16 Td (function again, and a gener-) Tj 0 -16 Td (alized loss function.) Tj ET",
+        "",
+        "",
+        "",
+    ])
+}
+
+/// Open `bytes` as `name`, laid out in a 640 px pane, its first page's text read.
+fn open_for_find(
+    host: &gpui_kit::Entity<Host>,
+    dir: &std::path::Path,
+    name: &str,
+    bytes: Vec<u8>,
+    cx: &mut gpui_kit::VisualTestContext,
+) -> gpui_kit::Entity<FileView> {
+    std::fs::write(dir.join(name), bytes).unwrap();
+    let saved = FileViewState {
+        path: name.into(),
+        ..Default::default()
+    };
+    let view = open_laid_out(host, dir, saved, cx);
+    first_page_read(&view, cx);
+    view
+}
+
+/// Type `typed` in the find bar's field and let the pause pass.
+fn find_typed(view: &gpui_kit::Entity<FileView>, typed: &str, cx: &mut gpui_kit::VisualTestContext) {
+    view.update(cx, |view, cx| view.find_typed(typed.into(), cx));
+    cx.executor().advance_clock(super::pdf_find::PAUSE);
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn find_counts_tints_and_steps_round_the_matches_records_one_jump_and_closing_clears_the_tints(
+    cx: &mut TestAppContext,
+) {
+    init(cx);
+    let dir = TempDir::new();
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let view = open_for_find(&host, dir.path(), "find.pdf", find_pdf(), cx);
+    let mark = |page, glyph| super::super::reader::Mark { page, glyph };
+    let selection = Some((mark(0, 0), mark(0, 4)));
+    let start = view.update_in(cx, |view, window, cx| {
+        pdf_of(view).canvas.as_mut().unwrap().selection = selection;
+        view.open_find(window, cx);
+        let pdf = pdf_of(view);
+        assert!(pdf.find.open && pdf.find.field.is_some());
+        pdf.spot(640.)
+    });
+    cx.run_until_parked();
+    // Typed in pieces: nothing is searched until typing pauses, and one letter searches nothing.
+    view.update(cx, |view, cx| view.find_typed("l".into(), cx));
+    cx.executor().advance_clock(super::pdf_find::PAUSE);
+    cx.run_until_parked();
+    assert_eq!(view.update(cx, |view, _| pdf_of(view).find.label()), "");
+    view.update(cx, |view, cx| view.find_typed("Loss".into(), cx));
+    cx.executor().advance_clock(super::pdf_find::PAUSE / 2);
+    view.update(cx, |view, cx| view.find_typed("Loss  FUNCTION".into(), cx));
+    cx.executor().advance_clock(super::pdf_find::PAUSE / 2);
+    cx.run_until_parked();
+    assert!(
+        view.update(cx, |view, _| pdf_of(view).find.find.matches().is_none()),
+        "still typing"
+    );
+    cx.executor().advance_clock(super::pdf_find::PAUSE);
+    cx.run_until_parked();
+    let colours = crate::ui::find_bar::mark_colors();
+    view.update(cx, |view, _| {
+        let pdf = pdf_of(view);
+        assert_eq!(
+            pdf.find.label(),
+            "1 of 3",
+            "across the line break and past the hyphenated word"
+        );
+        let pages: Vec<usize> = pdf
+            .find
+            .find
+            .matches()
+            .unwrap()
+            .hits()
+            .iter()
+            .map(|hit| hit.page)
+            .collect();
+        assert_eq!(pages, [1, 2, 2]);
+        // The first match came into view, as a jump Back returns from; the selection stays.
+        assert_eq!(pdf.back_label().as_deref(), Some("Back to page 1"));
+        let canvas = pdf.canvas.as_ref().unwrap();
+        assert_eq!(canvas.selection, selection);
+        let tints = pdf.find.tints_on(1, &canvas.texts[&1].glyphs);
+        assert_eq!(tints.len(), 1);
+        assert_eq!(tints[0].1, colours.1, "the match shown, in the stronger colour");
+    });
+    // Next and previous go round at the ends; only the first jump was recorded.
+    view.update(cx, |view, cx| {
+        view.step_find(1, cx);
+        view.step_find(1, cx);
+    });
+    cx.run_until_parked();
+    view.update(cx, |view, cx| {
+        assert_eq!(pdf_of(view).find.label(), "3 of 3");
+        view.step_find(1, cx);
+        assert_eq!(pdf_of(view).find.label(), "1 of 3");
+        view.step_find(-1, cx);
+        assert_eq!(pdf_of(view).find.label(), "3 of 3");
+    });
+    cx.run_until_parked();
+    view.update(cx, |view, _| {
+        let pdf = pdf_of(view);
+        let canvas = pdf.canvas.as_ref().unwrap();
+        let tints = pdf.find.tints_on(2, &canvas.texts[&2].glyphs);
+        // "loss" and "function" on two lines, then the last match on one, the stronger.
+        assert_eq!(
+            tints.iter().map(|(_, colour)| *colour).collect::<Vec<_>>(),
+            [colours.0, colours.0, colours.1]
+        );
+        assert_eq!(canvas.selection, selection);
+    });
+    view.update(cx, |view, cx| {
+        assert!(view.travel(true, cx), "back to where reading was");
+        assert_eq!(pdf_of(view).spot(640.), start);
+        assert!(!view.travel(true, cx), "one jump for the whole find");
+    });
+    // The list's rows go there; Escape closes the bar and clears the tints, and the text stays for the next ⌘F.
+    view.update_in(cx, |view, window, cx| {
+        view.toggle_find_list(cx);
+        assert!(view.find_key("down", false, window, cx));
+        assert_eq!(pdf_of(view).find.chosen, Some(2), "the last row is as far as it goes");
+        assert!(view.find_key("up", false, window, cx));
+        assert_eq!(pdf_of(view).find.chosen, Some(1), "from the match shown, the row above");
+        assert!(view.find_key("enter", false, window, cx));
+        assert_eq!(pdf_of(view).find.label(), "2 of 3");
+        assert!(view.find_key("escape", false, window, cx));
+        let pdf = pdf_of(view);
+        assert!(!pdf.find.open && !pdf.find.list);
+        assert!(pdf.find.find.matches().is_none());
+        let canvas = pdf.canvas.as_ref().unwrap();
+        assert!(pdf.find.tints_on(1, &canvas.texts[&1].glyphs).is_empty());
+        view.open_find(window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        view.update(cx, |view, _| pdf_of(view).find.label()),
+        "1 of 3",
+        "searched again"
+    );
+    find_typed(&view, "zzzz", cx);
+    assert_eq!(view.update(cx, |view, _| pdf_of(view).find.label()), "No results");
+}
+
+#[gpui_kit::test]
+fn find_in_a_pdf_without_text_says_it_has_none(cx: &mut TestAppContext) {
+    init(cx);
+    let dir = TempDir::new();
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let view = open_for_find(&host, dir.path(), "scan.pdf", super::super::pdf::tests::pdf(3), cx);
+    view.update_in(cx, |view, window, cx| view.open_find(window, cx));
+    cx.run_until_parked();
+    find_typed(&view, "loss", cx);
+    view.update(cx, |view, _| {
+        let find = &pdf_of(view).find;
+        assert!(find.find.no_text());
+        assert_eq!(find.label(), "", "the line under the field says it instead of a count");
+    });
 }
 
 /// The PDF one page at a time, the path these draws go through (the PDF reader's canvas has its own thread).

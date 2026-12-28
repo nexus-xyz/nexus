@@ -5,6 +5,8 @@
 
 use std::ops::Range;
 
+use serde::{Deserialize, Serialize};
+
 /// Space between rows of pages, and around the document.
 pub const GAP: f32 = 8.;
 /// Zoom steps, as logical pixels per point (1 is actual size): Cmd + and Cmd − move to the next one.
@@ -13,6 +15,60 @@ pub const STEPS: [f32; 15] = [
 ];
 pub const MIN_SCALE: f32 = 0.25;
 pub const MAX_SCALE: f32 = 8.;
+
+/// A place in the document that holds at any zoom and layout: a file page (from 1), and how far down it the reading
+/// line sits, as a share of the page's height (0 to 1). The reading line is `GAP` below the view's top, where a page
+/// brought to the top starts, so a page's top is 0 and a spot taken and shown again lands on the same line. In a book
+/// the page also says which side of its spread the reader was on.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Spot {
+    pub page: usize,
+    pub down: f32,
+}
+
+impl Spot {
+    /// The top of page `page` (from 1).
+    pub fn top(page: usize) -> Self {
+        Self { page, down: 0. }
+    }
+}
+
+/// How the pages are zoomed: to fit the view's width (the default) or the whole page, or at a scale the person chose
+/// (logical pixels per point).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Zoom {
+    #[default]
+    FitWidth,
+    FitPage,
+    Scale(f32),
+}
+
+impl Zoom {
+    /// The scale that shows pages of `sizes` (a book's as spreads) in a view of `view` size. Fit page fits the largest
+    /// page whole, so the scale holds while scrolling through pages of other sizes.
+    pub fn scale(self, sizes: &[(f32, f32)], book: bool, view: (f32, f32)) -> f32 {
+        match self.valid() {
+            Zoom::FitWidth => fit_width(sizes, book, view.0),
+            Zoom::FitPage => {
+                let largest = sizes
+                    .iter()
+                    .fold((1f32, 1f32), |(wide, tall), page| (wide.max(page.0), tall.max(page.1)));
+                fit_page(&[largest], 0, book, view)
+            }
+            Zoom::Scale(scale) => scale,
+        }
+    }
+
+    /// A scale kept within the zoom's range; one that is not a number fits the width.
+    pub fn valid(self) -> Self {
+        match self {
+            Zoom::Scale(scale) if !scale.is_finite() || scale <= 0. => Zoom::FitWidth,
+            Zoom::Scale(scale) => Zoom::Scale(scale.clamp(MIN_SCALE, MAX_SCALE)),
+            fit => fit,
+        }
+    }
+}
 
 /// The document laid out at one scale.
 #[derive(Clone, Debug, PartialEq)]
@@ -101,11 +157,15 @@ impl Layout {
     }
 
     /// The page most of the band from `top` to `bottom` shows: the indicator's page.
-    pub fn most_visible(&self, top: f32, bottom: f32) -> usize {
+    /// When both pages of a spread are equally visible, keep the one the reader asked for.
+    pub fn most_visible(&self, top: f32, bottom: f32, current: usize) -> usize {
         self.visible(top, bottom)
             .max_by(|a, b| {
                 let shown = |n: usize| (self.pages[n][3].min(bottom) - self.pages[n][1].max(top)).max(0.);
-                shown(*a).total_cmp(&shown(*b)).then(b.cmp(a))
+                shown(*a)
+                    .total_cmp(&shown(*b))
+                    .then_with(|| (*a == current).cmp(&(*b == current)))
+                    .then(b.cmp(a))
             })
             .unwrap_or(0)
     }
@@ -133,6 +193,61 @@ impl Layout {
         let [left, top, ..] = self.pages[page.min(self.pages.len().saturating_sub(1))];
         (left + x * self.scale, top + y * self.scale)
     }
+
+    /// The spot a view of `view` size scrolled to `scroll` shows: the reading line, on the page under it (the next one
+    /// down when it falls in a gap). In a spread the side is the page the view shows most (`current`, from 0, when two
+    /// show as much), else the one nearer the view's middle.
+    pub fn spot(&self, scroll: (f32, f32), view: (f32, f32), current: usize) -> Spot {
+        if self.pages.is_empty() {
+            return Spot::top(1);
+        }
+        let line = scroll.1 + GAP;
+        let row = self
+            .rows
+            .partition_point(|&(_, _, bottom)| bottom <= line)
+            .min(self.rows.len() - 1);
+        let row = self.rows[row].0..self.rows.get(row + 1).map_or(self.pages.len(), |next| next.0);
+        let shown = self.most_visible(scroll.1, scroll.1 + view.1, current);
+        let middle = scroll.0 + view.0 / 2.;
+        let page = if row.contains(&shown) {
+            shown
+        } else {
+            let first = row.start;
+            row.min_by(|a, b| {
+                let off = |n: usize| (self.pages[n][0] - middle).max(middle - self.pages[n][2]).max(0.);
+                off(*a).total_cmp(&off(*b))
+            })
+            .unwrap_or(first)
+        };
+        let [_, top, _, bottom] = self.pages[page];
+        Spot {
+            page: page + 1,
+            down: ((line - top) / (bottom - top).max(1.)).clamp(0., 1.),
+        }
+    }
+
+    /// The scroll offset that shows `spot` in a view of `view` size scrolled to `scroll`: its line at the reading line,
+    /// and across, its page in view (a book zoomed past its spread's width shows the side the spot is on). Across stays
+    /// where it is when the page already shows whole or fills the view.
+    pub fn scroll_for(&self, spot: Spot, scroll: (f32, f32), view: (f32, f32)) -> (f32, f32) {
+        if self.pages.is_empty() {
+            return (0., 0.);
+        }
+        let [left, top, right, bottom] = self.pages[spot.page.clamp(1, self.pages.len()) - 1];
+        let shown = left >= scroll.0 && right <= scroll.0 + view.0;
+        let fills = left <= scroll.0 && right >= scroll.0 + view.0;
+        let x = if shown || fills {
+            scroll.0
+        } else if right - left <= view.0 {
+            (left + right - view.0) / 2.
+        } else {
+            left - GAP
+        };
+        (
+            x.clamp(0., (self.width - view.0).max(0.)),
+            (top + spot.down * (bottom - top) - GAP).max(0.),
+        )
+    }
 }
 
 /// The scroll offset that keeps what was under `anchor` (a point in the view) under it after re-laying out from `from`
@@ -147,6 +262,23 @@ pub fn anchored(from: &Layout, to: &Layout, scroll: (f32, f32), anchor: (f32, f3
         (to_x - anchor.0).clamp(0., (to.width - view.0).max(0.)),
         (to_y - anchor.1).clamp(0., (to.height - view.1).max(0.)),
     )
+}
+
+/// How near the view's top or bottom a drag starts to scroll it, and the most it scrolls a tick.
+pub const EDGE: f32 = 24.;
+pub const EDGE_SPEED: f32 = 40.;
+
+/// How far a drag at `y` scrolls a view from `top` to `bottom` each tick: up within `EDGE` of its top or above it, down
+/// within `EDGE` of its bottom or below it, faster the further in or out, else not at all.
+pub fn edge_scroll(y: f32, top: f32, bottom: f32) -> f32 {
+    let into = if y < top + EDGE {
+        y - (top + EDGE)
+    } else if y > bottom - EDGE {
+        y - (bottom - EDGE)
+    } else {
+        return 0.;
+    };
+    into.signum() * (into.abs() / 2. + 2.).min(EDGE_SPEED)
 }
 
 /// The next zoom step up (`up`) or down from `scale`.
@@ -183,6 +315,23 @@ mod tests {
     const LETTER: (f32, f32) = (612., 792.);
 
     #[test]
+    fn a_drag_held_at_the_views_edge_scrolls_toward_it_faster_the_further_out() {
+        // A view from 100 to 700 down the window.
+        assert_eq!(edge_scroll(400., 100., 700.), 0., "in the middle: still");
+        assert!(edge_scroll(690., 100., 700.) > 0., "near the bottom: down");
+        assert!(edge_scroll(110., 100., 700.) < 0., "near the top: up");
+        assert!(edge_scroll(800., 100., 700.) > edge_scroll(690., 100., 700.));
+        assert_eq!(edge_scroll(5000., 100., 700.), EDGE_SPEED, "never past the most");
+    }
+
+    #[test]
+    fn a_jump_to_the_right_page_of_a_spread_keeps_its_indicator_until_the_next_spread() {
+        let book = Layout::new(&[LETTER; 5], 1., true, 1300.);
+        assert_eq!(book.most_visible(810., 1500., 2), 2);
+        assert_eq!(book.most_visible(1610., 2300., 2), 3);
+    }
+
+    #[test]
     fn a_column_stacks_pages_centred_with_gaps_and_finds_the_pages_in_view() {
         let layout = Layout::new(&[LETTER; 5], 0.5, false, 400.);
         assert_eq!(layout.width, 400.);
@@ -192,7 +341,7 @@ mod tests {
         assert_eq!(layout.visible(0., 300.), 0..1);
         assert_eq!(layout.visible(390., 420.), 0..2);
         assert_eq!(layout.visible(5000., 6000.), 0..0);
-        assert_eq!(layout.most_visible(300., 700.), 1);
+        assert_eq!(layout.most_visible(300., 700., 0), 1);
     }
 
     #[test]
@@ -218,6 +367,98 @@ mod tests {
         let after = to.locate(after_scroll.0 + anchor.0, after_scroll.1 + anchor.1);
         assert_eq!(before.0, after.0, "the same page");
         assert!((before.1 - after.1).abs() * to.scale <= 1. && (before.2 - after.2).abs() * to.scale <= 1.);
+    }
+
+    #[test]
+    fn a_spot_comes_back_to_the_same_line_of_its_page_at_another_zoom_and_layout() {
+        let sizes = [LETTER; 20];
+        let view = (700., 900.);
+        let column = Layout::new(&sizes, 1., false, view.0);
+        // A third of the way down page 7 (from 1).
+        let scroll = (0., column.pages[6][1] + 792. / 3. - GAP);
+        let spot = column.spot(scroll, view, 6);
+        assert_eq!(spot.page, 7);
+        assert!((spot.down - 1. / 3.).abs() < 1e-4, "{spot:?}");
+        assert_eq!(
+            column.scroll_for(spot, (0., 0.), view),
+            scroll,
+            "shown again where it was taken"
+        );
+        for to in [
+            Layout::new(&sizes, 2.5, false, view.0),
+            Layout::new(&sizes, 0.5, true, view.0),
+            Layout::new(&sizes, 2.5, true, view.0),
+        ] {
+            // The same line of page 7 sits on the reading line.
+            let back = to.scroll_for(spot, (0., 0.), view);
+            let (page, _, y) = to.locate(to.pages[6][0] + 1., back.1 + GAP);
+            assert_eq!(page, 6, "at {} {:?}", to.scale, to.pages[6]);
+            assert!((y - 792. / 3.).abs() * to.scale < 1., "{y} on page 7 at {}", to.scale);
+        }
+        let zoomed = Layout::new(&sizes, 2.5, false, view.0);
+        let again = zoomed.spot(zoomed.scroll_for(spot, (0., 0.), view), view, 0);
+        assert_eq!(again.page, 7);
+        assert!(
+            (again.down - spot.down).abs() < 1e-4,
+            "and reads back the same: {again:?}"
+        );
+    }
+
+    #[test]
+    fn a_spot_on_the_left_page_of_a_zoomed_spread_brings_that_side_into_view() {
+        let sizes = [LETTER; 6];
+        let view = (700., 900.);
+        let book = Layout::new(&sizes, 2., true, view.0);
+        // Scrolled across to the right page of the spread of pages 2 and 3.
+        let right = (book.pages[2][0] - GAP, book.pages[2][1]);
+        let left = book.scroll_for(Spot::top(2), right, view);
+        assert!(left.0 <= book.pages[1][0], "page 2's left edge shows: {left:?}");
+        assert_eq!(left.1, book.pages[1][1] - GAP);
+        // Already across on the right page, a spot on it leaves the view where it is.
+        assert_eq!(book.scroll_for(Spot::top(3), right, view).0, right.0);
+    }
+
+    #[test]
+    fn a_spot_read_on_the_page_above_the_one_shown_most_keeps_its_line_in_a_book() {
+        let sizes = [LETTER; 20];
+        let view = (700., 900.);
+        let column = Layout::new(&sizes, 1., false, view.0);
+        // The reading line near the bottom of page 6, so page 7 fills most of the view.
+        let scroll = (0., column.pages[5][1] + 700. - GAP);
+        assert_eq!(column.most_visible(scroll.1, scroll.1 + view.1, 0), 6);
+        let spot = column.spot(scroll, view, 6);
+        assert_eq!(spot.page, 6, "the page under the reading line");
+        assert!((spot.down - 700. / 792.).abs() < 1e-4, "{spot:?}");
+        for to in [
+            Layout::new(&sizes, 0.5, true, view.0),
+            Layout::new(&sizes, 1.5, true, view.0),
+        ] {
+            let back = to.scroll_for(spot, (0., 0.), view);
+            let (page, _, y) = to.locate(to.pages[5][0] + 1., back.1 + GAP);
+            assert_eq!(page, 5, "at {}", to.scale);
+            assert!((y - 700.).abs() * to.scale < 1., "{y} on page 6 at {}", to.scale);
+            let again = to.spot(back, view, 5);
+            assert_eq!(again.page, 6);
+            assert!((again.down - spot.down).abs() < 1e-4, "{again:?}");
+        }
+        // In a gap between pages the line belongs to the page below, at its top.
+        let gap = (0., column.pages[6][1] - GAP / 2. - GAP);
+        assert_eq!(column.spot(gap, view, 6), Spot::top(7));
+    }
+
+    #[test]
+    fn fit_page_shows_the_largest_page_whole_and_a_damaged_scale_fits_the_width() {
+        let sizes = [LETTER, (612., 1008.)];
+        let view = (1000., 1024.);
+        assert_eq!(Zoom::FitPage.scale(&sizes, false, view), 1.);
+        assert_eq!(
+            Zoom::FitWidth.scale(&sizes, false, view),
+            fit_width(&sizes, false, view.0)
+        );
+        assert_eq!(Zoom::Scale(1.5).scale(&sizes, true, view), 1.5);
+        assert_eq!(Zoom::Scale(80.).valid(), Zoom::Scale(MAX_SCALE));
+        assert_eq!(Zoom::Scale(f32::NAN).valid(), Zoom::FitWidth);
+        assert_eq!(Zoom::Scale(-1.).valid(), Zoom::FitWidth);
     }
 
     #[test]

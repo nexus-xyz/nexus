@@ -1,4 +1,3 @@
-import { Identity } from './Identity'
 import { useQuery } from '@tanstack/react-query'
 import { Copy } from 'lucide-react'
 import { useState } from 'react'
@@ -8,6 +7,9 @@ import { notify } from '@/models/notices'
 import { call } from '@/services/platform'
 import { Button, Input, Select, Switch } from '@/ui'
 import type { OrgSettings } from '@shared/rest/org'
+import { Company, MemberChoices } from './Company'
+import { Identity } from './Identity'
+import { SyncedSessions } from './SyncedSessions'
 
 /** Every change here is for the whole organization, so it asks first. */
 const ask = (title: string, name: string, value: unknown, body?: string) =>
@@ -64,6 +66,8 @@ function Fields({ settings: s, lock }: { settings: OrgSettings; lock: boolean })
   const valid = /^\d+$/.test(days) && Number(days) >= 1 && Number(days) <= 3650
   return (
     <>
+      {!lock && !access.personal && <><Company /><MemberChoices settings={s} /></>}
+      {s.synced && <SyncedSessions synced={s.synced} lock={lock} />}
       {s.sharing && (
         <Section title="External sharing" anchor="sharing">
           <Row label="External access" lock={lock}>
