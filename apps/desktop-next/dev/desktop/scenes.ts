@@ -265,6 +265,7 @@ export const pictures: Record<string, { size?: [number, number]; world?: string;
     }),
     world: 'first-day',
   },
+  'first-run-work': { ...step('work', 'Connect your work', ({ page }) => page.getByRole('button', { name: 'Connect Google' }).waitFor()), world: 'first-day' },
   // In a browser this section has one switch.
   'privacy-reports': { scene: reports },
   'privacy-reports-locked': { scene: reports, world: 'settings-locked' },

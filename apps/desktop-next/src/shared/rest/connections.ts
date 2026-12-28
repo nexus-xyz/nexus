@@ -93,7 +93,9 @@ declare module './api' {
     'connections.verified': { params: void; result: Connection[] }
     /** `url`: approve it there. Secrets go once. */
     /** `write`: for an account that may only read so far. */
-    'connections.oauth': { params: { connector: string; scope?: 'org'; write?: boolean }; result: { url: string } }
+    /** `with`: other connectors of the same service that one approval is to bring. A server that cannot do that answers for
+     *  the first one alone. */
+    'connections.oauth': { params: { connector: string; scope?: 'org'; write?: boolean; with?: string[] }; result: { url: string } }
     'connections.abilities': { params: { connector: string }; result: Ability[] }
     'connections.connect': { params: { connector: string; fields: Record<string, string>; scope?: 'org' }; result: void }
     'connections.disconnect': { params: { connector: string; account: string; org?: boolean }; result: void }

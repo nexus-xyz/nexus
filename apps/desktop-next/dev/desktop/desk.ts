@@ -403,6 +403,14 @@ export const desktop: Checks = {
       await page.getByRole('button', { name: 'Continue' }).focus()
       await page.keyboard.press('Enter')
 
+      await title('Connect your work')
+      await page.getByRole('button', { name: 'Connect Google' }).focus()
+      await page.keyboard.press('Enter')
+      await page.getByRole('listitem', { name: 'Google' }).getByText('Connected as sam@acme.example').waitFor()
+      await page.locator('[data-joined=google]').waitFor()
+      await page.getByRole('button', { name: 'Continue' }).focus()
+      await page.keyboard.press('Enter')
+
       await firstMessage(page)
       assert.equal((await call(page, 'app.desktop.state')).prefs.onboarding, 'done')
       assert.equal(await page.getByRole('region', { name: 'Finish setup' }).count(), 0)
@@ -448,6 +456,8 @@ export const desktop: Checks = {
       await page.getByRole('button', { name: 'Skip' }).click()
       await title('Connect GitHub')
       await page.getByRole('button', { name: 'Skip' }).click()
+      await title('Connect your work')
+      await page.getByRole('button', { name: 'Continue' }).click()
       const left = page.getByRole('region', { name: 'Finish setup' })
       await left.getByText('Connect your subscriptions').waitFor()
       await left.getByText('Connect GitHub').click()

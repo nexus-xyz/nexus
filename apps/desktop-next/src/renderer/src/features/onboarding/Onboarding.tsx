@@ -14,6 +14,9 @@ import { finish } from './StepFrame'
 import { stepsNow } from './state'
 import { at, owed, type Step } from './steps'
 import { useGithub } from './useGithub'
+import { useAccounts } from './useWork'
+import { joinedOf } from './sources'
+import { Work } from './Work'
 
 /** The first run after the first card. "Set up Nexus" in the person's menu opens it again. */
 export function Onboarding({ step }: { step: Step | 'deciding' }) {
@@ -62,7 +65,11 @@ function useConnected(step: Step) {
   if (!came && step !== 'plan') setCame(true)
   const github = useGithub(came)
   const has = came && (!!github.own || !!github.app.data?.repositories.length)
-  useJoined([...(makers ?? []).filter(isConnected).map(({ agent }) => agent), ...(has ? ['github'] : [])])
+  // The same with the places of their work.
+  const [worked, setWorked] = useState(step === 'work')
+  if (!worked && step === 'work') setWorked(true)
+  const { data: accounts } = useAccounts(worked)
+  useJoined([...(makers ?? []).filter(isConnected).map(({ agent }) => agent), ...(has ? ['github'] : []), ...(worked && accounts ? joinedOf(accounts) : [])])
 }
 
 /** Which organization the person starts in: the browser's sign-in picked one. Nothing for somebody with one. */
@@ -74,4 +81,4 @@ function Organization() {
   return <Select label="Organization" className="max-w-48" value={account.org ?? ''} options={orgs.map((org) => ({ value: org.id, label: orgName(org) }))} onValueChange={(org) => org !== account.org && pickOrg(org)} />
 }
 
-const BODIES: Record<Step, () => ReactNode> = { plan: Plans, github: Github }
+const BODIES: Record<Step, () => ReactNode> = { plan: Plans, github: Github, work: Work }
