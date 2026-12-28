@@ -9,6 +9,9 @@
 //! its own (`make_room`): all of it once they have not painted for `STALE` (a tab behind another), else what they hold
 //! off screen.
 //!
+//! Hayro also keeps up to 128 MiB of decoded image data per render cache outside the page budget.
+//! The reader drops these buffers when it renews the cache after `CACHE_DRAWS` draws.
+//!
 //! A tripwire watches the whole process: every `WATCH_EVERY` it reads the process's memory, and when it passes
 //! `TRIPWIRE` it logs what the reader holds, per holder; once per crossing, quiet below it.
 //!

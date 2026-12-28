@@ -6,6 +6,7 @@
 //! `PDF_BENCH=book.pdf cargo test --release -p nexus-desktop-side -- pdf_speed_tests::book --ignored --nocapture --test-threads=1`
 //! A folder of PDFs, one line each (opens, pages drawn, slowest page, what hayro warned of):
 //! `PDF_CORPUS=dir cargo test --release -p nexus-desktop-side -- pdf_speed_tests::corpus --ignored --nocapture --test-threads=1`
+//! Set `PDF_REDRAW=1` to time a second draw and compare every pixel.
 //! Without the variable each does nothing.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -725,6 +726,7 @@ fn corpus() {
         "| PDF | MB | pages | open ms | page p50 ms | p95 | max (page) | text p50 ms | text max | failed pages | no-text pages | warnings | differs from poppler |"
     );
     println!("|---|---|---|---|---|---|---|---|---|---|---|---|---|");
+    let redraw = std::env::var("PDF_REDRAW").as_deref() == Ok("1");
     for path in files {
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
         let Ok(bytes) = std::fs::read(&path) else {
@@ -783,6 +785,13 @@ fn corpus() {
                 slowest = (took, n + 1);
             }
             draw.push(took);
+            if redraw && let Ok(Some(first)) = &drawn {
+                let started = Instant::now();
+                let again = pdf_engine::bgra(render(sheet, &cache, fit_bucket(size, 720.), &settings), Theme::Light);
+                let warm = ms(started);
+                assert!(first.as_bytes(0) == again.unwrap().as_bytes(0), "{name} page {}", n + 1);
+                println!("redraw {name} p{} {took:.2} ms -> {warm:.2} ms", n + 1);
+            }
             if !matches!(drawn, Ok(Some(_))) {
                 failed += 1;
             }
@@ -830,4 +839,49 @@ fn corpus() {
             warnings.lock().unwrap()
         );
     }
+}
+
+fn draw_flate_twice() -> (f64, f64) {
+    // zlib-compressed 2000 x 2000 gray samples of value 64, encoded as ASCII hex.
+    let data = format!(
+        "789cedc1010d000000c2a06aef9fca1e0e28{}e0dd0054ad24ee>",
+        "0".repeat(7750)
+    );
+    let image = format!(
+        "<< /Type /XObject /Subtype /Image /Width 2000 /Height 2000 /ColorSpace /DeviceGray \
+        /BitsPerComponent 8 /Filter [/ASCIIHexDecode /FlateDecode] /Length {} >>\nstream\n{data}\nendstream",
+        data.len()
+    );
+    let mut bytes = super::super::pdf::tests::pdf_with_objects(&["500 0 0 500 0 0 cm /Im Do"], "", &[image]);
+    // Replace the unused font dictionary without shifting the cross-reference offsets.
+    let start = bytes.windows(5).position(|w| w == b"/Font").unwrap();
+    let end = start + bytes[start..].windows(8).position(|w| w == b">> >> >>").unwrap() + 5;
+    bytes[start..end].fill(b' ');
+    let resource = b"/XObject << /Im 5 0 R >>";
+    bytes[start..start + resource.len()].copy_from_slice(resource);
+    let pdf = Pdf::new(bytes).unwrap();
+    let cache = RenderCache::new();
+    let draw = || {
+        let started = Instant::now();
+        let pixels = render(&pdf.pages()[0], &cache, bucket(1.), &InterpreterSettings::default());
+        (pixels, ms(started))
+    };
+    let (first, cold) = draw();
+    let (second, warm) = draw();
+    println!("Flate redraw {cold:.2} ms -> {warm:.2} ms");
+    assert_eq!(&first.data_as_u8_slice()[4 * 612 * 400..][..4], &[64, 64, 64, 255]);
+    assert!(first.data_as_u8_slice() == second.data_as_u8_slice());
+    (cold, warm)
+}
+
+#[test]
+fn flate_redraw_preserves_pixels() {
+    draw_flate_twice();
+}
+
+#[test]
+#[ignore = "release timing benchmark"]
+fn flate_redraw_speed() {
+    let (cold, warm) = draw_flate_twice();
+    assert!(cold >= 5. * warm, "cold {cold} ms, warm {warm} ms");
 }

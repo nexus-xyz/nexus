@@ -76,6 +76,9 @@ unwrap_used = "warn"
 # The changes are marked "Nexus" and listed in `vendor/README.md`. Drop these when GPUI has them, or move them to a
 # fork.
 [patch.crates-io]
+# Reuse decoded PDF images within a render cache.
+hayro = { path = "vendor/hayro" }
+hayro-interpret = { path = "vendor/hayro-interpret" }
 gpui = { path = "vendor/gpui" }
 gpui_renderer_wgpu = { path = "vendor/gpui_renderer_wgpu" }
 # Stops the X11 refresh timer while a window has nothing to draw: upstream wakes the main thread every vsync

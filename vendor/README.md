@@ -250,3 +250,19 @@ The D3D11 renderer is its own crate in 0.3.0 (`gpui_renderer_d3d11`), so the Win
 
 To update one of them, copy the new versions from `~/.cargo/registry/src/*/` and apply the changes again.
 Remove this folder when GPUI draws external textures itself, or move the changes to a fork.
+
+## PDF image reuse
+
+The reader uses patched copies of `hayro` and `hayro-interpret` 0.9.0 from crates.io.
+Both copies retain their examples and licenses.
+
+- `hayro/src/image_cache.rs` limits decoded image storage to 128 MiB per render cache.
+  It evicts the least recently used images first.
+- `hayro/src/lib.rs` shares the cache across draws.
+  `hayro/src/image.rs` reuses prepared pixels and applies the current placement and stencil paint.
+- `hayro-interpret/src/types.rs` exposes stencil paint and checks whether the renderer can reuse an image.
+  `hayro-interpret/src/x_object/image.rs` records when an image uses a named color space from page resources.
+- Both `Cargo.toml` files name the author without an email address.
+  The leak gate fails on a personal email address, and the licenses keep the copyright notice.
+
+Remove both patches when upstream provides equivalent caching.
