@@ -86,7 +86,7 @@ it('no new file calls a server past the client without somebody looking at its k
     const text = readFileSync(join(root, name), 'utf8')
     return /(^|[^.\w#])fetch\(/m.test(text) && /['"]POST['"]/.test(text)
   })
-  // gateway.ts adds the key. privateAsk, profile photos and errors/once.ts send their own. board.ts is a server of its own, not Gateway.
+  // gateway.ts adds the key. privateAsk, organization logos, profile photos and errors/once.ts send their own. board.ts is a server of its own, not Gateway.
   // nexus-agent/call.ts takes the function that sends, adds the key itself and is held above.
-  expect(posting.map((name) => relative('.', name)).sort()).toEqual(['shared/gateway.ts', 'shared/rest/board.ts', 'shared/rest/errors/once.ts', 'shared/rest/privateAsk/calls.ts', 'shared/rest/profile/calls.ts'])
+  expect(posting.map((name) => relative('.', name)).sort()).toEqual(['shared/gateway.ts', 'shared/rest/board.ts', 'shared/rest/errors/once.ts', 'shared/rest/org/calls.ts', 'shared/rest/privateAsk/calls.ts', 'shared/rest/profile/calls.ts'])
 })

@@ -1,3 +1,4 @@
+import { Identity } from './Identity'
 import { useQuery } from '@tanstack/react-query'
 import { Copy } from 'lucide-react'
 import { useState } from 'react'
@@ -31,7 +32,7 @@ export function General() {
     <>
       {!change && <Note>Only organization admins can change this.</Note>}
       <Section anchor="identity">
-        <Row label={access.personal ? 'Personal' : access.orgName} hint="Name and logo" open={() => web.open('/settings/general')} away />
+        <Identity />
         {web.site && (
           <Row label="Address" hint={web.url('').replace(/^https:\/\//, '')}>
             <Button size="sm" icon={Copy} onClick={() => void navigator.clipboard.writeText(web.url('')).then(() => notify('Copied'))}>

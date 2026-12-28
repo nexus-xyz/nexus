@@ -1,3 +1,4 @@
+import { newIdempotencyKey } from '../../nexus-kit/idempotency-key'
 import { GatewayError } from '../../gateway'
 import { defineRest } from '../api'
 import { bool, list, num, obj, seg, str, strings } from '../read'
@@ -13,6 +14,31 @@ export function lockOf(settings: unknown, setting: string): { by: string; on?: b
 }
 
 export default defineRest<'org'>({
+  'org.managers': async (_, rest) => {
+    const data = obj(await rest.get('/v1/billing/managers').catch(() => null))
+    return Array.isArray(data.managers) ? list(data.managers).map((one) => str(one.userId)) : null
+  },
+  'org.manager': async ({ user, allow }, rest) => {
+    const path = `/v1/billing/managers/${seg(user)}`
+    if (allow) await rest.put(path)
+    else await rest.delete(path)
+  },
+  'org.identity': async (change, rest) => {
+    let result
+    if ('data' in change) {
+      const path = '/v1/orgs/logo'
+      const body = Uint8Array.from(atob(change.data), (c) => c.charCodeAt(0))
+      if (body.length > 1024 * 1024 || !['image/png', 'image/jpeg', 'image/webp'].includes(change.type)) throw new Error('Choose a PNG, JPEG or WebP up to 1 MB.')
+      const response = await fetch(`${rest.base}${path}`, {
+        method: 'POST', headers: { ...rest.headers('POST', path), 'content-type': change.type, 'idempotency-key': newIdempotencyKey() },
+        body, redirect: 'error', signal: AbortSignal.timeout(30_000),
+      })
+      if (!response.ok) throw new Error('Logo upload is unavailable.')
+      result = obj(await response.json())
+    } else result = obj(await rest.patch('/v1/orgs/profile', change))
+    if (!str(result.name)) throw new Error('Refresh to check the organization.')
+    return { name: str(result.name), logo: str(result.imageUrl) }
+  },
   'org.settings': async (_p, rest) => {
     const a = obj(await rest.shared('/v1/orgs/settings'))
     const expiry = obj(a['artifacts.external.expiry'])

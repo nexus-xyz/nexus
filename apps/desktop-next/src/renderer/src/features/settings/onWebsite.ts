@@ -21,7 +21,6 @@ const ON_WEBSITE: Record<string, readonly OnWebsite[]> = {
   notifications: [{ label: 'Push notifications in this browser', path: '/settings/preferences#web-push' }],
   overview: [{ label: 'Live routes, session costs and setup commands', path: '/overview' }],
   general: [{ label: 'Public page, synced sessions and what members may change', path: '/settings/general' }],
-  members: [{ label: 'Who can manage billing', path: '/settings/members', visible: (access) => access.role === 'owner' && !access.personal }],
   'model-policy': [{ label: 'Bots, meetings and mobile navigation', path: '/settings/model-policy' }],
   models: [{ label: "A model's spend and who can use it", path: '/models' }],
   'skill-library': [{ label: 'Export a skill', path: '/skills' }],

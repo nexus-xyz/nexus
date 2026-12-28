@@ -1,3 +1,4 @@
+import { BillingManagers } from './Identity'
 import { useQuery } from '@tanstack/react-query'
 import { MoreHorizontal } from 'lucide-react'
 import { useState } from 'react'
@@ -92,6 +93,7 @@ export function Members() {
         }}
       </Loaded>
       {manage && members.data && <NotJoined members={new Set(members.data.map((one) => one.email.toLowerCase()))} />}
+      {access.role === 'owner' && members.data && <BillingManagers members={members.data} />}
       {access.can('members.invite') && <PendingInvitations />}
       {access.can('members.invite') && <Domains manage={manage} />}
     </>
