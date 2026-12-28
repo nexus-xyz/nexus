@@ -31,6 +31,10 @@ function save(request: Request, key: string) {
   return view(all, key)
 }
 
+/** Bots and meeting notes, for the organization (`''`) or a team. */
+const botRules = ({ world, query }: Request) => part(world, `botRules:${query.get('team') ?? ''}`, () => ({ enabled: true, trustCap: 'replies', crossOwnerMessaging: false }))
+const meetingRules = ({ world, query }: Request) => part(world, `meetingRules:${query.get('team') ?? ''}`, () => ({ enabled: true, externalGuests: 'allowed', askBeforeExternals: true }))
+
 interface Control {
   id: string
   kind: string
@@ -69,6 +73,10 @@ export default {
   'PUT /v1/policies/agents/:agent': (r) => save(r, r.params.agent!),
   'GET /v1/policies/teams/:slug': (r) => view(rules(r), `team:${r.params.slug}`),
   'PUT /v1/policies/teams/:slug': (r) => save(r, `team:${r.params.slug}`),
+  'GET /v1/policies/bots': botRules,
+  'PUT /v1/policies/bots': (r) => Object.assign(botRules(r), r.body),
+  'GET /v1/policies/meetings': meetingRules,
+  'PUT /v1/policies/meetings': (r) => Object.assign(meetingRules(r), r.body),
   'GET /v1/policies/controls': (r) => ({ controls: controls(r) }),
   'POST /v1/policies/controls': (r) => add(r, ''),
   'DELETE /v1/policies/controls/:id': end,

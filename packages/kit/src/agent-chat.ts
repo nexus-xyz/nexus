@@ -826,7 +826,7 @@ export function isNo(words: string): boolean {
 
 /**
  * The Connect card's one line (A6·e): what Nexus can do with the account, in plain words. The agent sends it as
- * `summary`, from the kit's map (`connectorPurpose`); a hint without one gets the map's line here.
+ * `summary`. A hint without one uses the catalog or the built-in purpose.
  * `assistant`: the Assistant's name, which the person may change; Nexus by default.
  */
 export function connectLine(connect: AgentConnect, assistant = "Nexus"): string {

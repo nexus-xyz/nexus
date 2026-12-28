@@ -68,6 +68,15 @@ function Fields({ settings: s, lock }: { settings: OrgSettings; lock: boolean })
     <>
       {!lock && !access.personal && <><Company /><MemberChoices settings={s} /></>}
       {s.synced && <SyncedSessions synced={s.synced} lock={lock} />}
+      {s.mobileHidden && access.role === 'owner' && !access.personal && (
+        <Section title="Phone app" hint="What members find in its menu." anchor="phone-app">
+          {PLACES.map(([id, label]) => (
+            <Row key={id} label={label}>
+              <Switch label={`Show ${label} in the phone app`} checked={!s.mobileHidden!.includes(id)} onCheckedChange={(on) => ask(`${on ? 'Show' : 'Hide'} “${label}” in the phone app?`, 'hiddenMobilePlaces', on ? s.mobileHidden!.filter((one) => one !== id) : [...s.mobileHidden!, id], 'It applies to everyone in the organization.')} />
+            </Row>
+          ))}
+        </Section>
+      )}
       {s.sharing && (
         <Section title="External sharing" anchor="sharing">
           <Row label="External access" lock={lock}>
@@ -139,6 +148,7 @@ function Fields({ settings: s, lock }: { settings: OrgSettings; lock: boolean })
   )
 }
 
+const PLACES = [['assistant', 'Nexus'], ['artifacts', 'Artifacts'], ['customize', 'Customize']] as const
 const REVIEW = [['full', 'Approve and request changes'], ['request_changes', 'Request changes only'], ['comment', 'Comment only']] as const
 const HELD_BACK = "Search doesn't run right now, because your organization uses zero data retention or a domain list. Nexus doesn't support search with those yet."
 

@@ -177,10 +177,7 @@ pub(super) fn mark(card: &Card, palette: Palette) -> AnyElement {
             .flex_none()
             .text_color(color.unwrap_or(palette.strong))
             .into_any_element(),
-        None => ui::letter_tile(&card.name, palette)
-            .size(px(31.))
-            .text_size(px(15.))
-            .into_any_element(),
+        None => ui::icon_tile(Lucide::Plug, palette).size(px(31.)).into_any_element(),
     }
 }
 

@@ -6777,6 +6777,7 @@ dependencies = [
  "gtk",
  "image",
  "log",
+ "nexus-assistant",
  "nexus-client-core",
  "nexus-desktop-core",
  "nexus-desktop-values",

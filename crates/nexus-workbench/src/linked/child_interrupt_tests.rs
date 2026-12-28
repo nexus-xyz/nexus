@@ -51,6 +51,7 @@ fn turn(phase: TurnPhase) -> Turn {
     Turn {
         id: "turn_before".into(),
         phase,
+        seed_prompt: false,
         started: Instant::now(),
         stopping: false,
         stopped_by_person: false,

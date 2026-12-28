@@ -2742,6 +2742,11 @@ export interface ModulesResponse {
 }
 
 export interface ConnectorSummary {
+  displayName?: string;
+  purpose?: string;
+  category?: string;
+  icon?: { path: string; hex: string } | null;
+  personalDefault?: ConnectorAvailabilityLevel;
   name: string;
   description: string;
   operations: { name: string; summary: string }[];

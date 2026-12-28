@@ -1,7 +1,10 @@
-import { UserRound } from 'lucide-react'
+import { useQuery } from '@tanstack/react-query'
+import { ArrowUpRight, UserRound } from 'lucide-react'
 import { useSignedIn } from '@/models/account'
 import { type OrgChoice, orgName, pickOrg, useOrgs } from '@/models/orgs'
-import { Avatar, Icon, MenuCheckItem, MenuContent } from '@/ui'
+import { call } from '@/services/platform'
+import { Avatar, Icon, MenuCheckItem, MenuContent, MenuItem } from '@/ui'
+import { uiUrlFor, webSite } from '@shared/webUrl'
 
 /** 20 px in the place of an icon, so that the names begin where the other rows' do. The name beside it is what a screen reader says. */
 export function OrgMark({ org }: { org: OrgChoice }) {
@@ -30,6 +33,24 @@ export function OrgMenuContent() {
           {orgName(one)}
         </MenuCheckItem>
       ))}
+      <PublicPage />
     </MenuContent>
+  )
+}
+
+/** Asked when the menu shows it, or the pointer is on the way there: the app's start asks nothing. */
+export const publicPage = { queryKey: ['company-page'], queryFn: () => call('company.page'), retry: false }
+
+/** The organization's page on the website, once it is there for everyone to see. */
+export function PublicPage() {
+  const account = useSignedIn()
+  const mine = useOrgs().data?.find((org) => org.id === account?.org)
+  const page = useQuery({ ...publicPage, enabled: !!mine && !mine.personal })
+  const web = account && webSite(account.ui ?? uiUrlFor(account.gateway))
+  if (!page.data?.shown || mine?.personal || !web || !account.orgSlug) return null
+  return (
+    <MenuItem icon={ArrowUpRight} onSelect={() => void call('app.openExternal', { url: `${web}/${encodeURIComponent(account.orgSlug!)}` })}>
+      View public page
+    </MenuItem>
   )
 }
