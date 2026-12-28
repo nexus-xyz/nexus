@@ -81,3 +81,18 @@ it('keeps the last complete write from two windows', async () => {
   expect(await cache.get(key, 'index', 1)).toEqual(bytes.subarray(2))
   expect(await readdir(join(folder, key))).toEqual(['index-v1.bin'])
 })
+
+it('accepts only bounded page numbers, scale buckets and paper names', async () => {
+  const cache = pdfCache(folder)
+  for (const part of ['page-1-1-light', 'page-123456-123.125-dark', 'page-2-0.5-sepia'] as const) {
+    await cache.put(key, part, 1, bytes)
+    expect(await cache.get(key, part, 1)).toEqual(bytes)
+  }
+  for (const part of ['page-1234567-1-dark', 'page-1-1000-light', 'page-1-1.0001-dark', 'page-1-1x5-light', 'page-1-1-blue', 'page-1-1-dark/..', 'page-1--1-light']) {
+    // @ts-expect-error IPC input can bypass the contract.
+    await cache.put(other, part, 1, bytes)
+    // @ts-expect-error IPC input can bypass the contract.
+    expect(await cache.get(other, part, 1)).toBeNull()
+  }
+  expect(await readdir(folder)).toEqual([key])
+})

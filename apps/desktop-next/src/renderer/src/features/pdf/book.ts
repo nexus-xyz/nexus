@@ -1,5 +1,5 @@
 import * as pdfjs from 'pdfjs-dist'
-import type { EventBus, PDFLinkService, PDFViewer as Viewer } from 'pdfjs-dist/web/pdf_viewer.mjs'
+import type { PDFLinkService, PDFViewer as Viewer } from 'pdfjs-dist/web/pdf_viewer.mjs'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
 import commentIcon from 'pdfjs-dist/web/images/annotation-note.svg?inline'
 import { createStore } from 'zustand'
@@ -17,6 +17,7 @@ import { afterFirstPaint, marksByWindow, marksIdle } from './read/marks'
 import { AROUND, inOrder, type Mark, NO_PAGE, ordered, type Page, runningLines, runsOn, type Span, textAcross } from './read/text'
 import { between, fitted, type Pose, textBlock } from './read/textBlock'
 import { paint, type PageTheme } from './read/theme'
+import { SlowPages } from './read/slowPages'
 import { pageWindow } from './read/window'
 import { cachedIndex, saveIndex } from './cache'
 import { keyOf } from './read/key'
@@ -33,7 +34,9 @@ const parts = import('pdfjs-dist/web/pdf_viewer.mjs')
 /** pdf.js's scale is of a page at 96 pixels an inch; ours is pixels a point. */
 const POINT = 0.75
 /** Pages whose letters are held. Of the others only the words are. */
-const HELD = 40
+const HELD = 6
+/** Notes need folded offsets after eviction. Find restores the original spelling before building snippets. */
+const NO_SNIPPET = new Uint32Array()
 /** How long a followed quote is marked. */
 const FLASH = 2500
 /** To a block of text and back. */
@@ -115,7 +118,6 @@ export class Book {
   readonly host: HTMLDivElement
   private viewer?: Viewer
   private links?: PDFLinkService
-  private bus?: EventBus
   private pdf?: PDFDocumentProxy
   private readonly texts = new Map<number, PageText>()
   private readonly asked = new Map<number, Promise<PageText>>()
@@ -134,7 +136,7 @@ export class Book {
     return (this.keyed ??= keyOf(this.bytes))
   }
 
-  constructor(host: HTMLDivElement, private readonly bytes: Uint8Array, reading: Reading) {
+  constructor(host: HTMLDivElement, private bytes: Uint8Array, reading: Reading) {
     this.host = host
     this.store = createStore<BookState>(() => ({ ...BLANK, spot: reading.spot, page: reading.spot.page, zoom: reading.zoom, layout: reading.mode, theme: reading.theme }))
     this.watch = new ResizeObserver(() => this.fit())
@@ -156,7 +158,7 @@ export class Book {
     this.host.prepend(pages)
     this.pages = pages
     pages.className = 'pdfViewer'
-    const bus = (this.bus = new EventBus())
+    const bus = new EventBus()
     const links = (this.links = new PDFLinkService({ eventBus: bus }))
     // A link inside the document is a jump: there is a way back.
     const go = links.goToDestination.bind(links)
@@ -166,7 +168,7 @@ export class Book {
       else await go(dest)
     }
     // pdf.js puts the name that the file gives a comment's icon after the path: after a #, it asks for nothing.
-    const viewer = (this.viewer = new PDFViewer({ container: this.host, viewer: pages, eventBus: bus, linkService: links, removePageBorders: true, imageResourcesPath: `${commentIcon}#`, annotationMode: pdfjs.AnnotationMode.ENABLE_STORAGE, abortSignal: this.off.signal } as ConstructorParameters<typeof PDFViewer>[0]))
+    const viewer = (this.viewer = new PDFViewer({ container: this.host, viewer: pages, eventBus: bus, linkService: links, enableHWA: true, removePageBorders: true, imageResourcesPath: `${commentIcon}#`, annotationMode: pdfjs.AnnotationMode.ENABLE_STORAGE, abortSignal: this.off.signal } as ConstructorParameters<typeof PDFViewer>[0]))
     links.setViewer(viewer)
 
     // Use the queue's direction for both decisions. It also knows about page turns and document ends.
@@ -214,11 +216,16 @@ export class Book {
     })
     // Letters in three colours for a flat screen's pixels would turn into fringes on other paper. pdf.js asks for its
     // context after this, and gets the first one made.
-    bus.on('pagerender', ({ source: { canvas } }: { source: PageView }) => {
+    const slow = new SlowPages(this.key, this.off.signal, () => this.state)
+    bus.on('pagerender', ({ source }: { source: PageView }) => {
+      const { canvas } = source
       if (this.state.theme !== 'light') canvas?.getContext('2d', { alpha: true })
+      if (canvas && this.view(source.id) === source) slow.start(source)
     })
     // `source`: a page, or the part of one that is drawn sharp at a high zoom.
-    bus.on('pagerendered', ({ source: { canvas }, cssTransform }: { source: PageView; cssTransform?: boolean }) => {
+    bus.on('pagerendered', ({ source, cssTransform, isDetailView, error }: { source: PageView; cssTransform?: boolean; isDetailView?: boolean; error?: unknown }) => {
+      const { canvas } = source
+      if (canvas && !isDetailView) slow.finish(source, canvas, !!cssTransform || !!error)
       if (cssTransform || !canvas) return
       this.allowMarks?.(afterFirstPaint(this.openedAt))
       this.allowMarks = undefined
@@ -266,11 +273,27 @@ export class Book {
   }
 
   close() {
+    if (this.gone) return
     this.gone = true
     this.off.abort()
     this.watch.disconnect()
+    if (this.looking) cancelAnimationFrame(this.looking)
+    clearTimeout(this.flashing)
+    this.viewer?.setDocument(null)
+    this.links?.setDocument(null)
+    this.viewer?.cleanup()
     this.file?.close()
     this.pages?.remove()
+    this.trim = undefined
+    this.viewer = undefined
+    this.links = undefined
+    this.pdf = undefined
+    this.file = undefined
+    this.pages = undefined
+    this.keyed = undefined
+    this.bytes = new Uint8Array()
+    this.waiting.clear()
+    this.asked.clear()
     this.texts.clear()
     this.index.length = 0
   }
@@ -416,6 +439,7 @@ export class Book {
     let to = back?.from
     if (!to) {
       const { glyphs } = await this.text(here.page).catch(() => ({ glyphs: [] }))
+      if (this.gone) return
       to = fitted(here, textBlock(glyphs, ...here.at), [this.host.clientWidth, this.host.clientHeight])
     }
     // The way back starts from what of its page is in view now.
@@ -530,20 +554,42 @@ export class Book {
     const text = pageText(await page.getTextContent({ includeMarkedContent: true, disableNormalization: true }), page.getViewport({ scale: 1 }), measure)
     if (this.gone) return text
     this.texts.set(number, text)
-    this.index[number - 1] ??= indexPage(text.glyphs)
+    const index = this.index[number - 1]
+    if (!index || index.textStarts === NO_SNIPPET) this.index[number - 1] = indexPage(text.glyphs)
     for (const old of this.texts.keys()) {
       if (this.texts.size <= HELD) break
-      if (!this.state.frames.some((frame) => frame.page === old)) this.texts.delete(old)
+      if (this.state.frames.some((frame) => frame.page === old)) continue
+      this.texts.delete(old)
+      this.trimIndex(old - 1)
     }
     this.set({ read: this.state.read + 1 })
     return text
   }
   held = (page: number) => this.texts.get(page)
 
+  private indexing = false
+  private trimIndex(at: number) {
+    if (this.indexing || this.state.finding || this.wanted || this.texts.has(at + 1)) return
+    const page = this.index[at]
+    if (!page || page.textStarts === NO_SNIPPET) return
+    this.index[at] = { ...page, text: '', textStarts: NO_SNIPPET }
+    this.reading = undefined
+  }
+
   /** Reads every page's words, from the one in view round to it, one at a time: a page to draw never waits for more. */
   readAll(each?: () => void): Promise<void> {
     if (each) this.waiting.add(each)
-    return (this.reading ??= this.opened.then(() => this.readEach()))
+    return (this.reading ??= this.opened.then(async () => {
+      this.indexing = true
+      try {
+        await this.readEach()
+      } catch (error) {
+        if (!this.gone) throw error
+      } finally {
+        this.indexing = false
+        this.index.forEach((_, at) => this.trimIndex(at))
+      }
+    }))
   }
   /** Once the file's pages can be asked for. Never, for one that does not open. */
   private tellOpen!: () => void
@@ -554,6 +600,7 @@ export class Book {
     if (!this.pdf) return
     const pages = this.pdf.numPages
     const key = await this.key
+    if (this.gone) return
     const cached = await cachedIndex(key)
     if (this.gone) return
     if (cached?.length === pages && cached.every(Boolean)) {
@@ -575,10 +622,11 @@ export class Book {
     let found: number[] = []
     for (let n = 0; n < pages && !this.gone; n++) {
       const at = (from + n) % pages
-      if (!this.index[at]) {
+      if (!this.index[at] || this.index[at].textStarts === NO_SNIPPET) {
         const page = await this.pdf.getPage(at + 1)
         const text = pageText(await page.getTextContent({ includeMarkedContent: true, disableNormalization: true }), page.getViewport({ scale: 1 }), measure).glyphs
-        this.index[at] ??= indexPage(text)
+        if (this.gone) return
+        this.index[at] = indexPage(text)
       }
       found.push(at)
       if (performance.now() - since < 60 && n < pages - 1) continue
@@ -615,7 +663,7 @@ export class Book {
     let room = MOST + 1
     const found = [...pages].sort((a, b) => a - b).flatMap((page) => {
       const index = this.index[page]
-      if (!index || matches.searched[page]) return []
+      if (!index || index.textStarts === NO_SNIPPET || matches.searched[page]) return []
       const hits = findOn(page, index, this.wanted!, room)
       room -= hits.length
       return [{ page, hits }]
@@ -680,6 +728,7 @@ export class Book {
     this.asksCursor = true
     this.typing = undefined
     this.set({ finding: false, matches: undefined })
+    this.index.forEach((_, at) => this.trimIndex(at))
   }
   get countWords() {
     const { matches, noText } = this.state
