@@ -61,8 +61,14 @@ export default {
     if (typeof b.dryRun !== 'boolean') throw new Refused(400, 'invalid_request', 'dryRun is required.')
     const billing = part(world, 'billing', make)
     const up = b.plan === 'teams_max_v4'
-    if (!b.dryRun) Object.assign(billing.plan!, up ? { plan: b.plan, interval: b.interval } : { pendingChange: { plan: b.plan, seats: b.seats, at: '2027-01-01T00:00:00Z' } })
+    if (!b.dryRun) Object.assign(billing.plan!, up ? { plan: b.plan, interval: b.interval } : { pendingChange: { plan: b.plan, interval: b.interval, seats: b.seats, at: '2027-01-01T00:00:00Z' } })
     return up ? { when: 'now', amountDueUsd: '412.50' } : { when: 'period_end', at: '2027-01-01T00:00:00Z' }
+  },
+  'DELETE /v1/billing/plan/change': ({ world }) => {
+    const plan = part(world, 'billing', make).plan
+    if (!plan || (!plan.cancelAtPeriodEnd && !plan.pendingChange)) throw new Refused(409, 'no_pending_change', 'No change is scheduled.')
+    Object.assign(plan, { cancelAtPeriodEnd: false, pendingChange: null })
+    return { plan }
   },
   'POST /v1/billing/seats': ({ world, body }) => {
     const { seats: n, dryRun } = body as { seats: number; dryRun: boolean }
