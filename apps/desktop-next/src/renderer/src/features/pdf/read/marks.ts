@@ -94,7 +94,7 @@ const IDLE_TIMEOUT_MS = 5_000
 const OPEN_DELAY_MS = 2_000
 const PAINT_DELAY_MS = 1_000
 
-function idle() {
+export function marksIdle() {
   return new Promise<void>((done) => {
     if (typeof requestIdleCallback === 'function') requestIdleCallback(() => done(), { timeout: IDLE_TIMEOUT_MS })
     else setTimeout(done, 0)
@@ -114,7 +114,7 @@ export async function* marksByWindow(pdf: PDFDocumentProxy, stop: () => boolean,
   yield await marksIn(pdf, stop, { from, to })
   for (const range of [{ from: 1, to: from - 1 }, { from: to + 1, to: pdf.numPages }]) {
     if (range.from > range.to || stop()) continue
-    await idle()
+    await marksIdle()
     yield await marksIn(pdf, stop, range)
   }
 }
@@ -133,7 +133,7 @@ export async function marksIn(pdf: PDFDocumentProxy, stop = () => false, { from 
       if (mark && !found.has(mark.id)) found.set(mark.id, mark)
     }
     if (n < to && !stop() && performance.now() - start >= budgetMs) {
-      await idle()
+      await marksIdle()
       start = performance.now()
     }
   }
