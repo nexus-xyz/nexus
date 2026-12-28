@@ -2505,6 +2505,70 @@ fn one_page_footprint_stays_flat_over_a_hundred_turns_of_a_real_book(cx: &mut Te
     assert!(grown < 150., "grew {grown:.0} MB over a hundred turns");
 }
 
+/// What the reader holds in page images, and the process's footprint, while the whole of a real book scrolls past at
+/// Fit width in a 640 by 800 pane, half a view at a time.
+/// `PDF_SAMPLE=book.pdf cargo test --release -p nexus-desktop-side -- whole_book_scroll_memory --ignored --nocapture`.
+#[cfg(target_os = "macos")]
+#[gpui_kit::test]
+#[ignore]
+fn whole_book_scroll_memory(cx: &mut TestAppContext) {
+    use gpui_kit::{Bounds, point, px, size};
+    let Ok(book) = std::env::var("PDF_SAMPLE") else {
+        return;
+    };
+    init(cx);
+    let book = std::path::PathBuf::from(book);
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let saved = FileViewState {
+        path: book.file_name().unwrap().to_str().unwrap().into(),
+        ..Default::default()
+    };
+    let before = footprint_mb();
+    let started = std::time::Instant::now();
+    let view = open_laid_out(&host, book.parent().unwrap(), saved, cx);
+    let laid_out = started.elapsed().as_secs_f64() * 1000.;
+    view.update(cx, |view, _| {
+        let canvas = pdf_of(view).canvas.as_mut().unwrap();
+        canvas
+            .view
+            .set(Some(Bounds::new(point(px(0.), px(0.)), size(px(640.), px(800.)))));
+    });
+    drawn_under(&view, &[&view], usize::MAX, cx);
+    let first = started.elapsed().as_secs_f64() * 1000.;
+    let opened = footprint_mb();
+    let (height, ratio) = view.update_in(cx, |view, window, _| {
+        let height = pdf_of(view).canvas.as_ref().unwrap().layout.as_ref().unwrap().height;
+        (height, window.scale_factor())
+    });
+    println!(
+        "{}: laid out {laid_out:.0} ms, first view drawn {first:.0} ms, screen scale {ratio}; footprint {before:.0} MB before, \
+         {opened:.0} MB once the first view drew",
+        book.display()
+    );
+    let (mut y, mut steps, mut held_max, mut held_sum, mut foot_max) = (0., 0, 0usize, 0usize, opened);
+    let scrolling = std::time::Instant::now();
+    while y < height {
+        scroll(&view, y, cx);
+        drawn_under(&view, &[&view], usize::MAX, cx);
+        let held = held_bytes(&[&view], cx);
+        held_max = held_max.max(held);
+        held_sum += held;
+        steps += 1;
+        if steps % 20 == 0 {
+            foot_max = foot_max.max(footprint_mb());
+        }
+        y += 400.;
+    }
+    println!(
+        "scrolled {height:.0} pt in {steps} steps ({:.0} ms): page images held max {:.1} MB, mean {:.1} MB; footprint max \
+         {foot_max:.0} MB, at the end {:.0} MB",
+        scrolling.elapsed().as_secs_f64() * 1000.,
+        held_max as f64 / 1e6,
+        held_sum as f64 / steps.max(1) as f64 / 1e6,
+        footprint_mb()
+    );
+}
+
 /// Every page image the PDFs in `views` hold together, each once, in bytes: counted from their own state, apart from
 /// the cap's account.
 fn held_bytes(views: &[&gpui_kit::Entity<FileView>], cx: &mut gpui_kit::VisualTestContext) -> usize {
