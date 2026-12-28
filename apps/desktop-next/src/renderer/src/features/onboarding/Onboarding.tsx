@@ -1,8 +1,9 @@
 import { type ReactNode, useEffect, useState } from 'react'
 import { isConnected } from '@/features/plans'
-import { Corner, useJoined } from '@/features/stage'
+import { Corner, useJoined, useView } from '@/features/stage'
 import { useSignedIn, useStanding } from '@/models/account'
 import { lookAtAgents } from '@/models/agents'
+import { usePlansView } from '@/models/cloudPlans'
 import { usePlans } from '@/models/plans'
 import { orgName, pickOrg, useOrgs, useStayPinned } from '@/models/orgs'
 import { setSetupLeft, useSettings } from '@/models/settings'
@@ -15,8 +16,21 @@ import { at, owed, type Step } from './steps'
 import { useGithub } from './useGithub'
 
 /** The first run after the first card. "Set up Nexus" in the person's menu opens it again. */
-export function Onboarding({ step: saved }: { step: Step }) {
+export function Onboarding({ step }: { step: Step | 'deciding' }) {
+  return step === 'deciding' ? <Deciding /> : <Steps step={step} />
+}
+
+/** The place alone, for a moment. The first card comes into it, or the app opens. */
+function Deciding() {
+  useView(1, true)
+  useJoined([])
+  return null
+}
+
+function Steps({ step: saved }: { step: Step }) {
   useStanding()
+  // Which plans connect in a browser comes from the server.
+  usePlansView()
   const steps = stepsNow()
   const step = at(steps, saved)
   const Body = BODIES[step]

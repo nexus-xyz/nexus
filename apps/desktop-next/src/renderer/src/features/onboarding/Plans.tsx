@@ -6,9 +6,10 @@ import { useOffline } from '@/features/safety'
 import { signOut, useSignedIn } from '@/models/account'
 import { useConnection } from '@/models/connection'
 import { plain } from '@/models/desktop'
-import { useOwnCloud } from '@/models/cloudPlans'
+import { useKept, useOwnCloud } from '@/models/cloudPlans'
 import { type PlanMaker, usePlans } from '@/models/plans'
-import { call } from '@/services/platform'
+import { call, platform } from '@/services/platform'
+import { keepsLogins } from '@shared/planLogins'
 import { toPlans, without } from './plansStep'
 import { on, settled, StepFrame } from './StepFrame'
 
@@ -30,7 +31,10 @@ export function Plans() {
   const [had, setHad] = useState<readonly string[]>()
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string>()
-  const makers = plans && inOrder(plans)
+  // In a browser there is no computer to sign in on: only what the server keeps for cloud sessions.
+  const computer = platform().has.localEngine
+  const offers = useKept((s) => s.view?.offers)
+  const makers = plans && inOrder(plans).filter(({ agent }) => computer || keepsLogins(offers?.[agent]))
   const connects = useConnecting(makers)
   const allowed = access.data?.plansAllowed !== false
 
@@ -82,7 +86,7 @@ export function Plans() {
         </>
       }
     >
-      {signedIn && !ownCloud && makers?.every(({ onlyHere }) => !onlyHere) ? 'Use the plans you already pay for, here and in the cloud.' : 'Use the plans you already pay for, on this computer.'}
+      {!computer ? 'Use the plans you already pay for in your cloud sessions.' : signedIn && !ownCloud && makers?.every(({ onlyHere }) => !onlyHere) ? 'Use the plans you already pay for, here and in the cloud.' : 'Use the plans you already pay for, on this computer.'}
     </StepFrame>
   )
 }
