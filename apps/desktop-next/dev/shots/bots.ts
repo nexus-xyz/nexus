@@ -102,6 +102,15 @@ export default {
       await on.getByRole('dialog', { name: 'Edit Triage' }).getByLabel('Instructions').fill('Sort new issues twice a day, and label each one.')
     },
   },
+  'edit-phone': {
+    world,
+    path: page('bot_triage', 'overview'),
+    size: [390, 844],
+    run: async (on) => {
+      await on.getByRole('button', { name: 'Edit', exact: true }).click()
+      await on.getByRole('dialog', { name: 'Edit Triage' }).getByRole('combobox', { name: 'Visibility' }).scrollIntoViewIfNeeded()
+    },
+  },
   // A step up in what it may send asks first.
   'edit-trust': {
     world,
@@ -147,6 +156,18 @@ export default {
       await on.getByRole('button', { name: /^Billed to/ }).click()
       await on.getByRole('radio', { name: /^Claude plan/ }).click()
       await on.getByRole('radio', { name: /^Claude plan/, checked: true }).waitFor()
+    },
+  },
+  // Nobody picked who pays: the plan does, as it does for a session, and the dialog has no billing choice.
+  'plan-first': {
+    world: 'bots-plan',
+    path: page('bot_shepherd'),
+    run: async (on) => {
+      await withPlan(on)
+      await newBot(on)
+      assert.equal(await on.getByRole('dialog').getByRole('button', { name: /^Billed to/ }).count(), 0, 'the dialog asks who pays')
+      await named(on)
+      await on.getByRole('button', { name: 'Billed to: Claude plan' }).waitFor()
     },
   },
   'plan-runs': {
