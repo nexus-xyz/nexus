@@ -236,16 +236,16 @@ export function resumes(glyphs: readonly Glyph[], running: readonly Span[] = [])
 /** The text ends on a word that a hyphen broke. */
 export const broken = (text: string) => HYPHEN.test(text) && isLetter([...text.slice(-3)].at(-2))
 
-function textWithout(glyphs: readonly Glyph[], [first, last]: Span, dropped: readonly Span[]): string {
-  const parts: string[] = []
+function without([first, last]: Span, dropped: readonly Span[]): Span[] {
+  const parts: Span[] = []
   let start = first
   for (const [from, to] of dropped) {
     if (to < start || from > last) continue
-    if (from > start) parts.push(textBetween(glyphs, start, from - 1))
+    if (from > start) parts.push([start, from - 1])
     start = to + 1
   }
-  if (start <= last) parts.push(textBetween(glyphs, start, last))
-  return parts.filter(Boolean).join(' ')
+  if (start <= last) parts.push([start, last])
+  return parts
 }
 
 /** The ends of a selection in reading order: by page, and on one page by its blocks' order when it has blocks. */
@@ -258,11 +258,13 @@ export function ordered(a: Mark, b: Mark, page: (page: number) => Page): [Mark, 
 
 /** What a selection from `from` to `to` (in order) covers on page `at`: its glyphs' spans in reading order. Through the
  * blocks when the page has them (notes and captions that hold neither end left out), else all between the two ends. */
-export function runsOn(from: Mark, to: Mark, at: number, { glyphs, blocks }: Page): Span[] {
+export function runsOn(from: Mark, to: Mark, at: number, { glyphs, blocks }: Page, running: readonly Span[] = []): Span[] {
   if (at < from.page || at > to.page) return []
-  if (blocks && !blocks.empty) return blocks.runs(at === from.page ? from.glyph : undefined, at === to.page ? to.glyph : undefined, glyphs.length)
+  if (blocks && !blocks.empty) return blocks.runs(at === from.page ? from.glyph : undefined, at === to.page ? to.glyph : undefined, glyphs.length, running)
   const span = spanOn(from, to, at, glyphs.length)
-  return span ? [span] : []
+  if (!span) return []
+  const holds = (mark: Mark, [first, last]: Span) => from.page === to.page && mark.glyph >= first && mark.glyph <= last
+  return without(span, running.filter((line) => !holds(from, line) && !holds(to, line)))
 }
 
 /** The selection's text in reading order. Pages join with a space; a word broken between them joins whole. */
@@ -271,26 +273,27 @@ export function textAcross(a: Mark, b: Mark, page: (page: number) => Page): stri
   let out = ''
   /** Where in `out` a broken word's hyphen is, while the pages after it have nothing to go on at. */
   let open: number | undefined
-  const read = (glyphs: readonly Glyph[], runs: readonly Span[], dropped: readonly Span[]) =>
+  const read = (glyphs: readonly Glyph[], runs: readonly Span[], dropped: readonly Span[] = []) =>
     runs
-      .map((run) => textWithout(glyphs, run, dropped))
+      .flatMap((run) => without(run, dropped))
+      .map((run) => textBetween(glyphs, ...run))
       .filter(Boolean)
       .join(' ')
   for (let at = from.page; at <= to.page; at++) {
     const leaf = page(at)
     const { glyphs } = leaf
-    const runs = runsOn(from, to, at, leaf)
+    const running = runningLines(at, page)
+    const runs = runsOn(from, to, at, leaf, running)
     if (!runs.length) continue
-    const dropped = from.page === to.page ? [] : runningLines(at, page)
     const hyphen = open ?? (broken(out) ? out.length - 1 : undefined)
     open = undefined
-    const resume = hyphen === undefined ? undefined : resumes(glyphs, dropped)
+    const resume = hyphen === undefined ? undefined : resumes(glyphs, running)
     if (hyphen !== undefined && resume?.kind === 'word' && runs.some(([first, last]) => resume.span[0] >= first && resume.span[1] <= last)) {
-      const rest = read(glyphs, runs, [...dropped, resume.span].sort((x, y) => x[0] - y[0]))
+      const rest = read(glyphs, runs, [resume.span])
       out = out.slice(0, hyphen) + textBetween(glyphs, ...resume.span) + out.slice(hyphen + 1) + (rest && ` ${rest}`)
       continue
     }
-    const text = read(glyphs, runs, dropped)
+    const text = read(glyphs, runs)
     if (!text) {
       open = hyphen
       continue

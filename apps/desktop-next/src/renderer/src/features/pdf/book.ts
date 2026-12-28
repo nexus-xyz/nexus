@@ -14,7 +14,7 @@ import { inferLabels } from './read/labelsInfer'
 import { type Entry, type Item, readOutline, type Spot } from './read/outline'
 import { fold, glyphsIn, indexPage, type PageIndex } from './read/pageIndex'
 import { marksIn, type OtherMark } from './read/marks'
-import { AROUND, inOrder, type Mark, NO_PAGE, ordered, type Page, type Span, textAcross } from './read/text'
+import { AROUND, inOrder, type Mark, NO_PAGE, ordered, type Page, runningLines, runsOn, type Span, textAcross } from './read/text'
 import { between, fitted, type Pose, textBlock } from './read/textBlock'
 import { paint, type PageTheme } from './read/theme'
 import { measure, openPdf } from './file'
@@ -669,6 +669,12 @@ export class Book {
     const b = this.dragEnd(a, dom)
     const [from, to] = ordered(a, b, this.pageOf)
     const empty = now.isCollapsed || (from.page === to.page && from.glyph === to.glyph)
+    // Compare the edge lines while dragging, even when only one page is visible.
+    if (!empty && this.state.selection?.b.page !== b.page) {
+      for (let n = Math.max(0, b.page - AROUND); n <= Math.min(this.state.pages - 1, b.page + AROUND); n++) {
+        if (!this.texts.has(n + 1)) void this.text(n + 1).catch(() => {})
+      }
+    }
     this.set({ selection: empty ? undefined : { a, b } })
   }
   private pointer?: { x: number; y: number }
@@ -693,6 +699,19 @@ export class Book {
   pageOf = (page: number): Page => {
     const text = this.texts.get(page + 1)
     return text ? { glyphs: text.glyphs, height: text.height, blocks: this.blocksOf(text) } : NO_PAGE
+  }
+  private readonly heads = new WeakMap<PageText, { read: number; spans: Span[] }>()
+  /** Reuse the matches as the pointer moves, until another page arrives. */
+  selectionRuns(from: Mark, to: Mark, at: number): Span[] {
+    const text = this.texts.get(at + 1)
+    if (!text || at < from.page || at > to.page) return []
+    const { read } = this.state
+    let heads = this.heads.get(text)
+    if (heads?.read !== read) {
+      heads = { read, spans: runningLines(at, this.pageOf) }
+      this.heads.set(text, heads)
+    }
+    return runsOn(from, to, at, this.pageOf(at), heads.spans)
   }
   /** The letter that a place of the text layer is before. */
   private markOf(node: Node, offset: number): Mark | undefined {
@@ -726,9 +745,8 @@ export class Book {
   /** Its words, or a promise of them while a page is still to be read. Never a part of them. */
   words(selection: Selection): string | Promise<string> {
     const [from, to] = Book.ends(selection, this.pageOf)
-    const over = from.page !== to.page
-    const first = Math.max(from.page - (over ? AROUND : 0), 0)
-    const last = Math.min(to.page + (over ? AROUND : 0), this.state.pages - 1)
+    const first = Math.max(from.page - AROUND, 0)
+    const last = Math.min(to.page + AROUND, this.state.pages - 1)
     const numbers = Array.from({ length: last - first + 1 }, (_, n) => first + n)
     const read = (texts: Map<number, PageText>) =>
       textAcross(from, to, (page) => {
@@ -738,7 +756,14 @@ export class Book {
     const held = new Map(numbers.flatMap((page) => (this.texts.has(page + 1) ? [[page, this.texts.get(page + 1)!] as const] : [])))
     if (held.size === numbers.length) return read(held)
     return (async () => {
-      for (const page of numbers) if (!held.has(page)) held.set(page, await this.text(page + 1))
+      for (const page of numbers) {
+        if (held.has(page)) continue
+        try {
+          held.set(page, await this.text(page + 1))
+        } catch (error) {
+          if (page >= from.page && page <= to.page) throw error
+        }
+      }
       return read(held)
     })()
   }
