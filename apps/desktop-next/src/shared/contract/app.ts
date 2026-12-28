@@ -13,6 +13,12 @@ import type { WebApi, WebEvents } from './web'
 
 export type Theme = 'system' | 'light' | 'dark'
 
+export interface PdfCacheEntry {
+  key: string
+  part: 'index' | 'marks' | 'words'
+  version: number
+}
+
 export interface AppInfo {
   version: string
   packaged: boolean
@@ -100,6 +106,9 @@ export interface AppApi extends DesktopApi, ContactsApi, MicrophoneApi, WebApi {
   'app.draftFile.keep': { params: { scope: string; id: string; data: ArrayBuffer }; result: boolean }
   'app.draftFile.read': { params: { scope: string; id: string }; result: ArrayBuffer | null }
   'app.draftFile.drop': { params: { scope: string; id: string }; result: void }
+  /** Recomputable data for one PDF, keyed by its bytes and the reader's format version. */
+  'app.pdf.cacheGet': { params: PdfCacheEntry; result: Uint8Array | null }
+  'app.pdf.cachePut': { params: PdfCacheEntry & { bytes: Uint8Array }; result: void }
   /** Where a PDF was read, as today's app keeps it too (`pdf-reading.json`). `file`: its path on this computer. Unchecked: the file can hold anything. */
   'app.pdf.reading': { params: { file: string }; result: unknown }
   'app.pdf.keepReading': { params: { file: string; reading: object }; result: void }
