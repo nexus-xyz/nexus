@@ -241,8 +241,8 @@ function Groups({ report, what, open }: { report: Report; what: string; open?(ke
             const go = open?.(g.key)
             const name = g.direct ? `${g.label} itself` : g.label
             return go && !g.direct ? (
-              <Button size="sm" variant="ghost" className="-ml-2.5" aria-label={`${what === 'Team' && g.key !== 'unassigned' ? 'People' : 'Calls'} of ${g.label}`} onClick={go}>
-                {name}
+              <Button size="sm" variant="ghost" className="-ml-2.5 max-w-[calc(100%+0.625rem)] min-w-0" title={name} aria-label={`${what === 'Team' && g.key !== 'unassigned' ? 'People' : 'Calls'} of ${g.label}`} onClick={go}>
+                <span className="fade-end min-w-0">{name}</span>
               </Button>
             ) : (
               name
