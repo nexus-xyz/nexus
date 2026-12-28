@@ -54,6 +54,65 @@ body,
   }
 }
 
+/* A row of tabs that scrolls sideways: the side with more fades out, and only while there is more there. */
+@property --fade-left {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+@property --fade-right {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+@supports (animation-timeline: scroll(self inline)) {
+  .scroll-edges-x {
+    --fade-left: 0px;
+    --fade-right: 0px;
+    mask-image: linear-gradient(to right, transparent 0, #000 var(--fade-left), #000 calc(100% - var(--fade-right)), transparent 100%);
+    animation-name: fade-left, fade-right;
+    animation-timeline: scroll(self inline);
+  }
+  /* The focus ring is above the fade: the first and last tab never fade on their own side. */
+  .scroll-edges-x:has(> [role="tab"]:first-of-type:focus-visible) {
+    --fade-left: 0px;
+    animation-name: fade-right;
+  }
+  .scroll-edges-x:has(> [role="tab"]:last-of-type:focus-visible) {
+    --fade-right: 0px;
+    animation-name: fade-left;
+  }
+  /* A row that fits has no fade, even after it stops overflowing. */
+  .scroll-edges-x[data-fits],
+  .scroll-edges-x[data-fits]:has(> [role="tab"]:focus-visible) {
+    --fade-left: 0px;
+    --fade-right: 0px;
+    mask-image: none;
+    animation-name: none;
+  }
+}
+.scroll-edges-x > [role="tab"]:focus-visible {
+  outline-offset: 0;
+}
+@keyframes fade-left {
+  0% {
+    --fade-left: 0px;
+  }
+  0.01%,
+  100% {
+    --fade-left: 24px;
+  }
+}
+@keyframes fade-right {
+  0%,
+  99.99% {
+    --fade-right: 24px;
+  }
+  100% {
+    --fade-right: 0px;
+  }
+}
+
 /* The running verb shimmers, muted to strong. */
 .shimmer {
   background: linear-gradient(

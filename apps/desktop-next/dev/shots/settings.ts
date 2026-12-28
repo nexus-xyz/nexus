@@ -19,6 +19,17 @@ async function unanswered(page: Page) {
 }
 
 const orgPill = (page: Page) => page.getByRole('radiogroup', { name: 'Whose settings' })
+/** The tab bar of Usage and billing fades only the side with more. */
+const fades = (page: Page, left: string, right: string) =>
+  page.waitForFunction(
+    ([left, right]) => {
+      const list = Array.from(document.querySelectorAll<HTMLElement>('[role=tablist]')).find((one) => one.textContent?.includes('Usage'))
+      if (!list) return false
+      const look = getComputedStyle(list)
+      return look.getPropertyValue('--fade-left') === left && look.getPropertyValue('--fade-right') === right
+    },
+    [left, right],
+  )
 const orgs = (world: string, section: string, open: boolean, extra: object = {}) => ({
   world,
   path: `/settings?section=${section}`,
@@ -736,6 +747,13 @@ export default {
   },
   'model-providers': at('model-providers', 'Claude Opus 5.6'),
   usage: at('usage', 'Spend breakdown'),
+  'usage-tabs': {
+    ...at('usage', 'Spend breakdown', { size: [760, 700] }),
+    run: async (page) => {
+      await page.getByText('Spend breakdown').first().waitFor()
+      await fades(page, '0px', '24px')
+    },
+  },
   'usage-calls': at('usage-calls', 'Older'),
   'usage-phone': { ...at('usage', 'Spend breakdown'), size: [390, 780] },
   'usage-calls-phone': { ...at('usage-calls', 'Older'), size: [390, 780] },
@@ -837,6 +855,13 @@ export default {
     },
   },
   billing: at('billing', 'Receipts'),
+  'billing-tabs': {
+    ...at('billing', 'Receipts', { size: [760, 700] }),
+    run: async (page) => {
+      await page.getByText('Receipts').first().waitFor()
+      await fades(page, '24px', '0px')
+    },
+  },
   'purchase-unanswered': { path: '/settings?section=billing', run: unanswered, refused: '504' },
   'purchase-unanswered-phone': { path: '/settings?section=billing', size: [390, 844], run: unanswered, refused: '504' },
   /** After a day Gateway may have forgotten the key: only the receipts can say what came of it. */
