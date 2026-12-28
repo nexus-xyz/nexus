@@ -61,7 +61,7 @@ const tools = (name: string, then: (page: Page, panel: Locator) => Promise<unkno
 export default {
   // Gateway fails every read: each page says it once.
   ...Object.fromEntries(
-    ['usage', 'model-policy', 'cloud-machines', 'agents', 'connections', 'notifications'].map((section) => [
+    ['usage', 'model-policy', 'cloud-machines', 'connections', 'notifications'].map((section) => [
       `down-${section}`,
       {
         world: 'down',
@@ -76,6 +76,17 @@ export default {
       },
     ]),
   ),
+  // The plans are this computer's: the page reads nothing of Gateway that could fail, so they stand as they are.
+  'down-agents': {
+    world: 'down',
+    refused: '503',
+    path: '/settings?section=agents',
+    run: async (page: Page) => {
+      await page.getByRole('button', { name: 'Connect Claude' }).waitFor()
+      await page.getByRole('button', { name: 'Connect ChatGPT' }).waitFor()
+      if (await page.locator('[role="status"][aria-label^="Loading"]').count()) throw new Error('Something still loads')
+    },
+  },
   // Names as long as they get, in a small window: nothing runs off the side or over another line.
   ...Object.fromEntries(
     ['members', 'models'].map((section) => [
@@ -277,13 +288,6 @@ export default {
   'plan-code': plans({ approving: [{ id: 'cloud:0', agent: 'codex', account: '', state: 'waiting', link: 'https://auth.openai.com/codex/device', code: 'NEXS-0420', codeEndsAt: new Date(Date.now() + 9 * 60_000).toISOString() }], offers: { codex: 'off' } }, 'NEXS-0420'),
   'plan-failed': connecting({ why: 'Claude did not answer.' }, 'Try again'),
   'plan-by-copy': connecting({ byCopy: true, why: "Nexus can't open the Claude approval on this computer. Run this in a terminal and copy the token it prints." }, 'I copied the token'),
-  agent: {
-    path: '/settings?section=agents',
-    run: async (page) => {
-      await page.getByRole('button', { name: 'Claude Code', exact: true }).click()
-      await page.getByRole('radio', { name: /^Nexus/ }).waitFor()
-    },
-  },
   projects: at('projects', 'website'),
   worktrees: {
     world: 'worktrees',
@@ -706,7 +710,7 @@ export default {
   'usage-used-up': {
     world: 'used-up',
     path: '/settings?section=usage',
-    run: (page) => page.getByText('Used up. New calls are blocked until Jan 1, 2027', { exact: false }).waitFor(),
+    run: (page) => page.getByText('Used up. New calls are blocked until Jan 1, unless', { exact: false }).waitFor(),
   },
   'policy-member': { ...at('model-policy', 'You can read it and test it.'), world: 'member' },
   'connections-member': { world: 'member', path: '/settings?section=connections', run: (page) => page.getByRole('button', { name: 'Ask an admin' }).first().waitFor() },
@@ -928,9 +932,8 @@ export default {
       const scope = (name: string) => page.getByRole('radiogroup', { name: 'Whose settings' }).getByRole('radio', { name }).click()
       if (await nav.locator('[aria-expanded]').count()) throw new Error('A row unfolds')
       await nav.getByRole('button', { name: 'Skills', exact: true }).click()
-      const [opened] = await Promise.all([page.waitForEvent('popup'), page.getByRole('button', { name: 'Installed' }).click()])
-      if (!opened.url().includes('/settings/installed')) throw new Error(`Opened ${opened.url()}`)
-      await opened.close()
+      await page.getByRole('button', { name: 'Installed' }).click()
+      await page.getByText('Nothing installed yet').waitFor()
       await nav.getByRole('button', { name: 'Advanced' }).click()
       await page.getByRole('button', { name: 'Hooks', exact: true }).click()
       await page.getByText('say Done').waitFor()
