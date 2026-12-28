@@ -245,6 +245,7 @@ def main():
     say("the home folder", "is another one now" if changed else "did not change")
     if not check(wait_for("the host", GRACE, App), "the host answers"):
         return 1
+    session.machine_has()
     shared = in_memory()
     check(not shared, f"no folder in memory is left that the script and others share ({shared})")
     listener = socket.create_server(("127.0.0.1", PORT))

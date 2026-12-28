@@ -7,12 +7,14 @@
   Anything else is not found, as for a machine whose Gateway has that part off.
 - Port 47801: GitHub over https, reached as a proxy (`http.proxy`), so git and the host's credential helper see the real
   name `github.com` and no request can leave the machine. It serves FOLDER/repo.git to who brings the credential and
-  answers 401 to anyone else.
+  answers 401 to anyone else. The public repositories that FOLDER/public names, one `owner/name` a line, are fetched from
+  the real GitHub, without the made-up credential. Nothing can be pushed there.
 
 FOLDER/credential is the made-up credential, made here. FOLDER/standin.log has one line per request: never its body.
 """
 
 import base64
+import http.client
 import json
 import os
 import re
@@ -159,6 +161,17 @@ class Gateway(Handler):
         self.reply(200, body, [("content-type", "text/event-stream")])
 
 
+def public(path, query):
+    """Whether this asks to read a repository that FOLDER/public names."""
+    try:
+        with open(at("public")) as file:
+            names = file.read().split()
+    except OSError:
+        return False
+    found = re.fullmatch(r"/([\w.-]+/[\w.-]+?)(?:\.git)?/(info/refs|git-upload-pack)", path)
+    return bool(found) and found[1] in names and (found[2] == "git-upload-pack" or query == "service=git-upload-pack")
+
+
 class GitHub(Handler):
     """github.com for one repository: git's own server program behind a check of the credential."""
 
@@ -187,6 +200,8 @@ class GitHub(Handler):
         log("github:", self.command, path.rsplit("/", 1)[-1], query, "with the credential" if good else "refused: no credential")
         if not good:
             return self.reply(401, b"", [("www-authenticate", 'Basic realm="GitHub"')])
+        if public(path, query):
+            return self.fetched(body)
         inside = path.removeprefix("/check/project.git")
         if inside == path:
             return self.reply(404, b"")
@@ -201,6 +216,26 @@ class GitHub(Handler):
         self.reply(status, body, [pair for pair in headers if pair[0] not in ("Status", "Content-Length")])
 
     do_POST = do_GET
+
+    def fetched(self, body):
+        """The answer of the real GitHub, passed on as it comes, so a clone takes the time it takes there."""
+        passed = ("accept", "accept-encoding", "content-encoding", "content-type", "git-protocol", "user-agent")
+        headers = {name: value for name in passed if (value := self.headers.get(name))}
+        far = http.client.HTTPSConnection("github.com", timeout=60)
+        try:
+            far.request(self.command, self.path, body or None, headers)
+            answer = far.getresponse()
+            self.send_response(answer.status)
+            for name in ("content-type", "content-encoding", "cache-control"):
+                if value := answer.getheader(name):
+                    self.send_header(name, value)
+            self.send_header("transfer-encoding", "chunked")
+            self.end_headers()
+            while part := answer.read1(1 << 16):
+                self.wfile.write(b"%x\r\n%b\r\n" % (len(part), part))
+            self.wfile.write(b"0\r\n\r\n")
+        finally:
+            far.close()
 
 
 class Server(ThreadingHTTPServer):

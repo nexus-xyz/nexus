@@ -691,6 +691,72 @@ async fn a_check_beside_a_setup_script_that_cannot_run_fails_and_still_deletes_i
     assert!(builders(&fake).iter().all(|id| fake.state(id).is_none()));
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_check_of_the_clones_that_cannot_run_fails_and_still_deletes_its_machine() {
+    let dir = Scratch::new("image-clones");
+    let (fake, home) = boat(dir.path()).await;
+    let host = host_file(dir.path());
+    let built = build(&fake, &host, "0.1.0-internal.1").await;
+    assert!(built.status.success(), "{}", text(&built));
+    // Here no systemd starts the stand-in, so nothing is asked of GitHub.
+    let output = nexus_workbench::process::async_command("sh")
+        .arg(script_path().with_file_name("cloud-image-check.sh"))
+        .env("BOAT_API_KEY", "boat_fake")
+        .env("BOAT_API_BASE", fake.url())
+        .env("CHECK_IMAGE", "nexus-cloud")
+        .env("CHECK_CLONES", "1")
+        .env("CHECK_SECONDS", "1")
+        .env("CHECK_GRACE_S", "1")
+        .env("CLOUD_IMAGE_POLL_S", "0.2")
+        .output()
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    let said = text(&output);
+    assert!(!output.status.success(), "{said}");
+    assert!(
+        said.contains("the clones on a machine from nexus-cloud failed"),
+        "{said}"
+    );
+    assert!(home.join(".nexus-image-check/clones.py").is_file());
+    assert!(!home.join(".nexus-image-check/sign-in").exists());
+    assert!(builders(&fake).iter().all(|id| fake.state(id).is_none()));
+}
+
+/// The log line of a clone, as the host writes it: what a check of the clones reads must stay what the host says.
+#[test]
+fn the_check_of_the_clones_reads_the_hosts_log_line() {
+    let dir = Scratch::new("image-clone-line");
+    for (from, to) in [
+        ("cloud-image-check-session.py", "session.py"),
+        ("cloud-image-check-clones.py", "clones.py"),
+    ] {
+        std::fs::copy(script_path().with_file_name(from), dir.path().join(to)).unwrap_or_else(|e| panic!("{e}"));
+    }
+    let ask = r#"
+import sys
+sys.argv = ["clones.py", ".", "1"]
+sys.stderr = sys.stdout
+import clones
+print(clones.LINE.findall("nexus-workbench: setup: clone 1 of 2: began at 0 ms, clone 900 ms"))
+print(clones.LINE.findall("nexus-workbench: setup: clone 2 of 2: began at 3 ms, token 40 ms, clone 700 ms, not done"))
+at = lambda began, took: {"began": began, "token": 0, "clone": took}
+print(clones.most_at_once([at(0, 10), at(1, 4), at(5, 4), at(2, 9)]))
+"#;
+    let output = nexus_workbench::process::command("python3")
+        .args(["-c", ask])
+        .current_dir(dir.path())
+        .output()
+        .unwrap_or_else(|e| panic!("{e}"));
+    let said = text(&output);
+    for line in [
+        "[('1', '2', '0', '', '900', '')]",
+        "[('2', '2', '3', '40', '700', ', not done')]",
+        "\n3\n",
+    ] {
+        assert!(said.contains(line), "{line}: {said}");
+    }
+}
+
 /// What the setup script gets from the desktop counts only when the desktop answers the person's user.
 #[test]
 fn the_check_beside_a_setup_script_needs_a_desktop_that_answers() {
@@ -766,7 +832,7 @@ fn the_stand_in_github_refuses_a_push_without_the_credential() {
     std::fs::create_dir_all(&project).unwrap_or_else(|e| panic!("{e}"));
     git(&project, &["init", "-q", "-b", "main"]);
     git(&project, &["commit", "-q", "--allow-empty", "-m", "first"]);
-    let push = |helper: &str| {
+    let push_to = |to: &str, helper: &str| {
         let output = nexus_workbench::process::command("git")
             .arg("-C")
             .arg(&project)
@@ -777,17 +843,27 @@ fn the_stand_in_github_refuses_a_push_without_the_credential() {
             .arg(format!("http.sslCAInfo={}", folder.join("cert.pem").display()))
             .arg("-c")
             .arg(format!("credential.helper={helper}"))
-            .args(["push", "https://github.com/check/project.git", "main"])
+            .args(["push", to, "main"])
             .output()
             .unwrap_or_else(|e| panic!("{e}"));
         (output.status.success(), text(&output))
     };
+    let push = |helper: &str| push_to("https://github.com/check/project.git", helper);
     let without = push("");
     let wrong = push("!printf 'username=x-access-token\\npassword=another\\n'; :");
     let with = push(&format!(
         "!printf 'username=x-access-token\\npassword=%s\\n' \"$(cat '{}')\"; :",
         folder.join("credential").display()
     ));
+    // A public repository can be read through it, so a clone can be timed. Nothing reaches it with a push.
+    std::fs::write(folder.join("public"), "check/public\n").unwrap_or_else(|e| panic!("{e}"));
+    let public = push_to(
+        "https://github.com/check/public.git",
+        &format!(
+            "!printf 'username=x-access-token\\npassword=%s\\n' \"$(cat '{}')\"; :",
+            folder.join("credential").display()
+        ),
+    );
     let _ = standin.kill();
     let _ = standin.wait();
     assert!(
@@ -797,6 +873,7 @@ fn the_stand_in_github_refuses_a_push_without_the_credential() {
     );
     assert!(!wrong.0 && wrong.1.contains("Authentication failed"), "{}", wrong.1);
     assert!(with.0, "{}", with.1);
+    assert!(!public.0 && public.1.contains("not found"), "{}", public.1);
 }
 
 #[tokio::test(flavor = "multi_thread")]

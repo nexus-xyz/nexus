@@ -20,7 +20,7 @@ import sys
 import threading
 import time
 
-FOLDER, SECONDS, WHICH = os.path.abspath(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
+FOLDER, SECONDS, WHICH = os.path.abspath(sys.argv[1]), int(sys.argv[2]), "".join(sys.argv[3:4])
 HOME = os.path.expanduser("~")
 HOST = os.environ.get("NEXUS_HOST_DIR") or HOME + "/.nexus/host"
 PROJECT = HOME + "/nexus-image-check-session"
@@ -213,6 +213,23 @@ def events(thread):
 
 def ends(thread):
     return [event.get("status") for event in events(thread) if event["kind"] == "turnEnd"]
+
+
+def machine_has():
+    """Says what this machine has that a container of its image may not have: what is mounted under /run and /dev, the
+    folders outside the home folder that every user may write in, and the services that run. Long numbers are cut out,
+    so no name says which machine this is."""
+
+    def told(what, *args):
+        done = subprocess.run(args, capture_output=True, text=True, check=False)
+        lines = {re.sub(r"[0-9a-f]{8,}|\d{5,}", "*", line.strip()) for line in done.stdout.splitlines() if line.strip()}
+        say(f"this machine has: {what} ({len(lines)}):", "; ".join(sorted(lines)[:80]) or "none")
+
+    told("mounts", "sh", "-c", "awk '$2 ~ \"^/(run|dev|tmp|var/tmp)(/|$)\" { print $2, $3 }' /proc/self/mounts")
+    told("folders that all may write in", "sh", "-c",
+        "sudo -n find / \\( -path /proc -o -path /sys -o -path /home -o -path /var/lib/docker -o -path /var/lib/containerd "
+        "\\) -prune -o -type d -perm -0002 -printf '%p %m %F\\n' 2>/dev/null")  # fmt: skip
+    told("services", "sh", "-c", "systemctl list-units --type=service,socket --state=active --plain --no-legend | cut -d' ' -f1")
 
 
 def wait_for(what, wait, true):
