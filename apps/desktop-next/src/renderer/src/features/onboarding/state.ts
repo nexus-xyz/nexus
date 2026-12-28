@@ -22,11 +22,12 @@ export function keepHere(step: Step | 'done') {
   writeJson(KEY, step)
 }
 
-/** On the website, the plans that the server keeps. */
+/** On the website, the plans that the server keeps. While it has not said which, the step is there and waits. */
 function plansHere(): boolean {
   if (platform().has.localEngine) return true
   const { view } = useKept.getState()
-  return !!view && !view.signInAgain && Object.values(view.offers).some(keepsLogins)
+  if (!view || view.reading) return true
+  return !view.signInAgain && Object.values(view.offers).some(keepsLogins)
 }
 /** The steps of who is here now. */
 export const stepsNow = (): Step[] => stepsFor({ account: standingOf(useAccount.getState().auth) !== 'none', plans: plansHere() })

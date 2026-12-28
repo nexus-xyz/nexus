@@ -33,8 +33,9 @@ export function Plans() {
   const [error, setError] = useState<string>()
   // In a browser there is no computer to sign in on: only what the server keeps for cloud sessions.
   const computer = platform().has.localEngine
-  const offers = useKept((s) => s.view?.offers)
-  const makers = plans && inOrder(plans).filter(({ agent }) => computer || keepsLogins(offers?.[agent]))
+  const kept = useKept((s) => s.view)
+  const known = computer || (!!kept && !kept.reading)
+  const makers = known ? plans && inOrder(plans).filter(({ agent }) => computer || keepsLogins(kept?.offers[agent])) : undefined
   const connects = useConnecting(makers)
   const allowed = access.data?.plansAllowed !== false
 
@@ -55,7 +56,7 @@ export function Plans() {
       if (changes.length) void client.invalidateQueries({ queryKey: ['agents-access'] })
     }
   }
-  const up = engine === 'ready' || engine === 'starting'
+  const up = !computer || engine === 'ready' || engine === 'starting'
   const some = !!makers?.some(isConnected)
   const under = some || (up && !makers && allowed) ? undefined : !signedIn ? 'No subscription? Nexus credits and cloud machines come with an account.' : offline ? "You're offline. You can do this later." : access.error ? "Couldn't check billing for your agents. You can set it later in Settings › Agents and plans." : without(access.data)
   return (
@@ -78,7 +79,7 @@ export function Plans() {
           ) : (
             up && (
               <ul aria-label="Your subscriptions" className="scroll-y max-h-[max(9rem,min(24rem,calc(100vh-25rem)))] divide-y divide-border rounded-md bg-sunk px-4 shadow-sunk">
-                {makers ? makers.map((maker) => <PlanRow key={maker.agent} maker={maker} connects={connects} locked={maker.forbidden} />) : WAITING.map((one) => <PlanWaiting key={one} />)}
+                {makers ? makers.map((maker) => <PlanRow key={maker.agent} maker={maker} connects={connects} locked={maker.forbidden} />) : WAITING.slice(computer ? 0 : 2).map((one) => <PlanWaiting key={one} />)}
               </ul>
             )
           )}

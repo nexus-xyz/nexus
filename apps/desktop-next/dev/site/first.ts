@@ -69,6 +69,15 @@ export async function first(tools: Parameters<typeof eachOf>[0]) {
       await home(page)
       await elsewhere(site, context, (other) => opens(other, () => other.goto('/app/acme')))
     }),
+    () => fresh('first run: a slow answer about plans does not take their step away', async (_site, _context, page) => {
+      let answer = () => {}
+      const held = new Promise<void>((resolve) => (answer = resolve))
+      await page.route(/\/v1\/plan-logins(\?|$)/, (route) => held.then(() => route.continue()))
+      await comes(page)
+      await card(page, 'Connect your subscriptions')
+      answer()
+      await page.getByRole('button', { name: 'Connect ChatGPT' }).waitFor()
+    }),
     () => fresh('first run: a link to a page opens that page', async (_site, _context, page) => {
       await opens(page, () => comes(page, '/app/acme/settings/preferences'))
       await page.waitForTimeout(1_000)
