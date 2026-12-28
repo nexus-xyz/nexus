@@ -28,6 +28,8 @@ struct Steps {
     last: Instant,
     id: Option<String>,
     failed: bool,
+    /// How long it waited for the person's sign-in ([`crate::sign_in_wait`]).
+    person: Option<Duration>,
     steps: Vec<(&'static str, Duration)>,
 }
 
@@ -39,6 +41,7 @@ impl Timing {
             last: now,
             id: None,
             failed: false,
+            person: None,
             steps: Vec::new(),
         })))
     }
@@ -58,6 +61,32 @@ impl Timing {
         self.steps().started
     }
 
+    /// Step `name` ended now: what [`mark`] does for the current start.
+    pub(crate) fn mark(&self, name: &'static str) {
+        let mut steps = self.steps();
+        let now = Instant::now();
+        let took = now - steps.last;
+        steps.last = now;
+        steps.steps.push((name, took));
+    }
+
+    /// The start waited `took` more for the person's sign-in.
+    pub(crate) fn waited_for_person(&self, took: Duration) {
+        let mut steps = self.steps();
+        steps.person = Some(steps.person.unwrap_or_default() + took);
+    }
+
+    /// How long the start waited for the person's sign-in. None: it did not.
+    pub(crate) fn person(&self) -> Option<Duration> {
+        self.steps().person
+    }
+
+    /// The steps so far.
+    #[cfg(test)]
+    pub(crate) fn names(&self) -> Vec<&'static str> {
+        self.steps().steps.iter().map(|(name, _)| *name).collect()
+    }
+
     fn steps(&self) -> std::sync::MutexGuard<'_, Steps> {
         self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
@@ -70,13 +99,7 @@ pub(crate) fn current() -> Option<Timing> {
 
 /// Step `name` of the start under way ended now. Nothing outside a timed start.
 pub(crate) fn mark(name: &'static str) {
-    let _ = CURRENT.try_with(|timing| {
-        let mut steps = timing.steps();
-        let now = Instant::now();
-        let took = now - steps.last;
-        steps.last = now;
-        steps.steps.push((name, took));
-    });
+    let _ = CURRENT.try_with(|timing| timing.mark(name));
 }
 
 /// The start under way ended in an error. Nothing outside a timed start.
@@ -119,7 +142,7 @@ fn line(id: Option<&str>, failed: bool, total: Duration, steps: &[(&str, Duratio
 }
 
 /// "840 ms" under a second, else "2.10 s".
-fn span(took: Duration) -> String {
+pub(crate) fn span(took: Duration) -> String {
     if took < Duration::from_secs(1) {
         format!("{} ms", took.as_millis())
     } else {

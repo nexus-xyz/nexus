@@ -3,10 +3,12 @@ import type { Note } from '@shared/pdfNotes'
 import type { Book } from './book'
 import { Notebook } from './notebook'
 import { DocText } from './read/anchor'
+import { Blocks } from './read/blocks'
+import type { Glyph } from './read/glyphs'
 import { indexPage } from './read/pageIndex'
 import type { OtherMark } from './read/marks'
 import { typeset } from './read/sample'
-import { textAcross } from './read/text'
+import { NO_PAGE, textAcross } from './read/text'
 
 // The rules are of nexus #2796 to #2901.
 
@@ -34,6 +36,7 @@ function bookOf(...pages: string[][]): Book {
     host: { focus: () => {} },
     state: { pages: pages.length, spot: { page: 1, down: 0 }, frames: [] },
     held: (page: number) => texts[page - 1],
+    blocksOf: (text: { glyphs: Glyph[] }) => Blocks.of(text.glyphs),
     text: async (page: number) => texts[page - 1],
     whole: () => new DocText(pages.map((_, n) => leaf(n + 1))),
     readAll: async (each?: () => void) => each?.(),
@@ -41,7 +44,7 @@ function bookOf(...pages: string[][]): Book {
     jump: vi.fn(),
     marks: async () => others,
     hide: vi.fn(),
-    words: ({ a, b }: { a: { page: number; glyph: number }; b: { page: number; glyph: number } }) => textAcross(a, { ...b, glyph: b.glyph - 1 }, (page) => texts[page]!),
+    words: ({ a, b }: { a: { page: number; glyph: number }; b: { page: number; glyph: number } }) => textAcross(a, { ...b, glyph: b.glyph - 1 }, (page) => texts[page] ?? NO_PAGE),
   } as unknown as Book
 }
 const LINES = ['the loss falls quickly', 'and then it falls slowly']

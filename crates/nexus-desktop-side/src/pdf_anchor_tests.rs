@@ -193,3 +193,67 @@ fn a_near_match_never_changes_more_than_a_quarter_of_the_quote() {
     assert!((similarity(b"abcd", b"abcd") - 1.).abs() < f64::EPSILON);
     assert_eq!(levenshtein(b"kitten", b"sitting"), 3);
 }
+
+fn broken_book(first: bool) -> DocText {
+    DocText::joined([
+        Leaf {
+            text: Some("the model learns to gener-"),
+            lead: Lead::Unknown,
+        },
+        Leaf {
+            text: Some("alize from the data it sees"),
+            lead: Lead::Word("alize", first),
+        },
+    ])
+}
+
+#[test]
+fn a_passage_to_the_end_of_a_page_whose_broken_word_was_joined_still_anchors_and_finds_itself() {
+    for first in [true, false] {
+        let doc = broken_book(first);
+        let end = "the model learns to gener-".len();
+        let anchor = doc
+            .anchor((1, 4), (1, end))
+            .expect("a passage to the page's end anchors");
+        let located = locate(&anchor, &doc).expect("it finds itself");
+        assert!(matches!(located.found, Found::Position), "{:?}", located.found);
+        assert_eq!(
+            doc.pages_of(&located),
+            vec![(1, 4..end)],
+            "the page's own text, hyphen included"
+        );
+        if first {
+            assert_eq!(anchor.quote.exact, "model learns to gener");
+        } else {
+            assert_eq!(anchor.quote.exact, "model learns to generalize");
+        }
+    }
+}
+
+#[test]
+fn a_passage_saved_before_broken_words_were_joined_is_found_where_it_was() {
+    let old = DocText::new([Some("the model learns to gener-"), Some("alize from the data it sees")]);
+    let start = "the model ".len();
+    let across = old.anchor((1, start), (2, "alize from".len())).expect("an old anchor");
+    assert_eq!(across.quote.exact, "learns to gener- alize from");
+    let ending = old
+        .anchor((1, start), (1, "the model learns to gener-".len()))
+        .expect("an old anchor");
+    for first in [true, false] {
+        let doc = broken_book(first);
+        // Where the word was made whole on its own page, the later page still opens with the rest of it: a passage
+        // across the break reads differently now and is found near.
+        let exactly: &[&TextAnchor] = if first { &[&across, &ending] } else { &[&ending] };
+        for anchor in exactly {
+            let located = locate(anchor, &doc).expect("still found");
+            assert!(
+                matches!(located.found, Found::Position),
+                "{:?} for {:?}",
+                located.found,
+                anchor.quote.exact
+            );
+            assert_eq!(located.start, (1, start));
+        }
+        assert_eq!(locate(&across, &doc).expect("still found").start, (1, start));
+    }
+}

@@ -1,0 +1,592 @@
+=====[Q01]=====
+The activation function is applied to each of the three linear functions separately. In this example it is the ReLU, which keeps the value when it is positive and replaces it with zero when it is negative. In effect, each line gets clipped at zero.
+
+**What a[•] is here**
+
+The book first says the choice is open, "There are many possibilities" [p.25: "There are many possibilities"]. It then uses "the most common choice is the rectified linear unit or ReLU" [p.25: "the most common choice is the rectified linear unit or ReLU"]. Equation 3.2 defines it as a[z] = 0 for z < 0 and a[z] = z for z ≥ 0. In the book's words: "This returns the input when it is positive and zero otherwise" [p.25: "This returns the input when it is positive and zero otherwise"].
+
+**What it does to each of the three linear functions**
+
+1. **It's applied to each one on its own.** The three inputs are θ10 + θ11x, θ20 + θ21x and θ30 + θ31x, which the book introduces as "three linear functions of the input data" [p.25: "first, we compute three linear functions of the input data"]. Each output becomes a hidden unit, h1 = a[θ10 + θ11x] and so on, "where we refer to h1 , h2 , and h3 as hidden units" [p.27: "where we refer to h1 , h2 , and h3 as hidden units"].
+
+2. **It clips each line at zero.** "Each hidden unit contains a linear function θ•0 + θ•1 x of the input, and that line is clipped by the ReLU function a[•] below zero" [p.27: "Each hidden unit contains a linear function θ•0 + θ•1 x of the input, and that line is clipped by the ReLU function a[•] below zero"]. The figure caption puts it most simply: "it clips negative values to zero" [p.26: "it clips negative values to zero"]. Where a line is positive, it passes through unchanged. Where it is negative, the output is flat at zero.
+
+3. **Each clipped line gets a joint.** Each line bends where it crosses zero: "The positions where the three lines cross zero become the three “joints” in the final output" [p.27: "The positions where the three lines cross zero become the three “joints” in the final output"]. Three hidden units give at most three joints, so the output has "up to four linear regions" [p.26: "with up to four linear regions"].
+
+4. **Each unit is either on or off.** "When a unit is clipped, we refer to it as inactive, and when it is not clipped, we refer to it as active" [p.27: "When a unit is clipped, we refer to it as inactive, and when it is not clipped, we refer to it as active"]. Each linear region of the output corresponds to "a different activation pattern in the hidden units" [p.27: "a different activation pattern in the hidden units"].
+
+5. **Then the three clipped lines are combined.** "Finally, we weight the three resulting activations" [p.25: "Finally, we weight the three resulting activations"] with ϕ1, ϕ2 and ϕ3, sum them, and add the offset ϕ0.
+
+**Why this step matters**
+
+The book points out that the ReLU is not linear: "the ReLU function (equation 3.2) and the example neural network that contains it (equation 3.1) are both nonlinear" [p.27: "the ReLU function (equation 3.2) and the example neural network that contains it (equation 3.1) are both nonlinear"]. 🧠 Without a[•], the weighted sum of three straight lines would just be another straight line, so the network could do no more than the 1D linear regression from Chapter 2. Clipping at zero is what adds the bends.
+
+🧠 A quick example: if θ10 = −1 and θ11 = 1, the first line is x − 1. After the ReLU, h1 is 0 for every x < 1 and equals x − 1 for x ≥ 1, which puts a joint at x = 1.
+
+The ReLU is only one option. The caption notes that "the ReLU is the most commonly used and the easiest to understand" [p.26: "the ReLU is the most commonly used and the easiest to understand"], and it points to figure 3.13 for other activation functions.
+=====[Q02]=====
+The definition it puts off is the one in section 3.4, "Shallow neural networks: general case". That section starts on printed p.33, and the definition ends on p.35. Page 34 holds only Figures 3.9 and 3.10.
+
+**What the general network is**
+
+- It is a function y = f[x, ϕ] that takes a vector input to a vector output through D hidden units: [p.33: "We now define a general equation for a shallow neural network y = f[x, ϕ] that maps a multi-dimensional input x ∈ ℝ^Di to a multi-dimensional output y ∈ ℝ^Do using D hidden units."]
+
+**Step 1: hidden units (eq. 3.11)**
+
+Each hidden unit applies an activation function to a linear function of all the inputs:
+
+  h_d = a[ θ_d0 + Σ_{i=1}^{Di} θ_di x_i ]  (3.11)
+
+- [p.33: "Each hidden unit is computed as:"] followed by eq. 3.11.
+- a[•] is the activation function: [p.35: "where a[•] is a nonlinear activation function."]
+
+**Step 2: outputs (eq. 3.12)**
+
+Each output j is its own linear combination of the hidden units:
+
+  y_j = ϕ_j0 + Σ_{d=1}^{D} ϕ_jd h_d  (3.12)
+
+- [p.33: "and these are combined linearly to create the output:"] followed by eq. 3.12 on p.35.
+
+**Parameters**
+
+- [p.35: "The model has parameters ϕ = {θ••, ϕ••}."]
+- [p.35: "Figure 3.11 shows an example with three inputs, three hidden units, and two outputs."] Its caption says [p.35: "This network has twenty parameters. There are fifteen slopes (indicated by arrows) and five offsets (not shown)."]
+- 🧠 In general there are D(Di + 1) θ parameters and Do(D + 1) ϕ parameters. This matches the book's numbers: Figure 3.11 gives 3·4 + 2·4 = 20. Figure 3.9's network with D = 500, Di = 100 and one output gives 500·101 + 501 = 51,001, matching [p.34: "This network has 51, 001 parameters"].
+
+**The activation function**
+
+- It has to be nonlinear: [p.35: "with no activation function, or a linear activation function, the overall mapping from input to output would be restricted to be linear."]
+- ReLU is the usual choice: [p.35: "Many different activation functions have been tried (see figure 3.13), but the most common choice is the ReLU (figure 3.1), which has the merit of being easily interpretable."]
+- With ReLU, the network cuts the input space into linear pieces: [p.35: "With ReLU activations, the network divides the input space into convex polytopes defined by the intersections of hyperplanes computed by the "joints" in the ReLU functions. Each convex polytope contains a different linear function. The polytopes are the same for each output, but the linear functions they contain can differ."]
+
+**How the page-25 example fits**
+
+- The example on p.25 is the general case with one input, one output and three hidden units: [p.25: "y = f[x, ϕ] = ϕ0 + ϕ1 a[θ10 + θ11 x] + ϕ2 a[θ20 + θ21 x] + ϕ3 a[θ30 + θ31 x]."]
+- 🧠 Setting Di = 1, Do = 1 and D = 3 in eqs. 3.11–3.12 gives exactly eq. 3.1, with 3·2 + 1·4 = 10 parameters. That is the "ten parameters" in the sentence you quoted.
+
+I took the text from the PDF with `pdftotext`. The quotes join the line breaks, and the math is retyped because the extracted symbols come out garbled.
+=====[Q03]=====
+Page 26 names the least squares loss but doesn't write it out. The formula is in Chapter 2, where the book first defines it, and Chapter 5 repeats it.
+
+**The formula**
+
+$$L[\phi] = \sum_{i=1}^{I} \big(f[x_i, \phi] - y_i\big)^2$$
+
+**What the book says about it**
+
+- Chapter 2 defines it as the total squared mismatch: [p.19: "We quantify the total mismatch, training error, or loss as the sum of the squares of these deviations for all I training pairs"]. That sentence is followed by equation 2.5, L[ϕ] = Σᵢ₌₁ᴵ (f[xᵢ, ϕ] − yᵢ)².
+- The book explains the name: [p.19: "Since the best parameters minimize this expression, we call this a least-squares loss."]
+- Each deviation is the gap between the model's prediction and the true output: [p.19: "The mismatch is captured by the deviation between the model predictions f[xi , ϕ] (height of the line at xi ) and the ground truth outputs yi ."]
+- Chapter 5 derives the same loss again, as equation 5.11 (L[ϕ] = Σᵢ₌₁ᴵ (yᵢ − f[xᵢ, ϕ])²): [p.62: "The result of these manipulations is the least squares loss function that we originally introduced when we discussed linear regression in chapter 2"]. The order inside the bracket is swapped (yᵢ − f instead of f − yᵢ), but squaring makes the two identical.
+
+**How it applies on page 26**
+
+- 🧠 The formula is the same as in Chapter 2. The only change is that f[xᵢ, ϕ] is now the shallow neural network from equation 3.1, not the straight line ϕ₀ + ϕ₁xᵢ. That f [p.26: "depends on the ten parameters in ϕ"].
+- Training then means finding the parameters that make this loss as small as possible: [p.26: "To train the model, we search for the values ϕ̂ that minimize this loss."]
+
+I pulled the quotes from the PDF's text layer with `pdftotext`. Printed page 19 is PDF page 33, page 26 is PDF page 40, and page 62 is PDF page 76. The equations themselves are reconstructed from that text, since the extraction breaks up the math layout.
+=====[Q04]=====
+**Short answer:** in the shaded region, h1 and h3 are active and h2 is inactive. Panels (g) and (i) show the two active units after they have been clipped and weighted. Each one is a straight line there, with slope θ11ϕ1 and θ31ϕ3. When you add them up, those two slopes are all that's left.
+
+### Which hidden units are active
+
+- The book states it directly: "the shaded region receives contributions from h1 and h3 (which are active) but not from h2 (which is inactive)" [p.27: "the shaded region receives contributions from h1 and h3 (which are active) but not from h2 (which is inactive)"]. The figure caption repeats it: [p.28: "In the shaded region, h2 is inactive (clipped), but h1 and h3 are both active."]
+- What "active" means here: [p.27: "When a unit is clipped, we refer to it as inactive, and when it is not clipped, we refer to it as active."] Clipping is the ReLU, which [p.25: "returns the input when it is positive and zero otherwise"].
+- Where the region's edges come from: [p.27: "The positions where the three lines cross zero become the three “joints” in the final output."] In panels (d)–(f), h1's joint is at about x≈0.5, h2's at about x≈1.0 and h3's at about x≈1.5. The shaded band in (j) runs from about 0.5 to 1.0. So h1 has already switched on, h2 hasn't switched on yet, and h3 hasn't switched off yet. 🧠 (I read these positions off the plotted figure; they aren't stated in the text.)
+
+### What panels (g) and (i) show
+
+- [p.28: "g–i) The three clipped lines are then weighted (scaled) by ϕ1, ϕ2, and ϕ3, respectively."] Panel (g) is labelled [p.28: "ϕ1h1"] and panel (i) is labelled [p.28: "ϕ3h3"].
+- Panel (g): ϕ1h1 is flat at 0 until about x≈0.5, then slopes downward. That means θ11 > 0 and ϕ1 < 0, so θ11ϕ1 is negative. 🧠 (read from the plot)
+- Panel (i): ϕ3h3 slopes downward until about x≈1.5, then is flat at 0. That means θ31 < 0 and ϕ3 > 0, so θ31ϕ3 is also negative. 🧠 (read from the plot)
+- Over 0.5 < x < 1.0, both (g) and (i) are on their sloped parts, while (h), ϕ2h2, is still flat at 0. 🧠
+
+### Why the slope is θ11ϕ1 + θ31ϕ3
+
+The hidden units are defined as [p.27: "h1 = a[θ10 + θ11 x]"] and [p.27: "h3 = a[θ30 + θ31 x]"], and the output is [p.27: "y = ϕ0 + ϕ1 h1 + ϕ2 h2 + ϕ3 h3"].
+
+In the shaded region, the ReLU passes h1 and h3 through unchanged and sets h2 to zero, so 🧠:
+
+y = ϕ0 + ϕ1(θ10 + θ11x) + ϕ3(θ30 + θ31x), which gives **dy/dx = θ11ϕ1 + θ31ϕ3**.
+
+That matches the book's general rule: [p.27: "The slope of each linear region is determined by the original slopes θ•1 of the active inputs for this region and the weights ϕ• that were subsequently applied."]
+
+Both terms are negative, so the shaded segment in (j) is the steepest downward part of the curve. It's steeper than the region to its left, where only ϕ3h3 is sloped. 🧠 (from the plot)
+=====[Q05]=====
+I read the passage on printed pp. 29–30 and looked at Figure 3.5. Here's the answer, with every book quote checked against the page text.
+
+## What it looks like as the number of linear regions grows
+
+**The setup.** The passage is about a shallow network with one input and D hidden units, each of which is a ReLU-clipped line [p.29: "hd = a[θd0 + θd1 x]"]. The network adds these up to make its output [p.29: "y = ϕ0 + Σ ϕd hd"]. The result is a chain of straight segments: the network [p.29: "has at most D joints and so is a piecewise linear function with at most D + 1 linear regions"].
+
+**Figure 3.5** fits a smooth curve (the dashed line) with a [p.30: "piecewise linear model"]. The three panels are labeled [p.30: "5 linear regions"], [p.30: "10 linear regions"] and [p.30: "20 linear regions"]. Those labels are printed inside the plots, so the text extractor missed them and I read them from the rendered page.
+
+- **5 regions (panel a):** 🧠 The grey line is a rough outline made of a few long straight pieces. It cuts across the peaks and the dip and misses the curvature badly, especially at the bottom of the dip near x ≈ 0.8.
+- **10 regions (panel b):** 🧠 The orange line follows the curve closely. You can still see small flat or angular spots, for example at the bottom of the dip.
+- **20 regions (panel c):** 🧠 The teal line sits almost exactly on the dashed curve, and you can barely tell them apart.
+
+The caption sums it up: [p.30: "As the number of regions increases, the model becomes closer and closer to the continuous function."] In one dimension each hidden unit buys one more region: [p.30: "A neural network with a scalar input creates one extra linear region per hidden unit."]
+
+**Why it works.** The sentence you quoted gives the reason. Every new hidden unit [p.29: "add[s] another linear region to the function"], and [p.29: "As these regions become more numerous, they represent smaller sections of the function, which are increasingly well approximated by a line"]. 🧠 Put another way, any smooth curve looks almost straight if you zoom in far enough. More segments means each one covers a shorter stretch, so the gap between the chord and the curve shrinks. For a function with bounded curvature, the worst-case error of a piecewise linear interpolant drops roughly with the square of the segment width.
+
+## How it relates to the universal approximation theorem
+
+The figure is an intuition pump for the theorem. The book introduces it with [p.29: "To see this, consider that every time we add a hidden unit, we add another linear region to the function."]
+
+- **The 1D claim it supports:** [p.29: "with enough capacity (hidden units), a shallow network can describe any continuous 1D function defined on a compact subset of the real line to arbitrary precision."]
+- **The theorem:** [p.29: "The universal approximation theorem proves that for any continuous function, there exists a shallow network that can approximate this function to any specified precision."]
+- **Beyond 1D:** [p.30: "This idea generalizes to functions in Di dimensions."] With enough hidden units, a network exists that [p.30: "can describe any given continuous function defined on a compact subset of RDi to arbitrary precision."] The same holds when inputs and outputs are multivariate: [p.30: "the universal approximation theorem also holds for the more general case where the network maps multivariate inputs ... to multivariate output predictions"].
+- **Hidden units as capacity:** [p.29: "The number of hidden units in a shallow network is a measure of the network capacity."] Going from 5 to 10 to 20 regions in Figure 3.5 is that capacity growing.
+
+Some limits of the theorem, which are my own notes rather than claims from these pages:
+- 🧠 It only says such a network **exists**. It doesn't tell you how to find the weights by training, and it doesn't say the network will generalize from finite data.
+- 🧠 It doesn't say how **many** hidden units you'll need. For wiggly functions, or functions of many inputs, the number of regions needed can grow very fast. That motivates the book's later comparison of deep and shallow networks.
+- 🧠 The "compact subset" condition matters. On an unbounded domain, a finite set of linear pieces can't follow, say, x² forever.
+=====[Q06]=====
+The equations you're asking about are at the top of the next page (printed p.31, PDF p.45), after the "and" that ends p.30.
+
+**The rule.** Each output gets its own set of weights over the same hidden units [p.30: "we simply use a different linear function of the hidden units for each output"].
+
+**The hidden units** (Eq. 3.7) are computed once from x and shared by both outputs [p.30: "h1 = a[θ10 + θ11 x]"], and the same pattern gives h2, h3 and h4. The function a[•] is the ReLU [p.31: "clipped by the ReLU functions a[•] at the hidden units"].
+
+**The outputs** (Eq. 3.8):
+
+```
+y1 = φ10 + φ11·h1 + φ12·h2 + φ13·h3 + φ14·h4
+y2 = φ20 + φ21·h1 + φ22·h2 + φ23·h3 + φ24·h4
+```
+
+[p.31: "The two outputs are two different linear functions of the hidden units."]
+
+In the subscripts, the first index says which output the weight belongs to (1 or 2). The second index says which hidden unit it multiplies, and 0 marks the offset (bias). 🧠 That makes 5 parameters per output and 10 in total for this layer.
+
+**What this means for the shapes of y1 and y2.** Both outputs are built from the same four hidden units, so their kinks line up [p.31: "Since both outputs y1 and y2 are different linear functions of the same four hidden units, the four "joints" in each must be in the same places."]. The slopes and heights can still differ [p.31: "However, the slopes of the linear regions and the overall vertical offset can differ (figure 3.6)."]. Figure 3.6 shows this [p.31: "This network produces two piecewise linear functions, y1 [x] and y2 [x]."].
+
+🧠 In matrix form this is **y** = **φ**₀ + **Φh**, where **Φ** is a 2×4 weight matrix and **φ**₀ is a 2-vector of offsets. The book gives this general form for shallow networks in section 3.4.
+=====[Q07]=====
+The book defines a convex region in its appendix, and the main text says each region is tied to a pattern of which hidden units are on. Together those explain why the regions have to be convex.
+
+**1. The definition the book uses.** Next to the sentence you quoted there's a margin note pointing to the appendix: [p.33: "Appendix B.1.2"] [p.33: "Convex region"]. There it says:
+
+> [p.441: "is convex if we can draw a straight line between any two points on the boundary of the region without intersecting the boundary in another place"]
+
+In practice this means each polygon has no dents, notches or holes. Triangles, rectangles and regular hexagons are convex. An L-shape or a star is not, because a straight line between two of its points can leave the shape and re-enter it. 🧠
+
+A small caveat: the textbook definition usually talks about *any two points in the region*, not just points on the boundary. It says the line segment between them stays inside the region. 🧠 The two versions describe the same "no dents" idea.
+
+**2. What the regions are.** The figure caption describes the result as [p.32: "The result is a continuous surface made up of convex piecewise linear polygonal regions."] The main text then says [p.33: "Each region corresponds to a different activation pattern. For example, in the central triangular region, the first and third hidden units are active, and the second is inactive."]
+
+**3. Why they come out convex.** The book says [p.33: "each hidden unit defines a hyperplane that delineates the part of space where this unit is active from the part where it is not (cyan lines in 3.8d–f)"]. With two inputs, that hyperplane is a straight line in the (x₁, x₂) plane.
+
+- So "unit 1 is active" means "x is on one particular side of line 1." That set is a half-plane, and a half-plane is convex. 🧠
+- An activation pattern such as "unit 1 on, unit 2 off, unit 3 on" picks one side of each of the three lines. The region is the **overlap (intersection)** of three half-planes. 🧠
+- The overlap of convex sets is always convex. If two points are in every half-plane, the segment between them is also in every half-plane. 🧠
+- Because the region is bounded by straight lines, it's a convex polygon. Some outer regions are unbounded and extend to infinity, but they're still convex. 🧠
+
+Inside one region, each hidden unit is either always zero or always linear, so the output is a single plane there. That's why the surface is "piecewise linear," with one flat facet per convex region. 🧠
+
+**4. In higher dimensions** the same reasoning applies: [p.33: "the linear regions are now convex polytopes"]. They're intersections of half-spaces instead of half-planes. 🧠
+
+One more point: a convex region is a different thing from a convex *function*, which the same appendix also defines [p.441: "A function is convex if we can draw a straight line between any two points on the function, and this line always lies above the function."]. The surface in figure 3.8j is generally not a convex function. Only the polygonal pieces of the input space it's built on are convex sets. 🧠
+=====[Q08]=====
+I read this as a request to work through the mechanism step by step, using the book's own wording where it applies. Quotes are from the PDF text layer. The book typesets 2^Di with a superscript, and I write it as `2^Di`.
+
+## 1. Each hidden unit is a single on/off switch, and its boundary is a hyperplane
+
+A hidden unit computes a linear function of all the inputs and passes it through a ReLU: [p.33: "hd = a θd0 + ∑ θdi xi"] (eq. 3.11). The ReLU [p.26: "clips negative values to zero"]. That splits input space into two halves, one where the unit outputs zero and one where it doesn't. The book's words: [p.33: "each hidden unit defines a hyperplane that delineates the part of space where this unit is active from the part where it is not"]. It defines the terms on [p.27: "When a unit is clipped, we refer to it as inactive, and when it is not clipped, we refer to it as active."]
+
+## 2. "Aligning" unit d with axis d
+
+The book says only that [p.33: "we could align each hyperplane with one of the coordinate axes"]. 🧠 A concrete way to do this is to set θd0 = 0, θdd = 1 and every other θdi = 0. Then:
+
+  h_d = ReLU[x_d]
+
+Unit d's boundary is the hyperplane x_d = 0. The unit is active when x_d > 0 and inactive when x_d < 0, so it responds only to the sign of its own coordinate.
+
+## 3. Counting: Di independent yes/no questions give 2^Di answers
+
+🧠 Every input point x gets an activation pattern, a list of Di on/off bits saying which units are active. With the setup above, bit d is just "is x_d positive?" The bits are independent: whatever signs you pick for the coordinates, some point has them. For example, x = (+1, −1, +1, …) has exactly the chosen signs. So all 2 × 2 × … × 2 = 2^Di patterns occur. Each pattern is exactly one orthant, the set of points with a fixed sign for every coordinate:
+
+| Di | Patterns | Name the book uses |
+|---|---|---|
+| 1 | 2 | [p.34: "divides the axis into two linear regions"] |
+| 2 | 4 | [p.33: "this would divide the space into four quadrants"] |
+| 3 | 8 | [p.33: "this would create eight octants"] |
+| Di | 2^Di | [p.33: "for Di dimensions, this would create 2^Di orthants"] |
+
+## 4. Why each orthant is one *linear* region
+
+The book ties regions to patterns directly: [p.33: "Each region corresponds to a different activation pattern."] The output combines the hidden units linearly: [p.33: "y = ϕ0 + ϕ1 h1 + ϕ2 h2 + ϕ3 h3"] (eq. 3.10, for the 2-input case).
+
+🧠 Inside one orthant, the set of active units S stays the same, so
+
+  y = ϕ0 + Σ_{d ∈ S} ϕd x_d
+
+This is a single linear function throughout that orthant. Crossing a face x_d = 0 switches unit d on or off. That adds or removes the term ϕd x_d, so the slope changes and you are in a new linear region. This matches the 1D rule that a region's slope [p.27: "is determined by the original slopes θ•1 of the active inputs for this region and the weights ϕ• that were subsequently applied"].
+
+Worked example for Di = 2 🧠:
+
+| Quadrant | Active units | y |
+|---|---|---|
+| x1>0, x2>0 | h1, h2 | ϕ0 + ϕ1x1 + ϕ2x2 |
+| x1<0, x2>0 | h2 | ϕ0 + ϕ2x2 |
+| x1>0, x2<0 | h1 | ϕ0 + ϕ1x1 |
+| x1<0, x2<0 | none | ϕ0 (flat) |
+
+There are four different linear functions, one per quadrant, and they join continuously along the axes.
+
+## 5. Why the count multiplies in higher dimensions but only adds in 1D
+
+In 1D, [p.29: "the output of a network with D hidden units has at most D joints and so is a piecewise linear function with at most D + 1 linear regions"]. 🧠 There, every joint is a point on the same line, so each new cut adds only one region. In Di dimensions, the Di hyperplanes point in independent directions. Each new one cuts through every existing region and doubles the count, so you get 2^Di. This is the induction in the Figure 3.10 caption: [p.34: "Continuing this argument, it follows that a model with Di input dimensions and Di hidden units can divide the input space with Di hyperplanes to create 2^Di linear regions."]
+
+## Caveats
+
+- 🧠 2^Di is a ceiling for Di units. If some ϕd = 0, unit d's switch doesn't change y, and neighbouring orthants merge into one linear piece.
+- 🧠 Axis alignment isn't required. Any Di hyperplanes in general position in Di dimensions also give 2^Di regions, since the general-position count Σ_{j=0}^{Di} C(Di, j) equals 2^Di. Axis alignment just makes the counting easy to see.
+- Real networks go beyond this: [p.33: "Shallow neural networks usually have more hidden units than input dimensions, so they typically create more than 2^Di linear regions."] Figure 3.9 shows how quickly it grows: [p.34: "with D = 500 units and input size Di = 100, there can be greater than 10^107 regions"].
+=====[Q09]=====
+The network has **20 parameters: 15 slopes and 5 offsets.**
+
+**What the book says**
+
+- The example network is the one in Figure 3.11 [p.35: "Figure 3.11 shows an example with three inputs, three hidden units, and two outputs."]
+- The caption gives the total [p.35: "This network has twenty parameters."]
+- It also gives the split [p.35: "There are fifteen slopes (indicated by arrows) and five offsets (not shown)."]
+- The book later gives these two kinds of parameter their usual names. The slopes are the connections, which [p.36: "represent slope parameters in the underlying equations and are referred to as network weights."] The offsets are the biases [p.36: "The offset parameters (not shown in figure 3.12) are called biases."]
+
+**Where the numbers come from** 🧠
+
+The book doesn't break the count down by layer. Here is the working:
+
+| Layer | Slopes (weights) | Offsets (biases) | Total |
+|---|---|---|---|
+| Inputs → hidden (3 hidden units, each connected to 3 inputs) | 3 × 3 = 9 | 3 (one per hidden unit) | 12 |
+| Hidden → outputs (2 outputs, each connected to 3 hidden units) | 2 × 3 = 6 | 2 (one per output) | 8 |
+| **Total** | **15** | **5** | **20** |
+
+In general, a shallow network with D_i inputs, D hidden units and D_o outputs has (D_i + 1)·D + (D + 1)·D_o parameters. For this example that is 4·3 + 4·2 = 20. 🧠
+
+The offsets don't appear as arrows in the figure. That's why counting the arrows in Figure 3.11 gives only 15. 🧠
+=====[Q10]=====
+Short answer: a deep network multiplies its activations by a new weight matrix at every layer. Unless each layer keeps the variance the same, it grows or shrinks geometrically with depth. The same thing happens to the gradients on the way back. Either way, the network becomes impossible to train.
+
+## 1. Each layer scales the variance
+
+Section 7.5 works through this. Each layer computes pre-activations from the previous layer's activations [p.108: "fk = β k + Ωk a[fk−1 ]"]. The book initializes the weights randomly, with [p.108: "the elements of Ωk according to a normal distribution with mean zero and variance σ 2"].
+
+It then derives how the variance changes from one layer to the next. For ReLU, the result is σ²_f′ = ½·D_h·σ²_Ω·σ²_f (equation 7.31) [p.109: "half of these pre-activations will be clipped by the ReLU function, and the second moment E[h2j ] will be half the variance σf2 of fj"].
+
+So the variance gets multiplied by the factor ½·D_h·σ²_Ω at every layer. After K layers that is (½·D_h·σ²_Ω)^K. Anything above 1 explodes and anything below 1 dies off. 🧠 (This is my one-line extension of eq. 7.31. The book states the conclusion in words: [p.113: "The magnitudes of the hidden unit activations can either decrease or increase exponentially in the forward pass."])
+
+## 2. Why that is a problem
+
+**a) The numbers stop being representable.** [p.108: "the values at the pre-activations can become so small or so large that they cannot be represented with finite precision floating point arithmetic."]
+
+🧠 Using the setup of Figure 7.7 (D_h = 100, σ²_Ω = 1.0), the factor is 50 per layer. After 50 layers that is 50⁵⁰ ≈ 10⁸⁵, far beyond float32's maximum of about 3.4×10³⁸.
+
+**b) The gradients break the same way, in reverse.** [p.108: "Even if the forward pass is tractable, the same logic applies to the backward pass."] Backpropagation also multiplies by the weight matrix (its transpose) at every layer, so [p.108: "the gradient magnitudes may decrease or increase uncontrollably during the backward pass. These cases are known as the vanishing gradient problem and the exploding gradient problem, respectively. In the former case, updates to the model become vanishingly small. In the latter case, they become unstable."]
+
+**c) The book shows it empirically.** Figure 7.7 uses [p.110: "a deep network with 50 hidden layers"]. With He initialization [p.110: "the variance is stable. However, for larger values, it increases rapidly, and for smaller values, it decreases rapidly"]. The book's summary: [p.113: "Both impede training but can be avoided with appropriate initialization."]
+
+🧠 There is also a practical reason. SGD and Adam use one global learning rate. If gradient sizes differ by orders of magnitude across layers, no single step size works: some layers barely move while others overshoot. (Adam's per-parameter scaling helps with this, but it does not fix activations that have already overflowed.)
+
+**d) Bounded activations don't escape it either.** Sigmoids keep outputs in a fixed range, but [p.113: "if the pre-activations are too large, they fall into the flat regions of the sigmoid function and result in very small gradients. Hence, it is still important to initialize the weights sensibly."]
+
+## 3. How SELU fits in
+
+The book's main fix is to choose the weight variance so the per-layer factor is exactly 1. That gives [p.110: "σΩ2 = 2/Dh"], which [p.110: "is known as He initialization."]
+
+SELU takes a different route and builds the correction into the activation function. Klambauer et al. [p.113: "show that, within a certain range of inputs, this activation function tends to make the activations in network layers automatically converge to mean zero and unit variance."] That is what "when the input variance has a limited range" means on p.38: the self-correcting effect only holds for inputs in that range.
+
+🧠 The two approaches differ in what they guarantee:
+- **He initialization** makes the variance stable at the start of training. Its derivation also relies on assumptions such as symmetric pre-activations and independent weights, and those stop holding once training changes the weights.
+- **SELU** pulls activations back toward mean 0 and variance 1 at every layer, as long as they stay within its working range. That keeps working while the weights change during training, which is why Klambauer et al. called these "self-normalizing" networks.
+
+Normalization layers such as batch norm address the same problem by explicitly rescaling activations inside the network. The book returns to them in chapter 11.
+=====[Q11]=====
+The sentence is on printed p.43, but Figure 4.1 is on the page before it (p.42). I used that figure and the network's definition on p.41.
+
+## What the first network's function looks like
+
+**How it's built.** It is a shallow network with one input, three ReLU hidden units and one output: [p.41: "The first network takes an input x and returns output y and is defined by:"], with hidden units h1 = a[θ10 + θ11 x], h2 = a[θ20 + θ21 x], h3 = a[θ30 + θ31 x] and output [p.41: "y = ϕ0 + ϕ1 h1 + ϕ2 h2 + ϕ3 h3"]. Since a[·] is ReLU, the result is piecewise linear [p.43: "With ReLU activations, this model also describes a family of piecewise linear functions."]
+
+**Its shape.** Figure 4.1b shows a zigzag. [p.42: "The first network maps inputs x ∈ [−1, 1] to outputs y ∈ [−1, 1] using a function comprising three linear regions that are chosen so that they alternate the sign of their slope (fourth linear region is outside range of graph)."]
+
+Reading the plot 🧠, the zigzag goes like this (values approximate):
+- It rises from about (−1, −1) to (0, 1).
+- It falls steeply to about (0.6, −1).
+- It rises steeply again to about (1, 1).
+
+So inside the window it goes up, then down, then up. Each piece runs the full height from −1 to 1.
+
+## Why several inputs share one output
+
+**The reason.** 🧠 Each of the three pieces is a straight line that covers the whole output range [−1, 1]. So any horizontal line y = c with −1 < c < 1 crosses the graph once on each piece, which gives three different x values with the same y. The slope changes sign from one piece to the next, so each piece sweeps the range in the opposite direction from its neighbour. That is why the graph keeps coming back over the same y values.
+
+**What the figure shows.** The figure marks this directly: [p.42: "Multiple inputs x (gray circles) now map to the same output y (cyan circle)."] The text says the same about ranges: [p.43: "This means that three different ranges of x are mapped to the same output range y ∈ [−1, 1], and the subsequent mapping from this range of y to y′ is applied three times."]
+
+**The "folding" view.** The book also describes this as folding: [p.43: "the first network “folds” the input space x back onto itself so that multiple inputs generate the same output."] 🧠 Think of folding a strip of paper into a Z shape: three segments of x end up stacked on the same stretch of y.
+
+## Why this matters
+
+The second network only sees y. It can't tell the three x values that produced the same y apart, so it treats them all the same way. Its function therefore gets copied onto each of the three pieces. [p.42: "the function defined by the second network in panel (c) is duplicated three times, variously flipped and rescaled according to the slope of the regions of panel (b)."] The copies on the falling piece come out mirrored, because there y decreases as x increases. 🧠 The result is that the function is [p.43: "duplicated three times to create nine linear regions"].
+
+🧠 A shallow network with six hidden units would give at most 7 linear regions. The composed network gets 9, which is the point the passage is making when it says composition can produce more regions.
+=====[Q12]=====
+With a 2D input the result is **13 linear regions**. That's the worked example in Figure 4.2, whose caption is on page 44. In 2D the composition doesn't make whole copies of the second function the way the 1D case does. Instead, the second network cuts each sloped region of the first network's surface.
+
+## The setup
+
+- **First network (2D → 1D):** it [p.44: "has three hidden units and takes two inputs x1 and x2 and returns a scalar output y"]. Its output is a surface over the (x₁, x₂) plane. That surface [p.44: "consisting of seven linear regions, one of which is flat"].
+- **Second network (1D → 1D):** it is [p.44: "a second network with two hidden units to produce y ′"], and it [p.44: "defines a function comprising two linear regions in y ∈ [−1, 1]"].
+
+## How the replication works
+
+The principle is the same as in 1D. On page 43 the first network [p.43: "\"folds\" the input space x back onto itself so that multiple inputs generate the same output"], and then [p.43: "the second network applies a function, which is replicated at all points that were folded on top of one another"].
+
+In 2D, each sloped region of the first network's output covers a range of y values. Within that range, the second network's joint (the y value where its slope changes) shows up as a new boundary line across the region. 🧠
+
+The book's statement of the result: [p.44: "each of the six non-flat regions from the first network is divided into two new regions by the second network to create a total of 13 linear regions."]
+
+## The count
+
+- 6 non-flat regions × 2 pieces each = 12
+- plus the 1 flat region, which stays whole = **13**
+
+The flat region doesn't split because y is constant there. The second network gets a single input value and returns a single output value, so no joint can fall inside it. 🧠 (The book gives the total of 13 but doesn't explain this step.)
+
+## How 2D differs from the 1D example
+
+- In 1D, each of the first network's three regions maps onto the whole range y ∈ [−1, 1]. The book describes this as [p.43: "three different ranges of x are mapped to the same output range y ∈ [−1, 1], and the subsequent mapping from this range of y to y ′ is applied three times"]. So every region gets a complete copy, and 3 × 3 = 9.
+- In 2D, the book counts each non-flat region as getting the second function's two pieces, and the flat region gets no copy. So you can't just multiply 7 × 2; the total is 13, not 14. 🧠
+- In general, a region gains new boundaries only where the range of y it covers contains a joint of the second network. The more of the second network's joints a region's y-range spans, the more pieces it splits into. 🧠
+
+Figure 4.2 panels (b), (c) and (d) show this visually: the 7-region surface, the 2-region function, and the 13-region composite.
+=====[Q13]=====
+The constrained slopes come from substituting the first network's output y into the second network. They form an outer product because every hidden unit of the second network can only see the h's through the one scalar y.
+
+## Where the slopes come from
+
+**1. The first network sends on only one number.** Its output is a weighted sum of its three hidden units: [p.43: "The output of the first network (y = ϕ0 + ϕ1 h1 + ϕ2 h2 + ϕ3 h3 ) is a linear combination of the activations at the hidden units."]
+
+**2. The second network's first step is linear in that number.** [p.43: "The first operations of the second network"] compute θ′₁₀ + θ′₁₁y, θ′₂₀ + θ′₂₁y and θ′₃₀ + θ′₃₁y, and these [p.43: "are linear in the output of the first network. Applying one linear function to another yields another linear function."]
+
+**3. Substitute y and expand.** [p.43: "Substituting the expression for y into equation 4.3 gives:"] equation 4.5. For the first hidden unit:
+
+  h′₁ = a[θ′₁₀ + θ′₁₁ϕ₀ + **θ′₁₁ϕ₁** h₁ + **θ′₁₁ϕ₂** h₂ + **θ′₁₁ϕ₃** h₃]
+
+h′₂ and h′₃ follow the same pattern with θ′₂₁ and θ′₃₁. The bold terms are the slopes on h₁, h₂, h₃.
+
+**4. Rename them ψ.** Equation 4.5 is then rewritten as equation 4.6 [p.45: "where"] ψ₁₀ = θ′₁₀ + θ′₁₁ϕ₀, ψ₁₁ = θ′₁₁ϕ₁, ψ₁₂ = θ′₁₁ϕ₂ [p.45: "and so on."] So in general:
+
+  ψᵢⱼ = θ′ᵢ₁ · ϕⱼ  (i = row = second-layer unit, j = column = first-layer unit)
+
+## Why that is an outer product
+
+🧠 Put the nine slopes in a 3×3 matrix Ψ. Entry (i, j) is "something that depends only on i" times "something that depends only on j". That is the definition of an outer product of a column vector and a row vector:
+
+```
+      ⎡θ′₁₁⎤                 ⎡θ′₁₁ϕ₁  θ′₁₁ϕ₂  θ′₁₁ϕ₃⎤
+Ψ  =  ⎢θ′₂₁⎥ [ϕ₁ ϕ₂ ϕ₃]  =   ⎢θ′₂₁ϕ₁  θ′₂₁ϕ₂  θ′₂₁ϕ₃⎥
+      ⎣θ′₃₁⎦                 ⎣θ′₃₁ϕ₁  θ′₃₁ϕ₂  θ′₃₁ϕ₃⎦
+```
+
+This is the book's expression: [p.45: "these parameters are constrained to be the outer product"] [θ′₁₁, θ′₂₁, θ′₃₁]ᵀ[ϕ₁, ϕ₂, ϕ₃].
+
+🧠 The reason behind it: the three h's are first squeezed into the one scalar y, so every second-layer unit receives the same mix of h₁, h₂, h₃ (weighted ϕ₁ : ϕ₂ : ϕ₃). Each unit can only scale that mix by its own θ′ᵢ₁. So every row of Ψ is a multiple of the same row [ϕ₁, ϕ₂, ϕ₃], and Ψ has rank 1.
+
+## Why the general network is "broader"
+
+In the general deep network (equation 4.8), the ψ's are free parameters. The book notes that [p.45: "the nine slope parameters ψ11 , ψ21 , . . . , ψ33 can take arbitrary values"]. This is why [p.45: "it represents a broader family"] than two composed shallow networks.
+
+🧠 A free Ψ can have rank up to 3, so each second-layer unit can use its own mix of h₁, h₂, h₃. The composed version has only 6 numbers for 9 slots, and only 5 really count: scaling ϕ up and θ′ down by the same factor gives the same Ψ. Composing two shallow networks is the special case where the 3-unit layer is squeezed down to a 1-unit layer. This matches the book's framing that it [p.43: "is a special case of a deep network with two hidden layers."]
+
+I used `pdftotext` to pull the text of PDF pages 57–60 (printed pages 43–46). The extracted equations had their primes and subscripts broken. So I only quoted prose verbatim and wrote the math out myself from the equations. Check the math against the PDF.
+=====[Q14]=====
+The three functions share their joints because each one is a different weighted mix of the same three hidden units, and the hidden units are the only place a bend can come from.
+
+**1. Each first-layer hidden unit adds one joint, at a fixed place.** Each hidden unit takes a line of x and cuts it off at zero. That cut is where the bend comes from: [p.27: "Each hidden unit contains a linear function θ•0 + θ•1 x of the input, and that line is clipped by the ReLU function a[•] below zero. The positions where the three lines cross zero become the three “joints” in the final output."] So h₁ has one bend, at x = −θ₁₀/θ₁₁, and h₂ and h₃ have theirs at −θ₂₀/θ₂₁ and −θ₃₀/θ₃₁. 🧠 These three positions depend only on the first-layer parameters θ.
+
+**2. The second-layer pre-activations are just weighted sums of h₁, h₂, h₃.** Step 2 [p.46: "The pre-activations at the second layer are computed by taking three new linear functions of these hidden units"]. Written out, the three functions are ψ₁₀ + ψ₁₁h₁ + ψ₁₂h₂ + ψ₁₃h₃, ψ₂₀ + ψ₂₁h₁ + …, and ψ₃₀ + ψ₃₁h₁ + …, which are the expressions inside a[•] in equation 4.8 on p.45. 🧠 A weighted sum of piecewise linear functions can only change slope where one of its parts changes slope. Adding a constant or scaling a part never creates a new bend. So each of the three functions can bend only at the three x-values from step 1.
+
+**3. Shared parts mean shared joints.** The three functions use different weights ψ but the same three hidden units, so their bends must line up. This is the same argument the book makes for a shallow network with several outputs: [p.31: "Since both outputs y1 and y2 are different linear functions of the same four hidden units, the four “joints” in each must be in the same places. However, the slopes of the linear regions and the overall vertical offset can differ (figure 3.6)."] That is why the text sends you to figure 3.6. Figure 3.6's caption says the joints [p.31: "are constrained to be in the same places since they share the same hidden units, but the slopes and overall height may differ."] The ψ weights decide the slopes and heights. The θ weights decide where the joints are.
+
+So the first layer plus the second layer's linear step [p.46: "effectively have a shallow network with three outputs"]. Figure 4.5 shows this in panels a–c: [p.47: "three piecewise linear functions where the “joints” between the linear regions are at the same places (see figure 3.6)."]
+
+**Two caveats:**
+- 🧠 "Same places" means the joints can only appear at those positions. A joint can disappear from one function, for example if its weight on that hidden unit is zero (say ψ₂₂ = 0), so h₂'s bend doesn't show up in the second function. No function can have a joint anywhere else, though.
+- The shared positions only last until the next step. In step 3 the second ReLU [p.46: "clips them and adds new “joints” to each."] 🧠 Each function crosses zero at different x-values, so these new joints are different for each function. That is how depth creates more linear regions than a shallow network with the same number of hidden units.
+=====[Q15]=====
+Here is the single expression, from Equation 4.10 on p. 46:
+
+$$
+\begin{aligned}
+y' = \phi'_0 \;&+\; \phi'_1\, a\big[\psi_{10} + \psi_{11}\,a[\theta_{10}+\theta_{11}x] + \psi_{12}\,a[\theta_{20}+\theta_{21}x] + \psi_{13}\,a[\theta_{30}+\theta_{31}x]\big] \\
+&+\; \phi'_2\, a\big[\psi_{20} + \psi_{21}\,a[\theta_{10}+\theta_{11}x] + \psi_{22}\,a[\theta_{20}+\theta_{21}x] + \psi_{23}\,a[\theta_{30}+\theta_{31}x]\big] \\
+&+\; \phi'_3\, a\big[\psi_{30} + \psi_{31}\,a[\theta_{10}+\theta_{11}x] + \psi_{32}\,a[\theta_{20}+\theta_{21}x] + \psi_{33}\,a[\theta_{30}+\theta_{31}x]\big]
+\end{aligned}
+$$
+
+The book says right after it that this is [p.46: "admittedly rather difficult to understand."]
+
+**The three equations it combines**
+
+The network is [p.45: "a deep network with two hidden layers, each containing three hidden units (figure 4.4)."] Equations 4.7–4.9 are on p. 45:
+
+- **First layer (4.7):** $h_d = a[\theta_{d0} + \theta_{d1}x]$ for $d = 1, 2, 3$. These units are [p.46: "computed as usual by forming linear functions of the input and passing these through ReLU activation functions (equation 4.7)."]
+- **Second layer (4.8):** $h'_d = a[\psi_{d0} + \psi_{d1}h_1 + \psi_{d2}h_2 + \psi_{d3}h_3]$ for $d = 1, 2, 3$.
+- **Output (4.9):** $y' = \phi'_0 + \phi'_1 h'_1 + \phi'_2 h'_2 + \phi'_3 h'_3$.
+
+**How to read it**
+
+- 🧠 You get 4.10 by substitution. Put each $h_d$ from 4.7 into 4.8, then put each $h'_d$ from 4.8 into 4.9. That is why the same three inner terms, $a[\theta_{10}+\theta_{11}x]$, $a[\theta_{20}+\theta_{21}x]$ and $a[\theta_{30}+\theta_{31}x]$, appear in all three lines. Each line is one second-layer unit, and they all reuse the same first-layer units.
+- Inside each outer $a[\cdot]$ is one of the second layer's pre-activations. The book describes these as [p.46: "three new linear functions of these hidden units"]. The outer ReLU then [p.46: "clips them and adds new “joints” to each."]
+- Finally, [p.46: "The final output is a linear combination of these hidden units (equation 4.9)."]
+- 🧠 Counting parameters: 6 θs, 12 ψs and 4 φ′s, so 22 in total.
+
+The point of writing it out is that, despite the layers, [p.46: "this is still merely an equation relating input x to output y ′ ."]
+
+🧠 I copied the quotes from the PDF's extracted text. The PDF writes "difficult" with an "ﬃ" ligature character, which I typed as plain letters.
+=====[Q16]=====
+The general rule is on the next printed page, p.49, in §4.4.1 "General formulation" (PDF page 63).
+
+**Indexing.** Ωk and βk belong to the connection *out of* layer k. The book describes them as [p.49: "the vector of biases (intercepts) that contribute to hidden layer k +1 as β k , and the weights (slopes) that are applied to the k th layer and contribute to the (k+1)th layer as Ωk"]. The network is [p.49: "h1 = a[β 0 + Ω0 x]"] through [p.49: "hK = a[β K−1 + ΩK−1 hK−1 ]"], and then [p.49: "y = β K + ΩK hK"]. So there are K+1 weight matrices and K+1 bias vectors: [p.49: "ϕ = {β k , Ωk }Kk=0"].
+
+**Sizes from the book:**
+
+| Parameter | Size | Source |
+|---|---|---|
+| Ω0 (input → h1) | D1 × Di | [p.49: "The first weight matrix Ω0 has size D1 × Di where Di is the size of the input."] |
+| Ωk, 1 ≤ k ≤ K−1 | Dk+1 × Dk | [p.49: "the remaining matrices Ωk are Dk+1 × Dk"] |
+| ΩK (hK → output) | Do × DK | [p.49: "The last weight matrix ΩK is Do × DK"] |
+| βk−1 (feeds layer k) | Dk | [p.49: "If the k th layer has Dk hidden units, then the bias vector β k−1 will be of size Dk ."] |
+| βK (output bias) | Do | [p.49: "The last bias vector β K has the size Do of the output."] |
+
+**How to remember it.** Each Ωk is (size of the layer it feeds into) × (size of the layer it reads from). That is why it [p.48: "multiply the activations from the preceding layer to create the pre-activations at the subsequent layer"]. Each bias has [p.48: "the dimension of the layer into which they feed"]. 🧠 If you set D0 = Di and DK+1 = Do, all three matrix rows collapse into one rule, Ωk ∈ ℝ^(Dk+1 × Dk) and βk ∈ ℝ^(Dk+1) for k = 0…K. The book doesn't write it this way; it's my shorthand.
+
+**Checking it on Figure 4.6.** The figure's network has [p.48: "Di = 3-dimensional input x, Do = 2-dimensional output y, and K = 3 hidden layers h1 , h2 , and h3 of dimensions D1 = 4, D2 = 2, and D3 = 3"]. 🧠 Plugging those in:
+- Ω0: 4×3, Ω1: 2×4, Ω2: 3×2, Ω3: 2×3
+- β0: 4, β1: 2, β2: 3, β3: 2
+
+This matches the figure's own examples: Ω1 is [p.48: "2 × 4"], and [p.48: "the bias vector β 2 is length three because layer h3 contains three hidden units"].
+
+🧠 For practice, the total parameter count is the sum over k = 0…K of (Dk+1·Dk + Dk+1), using the D0/DK+1 shorthand above.
+=====[Q17]=====
+The argument is in §3.2 on printed pages 29–30 (PDF pages 43–44). It is an intuitive sketch, and the formal result is cited as a theorem rather than proved there.
+
+**1. Setup: a shallow network with D hidden units.** The book extends its three-unit example: [p.29: "Let’s now generalize this slightly and consider the case with D hidden units"]. Each hidden unit computes [p.29: "hd = a[θd0 + θd1 x]"], and [p.29: "these are combined linearly to create the output"]. The number of hidden units sets capacity: [p.29: "The number of hidden units in a shallow network is a measure of the network capacity."]
+
+**2. ReLU networks are piecewise linear, with one region per hidden unit.** [p.29: "With ReLU activation functions, the output of a network with D hidden units has at most D joints and so is a piecewise linear function with at most D + 1 linear regions."] So [p.29: "As we add more hidden units, the model can approximate more complex functions."]
+
+**3. The core argument: more pieces means a closer fit.** The claim is [p.29: "with enough capacity (hidden units), a shallow network can describe any continuous 1D function defined on a compact subset of the real line to arbitrary precision."] The reasoning given is [p.29: "every time we add a hidden unit, we add another linear region to the function. As these regions become more numerous, they represent smaller sections of the function, which are increasingly well approximated by a line (figure 3.5)."] Figure 3.5 shows this: [p.30: "As the number of regions increases, the model becomes closer and closer to the continuous function. A neural network with a scalar input creates one extra linear region per hidden unit."]
+
+**4. The formal result is cited.** [p.29: "The universal approximation theorem proves that for any continuous function, there exists a shallow network that can approximate this function to any specified precision."]
+
+**5. It extends to more dimensions.** [p.30: "This idea generalizes to functions in Di dimensions. The universal approximation theorem proves that, with enough hidden units, there exists a shallow neural network that can describe any given continuous function defined on a compact subset of RDi to arbitrary precision."] Section 3.3 adds that it [p.30: "also holds for the more general case where the network maps multivariate inputs x = [x1 , x2 , . . . , xDi ]T to multivariate output predictions"].
+
+**Reading notes**
+- The sentence on p.50 leaves out a condition that §3.2 states: the function must be defined [p.29: "on a compact subset of the real line"], or on [p.30: "a compact subset of RDi"] for more dimensions.
+- 🧠 The line-segment picture works because a continuous function on a closed, bounded interval is uniformly continuous. On small enough pieces it changes very little, so a straight line can stay within any tolerance you choose.
+- 🧠 The theorem only says a suitable network exists. It doesn't say how many hidden units are needed, or whether training will find the right parameters.
+=====[Q18]=====
+I've read the page and zoomed in on the figure. Here is what it shows.
+
+## What Figure 4.7a plots
+
+- **Setup:** It covers networks with one input. [p.51: "a) Network with Di = 1 input."]
+- **Curves:** [p.51: "Each curve represents a fixed number of hidden layers K, as we vary the number of hidden units D per layer."] There are five curves, labelled K = 1 to K = 5. 🧠 (read from the figure)
+- **Axes:** The x-axis is "Number of parameters", from 0 to 1000. The y-axis is "Number of regions" on a log scale, from 10⁰ to 10⁶. 🧠 (read from the figure)
+- **Takeaway:** [p.51: "For a fixed parameter budget (horizontal position), deeper networks produce more linear regions than shallower ones."]
+
+Each curve comes from two formulas. A K-layer network [p.50: "can create a function with up to (D + 1)^K linear regions using 3D + 1 + (K − 1)D(D + 1) parameters."] (In the PDF the K is a superscript. Text extraction flattens it.)
+
+## The five-layer example (the large dot on the K = 5 curve)
+
+[p.51: "A network with K = 5 layers and D = 10 hidden units per layer has 471 parameters (highlighted point) and can produce 161,051 regions."]
+
+Here is how those numbers come out of the formulas. 🧠
+- Parameters: 3·10 + 1 + 4·10·11 = 31 + 440 = **471**
+- Regions: (10 + 1)⁵ = 11⁵ = **161,051**
+
+## Other points on the K = 5 curve
+
+These are my own calculations, and they match where the dots sit in the figure. 🧠
+
+| D (units per layer) | Parameters | Max regions |
+|---|---|---|
+| 1 | 12 | 32 |
+| 2 | 31 | 243 |
+| 10 | 471 | 161,051 ← highlighted |
+| 15 | 1,006 | 1,048,576 (≈10⁶, the top-right end of the curve) |
+
+## Compared with a shallow network on the same budget
+
+For one hidden layer, the book says a network with [p.50: "D > 2 hidden units can create up to D + 1 linear regions and is defined by 3D + 1 parameters."]
+
+With about 471 parameters, that allows D = 156, which is 469 parameters and only **157 regions**. 🧠 The five-layer network gets about 1,000 times more regions for the same number of parameters. 🧠 That is the gap the book describes: [p.50: "Deep neural networks create much more complex functions for a fixed parameter budget."]
+
+## The book's caveat
+
+These numbers are maximums, and the extra regions don't come free: [p.50: "Deep networks can create extremely large numbers of linear regions, but these contain complex dependencies and symmetries."] The book also says [p.50: "it's not clear that the greater number of regions is an advantage"] unless the real-world function you are modelling has similar structure.
+=====[Q19]=====
+The book gives one direct experiment, Figure 20.2, and hedges on what it shows. One other study, in §20.6.2, is related but measures something slightly different.
+
+## 1. The direct evidence: Figure 20.2 (MNIST-1D, p.405)
+
+**Setup:** [p.405: "Four fully connected networks were fit to 4000 MNIST-1D examples with random labels using full batch gradient descent, He initialization, no momentum or regularization, and learning rate 0.0025."]
+
+**Matched parameter budgets:** [p.405: "Models with 1,2,3,4 layers had 298, 100, 75, and 63 hidden units per layer and 15208, 15210, 15235, and 15139 parameters, respectively."]
+
+**Result:** [p.405: "All models train successfully, but deeper models require fewer epochs."]
+
+🧠 So "easier" here means faster convergence, measured in epochs. The shallow network still reaches zero training error.
+
+**Why the setup is stripped down:** the learning rate [p.405: "was set to a small constant value of 0.0025 to minimize implicit regularization."] The labels are random, so [p.405: "the true mapping from data to labels has no structure, the training is deterministic, and there is no regularization, and yet the training error still decreases to zero."]
+
+🧠 This rules out dataset structure, SGD noise and regularization as the reason the deeper nets fit faster.
+
+## 2. The book's own caveats (§20.2.7 "Network depth", p.407)
+
+When it returns to this figure, the book says the result is weaker than p.51 might suggest:
+
+- [p.407: "There is no definitive evidence that the underlying loss function is fundamentally more or less convex as the network depth increases."]
+- [p.407: "Figure 20.2 does show that for MNIST data with randomized labels and He initialization, deeper networks train in fewer iterations."]
+- It gives two other explanations: [p.407: "this might be because either (i) the gradients in deeper networks are steeper or (ii) He initialization just starts wider, shallower networks further away from the optimal parameters."]
+
+The second explanation ties to Figure 20.4. That figure shows that larger initial weights mean [p.407: "It takes longer to fit networks when larger multiples of He initialization are used, but this doesn't change the outcome. This may simply reflect the extra distance that the weights must move."]
+
+On "moderately": [p.407: "Neural networks are harder to fit when the depth becomes very large due to exploding and vanishing gradients (figure 7.7) and shattered gradients (figure 11.3)."] It adds that [p.407: "these are (arguably) practical numerical issues."]
+
+As a possible mechanism, the book mentions lottery tickets. The number of trainable sub-networks [p.407: "(perhaps) varies with the network depth for a fixed parameter count, but a precise characterization of this idea is lacking."]
+
+## 3. Related evidence: distillation (§20.6.2 "Tractability of training", p.419)
+
+"Deep networks are easier to train" is listed as one of three explanations for why depth matters: [p.418: "(ii) deep networks are easier to train"].
+
+The supporting study is Urban et al. (2017), which distilled deep CNNs into shallower students: [p.419: "They found that shallow networks could not replicate the performance of the deeper teacher and that the student performance increased as a function of depth for a constant parameter budget."]
+
+🧠 This is about finding a solution that *performs* well, which the book frames as [p.419: "difficult to find a good solution that both fits the training data well and interpolates sensibly"]. It mixes fitting with generalization, so it supports the "easier to train" claim less directly than Figure 20.2.
+
+## Bottom line
+
+🧠 The evidence comes down to one small, controlled experiment showing faster convergence at equal parameter counts. The book doesn't claim more than that:
+- p.51 calls it a [p.51: "possible advantage"].
+- The same paragraph ends: [p.51: "Neither of these phenomena are well understood, and we return to them in chapter 20."]
+- Chapter 20 then offers initialization as a possible explanation for the result.
+
+Problem 20.3 (p.420, my reading of the page number) asks whether Figure 20.2 implies the loss has no local minima or is convex, which suggests you shouldn't read too much into it. 🧠
+=====[Q20]=====
+It's the property defined in **Problem 3.5** of Chapter 3, on printed page 39. The book says to prove that [p.39: "the following property holds for α ∈ R+ :"]
+
+  **ReLU[α · z] = α · ReLU[z]**   [p.39: "(3.14)"]
+
+and then names it: [p.39: "This is known as the non-negative homogeneity property of the ReLU function."] The index also lists it under [p.39: "non-negative homogeneity, 39"]. (That index line is really on an index page at the back of the book. It points to p.39.)
+
+In plain terms 🧠: if you multiply the ReLU's input by a scale factor that isn't negative, the output gets multiplied by the same factor. You can pull the scale out of the ReLU. It works because ReLU[z] = max(0, z), and multiplying by α ≥ 0 doesn't change the sign of z. So the clipping at zero happens in the same places either way.
+
+**How Problem 4.3 uses it (p.54):** The problem applies this property layer by layer and asks you to show that the weights can be rescaled, with the condition [p.54: "where λ0 and λ1 are non-negative scalars."] The book's conclusion is [p.54: "the weight matrices can be rescaled by any magnitude as long as the biases are also adjusted, and the scale factors can be re-applied at the end of the network."]
+
+The next problem shows why the scale can't be negative. It asks [p.40: "what happens to the shallow network defined in equations 3.3 and 3.4 when we multiply the parameters θ10 and θ11 by a positive constant α and divide the slope ϕ1 by the same parameter α? What happens if α is negative?"] The answer 🧠: with α < 0 the identity fails. For example, ReLU[−1 · 2] = 0, but −1 · ReLU[2] = −2.
+
+The book comes back to this property later. It warns that [p.412: "estimated flatness can be affected by trivial reparameterizations of the network due to the non-negative homogeneity property of the ReLU function (Dinh et al., 2017)."]

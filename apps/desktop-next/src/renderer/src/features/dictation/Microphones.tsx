@@ -38,7 +38,10 @@ export function iconOf(name: string): IconType {
 }
 
 const mark = (icon: IconType) => <Icon icon={icon} size={15} />
-const Quiet = ({ children }: { children: string }) => <div className="px-2 py-1.5 text-xs text-faint">{children}</div>
+/** The system or the browser does not always say which one it uses. The row keeps its second line. */
+const UNKNOWN = () => (platform().has.desktop ? 'Set in your system' : 'Set in your browser')
+/** As high as the row that waits for the list, so the menu keeps its size when this takes its place. */
+const Quiet = ({ children }: { children: string }) => <div className="flex h-7 shrink-0 items-center px-2 text-xs text-faint">{children}</div>
 
 /** The list of the button beside the microphone: the system's own choice, each microphone, and the sound settings. */
 export function Microphones() {
@@ -71,7 +74,7 @@ export function Microphones() {
   return (
     <MenuContent side="top" align="end" className="w-66">
       <MenuLabel>Microphone</MenuLabel>
-      <MenuCheckItem mark={mark(Mic)} detail={found ? found.usual : '…'} checked={!chosen} onSelect={() => choose(undefined)}>
+      <MenuCheckItem mark={mark(Mic)} detail={found ? found.usual || UNKNOWN() : '…'} checked={!chosen} onSelect={() => choose(undefined)}>
         System default
       </MenuCheckItem>
       {!found && (slow ? Array.from({ length: Math.max(rows, 1) }, (_, at) => <div key={at} className="flex h-7 shrink-0 items-center px-2 text-xs text-faint">{at === 0 && 'Looking for microphones…'}</div>) : <i data-coming hidden />)}
@@ -81,7 +84,7 @@ export function Microphones() {
           {chosen.name}
         </MenuCheckItem>
       )}
-      {found?.list.length === 0 && <Quiet>{platform().has.desktop ? 'No other microphones found.' : 'To see your other microphones, start dictating once.'}</Quiet>}
+      {found?.list.length === 0 && <Quiet>{platform().has.desktop ? 'No other microphones found.' : 'Start dictating to see the others.'}</Quiet>}
       {platform().has.desktop && (
         <>
           <MenuSeparator />

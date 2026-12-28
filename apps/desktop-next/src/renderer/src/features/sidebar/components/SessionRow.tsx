@@ -4,7 +4,7 @@ import { movedInGroup, type SidebarRow } from '@shared/view-models'
 import { EntryContextMenu, EntryItems } from '@/features/menus'
 import { troubleOf, useWatches } from '@/models/pullWatch'
 import { navigate } from '@/models/navigation'
-import { isStart, orderSessions, readAhead, toggleFamily, updateSession, useLists, useSessionRow, useSidebar } from '@/models/sessions'
+import { isStart, listsOf, orderSessions, readAhead, toggleFamily, updateSession, useLists, useSessionRow, useSidebar } from '@/models/sessions'
 import { part } from '@/models/registry'
 import { wakeText } from '@/models/snooze'
 import { now } from '@/services/core'
@@ -42,6 +42,8 @@ interface Props {
   letter?: string
   /** The group it is in, by key: it can be dragged, and dropped on beside its neighbours. */
   group?: string
+  /** It stands under a row that says whose it is, such as Nexus's: it has no icon, and is one level in. */
+  plain?: boolean
   /** It can be picked in select mode. */
   pick?: boolean
   /** It is in Snoozed or Done: the button on hover brings it back. */
@@ -49,7 +51,7 @@ interface Props {
 }
 
 /** One session. Everything it says comes from the shared model's row. */
-export const SessionRow = memo(function SessionRow({ row, indent, letter, ...rest }: Props) {
+export const SessionRow = memo(function SessionRow({ row, indent, plain, letter, ...rest }: Props) {
   // No server knows it yet: it opens, and there is nothing else to do with it.
   const begins = isStart(row.id)
   const { group, pick, aside } = begins ? {} as Partial<Props> : rest
@@ -78,7 +80,7 @@ export const SessionRow = memo(function SessionRow({ row, indent, letter, ...res
     id,
     (drag, after) => (group && drag.kind === 'session' && drag.from === group && drag.id !== id ? (after ? 'after' : 'before') : undefined),
     (drag, after) => {
-      const rows = useSidebar.getState().rail.work.groups.find(({ key }) => key === group)?.rows
+      const rows = listsOf(useSidebar.getState().rail.work).find(({ key }) => key === group)?.rows
       const order = rows && movedInGroup(rows, [drag.id!], id, after)
       if (order) orderSessions(group!, order)
     },
@@ -96,12 +98,12 @@ export const SessionRow = memo(function SessionRow({ row, indent, letter, ...res
               <Checkbox checked={picked} onCheckedChange={() => toggle(id)} label={`Select ${name ?? title}`} className="pointer-events-none mr-0.5" />
             ) : (
               // In the column of the projects' icons, and the title in the one of their names.
-              known?.agent && <AgentMark of={known.agent} size={14} className="mx-px mr-[3px]" />
+              !plain && known?.agent && <AgentMark of={known.agent} size={14} className="mx-px mr-[3px]" />
             )
           }
           label={title}
           selected={selecting ? picked : open}
-          indent={(indent && !selecting && !known?.agent ? ROW_TEXT : 8) + depth * 14}
+          indent={((indent || plain) && !selecting && (plain || !known?.agent) ? ROW_TEXT : 8) + depth * 14}
           aria-label={[title, name, state, from, pullWords].filter(Boolean).join(', ')}
           onClick={open_}
           trailing={

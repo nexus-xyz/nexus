@@ -77,6 +77,8 @@ pub struct Billing {
     /// Whether Gateway accepts usage reports for a run on the person's own plan.
     /// Gateway refuses reports from other runs with `usage_unsupported`.
     pub accepts_subscription_usage: bool,
+    /// Whether Nexus estimates a price for model calls. False when Nexus records usage without a call price.
+    pub estimates_call_cost: bool,
     /// What would make it bill something other than the person's plan: removed for a subscription run and for its
     /// status check.
     pub plan_overrides: &'static [&'static str],

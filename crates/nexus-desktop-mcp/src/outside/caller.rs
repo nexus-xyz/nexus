@@ -7,8 +7,13 @@
 //! child that drops the variable still has a parent that carries it.
 //!
 //! A caller from one of the app's sessions may read, and may message a session as its own session (`as_session`). It
-//! may not act as the person: start, stop, or message without `as_session` ([`super::tools::person_acts`]). A session
-//! of another app (a test build that an agent runs) does not count, so an agent can still drive that app.
+//! may not act as the person: start, stop, message without `as_session`, or change the app
+//! ([`super::tools::person_acts`]). A session of another app (a test build that an agent runs) does not count, so an
+//! agent can still drive that app.
+//!
+//! The ancestry only proves that a caller is in a session, never that it is not. A process can drop the variable and
+//! leave the tree (detach, or have another program start it). So a caller with no session here is not taken to be the
+//! person: the person confirms its high-impact calls in the app ([`super::confirm`]).
 
 use std::collections::HashSet;
 

@@ -7,7 +7,7 @@ import { isInPlace } from './paths'
 import { getToken, setToken, deleteToken } from './tokens'
 import { log, toMain } from './log'
 import { type Answer, browserPage, listen, type Listener } from './browserSignIn'
-import { forgetAccount, keepAccount, keepWithout, keptAccount, keptWithout, type Without } from './lastAccount'
+import { forgetAccount, keepAccount, keepSignedIn, keepWithout, keptAccount, keptWithout, type Without } from './lastAccount'
 
 // Sign-in in the browser (browserSignIn.ts). A server that does not have it yet gives a code to type there, as for
 // `nexus auth login` and GPUI (crates/nexus-client/src/device.rs).
@@ -214,7 +214,9 @@ export class Auth {
       void next.post('/v1/auth/logout', {}).catch(() => {})
       throw new Error('Sign-in cancelled.')
     }
-    return this.take(next, account)
+    const state = await this.take(next, account)
+    keepSignedIn(next.base)
+    return state
   }
 
   private async inBrowser(anon: Gateway, listener: Listener, mine: number): Promise<AuthState> {
@@ -315,7 +317,9 @@ export class Auth {
       throw error
     })
     if (mine !== this.attempt) throw new Error('Sign-in cancelled.')
-    return this.take(next, account)
+    const state = await this.take(next, account)
+    keepSignedIn(next.base)
+    return state
   }
 
   device?: (d: DeviceCode) => void
@@ -324,10 +328,14 @@ export class Auth {
     this.newAttempt()
   }
 
+  /** Before a sign-out, while the token still works (./remote.ts). It has a time limit of its own. */
+  beforeSignOut?: () => Promise<void>
+
   async signOut() {
     this.newAttempt()
     // First: a quit from here on is a sign-out all the same.
     this.setWithout('out')
+    await this.beforeSignOut?.().catch((error: Error) => log('warn', `before the sign-out: ${error.message}`))
     try {
       await this.gateway.post('/v1/auth/logout', {})
     } catch {}

@@ -10,6 +10,7 @@
 //! Safari are left out: Chrome's app-bound key on Windows and Safari's Full Disk Access need more than this.
 mod chromium;
 mod firefox;
+pub mod listing;
 pub mod sources;
 
 use serde_json::Value;
@@ -44,8 +45,21 @@ pub enum SameSite {
 pub struct Read {
     pub cookies: Vec<Cookie>,
     pub skipped: usize,
+    /// The hosts with a row that could not be decrypted, each once, as stored. A partitioned or container row is
+    /// counted in `skipped` only: it belongs to another context, so leaving it is no failure.
+    pub undecrypted: Vec<String>,
     /// Why some rows could not be decrypted, when a key was missing.
     pub warning: Option<String>,
+}
+
+impl Read {
+    /// Count a row of `host` that could not be decrypted.
+    fn undecryptable(&mut self, host: &str) {
+        self.skipped += 1;
+        if !self.undecrypted.iter().any(|known| known == host) {
+            self.undecrypted.push(host.to_owned());
+        }
+    }
 }
 
 /// The sites the person typed, as bare lowercase domains: an address or `*.` prefix is reduced to its host. Each

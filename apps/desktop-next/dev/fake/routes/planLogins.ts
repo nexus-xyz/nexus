@@ -196,6 +196,8 @@ export default {
   },
   'DELETE /v1/plan-logins/attempts/:id': ({ world, params }) => void delete of(world).attempts[params.id!],
   'DELETE /v1/plan-logins/:id': ({ world, params }) => {
+    // The one that the person's device keeps: only their machines hear of it.
+    if (params.id === 'device') return
     const kept = of(world)
     const at = kept.logins.findIndex(({ id }) => id === params.id)
     if (at < 0) throw missing()

@@ -15,10 +15,11 @@ import { day, usd } from './format'
 import { metersOf } from './freeUsage'
 import { Meters } from './Meters'
 import { Plans, SeatsSection } from './Plans'
+import { rereadMs, useStripe } from './stripeReturn'
 import { buyCredits, canRepeat, checkedReceipts, useUnanswered } from './purchase'
 
 export function Billing() {
-  const summary = useQuery({ queryKey: ['billing'], queryFn: () => call('billing.summary'), refetchOnWindowFocus: 'always' })
+  const summary = useQuery({ queryKey: ['billing'], queryFn: () => call('billing.summary'), refetchOnWindowFocus: 'always', refetchInterval: (query) => rereadMs(query.state.data) })
   // Nothing to try again: this server takes no payments.
   if (!summary.data && isOff(summary.error)) return <EmptyState icon={CreditCard} title="Billing isn't on yet" description="Nexus doesn't take payments here yet, so nothing is charged." />
   return (
@@ -30,6 +31,7 @@ export function Billing() {
 
 function Sections({ data }: { data: Summary }) {
   const web = useWeb()
+  const stripe = useStripe()
   const client = useQueryClient()
   const receipts = useQuery({ queryKey: ['billing', 'receipts'], queryFn: () => call('billing.receipts') })
   const save = useSave(['billing'])
@@ -44,21 +46,21 @@ function Sections({ data }: { data: Summary }) {
   const portal = () =>
     void save.save(async () => {
       const { url } = await call('billing.portal')
-      if (url) web.openUrl(url)
+      if (url) stripe(url)
     })
 
   const { orgName } = useAccess()
   const [now] = useState(() => new Date())
   const notices = billingNotices(data, orgName || 'Your organization', now)
   const meters = data.trial ? [] : metersOf(data.allowance)
-  const saveCard = (another?: boolean) => void save.save(async () => web.openUrl((await call('billing.cardPage', { another })).url))
+  const saveCard = (another?: boolean) => void save.save(async () => stripe((await call('billing.cardPage', { another })).url))
   /** Stripe takes the card. The person turns it on when they are back: they see what it costs first. */
   const cardFirst = (what: string) =>
     confirm({
       title: 'Add a card first',
       body: `${what} charges a card. You enter it on Stripe in your browser. Nothing is charged for that, and you turn this on when you're back.`,
       action: 'Continue to Stripe',
-      run: async () => web.openUrl((await call('billing.cardPage', {})).url),
+      run: async () => stripe((await call('billing.cardPage', {})).url),
     })
   const swap = () =>
     confirm({
@@ -81,7 +83,7 @@ function Sections({ data }: { data: Summary }) {
   const settle = (action: keyof typeof ACTIONS) =>
     void save.save(async () => {
       const { url } = action === 'confirm' ? await call('billing.confirmPayment') : await call('billing.cardPage', { another: action === 'another' })
-      if (url) web.openUrl(url)
+      if (url) stripe(url)
       else notify("The payment is on its way. It shows here once it's confirmed.")
     })
 
@@ -89,14 +91,16 @@ function Sections({ data }: { data: Summary }) {
     save.save(async () => {
       const url = r.url || (await call('billing.receipt', { id: r.id })).url
       if (!url) throw new Error("Couldn't open the receipt. Try again.")
-      web.openUrl(url)
+      // An invoice can be paid on its page. A receipt changes nothing.
+      if (r.url) stripe(url)
+      else web.openUrl(url)
     })
 
   const problem = purchaseProblem(amount.trim(), data.pricing.minPurchaseUsd)
   const purchase = async (of: string) => {
     const answer = await buyCredits(of)
     if (answer.url) {
-      web.openUrl(answer.url)
+      stripe(answer.url)
       notify("Approve the payment on your bank's page in your browser. It shows here once Stripe confirms it.")
     } else if (answer.status === 'processing') notify(`Stripe is taking the payment of $${of}. The credits show here once it clears.`)
     else notify(`$${of} of credits added.`, { tone: 'success' })
@@ -132,7 +136,7 @@ function Sections({ data }: { data: Summary }) {
         <Note tone="danger">
           The invoice for {data.pastDue.period} is unpaid. {data.pastDue.blockedFrom && `Model calls stop on ${day(data.pastDue.blockedFrom)} unless it is paid. `}
           {data.pastDue.invoiceUrl && (
-            <button type="button" className="underline" onClick={() => web.openUrl(data.pastDue!.invoiceUrl)}>
+            <button type="button" className="underline" onClick={() => stripe(data.pastDue!.invoiceUrl)}>
               Pay it
             </button>
           )}

@@ -14,6 +14,7 @@ use gpui_kit::component::resizable::{HandleEdge, resize_handle};
 
 use super::super::pdf_outline::{Outline, Row};
 use super::super::pdf_reading::Sidebar;
+use super::pdf_notes_list::{self, NotesList, Tab};
 use super::*;
 
 /// Narrower than this, the sidebar lies over the pages instead of pushing them aside.
@@ -36,6 +37,9 @@ pub const CONTENTS_KEYS: &str = if cfg!(target_os = "macos") {
 pub(super) struct Contents {
     pub(super) outline: Arc<Outline>,
     pub(super) sidebar: Sidebar,
+    /// The tab the sidebar shows, and the Notes tab's list (`pdf_notes_list.rs`).
+    pub(super) tab: Tab,
+    pub(super) list: NotesList,
     /// Whether each entry shows its children.
     open: Vec<bool>,
     query: String,
@@ -53,6 +57,8 @@ impl Default for Contents {
         Self {
             outline: Arc::default(),
             sidebar: Sidebar::default(),
+            tab: Tab::default(),
+            list: NotesList::default(),
             open: Vec::new(),
             query: String::new(),
             filter: None,
@@ -71,9 +77,9 @@ impl Contents {
         self.refresh();
     }
 
-    /// Whether the sidebar shows: open, on a PDF with an outline.
+    /// Whether the sidebar shows: open, on a PDF with an outline or on its Notes tab.
     pub(super) fn shows(&self) -> bool {
-        self.sidebar.open && !self.outline.is_empty()
+        self.sidebar.open && (!self.outline.is_empty() || self.tab == Tab::Notes)
     }
 
     /// Whether it lies over the pages in a pane `pane` wide, instead of beside them.
@@ -217,6 +223,14 @@ impl FileView {
         if pdf.contents.outline.is_empty() {
             return;
         }
+        // With the sidebar open on another tab, the keys show the contents instead of closing it.
+        if pdf.contents.sidebar.open && pdf.contents.tab != Tab::Contents {
+            pdf.contents.tab = Tab::Contents;
+            self.contents_filter(window, cx);
+            cx.notify();
+            return;
+        }
+        pdf.contents.tab = Tab::Contents;
         pdf.contents.sidebar.open = !pdf.contents.sidebar.open;
         if pdf.contents.sidebar.open {
             let at = pdf.spot(pane - pdf.contents.pushes(pane));
@@ -330,14 +344,18 @@ impl FileView {
         true
     }
 
-    /// Before painting: bring the section read into view when it changes.
+    /// Before painting: bring the section read into view when it changes, or on the Notes tab keep its list up to date
+    /// and bring the note nearest the view into view.
     pub(super) fn keep_contents_current(&mut self) {
         let pane = self.width;
         if let Some(pdf) = self.pdf_mut()
             && pdf.contents.shows()
         {
             let at = pdf.spot(pane - pdf.contents.pushes(pane));
-            pdf.contents.keep_current(at);
+            match pdf.contents.tab {
+                Tab::Contents => pdf.contents.keep_current(at),
+                Tab::Notes => pdf_notes_list::keep(pdf, at),
+            }
         }
     }
 
@@ -387,6 +405,7 @@ pub(super) fn beside_pages(
         .flex_1()
         .min_h(px(0.))
         .on_action(cx.listener(|this, _: &TogglePdfContents, window, cx| this.toggle_contents(window, cx)))
+        .on_action(cx.listener(|this, _: &TogglePdfNotes, window, cx| this.toggle_notes(window, cx)))
         .on_drag_move(cx.listener(FileView::resize_contents))
         .child(measure)
         .children(beside)
@@ -413,6 +432,55 @@ pub(super) fn sidebar(pdf: &PdfPages, pane: f32, palette: Palette, cx: &mut Cont
         return None;
     }
     let overlay = contents.overlays(pane);
+    let tabs = pdf_notes_list::tab_strip(pdf, palette, cx);
+    let body = match contents.tab {
+        Tab::Contents => contents_body(pdf, pane, palette, cx),
+        Tab::Notes => pdf_notes_list::body(pdf, pane, palette, cx),
+    };
+    Some(
+        v_flex()
+            .id("pdf-contents")
+            .debug_selector(|| "pdf-contents".into())
+            .key_context("PdfContents")
+            .relative()
+            .flex_none()
+            .w(px(contents.width(pane)))
+            .h_full()
+            .min_h(px(0.))
+            // The toolbar lies across its top.
+            .pt(px(super::pdf_toolbar::TOOLBAR))
+            .border_r_1()
+            .border_color(palette.border)
+            // Beside the pages it covers the pane as a strip does; over them it floats, as a menu does, so the page
+            // under it blurs instead of reading through.
+            .when(!overlay, |side| side.bg(crate::frost::cover(&palette)))
+            .when(overlay, |side| {
+                side.absolute()
+                    .left_0()
+                    .top_0()
+                    .bottom_0()
+                    .occlude()
+                    .floating_ground(0., palette.menu, true, &palette)
+            })
+            .child(tabs)
+            .children(body)
+            .when(!overlay, |side| {
+                side.child(
+                    resize_handle("pdf-contents-resize", Axis::Horizontal)
+                        .inside(HandleEdge::Trailing)
+                        .with_appearance(Rc::new(|handle, _, _| {
+                            (handle.state() == ResizeHandleState::Idle).then(|| Empty.into_any_element())
+                        }))
+                        .on_drag(ResizeContents, |_, _, _, cx| cx.new(|_| ResizeContents)),
+                )
+            })
+            .into_any_element(),
+    )
+}
+
+/// The Contents tab: the filter, then the outline's rows or a note that none match.
+fn contents_body(pdf: &PdfPages, pane: f32, palette: Palette, cx: &mut Context<FileView>) -> Vec<AnyElement> {
+    let contents = &pdf.contents;
     let current = contents.current_row(pdf.spot(pane - contents.pushes(pane)));
     let (outline, rows, chosen, filtering) = (
         contents.outline.clone(),
@@ -531,53 +599,20 @@ pub(super) fn sidebar(pdf: &PdfPages, pane: f32, palette: Palette, cx: &mut Cont
             }))
     });
     let empty = filtering && contents.rows.is_empty();
-    Some(
-        v_flex()
-            .id("pdf-contents")
-            .debug_selector(|| "pdf-contents".into())
-            .key_context("PdfContents")
-            .relative()
-            .flex_none()
-            .w(px(contents.width(pane)))
-            .h_full()
-            .min_h(px(0.))
-            // The toolbar lies across its top.
-            .pt(px(super::pdf_toolbar::TOOLBAR))
-            .border_r_1()
-            .border_color(palette.border)
-            // Beside the pages it covers the pane as a strip does; over them it floats, as a menu does, so the page
-            // under it blurs instead of reading through.
-            .when(!overlay, |side| side.bg(crate::frost::cover(&palette)))
-            .when(overlay, |side| {
-                side.absolute()
-                    .left_0()
-                    .top_0()
-                    .bottom_0()
-                    .occlude()
-                    .floating_ground(0., palette.menu, true, &palette)
-            })
-            .children(field)
-            .when(empty, |side| {
-                side.child(
-                    div()
-                        .px(px(12.))
-                        .py(px(8.))
-                        .text_size(px(12.))
-                        .text_color(palette.faint)
-                        .child("No matching sections"),
-                )
-            })
-            .when(!empty, |side| side.child(list))
-            .when(!overlay, |side| {
-                side.child(
-                    resize_handle("pdf-contents-resize", Axis::Horizontal)
-                        .inside(HandleEdge::Trailing)
-                        .with_appearance(Rc::new(|handle, _, _| {
-                            (handle.state() == ResizeHandleState::Idle).then(|| Empty.into_any_element())
-                        }))
-                        .on_drag(ResizeContents, |_, _, _, cx| cx.new(|_| ResizeContents)),
-                )
-            })
-            .into_any_element(),
-    )
+    let rows = if empty {
+        div()
+            .px(px(12.))
+            .py(px(8.))
+            .text_size(px(12.))
+            .text_color(palette.faint)
+            .child("No matching sections")
+            .into_any_element()
+    } else {
+        list.into_any_element()
+    };
+    field
+        .into_iter()
+        .map(IntoElement::into_any_element)
+        .chain([rows])
+        .collect()
 }

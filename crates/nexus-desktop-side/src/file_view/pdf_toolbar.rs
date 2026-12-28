@@ -19,6 +19,8 @@ const PAD: f32 = 6.;
 const GAP: f32 = 2.;
 const BUTTON: f32 = 26.;
 const ZOOM_LABEL: f32 = 44.;
+/// The markup tools' buttons, before Find: Note, Pen and Eraser (`pdf_marks::markup_tools`).
+const MARKUP_BUTTONS: f32 = 3.;
 /// The page field's padding at each side of its words.
 const FIELD_PAD: f32 = 4.;
 /// What stays free between the two sides while zoom out and zoom in show: less, and they move into the View menu.
@@ -49,7 +51,7 @@ pub(super) fn fit(room: f32, field: f32, contents: bool, zoom: bool) -> Fit {
         return Fit::Full;
     }
     let left = if contents { BUTTON + GAP } else { 0. } + field + 2. * FIELD_PAD;
-    let right = 2. * BUTTON + ZOOM_LABEL + 2. * BUTTON + 4. * GAP;
+    let right = 2. * BUTTON + ZOOM_LABEL + 2. * BUTTON + 4. * GAP + MARKUP_BUTTONS * (BUTTON + GAP);
     if 2. * PAD + left + SLACK + right <= room {
         Fit::Full
     } else {
@@ -433,7 +435,7 @@ fn view_menu(
 
 #[cfg(test)]
 mod tests {
-    use super::{BUTTON, FIELD_PAD, Fit, GAP, PAD, SLACK, ZOOM_LABEL, fit};
+    use super::{BUTTON, FIELD_PAD, Fit, GAP, MARKUP_BUTTONS, PAD, SLACK, ZOOM_LABEL, fit};
 
     #[test]
     fn the_toolbar_moves_zoom_out_and_in_into_the_view_menu_only_when_the_row_runs_out_of_room() {
@@ -444,11 +446,20 @@ mod tests {
         assert_eq!(fit(560., book, true, true), Fit::Full);
         assert_eq!(fit(380., book, true, true), Fit::Compact, "a narrow pane");
         // A short field leaves room for every control in the same row.
-        assert_eq!(fit(380., 70., false, true), Fit::Full);
+        assert_eq!(fit(400., 70., false, true), Fit::Full);
         // One page at a time has no zoom to move.
         assert_eq!(fit(200., book, true, false), Fit::Full);
-        // Widening the row brings them back, once all fit with the slack.
-        let needed = 2. * PAD + BUTTON + GAP + book + 2. * FIELD_PAD + SLACK + 4. * BUTTON + ZOOM_LABEL + 4. * GAP;
+        // Widening the row brings them back, once all fit with the slack: the markup tools (Note, Pen, Eraser) count.
+        let needed = 2. * PAD
+            + BUTTON
+            + GAP
+            + book
+            + 2. * FIELD_PAD
+            + SLACK
+            + 4. * BUTTON
+            + ZOOM_LABEL
+            + 4. * GAP
+            + MARKUP_BUTTONS * (BUTTON + GAP);
         assert_eq!(fit(needed - 1., book, true, true), Fit::Compact);
         assert_eq!(fit(needed, book, true, true), Fit::Full);
     }

@@ -79,7 +79,7 @@ fn short_title(title: &str) -> &str {
 
 /// Pages `first` to `last` as cited, each its page in the file (from 1) and its printed label if it has one: the
 /// labels, "p. 56" or "pp. 56–57"; without a label at either end, the file's pages, "p. 70 of the PDF".
-fn pages(first: (usize, Option<&str>), last: (usize, Option<&str>)) -> String {
+pub(crate) fn pages(first: (usize, Option<&str>), last: (usize, Option<&str>)) -> String {
     match (first.1, last.1) {
         (Some(one), Some(other)) if one == other => format!("p. {one}"),
         (Some(one), Some(other)) => format!("pp. {one}–{other}"),
@@ -88,24 +88,45 @@ fn pages(first: (usize, Option<&str>), last: (usize, Option<&str>)) -> String {
     }
 }
 
-/// Where a passage from pages `first` to `last` of the PDF at `path` is from (`pages`): its authors, its short title
-/// or else the file's name, and the pages.
-pub(crate) fn citation(info: &Info, path: &str, first: (usize, Option<&str>), last: (usize, Option<&str>)) -> String {
+/// Pages `first` to `last` as a message to the agent names them: the printed ones and the file's, "p. 56 (file 70)" or
+/// "pp. 56–57 (file 70–71)", since the agent reads the file by its own page numbers. Without a label at either end, as
+/// `pages` says: the file's pages alone.
+pub(crate) fn pages_in_file(first: (usize, Option<&str>), last: (usize, Option<&str>)) -> String {
+    let printed = pages(first, last);
+    if first.1.is_none() || last.1.is_none() {
+        return printed;
+    }
+    if first.0 == last.0 {
+        format!("{printed} (file {})", first.0)
+    } else {
+        format!("{printed} (file {}–{})", first.0, last.0)
+    }
+}
+
+/// What the PDF is called as a citation names it: its short title, or else the file's name at `path` without its
+/// extension.
+pub(crate) fn title(info: &Info, path: &str) -> String {
     let file = std::path::Path::new(path)
         .file_stem()
         .and_then(|stem| stem.to_str())
         .unwrap_or(path);
-    let title = info
-        .title
+    info.title
         .as_deref()
         .map(short_title)
         .filter(|title| !title.is_empty())
-        .unwrap_or(file);
+        .unwrap_or(file)
+        .to_owned()
+}
+
+/// Where a passage from pages `first` to `last` of the PDF at `path` is from (`pages`): its authors, its short title
+/// or else the file's name, and the pages.
+pub(crate) fn citation(info: &Info, path: &str, first: (usize, Option<&str>), last: (usize, Option<&str>)) -> String {
+    let title = title(info, path);
     info.author
         .as_deref()
         .and_then(authors)
         .into_iter()
-        .chain([title.to_string(), pages(first, last)])
+        .chain([title, pages(first, last)])
         .collect::<Vec<_>>()
         .join(", ")
 }
@@ -215,6 +236,18 @@ mod tests {
             citation(&book, BOOK, (1, None), (2, Some("ii"))),
             "Understanding Deep Learning, pp. 1–2 of the PDF"
         );
+    }
+
+    #[test]
+    fn a_message_to_the_agent_names_the_printed_page_and_the_file_page() {
+        assert_eq!(pages_in_file((70, Some("56")), (70, Some("56"))), "p. 56 (file 70)");
+        assert_eq!(
+            pages_in_file((70, Some("56")), (71, Some("57"))),
+            "pp. 56–57 (file 70–71)"
+        );
+        // Without labels the file's own pages are all there is.
+        assert_eq!(pages_in_file((70, None), (70, None)), "p. 70 of the PDF");
+        assert_eq!(pages_in_file((1, None), (2, Some("ii"))), "pp. 1–2 of the PDF");
     }
 
     #[test]

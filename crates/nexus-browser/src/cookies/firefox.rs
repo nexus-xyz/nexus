@@ -1,7 +1,41 @@
 //! Firefox's `cookies.sqlite`: plain values in `moz_cookies`. From schema 16 (`PRAGMA user_version`), `expiry` is in
 //! milliseconds. A cookie of a container or a partition (`originAttributes` set) belongs to that context only.
+use super::listing::HostRow;
 use super::{Cookie, Read, SameSite, Snapshot, site_filter};
 use std::path::Path;
+
+/// Each host's unexpired cookies outside containers and partitions in `path`: counts and last use only.
+pub fn hosts(path: &Path) -> Result<Vec<HostRow>, String> {
+    let snapshot = Snapshot::of(path)?;
+    let connection = snapshot.open()?;
+    let unreadable = |_| "Firefox's cookie file could not be read.".to_string();
+    let version: i64 = connection
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .map_err(unreadable)?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs() as i64);
+    let mut statement = connection
+        .prepare(
+            "SELECT host, COUNT(*), MAX(lastAccessed) FROM moz_cookies
+             WHERE originAttributes = '' AND (expiry <= 0 OR expiry > ?) GROUP BY host",
+        )
+        .map_err(unreadable)?;
+    let rows = statement
+        .query_map([if version >= 16 { now * 1000 } else { now }], |row| {
+            Ok(HostRow {
+                host: row.get(0)?,
+                cookies: row.get::<_, i64>(1)? as usize,
+                // Microseconds since 1970.
+                last_used: row
+                    .get::<_, Option<i64>>(2)?
+                    .filter(|used| *used > 0)
+                    .map(|used| used / 1_000_000),
+            })
+        })
+        .map_err(unreadable)?;
+    rows.collect::<Result<_, _>>().map_err(unreadable)
+}
 
 pub fn read(path: &Path, sites: &[String]) -> Result<Read, String> {
     let snapshot = Snapshot::of(path)?;
@@ -117,6 +151,41 @@ mod tests {
             assert_eq!(read.cookies[1].same_site, None);
             std::fs::remove_dir_all(folder).expect("clean up");
         }
+    }
+
+    #[test]
+    fn hosts_count_live_cookies_outside_containers() {
+        for (version, expiry) in [(15, 4_000_000_000_i64), (16, 4_000_000_000_000)] {
+            let folder = std::env::temp_dir().join(format!("nexus-firefox-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&folder).expect("folder");
+            let path = folder.join("cookies.sqlite");
+            fixture(&path, version, expiry);
+            let mut rows: Vec<(String, usize)> = hosts(&path)
+                .expect("hosts")
+                .into_iter()
+                .map(|row| (row.host, row.cookies))
+                .collect();
+            rows.sort();
+            let rows: Vec<(&str, usize)> = rows.iter().map(|(host, count)| (host.as_str(), *count)).collect();
+            // gitlab.com's container cookie is left out.
+            assert_eq!(
+                rows,
+                [
+                    (".gitlab.com", 1),
+                    ("example.net", 1),
+                    ("gitlab.com", 1),
+                    ("notgitlab.com", 1)
+                ],
+                "schema {version}"
+            );
+            std::fs::remove_dir_all(folder).expect("clean up");
+        }
+        let folder = std::env::temp_dir().join(format!("nexus-firefox-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&folder).expect("folder");
+        let path = folder.join("cookies.sqlite");
+        fixture(&path, 16, 1_000_000_000_000);
+        assert!(hosts(&path).expect("hosts").is_empty(), "every cookie expired");
+        std::fs::remove_dir_all(folder).expect("clean up");
     }
 
     #[test]

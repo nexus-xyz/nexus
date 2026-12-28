@@ -296,21 +296,6 @@ pub fn project_instructions(folder: &Path) -> Option<String> {
     Some(text)
 }
 
-#[cfg(feature = "vibe")]
-pub(crate) fn agents_md(folder: &Path) -> Option<String> {
-    let folder = folder.canonicalize().ok()?;
-    let file = folder.join("AGENTS.md").canonicalize().ok()?;
-    if !file.starts_with(&folder) || !file.is_file() {
-        return None;
-    }
-    if file.metadata().ok()?.len() > INSTRUCTIONS_CAP as u64 {
-        return Some("This project's AGENTS.md is too long to pass on. Read it when you need it.".into());
-    }
-    std::fs::read_to_string(file)
-        .ok()
-        .filter(|text| !text.trim().is_empty())
-}
-
 /// Adds the instructions at `path`, then what they import, once each. A file found in the session's folder (`folder`,
 /// as given, not resolved) must stay in its real place (`inside`) once its links are followed, and so must every
 /// import: someone else's branch must not pull in a file from elsewhere on the computer. Where the file was found
@@ -879,6 +864,16 @@ impl Workbench {
         let Some(limit) = settings_limit(agent) else {
             return Launch::default();
         };
+        limit(self.project_trust_place(project, folder, review, thread), events)
+    }
+
+    pub(crate) fn project_trust_place<'a>(
+        &self,
+        project: &'a Project,
+        folder: &'a Path,
+        review: bool,
+        thread: &str,
+    ) -> Place<'a> {
         let trusted = match self.desktop_trust(thread, &project.path) {
             Some(desktop) => desktop,
             None => self.store().claude_trust(&project.id).unwrap_or_else(|error| {
@@ -886,13 +881,12 @@ impl Workbench {
                 None
             }),
         };
-        let place = Place {
+        Place {
             trusted,
             root: Path::new(&project.path),
             folder,
             review,
-        };
-        limit(place, events)
+        }
     }
 }
 
