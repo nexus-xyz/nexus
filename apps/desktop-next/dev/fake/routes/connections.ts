@@ -138,6 +138,9 @@ export default {
     if (match && match !== `"${rule.version}"`) throw new Refused(412, 'version_mismatch', 'This was changed since you read it.')
     return next({ availability, teams: teams ?? [] })
   },
+  // Gateway's switch for the person's own agents: on until they turn it off.
+  'GET /v1/policies/agent-writes': ({ world }) => part(world, 'agentWrites', () => ({ enabled: true })),
+  'PUT /v1/policies/agent-writes': ({ world, body }) => Object.assign(part(world, 'agentWrites', () => ({ enabled: true })), body),
   'GET /v1/policies/chat-writes': ({ world }) => part(world, 'chatWrites', writes),
   'PUT /v1/policies/chat-writes': ({ world, body }) => {
     const { enabled, operations, ...other } = body as { enabled?: unknown; operations?: { connector: string; operation: string }[] }
