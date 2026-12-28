@@ -11,10 +11,9 @@
       "electron-vite/node",
       "vite/client"
     ],
-    "baseUrl": ".",
     "paths": {
       "@shared/*": [
-        "src/shared/*"
+        "./src/shared/*"
       ]
     }
   },
