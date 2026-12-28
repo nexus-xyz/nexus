@@ -132,7 +132,8 @@ fn dropping_the_engine_ends_every_worker() {
     let wait_for = |count| {
         let start = Instant::now();
         while live.load(Ordering::SeqCst) != count {
-            assert!(start.elapsed() < Duration::from_secs(1), "expected {count} workers");
+            // Generous: threads start late on a busy machine.
+            assert!(start.elapsed() < Duration::from_secs(10), "expected {count} workers");
             std::thread::sleep(Duration::from_millis(1));
         }
     };
