@@ -6,7 +6,7 @@ import { notify } from '@/models/notices'
 import { cn } from '@/lib/cn'
 import { Button, Icon, Tabs, TabsList, TabsTrigger, ViewBar } from '@/ui'
 import { onWebsite } from './onWebsite'
-import { leaves, shown, usePages, useTurns } from './pages'
+import { isWide, leaves, shown, usePages, useTurns } from './pages'
 import { Row as Line, Section as Card, Waiting } from './parts'
 import { useWeb } from './web'
 
@@ -99,6 +99,7 @@ export function Settings({ section, row: asked }: { section?: string; row?: stri
   }, [id, access.known, section, row, notice, error, about])
 
   const under = open?.under !== undefined
+  const wide = isWide(place, open)
   const more = open && access.signedIn ? onWebsite(open.id, access) : []
   const links = under ? [] : [...(place?.under ?? []), ...(place?.web.filter((one) => one.listed !== false) ?? [])]
   return (
@@ -108,7 +109,7 @@ export function Settings({ section, row: asked }: { section?: string; row?: stri
       </ViewBar>
       <div ref={body} className="scroll-y min-h-0 flex-1">
         {/* 680 for a page, and 984 for one that is a table, with 56 at its sides. */}
-        <div className={cn('mx-auto px-14 pt-3 pb-16 has-[[data-one]]:[&>[data-over]]:hidden max-lg:px-6', open?.wide ? 'max-w-274' : 'max-w-198')}>
+        <div className={cn('mx-auto px-14 pt-3 pb-16 has-[[data-one]]:[&>[data-over]]:hidden max-lg:px-6', wide ? 'max-w-274' : 'max-w-198')}>
           {under && place && (
             <Button data-over variant="ghost" size="sm" icon={ChevronLeft} className="-mt-2 mb-1 -ml-2 text-muted-foreground hover:text-foreground" onClick={() => navigate('settings', { section: place.pages[0]!.id })}>
               {place.label}
