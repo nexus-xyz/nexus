@@ -7,6 +7,17 @@ const at = (section: string, text: string | RegExp, extra: object = {}) => ({
   ...extra,
 })
 
+/** A purchase that got no answer: the page holds it, and offers only that one again. */
+async function unanswered(page: Page) {
+  await page.getByRole('button', { name: 'Other', exact: true }).click()
+  await page.getByRole('textbox', { name: 'Amount in US dollars' }).fill('999')
+  await page.getByRole('button', { name: 'Buy $999…' }).click()
+  await page.getByRole('button', { name: 'Buy $999', exact: true }).click()
+  await page.getByRole('alert').getByText("isn't answering").waitFor()
+  await page.getByRole('button', { name: 'Cancel' }).click()
+  await page.getByRole('button', { name: 'Try again' }).scrollIntoViewIfNeeded()
+}
+
 const orgPill = (page: Page) => page.getByRole('radiogroup', { name: 'Whose settings' })
 const orgs = (world: string, section: string, open: boolean, extra: object = {}) => ({
   world,
@@ -61,7 +72,7 @@ const tools = (name: string, then: (page: Page, panel: Locator) => Promise<unkno
 export default {
   // Gateway fails every read: each page says it once.
   ...Object.fromEntries(
-    ['usage', 'model-policy', 'cloud-machines', 'agents', 'connections', 'notifications'].map((section) => [
+    ['usage', 'model-policy', 'cloud-machines', 'connections', 'notifications'].map((section) => [
       `down-${section}`,
       {
         world: 'down',
@@ -76,6 +87,17 @@ export default {
       },
     ]),
   ),
+  // The plans are this computer's: the page reads nothing of Gateway that could fail, so they stand as they are.
+  'down-agents': {
+    world: 'down',
+    refused: '503',
+    path: '/settings?section=agents',
+    run: async (page: Page) => {
+      await page.getByRole('button', { name: 'Connect Claude' }).waitFor()
+      await page.getByRole('button', { name: 'Connect ChatGPT' }).waitFor()
+      if (await page.locator('[role="status"][aria-label^="Loading"]').count()) throw new Error('Something still loads')
+    },
+  },
   // Names as long as they get, in a small window: nothing runs off the side or over another line.
   ...Object.fromEntries(
     ['members', 'models'].map((section) => [
@@ -277,13 +299,6 @@ export default {
   'plan-code': plans({ approving: [{ id: 'cloud:0', agent: 'codex', account: '', state: 'waiting', link: 'https://auth.openai.com/codex/device', code: 'NEXS-0420', codeEndsAt: new Date(Date.now() + 9 * 60_000).toISOString() }], offers: { codex: 'off' } }, 'NEXS-0420'),
   'plan-failed': connecting({ why: 'Claude did not answer.' }, 'Try again'),
   'plan-by-copy': connecting({ byCopy: true, why: "Nexus can't open the Claude approval on this computer. Run this in a terminal and copy the token it prints." }, 'I copied the token'),
-  agent: {
-    path: '/settings?section=agents',
-    run: async (page) => {
-      await page.getByRole('button', { name: 'Claude Code', exact: true }).click()
-      await page.getByRole('radio', { name: /^Nexus/ }).waitFor()
-    },
-  },
   projects: at('projects', 'website'),
   worktrees: {
     world: 'worktrees',
@@ -608,6 +623,23 @@ export default {
       await page.getByRole('region', { name: 'Without asking' }).getByText('Read a repository').waitFor()
     },
   },
+  // The question says whose account goes: only the person's, or the one that others use too.
+  'disconnect-mine': {
+    path: '/settings?section=connections',
+    run: async (page) => {
+      await page.getByRole('button', { name: 'GitHub', exact: true }).click()
+      await page.getByRole('button', { name: 'Disconnect sam-dev' }).click()
+      await page.getByRole('dialog', { name: 'Disconnect your GitHub account?' }).getByText('for you only', { exact: false }).waitFor()
+    },
+  },
+  'disconnect-shared': {
+    path: '/settings?section=connector-rules',
+    run: async (page) => {
+      await page.getByRole('button', { name: 'GitHub', exact: true }).click()
+      await page.getByRole('button', { name: 'Disconnect acme-bot' }).click()
+      await page.getByRole('dialog', { name: "Disconnect Acme's GitHub account?" }).getByText('for everyone in Acme', { exact: false }).waitFor()
+    },
+  },
   'connectors-filtered': {
     path: '/settings?section=connector-rules',
     run: async (page) => {
@@ -689,7 +721,7 @@ export default {
   'usage-used-up': {
     world: 'used-up',
     path: '/settings?section=usage',
-    run: (page) => page.getByText('Used up. New calls are blocked until Jan 1, 2027', { exact: false }).waitFor(),
+    run: (page) => page.getByText('Used up. New calls are blocked until Jan 1, unless', { exact: false }).waitFor(),
   },
   'policy-member': { ...at('model-policy', 'You can read it and test it.'), world: 'member' },
   'connections-member': { world: 'member', path: '/settings?section=connections', run: (page) => page.getByRole('button', { name: 'Ask an admin' }).first().waitFor() },
@@ -805,6 +837,23 @@ export default {
     },
   },
   billing: at('billing', 'Receipts'),
+  'purchase-unanswered': { path: '/settings?section=billing', run: unanswered, refused: '504' },
+  'purchase-unanswered-phone': { path: '/settings?section=billing', size: [390, 844], run: unanswered, refused: '504' },
+  /** After a day Gateway may have forgotten the key: only the receipts can say what came of it. */
+  'purchase-old': {
+    path: '/settings?section=billing',
+    refused: '504',
+    run: async (page) => {
+      await unanswered(page)
+      await page.evaluate(() => {
+        const key = Object.keys(localStorage).find((one) => one.endsWith('/purchase/credits'))!
+        localStorage.setItem(key, JSON.stringify({ ...JSON.parse(localStorage.getItem(key)!), at: Date.now() - 48 * 3_600_000 }))
+        sessionStorage.setItem('keeps', '1')
+      })
+      await page.reload()
+      await page.getByText("We don't know if your $999 purchase").waitFor()
+    },
+  },
   /** The page of a server that takes no payments. */
   'billing-off': { ...at('billing', "Billing isn't on yet"), world: 'billing-off', refused: '503' },
   /** What pay as you go costs is said before it is on. */
@@ -893,6 +942,37 @@ export default {
       await ask.waitFor({ state: 'hidden' })
     },
   },
+  /** A cancelled plan says when it ends, and "Keep my plan" takes the cancellation back. */
+  'plan-ending': {
+    world: 'plan-ending',
+    path: '/settings?section=billing',
+    run: async (page) => {
+      await page.getByText('Your plan ends on', { exact: false }).waitFor()
+      await page.getByRole('button', { name: 'Keep my plan' }).click()
+      const ask = page.getByRole('dialog').or(page.getByRole('alertdialog'))
+      await ask.getByRole('button', { name: 'Keep my plan' }).click()
+      await page.getByText('Your plan stays as it is.').waitFor()
+      await page.getByRole('button', { name: 'Keep my plan' }).waitFor({ state: 'hidden' })
+      await page.getByRole('button', { name: 'Switch to Teams Max' }).and(page.locator(':enabled')).scrollIntoViewIfNeeded()
+    },
+  },
+  'plan-switching': {
+    world: 'plan-switching',
+    path: '/settings?section=billing',
+    run: async (page) => {
+      await page.getByText('Your plan changes to Teams Max on', { exact: false }).waitFor()
+      await page.getByRole('button', { name: 'Keep my plan' }).scrollIntoViewIfNeeded()
+    },
+  },
+  'plan-switching-phone': { world: 'plan-switching', path: '/settings?section=billing', size: [390, 844], run: async (page) => page.getByText('Your plan changes to Teams Max on', { exact: false }).scrollIntoViewIfNeeded() },
+  'plan-keep-asks': {
+    world: 'plan-ending',
+    path: '/settings?section=billing',
+    run: async (page) => {
+      await page.getByRole('button', { name: 'Keep my plan' }).click()
+      await page.getByRole('dialog').or(page.getByRole('alertdialog')).waitFor()
+    },
+  },
   plans: {
     path: '/settings?section=billing',
     run: async (page) => {
@@ -911,9 +991,8 @@ export default {
       const scope = (name: string) => page.getByRole('radiogroup', { name: 'Whose settings' }).getByRole('radio', { name }).click()
       if (await nav.locator('[aria-expanded]').count()) throw new Error('A row unfolds')
       await nav.getByRole('button', { name: 'Skills', exact: true }).click()
-      const [opened] = await Promise.all([page.waitForEvent('popup'), page.getByRole('button', { name: 'Installed' }).click()])
-      if (!opened.url().includes('/settings/installed')) throw new Error(`Opened ${opened.url()}`)
-      await opened.close()
+      await page.getByRole('button', { name: 'Installed' }).click()
+      await page.getByText('Nothing installed yet').waitFor()
       await nav.getByRole('button', { name: 'Advanced' }).click()
       await page.getByRole('button', { name: 'Hooks', exact: true }).click()
       await page.getByText('say Done').waitFor()

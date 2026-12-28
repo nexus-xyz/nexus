@@ -1,5 +1,5 @@
 import { matches } from '@shared/view-models/find'
-import type { Availability, Connection, Connector } from '@shared/rest/connections'
+import type { Availability, Connection, Connector, ConnectorRequest } from '@shared/rest/connections'
 
 // Where a connector sits and how its row reads. The access rules are GPUI's (crates/nexus-desktop-pages/src/connectors/
 // shelves.rs). It has eight shelves; here the row says what sets it apart from the others on its shelf.
@@ -39,6 +39,15 @@ export function statusOf(connector: Connector, accounts: readonly Connection[], 
   return null
 }
 
+/** Whose account it is. Two accounts can have the same name, so the name alone does not say it. */
+export const ownerOf = (account: Connection, org: string, alone = false) => (alone ? 'Only you' : account.scope === 'org' ? `Shared by ${org}` : `Only you, in ${org}`)
+
+/** The question before an account goes. `shares`: the organization has one for this connector too, which stays. */
+export function disconnectAsk(connector: string, account: Connection, org: string, { alone = false, shares = false } = {}): { title: string; body: string } {
+  if (account.scope === 'org' && !alone) return { title: `Disconnect ${org}'s ${connector} account?`, body: `This removes ${account.label} for everyone in ${org} who uses it, not only for you.` }
+  return { title: `Disconnect your ${connector} account?`, body: `This removes ${account.label} for you only.${shares ? ` The account that ${org} shares stays connected.` : ''}` }
+}
+
 export type Group = 'on' | 'off' | 'preview'
 /** The organization's page: the same connectors, by who can use them. */
 export const GROUPS: { id: Group; title: string; note?: string }[] = [
@@ -68,4 +77,9 @@ export const isFound = (connector: Connector, query: string, category = '') =>
 export function inOrder<T extends { name: string; accounts: readonly Connection[] }>(all: readonly T[]): T[] {
   const late = (one: T) => (one.accounts.some((a) => a.status === 'needs_reconnect') ? 0 : 1)
   return [...all].sort((a, b) => late(a) - late(b) || a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }))
+}
+
+/** Open requests wait for an answer; the rest show what was decided. */
+export function splitRequests(all: readonly ConnectorRequest[]) {
+  return { open: all.filter((one) => one.state === 'held'), decided: all.filter((one) => one.state !== 'held') }
 }

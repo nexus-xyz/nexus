@@ -116,9 +116,58 @@ body,
   transition: none !important;
 }
 
-/* A notice follows the finger, and goes back when it is let go. */
+/*
+ * Notices, a stack after Sonner (ui/Toast.tsx). Each lies at the foot of the list, and the script says where (`--y`).
+ * It comes up from below. Behind the front one only its card shows, narrower and dimmer: what has words or icons is never
+ * scaled, only shown or hidden. Nothing here goes on by itself.
+ */
+.toast {
+  translate: var(--sx, 0px) calc(var(--y, 0px) + var(--sy, 0px));
+  /* Solid at once: one text through another cannot be read. */
+  transition:
+    translate var(--toast-move), opacity var(--seen);
+  @starting-style {
+    opacity: 0;
+    translate: 0 var(--toast-from);
+  }
+}
+/* It follows the finger, and goes back when it is let go. */
 .toast[data-swipe="move"] {
   transition: none;
+}
+.toast-card {
+  position: absolute;
+  inset: 0;
+  scale: var(--scale, 1);
+  transition: scale var(--toast-move);
+}
+.toast-card::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--color-scrim);
+  opacity: 0;
+  transition: opacity var(--toast);
+}
+.toast[data-behind] .toast-card::after {
+  opacity: 0.35;
+}
+.toast-content {
+  transition: opacity var(--toast);
+}
+.toast[data-behind] :is(.toast-content, .toast-close) {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--pop-out);
+}
+/* Open, the pointer goes from one to the next without leaving them. */
+.toast[data-open]::after {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  top: 100%;
+  height: 15px;
 }
 
 .scroll-y {

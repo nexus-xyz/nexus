@@ -35,6 +35,13 @@
 //! machine clones, and a project answered before keep the question: a clone carries someone else's settings until the
 //! person looks.
 //!
+//! One clone takes an answer from the person's own computer. A cloud machine that Gateway starts for a Gateway project
+//! clones that project's own folder. When the person trusted the project's own folder on their computer, the desktop
+//! writes Trust to the machine's copy once the machine connects (`trust_carry.rs` in the desktop app). The person
+//! already trusted this Gateway project's content on their own computer, and the cloud copy is a clone of the same
+//! project, made for them. Only a copy with no answer takes it: Don't trust and no answer are never carried, and an
+//! answer the copy has is never changed.
+//!
 //! The answer is kept per project in the store (`project_claude_trust`) and changed in the project's settings. It is
 //! about the project's own folder, but a session can run in a worktree whose branch says something else, so two
 //! launches keep the limit even in a trusted project ([`Place`]):
@@ -287,21 +294,6 @@ pub fn project_instructions(folder: &Path) -> Option<String> {
         text.push_str(&part);
     }
     Some(text)
-}
-
-#[cfg(feature = "vibe")]
-pub(crate) fn agents_md(folder: &Path) -> Option<String> {
-    let folder = folder.canonicalize().ok()?;
-    let file = folder.join("AGENTS.md").canonicalize().ok()?;
-    if !file.starts_with(&folder) || !file.is_file() {
-        return None;
-    }
-    if file.metadata().ok()?.len() > INSTRUCTIONS_CAP as u64 {
-        return Some("This project's AGENTS.md is too long to pass on. Read it when you need it.".into());
-    }
-    std::fs::read_to_string(file)
-        .ok()
-        .filter(|text| !text.trim().is_empty())
 }
 
 /// Adds the instructions at `path`, then what they import, once each. A file found in the session's folder (`folder`,

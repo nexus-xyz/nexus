@@ -196,10 +196,17 @@ impl FileView {
         cx.notify();
     }
 
-    /// Before painting, while the bar is open: the index covers every page of the PDF, and the render thread makes it
-    /// from the page being read (One page opens the render thread for it).
+    /// Before painting, while the bar is open: the index covers every page of the PDF (`index_pdf`).
     pub(super) fn keep_find_indexing(&mut self, cx: &mut Context<Self>) {
-        let Some(pdf) = self.pdf_mut().filter(|pdf| pdf.find.open) else {
+        if self.pdf_mut().is_some_and(|pdf| pdf.find.open) {
+            self.index_pdf(cx);
+        }
+    }
+
+    /// The index covers every page of the PDF, and the render thread makes it from the page being read (One page opens
+    /// the render thread for it): for find, and for notes' passages to find their words again (`pdf_passages.rs`).
+    pub(super) fn index_pdf(&mut self, cx: &mut Context<Self>) {
+        let Some(pdf) = self.pdf_mut() else {
             return;
         };
         let from = pdf.page.saturating_sub(1);
@@ -215,7 +222,7 @@ impl FileView {
         pdf.find.find = Find::new(pages);
         pdf.find.names = Arc::new((1..=pages).map(|page| pdf.page_name(page)).collect());
         // What was typed while the document opened is searched now.
-        if !pdf.find.typed.trim().is_empty() {
+        if pdf.find.open && !pdf.find.typed.trim().is_empty() {
             self.search_now(cx);
         }
     }

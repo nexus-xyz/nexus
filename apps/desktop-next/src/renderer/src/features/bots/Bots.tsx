@@ -3,6 +3,7 @@ import { navigate } from '@/models/navigation'
 import { openOverlay } from '@/models/overlay'
 import { Badge, Button } from '@/ui'
 import { useBots } from './api'
+import { CompanyBots } from './CompanyBots'
 import { BotMark } from './Facet'
 import { listed } from './rules/bots'
 
@@ -24,6 +25,7 @@ export function Bots() {
           </Section>
         )}
       </Loaded>
+      <CompanyBots />
     </>
   )
 }

@@ -170,7 +170,7 @@ const steps: Record<string, () => Promise<unknown>> = {
   },
   'archives, takes it back with Undo, and brings one back from Archived': async () => {
     await act('gamma bread', 'Archive')
-    await page.getByRole('button', { name: 'Undo' }).last().click()
+    await page.getByRole('button', { name: 'Undo' }).first().click()
     await row('gamma bread').waitFor()
     await act('gamma bread', 'Archive')
     await unfold('Archived')
@@ -192,7 +192,7 @@ const steps: Record<string, () => Promise<unknown>> = {
     await group('Today').getByRole('button', { name: /^beta bread/ }).waitFor()
     await of('Today', 'Delete section')
     await group('bakery').getByRole('button', { name: /^beta bread/ }).waitFor()
-    await page.getByRole('button', { name: 'Undo' }).last().click()
+    await page.getByRole('button', { name: 'Undo' }).first().click()
     await group('Today').getByRole('button', { name: /^beta bread/ }).waitFor()
   },
   'pins and renames a project': async () => {
@@ -286,7 +286,7 @@ const steps: Record<string, () => Promise<unknown>> = {
   },
   'archives a project with Undo, then deletes it; its sessions move to Archived': async () => {
     await of('Windmill', 'Archive project')
-    await page.getByRole('button', { name: 'Undo' }).last().click()
+    await page.getByRole('button', { name: 'Undo' }).first().click()
     await group('Windmill').waitFor()
     await of('Windmill', 'Delete project…')
     await page.getByRole('dialog', { name: 'Delete this project?' }).getByRole('button', { name: 'Delete' }).click()

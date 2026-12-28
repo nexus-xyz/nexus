@@ -10,6 +10,7 @@
 //! Safari are left out: Chrome's app-bound key on Windows and Safari's Full Disk Access need more than this.
 mod chromium;
 mod firefox;
+pub mod listing;
 pub mod sources;
 
 use serde_json::Value;
@@ -44,8 +45,21 @@ pub enum SameSite {
 pub struct Read {
     pub cookies: Vec<Cookie>,
     pub skipped: usize,
+    /// The hosts with a row that could not be decrypted, each once, as stored. A partitioned or container row is
+    /// counted in `skipped` only: it belongs to another context, so leaving it is no failure.
+    pub undecrypted: Vec<String>,
     /// Why some rows could not be decrypted, when a key was missing.
     pub warning: Option<String>,
+}
+
+impl Read {
+    /// Count a row of `host` that could not be decrypted.
+    fn undecryptable(&mut self, host: &str) {
+        self.skipped += 1;
+        if !self.undecrypted.iter().any(|known| known == host) {
+            self.undecrypted.push(host.to_owned());
+        }
+    }
 }
 
 /// The sites the person typed, as bare lowercase domains: an address or `*.` prefix is reduced to its host. Each
@@ -97,12 +111,24 @@ pub fn sites(input: &Value) -> Result<Vec<String>, String> {
     Ok(sites)
 }
 
-/// Whether a cookie's host (`example.com` or `.example.com`) is one of `sites` or under one.
+/// Whether a cookie's host (`example.com` or `.example.com`) is one of `sites` or under one, or is a domain cookie of
+/// a site's parent: a browser sends `.example.com`'s cookies to `app.example.com` too.
 pub fn matches(host: &str, sites: &[String]) -> bool {
+    let domain_cookie = host.starts_with('.');
     let host = host.trim_start_matches('.').to_ascii_lowercase();
-    sites
-        .iter()
-        .any(|site| host == *site || host.strip_suffix(site.as_str()).is_some_and(|rest| rest.ends_with('.')))
+    sites.iter().any(|site| {
+        host == *site
+            || host.strip_suffix(site.as_str()).is_some_and(|rest| rest.ends_with('.'))
+            || (domain_cookie && parents(site).any(|parent| parent == host))
+    })
+}
+
+/// The domains above `site` that can hold its cookies: `a.b.example.com` gives `b.example.com` and `example.com`. A
+/// bare top-level domain cannot. Browsers refuse cookies on other public suffixes (`co.uk`), so a store has none.
+fn parents(site: &str) -> impl Iterator<Item = &str> {
+    site.match_indices('.')
+        .map(move |(index, _)| &site[index + 1..])
+        .filter(|parent| parent.contains('.'))
 }
 
 /// The SQL condition on `column` that keeps only `sites`' cookies, and its parameters. Sites are checked by [`sites`]
@@ -113,6 +139,10 @@ fn site_filter(column: &str, sites: &[String]) -> (String, Vec<String>) {
     for site in sites {
         clauses.push(format!("{column} = ? OR {column} = ? OR {column} LIKE ?"));
         parameters.extend([site.clone(), format!(".{site}"), format!("%.{site}")]);
+        for parent in parents(site) {
+            clauses.push(format!("{column} = ?"));
+            parameters.push(format!(".{parent}"));
+        }
     }
     (format!("({})", clauses.join(" OR ")), parameters)
 }
@@ -217,6 +247,35 @@ mod tests {
         let (condition, parameters) = site_filter("host", &sites);
         assert_eq!(condition, "(host = ? OR host = ? OR host LIKE ?)");
         assert_eq!(parameters, ["github.com", ".github.com", "%.github.com"]);
+    }
+
+    #[test]
+    fn a_subdomain_takes_its_parents_domain_cookies_only() {
+        // studio.youtube.com signs in with .youtube.com's cookies, as the browser sends them.
+        let sites = vec!["studio.youtube.com".to_owned()];
+        for host in [
+            ".youtube.com",
+            "studio.youtube.com",
+            ".studio.youtube.com",
+            "a.studio.youtube.com",
+        ] {
+            assert!(matches(host, &sites), "{host}");
+        }
+        // A host-only cookie of the parent, a sibling and the bare top-level domain are not sent to it.
+        for host in ["youtube.com", "www.youtube.com", ".www.youtube.com", ".com", "com"] {
+            assert!(!matches(host, &sites), "{host}");
+        }
+        let (condition, parameters) = site_filter("host", &sites);
+        assert_eq!(condition, "(host = ? OR host = ? OR host LIKE ? OR host = ?)");
+        assert_eq!(
+            parameters,
+            [
+                "studio.youtube.com",
+                ".studio.youtube.com",
+                "%.studio.youtube.com",
+                ".youtube.com"
+            ]
+        );
     }
 
     #[test]

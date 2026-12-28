@@ -7,6 +7,7 @@ import { obj, str } from './read'
 //, so this start goes over REST.
 
 export interface PlanStart {
+  /** Empty: a session with no project. */
   project: string
   agent: string
   /** Which of the person's logins on the server (`pln_…`). Undefined: this computer gives the machine its plan. */
@@ -38,7 +39,7 @@ declare module './api' {
 export default defineRest<'planStart'>({
   'planStart.run': async ({ project, agent, login, model, effort, mode, text, key }, rest) => {
     let before: string | null | undefined
-    const answer = await rest.post('/v1/sessions', { projectId: project, agent, model, effort, permissionMode: mode, prompt: text, idempotencyKey: key, payer: 'plan', planAccount: login }).catch((error: unknown) => {
+    const answer = await rest.post('/v1/sessions', { projectId: project || undefined, agent, model, effort, permissionMode: mode, prompt: text, idempotencyKey: key, payer: 'plan', planAccount: login }).catch((error: unknown) => {
       if (error instanceof GatewayError && error.code === OTHER_START) {
         // Only the person's own sign-in reads it. Left out: nobody can say whether there is a session.
         before = obj(obj(obj(error.body).error).nexus).sessionId as string | null | undefined

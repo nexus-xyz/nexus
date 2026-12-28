@@ -3,12 +3,19 @@ import { useLayoutEffect } from 'react'
 // Motion that CSS cannot do alone: what React has already taken out of the page, and what changes place. Durations and
 // curves are the named ones of tokens.css, so reduced motion holds here too.
 
-export type Motion = 'press' | 'hover' | 'pop' | 'pop-out' | 'quick' | 'move' | 'reveal' | 'reveal-out' | 'panel' | 'panel-out' | 'turn' | 'swap' | 'swap-out'
+export type Motion = 'press' | 'hover' | 'pop' | 'pop-out' | 'quick' | 'move' | 'reveal' | 'reveal-out' | 'panel' | 'panel-out' | 'turn' | 'swap' | 'swap-out' | 'toast-out'
 
 /** `element.animate(frames, motion('move'))`: the duration and curve as tokens.css has them now. */
 export function motion(name: Motion, at: Element = document.documentElement): { duration: number; easing: string } {
   const [, time, unit, easing] = /^\s*([\d.]+)(ms|s)\s+(.+)$/s.exec(getComputedStyle(at).getPropertyValue(`--${name}`)) ?? []
   return { duration: Number(time ?? 0) * (unit === 's' ? 1000 : 1), easing: easing?.trim() ?? 'linear' }
+}
+
+/** A ring that comes and goes around what has to be looked at. Nothing moves, so it holds with reduced motion too. */
+export function draw(element: Element) {
+  if (!element.childElementCount) return
+  const none = { outline: '2px solid transparent', outlineOffset: '2px' }
+  element.animate([none, { ...none, outlineColor: 'var(--color-primary)', offset: 0.2 }, { ...none, outlineColor: 'var(--color-primary)', offset: 0.7 }, none], { duration: 900 })
 }
 
 /** Whether things travel, or only fade. */

@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 
 use super::super::pdf_engine::{Key, bucket_scale};
 use super::pdf_canvas::{BUDGET, free_image};
+use super::pdf_ink::InkKey;
 use super::*;
 
 /// The most memory the reader's page images take, in bytes, across every PDF open and every holder: about 130 pages
@@ -88,9 +89,9 @@ pub(super) enum Rank {
 pub(super) enum Slot {
     /// A canvas drawing.
     Drawing(Key),
-    /// A page's ink bitmap at a zoom bucket and theme (`PdfNotes::let_go_ink`).
+    /// One chunk of a page's ink bitmaps at a zoom bucket and theme (`PdfNotes::let_go_ink`).
     #[allow(dead_code, reason = "the ink feature holds these")]
-    NoteInk(Key),
+    NoteInk(InkKey),
     /// Counted, but not let go by the cap: one page at a time keeps only what it shows, and what is let go already
     /// leaves at the next frame.
     Fixed,

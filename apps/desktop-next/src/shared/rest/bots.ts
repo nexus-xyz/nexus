@@ -179,9 +179,24 @@ export interface Named {
 }
 
 type One = { bot: string }
+export interface CompanyBot {
+  id: string
+  name: string
+  createdBy: string
+  /** Over the last 30 days, and in all. */
+  spentUsd: number
+  spentTotalUsd: number
+  lastRunAt?: string
+  /** No run in 30 days, and since when. */
+  idle: boolean
+  idleSince?: string
+}
+
 declare module './api' {
   interface RestApi {
     'bots.list': { params: void; result: Bot[] }
+    /** The company's bots with what they spent, for owners and admins. Null: this server has no such view. */
+    'bots.org': { params: void; result: CompanyBot[] | null }
     'bots.get': { params: One; result: Bot | null }
     'bots.create': { params: NewBot; result: Bot }
     'bots.change': { params: One & { change: BotChange }; result: Bot }
@@ -216,6 +231,7 @@ declare module './api' {
 export default defineLater<'bots'>(
   {
     'bots.list': true,
+    'bots.org': true,
     'bots.get': true,
     'bots.create': true,
     'bots.change': true,

@@ -327,6 +327,7 @@ mod pull_stack;
 mod pull_view;
 mod read_only;
 mod resources_host;
+mod trust_carry;
 mod trust_notice_row;
 use nexus_desktop_sessions::repo_groups;
 mod review_pick;
@@ -2696,6 +2697,15 @@ impl Workspace {
         // Esc during a session or project drag cancels it, before anything else takes the key (`session_drag.rs`,
         // `project_drag.rs`).
         if keystroke.key == "escape" && (self.cancel_session_drag(window, cx) || self.cancel_project_drag(window, cx)) {
+            cx.stop_propagation();
+            return;
+        }
+        let outside = self.runner.as_ref().map(|runner| runner.outside());
+        if self
+            .prompts
+            .outside_prompt
+            .update(cx, |prompt, cx| prompt.key(keystroke, outside.as_deref(), cx))
+        {
             cx.stop_propagation();
             return;
         }
