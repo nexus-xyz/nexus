@@ -1,8 +1,6 @@
-//! The PDF reader's link preview: resting the pointer on a link shows where it goes in a popover beside it. A link to a
-//! page shows a band of that page from where the link lands, across the page's text and tall enough for a few lines
-//! of equations, under the page's printed label; a link that lands on a figure's caption (LaTeX puts a figure's
-//! anchor there) shows a taller band with the figure above its caption. A web or mail link shows its address. The
-//! canvas asks for the page and draws the popover (`file_view/pdf_canvas.rs`); here is what it shows and where it goes.
+//! A PDF link preview shows a page band or a web or mail address beside the link.
+//! A figure or table link can land above the drawing or rows. Show the band down to its numbered caption
+//! ("Figure", "Fig.", "FIG.", "Table" or "TABLE"). The canvas draws the popover in `file_view/pdf_canvas.rs`.
 
 use crate::pdf::PageGlyph;
 
@@ -39,16 +37,16 @@ const WIDTH: f32 = 420.;
 const GAP: f32 = 6.;
 const MARGIN: f32 = 8.;
 
-/// The band of a page of `size` points a preview shows, `[left, top, right, bottom]` in points from its top left. It
-/// spans the page's text across (`glyphs`, once read; the whole page when its text is narrow or not read yet), starts
-/// just above where the link lands (the text's top when it gives none), and moves up to end at the text's bottom when
-/// it would run past it. For a figure's caption it starts at the top of the figure drawn above it (`ink`, the boxes of
-/// the page's paths and images) and ends under the caption; with no drawing found it starts well above the caption.
+/// The preview rectangle in points from the page's top left. A plain link shows a few lines at its landing.
+/// A link above a figure or table shows it down through its caption. A link on the caption shows the drawing
+/// above it or, for a table without a drawing above, the rows below it.
 pub fn band(size: (f32, f32), lands: Option<f32>, glyphs: &[PageGlyph], ink: &[[f32; 4]]) -> [f32; 4] {
     let (wide, high) = size;
     let mut text = [0., 0., wide, high];
-    if let Some(first) = glyphs.first() {
-        let ink = glyphs.iter().fold(first.rect, |[l, t, r, b], glyph| {
+    let mut text_width = wide;
+    let mut visible = glyphs.iter().filter(|g| valid(g));
+    if let Some(first) = visible.next() {
+        let ink = visible.fold(first.rect, |[l, t, r, b], glyph| {
             [
                 l.min(glyph.rect[0]),
                 t.min(glyph.rect[1]),
@@ -56,6 +54,7 @@ pub fn band(size: (f32, f32), lands: Option<f32>, glyphs: &[PageGlyph], ink: &[[
                 b.max(glyph.rect[3]),
             ]
         });
+        text_width = ink[2] - ink[0];
         text = [
             (ink[0] - AROUND).max(0.),
             (ink[1] - AROUND).max(0.),
@@ -67,24 +66,35 @@ pub fn band(size: (f32, f32), lands: Option<f32>, glyphs: &[PageGlyph], ink: &[[
             (text[0], text[2]) = (0., wide);
         }
     }
-    let caption = lands.and_then(|lands| caption_line(glyphs, lands));
-    // A figure drawn above its caption: the band is the drawing from its top, and the caption under it.
-    if let Some(caption) = caption
-        && let Some(figure) = figure_top(ink, caption, size)
-    {
-        let top = (figure - AROUND).max(0.);
-        let bottom = (caption_end(glyphs, caption) + AROUND).min(high);
-        return [text[0], top, text[2], bottom.max(top + 1.)];
-    }
-    let share = if caption.is_some() { FIGURE_BAND } else { BAND };
-    let tall = (high * share * (text[2] - text[0]) / wide).min(text[3] - text[1]);
-    let top = match lands {
-        Some(lands) if caption.is_some() => lands - tall * CAPTION_AT,
-        Some(lands) => lands - ABOVE,
-        None => text[1],
+    let height = |share: f32| (high * share * (text[2] - text[0]) / wide).min(text[3] - text[1]);
+    let bounds = |top: f32, bottom: f32| {
+        let top = top.max(0.).min((high - 1.).max(0.));
+        [text[0], top, text[2], bottom.max(top + 1.).min(high)]
     };
+    if let Some(lands) = lands
+        && let Some(caption) = caption_at(&rows(glyphs), lands, text_width)
+    {
+        let drawing = figure_top(ink, caption.top, size).map(|y| y - AROUND);
+        let end = || caption_end(glyphs, caption.top) + AROUND;
+        if !caption.landed {
+            let top = (lands - ABOVE).max(text[1]);
+            return bounds(top.min(drawing.unwrap_or(top)), end());
+        }
+        if let Some(top) = drawing {
+            return bounds(top, end());
+        }
+        let tall = height(FIGURE_BAND);
+        if caption.kind == CaptionKind::Table {
+            let top = (caption.top - ABOVE).max(text[1]);
+            return bounds(top, (top + tall).min(text[3]).max(end()));
+        }
+        let top = (lands - tall * CAPTION_AT).clamp(text[1], (text[3] - tall).max(text[1]));
+        return bounds(top, top + tall);
+    }
+    let tall = height(BAND);
+    let top = lands.map_or(text[1], |y| y - ABOVE);
     let top = top.clamp(text[1], (text[3] - tall).max(text[1]));
-    [text[0], top, text[2], top + tall]
+    bounds(top, top + tall)
 }
 
 /// The top of the drawing above a caption that starts at `caption` down the page: the highest path or image in the
@@ -139,35 +149,140 @@ fn caption_end(glyphs: &[PageGlyph], caption: f32) -> f32 {
     end
 }
 
-/// The top of the line at `lands`, or just below it, when it starts with "Fig" (Figure, Fig.): a figure's caption.
-fn caption_line(glyphs: &[PageGlyph], lands: f32) -> Option<f32> {
-    let below = |glyph: &&PageGlyph| glyph.rect[1] >= lands - 4.;
-    let line = glyphs
-        .iter()
-        .filter(below)
-        .map(|glyph| glyph.rect[1])
-        .min_by(f32::total_cmp);
-    let line = line.filter(|line| *line <= lands + 24.)?;
-    opens_caption(glyphs, line).then_some(line)
+// Group nearby glyph tops, but keep columns separated by a gutter in distinct rows.
+const ROW_TOP: f32 = 3.;
+const ROW_GAP_EM: f32 = 1.5;
+const LANDS_ABOVE: f32 = 4.;
+const LANDS_BELOW: f32 = 24.;
+
+// Short labels and small table cells can sit between a link target and its caption.
+const PROSE_GLYPHS: usize = 30;
+const PROSE_WIDTH: f32 = 0.35;
+const PROSE_EM: f32 = 0.9;
+const PROSE_ROWS: usize = 2;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CaptionKind {
+    Figure,
+    Table,
 }
 
-/// Whether the line at `line` starts with "Fig".
-fn opens_caption(glyphs: &[PageGlyph], line: f32) -> bool {
-    // Its runs may start a little apart (a bold "Figure 5.1", then the caption): its leftmost glyph starts it.
-    let on_line = |glyph: &PageGlyph| (glyph.rect[1] - line).abs() < 3.;
-    let start = glyphs
+struct Caption {
+    top: f32,
+    kind: CaptionKind,
+    landed: bool,
+}
+
+struct Row {
+    rect: [f32; 4],
+    em: f32,
+    glyphs: usize,
+    text: String,
+}
+
+fn valid(glyph: &PageGlyph) -> bool {
+    let [l, t, r, b] = glyph.rect;
+    l < r && t < b && glyph.rect.iter().all(|v| v.is_finite())
+}
+
+fn rows(glyphs: &[PageGlyph]) -> Vec<Row> {
+    let mut sorted: Vec<_> = glyphs
         .iter()
-        .enumerate()
-        .filter(|(_, glyph)| on_line(glyph))
-        .min_by(|(_, a), (_, b)| a.rect[0].total_cmp(&b.rect[0]))
-        .map_or(0, |(at, _)| at);
-    let words: String = glyphs[start..]
-        .iter()
-        .filter(|glyph| on_line(glyph))
-        .take(8)
-        .map(|glyph| glyph.text.as_str())
+        .filter(|g| valid(g) && !g.text.trim().is_empty())
         .collect();
-    words.trim_start().starts_with("Fig")
+    sorted.sort_unstable_by(|a, b| {
+        a.rect[1]
+            .total_cmp(&b.rect[1])
+            .then_with(|| a.rect[0].total_cmp(&b.rect[0]))
+    });
+    let mut rows = Vec::new();
+    let mut rest = sorted.as_mut_slice();
+    while let Some(first) = rest.first() {
+        let count = rest.partition_point(|g| g.rect[1] - first.rect[1] < ROW_TOP);
+        let (line, next) = rest.split_at_mut(count);
+        rest = next;
+        line.sort_unstable_by(|a, b| a.rect[0].total_cmp(&b.rect[0]));
+        for group in line.chunk_by(|a, b| b.rect[0] - a.rect[2] <= ROW_GAP_EM * a.em.max(b.em).max(1.)) {
+            let first = group[0];
+            let mut row = Row {
+                rect: first.rect,
+                em: first.em,
+                glyphs: group.len(),
+                text: first.text.to_string(),
+            };
+            let mut prev = first;
+            for &g in &group[1..] {
+                if crate::reader::parted(prev, g) {
+                    row.text.push(' ');
+                }
+                row.text.push_str(&g.text);
+                row.rect[1] = row.rect[1].min(g.rect[1]);
+                row.rect[2] = row.rect[2].max(g.rect[2]);
+                row.rect[3] = row.rect[3].max(g.rect[3]);
+                row.em = row.em.max(g.em);
+                prev = g;
+            }
+            rows.push(row);
+        }
+    }
+    rows.sort_unstable_by(|a, b| {
+        a.rect[1]
+            .total_cmp(&b.rect[1])
+            .then_with(|| a.rect[0].total_cmp(&b.rect[0]))
+    });
+    rows
+}
+
+fn caption_kind(text: &str) -> Option<CaptionKind> {
+    let text = text.trim_start();
+    let label = text.split(|c: char| !c.is_ascii_alphabetic()).next()?;
+    let kind = if label.eq_ignore_ascii_case("figure") || label.eq_ignore_ascii_case("fig") {
+        CaptionKind::Figure
+    } else if label.eq_ignore_ascii_case("table") {
+        CaptionKind::Table
+    } else {
+        return None;
+    };
+    let number = text[label.len()..]
+        .trim_start_matches('.')
+        .split_whitespace()
+        .next()?
+        .trim_end_matches(['.', ':', ')']);
+    let roman =
+        (1..=6).contains(&number.len()) && number.bytes().all(|c| matches!(c, b'I' | b'V' | b'X' | b'L' | b'C'));
+    (number.starts_with(|c: char| c.is_ascii_digit()) || roman).then_some(kind)
+}
+
+fn prose(row: &Row, caption_em: f32, text_width: f32) -> bool {
+    row.glyphs >= PROSE_GLYPHS
+        && row.rect[2] - row.rect[0] >= PROSE_WIDTH * text_width
+        && row.em >= PROSE_EM * caption_em
+}
+
+fn caption_at(rows: &[Row], lands: f32, text_width: f32) -> Option<Caption> {
+    let start = lands - LANDS_ABOVE;
+    let rows = &rows[rows.partition_point(|r| r.rect[1] < start)..];
+    let first = rows.first()?.rect[1];
+    for (index, row) in rows.iter().enumerate() {
+        let Some(kind) = caption_kind(&row.text) else { continue };
+        let [left, top, right, _] = row.rect;
+        let landed = first <= lands + LANDS_BELOW && top - first < ROW_TOP;
+        // Paragraphs in the other column do not separate a drawing from its caption.
+        if !landed {
+            let mut between = rows[..index].iter().filter(|r| {
+                let [l, t, rgt, _] = r.rect;
+                t > start
+                    && t < top
+                    && prose(r, row.em, text_width)
+                    && right.min(rgt) - left.max(l) >= (right - left).min(rgt - l) * 0.5
+            });
+            if between.nth(PROSE_ROWS - 1).is_some() {
+                continue;
+            }
+        }
+        return Some(Caption { top, kind, landed });
+    }
+    None
 }
 
 /// The popover's width in a view `view_width` pixels wide.
@@ -263,6 +378,164 @@ mod tests {
             text: text.into(),
             rect,
             em: 10.,
+        }
+    }
+
+    mod caption_band {
+        use super::*;
+
+        fn fixture(stream: &str) -> (Vec<PageGlyph>, Vec<[f32; 4]>) {
+            use crate::pdf::tests::{pdf_pages, read_pages};
+            let (glyphs, ink, _) = read_pages(pdf_pages(&[stream])).remove(0);
+            (glyphs, ink)
+        }
+
+        fn tops(glyphs: &[PageGlyph], em: f32) -> (f32, f32) {
+            let mut matching = glyphs.iter().filter(|g| (g.em - em).abs() < 0.1);
+            let first = matching.next().unwrap();
+            matching.fold((first.rect[1], first.rect[3]), |(top, bottom), g| {
+                (top.min(g.rect[1]), bottom.max(g.rect[3]))
+            })
+        }
+
+        fn table_rows(y: usize, count: usize) -> String {
+            let row = "(convolution 7x7/2 112x112x64 1 2.7K 34M and more cells) Tj 0 -10 Td ";
+            format!("BT /F1 6 Tf 72 {y} Td {} ET", row.repeat(count))
+        }
+
+        #[test]
+        fn a_table_anchored_above_its_rows_shows_down_to_its_caption_below() {
+            let (text, ink) = fixture(&format!(
+                "BT /F1 10 Tf 72 740 Td (This paragraph of body text runs above the table and says enough.) Tj ET
+             {}
+             BT /F1 9 Tf 150 620 Td (Table 1: A small table of layers.) Tj ET
+             BT /F1 10 Tf 72 580 Td (Body text continues below the table with more words in it.) Tj ET",
+                table_rows(700, 6)
+            ));
+            let start = tops(&text, 6.).0;
+            let end = tops(&text, 9.).1;
+            let [_, top, _, bottom] = band(LETTER, Some(start - 2.), &text, &ink);
+            assert!(top <= start);
+            assert!((end..=end + AROUND + 0.01).contains(&bottom), "{bottom} vs {end}");
+        }
+
+        #[test]
+        fn a_table_whose_caption_is_on_top_shows_the_rows_under_it() {
+            let (text, ink) = fixture(&format!(
+                "BT /F1 9 Tf 72 700 Td (Table 2: Results of the runs.) Tj ET
+             {}
+             BT /F1 10 Tf 72 560 Td (Body text follows.) Tj 0 -12 Td (Another line.) Tj ET",
+                table_rows(680, 9)
+            ));
+            let caption = tops(&text, 9.).0;
+            let [_, top, _, bottom] = band(LETTER, Some(caption - 2.), &text, &ink);
+            assert!((caption - ABOVE - 0.01..=caption).contains(&top));
+            assert!(bottom >= tops(&text, 6.).1);
+        }
+
+        #[test]
+        fn an_aps_figure_anchored_above_its_drawing_shows_down_to_the_upper_case_caption() {
+            let (text, ink) = fixture(
+                "BT /F1 9 Tf 72 760 Td (PRL 116, 061102 (2016)) Tj ET
+             0.8 g 72 300 468 380 re f 0 g
+             BT /F1 9 Tf 72 270 Td (FIG. 2. The signal seen by both detectors over time.) Tj
+             0 -11 Td (A second caption line of the figure.) Tj ET
+             BT /F1 10 Tf 72 200 Td (Body text under the caption goes on here.) Tj ET",
+            );
+            let [_, top, _, bottom] = band(LETTER, Some(108.), &text, &ink);
+            assert!(top <= 112.);
+            assert!(bottom >= tops(&text, 9.).1 && bottom < tops(&text, 10.).0);
+        }
+
+        #[test]
+        fn a_one_column_figure_in_a_two_column_page_finds_its_caption_past_the_other_columns_prose() {
+            let (text, ink) = fixture(&format!(
+                "0.8 g 72 450 218 230 re f 0 g
+             BT /F1 9 Tf 72 420 Td (Figure 3: A one-column figure.) Tj ET
+             BT /F1 10 Tf 320 690 Td {} ET",
+                "(the right column carries ordinary prose here) Tj 0 -12 Td ".repeat(25)
+            ));
+            let [_, top, _, bottom] = band(LETTER, Some(108.), &text, &ink);
+            assert!(top <= 112.);
+            assert!(bottom >= tops(&text, 9.).1);
+        }
+
+        #[test]
+        fn a_link_to_a_heading_above_paragraphs_does_not_reach_down_to_a_later_caption() {
+            let (text, ink) = fixture(&format!(
+                "BT /F1 12 Tf 72 700 Td (2. Method) Tj ET
+             BT /F1 10 Tf 72 680 Td {} ET
+             BT /F1 10 Tf 72 400 Td (More prose.) Tj 0 -100 Td (More prose.) Tj ET
+             0.8 g 72 150 300 200 re f 0 g
+             BT /F1 9 Tf 72 120 Td (Figure 4: A later figure.) Tj ET
+             BT /F1 10 Tf 72 80 Td (The last line of body text on the page.) Tj ET",
+                "(The method trains the network on many images at once.) Tj 0 -12 Td ".repeat(4)
+            ));
+            let lands = tops(&text, 12.).0 - 2.;
+            let [_, top, _, bottom] = band(LETTER, Some(lands), &text, &ink);
+            assert!(bottom < tops(&text, 9.).0);
+            assert!((top - (lands - ABOVE)).abs() < 0.01);
+        }
+
+        #[test]
+        fn caption_kind_reads_figure_and_table_labels_in_any_case_with_digits_or_roman_numbers() {
+            for label in [
+                "Figure 3: GoogLeNet network",
+                "Fig. 3",
+                "Fig.3 shows",
+                "FIG. 1. The gravitational",
+                "Figure 5.1 A shallow network",
+            ] {
+                assert_eq!(caption_kind(label), Some(CaptionKind::Figure), "{label}");
+            }
+            for label in ["Table 1: GoogLeNet", "TABLE I. Source parameters", "Table IV"] {
+                assert_eq!(caption_kind(label), Some(CaptionKind::Table), "{label}");
+            }
+            for label in [
+                "Figures 3 and 4 show",
+                "Table of contents",
+                "Figure: none",
+                "Fig",
+                "Tabletop 3",
+                "",
+            ] {
+                assert_eq!(caption_kind(label), None, "{label}");
+            }
+        }
+
+        #[test]
+        fn rows_split_two_columns_at_one_height() {
+            let lines = rows(&[
+                glyph("right", [320., 50., 350., 60.]),
+                glyph("side", [104., 52., 124., 62.]),
+                glyph("left", [72., 50., 100., 60.]),
+            ]);
+            assert_eq!(lines.len(), 2);
+            assert_eq!(lines[0].text, "left side");
+            assert_eq!(lines[1].text, "right");
+        }
+
+        #[test]
+        fn band_is_fast_on_a_dense_page() {
+            let mut text = Vec::new();
+            for line in 0..200 {
+                for col in 0..100 {
+                    let x = 6. * col as f32;
+                    let y = 7. * line as f32;
+                    text.push(PageGlyph {
+                        text: "x".into(),
+                        rect: [x, y, x + 6., y + 6.],
+                        em: 6.,
+                    });
+                }
+            }
+            text.push(glyph("Figure 1", [72., 1400., 120., 1410.]));
+            let start = std::time::Instant::now();
+            let shown = band((612., 1500.), Some(0.), &text, &[]);
+            let elapsed = start.elapsed();
+            assert!(shown[3] >= 1410.);
+            // Loose enough for a debug build on a busy machine; a pass over every pair of glyphs takes seconds.
+            assert!(elapsed < std::time::Duration::from_millis(500), "{elapsed:?}");
         }
     }
 
