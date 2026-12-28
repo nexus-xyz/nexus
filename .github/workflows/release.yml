@@ -212,12 +212,10 @@ jobs:
             exit 0
           fi
 
-          # The commit: on main, with a green `desktop` run there. That is the push run on main, or the merge queue's run
-          # on the same commit: the queue tests the exact commit that then lands on main. A merge queue run counts only
-          # when all three systems ran and passed, since a change outside the desktop paths skips them. Since the merge
-          # queue, push runs fail at runner setup (the merge queue bot starts them), so the queue's run is often the only
-          # green one. main cancels a run when the next merge lands, so the head of main is often not green; empty takes
-          # the newest commit that is.
+          # The commit: on main, with a green `desktop` run there. That is the push run on main, which tests the three
+          # systems after the merge. A merge queue run on the same commit counts only when all three systems ran and
+          # passed: the queue now runs Linux only, so only its older runs do. The three systems take over half an hour,
+          # so the head of main is often not green yet; empty takes the newest commit that is.
           runs="repos/$GITHUB_REPOSITORY/actions/workflows/desktop.yml/runs"
           green() {
             local id

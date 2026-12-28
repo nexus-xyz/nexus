@@ -1,4 +1,5 @@
-# The desktop app (apps/desktop): clippy and tests on Linux, macOS and Windows. Unsigned, no secrets.
+# The desktop app (apps/desktop): clippy and tests on Linux, macOS and Windows. The merge queue runs Linux only.
+# Unsigned, no secrets.
 # The Electron app (apps/desktop-next) has its own checks, desktop-next.yml. This workflow calls them when that folder
 # changed, so that the one required check, desktop (all systems), covers both apps.
 # The tree carries every logo the app embeds, so the tests that check a real logo's drawing run here.
@@ -31,9 +32,9 @@ env:
   # A push skips when a green merge queue run of this workflow on the same commit passed these (`job` or
   # `job :: step`), and the push changes neither the Rust cache key's inputs nor this file (.github/scripts/queue_proof.py).
   # When the push's last commits touch no path, the run on an earlier commit of the push counts (push_ran).
-  # The three systems, as release.yml's green() reads a merge queue run. A push skipped on this proof is a green push
-  # run, which green() accepts without reading its jobs. The queue passed the three systems on that commit, or on an
-  # earlier one with the same files in CI_PATHS.
+  # All three systems, though the queue runs Linux only: so no queue run is proof, and each push runs the three. Do not
+  # shorten this list. A push skipped on a proof is a green push run, which release.yml's green() accepts without
+  # reading its jobs, and a release could then ship an app that macOS and Windows never tested.
   CI_QUEUE_PROOF: |-
     desktop (ubuntu-latest)
     desktop (macos-latest)
@@ -55,9 +56,8 @@ env:
 jobs:
   # Whether this change touches CI_PATHS (.github/scripts/ci_changed.py). The required checks must report on every pull
   # request and merge group, so those events have no `paths:` filter: this job decides, and a skipped job counts as
-  # passed. A push to main keeps its `paths:` filter, and runs unless the merge queue already ran the three systems on
-  # the same desktop files (CI_QUEUE_PROOF). A failed changes job runs the checks (outputs.run
-  # is then empty). Unlike cli.yml and crates.yml, the decision stays a job: the matrix needs it before its three
+  # passed. A push to main keeps its `paths:` filter, and runs the three systems, which the merge queue does not
+  # (CI_QUEUE_PROOF). A failed changes job runs the checks (outputs.run is then empty). Unlike cli.yml and crates.yml, the decision stays a job: the matrix needs it before its three
   # systems start. This job and desktop (all systems) run for seconds, so they take the small machine,
   # RUNNER_OPEN_XS, and RUNNER_OPEN_L while that variable is unset.
   changes:
@@ -114,18 +114,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-latest
-            # Boat for a push to main or a merge group (reviewed code, as on main), or a pull request whose author and
-            # whoever started the run are both in NEXUS_DEV_LOGINS. RUNNER_OPEN_M is the machine with 4 vCPU and 8 GB (the
-            # app's link leaves over 2.5 GB free there), and RUNNER_OPEN_L the larger one, used while RUNNER_OPEN_M is unset.
-            # Everything else, and both unset: ubuntu-latest. This picks a machine; it is not a security boundary.
-            runner: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && (vars.RUNNER_OPEN_M || vars.RUNNER_OPEN_L) || 'ubuntu-latest' }}
-          - os: macos-latest
-            runner: macos-latest
-          - os: windows-latest
-            runner: windows-latest
-    runs-on: ${{ matrix.runner }}
+        # The merge queue runs Linux only: macOS and Windows take 20 to 35 minutes, and every pull request behind waits.
+        # They run on the pull request, and on the push to main after the merge, which a release needs green.
+        os: ${{ fromJSON(github.event_name == 'merge_group' && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}
+    # Linux takes boat for a push to main or a merge group (reviewed code, as on main), or a pull request whose author and
+    # whoever started the run are both in NEXUS_DEV_LOGINS. RUNNER_OPEN_M is the machine with 4 vCPU and 8 GB (the
+    # app's link leaves over 2.5 GB free there), and RUNNER_OPEN_L the larger one, used while RUNNER_OPEN_M is unset.
+    # Everything else, and both unset: GitHub's machine of that system. This picks a machine; it is not a security boundary.
+    runs-on: ${{ matrix.os == 'ubuntu-latest' && (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && (vars.RUNNER_OPEN_M || vars.RUNNER_OPEN_L) || matrix.os }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
