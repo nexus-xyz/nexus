@@ -185,6 +185,27 @@ fn a_page_that_reads_in_draw_order_keeps_no_order() {
     );
 }
 
+#[test]
+fn a_stored_index_keeps_its_reading_order() {
+    for g in [columns(), paragraph()] {
+        let index = PageIndex::of(&g);
+        assert!(index.order.bytes() > 0, "the fixture reads out of draw order");
+        let mut bytes = Vec::new();
+        index.to_bytes(&mut bytes).unwrap();
+        let loaded = PageIndex::from_bytes(&mut bytes.as_slice()).unwrap();
+        assert_eq!(loaded.folded(), index.folded());
+        for glyph in 0..g.len() {
+            assert_eq!(loaded.folded_start(glyph), index.folded_start(glyph));
+        }
+        let all = 0..index.folded().len();
+        assert_eq!(loaded.glyphs_in(all.clone()), index.glyphs_in(all));
+        assert_eq!(loaded.find(0, "column", MOST), index.find(0, "column", MOST));
+    }
+    // A reading order that is not a permutation of the page's glyphs is refused.
+    assert!(super::order::ReadingOrder::from_order(vec![0, 0]).is_none());
+    assert!(super::order::ReadingOrder::from_order(vec![2, 0]).is_none());
+}
+
 mod pdf_find_order_tests {
     use super::*;
     use crate::pdf_anchor::{DocText, Found};

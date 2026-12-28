@@ -58,6 +58,12 @@ impl PageIndex {
             }
             previous = (folded, text);
         }
+        // The reading order: empty when the page reads in draw order, else the glyph at each reading position.
+        let order = self.order.order();
+        put_number(out, order.len() as u64);
+        for &glyph in order {
+            put_number(out, u64::from(glyph));
+        }
         Some(())
     }
 
@@ -91,9 +97,17 @@ impl PageIndex {
             }
             starts.push((a, b));
         }
+        let ordered = usize::try_from(number(input)?).ok()?;
+        if (ordered != 0 && ordered != count) || ordered > input.len() {
+            return None;
+        }
+        let glyphs = (0..ordered)
+            .map(|_| u32::try_from(number(input)?).ok())
+            .collect::<Option<Vec<u32>>>()?;
         Some(Self {
             text,
             folded,
+            order: super::order::ReadingOrder::from_order(glyphs)?,
             starts,
             lead,
         })

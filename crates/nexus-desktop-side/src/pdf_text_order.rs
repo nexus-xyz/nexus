@@ -28,6 +28,24 @@ impl ReadingOrder {
         Self { order, rank }
     }
 
+    /// The glyph at each reading position; empty when reading order is draw order.
+    pub(super) fn order(&self) -> &[u32] {
+        &self.order
+    }
+
+    /// The order `order` gives (as `order()` returns it), or None when it is not a permutation of its glyphs.
+    pub(super) fn from_order(order: Vec<u32>) -> Option<Self> {
+        let mut rank = vec![u32::MAX; order.len()];
+        for (position, &glyph) in order.iter().enumerate() {
+            let slot = rank.get_mut(glyph as usize)?;
+            if *slot != u32::MAX {
+                return None;
+            }
+            *slot = position as u32;
+        }
+        Some(Self { order, rank })
+    }
+
     pub(super) fn glyph(&self, position: usize) -> usize {
         self.order.get(position).map_or(position, |&g| g as usize)
     }

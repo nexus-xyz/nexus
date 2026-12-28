@@ -17,7 +17,8 @@ use super::pdf_theme::Theme;
 #[cfg(test)]
 mod tests;
 
-const FORMAT: u32 = 1;
+/// 2: page records carry the page's reading order.
+const FORMAT: u32 = 2;
 const CACHE_MOST: u64 = 2 * 1024 * 1024 * 1024;
 const SAMPLE: usize = 64 * 1024;
 const INDEX_MOST: u64 = 128 * 1024 * 1024;
