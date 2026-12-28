@@ -155,11 +155,11 @@ impl Engine {
         Ok((engine, opened, inline_answered))
     }
 
-    /// Open the PDF in `bytes` (slow-ish: run it off the UI thread) and start its render thread. The thread ends when
-    /// the engine is dropped.
+    /// Open the PDF in `bytes` (slow-ish: run it off the UI thread) and start its render thread, which draws from the
+    /// document parsed here: the PDF is parsed once. The thread ends when the engine is dropped.
     pub fn open(bytes: Arc<Vec<u8>>) -> Result<(Engine, Opened, answers::UnboundedReceiver<Done>), String> {
-        let opened = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let pdf = Pdf::new(bytes.clone()).map_err(|error| match error {
+        let (pdf, opened) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let pdf = Pdf::new(bytes).map_err(|error| match error {
                 hayro::hayro_syntax::LoadPdfError::Decryption(_) => "It is encrypted.".to_string(),
                 hayro::hayro_syntax::LoadPdfError::Invalid => "It is not a valid PDF.".to_string(),
             })?;
@@ -167,12 +167,13 @@ impl Engine {
             if sizes.is_empty() {
                 return Err("It has no pages.".to_string());
             }
-            Ok(Opened {
+            let opened = Opened {
                 sizes,
                 labels: super::pdf_labels::PageLabels::read(&pdf),
                 info: super::pdf_citation::Info::read(&pdf),
                 outline: super::pdf_outline::Outline::read(&pdf),
-            })
+            };
+            Ok((pdf, opened))
         }))
         .unwrap_or_else(|_| Err("It could not be read.".into()))?;
         let (jobs, inbox) = mpsc::channel::<Job>();
@@ -181,7 +182,7 @@ impl Engine {
         let still_wanted = wanted.clone();
         std::thread::Builder::new()
             .name("pdf-render".into())
-            .spawn(move || work(bytes, inbox, still_wanted, answer))
+            .spawn(move || work(pdf, inbox, still_wanted, answer))
             .map_err(|error| error.to_string())?;
         Ok((
             Engine {
@@ -298,10 +299,7 @@ fn round(from: usize, pages: usize) -> impl Iterator<Item = usize> {
     (from..pages).chain(0..from)
 }
 
-fn work(bytes: Arc<Vec<u8>>, inbox: mpsc::Receiver<Job>, wanted: Arc<Wanted>, answer: answers::UnboundedSender<Done>) {
-    let Ok(pdf) = Pdf::new(bytes) else {
-        return;
-    };
+fn work(pdf: Pdf, inbox: mpsc::Receiver<Job>, wanted: Arc<Wanted>, answer: answers::UnboundedSender<Done>) {
     let pages = pdf.pages();
     let mut cache = RenderCache::new();
     let mut age = CacheAge::default();
