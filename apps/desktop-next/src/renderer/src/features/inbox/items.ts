@@ -70,7 +70,7 @@ export interface Entry {
 function securityTarget(action: string): Target {
   if (action.startsWith('provider_key.')) return { settings: 'providers' }
   if (action.startsWith('key.')) return { settings: 'api-keys' }
-  if (action === 'org.recovery_key_changed') return { web: '/settings/general' }
+  if (action === 'org.recovery_key_changed') return { settings: 'general' }
   if (action.startsWith('member.') || action.startsWith('org.')) return { settings: 'members' }
   return { settings: 'audit' }
 }

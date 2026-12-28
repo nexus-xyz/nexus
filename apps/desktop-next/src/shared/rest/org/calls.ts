@@ -47,6 +47,7 @@ export default defineRest<'org'>({
     const errorLock = lockOf(a, 'crashReports')
     const memoryLock = lockOf(a, 'personalMemory')
     return {
+      memberChoices: Object.fromEntries(list(a.personalLocks).map((one) => [str(one.setting), lockOf(a, str(one.setting))])),
       ...(historyLock && { historyLock }),
       ...(errorLock && { errorLock }),
       ...(memoryLock && { memoryLock }),
@@ -59,6 +60,14 @@ export default defineRest<'org'>({
       searchHeldBack: bool(a['webSearch.requireZdr']) || ['allow', 'deny'].some((key) => strings(obj(a['webSearch.domains'])[key]).length > 0),
       sleep: typeof a.cloudIdleMinutes === 'number' ? { minutes: a.cloudIdleMinutes, usual: num(obj(a.defaults).cloudIdleMinutes) ?? 5 } : null,
       network: a.cloudEgress === undefined ? null : { set: a.cloudEgress === null ? null : { mode: obj(a.cloudEgress).mode === 'allow' ? 'allow' : 'open', hosts: strings(obj(a.cloudEgress).hosts) } },
+      synced: str(a.sessionContent)
+        ? {
+            content: str(a.sessionContent),
+            ...(typeof a.multiplayerSessions === 'boolean' && { watching: a.multiplayerSessions }),
+            ...(typeof a.webSessionViewer === 'boolean' && { browser: a.webSessionViewer }),
+            ...(typeof a.cloudHistory === 'boolean' && { cloudHistory: a.cloudHistory }),
+          }
+        : null,
       sharing:
         'artifacts.external' in a
           ? {

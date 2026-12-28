@@ -13,6 +13,7 @@ import { buildPage } from './page'
 // Then each once more in the light look with nothing got ready ahead and all code that the press asks for held back, as
 // right after a start on a slow computer (`late`: only that).
 // `light`, `light-glass`, `dark`, `dark-glass`: only in that look; glass is the see-through window.
+// `1/2`, `2/2`: only every second thing, so two computers can share them.
 // `film`: at a tenth of the speed also a strip of real pictures, to out/flicker/<name>.<theme>.png.
 
 const words = process.argv.slice(2)
@@ -20,7 +21,8 @@ const inApp = words.includes('app')
 const film = words.includes('film')
 const onlyLate = words.includes('late')
 const looks = ['light', 'light-glass', 'dark', 'dark-glass'].filter((one) => words.includes(one))
-const asked = words.filter((word) => !['app', 'film', 'late', ...looks].includes(word))
+const [part = 1, parts = 1] = words.find((word) => /^\d+\/\d+$/.test(word))?.split('/').map(Number) ?? []
+const asked = words.filter((word) => !['app', 'film', 'late', ...looks].includes(word) && !/^\d+\/\d+$/.test(word))
 if (inApp) needScreen()
 
 interface Scene {
@@ -195,7 +197,7 @@ function faults(frames: Frame[], phase: string, menu: boolean): string[] {
 const out = join(import.meta.dirname, '..', 'out', 'flicker')
 await rm(out, { recursive: true, force: true })
 await mkdir(out, { recursive: true })
-const scenes = Object.entries(SCENES).filter(([, { slow, page }]) => !((slow || page) && inApp)).filter(([name]) => !asked.length || asked.some((one) => name.includes(one)))
+const scenes = Object.entries(SCENES).filter(([, { slow, page }]) => !((slow || page) && inApp)).filter(([name]) => !asked.length || asked.some((one) => name.includes(one))).filter((_, index) => index % parts === part - 1)
 const built = inApp ? undefined : await buildPage()
 const fake = await startFake(built && { page: built.folder })
 const browser = await openBrowser()
