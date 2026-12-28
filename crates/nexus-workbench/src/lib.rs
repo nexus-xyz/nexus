@@ -43,6 +43,7 @@ pub mod awake;
 pub mod bot_turns;
 pub mod branch_changes;
 pub mod browser_routing;
+pub mod cache_report;
 pub mod changes_source;
 pub use nexus_session_types::chat_queue;
 mod checkpoint_scope;
