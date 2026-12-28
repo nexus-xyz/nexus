@@ -28,7 +28,7 @@ import type {
   WithdrawSkillPromotionRequest,
   WriteSkillVersionRequest,
 } from "./skills";
-import { NO_PHONE_PUSH, parseAskOwners, parseCollectedNotifications, parseMonthReportSetting, parseNotificationDevice,parseNotificationDevices, parseNotificationItem, parseNotificationKinds, parseNotificationPage, parseNotificationPushKey, parseNotificationSettings, parsePhonePushSettings, type BillingBlock, type NotificationDevicePlatform, type NotificationSettingChange, type NotificationsQuery, type PhonePushChange } from "./notifications";
+import { NO_PHONE_PUSH, NOTIFICATION_GROUPS_HEADER, NOTIFICATION_GROUPS_OPT_IN, parseAskOwners, parseCollectedNotifications, parseMonthReportSetting, parseNotificationDevice,parseNotificationDevices, parseNotificationItem, parseNotificationKinds, parseNotificationPage, parseNotificationPushKey, parseNotificationSettings, parsePhonePushSettings, type BillingBlock, type NotificationDevicePlatform, type NotificationSettingChange, type NotificationsQuery, type PhonePushChange } from "./notifications";
 import type { SessionSnapshot, ShareAgentSessionRequest } from "./session-share";
 
 /**
@@ -435,6 +435,8 @@ export function createArtifactsClient(options: { baseUrl: string; apiKey?: strin
     if (options.apiKey) headers.authorization = `Bearer ${options.apiKey}`;
     if (body !== undefined) headers["content-type"] = "application/json";
     if (method !== "GET" && keyed) headers["idempotency-key"] = `ui_${newIdempotencyKey()}`;
+    // The notification calls ask for every group this kit reads, `bots` included (`notifications.ts`).
+    if (path.startsWith("/v1/notifications")) headers[NOTIFICATION_GROUPS_HEADER] = NOTIFICATION_GROUPS_OPT_IN;
     if (etags && needsIfMatch(method, path) && readsFirst(path)) {
       // Never read by this client: read it now, so the edit names a version. A failed read leaves the edit without one.
       if (etags.get(path) === undefined) await send("GET", readPathOf(path), undefined, true, signal).then((read) => read.text(), () => "");

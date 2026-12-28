@@ -362,7 +362,7 @@ export function Home({ project: asked }: { project?: string }) {
           {/* Each waits in its own place. Without it the page is hidden while one loads, and what is typed goes nowhere. */}
           <div data-step className="rounded-lg empty:hidden">
           <Suspense>{toStart ? <ConnectToStart {...toStart} answer={answer} here={here} /> : offers && <CloudOffer key={offers} agent={offers} onLogin={payWith} />}</Suspense>
-          <Suspense>{byPlan && ownMachine(start.data) && (picked || repo) && !toStart && !offers && !cut && <CloudNeeds key={picked?.id ?? repo?.key} project={picked?.id} here={here} plan={pay?.kind === 'connect' && !pay.other ? start.data?.start.agent.value ?? undefined : undefined} />}</Suspense>
+          <Suspense>{byPlan && ownMachine(start.data) && !toStart && !offers && !cut && <CloudNeeds key={picked?.id ?? repo?.key ?? NONE} project={picked?.id} none={none} here={here} plan={pay?.kind === 'connect' && !pay.other ? start.data?.start.agent.value ?? undefined : undefined} />}</Suspense>
           </div>
           <Suspense>{goes && !cannot && <NotesGo {...goes} />}</Suspense>
           <div data-step className="rounded-lg empty:hidden">

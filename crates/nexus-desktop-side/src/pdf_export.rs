@@ -69,7 +69,12 @@ const HELVETICA: &str =
     "<< /Font << /Helv << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >> >> >>";
 
 pub(crate) fn number(value: f64) -> String {
-    let value = if value.abs() < 1e-6 { 0. } else { value };
+    // A degenerate page box can make NaN or an infinity, which no PDF number spells.
+    let value = if value.abs() < 1e-6 || !value.is_finite() {
+        0.
+    } else {
+        value
+    };
     let text = format!("{:.4}", value);
     let text = text.trim_end_matches('0').trim_end_matches('.');
     if text == "-0" { "0".into() } else { text.into() }
@@ -170,7 +175,8 @@ pub(crate) fn value(object: &MaybeRef<Object<'_>>) -> Option<String> {
                 }
                 out + ">"
             }
-            Object::Name(n) => name(n.as_str().as_bytes()),
+            // The name's own bytes: `as_str` stands a placeholder in for a name that is not UTF-8.
+            Object::Name(n) => name(n.as_ref()),
             Object::Dict(d) => dict_text(d)?,
             Object::Array(a) => format!(
                 "[{}]",
@@ -191,10 +197,11 @@ pub(crate) fn dict_text_without(dict: &Dict<'_>, skip: &[&str]) -> Option<String
     let mut seen = 0;
     for (key, entry) in dict.entries() {
         seen += 1;
-        if skip.contains(&key.as_str()) {
+        let key: &[u8] = key.as_ref();
+        if skip.iter().any(|skip| skip.as_bytes() == key) {
             continue;
         }
-        entries.push(format!("{} {}", name(key.as_str().as_bytes()), value(&entry)?));
+        entries.push(format!("{} {}", name(key), value(&entry)?));
     }
     (seen == dict.len()).then(|| format!("<< {} >>", entries.join(" ")))
 }

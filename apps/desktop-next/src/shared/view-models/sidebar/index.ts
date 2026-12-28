@@ -22,10 +22,20 @@ export interface SidebarInput {
   query: string
   /** Ms since 1970. */
   now: number
+  /** Sessions with a list of their own, outside the groups: those with Nexus, under its row. One the person filed in a
+   * section of theirs stays there. */
+  apart?(row: SessionRow): boolean
 }
+
+/** What the list of the sessions set apart is named by in the person's order and folds. */
+export const APART = 'nexus'
+/** So many of them show before "Show N more". */
+const PER_APART = 3
 
 export interface Sidebar {
   groups: SidebarGroup[]
+  /** `SidebarInput.apart`. Undefined: there are none. */
+  apart?: SidebarGroup
   snoozed: SidebarRow[]
   settled: SidebarRow[]
   archived: SidebarRow[]
@@ -130,7 +140,7 @@ export function sidebarOf(input: SidebarInput): Sidebar {
     (row) => [!isPinned(arrangement, row), -(millis(row.actedAt ?? row.createdAt)), row.id],
   )
 
-  const group = (key: string, kind: SidebarGroup['kind'], id: string, name: string, members: SessionRow[]): SidebarGroup => {
+  const group = (key: string, kind: SidebarGroup['kind'], id: string, name: string, members: SessionRow[], per?: number): SidebarGroup => {
     const order = searching ? undefined : arrangement.sessionOrder[key]
     let rows = members.filter((row) => row.kind !== 'chat')
     if (order) rows = arrange(rows, order, (row) => isPinned(arrangement, row), (row) => row.id)
@@ -154,7 +164,7 @@ export function sidebarOf(input: SidebarInput): Sidebar {
       else keep[keep.length - 1] ||= stays(row)
       return keep.length - 1
     })
-    const families = limited(keep, all)
+    const families = limited(keep, all, per)
     // The chats have five places of their own.
     const chatsShown = limited(chats.map(isOpen), all)
     const drawn = drawnFamilies(tree.map(({ row, depth }) => ({ depth, waits: asksOf(row) > 0, folded: folds(row) })))
@@ -174,7 +184,7 @@ export function sidebarOf(input: SidebarInput): Sidebar {
     }
   }
 
-  const groups = (): SidebarGroup[] => {
+  const grouped = (): Pick<Sidebar, 'groups' | 'apart'> => {
     const projectOf = (row: SessionRow) => (row.project ? projectById.get(row.project) : undefined)
     const kept = listed.filter((row) => (searching ? matches(query, [row.title, projectOf(row)?.name ?? '', row.details?.worktree?.branch ?? '']) : !asideOf(row)))
     const ids = new Set(kept.map((row) => row.id))
@@ -187,10 +197,12 @@ export function sidebarOf(input: SidebarInput): Sidebar {
     if (!sections.some(({ id }) => id === DEFAULT_SECTION)) sections.push({ id: DEFAULT_SECTION, name: DEFAULT_SECTION_NAME, rows: [] })
 
     const inProject = new Map<string, SessionRow[]>()
+    const apart: SessionRow[] = []
     for (const row of kept) {
       const section = sectionIds.get(row.id)
       const project = projectOf(row)
-      if (section === undefined && project) {
+      if (input.apart?.(row) && !project && (section ?? DEFAULT_SECTION) === DEFAULT_SECTION) apart.push(row)
+      else if (section === undefined && project) {
         const rows = inProject.get(project.id)
         if (rows) rows.push(row)
         else inProject.set(project.id, [row])
@@ -216,13 +228,16 @@ export function sidebarOf(input: SidebarInput): Sidebar {
       shownSections.map(({ id }) => sectionKey(id)),
       ordered.map(({ id }) => projectKey(id)),
     )
-    return keys.map((key) => byKey.get(key)!)
+    return {
+      groups: keys.map((key) => byKey.get(key)!),
+      ...(apart.length > 0 && { apart: group(APART, 'section', APART, 'Nexus', apart, PER_APART) }),
+    }
   }
 
   const aside = (kind: 'snoozed' | 'settled') => (searching ? [] : listed.filter((row) => asideOf(row) === kind).map((row) => drawRow(row)))
   const archived = searching ? [] : sortedBy(sessions.filter((row) => row.archived), (row) => [-millis(row.attentionAt ?? row.updatedAt), row.id])
   return {
-    groups: groups(),
+    ...grouped(),
     snoozed: aside('snoozed'),
     settled: aside('settled'),
     archived: archived.map((row) => drawRow(row)),

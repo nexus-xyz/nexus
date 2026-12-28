@@ -14,6 +14,8 @@ pub struct Idea {
     pub id: &'static str,
     pub title: &'static str,
     pub line: &'static str,
+    /// The connector the line reads, when it needs one.
+    pub connector: Option<&'static str>,
 }
 
 /// The kit's `DISCOVER_IDEAS`: each a line the agent answers today.
@@ -22,38 +24,57 @@ pub const IDEAS: [Idea; 7] = [
         id: "prep-meeting",
         title: "Prep a meeting",
         line: "What is on my calendar tomorrow?",
+        connector: Some("google-calendar"),
     },
     Idea {
         id: "tidy-inbox",
         title: "Tidy my inbox",
         line: "Summarize my unread Gmail threads",
+        connector: Some("gmail"),
     },
     Idea {
         id: "draft-reply",
         title: "Draft a reply",
         line: "Draft a polite reply that moves our Thursday meeting to Friday",
+        connector: None,
     },
     Idea {
         id: "my-issues",
         title: "Catch up on work",
         line: "List my open Linear issues",
+        connector: Some("linear"),
     },
     Idea {
         id: "find-doc",
         title: "Find a doc",
         line: "Find the Notion page about onboarding",
+        connector: Some("notion"),
     },
     Idea {
         id: "my-spend",
         title: "Check my AI spend",
         line: "How much did I spend on AI last week?",
+        connector: None,
     },
     Idea {
         id: "what-it-knows",
         title: "Ask what it knows",
         line: "What do you remember about me?",
+        connector: None,
     },
 ];
+
+/// The kit's `ideasFor`: the ideas Nexus can answer here. `usable`: the connectors offered and made available to the
+/// person; none without a catalog, which leaves the ideas that read no connector.
+pub fn ideas_for(usable: &[String]) -> Vec<Idea> {
+    IDEAS
+        .into_iter()
+        .filter(|idea| {
+            idea.connector
+                .is_none_or(|needs| usable.iter().any(|name| name == needs))
+        })
+        .collect()
+}
 
 fn unlocks_of(connector: &str, fallback: &str) -> String {
     let known = match connector {
@@ -303,6 +324,16 @@ mod tests {
         assert_eq!(safe_next_steps(&view)[0], "Accept or decline invites");
         assert_eq!(autonomy_summary(Some(&view)), "1 always allowed");
         assert_eq!(autonomy_summary(None), "Asks first");
+    }
+
+    #[test]
+    fn an_idea_shows_only_where_its_connector_is_usable() {
+        let ids = |usable: &[String]| ideas_for(usable).iter().map(|idea| idea.id).collect::<Vec<_>>();
+        assert_eq!(ids(&[]), ["draft-reply", "my-spend", "what-it-knows"]);
+        assert_eq!(
+            ids(&["linear".into(), "github".into()]),
+            ["draft-reply", "my-issues", "my-spend", "what-it-knows"]
+        );
     }
 
     #[test]

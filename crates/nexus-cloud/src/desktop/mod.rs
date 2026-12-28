@@ -1387,6 +1387,15 @@ impl Cloud {
             .ok_or_else(|| CHANGED.to_string())?
     }
 
+    /// "Try now": connects again at once. A machine that runs is reconnected as it was and says no start steps; any
+    /// other one is woken ([`Cloud::wake`]).
+    pub fn reconnect(&self, id: &str) -> Result<(), String> {
+        let owner = self.inner.owner()?;
+        self.inner
+            .while_owner(owner, || self.inner.reconnect(owner, id))
+            .ok_or_else(|| CHANGED.to_string())?
+    }
+
     /// Wakes it (when it sleeps) and connects; returns at once (`cloud:progress`, `machine:status`).
     pub fn wake(&self, id: &str) -> Result<(), String> {
         let owner = self.inner.owner()?;
@@ -2404,6 +2413,25 @@ impl Inner {
                 self.start_remote(owner, id, &live);
             }
             _ => self.start_remote(owner, id, &live),
+        }
+    }
+
+    /// [`Cloud::reconnect`] under [`Inner::while_owner`].
+    fn reconnect(&self, owner: Owner, id: &str) -> Result<(), String> {
+        let state = self.cloud_setting(id)?.state;
+        let live = self.live_of(id);
+        live.retries.reset();
+        match live.remote().filter(|remote| !remote.is_held()) {
+            Some(remote) if state == CloudState::Ready && !live.asleep.load(Ordering::SeqCst) => {
+                live.set_failed(None);
+                // A connect that fell back to SSH looks for the machine's host at Gateway again.
+                if live.way() == Way::Ssh {
+                    live.set_way(Way::Undecided);
+                }
+                remote.reconnect();
+                Ok(())
+            }
+            _ => self.wake(owner, id),
         }
     }
 

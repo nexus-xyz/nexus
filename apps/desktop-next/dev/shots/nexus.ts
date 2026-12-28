@@ -48,7 +48,47 @@ const openVault = async (page: Page) => {
   await page.getByText('Use Blue Air on blueair.example').waitFor()
 }
 
+/** The row of Nexus with its sessions, and the list of no project, which holds none of them. */
+const listed = async (page: Page, count: number) => {
+  const rows = bots(page).locator('[data-session]')
+  await rows.nth(count - 1).waitFor()
+  assert.equal(await rows.count(), count, 'sessions under Nexus')
+  assert.equal(await page.getByRole('region', { name: 'No project' }).getByRole('button', { name: /^Find a train/ }).count(), 0, 'a session with Nexus is under No project')
+}
+
 export default {
+  chats: {
+    world: 'nexus-chats',
+    path: '/',
+    run: async (page) => {
+      await listed(page, 3)
+      await bots(page).getByRole('button', { name: 'Show 2 more' }).click()
+      await listed(page, 5)
+      const chat = bots(page).getByRole('button', { name: /^Find a train/ })
+      await chat.click({ button: 'right' })
+      await page.getByRole('menuitem', { name: /^Delete…/ }).waitFor()
+      await page.keyboard.press('Escape')
+      await bots(page).getByRole('button', { name: 'Nexus', exact: true }).hover()
+    },
+  },
+  'chats-folded': {
+    world: 'nexus-chats',
+    path: '/',
+    run: async (page) => {
+      await listed(page, 3)
+      await ask(page, 'email Ana that the review moves to Friday')
+      await page.getByRole('button', { name: /^Allow\b(?! always)/ }).waitFor()
+      await page.evaluate(() => void (location.hash = '#/'))
+      await bots(page).getByRole('button', { name: 'Nexus', exact: true }).hover()
+      await bots(page).getByRole('button', { name: 'Hide sessions with Nexus' }).click()
+      await bots(page).getByRole('button', { name: 'Nexus, needs input' }).waitFor()
+      await page.getByRole('button', { name: 'Needs input 4' }).waitFor()
+      await page.mouse.move(700, 400)
+      await page.evaluate(() => (document.activeElement as HTMLElement).blur())
+    },
+  },
+  'chats-none': { ...one, path: '/', run: async (page) => (await bots(page).getByRole('button', { name: 'Nexus', exact: true }).hover(), assert.equal(await bots(page).getByRole('button', { name: /sessions with Nexus/ }).count(), 0, 'a chevron with nothing under it')) },
+  'chats-narrow': { world: 'nexus-chats', path: '/', settings: { sidebarWidth: 264 }, size: [900, 700], run: async (page) => (await listed(page, 3), await bots(page).getByRole('button', { name: /^Compare the three/ }).hover()) },
   place: {
     ...one,
     run: async (page) => {

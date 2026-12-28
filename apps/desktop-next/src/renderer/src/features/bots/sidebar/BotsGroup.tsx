@@ -1,4 +1,4 @@
-import { memo, useEffect } from 'react'
+import { memo, type ReactNode, useEffect } from 'react'
 import { useQueries } from '@tanstack/react-query'
 import { Building2, CirclePlus, Ellipsis, Pause, Plus, RotateCw } from 'lucide-react'
 import type { Bot } from '@shared/rest/bots'
@@ -21,8 +21,8 @@ const COMPANY = <Icon icon={Building2} size={12} className="text-faint" />
 type Fold = [on: boolean, toggle: () => void]
 
 /** Nexus first, then the person's bots and their company's, under "Needs you". `on`: the organization has bots. `nexus`: the
- * person's Nexus has its agent. `folded` and `all` are folds the sidebar keeps. */
-export function BotsGroup({ on, nexus, folded: [folded, fold], all: [all, showAll] }: { on: boolean; nexus: boolean; folded: Fold; all: Fold }) {
+ * person's Nexus has its agent, and `chats` are its sessions. `folded` and `all` are folds the sidebar keeps. */
+export function BotsGroup({ on, nexus, chats, folded: [folded, fold], all: [all, showAll] }: { on: boolean; nexus: boolean; chats: ReactNode; folded: Fold; all: Fold }) {
   const { data: read, isError, refetch } = useBots(on)
   const data = on ? read : undefined
   const { shown, more, fresh, rows } = groupOf(data, all, nexus)
@@ -49,6 +49,7 @@ export function BotsGroup({ on, nexus, folded: [folded, fold], all: [all, showAl
       </div>
       <Collapse open={!folded}>
         {nexus && <NexusRow status={own} />}
+        {nexus && chats}
         {on && !data && !isError ? (
           <HeldRows rows={Math.max(1, held - Number(nexus))} />
         ) : (

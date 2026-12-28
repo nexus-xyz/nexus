@@ -9,7 +9,7 @@ use tokio::sync::Notify;
 struct Slow(Arc<Notify>);
 
 impl LaunchSteps for Slow {
-    fn refuse_start(&self, _: &driver::Start) -> Result<()> {
+    fn refuse_start<'a>(&self, _: &driver::Start, _: &dyn Fn() -> crate::claude_trust::Place<'a>) -> Result<()> {
         self.0.notify_one();
         std::thread::sleep(Duration::from_millis(500));
         Ok(())

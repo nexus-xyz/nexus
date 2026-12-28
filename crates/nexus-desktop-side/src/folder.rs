@@ -76,6 +76,17 @@ impl Folder {
         output_files::read(&self.path, path)
     }
 
+    /// As [`Folder::preview`], with an image's or PDF's bytes as read when the folder itself answers
+    /// ([`output_files::read_bytes`]).
+    pub async fn preview_bytes(&self, path: &str) -> Result<(Preview, Option<Vec<u8>>), String> {
+        if let Some(workspace) = &self.workspace
+            && let Some(preview) = workspace.preview(&self.path, path).await
+        {
+            return Ok((preview, None));
+        }
+        output_files::read_bytes(&self.path, path)
+    }
+
     /// Saves `text` over file `path`, only while it still holds `expected`.
     pub(crate) async fn write(&self, path: &str, expected: &str, text: &str) -> Result<(), String> {
         if let Some(workspace) = &self.workspace

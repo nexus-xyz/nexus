@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { age, clock, duration, initials, modelName } from './format'
+import { age, clock, dollarsOf, duration, estimateOf, initials, modelName } from './format'
 import { diffRows, previewOutput } from './toolText'
 import { toolDetail, toolWords } from './toolWords'
 
@@ -28,6 +28,19 @@ describe('format', () => {
     expect([duration(400), duration(125_000), clock(65_000)]).toEqual(['1 s', '2 min 5 s', '1:05'])
     expect([59.6 * 60, 3599.6, 3600, 143 * 60 + 42, 26 * 3600, 76 * 3600 + 900, 48 * 3600].map((seconds) => duration(seconds * 1000))).toEqual(['59 min 36 s', '1 h', '1 h', '2 h 23 min', '1 d 2 h', '3 d 4 h', '2 d'])
     expect([initials('Sam Example'), initials(null)]).toEqual(['SE', '·'])
+  })
+  it('writes real spend under a cent exactly, and keeps an estimate as less than', () => {
+    expect([0, 0.002814, 0.00999999, 0.01, 50].map(dollarsOf)).toEqual(['$0.00', '$0.002814', '$0.00999999', '$0.01', '$50.00'])
+    expect([0, 0.002814, 0.01].map(estimateOf)).toEqual(['$0.00', '<$0.01', '$0.01'])
+  })
+  it('keeps money free of scientific form, noise and bad values', () => {
+    expect(dollarsOf(0.0000001)).toBe('$0.0000001')
+    expect(dollarsOf(0.0000001)).not.toMatch(/e|E/)
+    expect(dollarsOf(0.002814)).not.toMatch(/\d{9,}/)
+    expect(dollarsOf(0.3114 - 0.308586)).toBe('$0.002814')
+    expect([-0.015, -0.0042, -0].map(dollarsOf)).toEqual(['-$0.02', '-$0.004200', '$0.00'])
+    expect([NaN, null, undefined, Infinity].map(dollarsOf)).toEqual(['$0.00', '$0.00', '$0.00', '$0.00'])
+    expect([-0.006, -0.001, NaN, null, undefined].map(estimateOf)).toEqual(['-$0.01', '$0.00', '$0.00', '$0.00', '$0.00'])
   })
 })
 
