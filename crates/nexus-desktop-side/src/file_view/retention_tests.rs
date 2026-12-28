@@ -2781,6 +2781,37 @@ fn copying_again_after_scrolling_reloads_evicted_selection_pages(cx: &mut TestAp
 }
 
 #[gpui_kit::test]
+fn scrolling_a_long_book_holds_about_three_screens_of_pages(cx: &mut TestAppContext) {
+    init(cx);
+    let dir = TempDir::new();
+    std::fs::write(dir.path().join("book.pdf"), super::super::pdf::tests::pdf(60)).unwrap();
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let saved = FileViewState {
+        path: "book.pdf".into(),
+        ..Default::default()
+    };
+    let view = open_laid_out(&host, dir.path(), saved, cx);
+    drawn_under(&view, &[&view], usize::MAX, cx);
+    let page = page_bytes(&view, cx);
+    let (height, screen) = view.update_in(cx, |view, window, _| {
+        let canvas = pdf_of(view).canvas.as_ref().unwrap();
+        let (width, height) = canvas.view_size(640.);
+        let screen = (width * height * window.scale_factor().powi(2) * 4.) as usize;
+        (canvas.layout.as_ref().unwrap().height, screen)
+    });
+    let limit = 3 * screen.max(page) + page;
+    let mut y = 0.;
+    while y < height {
+        scroll(&view, y, cx);
+        drawn_under(&view, &[&view], limit, cx);
+        y += 400.;
+    }
+    view.update(cx, |view, _| {
+        assert!(pdf_of(view).canvas.as_ref().unwrap().in_view.contains(&59));
+    });
+}
+
+#[gpui_kit::test]
 fn the_reader_never_holds_more_than_the_cap_while_scrolling_a_long_book(cx: &mut TestAppContext) {
     init(cx);
     let dir = TempDir::new();
