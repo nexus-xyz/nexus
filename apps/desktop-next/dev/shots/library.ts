@@ -268,6 +268,18 @@ export default {
   'pictures-slow': { ...at('org'), run: async (page) => { await page.route(/\/(poster|source)$/, () => {}); await page.reload(); await page.getByRole('list', { name: 'Artifacts' }).waitFor(); await page.waitForTimeout(600) } },
   /** No picture comes: each card has the drawing of its kind. */
   'pictures-failed': { ...at('org'), refused: '404', run: async (page) => { await page.route(/\/(poster|source)$/, (route) => route.fulfill({ status: 404, json: { error: { code: 'poster_unavailable', message: 'No picture.' } } })); await page.reload(); await drawn(page) } },
+  /** A server that makes no pictures: each page draws its own, and none stays open for it. */
+  'pictures-own': {
+    ...at('org'),
+    refused: '503',
+    run: async (page) => {
+      await page.route(/\/poster$/, (route) => route.fulfill({ status: 503, json: { error: { code: 'poster_not_configured', message: 'No pictures here.' } } }))
+      await page.reload()
+      await drawn(page)
+      is('pages without a picture', await page.locator('ul[aria-label="Artifacts"] [data-cover] svg[viewBox="0 0 160 100"]').count(), 0)
+      is('pages that are still open', await page.locator('iframe').count(), 0)
+    },
+  },
   /** The first part came, and the older ones did not. */
   'older-failed': { world: 'gallery-many', path: '/library?tab=org', refused: 'the server responded with a status of', run: async (page) => { await page.route(/cursor=/, (route) => route.fulfill({ status: 500, json: { error: { message: 'Not now.' } } })); await page.reload(); await drawn(page); await page.getByText("Older artifacts didn't load.").waitFor({ timeout: 15_000 }); await scroll(page, 99_999); await page.waitForTimeout(500); await drawn(page) } },
 } satisfies Shots
