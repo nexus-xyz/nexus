@@ -104,7 +104,7 @@ fn book() {
     println!("{path}");
     println!("build: {}", if cfg!(debug_assertions) { "debug" } else { "release" });
 
-    // 1. The file: read as it is, and as the reader gets it today (read, base64 out, base64 back).
+    // 1. The file: read as it is, and through base64 as a server's preview brings it (read, base64 out, base64 back).
     let started = Instant::now();
     let bytes = std::fs::read(&path).expect("the PDF reads");
     let read_ms = ms(started);
@@ -121,7 +121,7 @@ fn book() {
     assert_eq!(decoded, bytes);
     drop((preview, decoded));
     println!(
-        "file {file_mb:.1} MB: read {read_ms:.1} ms; as the reader reads it (read + base64 {base64_mb:.1} MB) {preview_ms:.1} ms, \
+        "file {file_mb:.1} MB: read {read_ms:.1} ms; through base64 (read + base64 {base64_mb:.1} MB) {preview_ms:.1} ms, \
          decoded again {decode_ms:.1} ms; peak held in that path {:.1} MB",
         file_mb * 2. + base64_mb
     );
@@ -228,8 +228,8 @@ fn book() {
         }
         println!("every page at {label}, one thread:");
         line("draw (hayro)", "ms", draw);
-        line("to a GPUI image (copy + recolour)", "ms", convert);
-        line("  of which a copy of the page's pixels", "ms", copy);
+        line("to a GPUI image (recolour in place)", "ms", convert);
+        line("  a copy of the page's pixels, for scale", "ms", copy);
         line("megapixels a page", "MP", mp);
         println!(
             "  footprint grew {:+.0} MB while drawing (the hayro cache)",
@@ -333,7 +333,7 @@ fn book() {
         );
         // A page's last-seen pixels kept on disk, read back before anything is parsed.
         if let Some(bgra) = first_page_bgra {
-            let file = std::env::temp_dir().join(format!("b31-preview-{}", std::process::id()));
+            let file = std::env::temp_dir().join(format!("pdf-bench-preview-{}", std::process::id()));
             std::fs::write(&file, &bgra).unwrap();
             let started = Instant::now();
             let back = std::fs::read(&file).unwrap();
@@ -597,7 +597,7 @@ fn differs_from_poppler(
             bg_color: WHITE,
         },
     );
-    let out = std::env::temp_dir().join(format!("b31-poppler-{}-{page}", std::process::id()));
+    let out = std::env::temp_dir().join(format!("pdf-bench-poppler-{}-{page}", std::process::id()));
     let status = std::process::Command::new("pdftoppm")
         .args([
             "-cropbox",
