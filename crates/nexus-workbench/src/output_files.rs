@@ -12,8 +12,10 @@ pub const PIECES_FEATURE: &str = "file-preview-pieces";
 /// A host's hello names this when it saves a file the Files tool edited (`wb_file_write`).
 pub const WRITE_FEATURE: &str = "file-write";
 pub const MAX_MEDIA: u64 = 16 * 1024 * 1024;
-/// PDFs draw a page at a time, so a whole book opens: up to this size (a 541-page textbook is 21 MB).
+/// Maximum PDF size for previews sent over a connection.
 pub const MAX_PDF: u64 = 64 * 1024 * 1024;
+/// Local previews hold the entire PDF in memory without encoding it as base64.
+pub const MAX_LOCAL_PDF: u64 = 4 * 1024 * 1024 * 1024;
 pub const MAX_TEXT: u64 = 1024 * 1024;
 /// What a save over the connection refuses: text over [`MAX_TEXT`], which no read gives whole.
 pub const WRITE_TOO_LARGE: &str = "This file is over the 1 MB editing limit. Open it on its machine to save it.";
@@ -28,7 +30,7 @@ pub const CHANGED_ON_DISK: &str = "This file changed on disk since it opened. Re
 #[serde(rename_all = "camelCase")]
 pub enum Status {
     Ready,
-    /// An image over [`MAX_MEDIA`], or a PDF over [`MAX_PDF`].
+    /// An image over [`MAX_MEDIA`], or a PDF over [`MAX_PDF`] over a connection or [`MAX_LOCAL_PDF`] locally.
     TooLarge,
     /// Neither text nor an image or PDF.
     Unsupported,
@@ -120,7 +122,7 @@ pub fn read(root: &Path, path: &str) -> Result<Preview, String> {
 /// As [`read`], with an image's or PDF's bytes handed back as they are instead of as base64 in `data`: for a view on
 /// the same computer, which would only decode them again (a 22 MB PDF is 30 MB of base64).
 pub fn read_bytes(root: &Path, path: &str) -> Result<(Preview, Option<Vec<u8>>), String> {
-    read_raw(root, path, None, false)
+    read_raw(root, path, None, false, MAX_LOCAL_PDF)
 }
 
 /// Save `text` over the project's file at `path`, only while it still holds `expected` (the text read): a change on
@@ -261,7 +263,7 @@ pub fn openable(root: &Path, path: &str) -> Result<PathBuf, String> {
 }
 
 fn read_at(root: &Path, path: &str, offset: Option<u64>, copy: bool) -> Result<Preview, String> {
-    let (mut preview, bytes) = read_raw(root, path, offset, copy)?;
+    let (mut preview, bytes) = read_raw(root, path, offset, copy, MAX_PDF)?;
     if let Some(bytes) = bytes {
         preview.data = Some(STANDARD.encode(bytes));
     }
@@ -269,7 +271,13 @@ fn read_at(root: &Path, path: &str, offset: Option<u64>, copy: bool) -> Result<P
 }
 
 /// As [`read_at`], with an image's, PDF's or Office file's bytes beside the preview rather than in its `data`.
-fn read_raw(root: &Path, path: &str, offset: Option<u64>, copy: bool) -> Result<(Preview, Option<Vec<u8>>), String> {
+fn read_raw(
+    root: &Path,
+    path: &str,
+    offset: Option<u64>,
+    copy: bool,
+    pdf_limit: u64,
+) -> Result<(Preview, Option<Vec<u8>>), String> {
     let full = resolve(root, path)?;
     if copy && !can_open(&full) {
         return Err(NOT_OPENED.into());
@@ -295,7 +303,7 @@ fn read_raw(root: &Path, path: &str, offset: Option<u64>, copy: bool) -> Result<
     };
     let binary_media = office || media.starts_with("image/") || media == "application/pdf";
     let limit = if media == "application/pdf" {
-        MAX_PDF
+        pdf_limit
     } else if binary_media {
         MAX_MEDIA
     } else {
@@ -643,6 +651,32 @@ mod tests {
         std::fs::write(f.root().join("notes.txt"), "plain").expect("write the text fixture");
         let (text, none) = read_bytes(&f.root(), "notes.txt").expect("read the text fixture");
         assert_eq!((text.text.as_deref(), none), (Some("plain"), None));
+    }
+
+    #[test]
+    fn local_pdf_limit_allows_books_over_the_connection_limit() {
+        let f = Fixture::new();
+        let mut file = std::fs::File::create(f.root().join("big.pdf")).expect("create the PDF");
+        file.write_all(b"%PDF-1.7\n").expect("write the PDF header");
+        file.set_len(MAX_PDF + 1).expect("extend the PDF");
+
+        let remote = read(&f.root(), "big.pdf").expect("check the connection limit");
+        assert_eq!(remote.status, Status::TooLarge);
+        let (local, bytes) = read_bytes(&f.root(), "big.pdf").expect("read the PDF locally");
+        assert_eq!(local.status, Status::Ready);
+        assert_eq!(bytes.expect("local PDF bytes").len() as u64, MAX_PDF + 1);
+    }
+
+    #[test]
+    fn local_pdf_limit_rejects_oversized_books_without_returning_bytes() {
+        let f = Fixture::new();
+        std::fs::File::create(f.root().join("big.pdf"))
+            .expect("create the PDF")
+            .set_len(MAX_LOCAL_PDF + 1)
+            .expect("extend the PDF");
+        let (preview, bytes) = read_bytes(&f.root(), "big.pdf").expect("check the local limit");
+        assert_eq!(preview.status, Status::TooLarge);
+        assert!(bytes.is_none());
     }
 
     #[test]

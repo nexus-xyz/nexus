@@ -446,7 +446,30 @@ fn book() {
     );
     drop(read);
 
-    // 7. The find index through the engine, as find builds it on the render thread.
+    // Include open time and consume images as they arrive, as the reader does.
+    let started = Instant::now();
+    let (mut engine, _, mut answered) = Engine::open(bytes.clone()).expect("opens");
+    let keys: Vec<_> = sizes
+        .iter()
+        .enumerate()
+        .map(|(page, &size)| Key {
+            page,
+            bucket: fit_bucket(size, pane),
+            theme: Theme::Light,
+        })
+        .collect();
+    engine.want(&keys);
+    for _ in &keys {
+        assert!(matches!(
+            futures::executor::block_on(futures::StreamExt::next(&mut answered)),
+            Some(Done::Page(..))
+        ));
+    }
+    println!("every page at Fit width through the engine: {:.0} ms", ms(started));
+    drop((engine, answered));
+    first_pixels();
+
+    // 7. The find index through the engine.
     let started = Instant::now();
     let (mut engine, _, mut answered) = Engine::open(bytes.clone()).expect("opens");
     engine.index(0);
