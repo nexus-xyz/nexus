@@ -17,6 +17,7 @@ import { afterFirstPaint, marksByWindow, marksIdle } from './read/marks'
 import { AROUND, inOrder, type Mark, NO_PAGE, ordered, type Page, runningLines, runsOn, type Span, textAcross } from './read/text'
 import { between, fitted, type Pose, textBlock } from './read/textBlock'
 import { paint, type PageTheme } from './read/theme'
+import { SlowPages } from './read/slowPages'
 import { pageWindow } from './read/window'
 import { cachedIndex, saveIndex } from './cache'
 import { keyOf } from './read/key'
@@ -214,11 +215,16 @@ export class Book {
     })
     // Letters in three colours for a flat screen's pixels would turn into fringes on other paper. pdf.js asks for its
     // context after this, and gets the first one made.
-    bus.on('pagerender', ({ source: { canvas } }: { source: PageView }) => {
+    const slow = new SlowPages(this.key, this.off.signal, () => this.state)
+    bus.on('pagerender', ({ source }: { source: PageView }) => {
+      const { canvas } = source
       if (this.state.theme !== 'light') canvas?.getContext('2d', { alpha: true })
+      if (canvas && this.view(source.id) === source) slow.start(source)
     })
     // `source`: a page, or the part of one that is drawn sharp at a high zoom.
-    bus.on('pagerendered', ({ source: { canvas }, cssTransform }: { source: PageView; cssTransform?: boolean }) => {
+    bus.on('pagerendered', ({ source, cssTransform, isDetailView, error }: { source: PageView; cssTransform?: boolean; isDetailView?: boolean; error?: unknown }) => {
+      const { canvas } = source
+      if (canvas && !isDetailView) slow.finish(source, canvas, !!cssTransform || !!error)
       if (cssTransform || !canvas) return
       this.allowMarks?.(afterFirstPaint(this.openedAt))
       this.allowMarks = undefined
