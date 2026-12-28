@@ -188,8 +188,18 @@ function asText(bytes: Uint8Array, cut: boolean): string | undefined {
   }
 }
 
-export const useFile = (session: string, path: string) =>
-  useQuery({ queryKey: key(session, 'file', path), queryFn: () => readFile(session, path), staleTime: 0, gcTime: 60_000, retry: false })
+const PREFETCH_FRESH_MS = 5_000
+
+const fileQuery = (session: string, path: string) => ({
+  queryKey: key(session, 'file', path),
+  queryFn: () => readFile(session, path),
+  staleTime: isPdfPath(path) ? PREFETCH_FRESH_MS : 0,
+  gcTime: 60_000,
+  retry: false,
+})
+
+export const prefetchFile = (session: string, path: string) => queryClient.fetchQuery(fileQuery(session, path))
+export const useFile = (session: string, path: string) => useQuery(fileQuery(session, path))
 
 export async function writeFile(session: string, path: string, text: string, baseSha256: string | null) {
   const most = Math.min(TEXT_LIMIT, limit(session, 'fileBytes', TEXT_LIMIT))

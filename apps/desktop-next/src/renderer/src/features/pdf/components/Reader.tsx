@@ -18,6 +18,7 @@ import '../pages.css'
 import { Contents } from './Contents'
 import { DrawBar } from './Draw'
 import { FindBar } from './FindBar'
+import { FirstPage } from './FirstPage'
 import { Flags } from './Flags'
 import { ImportBar } from './ImportBar'
 import { useLinkPreview } from './LinkPreview'
@@ -35,6 +36,7 @@ const FLOATS = 560
 const NARROW = 400
 
 export interface ReaderProps {
+  sha256?: string
   bytes: Uint8Array
   /** The file's name, for a citation. */
   path: string
@@ -48,7 +50,7 @@ export interface ReaderProps {
   quote?: PdfQuote
 }
 
-export function Reader({ bytes, path, file, forAgent, onAsk, quote }: ReaderProps) {
+export function Reader({ sha256, bytes, path, file, forAgent, onAsk, quote }: ReaderProps) {
   const root = useRef<HTMLDivElement>(null)
   const host = useRef<HTMLDivElement>(null)
   const [notebook, setNotebook] = useState<Notebook>()
@@ -415,6 +417,7 @@ export function Reader({ bytes, path, file, forAgent, onAsk, quote }: ReaderProp
               {notebook && <Marks notebook={notebook} onCopy={() => copy(true)} onAsk={onAsk && ask} />}
             </div>
           </ContextMenu>
+          {sha256 && !quote && !state.failed && <FirstPage key={sha256} path={path} sha256={sha256} file={file} host={host} />}
           {notebook && pages > 0 && <Flags notebook={notebook} height={height} />}
           {notebook && <Unpinned notebook={notebook} open={unpinned} onOpenChange={setUnpinned} />}
           {notebook && <DrawBar notebook={notebook} />}
