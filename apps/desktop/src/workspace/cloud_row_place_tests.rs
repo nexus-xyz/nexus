@@ -181,6 +181,110 @@ fn an_open_session_takes_its_own_id_once_known(cx: &mut TestAppContext) {
     });
 }
 
+/// The ids picked in select mode, sorted.
+fn picked(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<String> {
+    workspace.read_with(cx, |workspace, cx| {
+        let mut ids = workspace.picked_ids(workspace.sidebar.state(cx));
+        ids.sort();
+        ids
+    })
+}
+
+/// Two sleeping sessions, not read, filed in one section, as the new design's sidebar shows them.
+fn two_asleep_in_a_section(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
+    let first = asleep(Some("t_1"), Some(REPO));
+    let mut second = tests::machine("cm_2", "cs_2", CloudState::Sleeping);
+    second.read = false;
+    second.info.title = Some("Add a test".into());
+    second.info.thread_id = Some("t_2".into());
+    second.info.repo = Some(REPO.into());
+    let (gateway, _) = crate::gateway::Gateway::start();
+    let (workspace, cx) = fixture_with_gateway(cx, std::sync::Arc::new(gateway), vec![first, second]);
+    workspace.update(cx, |workspace, cx| {
+        let section = workspace.groups.groups.add_section("Current", 1);
+        workspace.groups.groups.file_in_section("t_1", Some(&section));
+        workspace.groups.groups.file_in_section("t_2", Some(&section));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    (workspace, cx)
+}
+
+fn row(cx: &mut VisualTestContext, id: &str) -> Point<Pixels> {
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let selector: &'static str = format!("code-{id}-title").leak();
+    cx.debug_bounds(selector)
+        .unwrap_or_else(|| panic!("{selector} is drawn"))
+        .center()
+}
+
+#[gpui_kit::test]
+fn a_sleeping_session_s_row_is_picked_as_a_read_one_is(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, cx) = two_asleep_in_a_section(cx);
+    // Ctrl-click (Cmd on a Mac) starts select mode with the row picked, and opens nothing.
+    let first = row(cx, "t_1");
+    let chord = cx.update(|_, cx| Modifiers::secondary_key(cx));
+    cx.simulate_click(first, chord);
+    cx.run_until_parked();
+    assert_eq!(picked(&workspace, cx), ["t_1"]);
+    assert_eq!(open_id(&workspace, cx), None, "a pick opens nothing");
+    // Select mode draws, and the rows the sidebar shows include both sleeping ones.
+    workspace.read_with(cx, |workspace, cx| {
+        let sb = workspace.sidebar.state(cx);
+        assert!(workspace.selecting(sb), "select mode shows");
+        let shown = workspace.drawn_code_ids(sb, cx);
+        assert!(
+            shown.iter().any(|id| id == "t_1") && shown.iter().any(|id| id == "t_2"),
+            "both sleeping rows are among the rows shown: {shown:?}"
+        );
+    });
+    // In select mode a plain click picks another row, as on a read one.
+    let second = row(cx, "t_2");
+    cx.simulate_click(second, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(picked(&workspace, cx), ["t_1", "t_2"]);
+    // And lets go of it again, still opening nothing.
+    let second = row(cx, "t_2");
+    cx.simulate_click(second, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(picked(&workspace, cx), ["t_1"]);
+    assert_eq!(open_id(&workspace, cx), None);
+}
+
+#[gpui_kit::test]
+fn select_all_and_a_range_reach_the_sleeping_rows(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, cx) = two_asleep_in_a_section(cx);
+    let (top, bottom) = if row(cx, "t_1").y < row(cx, "t_2").y {
+        ("t_1", "t_2")
+    } else {
+        ("t_2", "t_1")
+    };
+    let chord = cx.update(|_, cx| Modifiers::secondary_key(cx));
+    let at = row(cx, top);
+    cx.simulate_click(at, chord);
+    cx.run_until_parked();
+    // Select mode's head now sits over the list, so the rows moved down: find the other one again.
+    let at = row(cx, bottom);
+    cx.simulate_click(at, Modifiers::shift());
+    cx.run_until_parked();
+    assert_eq!(
+        picked(&workspace, cx),
+        ["t_1", "t_2"],
+        "Shift picks the range between them"
+    );
+    // Done, then the row menu's Select, then Select all (Ctrl+A).
+    workspace.update(cx, |workspace, cx| {
+        workspace.sidebar.edit(cx, |sb, _| sb.filter.picked.clear());
+        workspace.start_select(top, cx);
+    });
+    assert_eq!(picked(&workspace, cx), [top]);
+    workspace.update(cx, |workspace, cx| workspace.pick_all_shown(cx));
+    assert_eq!(picked(&workspace, cx), ["t_1", "t_2"]);
+}
+
 #[gpui_kit::test]
 fn sleeping_sessions_can_be_reordered_inside_a_gateway_project(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(Vec::new());

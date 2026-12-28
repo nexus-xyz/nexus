@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { LibraryData, LibraryRow } from '@shared/rest/library'
-import { agoOf, everyRow, filtered, kindName, makersOf, PLAIN, rowsIn, search, tabOf, whenOf } from './items'
+import { agoOf, drawsItself, everyRow, filtered, kindName, makersOf, PLAIN, rowsIn, search, tabOf, whenOf } from './items'
 
 const row = (key: string, over: Partial<LibraryRow> = {}): LibraryRow => ({ key, id: key, own: false, page: true, pageId: '', title: key, format: 'html', version: 1, by: 'You', mine: true, outside: false, revoked: false, audience: '', reach: 'you', link: '', viewerUrl: '', updatedAt: '2026-12-01T00:00:00Z', ...over })
 const by = { mine: false, by: 'Ana Lima' }
@@ -70,4 +70,14 @@ describe('artifacts', () => {
     expect([undefined, 'all', 'drafts', 'by', 'with', 'org', 'nonsense'].map(tabOf)).toEqual(['recent', 'recent', 'yours', 'yours', 'shared', 'org', 'recent'])
     expect([kindName(row('a')), kindName(row('a'), 'slides'), kindName(row('a', { format: 'board' }), 'design')]).toEqual(['Page', 'Slides', 'Whiteboard'])
   })
+})
+
+it('a card runs a page of the own organization, and never one from outside or behind a link that is off', () => {
+  const page = { pageId: 'pag_1' }
+  expect(drawsItself(row('mine', page))).toBe(true)
+  expect(drawsItself(row('theirs', { ...page, ...by }))).toBe(true)
+  expect(drawsItself(row('mine, given to people outside', { ...page, outside: true }))).toBe(true)
+  expect(drawsItself(row('from outside', { ...page, ...by, outside: true }))).toBe(false)
+  expect(drawsItself(row('off', { ...page, revoked: true }))).toBe(false)
+  expect(drawsItself(row('a sheet', { ...page, format: 'sheet' }))).toBe(false)
 })

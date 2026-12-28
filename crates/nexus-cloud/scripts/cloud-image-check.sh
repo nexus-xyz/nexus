@@ -157,8 +157,10 @@ person() {
   say "a person's session ($1), up to ${seconds}s until the home folder changes"
   programs="$(base64 < "$here/cloud-image-check-session.py" | tr -d '\n')"
   standin="$(base64 < "$here/cloud-image-check-standin.py" | tr -d '\n')"
+  waits="$(base64 < "$here/cloud-image-check-waits.py" | tr -d '\n')"
   run_on "$machine" "cd / && d=\"\$HOME/.nexus-image-check\" && mkdir -p -m 700 \"\$d\" && rm -f \"\$d/result\" \
     && printf %s '$programs' | base64 -d > \"\$d/session.py\" && printf %s '$standin' | base64 -d > \"\$d/standin.py\" \
+    && printf %s '$waits' | base64 -d > \"\$d/waits.py\" \
     && { CHECK_GRACE_S=$grace setsid nohup sh -c 'python3 \"\$0/session.py\" \"\$0\" $seconds $1; echo \$? > \"\$0/result.part\"; mv \"\$0/result.part\" \"\$0/result\"' \"\$d\" > \"\$d/log\" 2>&1 < /dev/null & } && echo \"\$d\"" 60 > "$auth.dir" \
     || { rm -f "$auth.dir"; fail "could not start the session"; }
   dir="$(sed -n 1p "$auth.dir")"
@@ -167,13 +169,13 @@ person() {
   # Beyond the wait for the change: the agent, the terminal and the pushes end their work.
   ended "$dir" $((seconds + grace * 2 + 240)) || { bad="$bad $1"; say "the session ($1) did not go well"; }
 }
-# beside NAME ARGUMENTS SECONDS FAILURE: runs cloud-image-check-NAME.py on the machine, with the session's helpers and the
-# stand-in beside it. $sign_in, when set, goes along as `sign-in`, and $program as itself.
+# beside NAME ARGUMENTS SECONDS FAILURE: runs cloud-image-check-NAME.py on the machine, with the session's helpers, the
+# stand-in and waits.py beside it. $sign_in, when set, goes along as `sign-in`, and $program as itself.
 sign_in=""
 program=""
 beside() {
   made='d="$HOME/.nexus-image-check" && mkdir -p -m 700 "$d" && rm -f "$d/result"'
-  for name in session.py standin.py "$1.py" ${sign_in:+sign-in} $program; do
+  for name in session.py standin.py waits.py "$1.py" ${sign_in:+sign-in} $program; do
     case "$name" in
       sign-in) content="$(printf '%s\n' "$sign_in" | base64 | tr -d '\n')" ;;
       *) content="$(base64 < "$here/cloud-image-check-$name" | tr -d '\n')" ;;

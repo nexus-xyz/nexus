@@ -1,6 +1,6 @@
 //! Per-instance deferred reads and real FileView continuations, without a user store or editor process.
 use super::{Body, Clip, FileView, FileViewState, State, VideoFile};
-use crate::{Place, file_lifetime::Guard, palette::Palette, web::WebView};
+use crate::{Place, file_lifetime::Guard, palette::Palette, pdf_theme::Theme, web::WebView};
 use futures::channel::oneshot;
 use gpui_kit::component::input::EditorState;
 use gpui_kit::{AppContext, Context, IntoElement, Render, TestAppContext, Window, WindowAppearance, div};
@@ -395,6 +395,101 @@ fn the_canvas_opens_the_pdf_lays_out_every_page_and_draws_the_ones_in_view(cx: &
         cx.run_until_parked();
     }
     assert_eq!(view.read_with(cx, |view, _| rendered(view)), settled);
+}
+
+/// Draw until every page the canvas shows has its drawing.
+fn all_shown_drawn(view: &gpui_kit::Entity<FileView>, cx: &mut gpui_kit::VisualTestContext) {
+    for _ in 0..400 {
+        view.update_in(cx, |view, window, cx| view.draw_pdf(window, cx));
+        cx.run_until_parked();
+        let done = view.update(cx, |view, _| {
+            let canvas = pdf_of(view).canvas.as_ref().unwrap();
+            !canvas.shown.is_empty() && canvas.shown.iter().all(|(_, _, image)| image.is_some())
+        });
+        if done {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("the pages in view never drew");
+}
+
+#[gpui_kit::test]
+fn a_page_theme_draws_the_pages_in_view_again_in_it_lets_the_others_go_and_comes_back_with_the_file(
+    cx: &mut TestAppContext,
+) {
+    init(cx);
+    let dir = TempDir::new();
+    std::fs::write(dir.path().join("pages.pdf"), super::super::pdf::tests::pdf(3)).unwrap();
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let saved = FileViewState {
+        path: "pages.pdf".into(),
+        ..Default::default()
+    };
+    let view = open_laid_out(&host, dir.path(), saved, cx);
+    all_shown_drawn(&view, cx);
+    let (pages, rendered) = view.update(cx, |view, cx| {
+        let canvas = pdf_of(view).canvas.as_ref().unwrap();
+        let keys = canvas.drawn_keys();
+        assert!(keys.iter().all(|key| key.theme == Theme::Light), "{keys:?}");
+        let mut pages: Vec<usize> = keys.iter().map(|key| key.page).collect();
+        pages.sort();
+        let rendered = canvas.rendered;
+        view.set_page_theme(Theme::Dark, cx);
+        let canvas = pdf_of(view).canvas.as_ref().unwrap();
+        assert!(canvas.drawn_keys().is_empty(), "the Light drawings are let go");
+        assert!(canvas.shown.is_empty());
+        (pages, rendered)
+    });
+    all_shown_drawn(&view, cx);
+    let state = view.update(cx, |view, _| {
+        let canvas = pdf_of(view).canvas.as_ref().unwrap();
+        let keys = canvas.drawn_keys();
+        assert!(keys.iter().all(|key| key.theme == Theme::Dark), "{keys:?}");
+        let mut again: Vec<usize> = keys.iter().map(|key| key.page).collect();
+        again.sort();
+        assert_eq!(again, pages, "the same pages, drawn again");
+        assert_eq!(canvas.rendered, rendered + pages.len());
+        let state = view.snapshot();
+        assert_eq!(state.pdf.unwrap().theme, Theme::Dark);
+        state
+    });
+    // The same theme again draws nothing more.
+    view.update(cx, |view, cx| view.set_page_theme(Theme::Dark, cx));
+    all_shown_drawn(&view, cx);
+    assert_eq!(
+        view.update(cx, |view, _| pdf_of(view).canvas.as_ref().unwrap().rendered),
+        rendered + pages.len()
+    );
+    // Opened again from its state, the file is on Dark pages; one page at a time draws them so too.
+    let again = open_laid_out(&host, dir.path(), state, cx);
+    again.update(cx, |view, cx| {
+        assert_eq!(pdf_of(view).theme, Theme::Dark);
+        view.set_mode(super::ReadMode::OnePage, cx);
+        view.set_page_theme(Theme::Sepia, cx);
+    });
+    let mut drawn = None;
+    for _ in 0..400 {
+        again.update_in(cx, |view, window, cx| view.draw_pdf(window, cx));
+        cx.run_until_parked();
+        drawn = again.update(cx, |view, _| pdf_of(view).drawn.clone());
+        if drawn.is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let (sheets, _) = drawn.expect("the page drew one page at a time");
+    assert_eq!(
+        again.update(cx, |view, _| pdf_of(view).asked.map(|asked| asked.4)),
+        Some(Theme::Sepia)
+    );
+    let paper = Theme::Sepia.paper();
+    let expected = [(paper >> 16) as u8, (paper >> 8) as u8, paper as u8];
+    let margin = super::super::pdf::tests::rgba_at(&sheets[0].image, 4, 4);
+    assert!(
+        margin[..3].iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 2),
+        "{margin:?}"
+    );
 }
 
 #[gpui_kit::test]
@@ -1004,7 +1099,8 @@ fn open_laid_out(
     panic!("the PDF never laid out");
 }
 
-/// The page (from 1) at the canvas's reading line and how far down it, in points: what the reader sees there.
+/// The page (from 1) at the canvas's reading line, `GAP` below the toolbar, and how far down it, in points: what the
+/// reader sees there.
 fn line_read(view: &mut FileView) -> (usize, f32) {
     let canvas = pdf_of(view).canvas.as_ref().expect("the canvas opened");
     let layout = canvas.layout.as_ref().expect("laid out");
@@ -1012,7 +1108,8 @@ fn line_read(view: &mut FileView) -> (usize, f32) {
     let spot = canvas.spot(640.).expect("laid out");
     // Across on the spot's page: in a spread, the side read.
     let left = layout.pages[spot.page - 1][0] + 1.;
-    let (page, _, down) = layout.locate(left, y + super::super::pdf_layout::GAP);
+    let line = y + super::pdf_toolbar::TOOLBAR + super::super::pdf_layout::GAP;
+    let (page, _, down) = layout.locate(left, line);
     (page + 1, down)
 }
 
@@ -1470,9 +1567,12 @@ fn find_counts_tints_and_steps_round_the_matches_records_one_jump_and_closing_cl
         assert_eq!(pdf.back_label().as_deref(), Some("Back to page 1"));
         let canvas = pdf.canvas.as_ref().unwrap();
         assert_eq!(canvas.selection, selection);
-        let tints = pdf.find.tints_on(1, &canvas.texts[&1].glyphs);
+        let tints = pdf.find.tints_on(1, &canvas.texts[&1].glyphs, Theme::Light);
         assert_eq!(tints.len(), 1);
         assert_eq!(tints[0].1, colours.1, "the match shown, in the stronger colour");
+        // On Dark pages the same match takes Dark's stronger tint.
+        let dark = pdf.find.tints_on(1, &canvas.texts[&1].glyphs, Theme::Dark);
+        assert_eq!(dark[0].1, Theme::Dark.find().1);
     });
     // Next and previous go round at the ends; only the first jump was recorded.
     view.update(cx, |view, cx| {
@@ -1491,7 +1591,7 @@ fn find_counts_tints_and_steps_round_the_matches_records_one_jump_and_closing_cl
     view.update(cx, |view, _| {
         let pdf = pdf_of(view);
         let canvas = pdf.canvas.as_ref().unwrap();
-        let tints = pdf.find.tints_on(2, &canvas.texts[&2].glyphs);
+        let tints = pdf.find.tints_on(2, &canvas.texts[&2].glyphs, Theme::Light);
         // "loss" and "function" on two lines, then the last match on one, the stronger.
         assert_eq!(
             tints.iter().map(|(_, colour)| *colour).collect::<Vec<_>>(),
@@ -1518,7 +1618,7 @@ fn find_counts_tints_and_steps_round_the_matches_records_one_jump_and_closing_cl
         assert!(!pdf.find.open && !pdf.find.list);
         assert!(pdf.find.find.matches().is_none());
         let canvas = pdf.canvas.as_ref().unwrap();
-        assert!(pdf.find.tints_on(1, &canvas.texts[&1].glyphs).is_empty());
+        assert!(pdf.find.tints_on(1, &canvas.texts[&1].glyphs, Theme::Light).is_empty());
         view.open_find(window, cx);
     });
     cx.run_until_parked();
@@ -1545,6 +1645,419 @@ fn find_in_a_pdf_without_text_says_it_has_none(cx: &mut TestAppContext) {
         assert!(find.find.no_text());
         assert_eq!(find.label(), "", "the line under the field says it instead of a count");
     });
+}
+
+/// How far down the canvas's view page `page` (from 1) starts: under the toolbar while it is less than its height.
+fn page_top_in_view(view: &mut FileView, page: usize) -> f32 {
+    let canvas = pdf_of(view).canvas.as_ref().expect("the canvas opened");
+    canvas.layout.as_ref().expect("laid out").pages[page - 1][1] - canvas.scrolled().1
+}
+
+#[gpui_kit::test]
+fn every_jump_lands_below_the_toolbar_go_to_page_link_back_contents_and_find(cx: &mut TestAppContext) {
+    use super::super::pdf_layout::GAP;
+    use super::pdf_toolbar::TOOLBAR;
+    init(cx);
+    let dir = TempDir::new();
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    std::fs::write(dir.path().join("book.pdf"), linked_pdf()).unwrap();
+    let saved = FileViewState {
+        path: "book.pdf".into(),
+        ..Default::default()
+    };
+    let view = open_laid_out(&host, dir.path(), saved, cx);
+    first_page_read(&view, cx);
+    let draw = |view: &gpui_kit::Entity<FileView>, cx: &mut gpui_kit::VisualTestContext| {
+        view.update_in(cx, |view, window, cx| view.draw_pdf(window, cx));
+        cx.run_until_parked();
+    };
+    let below = TOOLBAR + GAP;
+    // Opened at the top, the first page starts whole below the toolbar.
+    view.update(cx, |view, _| assert_eq!(page_top_in_view(view, 1), below));
+    // Going to a page brings its top just below the toolbar.
+    view.update(cx, |view, cx| view.go_to(12, cx));
+    draw(&view, cx);
+    view.update(cx, |view, _| {
+        assert_eq!(page_top_in_view(view, 12), below);
+        assert_eq!(pdf_of(view).page, 12, "the page shown most below the toolbar");
+    });
+    // Back returns to the first page's top, below the toolbar.
+    view.update(cx, |view, cx| assert!(view.travel(true, cx)));
+    draw(&view, cx);
+    view.update(cx, |view, _| assert_eq!(page_top_in_view(view, 1), below));
+    // Reading a line part way down page 1, a link goes to page 30's top below the toolbar, and Back returns to the
+    // line read, at the same place in the view.
+    let target = view.update(cx, |view, _| {
+        let canvas = pdf_of(view).canvas.as_mut().unwrap();
+        canvas.scroll_to((0., 150.));
+        canvas.texts[&0].links[0].target.clone()
+    });
+    let read = view.update(cx, |view, cx| {
+        let read = line_read(view);
+        view.follow(target, cx);
+        read
+    });
+    draw(&view, cx);
+    view.update(cx, |view, _| assert_eq!(page_top_in_view(view, 30), below));
+    view.update(cx, |view, cx| assert!(view.travel(true, cx)));
+    draw(&view, cx);
+    view.update(cx, |view, _| {
+        let (page, down) = line_read(view);
+        assert_eq!(page, read.0);
+        assert!((down - read.1).abs() < 0.5, "{down} and {}", read.1);
+        let scrolled = pdf_of(view).canvas.as_ref().unwrap().scrolled().1;
+        assert!((scrolled - 150.).abs() < 0.5, "{scrolled}");
+    });
+    // A contents entry 392 points down page 5 lands on the reading line, below the toolbar.
+    let outlined = open_outlined(&host, dir.path(), FileViewState::default(), cx);
+    outlined.update_in(cx, |view, window, cx| {
+        view.toggle_contents(window, cx);
+        view.jump_to_entry(2, window, cx);
+    });
+    draw(&outlined, cx);
+    outlined.update(cx, |view, _| {
+        let canvas = pdf_of(view).canvas.as_ref().unwrap();
+        let (_, line) = canvas.layout.as_ref().unwrap().place(4, 0., 392.);
+        assert!((line - canvas.scrolled().1 - below).abs() < 0.5);
+    });
+    // A find match comes into view below the toolbar, and out from under the find bar docked under it.
+    let found = open_for_find(&host, dir.path(), "find.pdf", find_pdf(), cx);
+    found.update_in(cx, |view, window, cx| view.open_find(window, cx));
+    cx.run_until_parked();
+    find_typed(&found, "loss function", cx);
+    found.update(cx, |view, _| {
+        let pdf = pdf_of(view);
+        assert_eq!(pdf.find.label(), "1 of 3");
+        let hit = pdf.find.find.matches().unwrap().current_hit().unwrap().clone();
+        let canvas = pdf.canvas.as_ref().unwrap();
+        let lines = super::super::reader::line_boxes(&canvas.texts[&hit.page].glyphs, hit.first, hit.last);
+        let layout = canvas.layout.as_ref().unwrap();
+        let (scroll_x, scroll_y) = canvas.scrolled();
+        let (left, top) = layout.place(hit.page, lines[0][0], lines[0][1]);
+        let (right, _) = layout.place(hit.page, lines[0][2], lines[0][3]);
+        let (top, left, right) = (top - scroll_y, left - scroll_x, right - scroll_x);
+        assert!(top > below, "the match at {top} lies below the toolbar");
+        let covered = pdf.find.covered(canvas.view_size(640.));
+        assert!(covered[1] >= TOOLBAR, "the bar docks under the toolbar: {covered:?}");
+        assert!(
+            top >= covered[3] || right <= covered[0] || left >= covered[2],
+            "the match at {top} is not under the bar {covered:?}"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn the_view_menu_sets_the_layout_zoom_theme_and_contents_and_checks_the_ones_shown(cx: &mut TestAppContext) {
+    use super::super::pdf_layout::Zoom;
+    use super::ReadMode;
+    use super::pdf_toolbar::{Fit, ViewItem, ViewItem as V, view_groups};
+    init(cx);
+    let dir = TempDir::new();
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let view = open_outlined(&host, dir.path(), FileViewState::default(), cx);
+    let draw = |cx: &mut gpui_kit::VisualTestContext| {
+        view.update_in(cx, |view, window, cx| view.draw_pdf(window, cx));
+        cx.run_until_parked();
+    };
+    let items = |view: &mut FileView, fit: Fit| -> Vec<(ViewItem, bool)> {
+        view_groups(pdf_of(view), fit, super::PdfFocus::Unavailable)
+            .into_iter()
+            .flat_map(|(_, items)| items)
+            .collect()
+    };
+    let checked = |view: &mut FileView| -> Vec<ViewItem> {
+        items(view, Fit::Full)
+            .into_iter()
+            .filter_map(|(item, checked)| checked.then_some(item))
+            .collect()
+    };
+    let choose = |item: ViewItem, cx: &mut gpui_kit::VisualTestContext| {
+        view.update_in(cx, |view, window, cx| {
+            pdf_of(view).view_menu = true;
+            view.choose_view(item, window, cx);
+            assert!(!pdf_of(view).view_menu, "choosing {item:?} closes the menu");
+        });
+        draw(cx);
+    };
+    view.update(cx, |view, _| {
+        assert_eq!(
+            checked(view),
+            [
+                V::Layout(ReadMode::Continuous),
+                V::Zoom(Zoom::FitWidth),
+                V::Theme(Theme::Light)
+            ]
+        );
+        let all: Vec<ViewItem> = items(view, Fit::Full).into_iter().map(|(item, _)| item).collect();
+        assert!(all.contains(&V::Contents), "a PDF with an outline offers its contents");
+        assert!(
+            !all.contains(&V::ZoomIn) && !all.contains(&V::ZoomOut),
+            "zoom in and out are on the toolbar"
+        );
+        let compact: Vec<ViewItem> = items(view, Fit::Compact).into_iter().map(|(item, _)| item).collect();
+        assert!(
+            compact.contains(&V::ZoomIn) && compact.contains(&V::ZoomOut),
+            "in a narrow row they move here"
+        );
+    });
+    choose(V::Layout(ReadMode::Book), cx);
+    assert_eq!(view.update(cx, |view, _| pdf_of(view).mode), ReadMode::Book);
+    choose(V::Zoom(Zoom::FitPage), cx);
+    assert_eq!(view.update(cx, |view, _| pdf_of(view).zoom), Zoom::FitPage);
+    choose(V::Zoom(Zoom::Scale(1.)), cx);
+    view.update(cx, |view, _| {
+        let pdf = pdf_of(view);
+        assert_eq!(pdf.zoom, Zoom::Scale(1.));
+        assert_eq!(pdf.canvas.as_ref().unwrap().layout.as_ref().unwrap().scale, 1.);
+    });
+    choose(V::ZoomIn, cx);
+    assert_eq!(view.update(cx, |view, _| pdf_of(view).zoom), Zoom::Scale(1.1));
+    choose(V::ZoomOut, cx);
+    assert_eq!(view.update(cx, |view, _| pdf_of(view).zoom), Zoom::Scale(1.));
+    choose(V::Theme(Theme::Sepia), cx);
+    choose(V::Contents, cx);
+    view.update(cx, |view, _| {
+        assert_eq!(pdf_of(view).theme, Theme::Sepia);
+        assert!(pdf_of(view).contents.shows());
+        assert_eq!(
+            checked(view),
+            [
+                V::Layout(ReadMode::Book),
+                V::Zoom(Zoom::Scale(1.)),
+                V::Theme(Theme::Sepia),
+                V::Contents
+            ]
+        );
+    });
+    // One page at a time has no zoom to choose.
+    choose(V::Layout(ReadMode::OnePage), cx);
+    view.update(cx, |view, _| {
+        assert_eq!(pdf_of(view).mode, ReadMode::OnePage);
+        let groups = view_groups(pdf_of(view), Fit::Compact, super::PdfFocus::Unavailable);
+        assert!(groups.iter().all(|(name, _)| *name != Some("Zoom")));
+    });
+    // A PDF without an outline offers no contents.
+    std::fs::write(dir.path().join("plain.pdf"), super::super::pdf::tests::pdf(4)).unwrap();
+    let saved = FileViewState {
+        path: "plain.pdf".into(),
+        ..Default::default()
+    };
+    let plain = open_laid_out(&host, dir.path(), saved, cx);
+    plain.update(cx, |view, _| {
+        assert!(items(view, Fit::Full).iter().all(|(item, _)| *item != V::Contents));
+    });
+}
+
+/// Open `name` in `dir` as the window's own view, `wide` by 600, and draw it until its canvas has laid the pages out
+/// and the toolbar shows.
+fn open_drawn<'a>(
+    dir: &std::path::Path,
+    name: &str,
+    wide: f32,
+    cx: &'a mut TestAppContext,
+) -> (gpui_kit::Entity<FileView>, &'a mut gpui_kit::VisualTestContext) {
+    let place = place(dir);
+    let saved = FileViewState {
+        path: name.into(),
+        ..Default::default()
+    };
+    let mut made = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| FileView::restore(place, saved, Arc::new(|| true), window, cx));
+        made = Some(view.clone());
+        gpui_kit::component::Root::new(view, window, cx)
+    });
+    let view = made.expect("the view is made with its window");
+    cx.simulate_resize(gpui_kit::size(gpui_kit::px(wide), gpui_kit::px(600.)));
+    for _ in 0..400 {
+        cx.run_until_parked();
+        view.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        let laid_out = view.update(cx, |view, _| {
+            matches!(&view.state, State::Ready { body: Body::Pdf(pdf), .. }
+                if pdf.canvas.as_ref().is_some_and(|canvas| canvas.layout.is_some()))
+        });
+        if laid_out && cx.debug_bounds("pdf-zoom").is_some() {
+            return (view, cx);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("the PDF never laid out");
+}
+
+#[gpui_kit::test]
+fn in_a_narrow_pane_the_toolbar_keeps_one_row_and_moves_zoom_out_and_in_into_the_view_menu(cx: &mut TestAppContext) {
+    use super::super::pdf_layout::{GAP, Zoom};
+    use super::pdf_toolbar::{TOOLBAR, ViewItem};
+    init(cx);
+    let dir = TempDir::new();
+    // An outline, and a page field long enough for the narrow row: "Page 40 of 40" with the contents button.
+    std::fs::write(dir.path().join("book.pdf"), outlined_pdf()).unwrap();
+    let (view, cx) = open_drawn(dir.path(), "book.pdf", 300., cx);
+    let bounds = |cx: &mut gpui_kit::VisualTestContext, name: &'static str| cx.debug_bounds(name);
+    let toolbar = bounds(cx, "pdf-toolbar").expect("the toolbar shows");
+    assert_eq!(f32::from(toolbar.size.height), TOOLBAR, "one row");
+    for kept in ["pdf-page-number", "pdf-zoom", "pdf-view"] {
+        let control = bounds(cx, kept).unwrap_or_else(|| panic!("{kept} stays"));
+        assert!(toolbar.contains(&control.center()), "{kept} in the toolbar's row");
+    }
+    assert!(bounds(cx, "pdf-zoom-out").is_none() && bounds(cx, "pdf-zoom-in").is_none());
+    // The View menu has them instead.
+    view.update(cx, |view, cx| {
+        pdf_of(view).view_menu = true;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(bounds(cx, "pdf-view-zoom-in").is_some() && bounds(cx, "pdf-view-zoom-out").is_some());
+    view.update_in(cx, |view, window, cx| view.choose_view(ViewItem::ZoomIn, window, cx));
+    cx.run_until_parked();
+    assert_ne!(view.update(cx, |view, _| pdf_of(view).zoom), Zoom::FitWidth);
+    // Wide, every control shows in the row and the menu leaves zoom in and out to it.
+    cx.simulate_resize(gpui_kit::size(gpui_kit::px(1200.), gpui_kit::px(600.)));
+    view.update(cx, |view, cx| {
+        pdf_of(view).view_menu = true;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(bounds(cx, "pdf-zoom-out").is_some() && bounds(cx, "pdf-zoom-in").is_some());
+    assert!(bounds(cx, "pdf-view-zoom-in").is_none());
+    // Fit page fits a page gone to whole in the view below the toolbar.
+    view.update_in(cx, |view, window, cx| {
+        view.choose_view(ViewItem::Zoom(Zoom::FitPage), window, cx)
+    });
+    cx.run_until_parked();
+    view.update(cx, |view, cx| view.go_to(3, cx));
+    for _ in 0..3 {
+        view.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+    }
+    view.update(cx, |view, _| {
+        let canvas = pdf_of(view).canvas.as_ref().unwrap();
+        let (_, high) = canvas.view_size(1200.);
+        let [_, top, _, bottom] = canvas.layout.as_ref().unwrap().pages[2];
+        let scrolled = canvas.scrolled().1;
+        assert_eq!(top - scrolled, TOOLBAR + GAP, "its top just below the toolbar");
+        assert!(
+            bottom - scrolled <= high - GAP + 0.5,
+            "its foot at {} in a {high} view",
+            bottom - scrolled
+        );
+    });
+    // The find bar docks under the toolbar's right.
+    view.update_in(cx, |view, window, cx| view.open_find(window, cx));
+    cx.run_until_parked();
+    let toolbar = bounds(cx, "pdf-toolbar").unwrap();
+    let find = bounds(cx, "pdf-find").expect("the find bar shows");
+    assert!(find.top() >= toolbar.bottom(), "{find:?} under {toolbar:?}");
+    assert!(find.right() > toolbar.right() - gpui_kit::px(16.), "on its right");
+}
+
+/// Focus reading, as the window sets it: offered, the View menu ends with it and its keys; on, the header goes, the
+/// toolbar stays whole with an Exit button at its end, and Escape on the page closes the View menu before it goes on.
+#[gpui_kit::test]
+fn focus_reading_drops_the_header_and_ends_the_toolbar_with_exit_while_the_view_menu_offers_it(
+    cx: &mut TestAppContext,
+) {
+    use super::PdfFocus;
+    use super::pdf_toolbar::{Fit, ViewItem, view_groups};
+    init(cx);
+    let dir = TempDir::new();
+    std::fs::write(dir.path().join("book.pdf"), outlined_pdf()).unwrap();
+    let (view, cx) = open_drawn(dir.path(), "book.pdf", 720., cx);
+    let set = |focus: PdfFocus, cx: &mut gpui_kit::VisualTestContext| {
+        view.update(cx, |view, cx| {
+            view.pdf_focus.set(focus);
+            cx.notify();
+        });
+        cx.run_until_parked();
+    };
+    let offered = |view: &mut FileView, focus: PdfFocus| -> Option<bool> {
+        view_groups(pdf_of(view), Fit::Full, focus)
+            .into_iter()
+            .flat_map(|(_, items)| items)
+            .find_map(|(item, checked)| (item == ViewItem::FocusReading).then_some(checked))
+    };
+    // A Files tool in its own window offers none.
+    view.update(cx, |view, _| assert_eq!(offered(view, PdfFocus::Unavailable), None));
+    assert!(cx.debug_bounds("file-header").is_some());
+    assert!(cx.debug_bounds("pdf-exit-focus").is_none());
+    set(PdfFocus::Off, cx);
+    view.update(cx, |view, _| assert_eq!(offered(view, PdfFocus::Off), Some(false)));
+    view.update(cx, |view, cx| {
+        pdf_of(view).view_menu = true;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("pdf-view-focus-reading").is_some(),
+        "the menu's last row"
+    );
+    set(PdfFocus::On, cx);
+    view.update(cx, |view, _| assert_eq!(offered(view, PdfFocus::On), Some(true)));
+    assert!(cx.debug_bounds("file-header").is_none(), "no header");
+    let toolbar = cx.debug_bounds("pdf-toolbar").expect("the toolbar stays");
+    let exit = cx.debug_bounds("pdf-exit-focus").expect("Exit ends the toolbar");
+    let view_button = cx.debug_bounds("pdf-view").unwrap();
+    assert!(toolbar.contains(&exit.center()) && exit.left() >= view_button.right());
+    for kept in [
+        "pdf-page-number",
+        "pdf-zoom",
+        "pdf-zoom-in",
+        "pdf-zoom-out",
+        "pdf-find-button",
+    ] {
+        if let Some(control) = cx.debug_bounds(kept) {
+            assert!(toolbar.contains(&control.center()), "{kept} in the toolbar's row");
+        }
+    }
+    // Escape on the page closes the open View menu first, and goes no further.
+    view.update_in(cx, |view, window, cx| view.focus_pdf(window, cx));
+    cx.simulate_keystrokes("escape");
+    assert!(
+        !view.update(cx, |view, _| pdf_of(view).view_menu),
+        "Escape closed the menu"
+    );
+    // Escape in the find field closes find.
+    view.update_in(cx, |view, window, cx| view.open_find(window, cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(!view.update(cx, |view, _| pdf_of(view).find.open), "Escape closed find");
+    set(PdfFocus::Off, cx);
+    assert!(cx.debug_bounds("file-header").is_some(), "the header returns");
+    assert!(cx.debug_bounds("pdf-exit-focus").is_none());
+}
+
+#[gpui_kit::test]
+fn escape_in_the_page_field_closes_only_the_field_and_the_next_one_goes_on(cx: &mut TestAppContext) {
+    init(cx);
+    let dir = TempDir::new();
+    std::fs::write(dir.path().join("book.pdf"), outlined_pdf()).unwrap();
+    let (view, cx) = open_drawn(dir.path(), "book.pdf", 720., cx);
+    let takes = |view: &gpui_kit::Entity<FileView>, cx: &mut gpui_kit::VisualTestContext| {
+        cx.update(|window, cx| view.read(cx).pdf_takes_escape(window, cx))
+    };
+    view.update_in(cx, |view, window, cx| view.focus_pdf(window, cx));
+    assert!(!takes(&view, cx), "a bare page leaves Escape to the window");
+    view.update_in(cx, |view, window, cx| view.start_goto(window, cx));
+    cx.run_until_parked();
+    assert!(takes(&view, cx), "the open page field keeps Escape");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(
+        view.update(cx, |view, _| pdf_of(view).goto.is_none()),
+        "Escape closed the field"
+    );
+    assert!(!takes(&view, cx), "the second Escape is the window's");
+    // Find stays ahead of nothing here: with both open, the field in focus closes first and find stays.
+    view.update_in(cx, |view, window, cx| view.open_find(window, cx));
+    cx.run_until_parked();
+    view.update_in(cx, |view, window, cx| view.start_goto(window, cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(view.update(cx, |view, _| pdf_of(view).goto.is_none() && pdf_of(view).find.open));
+    assert!(takes(&view, cx), "the find bar still holds the next Escape");
 }
 
 /// The PDF one page at a time, the path these draws go through (the PDF reader's canvas has its own thread).
@@ -1689,4 +2202,438 @@ fn retiring_an_html_preview_releases_its_actual_cef_owner_even_with_old_child_ha
     view.read_with(cx, |view, _| {
         assert!(view.is_retired() && matches!(view.state, State::Failed(_)))
     });
+}
+
+/// The images freed from the GPU so far on this test's thread.
+fn freed() -> usize {
+    super::pdf_canvas::FREED.with(std::cell::Cell::get)
+}
+
+/// Draw one page at a time until the page asked for has drawn and its turn over is done; its images, weakly.
+fn one_page_drawn(
+    view: &gpui_kit::Entity<FileView>,
+    cx: &mut gpui_kit::VisualTestContext,
+) -> Vec<std::sync::Weak<gpui_kit::RenderImage>> {
+    for _ in 0..400 {
+        view.update_in(cx, |view, window, cx| view.draw_pdf(window, cx));
+        cx.run_until_parked();
+        let drawn = view.update(cx, |view, _| {
+            pdf_of(view)
+                .drawn
+                .as_ref()
+                .map(|(sheets, _)| sheets.iter().map(|sheet| Arc::downgrade(&sheet.image)).collect())
+        });
+        if let Some(images) = drawn {
+            cx.executor().advance_clock(super::FLIP * 2);
+            cx.run_until_parked();
+            view.update_in(cx, |view, window, cx| view.draw_pdf(window, cx));
+            return images;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("the page never drew one page at a time");
+}
+
+/// The images of `seen` still held by anyone, each once.
+fn live(seen: &[std::sync::Weak<gpui_kit::RenderImage>]) -> usize {
+    let mut live: Vec<Arc<gpui_kit::RenderImage>> = Vec::new();
+    for image in seen.iter().filter_map(std::sync::Weak::upgrade) {
+        if !live.iter().any(|kept| Arc::ptr_eq(kept, &image)) {
+            live.push(image);
+        }
+    }
+    live.len()
+}
+
+#[gpui_kit::test]
+fn one_page_at_a_time_holds_only_the_page_it_shows_and_frees_the_rest_through_turns_themes_and_widths(
+    cx: &mut TestAppContext,
+) {
+    init(cx);
+    let dir = TempDir::new();
+    std::fs::write(dir.path().join("pages.pdf"), super::super::pdf::tests::pdf(120)).unwrap();
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let saved = FileViewState {
+        path: "pages.pdf".into(),
+        ..Default::default()
+    };
+    let view = open_laid_out(&host, dir.path(), saved, cx);
+    view.update(cx, |view, cx| view.set_mode(super::ReadMode::OnePage, cx));
+    let freed_before = freed();
+    let mut seen = one_page_drawn(&view, cx);
+    let themes = [Theme::Sepia, Theme::Dark, Theme::Light];
+    for turn in 0..100 {
+        view.update(cx, |view, cx| match turn % 10 {
+            4 => view.set_page_theme(themes[turn / 10 % 3], cx),
+            7 => {
+                view.width = 600. + (turn / 10) as f32 * 7.;
+                cx.notify();
+            }
+            _ => view.turn(1, cx),
+        });
+        seen.extend(one_page_drawn(&view, cx));
+    }
+    let drawn = seen.len();
+    assert!(drawn > 100, "every turn, theme and width drew again: {drawn}");
+    assert_eq!(live(&seen), 1, "only the page shown is held");
+    assert!(
+        freed() - freed_before >= drawn - 1,
+        "each page let go left the GPU: {} of {}",
+        freed() - freed_before,
+        drawn - 1
+    );
+    // On the canvas one page at a time keeps nothing; and the view going frees what it held.
+    view.update(cx, |view, cx| view.set_mode(super::ReadMode::Continuous, cx));
+    view.update_in(cx, |view, window, cx| view.draw_pdf(window, cx));
+    assert_eq!(live(&seen), 0);
+}
+
+#[gpui_kit::test]
+fn thirty_theme_changes_free_every_drawing_of_the_themes_left(cx: &mut TestAppContext) {
+    init(cx);
+    let dir = TempDir::new();
+    std::fs::write(dir.path().join("pages.pdf"), super::super::pdf::tests::pdf(3)).unwrap();
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let saved = FileViewState {
+        path: "pages.pdf".into(),
+        ..Default::default()
+    };
+    let view = open_laid_out(&host, dir.path(), saved, cx);
+    all_shown_drawn(&view, cx);
+    let freed_before = freed();
+    let mut left = Vec::new();
+    for n in 0..30 {
+        let theme = [Theme::Sepia, Theme::Dark, Theme::Light][n % 3];
+        view.update(cx, |view, cx| {
+            let canvas = pdf_of(view).canvas.as_ref().unwrap();
+            left.extend(
+                canvas
+                    .shown
+                    .iter()
+                    .filter_map(|(_, _, image)| image.as_ref().map(Arc::downgrade)),
+            );
+            view.set_page_theme(theme, cx);
+        });
+        all_shown_drawn(&view, cx);
+        view.update(cx, |view, _| {
+            let canvas = pdf_of(view).canvas.as_ref().unwrap();
+            assert!(canvas.drawn_keys().iter().all(|key| key.theme == theme));
+            assert!(canvas.retired.is_empty(), "the next frame freed what the change let go");
+        });
+    }
+    assert!(left.len() >= 30);
+    assert_eq!(live(&left), 0, "no drawing of a theme left is held");
+    assert!(freed() - freed_before >= left.len(), "each left the GPU");
+}
+
+/// The primary button is down again when a test ends, whatever it asserted.
+struct ButtonDownAgain;
+
+impl Drop for ButtonDownAgain {
+    fn drop(&mut self) {
+        super::pdf_canvas::BUTTON_UP.with(|up| up.set(false));
+    }
+}
+
+#[gpui_kit::test]
+fn a_drag_whose_release_never_comes_ends_once_the_button_is_up_or_the_window_goes_inactive(cx: &mut TestAppContext) {
+    use gpui_kit::{Bounds, point, px, size};
+    init(cx);
+    let _down = ButtonDownAgain;
+    let dir = TempDir::new();
+    std::fs::write(dir.path().join("passage.pdf"), passage_pdf()).unwrap();
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let saved = FileViewState {
+        path: "passage.pdf".into(),
+        ..Default::default()
+    };
+    let view = open_laid_out(&host, dir.path(), saved, cx);
+    first_page_read(&view, cx);
+    // Where the view is scrolled to at first, and the "S" of "Shallow" in it.
+    let (top, press) = view.update(cx, |view, _| {
+        let canvas = pdf_of(view).canvas.as_mut().unwrap();
+        canvas
+            .view
+            .set(Some(Bounds::new(point(px(0.), px(0.)), size(px(640.), px(800.)))));
+        let [left, top, _, bottom] = canvas.texts[&0]
+            .glyphs
+            .iter()
+            .find(|glyph| glyph.text == "S")
+            .unwrap()
+            .rect;
+        let (x, y) = canvas.layout.as_ref().unwrap().place(0, left + 1., (top + bottom) / 2.);
+        let (scroll_x, scroll_y) = canvas.scrolled();
+        ((scroll_x, scroll_y), point(px(x - scroll_x), px(y - scroll_y)))
+    });
+    let tick = |cx: &mut gpui_kit::VisualTestContext| {
+        cx.executor().advance_clock(std::time::Duration::from_millis(34));
+        view.update_in(cx, |view, window, cx| view.draw_pdf(window, cx));
+        cx.run_until_parked();
+    };
+    let state = |cx: &mut gpui_kit::VisualTestContext| {
+        view.update(cx, |view, _| {
+            let canvas = pdf_of(view).canvas.as_ref().unwrap();
+            let (selecting, scrolling) = canvas.drag_state();
+            (selecting, scrolling, canvas.scrolled().1, canvas.selection)
+        })
+    };
+    // Pressed on the text and held below the view: it scrolls.
+    view.update_in(cx, |view, window, cx| {
+        view.select_on_canvas(press, true, false, window, cx);
+        view.select_on_canvas(point(px(320.), px(820.)), false, false, window, cx);
+    });
+    for _ in 0..10 {
+        tick(cx);
+    }
+    let (selecting, scrolling, scrolled, _) = state(cx);
+    assert!(selecting && scrolling && scrolled > 0.);
+    // The button comes up where the view never hears it: the next tick ends the drag, which scrolls no more.
+    super::pdf_canvas::BUTTON_UP.with(|up| up.set(true));
+    tick(cx);
+    let (selecting, scrolling, stopped, selection) = state(cx);
+    assert!(!selecting && !scrolling, "the drag ended");
+    let (from, to) = selection.expect("the selection stays as it reached");
+    assert!(from != to && from.page == 0);
+    for _ in 0..30 {
+        tick(cx);
+    }
+    assert_eq!(state(cx).2, stopped, "and the view stays where it was");
+    // Pressed and held at the edge again, then the window goes inactive (another app took the release).
+    super::pdf_canvas::BUTTON_UP.with(|up| up.set(false));
+    view.update(cx, |view, _| pdf_of(view).canvas.as_ref().unwrap().scroll_to(top));
+    view.update_in(cx, |view, window, cx| {
+        window.activate_window();
+        view.select_on_canvas(press, true, false, window, cx);
+        view.select_on_canvas(point(px(320.), px(820.)), false, false, window, cx);
+    });
+    cx.run_until_parked();
+    tick(cx);
+    assert!(state(cx).0, "dragging again");
+    cx.deactivate_window();
+    let (selecting, scrolling, ..) = state(cx);
+    assert!(!selecting && !scrolling, "the window going inactive ended it");
+}
+
+/// The process's physical footprint, in MB.
+#[cfg(target_os = "macos")]
+fn footprint_mb() -> f64 {
+    unsafe extern "C" {
+        fn proc_pid_rusage(pid: i32, flavor: i32, buffer: *mut u64) -> i32;
+    }
+    // `rusage_info_v2`: after a 16-byte id and seven counters, `ri_phys_footprint`.
+    let mut info = [0u64; 64];
+    // SAFETY: flavor 2 (RUSAGE_INFO_V2) writes 168 bytes, inside the 512 given.
+    let read = unsafe { proc_pid_rusage(std::process::id() as i32, 2, info.as_mut_ptr()) };
+    assert_eq!(read, 0, "the footprint reads");
+    info[9] as f64 / 1_048_576.
+}
+
+/// A hundred pages turned one page at a time on a real book barely grows the process: each page let go is freed.
+/// `PDF_SAMPLE=book.pdf cargo test -p nexus-desktop-side -- one_page_footprint --ignored --nocapture`.
+#[cfg(target_os = "macos")]
+#[gpui_kit::test]
+#[ignore]
+fn one_page_footprint_stays_flat_over_a_hundred_turns_of_a_real_book(cx: &mut TestAppContext) {
+    let Ok(book) = std::env::var("PDF_SAMPLE") else {
+        return;
+    };
+    init(cx);
+    let book = std::path::PathBuf::from(book);
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let saved = FileViewState {
+        path: book.file_name().unwrap().to_str().unwrap().into(),
+        ..Default::default()
+    };
+    let view = open_laid_out(&host, book.parent().unwrap(), saved, cx);
+    view.update(cx, |view, cx| {
+        view.set_mode(super::ReadMode::OnePage, cx);
+        view.go_to(40, cx);
+    });
+    for _ in 0..5 {
+        view.update(cx, |view, cx| view.turn(1, cx));
+        one_page_drawn(&view, cx);
+    }
+    let before = footprint_mb();
+    for turn in 0..100 {
+        view.update(cx, |view, cx| view.turn(1, cx));
+        one_page_drawn(&view, cx);
+        if turn % 25 == 24 {
+            println!("after {} turns: {:+.0} MB", turn + 1, footprint_mb() - before);
+        }
+    }
+    let grown = footprint_mb() - before;
+    println!("a hundred turns: {grown:+.0} MB");
+    assert!(grown < 150., "grew {grown:.0} MB over a hundred turns");
+}
+
+/// Every page image the PDFs in `views` hold together, each once, in bytes: counted from their own state, apart from
+/// the cap's account.
+fn held_bytes(views: &[&gpui_kit::Entity<FileView>], cx: &mut gpui_kit::VisualTestContext) -> usize {
+    let mut images: Vec<Arc<gpui_kit::RenderImage>> = Vec::new();
+    for view in views {
+        let held = view.update(cx, |view, _| {
+            let pdf = pdf_of(view);
+            let mut held = pdf.sheet_images();
+            held.extend(pdf.painted.iter().cloned());
+            if let Some(canvas) = pdf.canvas.as_ref() {
+                held.extend(canvas.drawn_images());
+                held.extend(canvas.retired.iter().cloned());
+            }
+            held
+        });
+        for image in held {
+            if !images.iter().any(|kept| Arc::ptr_eq(kept, &image)) {
+                images.push(image);
+            }
+        }
+    }
+    images.iter().map(|image| super::pdf_memory::bytes(image)).sum()
+}
+
+/// Draw `view` until every page in view has the drawing it asked for, checking after each frame that the PDFs in
+/// `views` hold no more than `cap` together; the buckets the pages in view are drawn at.
+fn drawn_under(
+    view: &gpui_kit::Entity<FileView>,
+    views: &[&gpui_kit::Entity<FileView>],
+    cap: usize,
+    cx: &mut gpui_kit::VisualTestContext,
+) -> Vec<i32> {
+    for _ in 0..400 {
+        view.update_in(cx, |view, window, cx| view.draw_pdf(window, cx));
+        let held = held_bytes(views, cx);
+        assert!(held <= cap, "{held} bytes held, over a cap of {cap}");
+        cx.run_until_parked();
+        if let Some(buckets) = view.update(cx, |view, _| pdf_of(view).canvas.as_ref().unwrap().view_drawn()) {
+            return buckets;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("the pages in view never drew");
+}
+
+/// The bytes of one page's drawing at the zoom shown.
+fn page_bytes(view: &gpui_kit::Entity<FileView>, cx: &mut gpui_kit::VisualTestContext) -> usize {
+    view.update(cx, |view, _| {
+        super::pdf_memory::bytes(&pdf_of(view).canvas.as_ref().unwrap().drawn_images()[0])
+    })
+}
+
+fn scroll(view: &gpui_kit::Entity<FileView>, y: f32, cx: &mut gpui_kit::VisualTestContext) {
+    view.update(cx, |view, _| pdf_of(view).canvas.as_ref().unwrap().scroll_to((0., y)));
+}
+
+#[gpui_kit::test]
+fn the_reader_never_holds_more_than_the_cap_while_scrolling_a_long_book(cx: &mut TestAppContext) {
+    init(cx);
+    let dir = TempDir::new();
+    std::fs::write(dir.path().join("book.pdf"), super::super::pdf::tests::pdf(60)).unwrap();
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let saved = FileViewState {
+        path: "book.pdf".into(),
+        ..Default::default()
+    };
+    let view = open_laid_out(&host, dir.path(), saved, cx);
+    drawn_under(&view, &[&view], usize::MAX, cx);
+    // The cap: five pages, which the book passes many times over.
+    let page = page_bytes(&view, cx);
+    let cap = 5 * page;
+    cx.update(|_, cx| super::pdf_memory::set_cap(cap, cx));
+    let (freed_before, mut seen) = (freed(), Vec::<std::sync::Weak<gpui_kit::RenderImage>>::new());
+    let height = view.update(cx, |view, _| {
+        pdf_of(view).canvas.as_ref().unwrap().layout.as_ref().unwrap().height
+    });
+    let mut y = 0.;
+    while y < height {
+        scroll(&view, y, cx);
+        drawn_under(&view, &[&view], cap, cx);
+        for image in view.update(cx, |view, _| pdf_of(view).canvas.as_ref().unwrap().drawn_images()) {
+            if !seen.iter().any(|old| std::ptr::eq(old.as_ptr(), Arc::as_ptr(&image))) {
+                seen.push(Arc::downgrade(&image));
+            }
+        }
+        y += 400.;
+    }
+    let drawn = seen.len();
+    assert!(drawn >= 60, "every page drew: {drawn}");
+    assert!(live(&seen) * page <= cap, "{} drawings still held", live(&seen));
+    assert!(
+        freed() - freed_before >= drawn - cap / page,
+        "each drawing let go left the GPU: {} of {drawn}",
+        freed() - freed_before
+    );
+}
+
+#[gpui_kit::test]
+fn pages_in_view_that_alone_pass_the_cap_draw_smaller_and_sharp_again_once_they_fit(cx: &mut TestAppContext) {
+    use super::super::pdf_layout::Zoom;
+    init(cx);
+    let dir = TempDir::new();
+    std::fs::write(dir.path().join("pages.pdf"), super::super::pdf::tests::pdf(6)).unwrap();
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let saved = FileViewState {
+        path: "pages.pdf".into(),
+        ..Default::default()
+    };
+    let view = open_laid_out(&host, dir.path(), saved, cx);
+    let fitted = drawn_under(&view, &[&view], usize::MAX, cx);
+    // The cap: just short of one page at 300%, room for two fitted.
+    let asked = view.update_in(cx, |_, window, _| {
+        super::super::pdf_engine::capped_bucket((612., 792.), 3. * window.scale_factor())
+    });
+    let cap = super::pdf_memory::page_bytes((612., 792.), asked) - 1;
+    assert!(cap >= 2 * page_bytes(&view, cx));
+    cx.update(|_, cx| super::pdf_memory::set_cap(cap, cx));
+    view.update(cx, |view, cx| view.zoom_canvas(Zoom::Scale(3.), None, cx));
+    let zoomed = drawn_under(&view, &[&view], cap, cx);
+    assert!(
+        zoomed.iter().all(|bucket| *bucket < asked),
+        "drawn at {zoomed:?}, smaller than {asked}"
+    );
+    view.update(cx, |view, cx| view.zoom_canvas(Zoom::FitWidth, None, cx));
+    let again = drawn_under(&view, &[&view], cap, cx);
+    assert!(
+        again.iter().all(|bucket| *bucket == fitted[0]),
+        "{again:?} against {fitted:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn a_pdf_in_a_tab_behind_gives_up_its_pages_when_the_one_read_needs_the_room(cx: &mut TestAppContext) {
+    init(cx);
+    let dir = TempDir::new();
+    for name in ["first.pdf", "second.pdf"] {
+        std::fs::write(dir.path().join(name), super::super::pdf::tests::pdf(30)).unwrap();
+    }
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let saved = |path: &str| FileViewState {
+        path: path.into(),
+        ..Default::default()
+    };
+    let first = open_laid_out(&host, dir.path(), saved("first.pdf"), cx);
+    drawn_under(&first, &[&first], usize::MAX, cx);
+    let page = page_bytes(&first, cx);
+    let cap = 6 * page;
+    cx.update(|_, cx| super::pdf_memory::set_cap(cap, cx));
+    // The first is read some way: it keeps the pages it scrolled past, as far as the cap lets it.
+    for y in [800., 1600., 2400., 3200.] {
+        scroll(&first, y, cx);
+        drawn_under(&first, &[&first], cap, cx);
+    }
+    let first_held = held_bytes(&[&first], cx);
+    assert!(first_held >= cap / 2, "{first_held} of {cap}");
+    // Its tab goes behind the second's, and it paints no more.
+    cx.executor().advance_clock(std::time::Duration::from_secs(3));
+    let second = open_laid_out(&host, dir.path(), saved("second.pdf"), cx);
+    for y in [0., 800., 1600.] {
+        scroll(&second, y, cx);
+        drawn_under(&second, &[&first, &second], cap, cx);
+    }
+    // The one read draws the pages around its view as well, in the room the other gave up.
+    all_shown_drawn(&second, cx);
+    assert!(held_bytes(&[&first, &second], cx) <= cap);
+    let first_after = held_bytes(&[&first], cx);
+    assert!(
+        first_after < first_held,
+        "the PDF behind gave up its pages: {first_after} of {first_held}"
+    );
 }

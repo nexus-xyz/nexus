@@ -31,6 +31,7 @@ use super::language_server::{Servers, text as server_text};
 use super::{INSET, Place, icon_button};
 use crate::code_media::{self, Media};
 use crate::palette::Palette;
+use crate::pdf_theme::Theme;
 use crate::web::WebView;
 
 pub(super) mod completion;
@@ -42,14 +43,18 @@ mod merge;
 mod pdf_canvas;
 mod pdf_contents;
 mod pdf_find;
+mod pdf_memory;
+mod pdf_toolbar;
 use editor::{Draft, LocalDocument, Resolve};
 pub use pdf_contents::CONTENTS_KEYS;
+pub use pdf_toolbar::FOCUS_READING_KEYS;
 
 // Save the edited file (⌘S / Ctrl+S, `main.rs`): bound only while the open file can be saved, so Stash keeps the keys.
 // Copy the text selected on a PDF page (⌘C / Ctrl+C), or copy it with its citation (⇧⌘C / Ctrl+Shift+C), turn its
 // pages (← and →), zoom it (⌘+, ⌘−, ⌘0) and go back and forward over its jumps (⌘[ and ⌘]), while the page has focus.
 // Open and close its contents (⌥⌘3 / Ctrl+Shift+3) from the page or the contents. Find in it (⌘F), and go to the next
-// and previous match (⌘G, ⇧⌘G), from the page or the find bar.
+// and previous match (⌘G, ⇧⌘G), from the page or the find bar. Focus reading (⌥⌘F / Ctrl+Alt+F) is the window's: the
+// Workbench that holds the Files tool takes it (`PdfFocus`).
 actions!(
     file_view,
     [
@@ -67,9 +72,22 @@ actions!(
         TogglePdfContents,
         FindInPdf,
         FindNextInPdf,
-        FindPreviousInPdf
+        FindPreviousInPdf,
+        ToggleFocusReading
     ]
 );
+
+/// Focus reading, as the window that holds the Files tool sets it: the PDF alone under the window's title bar, with no
+/// sidebar, no Workbench tabs and no Files header. Only the window can hide those, so the viewer offers it only when
+/// its window says it can (a Files tool in its own window cannot), and draws its part: no header, and an Exit button.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PdfFocus {
+    /// Not offered here.
+    #[default]
+    Unavailable,
+    Off,
+    On,
+}
 
 pub fn init_highlighting() {
     let registry = gpui_kit::component::highlighter::LanguageRegistry::singleton();
@@ -136,10 +154,21 @@ const FLIP: std::time::Duration = crate::motion::SLOW;
 /// How long a PDF's view stays still before where it is being read is saved.
 const PDF_SETTLE: std::time::Duration = std::time::Duration::from_secs(1);
 
-/// Text selected on a PDF page: a clear blue over the white paper, as macOS selects, in either app theme (the theme's
-/// focus colour faded too far on paper).
-fn selection_tint() -> Hsla {
-    hsla(211. / 360., 0.95, 0.55, 0.36)
+/// The ground around a PDF's pages in `theme`: the app's own in Light; under Sepia pages in a light app a warm one, a
+/// shade of the paper; under Dark pages the dark app's ground, in either app theme.
+fn page_ground(theme: Theme, palette: Palette) -> Hsla {
+    match theme {
+        Theme::Light => palette.menu_hover,
+        Theme::Sepia if palette.dark => palette.menu_hover,
+        Theme::Sepia => rgb(0xE6DCC5).into(),
+        Theme::Dark => Palette::solid_for(true).background,
+    }
+}
+
+/// A Dark page's edge: the dark app's line, 1 px, so the page stands out from a ground nearly as dark (no shadow on a
+/// flat surface). None on the lighter themes, whose paper stands out by itself.
+fn page_edge(theme: Theme) -> Option<Hsla> {
+    (theme == Theme::Dark).then(|| Palette::solid_for(true).border)
 }
 
 /// A page turning over: the pages it leaves, whether it goes forward, and a number that starts its animation afresh.
@@ -174,13 +203,15 @@ struct PdfPages {
     /// The shown page's text, for a screen reader.
     text: SharedString,
     error: Option<String>,
-    /// The first page, page count, width and screen ratio last asked for: a change draws again.
-    asked: Option<(usize, usize, u32, u32)>,
+    /// The first page, page count, width, screen ratio and page theme last asked for: a change draws again.
+    asked: Option<(usize, usize, u32, u32, Theme)>,
     _draw: Option<Task<()>>,
     /// PDF reader: the layout and the canvas's zoom, and for Continuous and Book the canvas that scrolls and zooms
     /// (`pdf_canvas.rs`), opening while its render thread starts.
     mode: ReadMode,
     zoom: super::pdf_layout::Zoom,
+    /// The pages' colours, in every layout (`pdf_theme.rs`).
+    theme: Theme,
     canvas: Option<pdf_canvas::Canvas>,
     _opening: Option<Task<()>>,
     /// The pages shown before a turn, and whether it went forward: kept on screen until the next ones draw, then
@@ -188,6 +219,9 @@ struct PdfPages {
     leaving: Option<(Vec<super::pdf::Sheet>, bool)>,
     flip: Option<Flip>,
     _flip: Option<Task<()>>,
+    /// One page at a time, the page images the last frame showed: each one the next frame no longer shows leaves the
+    /// GPU then (`FileView::release_pdf_images`).
+    painted: Vec<Arc<RenderImage>>,
     /// The shown page's glyphs and their boxes, for selecting text (PDF reader, `reader.rs`).
     glyphs: Arc<Vec<super::pdf::PageGlyph>>,
     /// The selection on the shown page, from the glyph pressed on to the glyph under the pointer, and whether the
@@ -209,6 +243,8 @@ struct PdfPages {
     contents: pdf_contents::Contents,
     /// Find: the bar, the text index and the matches (`pdf_find.rs`).
     find: pdf_find::PdfFind,
+    /// Whether the toolbar's View menu is open (`pdf_toolbar.rs`).
+    view_menu: bool,
 }
 
 impl PdfPages {
@@ -237,14 +273,57 @@ impl PdfPages {
             history: Default::default(),
             contents: Default::default(),
             find: Default::default(),
+            view_menu: false,
             mode: ReadMode::Continuous,
             zoom: Default::default(),
+            theme: Theme::Light,
             canvas: None,
             _opening: None,
             leaving: None,
             flip: None,
             _flip: None,
+            painted: Vec::new(),
         }
+    }
+
+    /// The page images one page at a time shows: the pages drawn, and those left behind while the next ones draw or
+    /// turn over onto them. None in the canvas's layouts.
+    fn page_images(&self) -> Vec<Arc<RenderImage>> {
+        if self.mode == ReadMode::OnePage {
+            self.sheet_images()
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// The page images held one page at a time, each once.
+    fn sheet_images(&self) -> Vec<Arc<RenderImage>> {
+        let drawn = self.drawn.iter().flat_map(|(sheets, _)| sheets);
+        let leaving = self.leaving.iter().flat_map(|(sheets, _)| sheets);
+        let flip = self.flip.iter().flat_map(|flip| &flip.from);
+        let mut images: Vec<Arc<RenderImage>> = Vec::new();
+        for sheet in drawn.chain(leaving).chain(flip) {
+            if !images.iter().any(|image| Arc::ptr_eq(image, &sheet.image)) {
+                images.push(sheet.image.clone());
+            }
+        }
+        images
+    }
+
+    /// Let go of every page image one page at a time holds, to free them (the view goes).
+    fn take_page_images(&mut self) -> Vec<Arc<RenderImage>> {
+        let mut images = self.sheet_images();
+        for image in std::mem::take(&mut self.painted) {
+            if !images.iter().any(|kept| Arc::ptr_eq(kept, &image)) {
+                images.push(image);
+            }
+        }
+        self.drawn = None;
+        self.leaving = None;
+        self.flip = None;
+        self._flip = None;
+        self.asked = None;
+        images
     }
 
     fn page_name(&self, page: usize) -> String {
@@ -275,13 +354,14 @@ impl PdfPages {
             .unwrap_or(super::pdf_layout::Spot::top(self.page))
     }
 
-    /// The reading state to open the PDF at again: the spot, the zoom, the layout and the contents sidebar.
+    /// The reading state to open the PDF at again: the spot, the zoom, the layout, the contents sidebar and the theme.
     fn reading(&self, width: f32) -> super::pdf_reading::Reading {
         super::pdf_reading::Reading {
             spot: self.spot(width),
             zoom: self.zoom,
             mode: self.mode,
             contents: self.contents.sidebar,
+            theme: self.theme,
         }
     }
 
@@ -319,7 +399,7 @@ impl PdfPages {
     /// Ask for the first page, page count, width and ratio `asked`. Another one forgets the page shown, its text,
     /// glyphs, selection and error until it draws, so a screen reader never reads one page's text under another's
     /// name. Answers whether to draw.
-    fn ask(&mut self, asked: (usize, usize, u32, u32)) -> bool {
+    fn ask(&mut self, asked: (usize, usize, u32, u32, Theme)) -> bool {
         if self.asked == Some(asked) {
             return false;
         }
@@ -511,6 +591,8 @@ pub struct FileView {
     focus_on_load: bool,
     /// An action must be repeated to discard unsaved edits.
     discard: Option<Discard>,
+    /// Focus reading, shared with the Files tool that holds this view, which its window sets.
+    pdf_focus: Rc<Cell<PdfFocus>>,
 }
 
 impl EventEmitter<FileViewEvent> for FileView {}
@@ -538,8 +620,14 @@ impl FileView {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut view = Self::unread(place, saved, guard);
+        Self::free_pdf_on_release(cx);
         view.read(window, cx);
         view
+    }
+
+    /// A PDF's drawn pages leave the GPU with the view, in any layout.
+    fn free_pdf_on_release(cx: &mut Context<Self>) {
+        cx.on_release(|this, cx| this.free_pdf_drawings(cx)).detach();
     }
 
     pub(super) fn resume(
@@ -550,6 +638,7 @@ impl FileView {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut view = Self::unread(place, saved.view, guard);
+        Self::free_pdf_on_release(cx);
         match saved.draft {
             // A machine's file moves with its unsaved edits while the machine sleeps too.
             Some(draft) if view.is_current() && (view.saves() || view.remote()) => {
@@ -589,6 +678,7 @@ impl FileView {
             definition: None,
             focus_on_load: false,
             discard: None,
+            pdf_focus: Rc::default(),
         }
     }
     #[cfg(any(test, feature = "test-support"))]
@@ -601,6 +691,7 @@ impl FileView {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut view = Self::unread(place, saved, guard);
+        Self::free_pdf_on_release(cx);
         view.pending_preview = Some(pending);
         view.read(window, cx);
         view
@@ -635,6 +726,33 @@ impl FileView {
     pub fn is_retired(&self) -> bool {
         self.lifetime.retired()
     }
+
+    /// Whether a PDF is read and shown.
+    pub(super) fn shows_pdf(&self) -> bool {
+        matches!(&self.state, State::Ready { body: Body::Pdf(_), .. })
+    }
+
+    /// The focus reading this view draws, shared with the Files tool that holds it.
+    pub(super) fn share_pdf_focus(&mut self, focus: Rc<Cell<PdfFocus>>) {
+        self.pdf_focus = focus;
+    }
+
+    /// Focus reading on, for this view's PDF: no header, and the toolbar's Exit button.
+    fn focus_reading(&self) -> bool {
+        self.pdf_focus.get() == PdfFocus::On && self.shows_pdf()
+    }
+
+    /// Give the PDF's page the keys, so its Escape and its shortcuts work at once.
+    pub(super) fn focus_pdf(&self, window: &mut Window, cx: &mut App) {
+        if let State::Ready {
+            body: Body::Pdf(pdf), ..
+        } = &self.state
+            && let Some(focus) = &pdf.focus
+        {
+            window.focus(focus, cx);
+        }
+    }
+
     pub(super) fn saved_file(&self, cx: &App) -> SavedFile {
         SavedFile {
             view: self.snapshot(),
@@ -1083,6 +1201,7 @@ impl FileView {
                                 pdf.mode = resume.mode;
                                 pdf.zoom = resume.zoom.valid();
                                 pdf.contents.sidebar = resume.contents.valid();
+                                pdf.theme = resume.theme;
                             }
                         }
                         State::Ready { preview, body }
@@ -1693,6 +1812,7 @@ impl FileView {
         if !self.is_current() {
             return;
         }
+        self.release_pdf_images(window, cx);
         let permit = self.lifetime.capture();
         let State::Ready {
             body: Body::Pdf(pdf), ..
@@ -1700,18 +1820,28 @@ impl FileView {
         else {
             return;
         };
-        // Continuous and Book draw on the canvas, through its render thread.
+        // Continuous and Book draw on the canvas, through its render thread. In any layout every page image held is
+        // counted, and kept under the reader's cap (`pdf_memory.rs`).
         if pdf.mode != ReadMode::OnePage {
             self.prepare_canvas(window, cx);
+            self.hold_pdf_images(window, cx);
             return;
         }
+        self.hold_pdf_images(window, cx);
+        let State::Ready {
+            body: Body::Pdf(pdf), ..
+        } = &mut self.state
+        else {
+            return;
+        };
         // The preview's width less its padding, as the Nexus app's box less 24, and less the contents beside it.
         let width = (self.width - pdf.contents.pushes(self.width) - 2. * INSET)
             .floor()
             .max(100.);
         let ratio = window.scale_factor().clamp(1., 2.);
         let (page, count) = super::reader::shown_with(pdf.page, pdf.spread_on(width));
-        let asked = (page, count, width as u32, (ratio * 100.) as u32);
+        let theme = pdf.theme;
+        let asked = (page, count, width as u32, (ratio * 100.) as u32, theme);
         if self.width <= 0. {
             return;
         }
@@ -1730,12 +1860,12 @@ impl FileView {
                 .spawn(async move { read.await.expect("fixture PDF reply must be completed") }),
             None => cx
                 .background_executor()
-                .spawn(async move { super::pdf::draw_pages(bytes, page, count, width, ratio) }),
+                .spawn(async move { super::pdf::draw_pages(bytes, page, count, width, ratio, theme) }),
         };
         #[cfg(not(test))]
         let draw = cx
             .background_executor()
-            .spawn(async move { super::pdf::draw_pages(bytes, page, count, width, ratio) });
+            .spawn(async move { super::pdf::draw_pages(bytes, page, count, width, ratio, theme) });
         pdf._draw = Some(cx.spawn(async move |this, cx| {
             let drawn = draw.await;
             let _ = this.update(cx, |this, cx| {
@@ -1886,12 +2016,56 @@ impl FileView {
             pdf.mode = mode;
             pdf.asked = None;
             pdf.leaving = None;
+            // The canvas draws its own pages: one page at a time lets go of its own, to draw them again if it comes
+            // back (`release_pdf_images` frees them from the GPU at the next frame).
+            if mode != ReadMode::OnePage {
+                pdf.drawn = None;
+                pdf.flip = None;
+                pdf._flip = None;
+            }
             if let Some(canvas) = pdf.canvas.as_mut().filter(|_| mode != ReadMode::OnePage) {
                 canvas.relayout(mode == ReadMode::Book, spot);
                 pdf.page = spot.page;
             }
             cx.notify();
         }
+    }
+
+    /// Colour the PDF's pages as `theme`, in every layout: the pages in view draw again in it, and the drawings in
+    /// another theme are let go.
+    pub(super) fn set_page_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
+        let State::Ready {
+            body: Body::Pdf(pdf), ..
+        } = &mut self.state
+        else {
+            return;
+        };
+        if pdf.theme == theme {
+            return;
+        }
+        pdf.theme = theme;
+        pdf.asked = None;
+        pdf.leaving = None;
+        if let Some(canvas) = pdf.canvas.as_mut() {
+            canvas.retheme(theme);
+        }
+        cx.notify();
+    }
+
+    /// Escape in the go-to-page field: close it without jumping, and give the page the keys back. Answers whether the
+    /// field was open.
+    pub(super) fn close_goto(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(pdf) = self.pdf_mut() else {
+            return false;
+        };
+        if pdf.goto.take().is_none() {
+            return false;
+        }
+        if let Some(focus) = &pdf.focus {
+            window.focus(focus, cx);
+        }
+        cx.notify();
+        true
     }
 
     /// Enter follows a printed label or page number. Leaving the field cancels the jump.
@@ -2043,6 +2217,46 @@ impl FileView {
             cx.notify();
         }
     }
+
+    /// Whether Escape is the PDF's now: from the page, a link preview or a menu to close; from the page or the find
+    /// field, the find bar; from the go-to-page field, the field; from the contents' filter, text to clear or a
+    /// sidebar over the pages to close. The window's own Escape (leaving focus reading, putting a maximized Workbench
+    /// back) waits for these.
+    pub(super) fn pdf_takes_escape(&self, window: &Window, cx: &App) -> bool {
+        let State::Ready {
+            body: Body::Pdf(pdf), ..
+        } = &self.state
+        else {
+            return false;
+        };
+        let has_keys = |input: Option<&Entity<InputState>>| {
+            input.is_some_and(|input| input.read(cx).focus_handle(cx).contains_focused(window, cx))
+        };
+        let page = pdf
+            .focus
+            .as_ref()
+            .is_some_and(|focus| focus.contains_focused(window, cx));
+        let find = has_keys(pdf.find.field.as_ref().map(|(input, _)| input));
+        let contents = &pdf.contents;
+        (page && (self.preview_shown() || pdf.view_menu || pdf.menu.is_some()))
+            || (pdf.find.open && (page || find))
+            || has_keys(pdf.goto.as_ref().map(|(input, _)| input))
+            || (has_keys(contents.filter.as_ref().map(|(input, _)| input))
+                && (contents.filtering() || contents.overlays(self.width)))
+    }
+
+    /// Escape on the page closes the right-click menu or the View menu before it goes on (to focus reading's, say).
+    /// Answers whether one was open.
+    pub(super) fn close_pdf_menus(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(pdf) = self.pdf_mut() else {
+            return false;
+        };
+        let open = pdf.menu.take().is_some() | std::mem::take(&mut pdf.view_menu);
+        if open {
+            cx.notify();
+        }
+        open
+    }
 }
 
 /// The right-click menu over a PDF selection: Copy, and Copy with citation, each with its keys.
@@ -2130,7 +2344,7 @@ fn sheet_at(sheet: &super::pdf::Sheet, left: f32, wide: f32, shade: f32) -> Div 
         .h(px(sheet.size.1))
         .overflow_hidden()
         .child(
-            img(ImageSource::Image(sheet.image.clone()))
+            img(ImageSource::Render(sheet.image.clone()))
                 .size_full()
                 .object_fit(ObjectFit::Fill),
         )
@@ -2271,10 +2485,10 @@ fn selectable_page(
         .map(|(a, b)| super::reader::line_boxes(&pdf.glyphs, a, b))
         .unwrap_or_default();
     // The find's matches on the page, under the selection.
-    let found = pdf.find.tints_on(pdf.page.saturating_sub(1), &pdf.glyphs);
+    let found = pdf.find.tints_on(pdf.page.saturating_sub(1), &pdf.glyphs, pdf.theme);
     let tints = found
         .into_iter()
-        .chain(boxes.into_iter().map(|line| (line, selection_tint())))
+        .chain(boxes.into_iter().map(|line| (line, pdf.theme.selection())))
         .map(|([left, top, right, bottom], colour)| {
             div()
                 .absolute()
@@ -2314,9 +2528,14 @@ fn selectable_page(
         .children(menu)
         .on_action(cx.listener(|this, _: &PdfPreviousPage, _, cx| this.turn(-1, cx)))
         .on_action(cx.listener(|this, _: &PdfNextPage, _, cx| this.turn(1, cx)))
-        // Escape closes the find bar; with none open it goes on.
+        // Escape closes a menu, else the find bar; with neither open it goes on.
         .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-            if event.keystroke.key == "escape" && this.pdf_mut().is_some_and(|pdf| pdf.find.open) {
+            if event.keystroke.key != "escape" {
+                return;
+            }
+            if this.close_pdf_menus(cx) {
+                cx.stop_propagation();
+            } else if this.pdf_mut().is_some_and(|pdf| pdf.find.open) {
                 this.close_find(window, cx);
                 cx.stop_propagation();
             }
@@ -2327,6 +2546,7 @@ fn selectable_page(
         .flex_none()
         .cursor(CursorStyle::IBeam)
         .child(picture)
+        .children(page_edge(pdf.theme).map(|edge| div().absolute().inset_0().border_1().border_color(edge)))
         .children(tints)
         .children(links)
         .child(
@@ -2416,7 +2636,10 @@ impl Render for FileView {
         } else {
             file_name(&shown_path)
         };
+        // Focus reading leaves the PDF alone: no header, no line under it.
+        let focused = self.focus_reading();
         let header = h_flex()
+            .debug_selector(|| "file-header".into())
             .flex_none()
             .h(px(36.))
             .pl(px(INSET - 6.))
@@ -2500,7 +2723,7 @@ impl Render for FileView {
                     .on_action(cx.listener(Self::save))
                     .on_action(cx.listener(Self::format))
             })
-            .child(header);
+            .when(!focused, |column| column.child(header));
         let preview = match &self.state {
             State::Opening => {
                 return column
@@ -2521,7 +2744,7 @@ impl Render for FileView {
                 .child(message(binary_line(preview, self.previews), palette))
                 .into_any_element();
         }
-        if !saveable {
+        if !saveable && !focused {
             column = column.child(faint(meta(preview, remote)));
         }
         let notice = match self.discard {
@@ -2675,75 +2898,26 @@ impl Render for FileView {
             }
             Body::Code { editor, .. } => code_view(editor, !saveable, palette),
             Body::Pdf(pdf) => {
-                let (page, pages) = (pdf.page, pdf.pages);
-                let (shown_first, shown_count) = super::reader::shown_with(page, pdf.mode == ReadMode::Book);
-                let first = pages.is_none() || shown_first == 1;
-                let last = pages.is_none_or(|pages| shown_first + shown_count > pages);
-                // PDF reader: "Page N" is a field to type the page to go to.
-                let label = match &pdf.goto {
-                    Some((input, _)) => h_flex()
-                        .px(px(4.))
-                        .gap(px(4.))
-                        .text_size(px(12.))
-                        .text_color(palette.foreground)
-                        .child("Page")
-                        .child(div().w(px(48.)).child(Input::new(input).xsmall()))
-                        .child(
-                            pages
-                                .map(|pages| format!("of {pages}"))
-                                .unwrap_or_else(|| "of …".into()),
-                        )
-                        .into_any_element(),
-                    None => div()
-                        .id("pdf-page-number")
-                        .min_w(px(0.))
-                        .px(px(4.))
-                        .text_size(px(12.))
-                        .text_color(palette.foreground)
-                        .truncate()
-                        .child(pdf.indicator())
-                        .when(pages.is_some(), |label| {
-                            label
-                                .cursor_pointer()
-                                .rounded(px(crate::tokens::radius::INLINE))
-                                .hover(|style| style.bg(palette.menu_hover))
-                                // A text label shows no tooltip; its accessible name says what pressing it does.
-                                .aria_label(format!("{}, go to page", pdf.indicator()))
-                                .on_click(cx.listener(|this, _, window, cx| this.start_goto(window, cx)))
-                        })
-                        .into_any_element(),
-                };
-                // PDF reader: zoom and the layout. The Workbench's own Expand button gives the page the window.
-                let reader_tools = h_flex()
-                    .gap(px(2.))
-                    .children(pdf_canvas::zoom_tools(pdf, palette, cx))
-                    .child(pdf_canvas::mode_tools(pdf.mode, palette, cx))
-                    .child(pdf_find::find_button(pdf, palette, cx));
-                let contents_button = pdf_contents::contents_button(pdf, palette, cx);
-                let turn = |id: &'static str, label: &'static str, off: bool, step: isize| {
-                    link_button(id, label, false, palette)
-                        .when(off, |button| button.opacity(0.4).cursor_default())
-                        .when(!off, |button| {
-                            button.on_click(cx.listener(move |this, _, _, cx| this.turn(step, cx)))
-                        })
-                };
-                // In a narrow pane move the tools together before truncating the page label.
-                let navigation = h_flex()
-                    .min_w(px(0.))
-                    .gap_1()
-                    .children(contents_button)
-                    .child(turn("pdf-previous", "Previous", first, -1))
-                    .child(label)
-                    .child(turn("pdf-next", "Next", last, 1));
-                column = column.child(actions(h_flex()).flex_wrap().child(navigation).child(reader_tools));
+                let page = pdf.page;
                 if let Some(error) = &pdf.error {
                     column = column.child(message(format!("This PDF could not be displayed. {error}"), palette));
                 }
                 let pane = self.width;
+                // PDF reader: the toolbar over the top of the pages, fitted to the pane's room by its longest page
+                // field. The Workbench's own Expand button gives the page the window.
+                let field = {
+                    let words = pdf.widest_indicator();
+                    let run = window.text_style().to_run(words.len());
+                    let line = window.text_system().shape_line(words.into(), px(12.), &[run], None);
+                    f32::from(line.width)
+                };
+                let toolbar = pdf_toolbar::toolbar(pdf, self.pdf_focus.get(), pane, field, palette, cx);
                 if pdf.mode != ReadMode::OnePage {
                     let pages = pdf_canvas::element(pdf, Empty, palette, cx);
                     return column
-                        .child(pdf_contents::beside_pages(pdf, measure, pages, pane, palette, cx))
+                        .child(pdf_contents::beside_pages(
+                            pdf, measure, pages, toolbar, pane, palette, cx,
+                        ))
                         .into_any_element();
                 }
                 // While the next pages draw, the ones left behind stay on screen.
@@ -2758,7 +2932,17 @@ impl Render for FileView {
                     selectable_page(pdf, picture, (width, height), cx)
                 });
                 let text = pdf.text.clone();
-                let area = div().relative().flex_1().min_w(px(0.)).min_h(px(0.)).flex().flex_col();
+                let area = div()
+                    .relative()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .min_h(px(0.))
+                    .flex()
+                    .flex_col()
+                    // Light keeps the pane's own ground, as before themes.
+                    .when(pdf.theme != Theme::Light, |area| {
+                        area.bg(page_ground(pdf.theme, palette))
+                    });
                 let pages = scroller("file-pdf").child(
                     div()
                         .id("file-pdf-page")
@@ -2770,6 +2954,8 @@ impl Render for FileView {
                             }
                         })
                         .p(px(INSET))
+                        // The page starts below the toolbar, which lies over the scroller's top.
+                        .pt(px(pdf_toolbar::TOOLBAR + INSET))
                         .flex()
                         .justify_center()
                         .min_w_full()
@@ -2779,7 +2965,7 @@ impl Render for FileView {
                 let room = (pane - pdf.contents.pushes(pane), 600.);
                 let bar = pdf_find::find_bar(pdf, room, palette, cx);
                 let area = with_travel(area.child(pages).children(chip).children(bar), cx).into_any_element();
-                pdf_contents::beside_pages(pdf, measure, area, pane, palette, cx)
+                pdf_contents::beside_pages(pdf, measure, area, toolbar, pane, palette, cx)
             }
         };
         column
@@ -3024,6 +3210,7 @@ mod tests {
                     open: true,
                     width: 300.,
                 },
+                theme: Theme::Dark,
             }),
             ..Default::default()
         };
@@ -3038,24 +3225,32 @@ mod tests {
         let mut pdf = PdfPages {
             pages: Some(2),
             text: "Quarterly report".into(),
-            asked: Some((1, 1, 400, 100)),
+            asked: Some((1, 1, 400, 100, Theme::Light)),
             selection: Some((0, 3)),
             ..PdfPages::new(Arc::new(Vec::new()))
         };
-        assert!(!pdf.ask((1, 1, 400, 100)));
+        assert!(!pdf.ask((1, 1, 400, 100, Theme::Light)));
         assert_eq!(pdf.text.as_ref(), "Quarterly report");
-        assert!(pdf.ask((2, 1, 400, 100)));
+        assert!(pdf.ask((2, 1, 400, 100, Theme::Light)));
         assert_eq!(pdf.text.as_ref(), "");
         assert!(pdf.drawn.is_none() && pdf.error.is_none() && pdf.selection.is_none());
-        // Two pages side by side are another drawing.
-        assert!(pdf.ask((2, 2, 400, 100)));
+        // Two pages side by side are another drawing, and so is the same page in another theme.
+        assert!(pdf.ask((2, 2, 400, 100, Theme::Light)));
+        assert!(pdf.ask((2, 2, 400, 100, Theme::Sepia)));
+    }
+
+    /// A drawn page's image, one blank pixel.
+    fn blank_page() -> Arc<RenderImage> {
+        Arc::new(RenderImage::new(vec![::image::Frame::new(::image::RgbaImage::new(
+            1, 1,
+        ))]))
     }
 
     #[test]
     fn a_turn_keeps_the_pages_shown_to_turn_them_over_and_a_turn_to_the_same_page_keeps_none() {
         let sheet = super::super::pdf::Sheet {
             page: 4,
-            image: Arc::new(Image::from_bytes(ImageFormat::Png, Vec::new())),
+            image: blank_page(),
             size: (300., 400.),
             left: 0.,
         };
@@ -3081,7 +3276,7 @@ mod tests {
     fn a_turn_over_a_spread_covers_the_new_pages_with_the_old_ones_until_half_way() {
         let sheet = |page: usize, left: f32| super::super::pdf::Sheet {
             page,
-            image: Arc::new(Image::from_bytes(ImageFormat::Png, Vec::new())),
+            image: blank_page(),
             size: (300., 400.),
             left,
         };

@@ -72,6 +72,7 @@ pub(crate) fn live_of(
             subscription_usage: None,
             local_run: None,
             initialized: false,
+            seed: None,
             grok_memory_rules: None,
             opencode_mcp_reads: None,
             agy_auto_offered: None,

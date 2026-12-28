@@ -574,10 +574,9 @@ fn toolbar(input: &Entity<InputState>, refresh: Stateful<Div>, locked: bool, pal
         .child(refresh)
 }
 
-/// A connector's logo on its tile, the marks the conversation's connector calls use (`assets::connector`), or its first
-/// letter where the app has no mark.
+/// A connector's logo on its tile, from the Gateway catalog (`assets::connector`). None draws a generic icon.
 pub(super) fn service_mark(id: &str) -> Option<(SharedString, Option<Hsla>)> {
-    crate::assets::connector_named(id).or_else(|| crate::assets::connector(&connector_name(id)))
+    crate::assets::connector(id)
 }
 
 /// A block of an open row: its title, an optional note, then its body.

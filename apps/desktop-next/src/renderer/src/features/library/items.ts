@@ -33,6 +33,9 @@ const NAMES: Record<Kind, string> = { site: 'Page', doc: 'Doc', sheet: 'Sheet', 
 /** `canvas`: what the page said it is, when it was open here. */
 export const kindName = (row: LibraryRow, canvas?: Canvas): string => (kindOf(row) === 'site' && canvas ? { slides: 'Slides', design: 'Design' }[canvas] : NAMES[kindOf(row)])
 
+/** Whether a page may run to draw its own picture. Another organization's page runs only when a person opens it. */
+export const drawsItself = (row: LibraryRow) => kindOf(row) === 'site' && !!row.pageId && !row.revoked && (row.mine || !row.outside)
+
 /** One name for a page, however it is listed. */
 export const pageOf = (row: LibraryRow) => row.pageId || row.key
 

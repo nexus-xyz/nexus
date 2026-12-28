@@ -3,12 +3,18 @@
 //! still), or by ⌘+ / ⌘− / ⌘0; Fit width until the person zooms. A PDF opens at the spot, zoom and layout it was last
 //! read at (`pdf_reading.rs`), once its pages are laid out. While a sharper drawing is on its way the view shows
 //! the nearest one it has, scaled. Drawings past a byte budget are let go, least recently shown first, and their GPU
-//! textures freed. Text is selected and links followed on the page under the pointer, in its own points; a selection
-//! dragged on into the next pages takes them in too, scrolling while the drag holds at the view's top or bottom edge,
-//! and copies once every page of it (and the pages around, for their running headers and footers) has its text, with
-//! its citation on ⇧⌘C or from the right-click menu. Back returns from a link or a page gone to, to the line the view
+//! textures freed; every drawing let go otherwise (a theme change, a page drawn again, the view going) is freed too, by
+//! the reader itself, never left for GPUI to notice. Every PDF open together keeps under the reader's hard cap
+//! (`pdf_memory.rs`): the pages around the view are asked for only while they fit under it, and the pages in view
+//! draw smaller should they alone pass it. Text is selected and links followed on the page under the
+//! pointer, in its own points; a selection dragged on into the next pages takes them in too, scrolling while the drag
+//! holds at the view's top or bottom edge (until the button is seen up or the window goes inactive, should its release
+//! go elsewhere), and copies once every page of it (and the pages around, for their running headers and footers) has
+//! its text, with its citation on ⇧⌘C or from the right-click menu. Back returns from a link or a page gone to, to the line the view
 //! was on (`pdf_history.rs`). Resting the pointer on a link previews where it goes (`pdf_preview.rs`). Find tints its
-//! matches on the pages in view and brings the one it goes to into view (`pdf_find.rs`).
+//! matches on the pages in view and brings the one it goes to into view (`pdf_find.rs`). The pages, their ground, the
+//! selection's and find's tints and the link preview take the page theme (`pdf_theme.rs`); a drawing is kept per
+//! theme, and a change of theme lets the others go and draws the pages in view again.
 
 use std::collections::HashMap;
 
@@ -17,10 +23,13 @@ use super::super::pdf_engine::{Done, Engine, Key, PageText, capped_bucket};
 use super::super::pdf_layout::{self as layout, Layout, Spot, Zoom};
 use super::super::pdf_preview;
 use super::super::reader::{self, Mark};
+use super::pdf_memory::{self, Held, Holder, Rank, Slot};
+use super::pdf_toolbar::TOOLBAR;
 use super::*;
 
-/// Drawn pages kept, in bytes: about fifty pages at 100% on a Retina screen.
-const BUDGET: usize = 400 * 1024 * 1024;
+/// Drawn pages a view keeps to scroll back to, in bytes: about fifty pages at 100% on a Retina screen. Every image the
+/// reader holds stays under the hard cap besides (`pdf_memory::CAP`).
+pub(super) const BUDGET: usize = 400 * 1024 * 1024;
 
 /// How often a drag held at the view's edge scrolls it.
 const EDGE_TICK: std::time::Duration = std::time::Duration::from_millis((1000. / crate::motion::LOOP_FPS) as u64);
@@ -66,6 +75,9 @@ pub(super) struct Canvas {
     pub(super) texts: HashMap<usize, Arc<PageText>>,
     /// The pages to paint this frame: index, box, and the drawing to show.
     pub(super) shown: Vec<(usize, [f32; 4], Option<Arc<RenderImage>>)>,
+    /// The pages in view this frame, and the drawings asked for: those in view, and those around it that fit the cap.
+    in_view: std::ops::Range<usize>,
+    wanted: Vec<Key>,
     /// The page the view shows most of, from 0.
     current: usize,
     /// The selection, from the glyph pressed on to the glyph under the pointer, on the same page or a later or earlier
@@ -86,6 +98,11 @@ pub(super) struct Canvas {
     pub(super) preview: Option<Arc<RenderImage>>,
     /// How many drawings have come back: a page in view is drawn once at a zoom, not again on every paint.
     pub(super) rendered: usize,
+    /// Drawings let go outside a frame (a theme change, a page drawn again): the next frame frees them from the GPU
+    /// with its window (`FileView::release_pdf_images`).
+    pub(super) retired: Vec<Arc<RenderImage>>,
+    /// While a drag selects: the window going inactive ends it, its release may never come.
+    _activation: Option<Subscription>,
     _answers: Task<()>,
 }
 
@@ -115,9 +132,9 @@ impl Canvas {
     }
 
     /// Bring the box `[left, top, right, bottom]` (points) of page `page` (from 0) into view, a third of the way down
-    /// it and across in it, unless it shows already (find). `covered` is what lies over the view there (the find bar,
-    /// in the view's pixels): a box under it does not show, and lands below it instead. Before the layout exists, its
-    /// page's top. Answers whether the view moves.
+    /// the view below the toolbar and across in it, unless it shows already there (find). `covered` is what else lies
+    /// over the view (the find bar, in the view's pixels): a box under it does not show, and lands below it instead.
+    /// Before the layout exists, its page's top. Answers whether the view moves.
     pub(super) fn reveal(
         &mut self,
         page: usize,
@@ -137,7 +154,9 @@ impl Canvas {
             left - x < covered[2] && right - x > covered[0] && top - y < covered[3] && bottom - y > covered[1]
         };
         let (x, y) = self.scrolled();
-        let down = top >= y + MARGIN && bottom <= y + view.1 - MARGIN;
+        // The view shows the pages below the toolbar.
+        let inset = placed.inset;
+        let down = top >= y + inset + MARGIN && bottom <= y + view.1 - MARGIN;
         let across = left >= x && right <= x + view.0;
         if down && across && !under(x, y) {
             return false;
@@ -147,7 +166,7 @@ impl Canvas {
         } else {
             ((left + right - view.0) / 2.).clamp(0., (placed.width - view.0).max(0.))
         };
-        let mut lands = view.1 / 3.;
+        let mut lands = inset + (view.1 - inset) / 3.;
         if under(to_x, top - lands) {
             lands = covered[3] + MARGIN;
         }
@@ -173,6 +192,148 @@ impl Canvas {
         self.drawings.keys().filter(|key| key.page == page).count()
     }
 
+    /// Whether a drag selects, and whether it scrolls the view at its edge.
+    #[cfg(test)]
+    pub(super) fn drag_state(&self) -> (bool, bool) {
+        (self.selecting, self.scrolling)
+    }
+
+    /// The drawings kept.
+    #[cfg(test)]
+    pub(super) fn drawn_keys(&self) -> Vec<Key> {
+        self.drawings.keys().copied().collect()
+    }
+
+    /// The drawings kept, and those shown (a drawing replaced stays shown until the next frame).
+    #[cfg(test)]
+    pub(super) fn drawn_images(&self) -> Vec<Arc<RenderImage>> {
+        let kept = self.drawings.values().map(|(image, _)| image.clone());
+        kept.chain(self.shown.iter().filter_map(|(_, _, image)| image.clone()))
+            .chain(self.preview.clone())
+            .collect()
+    }
+
+    /// Whether every page in view has the drawing it asked for, and the last frame showed it, as the buckets it is
+    /// drawn at.
+    #[cfg(test)]
+    pub(super) fn view_drawn(&self) -> Option<Vec<i32>> {
+        let asked: Vec<&Key> = self
+            .wanted
+            .iter()
+            .filter(|key| self.in_view.contains(&key.page))
+            .collect();
+        let drawn = !asked.is_empty()
+            && asked
+                .iter()
+                .all(|key| self.drawings.get(key).is_some_and(|(_, used)| *used == self.frame));
+        drawn.then(|| asked.iter().map(|key| key.bucket).collect())
+    }
+
+    /// The pages are coloured as `theme` now: let go of the drawings in any other, their GPU textures freed at the next
+    /// frame, so it asks for the pages in view again in it. Meanwhile each shows its bare paper.
+    pub(super) fn retheme(&mut self, theme: Theme) {
+        self.shown.clear();
+        self.preview = None;
+        let old: Vec<Key> = self.drawings.keys().filter(|key| key.theme != theme).copied().collect();
+        for key in old {
+            if let Some((image, _)) = self.drawings.remove(&key) {
+                self.engine.settle(key);
+                self.retired.push(image);
+            }
+        }
+    }
+
+    /// Every image the canvas holds, for the cap (`pdf_memory.rs`): its drawings, ranked by where the last frame showed
+    /// them (all off screen when `off`: one page at a time, a view not on screen), and those let go.
+    pub(super) fn held(&self, off: bool) -> Vec<Held> {
+        let on_a_page = |image: &Arc<RenderImage>| {
+            self.shown
+                .iter()
+                .any(|(_, _, shown)| shown.as_ref().is_some_and(|shown| Arc::ptr_eq(shown, image)))
+        };
+        let mut held: Vec<Held> = self
+            .drawings
+            .iter()
+            .map(|(key, (image, used))| {
+                let preview = self.preview.as_ref().is_some_and(|preview| Arc::ptr_eq(preview, image));
+                let rank = if off || *used != self.frame {
+                    Rank::Off
+                } else if preview || self.in_view.contains(&key.page) {
+                    Rank::Visible
+                } else {
+                    Rank::Ahead
+                };
+                let order = match rank {
+                    Rank::Off => *used,
+                    // Ahead, a stand-in goes before a page asked for, and the farthest page from the one read first.
+                    Rank::Ahead if self.wanted.contains(key) => u64::MAX - key.page.abs_diff(self.current) as u64,
+                    _ => 0,
+                };
+                Held {
+                    slot: Slot::Drawing(*key),
+                    holder: if preview && !on_a_page(image) {
+                        Holder::Preview
+                    } else {
+                        Holder::Drawings
+                    },
+                    bytes: pdf_memory::bytes(image),
+                    rank,
+                    order,
+                }
+            })
+            .collect();
+        held.extend(self.retired.iter().map(|image| Held {
+            slot: Slot::Fixed,
+            holder: Holder::LetGo,
+            bytes: pdf_memory::bytes(image),
+            rank: Rank::Off,
+            order: 0,
+        }));
+        held
+    }
+
+    /// The bytes the drawings asked for this frame and not back yet will take.
+    pub(super) fn pending(&self) -> usize {
+        self.wanted
+            .iter()
+            .filter(|key| !self.drawings.contains_key(key))
+            .map(|key| pdf_memory::page_bytes(self.sizes[key.page], key.bucket))
+            .sum()
+    }
+
+    /// Let go of drawing `key`, to be freed: off the pages shown and the link preview too, so nothing paints it after.
+    pub(super) fn let_go(&mut self, key: Key) -> Option<Arc<RenderImage>> {
+        let (image, _) = self.drawings.remove(&key)?;
+        self.engine.settle(key);
+        for (_, _, shown) in &mut self.shown {
+            if shown.as_ref().is_some_and(|shown| Arc::ptr_eq(shown, &image)) {
+                *shown = None;
+            }
+        }
+        if self
+            .preview
+            .as_ref()
+            .is_some_and(|preview| Arc::ptr_eq(preview, &image))
+        {
+            self.preview = None;
+        }
+        Some(image)
+    }
+
+    /// End a drag whose release never came (the button is up, or the window went inactive): the selection stays as it
+    /// reached, no link is followed, and the view stops scrolling at its edge.
+    fn end_drag(&mut self) {
+        self.pressed_link = None;
+        self.selecting = false;
+        self.drag_at = None;
+        // The edge's ticks see the drag gone and stop.
+        self.scrolling = false;
+        self._activation = None;
+        if self.selection.is_some_and(|(a, b)| a == b) {
+            self.selection = None;
+        }
+    }
+
     /// The page (from 0) a shown preview crops, for a link to a page.
     pub(super) fn preview_page(&self) -> Option<usize> {
         match &self.previewed()?.1.target {
@@ -181,7 +342,8 @@ impl Canvas {
         }
     }
 
-    /// The shown preview's link and the view, `[left, top, right, bottom]` in window pixels, once the view is painted.
+    /// The shown preview's link and the view below the toolbar, `[left, top, right, bottom]` in window pixels, once the
+    /// view is painted.
     fn preview_anchor(&self) -> Option<([f32; 4], [f32; 4])> {
         let (page, link) = self.previewed()?;
         let placed = self.layout.as_ref()?;
@@ -200,7 +362,7 @@ impl Canvas {
         let (wide, high) = (f32::from(view.size.width), f32::from(view.size.height));
         Some((
             [link_left, link_top, link_right, link_bottom],
-            [left, top, left + wide, top + high],
+            [left, top + placed.inset.min(high), left + wide, top + high],
         ))
     }
 
@@ -209,8 +371,10 @@ impl Canvas {
     fn preview_band(&self, view: (f32, f32)) -> Option<(usize, [f32; 4], f32)> {
         let (_, link) = self.previewed()?;
         let page = self.preview_page()?;
-        let glyphs = self.texts.get(&page).map_or(&[][..], |text| text.glyphs.as_slice());
-        let band = pdf_preview::band(self.sizes[page], link.lands, glyphs);
+        let text = self.texts.get(&page);
+        let glyphs = text.map_or(&[][..], |text| text.glyphs.as_slice());
+        let ink = text.map_or(&[][..], |text| text.ink.as_slice());
+        let band = pdf_preview::band(self.sizes[page], link.lands, glyphs, ink);
         let anchor = self.preview_anchor();
         let bounds = anchor.map_or([0., 0., view.0, view.1], |(_, bounds)| bounds);
         let room = pdf_preview::room(anchor.map(|(link, _)| link), bounds);
@@ -309,6 +473,16 @@ impl Canvas {
         })
     }
 
+    /// The scale `zoom` shows the pages at in a view of `view` size: a fit fits them in the room below the toolbar.
+    fn scale_for(&self, zoom: Zoom, view: (f32, f32)) -> f32 {
+        zoom.scale(&self.sizes, self.book, (view.0, (view.1 - TOOLBAR).max(1.)))
+    }
+
+    /// The document laid out at `scale` for a view `width` wide, under the toolbar.
+    fn lay_out(&self, scale: f32, width: f32) -> Layout {
+        Layout::new(&self.sizes, scale, self.book, width).below(TOOLBAR)
+    }
+
     /// The scroll position, positive.
     pub(super) fn scrolled(&self) -> (f32, f32) {
         let offset = self.scroll.offset();
@@ -331,11 +505,12 @@ impl Canvas {
         ))
     }
 
-    /// How far a drag at `position` scrolls the view each tick (`layout::edge_scroll`).
+    /// How far a drag at `position` scrolls the view each tick (`layout::edge_scroll`): its top edge is the toolbar's
+    /// bottom.
     fn edge_speed(&self, position: Point<Pixels>) -> f32 {
         self.view.get().map_or(0., |view| {
             let top = f32::from(view.origin.y);
-            layout::edge_scroll(f32::from(position.y), top, top + f32::from(view.size.height))
+            layout::edge_scroll(f32::from(position.y), top + TOOLBAR, top + f32::from(view.size.height))
         })
     }
 }
@@ -354,8 +529,9 @@ impl FileView {
             return;
         }
         let bytes = pdf.bytes.clone();
+        // The app's UI tests (`test-support`) run on the same deterministic scheduler as this crate's.
         let opening = cx.background_executor().spawn(async move {
-            if cfg!(test) {
+            if cfg!(any(test, feature = "test-support")) {
                 Engine::open_inline(bytes)
             } else {
                 Engine::open(bytes)
@@ -410,6 +586,8 @@ impl FileView {
                             frame: 0,
                             texts: HashMap::new(),
                             shown: Vec::new(),
+                            in_view: 0..0,
+                            wanted: Vec::new(),
                             current: page - 1,
                             selection: None,
                             selecting: false,
@@ -422,10 +600,10 @@ impl FileView {
                             hover_turn: 0,
                             preview: None,
                             rendered: 0,
+                            retired: Vec::new(),
+                            _activation: None,
                             _answers: task,
                         });
-                        // The drawn pages' textures leave the GPU atlas with the view.
-                        cx.on_release(|this, cx| this.free_pdf_drawings(cx)).detach();
                     }
                     Err(error) => pdf.error = Some(error),
                 }
@@ -434,20 +612,56 @@ impl FileView {
         }));
     }
 
-    /// Let go of the PDF's drawn pages and free their GPU textures: the file reads again, its view retires, or the
-    /// view goes. The cache already frees what it evicts while reading.
+    /// Let go of the PDF's drawn pages, on the canvas and one page at a time, and free their GPU textures: the file
+    /// reads again, its view retires, or the view goes. While reading, each frame frees what it no longer shows
+    /// (`release_pdf_images`).
     pub(super) fn free_pdf_drawings(&mut self, cx: &mut App) {
-        if let State::Ready {
+        let State::Ready {
             body: Body::Pdf(pdf), ..
         } = &mut self.state
-            && let Some(canvas) = pdf.canvas.as_mut()
-        {
+        else {
+            return;
+        };
+        let mut gone = pdf.take_page_images();
+        if let Some(canvas) = pdf.canvas.as_mut() {
             canvas.shown.clear();
             canvas.preview = None;
+            gone.append(&mut canvas.retired);
             for (key, (image, _)) in canvas.drawings.drain() {
                 canvas.engine.settle(key);
-                cx.drop_image(image, None);
+                gone.push(image);
             }
+        }
+        for image in gone {
+            free_image(image, None, cx);
+        }
+    }
+
+    /// Before a frame: free from the GPU, with its window, the PDF's images it no longer shows. On the canvas, the
+    /// drawings let go since the last frame (a theme change, a page drawn again; the budget frees its own as it lets
+    /// them go). One page at a time, the pages no longer on screen: turned from, drawn again at another width, ratio
+    /// or theme, or the layout is no longer one page at a time.
+    pub(super) fn release_pdf_images(&mut self, window: &mut Window, cx: &mut App) {
+        let State::Ready {
+            body: Body::Pdf(pdf), ..
+        } = &mut self.state
+        else {
+            return;
+        };
+        let mut gone = pdf
+            .canvas
+            .as_mut()
+            .map(|canvas| std::mem::take(&mut canvas.retired))
+            .unwrap_or_default();
+        let shown = pdf.page_images();
+        gone.extend(
+            std::mem::take(&mut pdf.painted)
+                .into_iter()
+                .filter(|image| !shown.iter().any(|kept| Arc::ptr_eq(kept, image))),
+        );
+        pdf.painted = shown;
+        for image in gone {
+            free_image(image, Some(&mut *window), cx);
         }
     }
 
@@ -468,9 +682,10 @@ impl FileView {
             Done::Page(key, image) => {
                 canvas.engine.settle(key);
                 canvas.rendered += 1;
-                // A drawing that comes back twice replaces the first: its texture leaves the GPU atlas.
+                // A drawing that comes back twice replaces the first: its texture leaves the GPU atlas at the next
+                // frame, which no longer shows it.
                 if let Some((old, _)) = canvas.drawings.insert(key, (image, canvas.frame)) {
-                    cx.drop_image(old, None);
+                    canvas.retired.push(old);
                 }
             }
             Done::Skipped(key) => canvas.engine.settle(key),
@@ -500,33 +715,37 @@ impl FileView {
     }
 
     /// Before painting: lay out for the zoom and the view, find the pages near the view, ask for their drawings at
-    /// the zoom, pick what each shows meanwhile, and let go of drawings past the budget.
+    /// the zoom (those around the view while they fit under the cap), and pick what each shows meanwhile. What is let
+    /// go is chosen after (`hold_pdf_images`).
     pub(super) fn prepare_canvas(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let fallback = self.width;
+        let id = cx.entity_id();
         let State::Ready {
             body: Body::Pdf(pdf), ..
         } = &mut self.state
         else {
             return;
         };
-        let zoom = pdf.zoom;
+        let fixed = pdf_memory::fixed(&pdf.held(false));
+        let (zoom, theme) = (pdf.zoom, pdf.theme);
         let Some(canvas) = pdf.canvas.as_mut() else {
             self.open_canvas(cx);
             return;
         };
         let view = canvas.view_size(fallback);
-        let scale = zoom.scale(&canvas.sizes, canvas.book, view);
+        let scale = canvas.scale_for(zoom, view);
         let stale =
             canvas.layout.as_ref().is_none_or(|old| old.scale != scale) || (canvas.laid_for - view.0).abs() > 0.5;
         if stale {
             canvas.laid_for = view.0;
-            let next = Layout::new(&canvas.sizes, scale, canvas.book, view.0);
-            // Keep the spot held on the reading line, else what is at the top left of the view there (a resize, a fit).
+            let next = canvas.lay_out(scale, view.0);
+            // Keep the spot held on the reading line, else what is at the top left of the view below the toolbar there
+            // (a resize, a fit).
             let held = canvas.still_at();
             if let Some(old) = &canvas.layout
                 && held.is_none()
             {
-                canvas.scroll_to(layout::anchored(old, &next, canvas.scrolled(), (0., 0.), view));
+                canvas.scroll_to(layout::anchored(old, &next, canvas.scrolled(), (0., TOOLBAR), view));
             }
             canvas.layout = Some(next);
             if let Some(spot) = held {
@@ -544,7 +763,8 @@ impl FileView {
         let (_, top) = canvas.scrolled();
         let bottom = top + view.1;
         let near = placed.visible(top - view.1 * 0.5, bottom + view.1);
-        canvas.current = placed.most_visible(top, bottom, pdf.page - 1);
+        // The page read is the one shown most below the toolbar; the pages under it draw too, seen through it.
+        canvas.current = placed.most_visible(top + placed.inset, bottom, pdf.page - 1);
         pdf.page = canvas.current + 1;
         // Most wanted first: the pages in view, nearest the middle, then the ones around.
         let middle = (top + bottom) / 2.;
@@ -554,16 +774,55 @@ impl FileView {
             distance(*a).total_cmp(&distance(*b))
         });
         let ratio = window.scale_factor();
-        let keys: Vec<Key> = order
+        let in_view = placed.visible(top, bottom);
+        let mut keys: Vec<Key> = order
             .iter()
             .map(|&page| Key {
                 page,
                 bucket: capped_bucket(canvas.sizes[page], scale * ratio),
+                theme,
             })
+            .collect();
+        // The pages in view first; then the ones around, nearest first.
+        keys.sort_by_key(|key| !in_view.contains(&key.page));
+        // The pages in view alone never ask for more than the cap: past it they all draw smaller.
+        let sizes = &canvas.sizes;
+        let down = pdf_memory::shrink(
+            |step| {
+                keys.iter()
+                    .filter(|key| in_view.contains(&key.page))
+                    .map(|key| pdf_memory::page_bytes(sizes[key.page], key.bucket - step))
+                    .sum()
+            },
+            cx,
+        );
+        for key in &mut keys {
+            key.bucket -= down;
+        }
+        // What each page takes once drawn as asked. The pages around the view are asked for only while they fit
+        // under the cap, so none is let go for it and asked for again at the next frame.
+        let cost = |key: &Key| {
+            canvas.drawings.get(key).map_or_else(
+                || pdf_memory::page_bytes(canvas.sizes[key.page], key.bucket),
+                |(image, _)| pdf_memory::bytes(image),
+            )
+        };
+        let room = pdf_memory::room(id, fixed, keys.iter().map(cost).sum(), cx);
+        let mut taken = 0;
+        let mut wanted: Vec<Key> = keys
+            .iter()
+            .filter(|key| {
+                let fits = in_view.contains(&key.page) || taken + cost(key) <= room;
+                if fits {
+                    taken += cost(key);
+                }
+                fits
+            })
+            .copied()
             .collect();
         // Only what is not drawn yet: an answered page is settled in the engine, so asking for it again would draw it
         // again, and each drawing repaints.
-        let mut missing: Vec<Key> = keys
+        let mut missing: Vec<Key> = wanted
             .iter()
             .filter(|key| !canvas.drawings.contains_key(key))
             .copied()
@@ -571,24 +830,27 @@ impl FileView {
         // A shown preview's page at the popover's scale, unless a drawing as sharp is already kept: asked for last, and
         // only once every page in view is drawn, so it never holds them up. Once the preview closes it is no longer
         // wanted, and the render thread skips it if it has not drawn it yet.
-        let in_view = placed.visible(top, bottom);
         let preview = canvas
             .preview_band(view)
             .map(|(page, _, scale)| (page, capped_bucket(canvas.sizes[page], scale * ratio)));
-        if let Some((page, wanted)) = preview {
+        if let Some((page, bucket)) = preview {
             let sharp = canvas
                 .drawings
                 .keys()
-                .any(|key| key.page == page && key.bucket >= wanted);
+                .any(|key| key.page == page && key.bucket >= bucket && key.theme == theme);
             let view_drawn = !missing.iter().any(|key| in_view.contains(&key.page));
             if !sharp && view_drawn {
-                missing.push(Key { page, bucket: wanted });
+                let key = Key { page, bucket, theme };
+                missing.push(key);
+                wanted.push(key);
             }
         }
         canvas.engine.want(&missing);
-        for page in in_view {
+        for page in in_view.clone() {
             canvas.engine.text(page);
         }
+        canvas.in_view = in_view;
+        canvas.wanted = wanted;
         canvas.frame += 1;
         let frame = canvas.frame;
         canvas.shown = near
@@ -597,36 +859,20 @@ impl FileView {
                 (
                     page,
                     placed.pages[page],
-                    nearest(&mut canvas.drawings, page, wanted, frame),
+                    nearest(
+                        &mut canvas.drawings,
+                        Key {
+                            page,
+                            bucket: wanted,
+                            theme,
+                        },
+                        frame,
+                    ),
                 )
             })
             .collect();
-        canvas.preview = preview.and_then(|(page, wanted)| nearest(&mut canvas.drawings, page, wanted, frame));
-        // Let go of the least recently shown drawings past the budget.
-        let bytes = |image: &RenderImage| {
-            let size = image.size(0);
-            (size.width.0.max(0) as usize) * (size.height.0.max(0) as usize) * 4
-        };
-        let mut total: usize = canvas.drawings.values().map(|(image, _)| bytes(image)).sum();
-        if total > BUDGET {
-            let mut old: Vec<(Key, u64)> = canvas
-                .drawings
-                .iter()
-                .filter(|(_, (_, used))| *used != frame)
-                .map(|(key, (_, used))| (*key, *used))
-                .collect();
-            old.sort_by_key(|(_, used)| *used);
-            for (key, _) in old {
-                if total <= BUDGET {
-                    break;
-                }
-                if let Some((image, _)) = canvas.drawings.remove(&key) {
-                    total -= bytes(&image);
-                    canvas.engine.settle(key);
-                    let _ = window.drop_image(image);
-                }
-            }
-        }
+        canvas.preview =
+            preview.and_then(|(page, bucket)| nearest(&mut canvas.drawings, Key { page, bucket, theme }, frame));
     }
 
     /// Zoom to `zoom`. A scale keeps what is under `anchor` (window pixels; the view's middle when None) where it is; a
@@ -648,13 +894,14 @@ impl FileView {
         canvas.hover = None;
         let view = canvas.view_size(fallback);
         let zoom = zoom.valid();
-        let target = zoom.scale(&canvas.sizes, canvas.book, view);
-        let next = Layout::new(&canvas.sizes, target, canvas.book, view.0);
+        let target = canvas.scale_for(zoom, view);
+        let next = canvas.lay_out(target, view.0);
         if let Zoom::Scale(_) = zoom {
             let origin = canvas.view.get().map(|bounds| bounds.origin);
+            // Without a pointer, the middle of the view below the toolbar stays.
             let at = match (anchor, origin) {
                 (Some(anchor), Some(origin)) => (f32::from(anchor.x - origin.x), f32::from(anchor.y - origin.y)),
-                _ => (view.0 / 2., view.1 / 2.),
+                _ => (view.0 / 2., (view.1 + TOOLBAR) / 2.),
             };
             canvas.scroll_to(layout::anchored(&old, &next, canvas.scrolled(), at, view));
             canvas.layout = Some(next);
@@ -666,7 +913,7 @@ impl FileView {
         cx.notify();
     }
 
-    fn zoom_step(&mut self, up: bool, cx: &mut Context<Self>) {
+    pub(super) fn zoom_step(&mut self, up: bool, cx: &mut Context<Self>) {
         let scale = self.canvas().map(|canvas| layout::step(canvas.scale(), up));
         if let Some(scale) = scale {
             self.zoom_canvas(Zoom::Scale(scale), None, cx);
@@ -729,6 +976,15 @@ impl FileView {
             canvas.selection = at.map(|at| (at, at));
             canvas.selecting = at.is_some();
             canvas.copying = None;
+            // Switching away mid-drag, its release goes to another app: the drag ends there.
+            canvas._activation = Some(cx.observe_window_activation(window, |this, window, cx| {
+                if !window.is_window_active()
+                    && let Some(canvas) = this.canvas_mut()
+                {
+                    canvas.end_drag();
+                    cx.notify();
+                }
+            }));
         } else if let Some((from, _)) = canvas.selection
             && canvas.selecting
             && let Some(at) = at
@@ -753,6 +1009,7 @@ impl FileView {
         if done {
             canvas.selecting = false;
             canvas.drag_at = None;
+            canvas._activation = None;
             let dragged = canvas.selection.is_some_and(|(a, b)| a != b);
             if !dragged {
                 canvas.selection = None;
@@ -784,7 +1041,8 @@ impl FileView {
 
     /// One tick of a drag held at the view's edge: scroll toward it and extend the selection to what is under the
     /// pointer now. Answers whether to tick again: not once the drag ends, leaves the edge, or reaches the document's
-    /// end.
+    /// end. With the button up the release went where the view never heard it (another window, a gesture): the drag
+    /// ends where it got to, rather than scrolling on to the end.
     fn autoscroll(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let State::Ready {
             body: Body::Pdf(pdf), ..
@@ -795,6 +1053,11 @@ impl FileView {
         let Some(canvas) = pdf.canvas.as_mut() else {
             return false;
         };
+        if canvas.selecting && !primary_button_down() {
+            canvas.end_drag();
+            cx.notify();
+            return false;
+        }
         let held = canvas.drag_at.filter(|_| canvas.selecting);
         let height = canvas.view.get().map(|view| f32::from(view.size.height));
         let scrolled = canvas.scrolled();
@@ -909,6 +1172,13 @@ impl FileView {
         cx.notify();
     }
 
+    /// Whether a link preview shows, which Escape closes.
+    pub(super) fn preview_shown(&self) -> bool {
+        self.canvas()
+            .and_then(|canvas| canvas.hover.as_ref())
+            .is_some_and(|hover| hover.shown)
+    }
+
     /// Close the link preview, shown or waiting to show (Escape, a scroll). Answers whether one showed.
     pub(super) fn close_preview(&mut self, cx: &mut Context<Self>) -> bool {
         let shown = self
@@ -934,17 +1204,58 @@ impl FileView {
     }
 }
 
-/// The drawing of page `page` nearest bucket `wanted`, a sharper one before a softer one, marked shown at `frame`.
-fn nearest(
-    drawings: &mut HashMap<Key, (Arc<RenderImage>, u64)>,
-    page: usize,
-    wanted: i32,
-    frame: u64,
-) -> Option<Arc<RenderImage>> {
+/// Whether the primary mouse button is down now, as the system sees it: GPUI only says so with each event, and a drag
+/// whose release went elsewhere sends none.
+fn primary_button_down() -> bool {
+    #[cfg(test)]
+    {
+        !BUTTON_UP.with(Cell::get)
+    }
+    #[cfg(all(not(test), target_os = "macos"))]
+    {
+        // SAFETY: a class method of AppKit's NSEvent that only reads the mouse's state.
+        let pressed: usize = unsafe { objc2::msg_send![objc2::class!(NSEvent), pressedMouseButtons] };
+        pressed & 1 != 0
+    }
+    #[cfg(all(not(test), not(target_os = "macos")))]
+    {
+        true
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests let the primary button go where the view never hears it.
+    pub(super) static BUTTON_UP: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Free a PDF image the view no longer shows from the GPU: with the window about to draw, from its atlas at once;
+/// without one (the view goes), from every window's once the update under way is over, so the window being updated is
+/// among them. The reader frees each image it lets go itself, so none waits on GPUI to notice it is gone.
+pub(super) fn free_image(image: Arc<RenderImage>, window: Option<&mut Window>, cx: &mut App) {
+    #[cfg(test)]
+    FREED.with(|freed| freed.set(freed.get() + 1));
+    match window {
+        Some(window) => {
+            let _ = window.drop_image(image);
+        }
+        None => cx.defer(move |cx| cx.drop_image(image, None)),
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many PDF images this test's thread has freed.
+    pub(super) static FREED: Cell<usize> = const { Cell::new(0) };
+}
+
+/// The drawing of `wanted`'s page in its theme nearest its bucket, a sharper one before a softer one, marked shown at
+/// `frame`.
+fn nearest(drawings: &mut HashMap<Key, (Arc<RenderImage>, u64)>, wanted: Key, frame: u64) -> Option<Arc<RenderImage>> {
     drawings
         .iter_mut()
-        .filter(|(key, _)| key.page == page)
-        .min_by_key(|(key, _)| (key.bucket - wanted).abs() * 2 + i32::from(key.bucket < wanted))
+        .filter(|(key, _)| key.page == wanted.page && key.theme == wanted.theme)
+        .min_by_key(|(key, _)| (key.bucket - wanted.bucket).abs() * 2 + i32::from(key.bucket < wanted.bucket))
         .map(|(_, (image, used))| {
             *used = frame;
             image.clone()
@@ -959,29 +1270,39 @@ fn preview_after(delay: std::time::Duration, turn: u64, cx: &mut Context<FileVie
     })
 }
 
-/// Zoom out, the zoom (pressing it fits the width), zoom in: only on the canvas.
-pub(super) fn zoom_tools(pdf: &PdfPages, palette: Palette, cx: &mut Context<FileView>) -> Option<Div> {
+/// Zoom out, the zoom (pressing it fits the width), zoom in: only on the canvas. `compact`: the zoom alone, zooming in
+/// and out from the View menu.
+pub(super) fn zoom_tools(pdf: &PdfPages, compact: bool, palette: Palette, cx: &mut Context<FileView>) -> Option<Div> {
     let canvas = pdf.canvas.as_ref().filter(|_| pdf.mode != ReadMode::OnePage)?;
     let fitted = pdf.zoom == Zoom::FitWidth;
     let percent = format!("{:.0}%", canvas.scale() * 100.);
+    let step = |id: &'static str, icon: Lucide, label: &'static str, keys: &'static str, up: bool| {
+        icon_button(id, icon, palette)
+            .debug_selector(move || id.into())
+            .tip_icon_keys(label, keys)
+            .on_click(cx.listener(move |this, _, _, cx| this.zoom_step(up, cx)))
+    };
     Some(
         h_flex()
             .gap(px(2.))
-            .child(
-                icon_button("pdf-zoom-out", Lucide::ZoomOut, palette)
-                    .tip_icon("Zoom out")
-                    .on_click(cx.listener(|this, _, _, cx| this.zoom_step(false, cx))),
-            )
+            .when(!compact, |tools| {
+                tools.child(step("pdf-zoom-out", Lucide::ZoomOut, "Zoom out", ZOOM_OUT_KEYS, false))
+            })
             .child(
                 div()
                     .id("pdf-zoom")
-                    .px(px(4.))
+                    .debug_selector(|| "pdf-zoom".into())
+                    .h(px(26.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
                     .min_w(px(44.))
+                    .px(px(4.))
                     .text_size(px(12.))
                     .text_color(palette.foreground)
-                    .rounded(px(4.))
+                    .rounded(px(6.))
                     .cursor_pointer()
-                    .hover(|style| style.bg(palette.menu_hover))
+                    .hover(|style| style.bg(palette.hover))
                     .child(percent)
                     // A text label shows no tooltip; its accessible name says what pressing it does.
                     .aria_label(if fitted {
@@ -991,33 +1312,16 @@ pub(super) fn zoom_tools(pdf: &PdfPages, palette: Palette, cx: &mut Context<File
                     })
                     .on_click(cx.listener(|this, _, _, cx| this.zoom_canvas(Zoom::FitWidth, None, cx))),
             )
-            .child(
-                icon_button("pdf-zoom-in", Lucide::ZoomIn, palette)
-                    .tip_icon("Zoom in")
-                    .on_click(cx.listener(|this, _, _, cx| this.zoom_step(true, cx))),
-            ),
+            .when(!compact, |tools| {
+                tools.child(step("pdf-zoom-in", Lucide::ZoomIn, "Zoom in", ZOOM_IN_KEYS, true))
+            }),
     )
 }
 
-/// The layout choices: all pages in a column, a book's spreads, or one page at a time.
-pub(super) fn mode_tools(mode: ReadMode, palette: Palette, cx: &mut Context<FileView>) -> Div {
-    let choice = |id: &'static str, icon: Lucide, label: &'static str, this_mode: ReadMode| {
-        icon_button(id, icon, palette)
-            .when(mode == this_mode, |button| button.bg(palette.menu_hover))
-            .tip_icon(label)
-            .on_click(cx.listener(move |this, _, _, cx| this.set_mode(this_mode, cx)))
-    };
-    h_flex()
-        .gap(px(2.))
-        .child(choice(
-            "pdf-continuous",
-            Lucide::Rows3,
-            "Continuous scroll",
-            ReadMode::Continuous,
-        ))
-        .child(choice("pdf-book", Lucide::Columns2, "Book pages", ReadMode::Book))
-        .child(choice("pdf-one-page", Lucide::File, "One page", ReadMode::OnePage))
-}
+/// The keys that zoom in and out and show the actual size (`main.rs`), as macOS apps and browsers use them.
+pub(super) const ZOOM_IN_KEYS: &str = if cfg!(target_os = "macos") { "cmd-=" } else { "ctrl-=" };
+pub(super) const ZOOM_OUT_KEYS: &str = if cfg!(target_os = "macos") { "cmd--" } else { "ctrl--" };
+pub(super) const ACTUAL_SIZE_KEYS: &str = if cfg!(target_os = "macos") { "cmd-0" } else { "ctrl-0" };
 
 /// The canvas: a scroller over the laid-out document, painting the pages near the view.
 pub(super) fn element(
@@ -1039,6 +1343,8 @@ pub(super) fn element(
             .into_any_element();
     };
     let scale = placed.scale;
+    let theme = pdf.theme;
+    let paper: Hsla = rgb(theme.paper()).into();
     let pages = canvas.shown.iter().map(|(page, [left, top, right, bottom], image)| {
         div()
             .absolute()
@@ -1046,10 +1352,12 @@ pub(super) fn element(
             .top(px(*top))
             .w(px(right - left))
             .h(px(bottom - top))
-            .bg(gpui_kit::white())
+            .bg(paper)
             .when_some(image.clone(), |sheet, image| {
                 sheet.child(img(ImageSource::Render(image)).size_full().object_fit(ObjectFit::Fill))
             })
+            // Over the drawing, so it takes no room from it.
+            .children(page_edge(theme).map(|edge| div().absolute().inset_0().border_1().border_color(edge)))
             .id(("pdf-canvas-page", *page))
     });
     // The selection's lines, and the links' pointing hand, on their page.
@@ -1068,16 +1376,19 @@ pub(super) fn element(
         .iter()
         .filter_map(|(page, ..)| Some((*page, &canvas.texts.get(page)?.glyphs)))
         .flat_map(|(page, glyphs)| {
-            pdf.find.tints_on(page, glyphs).into_iter().map(move |(line, colour)| {
-                let [left, top, right, bottom] = on_page(page, line);
-                div()
-                    .absolute()
-                    .left(px(left))
-                    .top(px(top))
-                    .w(px(right - left))
-                    .h(px(bottom - top))
-                    .bg(colour)
-            })
+            pdf.find
+                .tints_on(page, glyphs, theme)
+                .into_iter()
+                .map(move |(line, colour)| {
+                    let [left, top, right, bottom] = on_page(page, line);
+                    div()
+                        .absolute()
+                        .left(px(left))
+                        .top(px(top))
+                        .w(px(right - left))
+                        .h(px(bottom - top))
+                        .bg(colour)
+                })
         })
         .collect();
     // Each page shown tints its share of the selection.
@@ -1101,7 +1412,7 @@ pub(super) fn element(
                             .top(px(top))
                             .w(px(right - left))
                             .h(px(bottom - top))
-                            .bg(selection_tint())
+                            .bg(theme.selection())
                     })
                 })
                 .collect()
@@ -1164,12 +1475,12 @@ pub(super) fn element(
         .on_action(cx.listener(|this, _: &PdfZoomIn, _, cx| this.zoom_step(true, cx)))
         .on_action(cx.listener(|this, _: &PdfZoomOut, _, cx| this.zoom_step(false, cx)))
         .on_action(cx.listener(|this, _: &PdfActualSize, _, cx| this.zoom_canvas(Zoom::Scale(1.), None, cx)))
-        // Escape closes a link's preview, else the find bar; with neither showing it goes on.
+        // Escape closes a link's preview or a menu, else the find bar; with none showing it goes on.
         .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
             if event.keystroke.key != "escape" {
                 return;
             }
-            if this.close_preview(cx) {
+            if this.close_preview(cx) | this.close_pdf_menus(cx) {
                 cx.stop_propagation();
             } else if this.pdf_mut().is_some_and(|pdf| pdf.find.open) {
                 this.close_find(window, cx);
@@ -1236,7 +1547,7 @@ pub(super) fn element(
         .flex_1()
         .min_w(px(0.))
         .min_h(px(0.))
-        .bg(palette.menu_hover)
+        .bg(page_ground(theme, palette))
         .child(measure)
         .child(
             gpui_kit::canvas(
@@ -1315,7 +1626,8 @@ fn link_preview(pdf: &PdfPages, canvas: &Canvas, palette: Palette, cx: &mut Cont
                 .w(px(inner))
                 .h(px(band_high))
                 .overflow_hidden()
-                .bg(gpui_kit::white())
+                // The page's own theme: its drawing is one of the canvas's.
+                .bg(rgb(pdf.theme.paper()))
                 .when_some(canvas.preview.clone(), |band, image| {
                     band.child(
                         img(ImageSource::Render(image))

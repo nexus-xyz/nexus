@@ -209,10 +209,13 @@ impl Files {
         let place = self.place.clone();
         let guard = self.lifetime.guard();
         let view = cx.new(|cx| FileView::resume(place, saved, guard, window, cx));
-        Self::subscribe_file(view, window, cx)
+        self.subscribe_file(view, window, cx)
     }
 
-    fn subscribe_file(view: Entity<FileView>, window: &mut Window, cx: &mut Context<Self>) -> OpenFile {
+    /// Hold an open file: hear what it asks of the tool, and share focus reading with it.
+    fn subscribe_file(&self, view: Entity<FileView>, window: &mut Window, cx: &mut Context<Self>) -> OpenFile {
+        let focus = self.pdf_focus.clone();
+        view.update(cx, |view, _| view.share_pdf_focus(focus));
         let events = cx.subscribe_in(&view, window, |this, view, event, window, cx| {
             if !this.is_current() || !view.read(cx).is_current() {
                 return;
@@ -332,7 +335,7 @@ impl Files {
             }
             view
         });
-        let file = Self::subscribe_file(view, window, cx);
+        let file = self.subscribe_file(view, window, cx);
         self.select(Selection::Preview(Preview { file, pin_on_load }), cx);
     }
 

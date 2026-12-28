@@ -176,6 +176,39 @@ def disk_since(before):
     return ", ".join(f"{value - before.get(what, 0):.1f} {what}" for what, value in disk().items())
 
 
+class Waits:
+    """Says what the programs under the host, or under `root`, waited on while the body ran (waits.py). Never a reason to fail. When the
+    body gave up waiting, it looks on until `end` is true, for a minute at most."""
+
+    def __init__(self, what, end=None, root=None):
+        self.what, self.end, self.root, self.program = what, end, root, None
+
+    def __enter__(self):
+        look = ["sudo", "-n", "unshare", "-m", "--propagation", "slave", "python3", os.path.dirname(os.path.abspath(__file__)) + "/waits.py", str(self.root or host_process()), HOME]
+        try:
+            self.program = subprocess.Popen(look, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, cwd="/")
+            first = self.program.stdout.readline().strip()
+            if first != "ready":
+                say(f"note: nothing looks at what {self.what} waits on: {first[:200]}")
+        except OSError as error:
+            say(f"note: nothing looks at what {self.what} waits on: {error}")
+        return self
+
+    def __exit__(self, kind, error, trace):
+        if kind and issubclass(kind, TimeoutError) and self.end:
+            began = uptime()
+            done = wait_for(f"the end of {self.what}", 60, self.end)
+            say(f"{self.what} {'ended' if done else 'did not end'} {uptime() - began:.1f} s after the app gave up")
+        if self.program:
+            try:
+                told = self.program.communicate(timeout=30)[0]
+            except (OSError, subprocess.TimeoutExpired):
+                self.program.kill()
+                told = "it did not end"
+            for line in told.splitlines():
+                say(f"{self.what}:", line[:400])
+
+
 class Pushes(threading.Thread):
     """`git push` of a new branch, one after the other, from a plain shell of the machine."""
 
@@ -322,7 +355,11 @@ def app_calls(thread, project):
         ("wb_connection", {"threadId": thread}, ""),
     ]:
         try:
-            answer = json.dumps(call(name, args))
+            if name == "wb_overview":
+                with Waits("the overview", lambda: call(name, args)):
+                    answer = json.dumps(call(name, args))
+            else:
+                answer = json.dumps(call(name, args))
             check(wanted in answer, f"the app's {name}" + ("" if wanted in answer else f" has no {wanted}: {answer[:200]}"))
         except (OSError, Refused) as error:
             check(False, f"the app's {name}: {error}")
@@ -377,7 +414,8 @@ def main():
     process = host_process()
     name = "agent-new"
     if WHICH == "new":
-        project, thread = begin()
+        with Waits("the start", lambda: steps("agent-new")):
+            project, thread = begin()
     else:
         with open(STATE) as file:
             project, thread = (state := json.load(file))["project"], state["thread"]

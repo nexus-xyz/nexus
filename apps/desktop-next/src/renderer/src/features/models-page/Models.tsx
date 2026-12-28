@@ -3,16 +3,21 @@ import { type ReactNode, useState } from 'react'
 import { older } from '@/lib/older'
 import { matches } from '@shared/view-models'
 import { Loaded, PageSearch, Section, Table } from '@/features/settings'
+import { navigate, useNavigation } from '@/models/navigation'
 import { call } from '@/services/platform'
 import type { Model } from '@shared/rest/policy'
 import { Badge, Button, Select } from '@/ui'
-import { price, tokens } from './format'
+import { price, tokens, maker } from './format'
+import { ModelUse } from './ModelUse'
 
 export function Models() {
   const models = useQuery({ queryKey: ['models'], queryFn: () => call('policy.models') })
   const [query, setQuery] = useState('')
-  const [maker, setMaker] = useState('all')
+  const [picked, setPicked] = useState('all')
   const [everything, setEverything] = useState(false)
+  const row = useNavigation((s) => (s.route.name === 'settings' ? (s.route.params as { row?: string }).row : undefined))
+  const opened = models.data?.find((m) => m.id === row)
+  if (opened) return <ModelUse model={opened} />
   return (
     <>
       <Loaded query={models} what="the catalog">
@@ -22,10 +27,10 @@ export function Models() {
               label="Search models"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              trailing={<Select label="Provider" value={maker} onValueChange={setMaker} options={[{ value: 'all', label: 'All providers' }, ...[...new Set(all.map((m) => m.provider))].map((p) => ({ value: p, label: p }))]} />}
+              trailing={<Select label="Provider" value={picked} onValueChange={setPicked} options={[{ value: 'all', label: 'All providers' }, ...[...new Set(all.map((m) => m.provider))].map((p) => ({ value: p, label: maker(p) }))]} />}
             />
             {(() => {
-              const found = all.filter((m) => (maker === 'all' || m.provider === maker) && matches(query, [m.name, m.id, m.provider]))
+              const found = all.filter((m) => (picked === 'all' || m.provider === picked) && matches(query, [m.name, m.id, m.provider]))
               const later = found.filter((m) => m.comingSoon)
               const services = found.filter((m) => !m.comingSoon && m.service)
               const now = found.filter((m) => !m.comingSoon && !m.service)
@@ -70,7 +75,9 @@ function ModelTable({ label, hint, rows, empty = '', children }: { label: string
             cell: (m) => (
               <>
                 <div className="flex items-center gap-2">
-                  <span className="truncate" title={m.name}>{m.name}</span>
+                  <button type="button" className="truncate text-left underline-offset-2 hover:underline" title={m.name} onClick={() => navigate('settings', { section: 'models', row: m.id })}>
+                    {m.name}
+                  </button>
                   {!m.comingSoon && !m.allowed && <Badge tone="warning">Blocked by policy</Badge>}
                 </div>
                 <div className="selectable truncate text-xs text-faint">{m.id}</div>

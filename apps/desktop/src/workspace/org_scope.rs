@@ -271,6 +271,7 @@ impl Workspace {
         self.org_scope.leave_links();
         // No organization's picks until the next one is entered: a pick made meanwhile is not saved under this one.
         crate::pages::subscriptions::leave_org();
+        nexus_desktop_core::agent_cards::clear_connector_catalog();
         self.settings.clear_account();
         self.onboarding.forget_plans();
         self.chat_sessions.edit(cx, |sessions| *sessions = Default::default());

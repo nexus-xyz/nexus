@@ -81,6 +81,9 @@ pub struct Layout {
     /// The canvas: at least as wide as asked, so narrow pages centre in the view.
     pub width: f32,
     pub height: f32,
+    /// What lies over the top of the view (the reader's toolbar), in logical pixels: the pages start below it at the
+    /// top of the canvas, and the reading line sits `GAP` below it.
+    pub inset: f32,
 }
 
 impl Layout {
@@ -141,7 +144,25 @@ impl Layout {
             rows: placed_rows,
             width,
             height: top,
+            inset: 0.,
         }
+    }
+
+    /// The same layout under a strip `inset` tall over the top of the view: every page moves down by it, so the first
+    /// page shows whole below the strip at the top, and every spot shown lands below it.
+    pub fn below(mut self, inset: f32) -> Self {
+        let shift = inset - self.inset;
+        for page in &mut self.pages {
+            page[1] += shift;
+            page[3] += shift;
+        }
+        for row in &mut self.rows {
+            row.1 += shift;
+            row.2 += shift;
+        }
+        self.height += shift;
+        self.inset = inset;
+        self
     }
 
     /// The pages whose rows meet the band from `top` to `bottom`.
@@ -195,19 +216,19 @@ impl Layout {
     }
 
     /// The spot a view of `view` size scrolled to `scroll` shows: the reading line, on the page under it (the next one
-    /// down when it falls in a gap). In a spread the side is the page the view shows most (`current`, from 0, when two
-    /// show as much), else the one nearer the view's middle.
+    /// down when it falls in a gap). In a spread the side is the page the view shows most below the inset (`current`,
+    /// from 0, when two show as much), else the one nearer the view's middle.
     pub fn spot(&self, scroll: (f32, f32), view: (f32, f32), current: usize) -> Spot {
         if self.pages.is_empty() {
             return Spot::top(1);
         }
-        let line = scroll.1 + GAP;
+        let line = scroll.1 + self.inset + GAP;
         let row = self
             .rows
             .partition_point(|&(_, _, bottom)| bottom <= line)
             .min(self.rows.len() - 1);
         let row = self.rows[row].0..self.rows.get(row + 1).map_or(self.pages.len(), |next| next.0);
-        let shown = self.most_visible(scroll.1, scroll.1 + view.1, current);
+        let shown = self.most_visible(scroll.1 + self.inset, scroll.1 + view.1, current);
         let middle = scroll.0 + view.0 / 2.;
         let page = if row.contains(&shown) {
             shown
@@ -227,8 +248,8 @@ impl Layout {
     }
 
     /// The scroll offset that shows `spot` in a view of `view` size scrolled to `scroll`: its line at the reading line,
-    /// and across, its page in view (a book zoomed past its spread's width shows the side the spot is on). Across stays
-    /// where it is when the page already shows whole or fills the view.
+    /// below the inset, and across, its page in view (a book zoomed past its spread's width shows the side the spot is
+    /// on). Across stays where it is when the page already shows whole or fills the view.
     pub fn scroll_for(&self, spot: Spot, scroll: (f32, f32), view: (f32, f32)) -> (f32, f32) {
         if self.pages.is_empty() {
             return (0., 0.);
@@ -245,7 +266,7 @@ impl Layout {
         };
         (
             x.clamp(0., (self.width - view.0).max(0.)),
-            (top + spot.down * (bottom - top) - GAP).max(0.),
+            (top + spot.down * (bottom - top) - GAP - self.inset).max(0.),
         )
     }
 }
@@ -444,6 +465,61 @@ mod tests {
         // In a gap between pages the line belongs to the page below, at its top.
         let gap = (0., column.pages[6][1] - GAP / 2. - GAP);
         assert_eq!(column.spot(gap, view, 6), Spot::top(7));
+    }
+
+    #[test]
+    fn under_a_toolbar_the_first_page_starts_below_it_and_every_spot_lands_below_it() {
+        let sizes = [LETTER; 20];
+        let view = (700., 900.);
+        let inset = 36.;
+        for book in [false, true] {
+            let plain = Layout::new(&sizes, 1., book, view.0);
+            let under = Layout::new(&sizes, 1., book, view.0).below(inset);
+            assert_eq!(
+                under.pages[0][1],
+                inset + GAP,
+                "page 1 whole below the strip at the top"
+            );
+            assert_eq!(under.height, plain.height + inset);
+            assert_eq!(
+                under.spot((0., 0.), view, 0),
+                Spot::top(1),
+                "scrolled to the top: page 1's top"
+            );
+            assert_eq!(under.scroll_for(Spot::top(1), (0., 0.), view).1, 0.);
+            // A spot a third of the way down page 12 lands GAP below the strip, and reads back the same.
+            let spot = Spot {
+                page: 12,
+                down: 1. / 3.,
+            };
+            let scroll = under.scroll_for(spot, (0., 0.), view);
+            let (page, _, y) = under.locate(under.pages[11][0] + 1., scroll.1 + inset + GAP);
+            assert_eq!(page, 11);
+            assert!((y - 792. / 3.).abs() < 1., "{y}");
+            let again = under.spot(scroll, view, 11);
+            assert_eq!(again.page, 12);
+            assert!((again.down - spot.down).abs() < 1e-4, "{again:?}");
+            // The same spot sits at the same line of the view as without the strip, moved down by it.
+            assert_eq!(scroll.1, plain.scroll_for(spot, (0., 0.), view).1);
+        }
+        // Moved under a strip twice, it moves once.
+        let twice = Layout::new(&sizes, 1., false, view.0).below(inset).below(inset);
+        assert_eq!(twice.pages[0][1], inset + GAP);
+    }
+
+    #[test]
+    fn fit_page_below_a_toolbar_fits_the_page_in_the_room_under_it() {
+        let view = (2000., 844.);
+        let inset = 36.;
+        let scale = Zoom::FitPage.scale(&[LETTER], false, (view.0, view.1 - inset));
+        let under = Layout::new(&[LETTER], scale, false, view.0).below(inset);
+        let [_, top, _, bottom] = under.pages[0];
+        assert!(
+            top >= inset && bottom <= view.1 - GAP + 0.01,
+            "{top}..{bottom} in a {} view",
+            view.1
+        );
+        assert_eq!(scale, 1.);
     }
 
     #[test]

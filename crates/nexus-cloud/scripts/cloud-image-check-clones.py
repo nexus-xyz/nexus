@@ -29,7 +29,7 @@ import sys
 import time
 
 import session
-from session import FOLDER, GRACE, HOME, HOST, RELEASE, SECONDS, App, Change, begin, call, check, disk, disk_since, ends, failed, home, say, steps, uptime, wait_for
+from session import FOLDER, GRACE, HOME, HOST, RELEASE, SECONDS, App, Change, Waits, begin, call, check, disk, disk_since, ends, failed, home, say, steps, uptime, wait_for
 
 # Public ones, the primary first. The fifth waits for a free place.
 REPOS = ["nexus-xyz/nexus", "rust-lang/cargo", "vitejs/vite", "astral-sh/uv", "withastro/astro"]
@@ -117,16 +117,19 @@ def round_(name, repos, script=SCRIPT, all_steps=False):
 
 def first_answer(ready):
     """Starts an agent and waits for its first step. A start that the app would not wait for fails, and is timed on."""
-    began, asked, thread, busy = uptime(), time.time(), None, disk()
-    try:
-        thread = begin()[1]
-        say(f"the session was made in {uptime() - began:.1f} s")
-    except TimeoutError:
-        check(False, "the session was made before the app gave up")
-    say("the disk meanwhile:", disk_since(busy))
-    good = check(wait_for("the agent's first step", 120, lambda: steps("agent-new")), "the agent works")
+    thread = None
+    with Waits("the start"):
+        began, asked, busy = uptime(), time.time(), disk()
+        try:
+            thread = begin()[1]
+            say(f"the session was made in {uptime() - began:.1f} s")
+        except TimeoutError:
+            check(False, "the session was made before the app gave up")
+        good = check(wait_for("the agent's first step", 120, lambda: steps("agent-new")), "the agent works")
+        first = uptime()
+        say("the disk until then:", disk_since(busy))
     if good:
-        say(f"the agent's first step came {uptime() - began:.1f} s after the session was asked for, {uptime() - ready:.1f} s after the setup")
+        say(f"the agent's first step came {first - began:.1f} s after the session was asked for, {first - ready:.1f} s after the setup")
     # What the wait was spent on: what the host logged meanwhile, and when the agent called the model. Long numbers and
     # addresses are cut out.
     meanwhile = []
@@ -177,6 +180,11 @@ def place():
     # Before the memory is emptied: that waits until the disk has written everything, and the busy time is over then.
     busy = disk()
     say(f"claude from the home folder ({on(claude)}), as the machine came, says its version in {timed(claude, '--version')}")
+    say("the disk meanwhile:", disk_since(busy))
+    # That start read a part of it. This is the first read of the rest: from the disk, or from elsewhere?
+    busy = disk()
+    with Waits("the first read of all of it", root=os.getpid()):
+        read("claude in the home folder, as the machine came,", claude)
     say("the disk meanwhile:", disk_since(busy))
     for when in ("as the machine starts", "once the home folder changed"):
         say(f"{when}:", "nothing is in memory" if forget() else "what is in memory could not be dropped")

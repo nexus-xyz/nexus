@@ -1,32 +1,45 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { call } from '@/services/platform'
 import type { LibraryRow, Preview } from '@shared/rest/library'
+import { drawsItself } from './items'
 import { drawInTurn } from './picture'
+import { selfPicture } from './selfPicture'
 
 // The pictures on the cards. Only for the cards in view, a few at a time, and none for a card that a fast scroll passes.
 
-const AT_ONCE = 4
 const REST = 120
-let busy = 0
-const line: (() => void)[] = []
 
 /** Waits until the card has stood still for a moment, and then for its turn. */
-export async function inTurn<T>(signal: AbortSignal, work: () => Promise<T>, rest = REST): Promise<T> {
-  await new Promise<void>((go, stop) => {
-    const timer = setTimeout(go, rest)
-    signal.addEventListener('abort', () => (clearTimeout(timer), stop(signal.reason as Error)), { once: true })
-  })
-  if (busy >= AT_ONCE) await new Promise<void>((go) => line.push(go))
-  else busy++
-  try {
-    signal.throwIfAborted()
-    return await work()
-  } finally {
-    // Its place goes to the next one, or is free.
-    const next = line.shift()
-    if (next) next()
-    else busy--
+function lineOf(atOnce: number) {
+  let busy = 0
+  const line: (() => void)[] = []
+  return async function inTurn<T>(signal: AbortSignal, work: () => Promise<T>, rest = REST): Promise<T> {
+    await new Promise<void>((go, stop) => {
+      const timer = setTimeout(go, rest)
+      signal.addEventListener('abort', () => (clearTimeout(timer), stop(signal.reason as Error)), { once: true })
+    })
+    if (busy >= atOnce) await new Promise<void>((go) => line.push(go))
+    else busy++
+    try {
+      signal.throwIfAborted()
+      return await work()
+    } finally {
+      // Its place goes to the next one, or is free.
+      const next = line.shift()
+      if (next) next()
+      else busy--
+    }
   }
+}
+export const inTurn = lineOf(4)
+/** For pages that draw themselves: each one runs, in a process of its own. */
+const inPagesTurn = lineOf(2)
+
+async function previewOf(row: LibraryRow, signal: AbortSignal): Promise<Preview | null> {
+  const preview = await inTurn(signal, () => call('library.preview', { page: row.pageId, version: row.version, format: row.format, outside: row.outside && !row.mine }))
+  if (preview || !drawsItself(row)) return preview
+  const src = await inPagesTurn(signal, () => selfPicture(row, signal), 0)
+  return src ? { kind: 'picture', src } : null
 }
 
 const KEPT = { staleTime: Infinity, gcTime: 5 * 60_000, refetchOnReconnect: false } as const
@@ -61,7 +74,8 @@ export function usePicture(row: LibraryRow, { size, sharp, dark }: Paper): Pictu
     queryKey: ['artifact-preview', page, row.version],
     enabled: !!page,
     placeholderData: stays,
-    queryFn: ({ signal }) => inTurn(signal, () => call('library.preview', { page, version: row.version, format: row.format, outside: row.outside && !row.mine })),
+    queryFn: ({ signal }) => previewOf(row, signal),
+    gcTime: 30 * 60_000,
   })
   const drawn = useQuery<Picture>({
     ...KEPT,

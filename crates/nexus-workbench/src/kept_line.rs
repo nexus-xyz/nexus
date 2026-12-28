@@ -95,6 +95,8 @@ fn waiting_turn(kept: &Kept, id: String, say: Say) -> Turn {
     Turn {
         id,
         phase: TurnPhase::Waiting,
+        // A person's message: it can read the saved transcript, as `begin_turn_if` gives it.
+        seed_prompt: true,
         started: Instant::now(),
         stopping: false,
         stopped_by_person: false,
