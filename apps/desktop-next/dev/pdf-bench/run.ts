@@ -3,8 +3,8 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { build } from 'esbuild'
-import type { Job } from './bench'
+import { bundleBench } from './bundle'
+import type { Job } from './job'
 
 const [, , input, output] = process.argv
 if (!input) throw new Error('Usage: npm run pdf:bench <jobs.json> [out.jsonl]')
@@ -17,7 +17,10 @@ function add(job: Job, file?: string) {
     console.log('skip', job.kind, job.label ?? job.path, 'missing file')
     return
   }
-  jobs.push({ ...job, path: file ? resolve(file) : '' })
+  const path = file ? resolve(file) : ''
+  if (job.kind === 'book' && job.reopen) {
+    jobs.push({ ...job, path, pass: 'cold' }, { ...job, path, pass: 'warm' })
+  } else jobs.push({ ...job, path })
 }
 
 for (const job of JSON.parse(readFileSync(input, 'utf8')) as Job[]) {
@@ -43,15 +46,7 @@ const dir = mkdtempSync(join(tmpdir(), 'pdf-bench-'))
 const bundle = join(dir, 'bench.js')
 const list = join(dir, 'jobs.json')
 const out = output ? resolve(output) : join(dir, 'out.jsonl')
-await build({
-  entryPoints: ['dev/pdf-bench/bench.ts'],
-  tsconfig: 'tsconfig.web.json',
-  outfile: bundle,
-  bundle: true,
-  format: 'esm',
-  platform: 'browser',
-  target: 'es2022',
-})
+await bundleBench(dir)
 writeFileSync(list, JSON.stringify(jobs))
 console.log('Results', out)
 const child = spawnSync('node_modules/.bin/electron', ['dev/pdf-bench/main.cjs', list, out], {

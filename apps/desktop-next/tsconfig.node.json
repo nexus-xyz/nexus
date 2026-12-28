@@ -21,6 +21,7 @@
       ]
     }
   },
+  "exclude": ["dev/pdf-bench/bench.ts", "dev/pdf-bench/book.ts"],
   "include": [
     "*.config.ts",
     "vite.renderer.ts",

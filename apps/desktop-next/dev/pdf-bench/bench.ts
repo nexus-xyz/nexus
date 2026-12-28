@@ -1,3 +1,4 @@
+import type { Job } from './job'
 // Each renderer runs one job. The main process supplies the PDF and collects metrics.
 import * as pdfjs from 'pdfjs-dist'
 import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist'
@@ -11,26 +12,6 @@ import { paint } from '../../src/renderer/src/features/pdf/read/theme'
 ;(globalThis as { pdfjsLib?: unknown }).pdfjsLib = pdfjs
 const P = new URL('pdfjs/', location.href).href
 pdfjs.GlobalWorkerOptions.workerSrc = `${P}build/pdf.worker.min.mjs`
-export interface Job {
-  kind: 'baseline' | 'micro' | 'transport' | 'open' | 'render' | 'compute' | 'parallel' | 'text' | 'quick' | 'viewer'
-  timeout?: number
-  path: string
-  label?: string
-  runs?: number
-  step?: number
-  zoomStep?: number
-  theme?: 'light' | 'dark'
-  marks?: boolean
-  disableLayers?: boolean
-  disableFontFace?: boolean
-  hwa?: boolean
-  rw?: boolean
-  text?: boolean
-  viewW?: number
-  buffer?: number
-  snapshot?: boolean
-  footprint?: boolean
-}
 const job = JSON.parse(new URLSearchParams(location.search).get('job')!) as Job
 if (job.rw) pdfjs.GlobalWorkerOptions.rendererSrc = `${P}build/pdf.renderer.min.mjs`
 
@@ -106,6 +87,10 @@ async function readText(pdf: PDFDocumentProxy, n: number) {
 }
 
 const jobs: Record<Job['kind'], () => Promise<object>> = {
+  async book() {
+    return (await import('./book')).runBook(job, metrics)
+  },
+
   async baseline() {
     await sleep(1500)
     return { metrics: await metrics(), footprint: job.footprint ? await (await fetch('footprint')).json() : undefined }
