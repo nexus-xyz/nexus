@@ -7,7 +7,7 @@ import { notify } from '@/models/notices'
 import { call } from '@/services/platform'
 import { Badge, Button, IconButton, Menu, MenuContent, MenuItem, MenuTrigger, Select } from '@/ui'
 import type { AgentRun, AgentRuns } from '@shared/rest/analytics'
-import { count, tokens, usd, when } from './format'
+import { count, estimateOf, tokens, usd, when } from './format'
 import { payer, resumeCommand, runAgent } from './runWords'
 import { daysOf, RangeSelect, useView } from './usageDays'
 import { Export } from './UsageExport'
@@ -30,7 +30,7 @@ function used(r: AgentRun): string {
   const calls = r.calls === null ? '' : `${count(r.calls)} ${r.calls === 1 ? 'call' : 'calls'}`
   if (r.via === 'nexus') return [calls, r.costUsd !== null && r.calls ? usd(r.costUsd) : ''].filter(Boolean).join(' · ') || '–'
   if (r.calls === null) return 'Not reported'
-  return [calls, r.inputTokens !== null && `${tokens(r.inputTokens)} in`, r.outputTokens !== null && `${tokens(r.outputTokens)} out`, r.estimateUsd !== null && `about ${usd(r.estimateUsd)} on plan`].filter(Boolean).join(' · ')
+  return [calls, r.inputTokens !== null && `${tokens(r.inputTokens)} in`, r.outputTokens !== null && `${tokens(r.outputTokens)} out`, r.estimateUsd !== null && `about ${estimateOf(r.estimateUsd)} on plan`].filter(Boolean).join(' · ')
 }
 
 function footOf(t: AgentRuns['totals']): string | undefined {
@@ -38,7 +38,7 @@ function footOf(t: AgentRuns['totals']): string | undefined {
   const silent = t.planSessions - t.planReported
   return [
     t.calls > 0 && `${count(t.calls)} calls through Nexus${t.costUsd === null ? '' : `, ${usd(t.costUsd)} from the budget`}.`,
-    t.planSessions > 0 && `${count(t.planSessions)} on people's own plans${t.planEstimateUsd === null ? '' : `, about ${usd(t.planEstimateUsd)}, not charged`}.`,
+    t.planSessions > 0 && `${count(t.planSessions)} on people's own plans${t.planEstimateUsd === null ? '' : `, about ${estimateOf(t.planEstimateUsd)}, not charged`}.`,
     silent > 0 && `${count(silent)} did not report.`,
   ]
     .filter(Boolean)

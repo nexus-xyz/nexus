@@ -6,7 +6,7 @@ import { agentName } from '@/lib/format'
 import { call } from '@/services/platform'
 import { AgentMark, Button, EmptyState } from '@/ui'
 import type { ActiveDay, ArtifactUsage, PullRequestFigures, PullRequests, SessionCounts, UsageDay } from '@shared/rest/analytics'
-import { count, day, usd } from './format'
+import { count, day, estimateOf, usd } from './format'
 import { Bars, daysOf, everyDay, type Fact, Facts, RangeSelect, useView } from './usageDays'
 import { Export } from './UsageExport'
 import { hours, percent, spell } from './usageWords'
@@ -94,7 +94,7 @@ export function UsageAgents() {
                   { head: 'Agent', grow: true, cell: (g) => <Agent of={g.key} /> },
                   { head: 'Calls', end: true, cell: (g) => count(g.calls) },
                   { head: 'Tokens in / out', end: true, wide: true, cell: (g) => `${known(g.inputTokens, count)} / ${known(g.outputTokens, count)}` },
-                  { head: 'Estimated cost', end: true, cell: (g) => known(g.estimateUsd, usd) },
+                  { head: 'Estimated cost', end: true, cell: (g) => known(g.estimateUsd, estimateOf) },
                 ]}
               />
             </Section>

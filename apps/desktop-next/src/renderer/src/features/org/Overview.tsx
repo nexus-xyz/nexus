@@ -10,7 +10,7 @@ import { useView } from './usageDays'
 import { call } from '@/services/platform'
 import { AgentMark, Badge, Button, Icon } from '@/ui'
 import type { AgentRun } from '@shared/rest/overview'
-import { count, resetDay, usd } from './format'
+import { count, estimateOf, resetDay, usd } from './format'
 import { hourCalls, newest, rate, routesOf, took, versusYesterday, working } from './overviewNumbers'
 
 /** How often the figures are read again. */
@@ -192,7 +192,7 @@ function Runs({ all }: { all: boolean }) {
 }
 
 function SessionCost({ run }: { run: AgentRun }) {
-  if (run.estimate !== undefined) return <span>~{usd(run.estimate)} on plan</span>
+  if (run.estimate !== undefined) return <span>~{estimateOf(run.estimate)} on plan</span>
   const cost = run.billed === undefined ? undefined : usd(run.billed)
   if (!run.gateway) return cost ?? '–'
   return (
