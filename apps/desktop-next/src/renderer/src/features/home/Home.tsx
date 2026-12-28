@@ -2,7 +2,7 @@ import { Cloud } from 'lucide-react'
 import { Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { useCopy, usePlaceChoice, localStart } from '@/models/copies'
-import { type Picked, sentWith, useCloudChoices } from '@/features/no-project'
+import { sentWith, useCloudChoices } from '@/features/no-project'
 import { ArtBehind, BackgroundButton } from '@/features/backgrounds'
 import { Chip, Composer, filesOf, OpensDown, OWN_NO_FILES, sendBox, useFiles } from '@/features/composer'
 import { ProjectChips } from '@/features/ide'
@@ -42,7 +42,7 @@ import { OWN } from '@/models/ownAgents'
 import { NO_BRANCH, NO_FILES, SEE_FILES } from './words'
 import { startWords, useRefused } from '@/models/sessions/starting'
 
-const CloudChoiceChips = part(() => import('@/features/no-project').then((m) => m.CloudChoiceChips))
+const ModelChip = part(() => import('@/features/no-project').then((m) => m.ModelChip))
 const MissingCopy = part(() => import('./MissingCopy').then((m) => m.MissingCopy))
 const WorktreeOffer = part(() => import('./ChooseCopy').then((m) => m.WorktreeOffer))
 const ChooseCopy = part(() => import('./ChooseCopy').then((m) => m.ChooseCopy))
@@ -216,8 +216,7 @@ export function Home({ project: asked }: { project?: string }) {
   const { personal } = useAccess()
   const why = askCopy ? 'Choose a folder for this project.' : dead ? broken : cut ? (notYet ? "You can't start cloud sessions here yet." : "Nexus's cloud can't be reached.") : nowhere ? 'Sign in to start a session with no project.' : waits ? 'Your message goes as soon as your projects have loaded.' : unsure ? 'Your projects are still loading.' : start.error ? 'Finish the step under the message box to send.' : cannot
   const offeredThere = useCloudChoices()
-  const [pickedThere, setPickedThere] = useState<Picked>({})
-  const cloud = { choices: { picked: pickedThere, offered: offeredThere, onPick: (change: Picked) => setPickedThere((was) => ({ ...was, ...change })) } }
+  const [modelThere, pickModelThere] = useState<string>()
 
   const pick = (id: string) => {
     // "No project" on this computer needs its folder before the agent's choices can be read.
@@ -269,8 +268,7 @@ export function Home({ project: asked }: { project?: string }) {
     const common = { words, section }
     const text = words || SEE_FILES
     if (inCloud) {
-      const { picked, offered } = cloud.choices
-      const sent = begin({ text, server: 'cloud', cloud: true, chat: true }, { way: 'cloud', model: picked.model, more: sentWith(picked, offered), ...common }, { box: 'home' })
+      const sent = begin({ text, server: 'cloud', cloud: true, chat: true }, { way: 'cloud', model: modelThere, more: sentWith(offeredThere), ...common }, { box: 'home' })
       forgetChoices()
       return sent
     }
@@ -344,7 +342,7 @@ export function Home({ project: asked }: { project?: string }) {
               <SectionChip section={section} onPick={(section) => usePicked.setState({ section })} />
             </>
           }>
-            {inCloud ? !cut && <Suspense><CloudChoiceChips {...cloud.choices} /></Suspense> : !cut && (project ?? awaited) && !(start.error && !start.data) && <><AgentChip start={start.data} onChoose={choose} project={(askCopy && !missing ? folders[0] : project ?? awaited)!} pay={pay} named={chosen.account?.id} own={own} />{paying && !own && <Gauge {...paying} />}</>}{unnamed && !cut && <LooksUp />}
+            {inCloud ? !cut && <Suspense><ModelChip value={modelThere} onPick={pickModelThere} /></Suspense> : !cut && (project ?? awaited) && !(start.error && !start.data) && <><AgentChip start={start.data} onChoose={choose} project={(askCopy && !missing ? folders[0] : project ?? awaited)!} pay={pay} named={chosen.account?.id} own={own} />{paying && !own && <Gauge {...paying} />}</>}{unnamed && !cut && <LooksUp />}
           </Composer>
           </OpensDown>
           {missing && <Suspense><MissingCopy key={key} project={key} cloud={() => choosePlace({ where: { kind: 'cloud' } })} /></Suspense>}

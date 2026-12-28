@@ -4,7 +4,7 @@ import { Chip } from '@/features/composer'
 import { lookAtAgents } from '@/models/agents'
 import { loadPart, part } from '@/models/registry'
 import { agentName, modelName, planOf } from '@/lib/format'
-import { AgentMark, Icon, Popover, PopoverContent, PopoverTrigger, Tooltip } from '@/ui'
+import { AgentMark, Icon, markOfModel, Popover, PopoverContent, PopoverTrigger, Tooltip } from '@/ui'
 import { setOpen as setActiveOpen, usePicker } from './active'
 import { effortWord } from './efforts'
 import { after, walked } from './modes'
@@ -59,7 +59,7 @@ export function ModelPicker(props: PickerProps) {
       <Popover open={open} onOpenChange={setOpen}>
         <Tooltip label={pays}>
           <PopoverTrigger asChild>
-            <Chip onPointerEnter={() => void loadPart(Panel)} className="text-foreground!" aria-label={`Model: ${[known, level].filter(Boolean).join(' ')}${fast ? ', fast mode' : ''}`} mark={<AgentMark of={agent} size={15} />} after={fast && <Icon icon={Zap} size={13} className="text-icon" />}>
+            <Chip onPointerEnter={() => void loadPart(Panel)} className="text-foreground!" aria-label={`Model: ${[known, level].filter(Boolean).join(' ')}${fast ? ', fast mode' : ''}`} mark={<AgentMark of={markOfModel(model, agent)} size={15} />} after={fast && <Icon icon={Zap} size={13} className="text-icon" />}>
               {known}
               {level && ' '}
               {level && <span className="ml-0.5 text-muted-foreground">{level}</span>}

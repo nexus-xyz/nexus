@@ -6,13 +6,13 @@ const noProject = async (page: Page) => {
   await page.getByRole('heading', { name: 'What should we build?' }).waitFor()
   const project = page.getByRole('main').getByRole('button', { name: /^(website|api|docs|No project)$/ })
   await project.click()
-  await page.getByRole('option', { name: 'No project' }).or(page.getByRole('menuitem', { name: 'No project' })).or(page.getByRole('button', { name: 'No project' }).last()).first().click()
+  await page.getByRole('option', { name: 'No project' }).click()
 }
 const inCloud = async (page: Page) => {
   await noProject(page)
   await page.getByRole('button', { name: 'Local', exact: true }).click()
   await page.getByRole('menuitemcheckbox', { name: 'Cloud' }).click()
-  await page.getByRole('button', { name: /^Team: / }).waitFor()
+  await page.getByRole('button', { name: 'Auto', exact: true }).waitFor()
 }
 
 export default {
@@ -104,13 +104,13 @@ export default {
     },
   },
   'no-project-new': {
-    world: 'conversation',
+    world: 'all-makers',
     size: [900, 800],
     run: async (page) => {
       await inCloud(page)
-      await page.getByRole('button', { name: 'Web search' }).click()
-      await page.getByRole('button', { name: /^Team: / }).click()
-      await page.getByRole('menuitemcheckbox', { name: /Platform/ }).click()
+      assert.equal(await page.getByRole('main').getByRole('button', { name: /web search|^Team: /i }).count(), 0)
+      await page.getByRole('button', { name: 'Auto', exact: true }).click()
+      await page.getByRole('menuitemcheckbox', { name: 'Kimi K3.1 Pro' }).scrollIntoViewIfNeeded()
     },
   },
   // In the cloud the server stores it under its own kind. On this computer: dev/core-check.ts, on the real engine.
