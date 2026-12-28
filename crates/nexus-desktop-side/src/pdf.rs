@@ -30,6 +30,9 @@ use nexus_workbench::output_files::pdf_scale;
 
 use super::pdf_theme::Theme;
 
+#[path = "pdf_accents.rs"]
+mod accents;
+
 /// Pages drawn side by side (one, or a book's two-page spread): each page's image, their size together in logical
 /// pixels, the document's page count, their text, each glyph with its box, and their links. Boxes are from the top
 /// left of the pages together, so a selection can run from the left page onto the right one.
@@ -101,23 +104,28 @@ pub fn draw_pages(
     theme: Theme,
 ) -> Result<Drawn, String> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        draw_inner(bytes, first, count, width, ratio, theme)
+        let pdf = parse(bytes)?;
+        draw_with(&pdf, &RenderCache::new(), first, count, width, ratio, theme)
     }))
     .unwrap_or_else(|_| Err("It could not be read.".into()))
 }
 
-fn draw_inner(
-    bytes: Arc<Vec<u8>>,
+pub(crate) fn parse(bytes: Arc<Vec<u8>>) -> Result<Pdf, String> {
+    Pdf::new(bytes).map_err(|error| match error {
+        hayro::hayro_syntax::LoadPdfError::Decryption(_) => "It is encrypted.".to_string(),
+        hayro::hayro_syntax::LoadPdfError::Invalid => "It is not a valid PDF.".to_string(),
+    })
+}
+
+pub(crate) fn draw_with<'a>(
+    pdf: &'a Pdf,
+    cache: &RenderCache<'a>,
     first: usize,
     count: usize,
     width: f32,
     ratio: f32,
     theme: Theme,
 ) -> Result<Drawn, String> {
-    let pdf = Pdf::new(bytes).map_err(|error| match error {
-        hayro::hayro_syntax::LoadPdfError::Decryption(_) => "It is encrypted.".to_string(),
-        hayro::hayro_syntax::LoadPdfError::Invalid => "It is not a valid PDF.".to_string(),
-    })?;
     let pages = pdf.pages();
     let total = pages.len();
     if first == 0 || first > total {
@@ -132,10 +140,9 @@ fn draw_inner(
         let (base_width, base_height) = sheet.render_dimensions();
         let scale = pdf_scale(base_width, base_height, share, ratio);
         let pixels = scale * ratio;
-        let cache = RenderCache::new();
         let pixmap = hayro::render(
             sheet,
-            &cache,
+            cache,
             &InterpreterSettings::default(),
             &RenderSettings::default(),
             &PixmapSettings {
@@ -364,6 +371,7 @@ pub(super) fn content_of(sheet: &Page<'_>, start: Affine) -> (String, Vec<PageGl
     );
     let mut text = TextRuns::default();
     interpret_page(sheet, &mut context, &mut text);
+    accents::compose(&mut text.glyphs);
     let joined = text.runs.join(" ").split_whitespace().collect::<Vec<_>>().join(" ");
     (joined, text.glyphs, text.ink)
 }
@@ -505,9 +513,16 @@ impl<'a> Device<'a> for TextRuns {
         }
         if !matches!(mode, DrawMode::Invisible) {
             for (text, (rect, em)) in texts.into_iter().zip(boxes(run, props.transform)) {
-                if let Some(text) = text {
-                    self.glyphs.push(PageGlyph { text, rect, em });
+                let Some(text) = text else { continue };
+                if text.trim().is_empty()
+                    && self
+                        .glyphs
+                        .last()
+                        .is_some_and(|last| crate::pdf_words::swallowed(last, rect))
+                {
+                    continue;
                 }
+                self.glyphs.push(PageGlyph { text, rect, em });
             }
         }
         self.runs.push(text);
@@ -1164,5 +1179,28 @@ pub(crate) mod tests {
             draw(Arc::new(pdf(1)), 2, 300., 1.).err().as_deref(),
             Some("It has no page 2.")
         );
+    }
+
+    mod overprinted_spaces {
+        use super::{pdf_pages, read_pages};
+        use crate::pdf_find::PageIndex;
+        use crate::reader::text_between;
+
+        #[test]
+        fn a_space_written_over_a_ligatures_tail_reads_as_no_space() {
+            let prefix = "BT /F1 10 Tf 100 700 Td (research fi) Tj ET";
+            let end = read_pages(pdf_pages(&[prefix]))[0].0.last().unwrap().rect[2];
+            let page = |space: f32, next: f32| {
+                format!(
+                    "{prefix} BT /F1 10 Tf {space} 700 Td ( ) Tj ET BT /F1 10 Tf {next} 700 Td (ndings are false) Tj ET"
+                )
+            };
+            let pages = read_pages(pdf_pages(&[&page(end - 2., end), &page(end, end + 2.78)]));
+            let glyphs = &pages[0].0;
+            assert_eq!(glyphs.iter().filter(|g| g.text.trim().is_empty()).count(), 3);
+            assert_eq!(PageIndex::of(glyphs).folded(), "research findings are false");
+            assert_eq!(text_between(glyphs, 0, glyphs.len() - 1), "research findings are false");
+            assert_eq!(PageIndex::of(&pages[1].0).folded(), "research fi ndings are false");
+        }
     }
 }

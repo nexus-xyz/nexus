@@ -885,3 +885,29 @@ fn flate_redraw_speed() {
     let (cold, warm) = draw_flate_twice();
     assert!(cold >= 5. * warm, "cold {cold} ms, warm {warm} ms");
 }
+
+/// Compare the same twenty consecutive turns, including the worker's first parse.
+#[test]
+#[ignore]
+fn one_page_turns() {
+    let Some(path) = std::env::var_os("PDF_BENCH") else {
+        return;
+    };
+    let bytes = Arc::new(std::fs::read(path).expect("read benchmark PDF"));
+    let mut fresh = Vec::new();
+    let mut reused = Vec::new();
+    let mut doc = None;
+    for page in 1..=20 {
+        let start = Instant::now();
+        let drawn = crate::pdf::draw_pages(bytes.clone(), page, 1, 612., 2., Theme::Light).expect("standalone draw");
+        fresh.push(ms(start));
+        drop(drawn);
+        let start = Instant::now();
+        let worker = doc.get_or_insert_with(|| crate::pdf_onepage::OnePageDoc::new(bytes.clone()));
+        let drawn = futures::executor::block_on(worker.draw(page, 1, 612., 2., Theme::Light)).expect("worker draw");
+        reused.push(ms(start));
+        drop(drawn);
+    }
+    line("One page: 20 page turns, standalone", "ms", fresh);
+    line("One page: 20 page turns, worker", "ms", reused);
+}

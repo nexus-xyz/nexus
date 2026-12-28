@@ -29,16 +29,7 @@ pub(super) fn labels(ctx: &Ctx) -> Outcome {
     };
     let n = ctx.pages();
     let Some(expected) = truth::expected_labels(&json, n) else {
-        let shown = (1..=n)
-            .filter(|page| ctx.opened.labels.printed(*page).is_some())
-            .count();
-        return if shown == 0 {
-            printed_numbers(ctx)
-        } else {
-            fail(format!(
-                "the PDF has no usable /PageLabels but the reader shows {shown} labels"
-            ))
-        };
+        return printed_numbers(ctx);
     };
     let mut wrong: Vec<String> = Vec::new();
     let mut count = 0;
@@ -96,8 +87,8 @@ fn printed_number(truth: &PageTruth) -> Option<usize> {
     None
 }
 
-/// A PDF with no `/PageLabels`: if the pages print their own numbers at a steady offset from the PDF's (page 300
-/// prints 292), the reader should show them; one that shows none leaves "go to page 292" with nothing to find.
+mod printed_labels;
+
 fn printed_numbers(ctx: &Ctx) -> Outcome {
     if !ctx.poppler {
         return skip("the PDF has no /PageLabels, and pdftotext is not installed to read its printed numbers");
@@ -110,45 +101,7 @@ fn printed_numbers(ctx: &Ctx) -> Outcome {
             Some((page, printed_number(&truth)?))
         })
         .collect();
-    let mut offsets: std::collections::HashMap<i64, usize> = std::collections::HashMap::new();
-    for &(page, number) in &found {
-        *offsets.entry(page as i64 - number as i64).or_default() += 1;
-    }
-    let Some((&offset, &agree)) = offsets.iter().max_by_key(|(_, count)| **count) else {
-        return skip("the PDF has no /PageLabels and prints no page numbers that poppler finds");
-    };
-    if found.len() < 4 || agree * 10 < found.len() * 6 {
-        return skip(format!(
-            "the PDF has no /PageLabels; {} sampled pages print a number but not at one steady offset",
-            found.len()
-        ));
-    }
-    let wrong: Vec<String> = found
-        .iter()
-        .filter(|&&(page, number)| page as i64 - number as i64 == offset)
-        .filter(|&&(page, number)| ctx.opened.labels.printed(page) != Some(number.to_string().as_str()))
-        .take(3)
-        .map(|&(page, number)| {
-            format!(
-                "p.{page} prints {number}, the reader shows {:?}",
-                ctx.opened.labels.printed(page)
-            )
-        })
-        .collect();
-    let detail = format!(
-        "no /PageLabels; {agree} of {} sampled pages print their number at an offset of {offset} (p.{} prints {})",
-        found.len(),
-        found[0].0,
-        found[0].1
-    );
-    if wrong.is_empty() {
-        pass(format!("{detail}; the reader shows them"))
-    } else {
-        fail(format!(
-            "{detail}, but the reader does not show them: {}",
-            wrong.join(" | ")
-        ))
-    }
+    printed_labels::compare(&found, ctx.pages(), &ctx.opened.labels)
 }
 
 pub(super) fn outline(ctx: &Ctx) -> Outcome {
@@ -286,6 +239,22 @@ fn on_line(truth: &PageTruth, rect: [f32; 4]) -> (Vec<&Word>, Option<&Word>) {
     (inside, before)
 }
 
+// A section link can land above a later figure. Ignore prose in the other column.
+fn prose_between(target: &PageTruth, lands: f32, caption: &truth::Line) -> bool {
+    let [left, top, right, _] = caption.rect;
+    target
+        .lines()
+        .filter(|line| {
+            let [l, y, r, _] = line.rect;
+            y > lands + 2.
+                && y < top
+                && line.words.len() >= 6
+                && right.min(r) - left.max(l) >= 0.5 * (right - left).min(r - l)
+        })
+        .nth(1)
+        .is_some()
+}
+
 pub(super) fn links(ctx: &Ctx) -> Outcome {
     if !ctx.poppler {
         return skip("pdftotext is not installed");
@@ -317,6 +286,7 @@ pub(super) fn links(ctx: &Ctx) -> Outcome {
                     .min_by(|a, b| (a.rect[1] - lands).abs().total_cmp(&(b.rect[1] - lands).abs()));
                 if let Some(caption) = caption
                     && !band_seen.contains(&(to, caption.rect[1] as i32))
+                    && !prose_between(&target, lands, caption)
                 {
                     band_seen.push((to, caption.rect[1] as i32));
                     band_tests += 1;

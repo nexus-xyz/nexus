@@ -67,24 +67,45 @@ pub fn link_at(links: &[PageLink], x: f32, y: f32) -> Option<&PageLink> {
         .find(|link| x >= link.rect[0] && x <= link.rect[2] && y >= link.rect[1] && y <= link.rect[3])
 }
 
-/// PROVISIONAL. Use the middle of a mark when its ink is shorter than this fraction of an em.
+/// PROVISIONAL. Use the middle of a dash when its ink is shorter than this fraction of an em.
 const SHORT_MARK: f32 = 0.5;
 
 fn short(glyph: &PageGlyph) -> bool {
     glyph.rect[3] - glyph.rect[1] < SHORT_MARK * glyph.em.max(1.)
 }
 
+fn short_dash(glyph: &PageGlyph) -> bool {
+    short(glyph) && matches!(glyph.text.as_str(), "-" | "‐" | "‑" | "‒" | "–" | "—" | "\u{ad}")
+}
+
 /// A new line starts below the previous glyph's middle or ends above its top.
-/// A short mark drawn on its own belongs to the line that contains its middle.
+/// A separately drawn dash can sit below that middle even when it belongs to the word.
 pub(crate) fn new_line(glyph: &PageGlyph, next: &PageGlyph) -> bool {
     let middle = |g: &PageGlyph| (g.rect[1] + g.rect[3]) * 0.5;
     let within = |m: f32, g: &PageGlyph| m >= g.rect[1] && m <= g.rect[3];
-    match (short(glyph), short(next)) {
-        (false, false) => next.rect[1] > glyph.rect[1] + height(glyph) * 0.5 || next.rect[3] < glyph.rect[1],
-        (true, false) => !within(middle(glyph), next),
-        (false, true) => !within(middle(next), glyph),
-        (true, true) => (middle(next) - middle(glyph)).abs() > 0.5 * glyph.em.max(next.em).max(1.),
+    if short_dash(glyph) {
+        // A period after a dash can sit entirely below the dash.
+        if short_dash(next) || (next.text == "." && short(next)) {
+            return (middle(next) - middle(glyph)).abs() > 0.5 * glyph.em.max(next.em).max(1.);
+        }
+        if !short(next) {
+            return !within(middle(glyph), next);
+        }
     }
+    if short_dash(next) {
+        return !within(middle(next), glyph);
+    }
+    // A minus can stand for a hyphen only immediately after a letter on this line.
+    if next.text == "−"
+        && short(next)
+        && glyph.text.ends_with(char::is_alphabetic)
+        && next.rect[0] >= glyph.rect[0]
+        && !crate::pdf_words::spaced(glyph, next)
+        && within(middle(next), glyph)
+    {
+        return false;
+    }
+    next.rect[1] > glyph.rect[1] + height(glyph) * 0.5 || next.rect[3] < glyph.rect[1]
 }
 
 #[cfg(test)]

@@ -23,7 +23,7 @@ use std::cell::RefCell;
 use std::time::{Duration, Instant};
 
 use super::super::pdf_engine::{Key, TileKey, bucket_scale};
-use super::pdf_canvas::{BUDGET, free_image};
+use super::pdf_canvas::free_image;
 use super::pdf_ink::InkKey;
 use super::*;
 
@@ -435,7 +435,8 @@ impl FileView {
         let Some(pdf) = self.pdf_mut() else {
             return;
         };
-        for slot in let_go(&pdf.held(false), others + pending, cap, BUDGET) {
+        let budget = pdf.canvas.as_ref().map_or(0, |canvas| canvas.drawing_budget);
+        for slot in let_go(&pdf.held(false), others + pending, cap, budget) {
             if let Some(image) = pdf.let_go(slot) {
                 free_image(image, Some(&mut *window), cx);
             }

@@ -29,14 +29,13 @@ use super::pdf_tiles::{self, Tiles};
 use super::pdf_toolbar::TOOLBAR;
 use super::*;
 
+mod retention;
 mod text_cache;
+
+use retention::AHEAD_SCREENS;
 
 /// Extra pages of text to keep, half on either side of the view. PROVISIONAL.
 pub(super) const TEXT_PAGES_KEPT: usize = 12;
-
-/// Drawn pages a view keeps to scroll back to, in bytes: about fifty pages at 100% on a Retina screen. Every image the
-/// reader holds stays under the hard cap besides (`pdf_memory::CAP`).
-pub(super) const BUDGET: usize = 400 * 1024 * 1024;
 
 /// How often a drag held at the view's edge scrolls it.
 const EDGE_TICK: std::time::Duration = std::time::Duration::from_millis((1000. / crate::motion::LOOP_FPS) as u64);
@@ -68,6 +67,8 @@ pub(super) struct Canvas {
     /// The view width the layout was made for.
     laid_for: f32,
     scroll: ScrollHandle,
+    movement: retention::Scroll,
+    pub(super) drawing_budget: usize,
     /// Where the view was painted, to place the pointer.
     pub(super) view: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// A spot to bring to the reading line at the next frame, and whether to bring its page across into view too.
@@ -633,6 +634,8 @@ impl FileView {
                             layout: None,
                             laid_for: 0.,
                             scroll: ScrollHandle::new(),
+                            movement: retention::Scroll::default(),
+                            drawing_budget: 0,
                             view: Rc::default(),
                             jump: Some((spot, true)),
                             held: None,
@@ -827,13 +830,15 @@ impl FileView {
         };
         let (scroll_x, top) = canvas.scrolled();
         let bottom = top + view.1;
-        let near = placed.visible(top - view.1 * 0.5, bottom + view.1);
+        canvas.movement.update(top);
+        let ahead = view.1 * AHEAD_SCREENS;
+        let near = placed.visible(top - ahead, bottom + ahead);
         // The page read is the one shown most below the toolbar; the pages under it draw too, seen through it.
         canvas.current = placed.most_visible(top + placed.inset, bottom, pdf.page - 1);
         pdf.page = canvas.current + 1;
         // Most wanted first: the pages in view, nearest the middle, then the ones around.
         let middle = (top + bottom) / 2.;
-        let mut order: Vec<usize> = near.clone().collect();
+        let mut order: Vec<usize> = near.collect();
         order.sort_by(|a, b| {
             let distance = |n: usize| ((placed.pages[n][1] + placed.pages[n][3]) / 2. - middle).abs();
             distance(*a).total_cmp(&distance(*b))
@@ -848,8 +853,8 @@ impl FileView {
                 theme,
             })
             .collect();
-        // The pages in view first; then the ones around, nearest first.
-        keys.sort_by_key(|key| !in_view.contains(&key.page));
+        // Keep distance order within the view, then on each side in scroll order.
+        keys.sort_by_key(|key| canvas.movement.priority(key.page, &in_view));
         // The pages in view alone never ask for more than the cap: past it they all draw smaller.
         let sizes = &canvas.sizes;
         let down = pdf_memory::shrink(
@@ -872,6 +877,24 @@ impl FileView {
                 |(image, _)| pdf_memory::bytes(image),
             )
         };
+        let page = keys
+            .iter()
+            .filter(|key| in_view.contains(&key.page))
+            .map(|key| pdf_memory::page_bytes(sizes[key.page], key.bucket))
+            .max()
+            .unwrap_or(0);
+        canvas.drawing_budget = retention::budget(view, ratio, page);
+        // Use the same rounded dimensions for the floor and nearby pages. Otherwise a drawing
+        // arriving a pixel smaller can change which pages fit on the next frame.
+        let mut requested = 0;
+        keys.retain(|key| {
+            let bytes = pdf_memory::page_bytes(sizes[key.page], key.bucket);
+            if requested + bytes > canvas.drawing_budget && !in_view.contains(&key.page) {
+                return false;
+            }
+            requested += bytes;
+            true
+        });
         let room = pdf_memory::room(id, fixed, keys.iter().map(cost).sum(), cx);
         let mut taken = 0;
         let mut wanted: Vec<Key> = keys
@@ -943,21 +966,15 @@ impl FileView {
         canvas.wanted = wanted;
         canvas.frame += 1;
         let frame = canvas.frame;
-        canvas.shown = near
-            .map(|page| {
-                let wanted = keys.iter().find(|key| key.page == page).map_or(0, |key| key.bucket);
+        // Paint in document order, independent of the order sent to the render thread.
+        keys.sort_by_key(|key| key.page);
+        canvas.shown = keys
+            .into_iter()
+            .map(|key| {
                 (
-                    page,
-                    placed.pages[page],
-                    nearest(
-                        &mut canvas.drawings,
-                        Key {
-                            page,
-                            bucket: wanted,
-                            theme,
-                        },
-                        frame,
-                    ),
+                    key.page,
+                    placed.pages[key.page],
+                    nearest(&mut canvas.drawings, key, frame),
                 )
             })
             .collect();
