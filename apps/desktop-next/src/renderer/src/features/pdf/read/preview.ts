@@ -19,6 +19,7 @@ const ROW_GAP_EM = 1.5
 const LANDS_ABOVE = 4
 const LANDS_BELOW = 24
 const OVER_GAP = 12
+const TABLE_GAP_PITCHES = 1.5
 
 // Short labels and small table cells can sit between the landing and the caption.
 const PROSE_GLYPHS = 30
@@ -74,12 +75,12 @@ export function captionKind(text: string): CaptionKind | undefined {
 const prose = (row: Row, captionEm: number, textWidth: number) => row.glyphs >= PROSE_GLYPHS && row.box[2] - row.box[0] >= PROSE_WIDTH * textWidth && row.em >= PROSE_EM * captionEm
 
 /** A table caption that ends just above where the link lands (the caption over the table, the anchor after it). */
-function captionOver(rows: readonly Row[], lands: number): Caption | undefined {
-  let at = rows.findLastIndex((row) => row.box[3] <= lands + LANDS_ABOVE && lands - row.box[3] <= OVER_GAP)
-  for (let lines = 0; at >= 0 && lines < CAPTION_LINES; lines++) {
+function captionOver(rows: readonly Row[], lands: number) {
+  const last = rows.findLastIndex((row) => row.box[3] <= lands + LANDS_ABOVE && lands - row.box[3] <= OVER_GAP)
+  for (let at = last, lines = 0; at >= 0 && lines < CAPTION_LINES; lines++) {
     const current = rows[at]!
     const kind = captionKind(current.text)
-    if (kind) return kind === 'table' ? { top: current.box[1], kind, landed: true } : undefined
+    if (kind) return kind === 'table' ? { first: current, last } : undefined
     const [left, top, right] = current.box
     const below = at
     at = rows.findLastIndex((row, n) =>
@@ -87,6 +88,31 @@ function captionOver(rows: readonly Row[], lands: number): Caption | undefined {
       Math.abs(row.em - current.em) <= SIZE_TOLERANCE * current.em && row.box[0] < right && row.box[2] > left
     )
   }
+}
+
+/** Measure the mean pitch between distinct rows. Cells across a gutter share a row. */
+function tableEnd(rows: readonly Row[], lastCaption: number, captionEm: number, textWidth: number): number {
+  const caption = rows[lastCaption]!
+  let bottom = caption.box[3]
+  let previous = caption.box[1]
+  let first = 0
+  let count = 0
+  for (let i = lastCaption + 1; i < rows.length; i++) {
+    const row = rows[i]!
+    const [, top, , end] = row.box
+    const gap = top - previous
+    if (gap >= ROW_TOP) {
+      const pitch = count > 1 ? (previous - first) / (count - 1) : undefined
+      if (prose(row, captionEm, textWidth) || (pitch !== undefined && gap > TABLE_GAP_PITCHES * pitch)) {
+        return Math.max(bottom, Math.min(bottom + AROUND, top))
+      }
+      if (!count) first = top
+      previous = top
+      count++
+    }
+    bottom = Math.max(bottom, end)
+  }
+  return bottom + AROUND
 }
 
 /** The caption at the landing, or below it with fewer than PROSE_ROWS rows of prose between (a float anchored at its top). */
@@ -158,7 +184,7 @@ export function band({ width, height, glyphs }: { width: number; height: number;
   if (lands !== undefined) {
     const rows = rowsOf(glyphs)
     const over = captionOver(rows, lands)
-    if (over) return tableBand(over.top)
+    if (over) return bounds(Math.max(over.first.box[1] - ABOVE, top), tableEnd(rows, over.last, over.first.em, textWidth))
     const caption = captionAt(rows, lands, textWidth)
     if (caption && !caption.landed) return bounds(Math.max(lands - ABOVE, top), captionEnd(inked, caption.top) + AROUND)
     if (caption?.kind === 'table') return tableBand(caption.top)

@@ -25,6 +25,31 @@ it('a table whose caption is on top shows the rows under it', () => {
   expect(bottom).toBeGreaterThanOrEqual(200 + 6 * 0.96)
 })
 
+it('a table whose caption is on top ends at its last row', () => {
+  const rows: Line[] = [['A', 120], ['B', 132], ['C', 144], ['D', 156]]
+  const glyphs = [
+    ...typeset([['Table 1: Scores', 100], ...rows, [prose, 200], [prose, 212]]),
+    ...typeset(rows, 250)
+  ]
+  const bottom = band(page(glyphs), 114)[3]
+  expect(bottom).toBeGreaterThan(156 + 10 * 0.96)
+  expect(bottom).toBeLessThan(200)
+})
+
+it('prose at the table row pitch stops the preview', () => {
+  const glyphs = typeset([['Table 1: Scores', 100], ['A', 120], ['B', 132], [prose, 144], [prose, 156]])
+  const bottom = band(page(glyphs), 114)[3]
+  expect(bottom).toBeGreaterThan(132 + 10 * 0.96)
+  expect(bottom).toBeLessThanOrEqual(144)
+})
+
+it('a gap after the table excludes a short heading', () => {
+  const glyphs = typeset([['Table 1: Scores', 100], ['A', 120], ['B', 132], ['C', 144], ['Results', 164]])
+  const bottom = band(page(glyphs), 114)[3]
+  expect(bottom).toBeGreaterThan(144 + 10 * 0.96)
+  expect(bottom).toBeLessThan(164)
+})
+
 it('an upper-case figure caption far below the landing is in the band', () => {
   const glyphs = typeset([
     ['PRL 116, 061102 (2016)', 30, 9],
