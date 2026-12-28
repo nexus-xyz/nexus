@@ -277,16 +277,19 @@ export interface PhonePushSettings {
   available: { ios: boolean; android: boolean };
   needsYou: boolean | null;
   finished: boolean | null;
+  /** Push when one of the person's bots needs them, or Nexus paused or stopped it. Null while Gateway does not offer it. */
+  bots: boolean | null;
 }
 
 /** One change for `PUT /v1/notifications/phone-push`. A switch left out keeps its value. */
 export interface PhonePushChange {
   needsYou?: boolean;
   finished?: boolean;
+  bots?: boolean;
 }
 
 /** What an older Gateway, without phone push, means: no platform can get it. */
-export const NO_PHONE_PUSH: PhonePushSettings = { available: { ios: false, android: false }, needsYou: null, finished: null };
+export const NO_PHONE_PUSH: PhonePushSettings = { available: { ios: false, android: false }, needsYou: null, finished: null, bots: null };
 
 /** Never throws: an answer it cannot read is no phone push, so the phone never asks for a permission it cannot use. */
 export function parsePhonePushSettings(value: unknown): PhonePushSettings {
@@ -297,6 +300,7 @@ export function parsePhonePushSettings(value: unknown): PhonePushSettings {
     available: { ios: available.ios === true, android: available.android === true },
     needsYou: flag(value.needsYou),
     finished: flag(value.finished),
+    bots: flag(value.bots),
   };
 }
 
