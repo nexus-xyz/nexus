@@ -1,7 +1,7 @@
 # Patched crates
 
 These are copies of eight of GPUI's crates from crates.io, at the version GPUI Kit 1.0.0 pins (`gpui` 0.3.0), and of
-`global-hotkey` 0.8.0, `alacritty_terminal` 0.26.0 and `zbus` 5.19.0 ([below](#zbus)). `Cargo.toml` uses them in place of the published ones
+`global-hotkey` 0.8.0 and `alacritty_terminal` 0.26.0. `Cargo.toml` uses them in place of the published ones
 (`[patch.crates-io]`). They add eight things. A GPU texture made outside GPUI's renderer, drawn as a surface on Linux and Windows. On Linux the app draws
 web pages' frames this way (`src/web/frames/linux.rs`), with no copy through the CPU. On Windows only a self-test uses it so far
 (`src/web/d3d11_selftest.rs`). A BGRA IOSurface drawn as a surface on macOS, for the same frames later. And X11 loops
@@ -231,29 +231,6 @@ Nexus adds Linux notification regression tests. Every other change has a comment
   page zoom works. Page zoom changes `devicePixelRatio`, and the window redraws at the new scale.
 - `gpui_platform_web/src/window.rs`: the scale is the canvas's device pixels per CSS pixel, not `devicePixelRatio`. They
   disagree under Chrome's device emulation, and the window drew at half or double size.
-
-## zbus
-
-`zbus` is a copy of zbus 5.19.0, the D-Bus library on Linux, with a fix for
-[RUSTSEC-2026-0724](https://rustsec.org/advisories/RUSTSEC-2026-0724): one message with a header field or a flag that
-zbus does not know ended the program's connection to the bus. Upstream fixed it in 6.9.0 only, and 5.19.0 is the last
-5.x. Screen reader support (`accesskit_unix`, `atspi`), the saved sign-ins (`keyring`, `secret-service`) and the file
-dialogs (`ashpd` 0.13) have no release on zbus 6 that this app can use. Its version is `5.19.0+nexus.1`, so it is not
-taken for the published one.
-
-- `zbus/src/message/field_code.rs`: an unknown field code is `Unknown`. Code 0 stays an error, as in 6.9.0.
-- `zbus/src/message/fields.rs`: a field with an unknown code is read past (`HeaderField`, `Skip`). zvariant 5 looks up
-  each file descriptor that a value names, also in a value nobody wants, and fails if it did not come with the message.
-  `Skip` reads only its index. Both places that read the fields of a received message use this.
-- `zbus/src/message/header.rs`: unknown flags are dropped (`known_flags`).
-- `zbus/Cargo.toml`: the version, and no examples, benches, tests or dev-dependencies. The tests inside upstream's
-  source files are still there, but do not build without those. `src/lib.rs` loses its README and
-  doctest lines, which name files outside `src`.
-
-`cargo deny` compares advisories with crates from a registry only. It says nothing about this copy, with the fix or
-without. `crates/nexus-desktop-core/src/dbus_tests.rs` tests the fix, and fails with the published 5.19.0. Look at
-zbus's new advisories by hand while this copy is here. Remove it when nothing in `Cargo.lock` needs zbus 5, and with
-it the three ignored advisories for `zvariant`, `zvariant_derive` and `zbus_names` in `deny.toml`.
 
 ## Updating
 
