@@ -12,8 +12,10 @@ const STEP_PX = 400
 const FRAMES_PER_STEP = 2
 const STARTUP_MS = 3000
 const EARLY_SCAN_MS = 2000
+const CLOSE_SETTLE_MS = 2000
 const now = () => performance.now()
 const frame = () => new Promise<number>((done) => requestAnimationFrame(done))
+const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms))
 
 async function fileBytes(path: string) {
   const response = await fetch('frames?p=' + encodeURIComponent(path))
@@ -172,16 +174,28 @@ async function read(job: Job) {
 }
 
 // Keep the book, notes and input bytes out of scope when collecting the closed heap.
-export async function runBook(job: Job, metrics: () => Promise<{ mainHeap: number }>) {
+export async function runBook(job: Job, metrics: () => Promise<{ mainHeap: number; workers: { url: string; used: number }[] }>) {
   const beforeOpenMB = job.quick ? undefined : await footprint()
   const primedEntries = job.pass === 'warm' ? await prime() : 0
   const result = await read(job)
   await release(job.pass === 'cold')
   if (!beforeOpenMB) return result
-  await frame()
-  await frame()
-  const { mainHeap } = await metrics()
+  // Closing ends the pdf.js and notes workers without waiting for them, and the GPU process frees the page tiles late.
+  await sleep(CLOSE_SETTLE_MS)
+  const { mainHeap, workers } = await metrics()
   const closedMB = await footprint()
-  const afterCloseMB = closedMB.total === null || beforeOpenMB.total === null ? null : closedMB.total - beforeOpenMB.total
-  return { ...result, primedEntries, beforeOpenMB, closedMB, afterCloseMB, mainHeapAfterCloseMB: mainHeap }
+  const grew = (key: keyof typeof closedMB) => {
+    const before = beforeOpenMB[key]
+    const after = closedMB[key]
+    return before === null || after === null ? null : after - before
+  }
+  // Canvases are drawn on the GPU, so the page surfaces count against the GPU process, not the page's renderer.
+  const flung = 'afterFlingMB' in result ? result.afterFlingMB : undefined
+  return {
+    ...result, primedEntries, beforeOpenMB, closedMB, afterCloseMB: grew('total'),
+    rendererAfterFlingMB: flung?.renderer ?? null, gpuAfterFlingMB: flung?.gpu ?? null,
+    rendererAfterCloseMB: grew('renderer'), gpuAfterCloseMB: grew('gpu'), mainHeapAfterCloseMB: mainHeap,
+    // Workers still alive after the close, and their heaps: the notes key worker stops on its own after a while.
+    workersAfterClose: workers,
+  }
 }
