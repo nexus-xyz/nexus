@@ -1607,11 +1607,18 @@ fn find_counts_tints_and_steps_round_the_matches_records_one_jump_and_closing_cl
         assert_eq!(pdf.back_label().as_deref(), Some("Back to page 1"));
         let canvas = pdf.canvas.as_ref().unwrap();
         assert_eq!(canvas.selection, selection);
-        let tints = pdf.find.tints_on(1, &canvas.texts[&1].glyphs, Theme::Light);
+        let tints = pdf.find.tints_on(
+            1,
+            &canvas.texts[&1].glyphs,
+            Some(&canvas.texts[&1].blocks),
+            Theme::Light,
+        );
         assert_eq!(tints.len(), 1);
         assert_eq!(tints[0].1, colours.1, "the match shown, in the stronger colour");
         // On Dark pages the same match takes Dark's stronger tint.
-        let dark = pdf.find.tints_on(1, &canvas.texts[&1].glyphs, Theme::Dark);
+        let dark = pdf
+            .find
+            .tints_on(1, &canvas.texts[&1].glyphs, Some(&canvas.texts[&1].blocks), Theme::Dark);
         assert_eq!(dark[0].1, Theme::Dark.find().1);
     });
     // Next and previous go round at the ends; only the first jump was recorded.
@@ -1631,7 +1638,12 @@ fn find_counts_tints_and_steps_round_the_matches_records_one_jump_and_closing_cl
     view.update(cx, |view, _| {
         let pdf = pdf_of(view);
         let canvas = pdf.canvas.as_ref().unwrap();
-        let tints = pdf.find.tints_on(2, &canvas.texts[&2].glyphs, Theme::Light);
+        let tints = pdf.find.tints_on(
+            2,
+            &canvas.texts[&2].glyphs,
+            Some(&canvas.texts[&2].blocks),
+            Theme::Light,
+        );
         // "loss" and "function" on two lines, then the last match on one, the stronger.
         assert_eq!(
             tints.iter().map(|(_, colour)| *colour).collect::<Vec<_>>(),
@@ -1658,7 +1670,16 @@ fn find_counts_tints_and_steps_round_the_matches_records_one_jump_and_closing_cl
         assert!(!pdf.find.open && !pdf.find.list);
         assert!(pdf.find.find.matches().is_none());
         let canvas = pdf.canvas.as_ref().unwrap();
-        assert!(pdf.find.tints_on(1, &canvas.texts[&1].glyphs, Theme::Light).is_empty());
+        assert!(
+            pdf.find
+                .tints_on(
+                    1,
+                    &canvas.texts[&1].glyphs,
+                    Some(&canvas.texts[&1].blocks),
+                    Theme::Light
+                )
+                .is_empty()
+        );
         view.open_find(window, cx);
     });
     cx.run_until_parked();

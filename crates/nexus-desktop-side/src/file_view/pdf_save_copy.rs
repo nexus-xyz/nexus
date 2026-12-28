@@ -9,7 +9,6 @@ use super::super::pdf_anchor::{DocText, locate};
 use super::super::pdf_engine::{Done, Engine};
 use super::super::pdf_export::{self, CopyError, Saved};
 use super::super::pdf_notes::{Kind, Note, NoteId, to_annotations};
-use super::super::reader;
 use super::*;
 
 #[cfg(test)]
@@ -81,7 +80,7 @@ fn passage_lines(bytes: &Arc<Vec<u8>>, notes: &[Note]) -> Result<HashMap<NoteId,
             };
             if let Some((first, last)) = index.glyphs_in(range) {
                 boxes.extend(
-                    reader::line_boxes(&text.glyphs, first, last)
+                    crate::pdf_find::span_boxes(&text.glyphs, Some(&text.blocks), first, last)
                         .into_iter()
                         .map(|line| (page, line)),
                 );

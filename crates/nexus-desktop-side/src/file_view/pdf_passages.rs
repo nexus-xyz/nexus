@@ -167,13 +167,18 @@ pub(crate) fn anchor_of(spans: &[Span], indexes: &HashMap<usize, PageIndex>) -> 
     let (first, last) = (spans.first()?, spans.last()?);
     let pages = indexes.keys().copied().max().unwrap_or(0).max(last.page) + 1;
     let doc = DocText::joined((0..pages).map(|page| leaf(indexes.get(&page))));
-    let start = indexes.get(&first.page)?.folded_start(first.first);
+    let starts = indexes.get(&first.page)?;
     let ends = indexes.get(&last.page)?;
-    let mut end = ends.folded_start(last.last + 1);
-    // Not the space after its last word.
-    while end > 0 && ends.folded().as_bytes().get(end - 1) == Some(&b' ') {
-        end -= 1;
-    }
+    let (start, end) = if first.page == last.page {
+        let range = starts.folded_range(first.first, first.last);
+        (range.start, range.end)
+    } else {
+        let end = ends.folded_end(last.last);
+        (
+            starts.folded_start(first.first),
+            ends.folded()[..end].trim_end_matches(' ').len(),
+        )
+    };
     doc.anchor((first.page + 1, start), (last.page + 1, end))
 }
 

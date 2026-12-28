@@ -1,7 +1,8 @@
 //! The PDF reader's find: each page's text as one line to search (`PageIndex`), made on the render thread while it has
 //! nothing to draw (`pdf_engine.rs`), and the matches of what is typed over the pages indexed so far (`Matches`).
 //!
-//! A page's text reads as a selection copies it (`reader.rs`): a space where words or lines part, and a word hyphenated
+//! A page reads in block order (`pdf_blocks.rs`), one column at a time. A margin note follows its paragraph.
+//! As in a selection, insert a space where words or lines part, and keep a word hyphenated
 //! at a line's end whole ("gener-" and "alize", "generalize"). Both the page and the query fold to lowercase without
 //! accents or ligatures, with spaces collapsed, so "Loss  Function" finds "loss function" broken over two lines. A
 //! match stays on one page. Matches keep page order as pages come in any order; past `MOST` the count reads "5,000+".
@@ -11,7 +12,12 @@ use std::sync::Arc;
 
 use super::pdf::PageGlyph;
 use super::pdf_anchor::Lead;
+use super::pdf_blocks::Blocks;
 use super::reader;
+
+#[path = "pdf_text_order.rs"]
+mod order;
+pub(crate) use order::span_boxes;
 
 /// Shorter queries find nothing: one letter matches nearly every line.
 pub const SHORTEST: usize = 2;
@@ -52,7 +58,8 @@ pub struct PageIndex {
     text: String,
     /// The same, folded.
     folded: String,
-    /// Where each glyph starts, in `folded` and in `text`.
+    order: order::ReadingOrder,
+    /// Where each glyph starts in `folded` and `text`, by reading position.
     starts: Vec<(u32, u32)>,
     /// What the page says of a word the page before broke (`reader::resumes`): its first body line's first word, folded,
     /// and whether it is the page's first text.
@@ -68,8 +75,19 @@ enum Held {
     Nothing,
 }
 
+/// A block break separates words. Only body text can continue a word across blocks.
+fn boundary(blocks: &Blocks, a: usize, b: usize) -> (bool, bool) {
+    match (blocks.block_of(a), blocks.block_of(b)) {
+        (Some(x), Some(y)) if x != y => {
+            let items = blocks.blocks();
+            (true, !items[x].kind.aside() && !items[y].kind.aside())
+        }
+        _ => (false, true),
+    }
+}
+
 impl PageIndex {
-    /// Index the page whose glyphs are `glyphs`, in the order it draws them. Pages are indexed from their text alone,
+    /// Index the page whose glyphs are `glyphs`, in reading order. Pages are indexed from their text alone,
     /// in any drawing unit, so a passage anchors the same wherever the page was read.
     pub fn of(glyphs: &[PageGlyph]) -> Self {
         let mut index = Self::default();
@@ -87,16 +105,26 @@ impl PageIndex {
             reader::Resume::New => Held::New,
             reader::Resume::Nothing => Held::Nothing,
         };
-        for (n, glyph) in glyphs.iter().enumerate() {
-            if let Some(before) = n.checked_sub(1).map(|before| &glyphs[before]) {
-                if reader::new_line(before, glyph) && index.broken_word() && glyph.text.starts_with(char::is_lowercase)
+        let blocks = Blocks::of(glyphs);
+        let order = order::ReadingOrder::of(glyphs.len(), &blocks);
+        let mut previous = None;
+        for n in order.glyphs(glyphs.len()) {
+            let glyph = &glyphs[n];
+            if let Some(b) = previous {
+                let before = &glyphs[b];
+                let (apart, joinable) = boundary(&blocks, b, n);
+                if (apart || reader::new_line(before, glyph))
+                    && joinable
+                    && index.broken_word()
+                    && glyph.text.starts_with(char::is_lowercase)
                 {
                     index.text.pop();
                     index.folded.pop();
-                } else if reader::parted(before, glyph) {
+                } else if apart || reader::parted(before, glyph) {
                     index.space();
                 }
             }
+            previous = Some(n);
             index.starts.push((index.folded.len() as u32, index.text.len() as u32));
             for (n, part) in glyph.text.split(char::is_whitespace).enumerate() {
                 if n > 0 {
@@ -106,6 +134,7 @@ impl PageIndex {
                 index.folded.push_str(&fold(part));
             }
         }
+        index.order = order;
         index
     }
 
@@ -146,11 +175,34 @@ impl PageIndex {
     /// into an anchor's bytes this way.
     pub fn folded_start(&self, glyph: usize) -> usize {
         self.starts
-            .get(glyph)
+            .get(self.order.position(glyph))
             .map_or(self.folded.len(), |start| start.0 as usize)
     }
 
-    /// The first and last glyph covering the bytes `range` of the folded text, as a match's: a passage found again
+    /// The next reading position includes any space after the glyph.
+    pub fn folded_end(&self, glyph: usize) -> usize {
+        self.starts
+            .get(self.order.position(glyph).saturating_add(1))
+            .map_or(self.folded.len(), |s| s.0 as usize)
+    }
+
+    /// The folded bytes between either pair of ends in reading order, excluding trailing spaces.
+    pub fn folded_range(&self, a: usize, b: usize) -> Range<usize> {
+        let Some(last) = self.starts.len().checked_sub(1) else {
+            return 0..0;
+        };
+        let (a, b) = (a.min(last), b.min(last));
+        let (first, last) = if self.order.position(a) <= self.order.position(b) {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        let start = self.folded_start(first);
+        let end = self.folded_end(last);
+        start..start + self.folded[start..end].trim_end_matches(' ').len()
+    }
+
+    /// The glyphs at the reading-order ends of the bytes `range` of the folded text, as a match's: a passage found again
     /// turns into glyphs to tint this way. None for an empty range or a page without glyphs.
     pub fn glyphs_in(&self, range: Range<usize>) -> Option<(usize, usize)> {
         if range.is_empty() || self.starts.is_empty() {
@@ -165,12 +217,15 @@ impl PageIndex {
             .partition_point(|start| (start.0 as usize) < range.end)
             .saturating_sub(1)
             .max(first);
-        Some((first, last))
+        Some((self.order.glyph(first), self.order.glyph(last)))
     }
 
     /// About how many bytes it keeps.
     pub fn bytes(&self) -> usize {
-        self.text.capacity() + self.folded.capacity() + self.starts.capacity() * std::mem::size_of::<(u32, u32)>()
+        self.order.bytes()
+            + self.text.capacity()
+            + self.folded.capacity()
+            + self.starts.capacity() * std::mem::size_of::<(u32, u32)>()
     }
 
     /// The matches of `query` (folded, from `query`) on this page, page `page` (from 0), at most `most`.
@@ -201,8 +256,8 @@ impl PageIndex {
                 let found = self.text[from..to].trim_end();
                 Hit {
                     page,
-                    first,
-                    last,
+                    first: self.order.glyph(first),
+                    last: self.order.glyph(last),
                     before: tail(&self.text[..from], CONTEXT),
                     found: found.to_owned(),
                     after: head(&self.text[from + found.len()..], CONTEXT),
@@ -236,7 +291,7 @@ fn head(text: &str, most: usize) -> String {
     format!("{}…", word.trim_end())
 }
 
-/// A match: its page (from 0), its first and last glyph there, and the words around it for the results list.
+/// A match: its page (from 0), its ends in reading order and the surrounding words. Either end may draw first.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Hit {
     pub page: usize,
@@ -770,3 +825,7 @@ mod tests {
         assert_eq!(find.matches().unwrap().label(), "1 of 5,000+");
     }
 }
+
+#[cfg(test)]
+#[path = "pdf_find_order_tests.rs"]
+pub(crate) mod order_tests;

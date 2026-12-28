@@ -1477,10 +1477,10 @@ pub(super) fn element(
     let found: Vec<Div> = canvas
         .shown
         .iter()
-        .filter_map(|(page, ..)| Some((*page, &canvas.texts.get(page)?.glyphs)))
-        .flat_map(|(page, glyphs)| {
+        .filter_map(|(page, ..)| Some((*page, canvas.texts.get(page)?)))
+        .flat_map(|(page, text)| {
             pdf.find
-                .tints_on(page, glyphs, theme)
+                .tints_on(page, &text.glyphs, Some(&text.blocks), theme)
                 .into_iter()
                 .map(move |(line, colour)| {
                     let [left, top, right, bottom] = on_page(page, line);
