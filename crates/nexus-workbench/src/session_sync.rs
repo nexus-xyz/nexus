@@ -32,6 +32,8 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 /// A thread that keeps failing waits at most this long between attempts. 32 s let ten stuck threads poll the Gateway
 /// every few seconds for days.
 const MAX_RETRY: Duration = Duration::from_secs(300);
+/// The wait of a thread that Gateway no longer has ([`FailureKind::GoneOnServer`]). New events do not shorten it.
+const GONE_RETRY: Duration = Duration::from_secs(60 * 60);
 /// While this device waits for its person to confirm its approver, the whole pass waits this long between tries:
 /// every thread fails the same way, so one directory read stands for all of them.
 const APPROVER_WAIT: Duration = Duration::from_secs(60);
@@ -93,6 +95,9 @@ pub enum FailureKind {
     ApproverUnconfirmed,
     /// Gateway no longer has the thread ([`THREAD_GONE`]): its lease is not published again.
     ThreadGone,
+    /// Events of this thread were stored in Gateway, and it answers 404 `thread_not_found` for it now. Nothing is
+    /// deleted or uploaded again: the newer events stay on this computer.
+    GoneOnServer,
 }
 
 #[derive(Debug, Default)]
@@ -117,6 +122,10 @@ pub(crate) struct Coordinator {
     /// The synced side chats this process made private in Gateway. One uploaded before side chats turned private
     /// first turns private once here (`sync_archives_once`).
     made_private: HashSet<String>,
+    /// The synced ids Gateway has listed, until it has answered about one that left its list (`archive`).
+    listed: HashSet<String>,
+    /// When Gateway last answered that it has no thread of an unlisted session (`archive`).
+    missing: HashMap<String, Instant>,
     /// When each thread last uploaded events, for [`UPLOAD_GAP`].
     uploaded: HashMap<String, Instant>,
 }
@@ -449,7 +458,10 @@ impl Workbench {
                         continue;
                     }
                     let failures = coordinator.retry.get(&target.sync_id).map_or(0, |(count, _)| *count);
-                    let delay = INTERVAL.saturating_mul(1 << failures.min(20)).min(MAX_RETRY);
+                    let delay = match kind {
+                        FailureKind::GoneOnServer => GONE_RETRY,
+                        _ => INTERVAL.saturating_mul(1 << failures.min(20)).min(MAX_RETRY),
+                    };
                     coordinator.retry.insert(
                         target.sync_id.clone(),
                         (failures.saturating_add(1), Instant::now() + delay),
@@ -512,7 +524,7 @@ impl Workbench {
                 let live = self.inner.control_streams.load(std::sync::atomic::Ordering::SeqCst) > 0;
                 tokio::select! {
                     () = tokio::time::sleep(pass.wait(live)) => {},
-                    () = sessions.notified(), if pass == crate::linked::local_child::Pass::Offered => {},
+                    () = sessions.notified(), if pass != crate::linked::local_child::Pass::NotOffered => {},
                 }
             }
         };
@@ -583,6 +595,8 @@ impl Workbench {
             let live = async {
                 tokio::time::sleep(STREAM_SETTLED).await;
                 let _live = LiveStream::open(&self.inner.control_streams);
+                // A computer Gateway did not list is read every 5 minutes until now.
+                wakes.sessions.notify_one();
                 std::future::pending::<()>().await
             };
             // A stream that ran a while was healthy, even when it ended on the client's own time limit.
@@ -640,6 +654,15 @@ impl Workbench {
         let mut policy = self.sealed_policy(backend, target).await?;
         // Resolve an uncertain commit before using a new key. A lost response must not change a retried payload.
         let head = remote(backend.head(&target.sync_id)).await?;
+        if head.is_none()
+            && target.confirmed > 0
+            && matches!(
+                remote(backend.thread_presence(&target.sync_id)).await,
+                Ok(Presence::Missing)
+            )
+        {
+            return Err(FailureKind::GoneOnServer);
+        }
         if !self.sync_current(backend) {
             return Err(FailureKind::IdentityChanged);
         }

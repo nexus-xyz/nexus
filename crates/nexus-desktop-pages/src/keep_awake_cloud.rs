@@ -1,4 +1,4 @@
-//! Settings › Keep awake › Cloud machines: when the person's cloud machines sleep, and which work keeps them awake.
+//! Settings › Cloud machines › Keep awake: when the person's cloud machines sleep, and which work keeps them awake.
 //! Gateway keeps these per person and organization (`nexus_client::cloud_keep_awake`) and hands them to each machine
 //! in its heartbeat's answer, so they apply from any device. A Gateway without the route shows none of them.
 
@@ -165,6 +165,11 @@ pub(crate) enum State {
     NotOffered,
     Failed(String),
     Ready(Settings),
+}
+
+/// Settings › Cloud machines › Keep awake, for the signed-in account.
+pub(super) fn build(ctx: Ctx, cx: &mut App) -> Option<AnyView> {
+    Some(cx.new(|cx| CloudKeepAwake::new(ctx, cx)).into())
 }
 
 pub(crate) struct CloudKeepAwake {
