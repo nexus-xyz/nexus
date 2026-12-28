@@ -13,11 +13,12 @@ export const GROUPS: Record<NotificationGroup, { label: string; detail?: string 
   usage_and_billing: { label: "Usage and billing", detail: "Refused calls, credits, the free start, payments, and members who ask about billing" },
   requests_and_approvals: { label: "Requests and approvals", detail: "Access to what you shared, its reports, skill reviews and connector requests" },
   automations_and_integrations: { label: "Automations and integrations", detail: "Rejected provider keys and the GitHub App" },
+  bots: { label: "Bots", detail: "Bots that need you, paused or stopped" },
   account_and_security: { label: "Account and security", detail: "Who joined, and security changes" },
 };
 
 /** A symbol the inbox draws, by its name in `icon.tsx`. */
-export type KindIcon = "chats" | "wallet" | "person" | "lock" | "flag" | "billing" | "members" | "skill" | "shield" | "keys" | "repositories" | "connector" | "mail";
+export type KindIcon = "chats" | "wallet" | "person" | "lock" | "flag" | "billing" | "members" | "skill" | "shield" | "keys" | "repositories" | "connector" | "mail" | "bot";
 
 /**
  * How a kind looks in the inbox (brand v5's P35·D): its symbol, where it happened (the row's second line), and whether
@@ -76,6 +77,7 @@ const GROUP_LOOK: Record<NotificationGroup, KindLook> = {
   usage_and_billing: { icon: "wallet", where: "Usage and billing" },
   requests_and_approvals: { icon: "mail", where: "Requests and approvals" },
   automations_and_integrations: { icon: "connector", where: "Integrations" },
+  bots: { icon: "bot", where: "Bots" },
   account_and_security: { icon: "shield", where: "Account and security" },
 };
 export const kindLook = (item: Pick<NotificationItem, "kind" | "group">): KindLook => KINDS[item.kind] ?? GROUP_LOOK[item.group];

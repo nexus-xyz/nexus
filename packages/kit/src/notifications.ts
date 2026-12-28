@@ -5,7 +5,13 @@
  * `createArtifactsClient`; the parsers here check each answer at that boundary.
  */
 
-export const NOTIFICATION_GROUPS = ["my_sessions", "usage_and_billing", "requests_and_approvals", "automations_and_integrations", "account_and_security"] as const;
+export const NOTIFICATION_GROUPS = ["my_sessions", "usage_and_billing", "requests_and_approvals", "automations_and_integrations", "bots", "account_and_security"] as const;
+/**
+ * The header that asks Gateway for the groups an older client does not know (`bots`). Without it, Gateway lists bot
+ * notices under `automations_and_integrations` and has no `bots` settings. The kit sends it on every notifications call.
+ */
+export const NOTIFICATION_GROUPS_HEADER = "x-nexus-notification-groups";
+export const NOTIFICATION_GROUPS_OPT_IN = "bots";
 export type NotificationGroup = (typeof NOTIFICATION_GROUPS)[number];
 
 export interface NotificationSubject {

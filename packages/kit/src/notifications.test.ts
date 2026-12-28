@@ -167,7 +167,7 @@ describe("the notification inbox's answers", () => {
   });
 
   it("leaves out an item of a group it does not know yet, and keeps the rest of the page", () => {
-    expect(parseNotificationPage({ items: [{ ...ITEM, id: "ntf_new", group: "bots" }, ITEM] }).items.map((item) => item.id)).toEqual([ITEM.id]);
+    expect(parseNotificationPage({ items: [{ ...ITEM, id: "ntf_new", group: "news" }, ITEM] }).items.map((item) => item.id)).toEqual([ITEM.id]);
   });
 
   it("refuses an item without its group, subject or a positive count", () => {
@@ -183,7 +183,24 @@ describe("the notification inbox's answers", () => {
     });
     expect(kinds).toEqual([{ name: "usage.hard_stop_reached", group: "usage_and_billing", subjectText: "A spending limit stopped a call", required: true, defaults: ["inbox", "email"] }]);
     expect(() => parseNotificationKinds({ kinds: [{ name: "x", group: "usage_and_billing", subjectText: "y" }] })).toThrow(MalformedNotification);
-    expect(parseNotificationKinds({ kinds: [{ name: "bot.run_failed", group: "bots", subjectText: "A bot's run failed", required: false }] })).toEqual([]);
+    expect(parseNotificationKinds({ kinds: [{ name: "news.weekly", group: "news", subjectText: "This week at Nexus", required: false }] })).toEqual([]);
+  });
+
+  it("asks for the bots group on the notification calls only", async () => {
+    const seen: Record<string, string | undefined> = {};
+    const client = createArtifactsClient({
+      baseUrl: "https://gw.test/",
+      apiKey: "nx_test",
+      fetch: async (url, init) => {
+        seen[new URL(url).pathname] = (init?.headers as Record<string, string>)["x-nexus-notification-groups"];
+        const body = url.includes("/settings") ? { settings: [] } : url.includes("/notifications") ? { items: [] } : { id: "sp_1" };
+        return new Response(JSON.stringify(body), { status: 200 });
+      },
+    });
+    await client.notifications();
+    await client.notificationSettings();
+    await client.skillPromotion("sp_1");
+    expect(seen).toEqual({ "/v1/notifications": "bots", "/v1/notifications/settings": "bots", "/v1/skill-promotions/sp_1": undefined });
   });
 
   it("sends the filters as query parameters and marks an item read or done", async () => {
@@ -220,7 +237,7 @@ describe("the notification inbox's answers", () => {
     expect(() => parseNotificationSettings({ settings: [{ ...row, locked: undefined }] })).toThrow(MalformedNotification);
     expect(() => parseNotificationSettings({ settings: [{ ...row, channel: "sms" }] })).toThrow(MalformedNotification);
     // A newer Gateway's group is left out, so the groups this client knows still show.
-    expect(parseNotificationSettings({ settings: [{ ...row, group: "bots" }, row] })).toEqual([row]);
+    expect(parseNotificationSettings({ settings: [{ ...row, group: "news" }, row] })).toEqual([row]);
     expect(() => parseNotificationSettings({})).toThrow(MalformedNotification);
   });
 
