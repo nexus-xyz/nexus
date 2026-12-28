@@ -190,8 +190,9 @@ const server = http.createServer((req, res) => {
     for (const [name, pid] of Object.entries(pids)) {
       try {
         out[name] = require('node:child_process').execFileSync('/usr/bin/footprint', ['-p', String(pid)], { encoding: 'utf8', timeout: 60_000 }).split('\n').slice(0, 30).join('\n')
-      } catch (error) {
-        out[name] = String(error).slice(0, 200)
+      } catch {
+        // The bench reads only whether footprint answered, not why it did not.
+        out[name] = 'footprint did not answer for this process'
       }
     }
     res.writeHead(200, { 'content-type': 'application/json' })
