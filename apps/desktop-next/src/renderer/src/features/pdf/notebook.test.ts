@@ -8,7 +8,7 @@ import type { Glyph } from './read/glyphs'
 import { indexPage } from './read/pageIndex'
 import type { OtherMark } from './read/marks'
 import { typeset } from './read/sample'
-import { textAcross } from './read/text'
+import { NO_PAGE, textAcross } from './read/text'
 
 // The rules are of nexus #2796 to #2901.
 
@@ -44,7 +44,7 @@ function bookOf(...pages: string[][]): Book {
     jump: vi.fn(),
     marks: async () => others,
     hide: vi.fn(),
-    words: ({ a, b }: { a: { page: number; glyph: number }; b: { page: number; glyph: number } }) => textAcross(a, { ...b, glyph: b.glyph - 1 }, (page) => texts[page]!),
+    words: ({ a, b }: { a: { page: number; glyph: number }; b: { page: number; glyph: number } }) => textAcross(a, { ...b, glyph: b.glyph - 1 }, (page) => texts[page] ?? NO_PAGE),
   } as unknown as Book
 }
 const LINES = ['the loss falls quickly', 'and then it falls slowly']

@@ -314,7 +314,8 @@ export class Blocks {
   }
 
   /** What a selection from `from` to `to` covers on a page of `count` glyphs (an end left out goes on to the page's
-   * start or end): draw-order spans, in reading order, without the asides that hold neither end. */
+   * start or end): draw-order spans, in reading order, without the asides that hold neither end. A running line is kept
+   * only by a selection that stays on this page and has an end in it: one across pages never takes a head or a foot. */
   runs(from: number | undefined, to: number | undefined, count: number, running: readonly Span[] = []): Span[] {
     if (!count) return []
     const end = count - 1
@@ -323,11 +324,14 @@ export class Blocks {
     if (this.ranks.length !== count) return [[Math.min(a, b), Math.max(a, b)]]
     const x = from === undefined ? 0 : (this.rank(a) ?? 0)
     const y = to === undefined ? end : (this.rank(b) ?? end)
+    const onePage = from !== undefined && to !== undefined
     const out: [number, number][] = []
     for (const block of this.selectionBlocks(running)) {
       const holds = (at: number) => at >= block.start && at < block.end
+      const head = block.kind === 'running'
+      if (head && !onePage) continue
       // Infinity means through the page, without pointing at its footer.
-      const endsHere = to !== undefined && holds(y) && (to < count || block.kind !== 'running')
+      const endsHere = to !== undefined && holds(y) && (to < count || !head)
       if (aside(block.kind) && !(from !== undefined && holds(x)) && !endsHere) continue
       const [lo, hi] = [Math.max(block.start, Math.min(x, y)), Math.min(block.end, Math.max(x, y) + 1)]
       for (let at = lo; at < hi; at++) {

@@ -263,7 +263,7 @@ export function runsOn(from: Mark, to: Mark, at: number, { glyphs, blocks }: Pag
   if (blocks && !blocks.empty) return blocks.runs(at === from.page ? from.glyph : undefined, at === to.page ? to.glyph : undefined, glyphs.length, running)
   const span = spanOn(from, to, at, glyphs.length)
   if (!span) return []
-  const holds = (mark: Mark, [first, last]: Span) => mark.page === at && mark.glyph >= first && mark.glyph <= last
+  const holds = (mark: Mark, [first, last]: Span) => from.page === to.page && mark.glyph >= first && mark.glyph <= last
   return without(span, running.filter((line) => !holds(from, line) && !holds(to, line)))
 }
 
