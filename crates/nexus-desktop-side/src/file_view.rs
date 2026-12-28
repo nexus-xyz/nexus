@@ -259,6 +259,8 @@ struct PdfPages {
     painted: Vec<Arc<RenderImage>>,
     /// The shown page's glyphs and their boxes, for selecting text (PDF reader, `reader.rs`).
     glyphs: Arc<Vec<super::pdf::PageGlyph>>,
+    /// The shown glyphs' blocks in reading order.
+    blocks: Arc<crate::pdf_blocks::Blocks>,
     /// The selection on the shown page, from the glyph pressed on to the glyph under the pointer, and whether the
     /// button is still down.
     selection: Option<(usize, usize)>,
@@ -304,6 +306,7 @@ impl PdfPages {
             asked: None,
             _draw: None,
             glyphs: Arc::default(),
+            blocks: Arc::default(),
             selection: None,
             selecting: false,
             image_bounds: Rc::default(),
@@ -453,6 +456,7 @@ impl PdfPages {
         self._flip = None;
         self.text = SharedString::default();
         self.glyphs = Arc::default();
+        self.blocks = Arc::default();
         self.links = Arc::default();
         self.pressed_link = None;
         self.selection = None;
@@ -477,7 +481,13 @@ impl PdfPages {
             return self.canvas.as_ref()?.selected_text()?.ok().map(|(text, _)| text);
         }
         let (a, b) = self.selection.filter(|_| !self.selecting)?;
-        (a != b).then(|| super::reader::text_between(&self.glyphs, a, b))
+        (a != b).then(|| {
+            crate::pdf_blocks::runs_text(
+                &self.glyphs,
+                &self.blocks.runs(Some(a), Some(b), self.glyphs.len()),
+                &[],
+            )
+        })
     }
 
     /// Whether a selection of two glyphs or more is made and the button is up.
@@ -1945,6 +1955,7 @@ impl FileView {
                             pdf.drawn = Some((drawn.sheets, drawn.size));
                             pdf.text = drawn.text.into();
                             pdf.glyphs = drawn.glyphs;
+                            pdf.blocks = drawn.blocks;
                             pdf.links = drawn.links;
                             pdf.error = None;
                             // The pages left behind turn over onto these.
@@ -2179,7 +2190,14 @@ impl FileView {
         let link = point
             .and_then(|(x, y)| super::reader::link_at(&pdf.links, x, y))
             .map(|link| link.target.clone());
-        let at = point.and_then(|(x, y)| super::reader::glyph_at(&pdf.glyphs, x, y));
+        let at = point.and_then(|(x, y)| {
+            if start {
+                super::reader::glyph_at(&pdf.glyphs, x, y)
+            } else {
+                pdf.blocks
+                    .focus_at(&pdf.glyphs, pdf.selection.map(|(from, _)| from), x, y)
+            }
+        });
         if start {
             if let Some(focus) = &pdf.focus {
                 window.focus(focus, cx);
@@ -2585,7 +2603,7 @@ fn selectable_page(
 ) -> AnyElement {
     let boxes = pdf
         .selection
-        .map(|(a, b)| super::reader::line_boxes(&pdf.glyphs, a, b))
+        .map(|(a, b)| crate::pdf_blocks::boxes(&pdf.glyphs, pdf.blocks.runs(Some(a), Some(b), pdf.glyphs.len())))
         .unwrap_or_default();
     let tint = |([left, top, right, bottom], colour): ([f32; 4], Hsla)| {
         div()
@@ -3401,6 +3419,21 @@ mod tests {
         // One page back: the old page stays under the earlier one unfolding.
         assert_eq!(turned_over(&from[..1], &to[..1], false, 0.5).len(), 2);
         assert_eq!(turned_over(&from[..1], &to[..1], true, 0.5).len(), 1);
+    }
+
+    #[test]
+    fn a_one_page_selection_leaves_out_the_margin_note() {
+        use crate::pdf::tests::{pdf_pages, read_pages};
+        use crate::pdf_blocks::tests::{PARA, at, margin_page};
+        let (g, _, _) = read_pages(pdf_pages(&[&margin_page()])).pop().unwrap();
+        let pdf = PdfPages {
+            selection: Some((at(&g, "Alpha"), at(&g, PARA[3]) + PARA[3].len() - 1)),
+            blocks: Arc::new(crate::pdf_blocks::Blocks::of(&g)),
+            glyphs: Arc::new(g),
+            mode: ReadMode::OnePage,
+            ..PdfPages::new(Arc::new(Vec::new()))
+        };
+        assert_eq!(pdf.selected_text(), Some(PARA.join(" ")));
     }
 
     #[test]

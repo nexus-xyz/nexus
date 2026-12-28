@@ -51,6 +51,7 @@ mod git_identity;
 mod language_server;
 pub mod pdf;
 pub mod pdf_anchor;
+pub mod pdf_blocks;
 mod pdf_citation;
 mod pdf_citation_check;
 pub mod pdf_engine;

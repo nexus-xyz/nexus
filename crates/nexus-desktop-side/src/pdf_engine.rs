@@ -88,6 +88,8 @@ pub fn capped_bucket(size: (f32, f32), pixels_per_point: f32) -> i32 {
 /// A page's text, glyph boxes, the boxes of its drawings (paths and images) and links, in points from its top left.
 #[derive(Debug, Default)]
 pub struct PageText {
+    /// The glyphs' blocks in reading order.
+    pub blocks: crate::pdf_blocks::Blocks,
     pub text: String,
     pub glyphs: Vec<PageGlyph>,
     pub ink: Vec<[f32; 4]>,
@@ -387,6 +389,7 @@ fn run<'a>(pages: &'a Pages<'a>, cache: &RenderCache<'a>, job: Job, wanted: &Wan
                         let (text, glyphs, ink) = super::pdf::content_of(sheet, start);
                         let links = super::pdf::links_of(pages, sheet, start);
                         PageText {
+                            blocks: crate::pdf_blocks::Blocks::of(&glyphs),
                             text,
                             glyphs,
                             ink,
