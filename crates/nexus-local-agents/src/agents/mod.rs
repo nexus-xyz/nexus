@@ -75,6 +75,18 @@ pub trait LocalAgentT: Sync {
     /// only its check can tell.
     fn settled_login(&self, home: Option<&str>) -> Option<Login>;
 
+    /// [`LocalAgentT::settled_login`] for a caller that also knows the environment `env`, for an agent whose
+    /// variables move its profile folder or replace its saved sign-in.
+    fn settled_login_in(&self, home: Option<&str>, env: &dyn Fn(&str) -> Option<String>) -> Option<Login> {
+        let _ = env;
+        self.settled_login(home)
+    }
+
+    /// Variables its version and sign-in checks drop, besides the entry's plan overrides.
+    fn check_env_removed(&self) -> &'static [&'static str] {
+        &[]
+    }
+
     /// What its sign-in check printed, read: how it is signed in, and the plan's name when it gives one. The caller
     /// has already read the entry's sign-in prompt as signed out.
     fn read_status(&self, stdout: &str, stderr: &str) -> (Login, Option<String>);
