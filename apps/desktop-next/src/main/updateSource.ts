@@ -33,6 +33,19 @@ export function sourceOf(pack: unknown, platform = process.platform): Source | n
   return Object.keys(known).length ? { channels: known, ...(typeof publisher === 'string' && publisher && { publisher }) } : null
 }
 
+const versionIn = (feed: string | null, shape: RegExp) => shape.exec(feed ?? '')?.slice(1).map(Number)
+/**
+ * Beta reads both feeds and takes the newer release, so nobody there falls behind stable, and whoever chose it gets the
+ * next beta after a stable one. `latest*.yml` of each, or null when it did not answer. A release comes after its betas.
+ */
+export function newerFeed(stable: string | null, beta: string | null): Channel {
+  const released = versionIn(stable, /^version: (\d+)\.(\d+)\.(\d+)$/m)
+  const tried = versionIn(beta, /^version: (\d+)\.(\d+)\.(\d+)-beta\.\d+$/m)
+  if (!released || !tried) return released ? 'stable' : 'beta'
+  const at = released.findIndex((part, i) => part !== tried[i])
+  return at < 0 || released[at]! > tried[at]! ? 'stable' : 'beta'
+}
+
 /**
  * The app whose place this build takes, by its id, as its release wrote it (electron-builder.release.cjs): only one that
  * is installed over that app has it. Null: a build beside it.
