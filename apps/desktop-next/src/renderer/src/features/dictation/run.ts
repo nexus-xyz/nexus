@@ -12,13 +12,17 @@ import { Dictated } from './words'
 // sent. After the workspace's dictation of the GPUI app (apps/desktop/src/workspace/mic.rs).
 
 const SILENT_AFTER = 4_000
+/** A refusal that asks nothing of the person leaves the button by itself. */
+const REFUSED_FOR = 8_000
 
 export const SILENT = 'No sound from this microphone'
-/** What the person can do something about. That it stopped shows on the button. */
-const PROBLEMS: Partial<Record<SpeechProblem, Note>> = {
+/** Why it stopped, and what the person can do about it. */
+const PROBLEMS: Record<SpeechProblem, Note> = {
   denied: { words: "Nexus can't use the microphone", link: 'allow' },
   'no-microphone': { words: 'No microphone found', link: 'choose' },
   unavailable: { words: "Dictation isn't available here" },
+  busy: { words: 'Dictation needs a short break. Try again in a few minutes.' },
+  failed: { words: 'Dictation stopped. Try again.' },
 }
 
 interface Run {
@@ -93,9 +97,16 @@ function hear(run: Run, heard: Heard) {
       const shows = !run.stopped
       drop()
       // After a stop, a failure loses only the last words.
-      if (heard.problem && shows) useDictation.setState({ field: run.field, phase: 'refused', note: PROBLEMS[heard.problem] }, true)
+      if (heard.problem && shows) refuse(run.field, PROBLEMS[heard.problem])
     }
   }
+}
+
+function refuse(field: string, why: Note) {
+  // One of its own, so that an earlier refusal's timer leaves it alone.
+  const note = { ...why }
+  useDictation.setState({ field, phase: 'refused', note }, true)
+  if (!note.link) setTimeout(() => useDictation.getState().note === note && useDictation.setState({ phase: 'idle' }, true), REFUSED_FOR)
 }
 
 function hearLevel(run: Run, value: number, levels: readonly number[]) {

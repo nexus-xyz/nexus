@@ -1,11 +1,13 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { confirm, FormRow, Row, useSave } from '@/features/settings'
+import { useAccess } from '@/models/access'
 import { connect, stopConsent } from '@/models/consent'
 import { call } from '@/services/platform'
 import { Badge, Button, Input } from '@/ui'
 import type { Connection, Connector } from '@shared/rest/connections'
 import { type AccountScope, works } from '@shared/rest/connectorConsent'
+import { disconnectAsk, ownerOf } from './connectorWords'
 
 // What a person and an organization share of a connector: its accounts.
 
@@ -23,11 +25,21 @@ export function useConnect(connector: Connector, scope: AccountScope, toggleForm
 /** The drawer of a connector: a row in it holds a name and two buttons. */
 export const DRAWER = 'w-[min(460px,calc(100vw-32px))]'
 
-export function Account({ connector, account, reconnect }: { connector: Connector; account: Connection; reconnect?(account: string): void }) {
+/** `shares`: the organization has an account for this connector too. */
+export function Account({ connector, account, shares, reconnect }: { connector: Connector; account: Connection; shares?: boolean; reconnect?(account: string): void }) {
+  const { orgName, personal: alone } = useAccess()
   const scope = account.scope === 'org' ? 'org' : 'user'
   return (
     // What is wrong stands under the name: beside two buttons there is no room for it.
-    <Row label={account.label} hint={works(account) ? undefined : <span className="text-warning">{account.status === 'suspended' ? 'Suspended' : 'Reconnect needed'}</span>}>
+    <Row
+      label={account.label}
+      hint={
+        <>
+          {ownerOf(account, orgName, alone)}
+          {!works(account) && <span className="block text-warning">{account.status === 'suspended' ? 'Suspended' : 'Reconnect needed'}</span>}
+        </>
+      }
+    >
       {works(account) && <Badge tone="success">Connected</Badge>}
       {account.status === 'needs_reconnect' && reconnect && (
         <Button size="sm" aria-label={`Reconnect ${account.label}`} onClick={() => reconnect(account.account)}>
@@ -39,8 +51,7 @@ export function Account({ connector, account, reconnect }: { connector: Connecto
         aria-label={`Disconnect ${account.label}`}
         onClick={() =>
           confirm({
-            title: `Disconnect ${connector.name}?`,
-            body: `${account.label} is no longer used by agents.`,
+            ...disconnectAsk(connector.name, account, orgName, { alone, shares }),
             action: 'Disconnect',
             danger: true,
             run: () => {

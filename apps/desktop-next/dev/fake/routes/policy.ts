@@ -1,6 +1,22 @@
 import { part, Refused, type Request, type Routes } from '../routes'
 
 const model = (id: string, name: string, context: number, input: string, output: string, description: string, ...surfaces: string[]) => ({ id, name, provider: id.split('/')[0], context_window: context, max_output_tokens: context / 8, pricing: { input: Number(input), output: Number(output) }, note: description, surfaces, ...(!id.startsWith('openai') && { web_search_usd: 0.01 }), allowed: !id.startsWith('xai') })
+/** One of each other maker, for the world that lists them all. */
+const MAKERS = [
+  ['moonshot/kimi-k3.1-pro', 'Kimi K3.1 Pro'],
+  ['zai/glm-5.4', 'GLM 5.4'],
+  ['deepseek/deepseek-v4.1-flash', 'DeepSeek V4.1 Flash'],
+  ['alibaba/qwen3.8-27b', 'Qwen3.8 27B'],
+  ['google/gemini-4-carbon', 'Gemini 4 Carbon'],
+  ['meta/muse-glimmer-30b', 'Muse Glimmer 30B'],
+  ['mistral/mistral-nemo-instruct-2407', 'Mistral Nemo'],
+  ['nvidia/nvidia-nemotron-3-ultra-550b-a55b', 'Nemotron 3 Ultra'],
+  ['amazon/ergo-1.0-us', 'Amazon Ergo 1.0 (US)'],
+  ['tencent/hy4', 'Hy4'],
+  ['inclusionai/ling-3.2-flash', 'Ling 3.2 Flash'],
+  ['thinkingmachines/inkling-2-small', 'Inkling 2 Small'],
+  ['ibm/granite-5-small', 'Granite 5 Small'],
+].map(([id, name]) => model(id!, name!, 256_000, '1', '4', 'Open weights.'))
 /** Of which the catalog has a newer one, for the world that asks. */
 const OLDER = [model('anthropic/claude-opus-5-5', 'Claude Opus 5.5', 1_000_000, '5', '25', 'The Opus before.', 'anthropic_messages'), model('anthropic/claude-sonnet-5', 'Claude Sonnet 5', 1_000_000, '3', '15', 'The Sonnet before.', 'anthropic_messages')]
 const MODELS = [
@@ -95,5 +111,5 @@ export default {
     const pattern = (denied[1] as Rule).deny?.find((p) => matches(p, id))
     return { allowed: false, requested: asked, rule: { level: denied[0], subject: denied[0] === 'team' ? team : undefined, list: pattern ? 'deny' : 'allow', pattern } }
   },
-  'GET /v1/models': ({ world }) => ({ data: world.rest?.olderModels ? [...MODELS, ...OLDER] : MODELS }),
+  'GET /v1/models': ({ world }) => ({ data: [...MODELS, ...(world.rest?.olderModels ? OLDER : []), ...(world.rest?.allMakers ? MAKERS : [])] }),
 } satisfies Routes

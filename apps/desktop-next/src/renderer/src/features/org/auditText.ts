@@ -18,6 +18,8 @@ export const AREAS = [
   { value: 'policy.*', label: 'Model policy' },
   { value: 'github.*', label: 'Repositories' },
 ]
+/** Offered when this Gateway writes those events: else the filter finds nothing. */
+export const SESSIONS_AREA = { value: 'agent_session.*', label: 'Coding agent sessions' }
 export const SCOPES: Record<string, string> = { all: 'Every change in your organization.', team: 'Your changes and those to the teams you lead.' }
 const SURFACES: Record<string, string> = { api: 'API', cli: 'CLI', mcp: 'MCP', ui: 'Nexus app', chat: 'Chat', webhook: 'Webhook', system: 'Nexus' }
 const KINDS: Record<string, string> = { person: 'signed in', api_key: 'API key', cli: 'CLI sign-in', ui: 'Nexus UI session', ui_session: 'Nexus UI session', module: 'module key', service: 'service account', sandbox: 'sandbox session', operator: 'Nexus operator', agent: 'agent link', platform: 'Nexus service', system: 'system' }
@@ -41,6 +43,8 @@ export function targetName(e: AuditEvent): string {
   const named = e.targetSlug || e.targetId
   if (e.targetType === 'member') return field('email') || text(e.metadata?.email) || e.targetId
   if (e.targetType === 'org' && !e.targetSlug) return 'This organization'
+  // A session has no name in the log, and its id says nothing to a person.
+  if (e.action.startsWith('agent_session.')) return ''
   if (e.targetType === 'team' && field('email')) return `${named} · ${field('email')}`
   return named
 }

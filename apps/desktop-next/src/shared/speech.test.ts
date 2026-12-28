@@ -83,7 +83,7 @@ test('after close nothing more is said', async () => {
 })
 
 test('no speech service is not the same as no connection, and neither says the address', async () => {
-  for (const [status, problem] of [[503, 'unavailable'], [403, 'unavailable'], [429, 'failed'], [0, 'failed']] as const) {
+  for (const [status, problem] of [[503, 'unavailable'], [403, 'unavailable'], [429, 'busy'], [0, 'failed']] as const) {
     const { news } = await connect(() => Promise.reject(Object.assign(new Error(SECRET), { status })))
     expect(news).toEqual([{ kind: 'closed', over: false, heard: false, problem }])
   }

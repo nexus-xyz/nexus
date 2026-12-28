@@ -327,6 +327,7 @@ mod pull_stack;
 mod pull_view;
 mod read_only;
 mod resources_host;
+mod trust_carry;
 mod trust_notice_row;
 use nexus_desktop_sessions::repo_groups;
 mod review_pick;

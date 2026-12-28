@@ -242,6 +242,8 @@ export default {
     return { handle: 'sam', slug, kind }
   },
   'GET /v1/showcase': () => ({ week: '2026-52', items: [PICK] }),
+  // What the person installed from the catalog: nothing, in the worlds here.
+  'GET /v1/profile/installs': () => ({ items: [] }),
   'GET /v1/catalog': ({ query }) => {
     const [kind, q] = [query.get('kind'), query.get('q')?.toLowerCase()]
     if (kind && !['setup', 'mcp', 'theme', 'bot'].includes(kind)) throw new Refused(400, 'invalid_request', 'No such kind.')

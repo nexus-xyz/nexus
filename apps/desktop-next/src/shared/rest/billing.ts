@@ -117,8 +117,8 @@ declare module './api' {
   interface RestApi {
     'billing.summary': { params: void; result: Billing }
     'billing.receipts': { params: void; result: Receipt[] }
-    /** `url`: the bank's page to approve the payment on. */
-    'billing.buyCredits': { params: { amountUsd: string }; result: { status: string; url: string } }
+    /** `url`: the bank's page to approve the payment on. `key`: the same purchase sent again has the same one. */
+    'billing.buyCredits': { params: { amountUsd: string; key: string }; result: { status: string; url: string } }
     'billing.setTopup': { params: { enabled: boolean; belowUsd?: string; addUsd?: string }; result: void }
     'billing.setAfterTheFact': { params: { enabled: boolean; limitUsd?: string }; result: void }
     /** Stripe's page for the card and the company's details. */

@@ -8,8 +8,6 @@ const PICKS = [
   { id: 'fast', name: 'Fast', hint: 'The quickest you may use' },
   { id: 'best', name: 'Best', hint: 'The strongest you may use' },
 ]
-/** The service names makers for people: "Anthropic". */
-const markOf = (maker: string | undefined) => maker?.toLowerCase()
 
 /** The model that Nexus answers with: Auto, Fast, Best or one of the organization's, for all sessions with it. Not there when nothing can be picked. */
 export function NexusModelChip() {
@@ -23,7 +21,7 @@ export function NexusModelChip() {
   return (
     <Menu>
       <MenuTrigger asChild>
-        <Chip aria-label={`Model: ${pick?.name ?? model?.name ?? modelName(now)}`} mark={<AgentMark of={pick ? 'nexus' : markOf(model?.maker)} size={14} />}>
+        <Chip aria-label={`Model: ${pick?.name ?? model?.name ?? modelName(now)}`} mark={<AgentMark of={pick ? 'nexus' : model?.maker} size={14} />}>
           {pick?.name ?? model?.name ?? modelName(now)}
         </Chip>
       </MenuTrigger>
@@ -35,7 +33,7 @@ export function NexusModelChip() {
           </MenuCheckItem>
         ))}
         {offered.models.map(({ id, name, maker }) => (
-          <MenuCheckItem key={id} checked={id === now} mark={<AgentMark of={markOf(maker)} />} onSelect={() => pickModel.mutate(id)}>
+          <MenuCheckItem key={id} checked={id === now} mark={<AgentMark of={maker} />} onSelect={() => pickModel.mutate(id)}>
             {name}
           </MenuCheckItem>
         ))}

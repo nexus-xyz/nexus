@@ -90,6 +90,8 @@ export default {
     const { amountUsd } = body as { amountUsd: string }
     if (typeof amountUsd !== 'string' || (Number(amountUsd) < 10)) throw new Refused(400, 'invalid_amount', purchaseProblem(String(amountUsd), 10) || 'amountUsd is a string.')
     const usd = Number(amountUsd)
+    // The way to see a purchase that got no answer.
+    if (usd === 999) throw new Refused(504, 'timeout', "Nexus didn't answer in time. Try again.")
     if (usd > 1000) throw new Refused(402, 'card_declined', "The purchase didn't go through. Nothing was charged.")
     const credits = part(world, 'billing', make).credits
     credits.purchasedUsd = String(Number(credits.purchasedUsd) + usd)

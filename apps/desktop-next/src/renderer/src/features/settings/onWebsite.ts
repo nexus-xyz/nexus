@@ -14,12 +14,7 @@ export interface OnWebsite {
 /** For the page `section`, in a browser on the website. The installed app has none. */
 export const onWebsite = (section: string, access: Access): readonly OnWebsite[] => (site ? (ON_WEBSITE[section] ?? []).filter((one) => one.visible?.(access) ?? true) : [])
 
-const can = (permission: string) => (access: Access) => access.can(permission)
-
 /** By the id of the section. */
 const ON_WEBSITE: Record<string, readonly OnWebsite[]> = {
   notifications: [{ label: 'Push notifications in this browser', path: '/settings/preferences#web-push' }],
-  'skill-library': [{ label: 'Export a skill', path: '/skills' }],
-  bots: [{ label: 'Company bots and their spend', path: '/bots', visible: can('spend.read_all') }],
-  audit: [{ label: 'Coding agent sessions', path: '/settings/audit' }],
 }

@@ -17,11 +17,11 @@ beforeEach(() => Object.assign(seen, { calls: [], gone: [], refuse: '', files: [
 
 it('a session whose first message was refused takes the next try, unless the person deleted it', async () => {
   seen.refuse = 'not_now'
-  expect(await startWithoutProject('ask', 'hello', {}, undefined)).toBeUndefined()
+  expect(await startWithoutProject('ask', 'hello', undefined, undefined)).toBeUndefined()
   expect(seen.files).toEqual([])
   seen.refuse = ''
   seen.gone = ['ch_1']
-  expect(await startWithoutProject('ask', 'hello', {}, undefined)).toBe('ch_2')
+  expect(await startWithoutProject('ask', 'hello', undefined, undefined)).toBe('ch_2')
   expect(seen.calls).toEqual(['sendSessionMessage ch_1', 'sendSessionMessage ch_1', 'sendSessionMessage ch_2'])
   // Only the files that went leave the box.
   expect(seen.files).toEqual(['sent'])

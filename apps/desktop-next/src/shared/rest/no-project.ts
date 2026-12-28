@@ -4,9 +4,7 @@ import { bool, list, obj, seg, str } from './read'
 // What Gateway offers a cloud session with no project beside the core protocol: a next message to suggest, and what a new one may choose.
 
 export interface CloudChoices {
-  /** The teams of the person, where a session's spend may go. */
-  teams: { slug: string; name: string }[]
-  /** Where it goes when a message names none. */
+  /** The team that a session's spend counts for. */
   defaultTeam?: string
   /** The organization offers web search (GPUI: `web_search_offered`). */
   webSearch: boolean
@@ -37,7 +35,6 @@ export default defineRest<'noProject'>({
     // Gateway cannot keep a domain list or zero data retention yet, so no search runs with either.
     const held = bool(settings['webSearch.requireZdr']) || list(domains, 'allow').length > 0 || list(domains, 'deny').length > 0
     return {
-      teams: list(me, 'teams').flatMap((team) => (str(team.slug) ? [{ slug: str(team.slug), name: str(team.name) || str(team.slug) }] : [])),
       defaultTeam: str(obj(me.team).slug) || undefined,
       webSearch: str(settings['webSearch.engine']) === 'borrowed' && !held,
     }
