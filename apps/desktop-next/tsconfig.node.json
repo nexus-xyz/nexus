@@ -28,6 +28,7 @@
     "package.json",
     "dev/**/*",
     "src/renderer/src/features/pdf/read/anchor.ts",
+    "src/renderer/src/features/pdf/read/blocks.ts",
     "src/renderer/src/features/pdf/read/cite.ts",
     "src/renderer/src/features/pdf/read/citation.ts",
     "src/renderer/src/features/pdf/read/find.ts",
