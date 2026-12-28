@@ -28,7 +28,7 @@ export interface Ears {
   close(): void
 }
 
-/** Lines that broke one after the other with nothing heard, before the ears give up. Gateway gives three tokens a minute. */
+/** Lines that broke one after the other with nothing heard, before the ears give up. Gateway limits how many it opens. */
 const MAX_DROPS = 2
 /** A line that was there this long was good, also when nobody spoke. */
 const GOOD_AFTER = 20_000

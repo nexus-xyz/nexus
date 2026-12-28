@@ -149,6 +149,15 @@ const checks: Record<string, Check> = {
       await shot('dictation-fell-back')
     },
   },
+  'a refusal says why, and the button is well again by itself': {
+    speech: { spent: true },
+    run: async ({ page }) => {
+      await button(page, /^Dictate/).click()
+      await page.locator('[data-dictation-note]').getByText('Dictation needs a short break. Try again in a few minutes.').waitFor()
+      await page.locator('[data-dictation-note]').waitFor({ state: 'detached' })
+      await button(page, /^Dictate/).waitFor()
+    },
+  },
   'dictation: no speech service is said over the box': {
     path: LOGIN,
     says: [],
@@ -460,7 +469,7 @@ async function one(kind: Lab['kind'], name: string, check: Check) {
     }
     at.setDefaultTimeout(PATIENCE)
     at.on('pageerror', (error) => errors.push(String(error)))
-    at.on('console', (message) => (seen.push(message.text()), message.type() === 'error' && !/50[23]|402/.test(message.text()) && !message.location().url.endsWith('/favicon.ico') && errors.push(message.text())))
+    at.on('console', (message) => (seen.push(message.text()), message.type() === 'error' && !/50[23]|402|429/.test(message.text()) && !message.location().url.endsWith('/favicon.ico') && errors.push(message.text())))
     const tab = at
     await tab.locator('html[data-ready]').waitFor()
     if (check.path === LOGIN) await tab.getByText('All 48 tests pass.').waitFor()
