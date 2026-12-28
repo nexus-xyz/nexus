@@ -1,7 +1,7 @@
 import { agentEntry, CoreError, type AgentAccessEntry, type ProviderKeySummary } from "@nexus/kit";
 import { describe, expect, it } from "vitest";
 import {
-  cloudPayers, cloudProjectChoices, cloudSessionBody, cloudStartAttempt, cloudStartSources, cloudStartTarget, noRepoRefusal,
+  attemptAfter, cloudPayers, cloudProjectChoices, cloudSessionBody, cloudStartAttempt, cloudStartSources, cloudStartTarget, noRepoRefusal,
   shownCloudStartSource, unavailablePayer,
 } from "./cloud-session-start";
 
@@ -34,6 +34,19 @@ describe("Cloud session requests", () => {
     expect(cloudStartAttempt(cloudSessionBody({ ...draft, target: { kind: "project", projectId: "prj_2" } }), attempt).id).not.toBe(attempt.id);
     expect(cloudStartAttempt(cloudSessionBody({ ...draft, title: "Another title" }), attempt).id).not.toBe(attempt.id);
     expect(cloudStartAttempt(cloudSessionBody({ ...draft, payer: "plan" }), attempt).id).not.toBe(attempt.id);
+  });
+
+  it("starts anew after a refusal, and keeps the id while the start may have happened", () => {
+    const attempt = cloudStartAttempt(cloudSessionBody(draft), null);
+    const after = (error: unknown) => cloudStartAttempt(cloudSessionBody(draft), attemptAfter(attempt, error)).id === attempt.id;
+    const answer = (status: number, code?: string) => new CoreError(status, "Refused", code);
+    for (const refusal of [answer(409, "github_connection_required"), answer(409, "account_required"), answer(400, "invalid_agent"), answer(404)]) {
+      expect(after(refusal)).toBe(false);
+    }
+    for (const unsure of [new TypeError("Network request failed"), answer(502), answer(504), answer(401), answer(408), answer(425), answer(429),
+      answer(409, "idempotency_in_progress"), answer(409, "idempotency_interrupted")]) {
+      expect(after(unsure)).toBe(true);
+    }
   });
 
   it("sends neither a repository nor a project for a start with no repository", () => {

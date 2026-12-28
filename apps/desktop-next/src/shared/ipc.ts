@@ -68,6 +68,8 @@ export type HostToMain =
   | { kind: 'old-secret'; id: number; account: string }
   /** The sessions whose agents that app had at work when this one took its place. Said once for each start, also with none. */
   | { kind: 'agents-stopped-there'; sessions: { id: string; title: string; project: string | null }[] }
+  /** Remote control is on, or off again: it may keep the computer awake (src/main/awake.ts). Said when it changes. */
+  | { kind: 'remote-on'; on: boolean }
   | { kind: 'log'; level: 'info' | 'warn' | 'error'; message: string }
   /** This process did nothing for over 2 s (src/shared/stoodStill.ts). */
   | { kind: 'stood-still'; late: Late }

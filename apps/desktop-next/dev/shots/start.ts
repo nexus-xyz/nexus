@@ -67,7 +67,7 @@ export default {
       await page.getByRole('tooltip').waitFor()
     },
   },
-  // A project of the server with no repository takes no cloud session: both ways on are there, and asking again is not.
+  // A server that still takes no project without a repository says so: both ways on are there, and asking again is not.
   'no-repository': {
     path: '/?project=pr_docs',
     refused: 'start_refused',
@@ -90,15 +90,12 @@ export default {
       await card.getByRole('button', { name: 'Start without a project' }).click()
       await card.waitFor({ state: 'hidden' })
       assert.equal(await page.getByRole('textbox').inputValue(), 'Fix the login')
-      // Picked by hand it stays, and says why. The next time New session opens it is another one, with nothing said.
+      // The page stays with the project that the person picked, also the next time.
       await page.goto(new URL('/', here).href)
       await pickRepo(page, 'website', 'docs')
       await card.waitFor()
       await restart(page)
-      const project = (name: string) => page.locator('main').getByRole('button', { name, exact: true })
-      await project('website').waitFor()
-      assert.deepEqual([await project('docs').count(), await card.count()], [0, 0])
-      await page.goto(here)
+      await page.locator('main').getByRole('button', { name: 'docs', exact: true }).waitFor()
       await card.waitFor()
     },
   },

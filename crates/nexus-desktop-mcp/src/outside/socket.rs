@@ -12,7 +12,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 use super::caller::Caller;
-use super::{Host, Outside};
+use super::{Host, Outside, Peer};
 
 /// The largest request line.
 const LIMIT: u64 = nexus_workbench::app_socket::LIMIT;
@@ -164,10 +164,41 @@ fn answer(outside: &Outside, host: &dyn Host, mut stream: UnixStream) -> Result<
         return Err("Request too large.".into());
     }
     let reply = match serde_json::from_str::<Value>(&line) {
-        Ok(request) => outside.handle_from(host, &request, &Caller::of_pid(peer_pid(&stream))),
+        Ok(request) => {
+            let pid = peer_pid(&stream);
+            let open = || still_open(&stream);
+            let peer = Peer {
+                process: pid.map(process_name),
+                open: &open,
+            };
+            outside.handle_on(host, &request, &Caller::of_pid(pid), &peer)
+        }
         Err(_) => super::error("bad_request", "Send one JSON object on one line."),
     };
     writeln!(stream, "{reply}").map_err(|error| error.to_string())
+}
+
+/// The process as a prompt shows it: its program and pid, or the pid alone when the system does not name the program.
+fn process_name(pid: u32) -> String {
+    match nexus_process_tree::exe(pid) {
+        Some(program) => format!("{} (pid {pid})", program.display()),
+        None => format!("pid {pid}"),
+    }
+}
+
+/// Whether the client at the other end of `stream` still waits for the answer: false once it closed the connection
+/// (`POLLHUP`). A client that only shut its writing half still waits.
+fn still_open(stream: &UnixStream) -> bool {
+    use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
+    use std::os::fd::AsFd;
+    let mut fds = [PollFd::new(stream.as_fd(), PollFlags::POLLIN)];
+    match poll(&mut fds, PollTimeout::from(0u16)) {
+        Ok(_) => !fds[0]
+            .revents()
+            .is_some_and(|events| events.intersects(PollFlags::POLLHUP | PollFlags::POLLERR)),
+        // Unknown: run the call, as before this check.
+        Err(_) => true,
+    }
 }
 
 /// The process id of the process that connected `stream`: `SO_PEERCRED` on Linux, `LOCAL_PEERPID` on macOS. None
@@ -312,11 +343,28 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The socket names the process at the other end: here, this test process.
+    /// The socket names the process at the other end: here, this test process, and its program.
     #[test]
     fn the_socket_names_the_connecting_process() {
         let (ours, _theirs) = UnixStream::pair().expect("pair");
-        assert_eq!(peer_pid(&ours), Some(std::process::id()));
+        let pid = std::process::id();
+        assert_eq!(peer_pid(&ours), Some(pid));
+        let program = std::env::current_exe().expect("this test's program");
+        let file = program.file_name().expect("a file name").to_string_lossy().into_owned();
+        let named = process_name(pid);
+        assert!(named.ends_with(&format!("{file} (pid {pid})")), "{named}");
+    }
+
+    /// A client that closed the connection no longer waits; one that only shut its writing half still does.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_closed_connection_is_seen_and_a_half_closed_one_is_not() {
+        let (ours, theirs) = UnixStream::pair().expect("pair");
+        assert!(still_open(&ours));
+        theirs.shutdown(std::net::Shutdown::Write).expect("shut writing");
+        assert!(still_open(&ours));
+        drop(theirs);
+        assert!(!still_open(&ours));
     }
 
     fn tools_list() -> &'static str {

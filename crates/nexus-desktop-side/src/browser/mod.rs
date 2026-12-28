@@ -17,6 +17,7 @@ pub(crate) mod activity;
 pub mod address;
 pub mod agent;
 pub use nexus_desktop_services::auto_preview;
+mod cookie_form;
 pub mod cookies;
 mod full;
 mod machine_view;
@@ -33,7 +34,7 @@ pub mod width;
 use crate::ui::glass::FloatingGround;
 use crate::ui::tooltip::{self, Tip as _};
 use nexus_task::SpawnBoxed;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName as Lucide;
@@ -45,7 +46,7 @@ use gpui_kit::*;
 use crate::ui::actions::{GoBack, GoForward};
 
 use self::address::Entered;
-use self::cookies::{CookieForm, FormEvent};
+use self::cookie_form::{CookieForm, FormEvent};
 use self::tabs::{Asked, Tab, Tabs};
 use self::width::Width;
 use crate::palette::Palette;
@@ -65,13 +66,28 @@ const IMPORT_WAIT: Duration = Duration::from_secs(10);
 /// larger one is dropped unanswered.
 const IMPORT_IDS: u64 = 1 << 30;
 
-/// Cookies being written into the engine's store, through tab `tab`'s page.
+/// Cookies being written into the engine's store, through tab `tab`'s page: each message's site, how many of each
+/// site's wait, and how many each set.
 struct Import {
     tab: String,
+    /// The form that asked. A form closed meanwhile is gone, and a new one never gets this import's outcome.
+    form: WeakEntity<CookieForm>,
     read: cookies::Read,
-    pending: HashSet<u64>,
-    set: usize,
+    pending: HashMap<u64, usize>,
+    left: Vec<usize>,
+    set: Vec<usize>,
     _wait: Task<()>,
+}
+
+impl Import {
+    /// Each site's outcome so far: a site still waiting on the engine shows as waiting.
+    fn outcomes(&self) -> Vec<cookies::Outcome> {
+        cookies::outcomes(&self.read, &self.set)
+            .into_iter()
+            .zip(&self.left)
+            .map(|(outcome, left)| if *left > 0 { cookies::Outcome::Waiting } else { outcome })
+            .collect()
+    }
 }
 
 /// What the browser asks of the screen around it.
@@ -1288,30 +1304,40 @@ impl Browser {
             form.update(cx, |form, cx| form.finish(cookies::NO_PAGE.into(), cx));
             return;
         };
+        let sites = read.sites.len();
         if read.cookies.is_empty() {
-            form.update(cx, |form, cx| form.finish(cookies::summary(&read, 0), cx));
+            let outcomes = cookies::outcomes(&read, &[]);
+            form.update(cx, |form, cx| form.done(outcomes, cx));
             return;
         }
-        let mut pending = HashSet::new();
-        for cookie in &read.cookies {
+        let mut pending = HashMap::new();
+        let mut left = vec![0; sites];
+        for (site, cookie) in &read.cookies {
             self.next_import += 1;
-            pending.insert(self.next_import);
+            pending.insert(self.next_import, *site);
+            left[*site] += 1;
             page.read(cx).send_cdp(cookies::set_cookie(self.next_import, cookie));
         }
         let wait = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(IMPORT_WAIT).await;
             let _ = this.update(cx, |this, cx| this.finish_import(cx));
         });
-        self.import = Some(Import {
+        let import = Import {
             tab,
+            form: form.downgrade(),
             read,
             pending,
-            set: 0,
+            left,
+            set: vec![0; sites],
             _wait: wait,
-        });
+        };
+        // A site with nothing to write is done at once.
+        let outcomes = import.outcomes();
+        form.update(cx, |form, cx| form.progress(outcomes, cx));
+        self.import = Some(import);
     }
 
-    /// The engine's answer to one of the import's cookies.
+    /// The engine's answer to one of the import's cookies: its site is done when its last cookie answers.
     fn import_answer(&mut self, tab: &str, message: &str, cx: &mut Context<Self>) {
         let Some(import) = self.import.as_mut().filter(|import| import.tab == tab) else {
             return;
@@ -1319,24 +1345,30 @@ impl Browser {
         let Some((id, set)) = cookies::set_answer(message) else {
             return;
         };
-        if import.pending.remove(&id) && set {
-            import.set += 1;
+        let Some(site) = import.pending.remove(&id) else {
+            return;
+        };
+        if set {
+            import.set[site] += 1;
         }
+        import.left[site] -= 1;
         if import.pending.is_empty() {
             self.finish_import(cx);
+        } else if import.left[site] == 0 {
+            let outcomes = import.outcomes();
+            let _ = import.form.update(cx, |form, cx| form.progress(outcomes, cx));
         }
     }
 
-    /// Every cookie answered, or the wait ran out: the form says how many were set, and the page reloads to use them.
+    /// Every cookie answered, or the wait ran out: the form shows each site's outcome, and the page reloads to use
+    /// them.
     fn finish_import(&mut self, cx: &mut Context<Self>) {
         let Some(import) = self.import.take() else {
             return;
         };
-        if let Some((form, _)) = &self.cookie_form {
-            let said = cookies::summary(&import.read, import.set);
-            form.update(cx, |form, cx| form.finish(said, cx));
-        }
-        if import.set > 0 {
+        let outcomes = cookies::outcomes(&import.read, &import.set);
+        let _ = import.form.update(cx, |form, cx| form.done(outcomes, cx));
+        if import.set.iter().any(|set| *set > 0) {
             self.go(0, cx);
         }
         cx.notify();

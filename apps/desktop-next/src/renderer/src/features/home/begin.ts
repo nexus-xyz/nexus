@@ -29,7 +29,7 @@ export type Spec = Common &
   (
     | {
         way: 'project'
-        /** Undefined: the project of `repo`, or the folder for no project, is made first. */
+        /** Undefined: the project of `repo`, or the folder for no project, is made first. `CLOUD_ALONE`: none, in the cloud. */
         project?: { id: string; server: CoreServerName }
         repo?: LinkedRepo & { project?: string }
         none: boolean
@@ -43,7 +43,6 @@ export type Spec = Common &
         /** The repository's project is the person's own. */
         personal: boolean
       }
-    | { way: 'cloud'; model?: string; more: { team?: string; webSearch?: boolean } }
     | { way: 'nexus'; draft: string }
     | { way: 'again'; again: Again }
   )

@@ -51,12 +51,11 @@ export function savedProject({ sessions, projects }: Saved, asked: string | unde
 }
 
 /** The project that New session opens with. One in `skipped` cannot start, so only the person picks it. `comes`: the one to wait for is not in the list yet. */
-export function opensWith<P extends { id: string }>(projects: P[], { asked, last, before, recent, comes, skipped }: { asked?: string; last: string; before?: string; recent?: string; comes?: boolean; skipped: readonly string[] }): P | undefined {
+export function opensWith<P extends { id: string }>(projects: P[], { asked, last, before, recent, comes }: { asked?: string; last: string; before?: string; recent?: string; comes?: boolean }): P | undefined {
   const named = (id: string | undefined) => projects.find((one) => one.id === id)
-  const free = (id: string | undefined) => (id !== undefined && skipped.includes(id) ? undefined : named(id))
   if (asked && named(asked)) return named(asked)
   if (last === NONE) return undefined
-  return free(asked ?? before ?? last) ?? (comes ? undefined : (free(last) ?? free(recent) ?? free(projects[0]?.id)))
+  return named(asked ?? before ?? last) ?? (comes ? undefined : (named(last) ?? named(recent) ?? projects[0]))
 }
 
 /** What the person chose for the next session. The server fills in the rest: their habits, the project's, the rules. */
@@ -108,7 +107,7 @@ export function forgetChoices(keep?: { section?: string }) {
 /** New session shows what it was started with, so the next send says the same. */
 export function chooseAs({ by, args }: StartArgs) {
   const picked = by === 'plan' ? { agent: args.agent, model: args.model, effort: args.effort, mode: args.mode, plan: args.login } : { agent: args.agent, model: args.model, effort: args.effort, mode: args.mode, where: args.where, provider: args.provider }
-  useChosen.setState({ ...Object.fromEntries(Object.entries(picked).filter(([, value]) => value != null)), of: args.project ?? undefined }, true)
+  useChosen.setState({ ...Object.fromEntries(Object.entries(picked).filter(([, value]) => value != null)), of: args.project || undefined }, true)
 }
 
 /** What a server takes: it knows no login of a plan. */

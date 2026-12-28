@@ -23,6 +23,8 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use nexus_client::e2e::PlanLoginKey;
+use nexus_workbench::event::SessionAgent;
+use nexus_workbench::sign_in_wait::until_signed_in;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use tokio::sync::Notify;
@@ -132,7 +134,9 @@ impl FromApp {
                 came.await;
             }
         };
-        tokio::time::timeout(limit, given).await.map_err(|_| NO_APP.into())
+        until_signed_in(SessionAgent::Claude, limit, given)
+            .await
+            .ok_or_else(|| NO_APP.into())
     }
 
     /// Anthropic refused the token `refused` names: an app gives one again.

@@ -61,8 +61,14 @@ export default {
     if (typeof b.dryRun !== 'boolean') throw new Refused(400, 'invalid_request', 'dryRun is required.')
     const billing = part(world, 'billing', make)
     const up = b.plan === 'teams_max_v4'
-    if (!b.dryRun) Object.assign(billing.plan!, up ? { plan: b.plan, interval: b.interval } : { pendingChange: { plan: b.plan, seats: b.seats, at: '2027-01-01T00:00:00Z' } })
+    if (!b.dryRun) Object.assign(billing.plan!, up ? { plan: b.plan, interval: b.interval } : { pendingChange: { plan: b.plan, interval: b.interval, seats: b.seats, at: '2027-01-01T00:00:00Z' } })
     return up ? { when: 'now', amountDueUsd: '412.50' } : { when: 'period_end', at: '2027-01-01T00:00:00Z' }
+  },
+  'DELETE /v1/billing/plan/change': ({ world }) => {
+    const plan = part(world, 'billing', make).plan
+    if (!plan || (!plan.cancelAtPeriodEnd && !plan.pendingChange)) throw new Refused(409, 'no_pending_change', 'No change is scheduled.')
+    Object.assign(plan, { cancelAtPeriodEnd: false, pendingChange: null })
+    return { plan }
   },
   'POST /v1/billing/seats': ({ world, body }) => {
     const { seats: n, dryRun } = body as { seats: number; dryRun: boolean }
@@ -110,7 +116,14 @@ export default {
     if (typeof enabled !== 'boolean' || problem) throw new Refused(400, 'invalid_request', problem || 'enabled is required.')
     Object.assign(part(world, 'billing', make).afterTheFact, body as object)
   },
-  'POST /v1/billing/payment-method': ({ body }) => ({ url: `https://checkout.stripe.example/${(body as { role?: string } | undefined)?.role ?? 'primary'}`, expiresAt: '2027-01-01T00:00:00Z' }),
+  'POST /v1/billing/payment-method': ({ world, body }) => {
+    // `stripeLater`: the person saves a new card on Stripe's page a moment later, and Stripe tells Nexus.
+    if ((world.rest?.billing as { stripeLater?: true } | undefined)?.stripeLater) {
+      const billing = part(world, 'billing', make)
+      setTimeout(() => (billing.paymentMethod = { brand: 'mastercard', last4: '4444', expMonth: 8, expYear: 2030 }), 3000)
+    }
+    return { url: `https://checkout.stripe.example/${(body as { role?: string } | undefined)?.role ?? 'primary'}`, expiresAt: '2027-01-01T00:00:00Z' }
+  },
   'POST /v1/billing/payment-method/additional/promote': ({ world }) => {
     const billing = part(world, 'billing', make) as unknown as Record<string, unknown>
     if (!billing.additionalPaymentMethod) throw new Refused(409, 'no_additional_payment_method', 'No backup card is on file.')

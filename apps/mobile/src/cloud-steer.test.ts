@@ -67,10 +67,28 @@ describe("steering a cloud session from the phone", () => {
     expect(await steer.stop(desk)).toBe("interrupted");
     expect(host.opened).toBe(1);
     expect(host.calls).toEqual([
-      { call: "wb_send", args: { threadId: "t_1", text: "Use the blue button", images: [], files: [], queued: true } },
+      { call: "wb_send", args: { threadId: "t_1", text: "Use the blue button", images: [], files: [], queued: true, messageId: expect.any(String) } },
       { call: "wb_approve", args: { threadId: "t_1", requestId: "r_1", decision: "deny", message: "Run the tests first", answers: null } },
       { call: "wb_interrupt", args: { threadId: "t_1" } },
     ]);
+  });
+
+  it("sends a host the same message id again after a lost answer, and a new one after a refusal", async () => {
+    vi.useFakeTimers();
+    const host = new Host();
+    const steer = new CloudSteer(core(host), host.socket, async () => undefined);
+    host.answer = () => undefined;
+    const lost = expect(steer.send(desk, "Go on", false)).rejects.toMatchObject({ kind: "timeout" });
+    await vi.advanceTimersByTimeAsync(RELAY_CALL_MS);
+    await lost;
+    host.answer = () => ({ error: "The session has ended." });
+    await expect(steer.send(desk, "Go on", false)).rejects.toThrow("The session has ended.");
+    host.answer = () => ({ ok: null });
+    await steer.send(desk, "Go on", false);
+    await steer.send(desk, "Go on", false);
+    const ids = host.calls.map(({ args }) => args.messageId);
+    expect(ids[0]).toEqual(expect.any(String));
+    expect(ids.map((id) => ids.indexOf(id))).toEqual([0, 0, 2, 3]);
   });
 
   it("sends a Gateway session's message through Gateway, with one key for a retry of the same text", async () => {

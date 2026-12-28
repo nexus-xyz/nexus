@@ -111,6 +111,27 @@ async fn an_agent_that_starts_does_not_start_and_its_message_stays() {
     .await;
 }
 
+/// The person stops a start that waits for their sign-in: it ends at once, as a stopped one, not at the wait's limit.
+#[tokio::test]
+async fn a_stopped_start_waits_for_no_sign_in() {
+    within(async {
+        let s = setup("stopped-sign-in", bounded());
+        s.host.nobody_signs_in.store(true, std::sync::atomic::Ordering::SeqCst);
+        let new = new_root(&s.project, "keepchild slow");
+        let workbench = s.workbench.clone();
+        let starting = nexus_task::spawn(async move { workbench.create_thread(new).await });
+        let launches = || s.host.launches.lock().expect("launches").clone();
+        until("the launch", || launches().len() == 1).await;
+        let id = launches()[0].thread_id.clone();
+        s.workbench.stop(&id).expect("stopped");
+        let _ = starting.await.expect("it answers");
+        assert!(!s.workbench.is_live(&id));
+        assert!(!s.root.join("repo/keepchild.pids").exists(), "no agent ran");
+        let _ = std::fs::remove_dir_all(&s.root);
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn a_session_that_waits_for_the_result_of_one_that_stopped_does_not_go_on() {
     within(async {

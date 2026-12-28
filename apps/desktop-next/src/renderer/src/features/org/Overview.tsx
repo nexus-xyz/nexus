@@ -1,6 +1,7 @@
 import { type UseQueryResult, useQuery } from '@tanstack/react-query'
 import { Circle, CircleCheck } from 'lucide-react'
 import { cn } from '@/lib/cn'
+import { folded } from '@/lib/folded'
 import { agentName, modelName } from '@/lib/format'
 import { AskAdmin, Loaded, Row, Section, Table } from '@/features/settings'
 import { useAccess } from '@/models/access'
@@ -10,7 +11,7 @@ import { useView } from './usageDays'
 import { call } from '@/services/platform'
 import { AgentMark, Badge, Button, Icon } from '@/ui'
 import type { AgentRun } from '@shared/rest/overview'
-import { count, resetDay, usd } from './format'
+import { count, estimateOf, resetDay, usd } from './format'
 import { hourCalls, newest, rate, routesOf, took, versusYesterday, working } from './overviewNumbers'
 
 /** How often the figures are read again. */
@@ -38,7 +39,7 @@ const TONES = { danger: 'bg-destructive', waiting: 'bg-waiting', ok: 'bg-primary
 
 function Tile({ label, query, value, beside, part }: { label: string; query: UseQueryResult<unknown>; value?: string; beside?: string; part?: number }) {
   return (
-    <div role="group" aria-label={label} className="flex min-w-40 flex-1 flex-col gap-1 rounded-md bg-card p-4 ring-1 ring-ring-panel">
+    <div role="group" aria-label={label} className="flex min-w-0 flex-col gap-1 rounded-md bg-card p-4 ring-1 ring-ring-panel">
       <span className="text-hint text-muted-foreground">{label}</span>
       <span className="text-lg font-semibold text-foreground tabular-nums">{value ?? (query.isError ? '–' : '…')}</span>
       <span className="text-hint text-faint">{beside ?? (query.isError ? query.error?.message : '')}</span>
@@ -61,17 +62,19 @@ function Figures() {
   const resets = s?.resetsAt ? `resets ${resetDay(s.resetsAt)}` : ''
   const every = s && { day: ' a day', week: ' a week', month: ' a month' }[s.period]
   return (
-    <div className="mb-6 flex flex-wrap gap-3">
-      {s && s.budgetUsd !== null ? (
-        <Tile label={access.personal ? 'Your budget left' : 'Organization budget left'} query={spend} value={usd(Math.max(0, s.budgetUsd - s.spentUsd))} beside={`of ${usd(s.budgetUsd)}${every}${resets && ` · ${resets}`}`} part={s.spentUsd / (s.budgetUsd || 1)} />
-      ) : s && s.remainingUsd !== null ? (
-        <Tile label="Left for you" query={spend} value={usd(Math.max(0, s.remainingUsd))} beside={resets.replace('r', 'R')} />
-      ) : (
-        <Tile label="Spent" query={spend} value={s && usd(s.spentUsd)} beside={s && 'No budget is set'} />
-      )}
-      <Tile label="Calls today" query={today} value={t && count(t.calls)} beside={t && versusYesterday(t.calls, t.yesterday)} />
-      <Tile label="Failed today" query={today} value={t && (t.errorRate === null ? 'None' : rate(t.errorRate))} beside={t && `${count(t.failed)} failed · ${count(t.refused)} blocked`} />
-      <Tile label="Agents working" query={runs} value={runs.data && count(runs.data.running)} beside={runs.data && working(runs.data.runs)} />
+    <div className="@container mb-6">
+      <div className="grid gap-3 @md:grid-cols-2 @2xl:grid-cols-4">
+        {s && s.budgetUsd !== null ? (
+          <Tile label={access.personal ? 'Your budget left' : 'Organization budget left'} query={spend} value={usd(Math.max(0, s.budgetUsd - s.spentUsd))} beside={`of ${usd(s.budgetUsd)}${every}${resets && ` · ${resets}`}`} part={s.spentUsd / (s.budgetUsd || 1)} />
+        ) : s && s.remainingUsd !== null ? (
+          <Tile label="Left for you" query={spend} value={usd(Math.max(0, s.remainingUsd))} beside={resets.replace('r', 'R')} />
+        ) : (
+          <Tile label="Spent" query={spend} value={s && usd(s.spentUsd)} beside={s && 'No budget is set'} />
+        )}
+        <Tile label="Calls today" query={today} value={t && count(t.calls)} beside={t && versusYesterday(t.calls, t.yesterday)} />
+        <Tile label="Failed today" query={today} value={t && (t.errorRate === null ? 'None' : rate(t.errorRate))} beside={t && `${count(t.failed)} failed · ${count(t.refused)} blocked`} />
+        <Tile label="Agents working" query={runs} value={runs.data && count(runs.data.running)} beside={runs.data && working(runs.data.runs)} />
+      </div>
     </div>
   )
 }
@@ -145,7 +148,18 @@ function Calls() {
             rowKey={(one) => one.key}
             empty="No calls yet. Those of your agents show here as they happen."
             columns={[
-              { head: 'From', grow: true, cell: (one) => one.from },
+              {
+                head: 'From',
+                grow: true,
+                cell: (one) => (
+                  <>
+                    {one.from}
+                    <span className="hidden text-xs text-muted-foreground @max-xl:block">
+                      {folded([['People', one.people ? count(one.people) : '–'], ['Blocked', count(one.blocked)]])}
+                    </span>
+                  </>
+                ),
+              },
               { head: 'Model', cell: (one) => one.model },
               { head: 'People', wide: true, end: true, cell: (one) => (one.people ? count(one.people) : '–') },
               { head: 'Blocked', wide: true, end: true, cell: (one) => count(one.blocked) },
@@ -161,9 +175,23 @@ function Calls() {
 
 const PAID: Record<string, string> = { subscription: 'Their own plan', byok: "The organization's key", nexus: 'Nexus credits' }
 const STATUS: Record<string, string> = { running: 'Working', succeeded: 'Done', failed: 'Failed', interrupted: 'Stopped', lost: 'Lost' }
+const NARROW = 'hidden flex-wrap items-center gap-x-2 text-xs text-muted-foreground @max-3xl:flex'
 
 function Runs({ all }: { all: boolean }) {
   const runs = useRuns()
+  const agentOf = (one: AgentRun) => (
+    <span className="flex items-center gap-2">
+      <AgentMark of={one.agent} size={14} />
+      {agentName(one.agent) === 'The agent' ? one.agent || '–' : agentName(one.agent)}
+    </span>
+  )
+  const details = (one: AgentRun) => (
+    <>
+      <span>· {one.model ? modelName(one.model) : '–'}</span>
+      <span>· {PAID[one.access] ?? '–'}</span>
+      <span>· {took(one, runs.dataUpdatedAt)}</span>
+    </>
+  )
   return (
     <Section title={all ? 'Newest agent sessions' : 'Your newest agent sessions'} anchor="agent-sessions" action={<Button size="sm" onClick={() => replaceRoute('settings', { section: 'usage-agents' })}>All in Usage</Button>}>
       <Loaded query={runs} what="the sessions">
@@ -174,13 +202,38 @@ function Runs({ all }: { all: boolean }) {
             rowKey={(one) => one.id}
             empty="No agent sessions yet. One shows here while its agent works."
             columns={[
-              ...(all ? [{ head: 'Person', grow: true, cell: (one: AgentRun) => one.person }] : []),
-              { head: 'Agent', grow: !all, cell: (one) => <span className="flex items-center gap-2"><AgentMark of={one.agent} size={14} />{agentName(one.agent) === 'The agent' ? one.agent || '–' : agentName(one.agent)}</span> },
-              { head: 'Model', wide: true, cell: (one) => (one.model ? modelName(one.model) : '–') },
-              { head: 'Paid by', wide: true, cell: (one) => PAID[one.access] ?? '–' },
+              ...(all
+                ? [
+                    {
+                      head: 'Person',
+                      grow: true,
+                      cell: (one: AgentRun) => (
+                        <>
+                          {one.person}
+                          <span className={NARROW}>
+                            {agentOf(one)} {details(one)}
+                          </span>
+                        </>
+                      ),
+                    },
+                  ]
+                : []),
+              {
+                head: 'Agent',
+                grow: !all,
+                wide: all && 'very',
+                cell: (one) => (
+                  <>
+                    {agentOf(one)}
+                    {!all && <span className={NARROW}>{details(one)}</span>}
+                  </>
+                ),
+              },
+              { head: 'Model', wide: 'very', cell: (one) => (one.model ? modelName(one.model) : '–') },
+              { head: 'Paid by', wide: 'very', cell: (one) => PAID[one.access] ?? '–' },
               { head: 'Status', cell: (one) => <Badge tone={one.status === 'failed' ? 'danger' : one.status === 'running' ? 'success' : 'neutral'}>{STATUS[one.status] ?? one.status}</Badge> },
               ...(all ? [{ head: 'Cost', end: true, cell: (one: AgentRun) => <SessionCost run={one} /> }] : []),
-              { head: 'Time', wide: true, end: true, cell: (one) => took(one, runs.dataUpdatedAt) },
+              { head: 'Time', wide: 'very', end: true, cell: (one) => took(one, runs.dataUpdatedAt) },
             ]}
           />
         )}
@@ -190,7 +243,7 @@ function Runs({ all }: { all: boolean }) {
 }
 
 function SessionCost({ run }: { run: AgentRun }) {
-  if (run.estimate !== undefined) return <span>~{usd(run.estimate)} on plan</span>
+  if (run.estimate !== undefined) return <span>~{estimateOf(run.estimate)} on plan</span>
   const cost = run.billed === undefined ? undefined : usd(run.billed)
   if (!run.gateway) return cost ?? '–'
   return (

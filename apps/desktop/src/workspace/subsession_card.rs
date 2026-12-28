@@ -25,7 +25,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use gpui_kit::prelude::*;
-use nexus_workbench::crew_fold::{AgentNode, AgentStatus};
+use nexus_workbench::crew_fold::{AgentNode, AgentStatus, answers_in_place};
 use nexus_workbench::event::{Decision, StoredEvent};
 use nexus_workbench::session_results::{ReadResult, session_results};
 use serde_json::json;
@@ -267,7 +267,7 @@ fn live_of(log: Arc<Mutex<ChildLog>>, lead: &AgentNode, for_session: Option<usiz
         .map(|need| Ask {
             request_id: need.request_id.clone(),
             line: super::agents_tool::model::need_line(lead),
-            inline: nexus_workbench::crew_fold::answers_in_place(lead.provider, need),
+            inline: answers_in_place(lead.provider, need),
             for_session,
         });
     Live {

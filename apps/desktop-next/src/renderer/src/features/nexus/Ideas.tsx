@@ -6,19 +6,20 @@ import { navigate } from '@/models/navigation'
 import { call } from '@/services/platform'
 import { Dialog, ListHead } from '@/ui'
 import { ServiceMark } from '@/ui/ServiceMark'
-import { IDEAS, toConnect } from './ideaList'
+import { ideasFor, toConnect } from './ideaList'
+import { useConnectorCatalog } from './useConnectorCatalog'
 
 /** What to ask Nexus, and what else it could read. `draft`: whose message box a press fills. */
 export function Ideas({ draft, close }: { draft: string; close(): void }) {
   const own = useAccess().can('connections.manage_own')
-  const catalog = useQuery({ queryKey: ['connections', 'catalog'], queryFn: () => call('connections.catalog'), enabled: own }).data
+  const { catalog } = useConnectorCatalog()
   const accounts = useQuery({ queryKey: ['connections', 'mine'], queryFn: () => call('connections.list'), enabled: own }).data
   // Without both lists it would offer what is connected already.
-  const more = catalog && accounts ? toConnect(catalog, accounts) : []
+  const more = own && catalog && accounts ? toConnect(catalog, accounts) : []
   return (
     <Dialog open onOpenChange={(open) => !open && close()} title="Ideas" description="Pick one to put it in the message box. Change it there, then send." className="w-[min(520px,calc(100vw-32px))]">
       <div className="-mx-2 flex flex-col">
-        {IDEAS.map(([title, line]) => (
+        {ideasFor(catalog).map(([title, line]) => (
           <Line key={title} title={title} line={line} onClick={() => (writeDraft(draft, line), close())} />
         ))}
       </div>

@@ -1,5 +1,8 @@
+use std::path::Path;
+
 use futures::future::BoxFuture;
 
+use crate::claude_trust::Place;
 use crate::driver::{Protocol, Start};
 use crate::mcp_servers::SessionMcp;
 use crate::process::Spawn;
@@ -27,11 +30,25 @@ pub struct SpawnFacts<'a> {
     pub session_mcp: &'a SessionMcp,
     /// None when the agent's launch did not ask about project settings.
     pub project_settings_limited: Option<bool>,
+    /// The host's base folder for instructions. None when the host has no configured folder.
+    pub instructions_base: Option<&'a Path>,
+    /// Startup memory for a session file. None when memory is unavailable or delivered another way.
+    pub startup_memory: Option<&'a str>,
+    /// Project instructions to pass to the agent. None when launch preparation supplied no text.
+    pub project_instructions: Option<&'a str>,
+    /// The root of the session's project. It can differ from the process's working directory.
+    pub project_root: &'a Path,
 }
 
 /// Owns resources for one run, through its final process cleanup.
 pub trait LaunchSteps: Send {
-    fn refuse_start(&self, _start: &Start) -> Result<(), String> {
+    /// Refuse before host launch. Read the project settings decision only when needed.
+    fn refuse_start<'a>(&self, _start: &Start, _project: &dyn Fn() -> Place<'a>) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Select the program after the host prepares the launch, before tools are armed.
+    fn prepare_program(&self, _spawn: &mut Spawn) -> Result<(), String> {
         Ok(())
     }
 

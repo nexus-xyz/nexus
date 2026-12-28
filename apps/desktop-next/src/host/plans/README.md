@@ -38,7 +38,7 @@ A session that starts or wakes while none of the person's apps with the plan is 
 
 ## What takes it away
 
-- **Disconnect**: that login, on the server or here. A machine that has it now keeps it until it stops.
+- **Disconnect**: that login, on the server or here. The server then ends the agents that run on it, and their machines drop it. For Claude, those are all the person's sessions on their Claude plan: one on another account of theirs is given that one again. A server that cannot be reached leaves the plan in the list without its token, to disconnect once more. A bot's run on the plan keeps it until it stops.
 - **Signing out**, or **somebody else signing in**: all that this computer keeps. What the server keeps stays: it is the person's on every device.
 - A sign-in that ran out forgets nothing, and nothing is used until it is known who the person is.
 

@@ -11,7 +11,7 @@ import { samePerson } from '../scope'
 import { notesFor, refusesNotes } from './cloudNotes'
 import type { Sent } from './earlyStop'
 import { knownSession, showNamed, takeRow, useLists } from './lists'
-import { placed } from './place'
+import { placed, projectOrNone } from './place'
 import { startedOn } from './ranOn'
 
 // Makes a session. Apart from ./actions.ts, for only a start needs it: what sends one loads it.
@@ -23,7 +23,7 @@ export async function createSession(server: CoreServerName, args: Omit<CreateSes
   if (server === 'local') await accountPicked()
   // An engine that is older than the one it was picked on would ignore it, and another account would pay.
   if (args.planAccount != null && !(server === 'local' && namesAccounts())) throw new Error("The account you picked can't be used for this session. Pick an account next to the model again.")
-  const wish = { ...placed(args), ...(key && { idempotencyKey: key }) }
+  const wish = { ...placed(args), ...(server === 'cloud' && { project: projectOrNone(args.project) }), ...(key && { idempotencyKey: key }) }
   // What is kept of a start has no note in it.
   const send = (along: Pick<CreateSessionArgs, 'notes'>) => ask(server, 'createSession', { ...wish, ...along }, ({ notes: _, ...args }) => tell?.({ by: 'core', args, ...(notes && { notes }) }))
   const along = notes && server === 'cloud' ? await notesFor(notes) : {}

@@ -7,6 +7,11 @@ import { platform } from '@/services/platform'
 
 type StartArgs = { project: string; text: string; where?: Place | null }
 
+/** The cloud with no project: its session gets a machine with an empty folder. Its id is empty, as in the kept words of a start. */
+export const CLOUD_ALONE = { id: '', server: 'cloud' } as const
+/** A server takes null for no project, and an empty name for a mistake. */
+export const projectOrNone = (project: string | null | undefined) => project || null
+
 /** `args` with a place that this app can start in. A place that was picked stays. */
 export const placed = <A extends { where?: Place | null }>(args: A): A => (platform().has.localEngine || args.where ? args : { ...args, where: { kind: 'cloud' } })
 
@@ -20,7 +25,7 @@ export const autoOf = (answer: ResolveSessionStartAnswer | undefined) => (answer
 
 /** What a session would start with, and what else can be chosen from here. */
 export async function askStart(server: CoreServerName, args: StartArgs): Promise<ResolveSessionStartAnswer> {
-  const answer = withAuto(await core(server).call('resolveSessionStart', placed(args)))
+  const answer = withAuto(await core(server).call('resolveSessionStart', { ...placed(args), project: projectOrNone(args.project) }))
   if (platform().has.localEngine) return answer
   return { ...answer, choices: { ...answer.choices, where: answer.choices.where.filter(({ value }) => value.kind !== 'local') } }
 }

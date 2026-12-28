@@ -172,7 +172,7 @@ export function tookOf({ status, startedAt, endedAt }: Run, now: number): string
   const ms = Math.max(0, end - startedAt)
   return ms < 60_000 ? `${Math.floor(ms / 1000)} s` : hoursMinutes(ms)
 }
-export const costOf = (micros: number) => (micros <= 0 ? '—' : micros < 10_000 ? '<$0.01' : dollarsOf(micros / 1e6))
+export const costOf = (micros: number) => (micros <= 0 ? '—' : dollarsOf(micros / 1e6))
 
 /** "Queued 11:02:01 · Started 11:02:06 · Ended 11:04:12 · Attempt 1 · $0.09" */
 export function metaOf({ queuedAt, startedAt, endedAt, attempt, spendMicros }: Run): string {

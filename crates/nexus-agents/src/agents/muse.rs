@@ -46,6 +46,7 @@ static MUSE: AgentEntry = AgentEntry {
         configured_provider: None,
         gateway: None,
         accepts_subscription_usage: true,
+        estimates_call_cost: true,
         plan_overrides: &["META_API_KEY"],
     },
     // https://dev.meta.ai/docs/muse-code/configuration#the-settings-file

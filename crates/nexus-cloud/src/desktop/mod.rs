@@ -85,7 +85,7 @@ use std::time::{Duration, Instant};
 
 use futures::future::BoxFuture;
 use nexus_client::connectors::Connection;
-use nexus_credentials::machine_ssh_key::KEY_FILE;
+use nexus_credentials::machine_ssh_key::{self, KEY_FILE};
 use nexus_credentials::person_github::KEYCHAIN_ACCOUNT as GITHUB_ACCOUNT;
 use nexus_credentials::plan_sign_in::{ANTHROPIC_ACCOUNT as CLAUDE_ACCOUNT, looks_like_setup_token};
 use nexus_desktop_core::machine_label::{CLOUD, CloudSpecs, Room, cloud_label};
@@ -2436,7 +2436,7 @@ impl Inner {
     /// Saves Gateway's machine on this device, with this device's key paths; the saved one when it is known.
     fn add(&self, machine: &GatewayMachine, repo: Option<&str>) -> Result<MachineSetting, String> {
         let repo = repo.map(str::trim).filter(|repo| !repo.is_empty()).map(String::from);
-        let dir = self.env.data_dir().join("cloud").join(&machine.id);
+        let dir = self.env.data_dir().join(machine_ssh_key::FOLDER).join(&machine.id);
         let (state, error) = gateway_state(machine);
         let setting = MachineSetting {
             id: machine.id.clone(),

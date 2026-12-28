@@ -239,6 +239,26 @@ export default {
     },
   },
   'page-no-brief-narrow': { ...one, world: 'nexus-met', path: '/nexus', size: [720, 480], run: (page) => page.getByRole('button', { name: 'What is on my calendar tomorrow?' }).waitFor() },
+  // The organization has no calendar, mail or Notion: nothing that needs one is suggested.
+  'ideas-no-connector': {
+    ...one,
+    world: 'nexus-met',
+    path: '/nexus',
+    run: async (page) => {
+      await page.route('**/v1/connectors', async (route) => {
+        const answer = await route.fetch()
+        const body = (await answer.json()) as { connectors: { name: string }[] }
+        const off = ['google-calendar', 'gmail', 'notion']
+        await route.fulfill({ response: answer, json: { ...body, connectors: body.connectors.map((one) => (off.includes(one.name) ? { ...one, offered: false, usable: false } : one)) } })
+      })
+      await page.reload()
+      await page.getByRole('button', { name: 'List my open Linear issues' }).waitFor()
+      assert.equal(await page.getByRole('button', { name: 'What is on my calendar tomorrow?' }).count(), 0, 'It suggests the calendar, which nobody can use here')
+      await page.getByRole('button', { name: 'More ideas' }).click()
+      await page.getByText('Check its memory').waitFor()
+      for (const title of ['Prepare a meeting', 'Sort my inbox', 'Find a document']) assert.equal(await page.getByText(title).count(), 0, `${title} is suggested, and nobody can use its connector here`)
+    },
+  },
   // It was there on the last start, and its service does not answer now.
   'page-away': {
     ...one,
