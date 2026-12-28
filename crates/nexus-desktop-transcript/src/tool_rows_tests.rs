@@ -83,8 +83,8 @@ fn mcp_tool_apps_keep_their_bundled_marks() {
         "chrome",
     ];
     for server in servers {
-        let call = mcp_tool(&format!("mcp__{server}__list")).unwrap();
-        let label = call.app_name().unwrap();
+        let call = mcp_tool(&format!("mcp__{server}__list")).expect("an MCP tool");
+        let label = call.app_name().expect("a known app");
         assert!(nexus_desktop_ui::assets::mcp_mark(label).is_some(), "{server}");
     }
 }
