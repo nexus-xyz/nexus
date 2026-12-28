@@ -5,7 +5,8 @@ import { Book, type Frame } from '../book'
 import { onPage } from '../read/find'
 import type { Notebook } from '../notebook'
 import type { Box } from '../read/glyphs'
-import { lineBoxes, spanOn } from '../read/text'
+import { boxesOf } from '../read/blocks'
+import { lineBoxes, runsOn } from '../read/text'
 import { Cards } from './Cards'
 import { noteColour, TINT } from './hues'
 import { LiveInk } from './Draw'
@@ -33,9 +34,9 @@ function PageMarks({ notebook, frame }: { notebook: Notebook; frame: Frame }) {
   }, [matches, text, page])
   const chosen = useMemo(() => {
     if (!selection || !text) return
-    const span = spanOn(...Book.ends(selection), page - 1, text.glyphs.length)
-    return span && lineBoxes(text.glyphs, ...span)
-  }, [selection, text, page])
+    const [from, to] = Book.ends(selection, book.pageOf)
+    return boxesOf(text.glyphs, runsOn(from, to, page - 1, book.pageOf(page - 1)))
+  }, [selection, text, page, book])
   return (
     <div aria-hidden className="absolute overflow-hidden" style={{ left: frame.left, top: frame.top, width: frame.width, height: frame.height }}>
       <Highlights notebook={notebook} frame={frame} />

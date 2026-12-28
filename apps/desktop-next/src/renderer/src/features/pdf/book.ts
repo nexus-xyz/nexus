@@ -13,7 +13,8 @@ import { inferLabels } from './read/labelsInfer'
 import { type Entry, type Item, readOutline, type Spot } from './read/outline'
 import { fold, glyphsIn, indexPage, type PageIndex } from './read/pageIndex'
 import { marksIn, type OtherMark } from './read/marks'
-import { AROUND, inOrder, type Mark, NO_PAGE, type Span, textAcross } from './read/text'
+import { AROUND, inOrder, type Mark, NO_PAGE, ordered, type Page, type Span, textAcross } from './read/text'
+import { Blocks } from './read/blocks'
 import { between, fitted, type Pose, textBlock } from './read/textBlock'
 import { paint, type PageTheme } from './read/theme'
 import { measure, openPdf } from './file'
@@ -193,6 +194,10 @@ export class Book {
     // The person took over.
     for (const kind of ['wheel', 'pointerdown', 'keydown'] as const) this.host.addEventListener(kind, () => (this.aim = undefined), { passive: true, capture: true, signal: this.off.signal })
     document.addEventListener('selectionchange', () => this.selected(), { signal: this.off.signal })
+    // Where a drag's pointer is: the browser may end the selection in a note the pointer has not reached.
+    this.host.addEventListener('pointermove', ({ buttons, clientX, clientY }) => {
+      if (buttons) this.pointer = { x: clientX, y: clientY }
+    }, { passive: true, signal: this.off.signal })
 
     this.file = openPdf(bytes)
     let pdf: PDFDocumentProxy
@@ -651,18 +656,43 @@ export class Book {
 
   /** A pointer or a key that may change it is down. */
   select(on: boolean) {
+    if (on) this.pointer = undefined
     this.set({ choosing: on })
   }
   private selected() {
     const now = document.getSelection()
     if (!this.state.choosing || !now?.anchorNode || !now.focusNode || !this.host.contains(now.focusNode)) return
-    const b = this.markOf(now.focusNode, now.focusOffset)
+    const dom = this.markOf(now.focusNode, now.focusOffset)
     // Far from where it started, that page may be gone.
     const a = this.markOf(now.anchorNode, now.anchorOffset) ?? this.state.selection?.a
-    if (!a || !b) return
-    const [from, to] = inOrder(a, b)
-    const empty = now.isCollapsed || (from.page === to.page && from.glyph >= to.glyph)
+    if (!a || !dom) return
+    const b = this.dragEnd(a, dom)
+    const [from, to] = ordered(a, b, this.pageOf)
+    const empty = now.isCollapsed || (from.page === to.page && from.glyph === to.glyph)
     this.set({ selection: empty ? undefined : { a, b } })
+  }
+  private pointer?: { x: number; y: number }
+  /** A drag's end on the page of its start: not in a note or caption beside the text that the pointer has not reached. */
+  private dragEnd(a: Mark, b: Mark): Mark {
+    const text = a.page === b.page ? this.texts.get(b.page + 1) : undefined
+    const frame = this.state.frames.find((one) => one.page === b.page + 1)
+    if (!text || !frame || !this.pointer) return b
+    const at = this.host.getBoundingClientRect()
+    const x = (this.pointer.x - at.left + this.host.scrollLeft - frame.left) / frame.scale
+    const y = (this.pointer.y - at.top + this.host.scrollTop - frame.top) / frame.scale
+    return { page: b.page, glyph: this.blocksOf(text).dragEnd(text.glyphs, a.glyph, b.glyph, x, y) }
+  }
+  private readonly blocked = new WeakMap<PageText, Blocks>()
+  /** A page's blocks in reading order, made once for its letters. */
+  blocksOf(text: PageText): Blocks {
+    let blocks = this.blocked.get(text)
+    if (!blocks) this.blocked.set(text, (blocks = Blocks.of(text.glyphs)))
+    return blocks
+  }
+  /** A held page (from 0) as the selection reads it. */
+  pageOf = (page: number): Page => {
+    const text = this.texts.get(page + 1)
+    return text ? { glyphs: text.glyphs, height: text.height, blocks: this.blocksOf(text) } : NO_PAGE
   }
   /** The letter that a place of the text layer is before. */
   private markOf(node: Node, offset: number): Mark | undefined {
@@ -688,18 +718,23 @@ export class Book {
     this.set({ selection: { a: { page: 0, glyph: 0 }, b: { page: this.state.pages - 1, glyph: Infinity } } })
   }
   /** The selection's first and last letter: an end is before a letter, so the last one is the one ahead of it. */
-  static ends({ a, b }: Selection): [Mark, Mark] {
-    const [from, to] = inOrder(a, b)
+  static ends({ a, b }: Selection, page?: (page: number) => Page): [Mark, Mark] {
+    // On one page with blocks, the ends are in the blocks' reading order.
+    const [from, to] = page ? ordered(a, b, page) : inOrder(a, b)
     return to.glyph > 0 ? [from, { page: to.page, glyph: to.glyph - 1 }] : [from, { page: Math.max(to.page - 1, from.page), glyph: Infinity }]
   }
   /** Its words, or a promise of them while a page is still to be read. Never a part of them. */
   words(selection: Selection): string | Promise<string> {
-    const [from, to] = Book.ends(selection)
+    const [from, to] = Book.ends(selection, this.pageOf)
     const over = from.page !== to.page
     const first = Math.max(from.page - (over ? AROUND : 0), 0)
     const last = Math.min(to.page + (over ? AROUND : 0), this.state.pages - 1)
     const numbers = Array.from({ length: last - first + 1 }, (_, n) => first + n)
-    const read = (texts: Map<number, PageText>) => textAcross(from, to, (page) => texts.get(page) ?? NO_PAGE)
+    const read = (texts: Map<number, PageText>) =>
+      textAcross(from, to, (page) => {
+        const text = texts.get(page)
+        return text ? { glyphs: text.glyphs, height: text.height, blocks: this.blocksOf(text) } : NO_PAGE
+      })
     const held = new Map(numbers.flatMap((page) => (this.texts.has(page + 1) ? [[page, this.texts.get(page + 1)!] as const] : [])))
     if (held.size === numbers.length) return read(held)
     return (async () => {

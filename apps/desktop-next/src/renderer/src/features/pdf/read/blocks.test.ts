@@ -1,7 +1,8 @@
 import { expect, it } from 'vitest'
-import { Blocks, spanBoxes } from './blocks'
+import { Blocks, boxesOf, spanBoxes } from './blocks'
 import type { Glyph } from './glyphs'
-import { glyphAt, lineBoxes } from './text'
+import { typeset } from './sample'
+import { glyphAt, lineBoxes, type Mark, NO_PAGE, ordered, type Page, runsOn, textAcross } from './text'
 
 /** `n` words of one line from `x` to `right`, 4 points apart, `em` tall from `top` (pdf_blocks_tests' `line`). */
 const line = (top: number, x: number, right: number, n: number, em: number): Glyph[] => {
@@ -85,4 +86,49 @@ it('is quick on a dense page', () => {
   expect(b.glyphAt(450)).toBe(50)
   expect(b.glyphAt(900)).toBe(900)
   expect(elapsed).toBeLessThan(30)
+})
+
+const PARA = ['Alpha one begins the paragraph and runs on', 'alpha two keeps going across the column', 'alpha three goes on with more of the words', 'alpha four ends the paragraph.']
+const NOTE = ['Notebook 5.1', 'Least squares', 'loss']
+const NEXT = ['Beta one starts a second paragraph', 'beta two ends it.']
+// The PDF draws the note after the first line of the paragraph.
+const marginPage = (): Glyph[] => [
+  ...typeset([PARA[0]!], 150),
+  ...typeset(NOTE.map((text, n): [string, number, number] => [text, 102 + n * 10, 8]), 40),
+  ...typeset([[PARA[1]!, 112], ...PARA.slice(2)], 150),
+  ...typeset([[NEXT[0]!, 160], NEXT[1]!], 150)
+]
+const LEFT = ['Left one opens the first column here.', 'Left two goes on in the first column.', 'Left three is the middle of column one.', 'Left four goes on in column one.', 'Left five ends column one.']
+const RIGHT = ['Right one opens the second column.', 'Right two goes on in column two.', 'Right three is the middle of it.', 'Right four goes on in column two.', 'Right five ends column two.']
+const at = (g: readonly Glyph[], word: string) => g.map((one) => one.text).join('').indexOf(word)
+const leaf = (glyphs: Glyph[], blocks = true): Page => ({ glyphs, height: 800, blocks: blocks ? Blocks.of(glyphs) : undefined })
+const marks = (g: Glyph[], first: string, last: string): [Mark, Mark] => [{ page: 0, glyph: at(g, first) }, { page: 0, glyph: at(g, last) + last.length - 1 }]
+const copied = (page: Page, a: Mark, b: Mark) => textAcross(a, b, (n) => (n === 0 ? page : NO_PAGE))
+
+it('a drag over a paragraph leaves out the margin note beside it', () => {
+  const g = marginPage()
+  const [a, b] = marks(g, 'Alpha', PARA[3]!)
+  expect(copied(leaf(g, false), a, b)).toContain('Notebook')
+  expect(copied(leaf(g), a, b)).toBe(PARA.join(' '))
+  expect(copied(leaf(g), b, a)).toBe(PARA.join(' '))
+  const page = leaf(g)
+  const [from, to] = ordered(a, b, () => page)
+  const lines = boxesOf(g, runsOn(from, to, 0, page))
+  expect(lines).toHaveLength(4)
+  expect(lines.every((box) => box[0] >= 149)).toBe(true)
+})
+it('a drag from a paragraph into the next skips the note, and one into the note takes it', () => {
+  const g = marginPage()
+  const copy = (first: string, last: string) => copied(leaf(g), ...marks(g, first, last))
+  expect(copy('Alpha', NEXT[1]!)).toBe([...PARA, ...NEXT].join(' '))
+  expect(copy('Alpha', 'squares')).toBe([...PARA, ...NOTE.slice(0, 2)].join(' '))
+  expect(copy('Notebook', 'loss')).toBe(NOTE.join(' '))
+})
+it('a drag down the first column flows into the top of the second, whichever column is drawn first', () => {
+  for (const g of [[...typeset(LEFT, 72), ...typeset(RIGHT, 322)], [...typeset(RIGHT, 322), ...typeset(LEFT, 72)]]) {
+    const [a, b] = marks(g, 'Left three', RIGHT[1]!)
+    const expected = [...LEFT.slice(2), ...RIGHT.slice(0, 2)].join(' ')
+    expect(copied(leaf(g), a, b)).toBe(expected)
+    expect(copied(leaf(g), b, a)).toBe(expected)
+  }
 })
