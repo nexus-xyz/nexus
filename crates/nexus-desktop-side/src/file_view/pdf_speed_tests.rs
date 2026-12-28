@@ -429,6 +429,7 @@ fn book() {
             reader::running_lines(at, |n| {
                 read.get(n)
                     .map_or_else(reader::Page::default, |(glyphs, ink, height)| reader::Page {
+                        blocks: None,
                         glyphs,
                         height: *height,
                         ink,
