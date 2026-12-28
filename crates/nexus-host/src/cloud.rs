@@ -417,24 +417,52 @@ pub(crate) fn keep_memory_private() {
 
 /// Starts the machine's own setup once `cloud.json` is there and names one ([`SetupFile`]); returns at once when it
 /// names none. It also gives the repository's `.agents/resume` its environment ([`HeadlessHost::resume_env`]). The state is saved in `state` (`~/.nexus/host/setup.json`).
-pub async fn begin_setup(
+///
+/// With `cloud.json` there, the saved state is read before this returns, and not when its answer is first awaited: a host
+/// that starts again knows its setup from its first answer on.
+pub fn begin_setup(
     server: Arc<Server>,
     host: Arc<crate::gateway::HeadlessHost>,
     sources: Sources,
     state: PathBuf,
-) {
-    let file = loop {
-        if let Some(file) = CloudFile::load(&sources.cloud) {
-            break file;
+) -> impl Future<Output = ()> + Send + 'static {
+    let cloud = sources.cloud.clone();
+    let begin = move |file| set_up(server, host, sources, state, file);
+    let waits = match CloudFile::load(&cloud) {
+        Some(file) => {
+            begin(file);
+            None
         }
-        tokio::time::sleep(SETUP_LOOK).await;
+        None => Some(begin),
     };
+    async move {
+        if let Some(begin) = waits {
+            let file = loop {
+                tokio::time::sleep(SETUP_LOOK).await;
+                if let Some(file) = CloudFile::load(&cloud) {
+                    break file;
+                }
+            };
+            begin(file);
+        }
+        // A setup does this itself before its script starts. This is for a machine that runs none now.
+        #[cfg(target_os = "linux")]
+        if let Ok(Err(why)) = nexus_task::spawn_blocking(nexus_workbench::setup_user::without_services).await {
+            eprintln!("nexus-host: the setup's user may still have services of its own: {why}");
+        }
+    }
+}
+
+/// [`begin_setup`] for the machine that `file` tells of.
+fn set_up(
+    server: Arc<Server>,
+    host: Arc<crate::gateway::HeadlessHost>,
+    sources: Sources,
+    state: PathBuf,
+    file: CloudFile,
+) {
     if file.plan_login {
         keep_memory_private();
-    }
-    #[cfg(target_os = "linux")]
-    if let Ok(Err(why)) = nexus_task::spawn_blocking(nexus_workbench::setup_user::without_services).await {
-        eprintln!("nexus-host: the setup's user may still have services of its own: {why}");
     }
     let Some(mut repos) = file.setup.as_ref().and_then(SetupFile::repositories) else {
         return;
