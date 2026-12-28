@@ -8,12 +8,15 @@ function livePlan(value: unknown): LivePlan | null {
   const p = obj(value)
   if (!HOLDS.includes(str(p.status))) return null
   const pending = p.pendingChange ? obj(p.pendingChange) : null
+  const off = obj(p.discount)
+  const [percentOff, amountOff] = [num(off.percentOff) ?? 0, str(off.amountOff)]
   return {
     plan: str(p.plan),
     interval: p.interval === 'year' ? 'year' : 'month',
     seats: num(p.seats) ?? 0,
     ends: str(p.cancelAt) || (p.cancelAtPeriodEnd === true ? str(p.currentPeriodEnd) : ''),
     pending: pending && str(pending.plan) ? { plan: str(pending.plan), at: str(pending.at), interval: str(pending.interval), seats: num(pending.seats) ?? 0 } : null,
+    ...((percentOff > 0 || Number(amountOff) > 0) && { discount: { percentOff, amountOff, currency: str(off.currency), endsAt: str(off.endsAt) } }),
   }
 }
 function trialOf(value: unknown): Trial | null {
@@ -90,6 +93,7 @@ export default defineRest<'billing'>({
       allowance: allowanceOf(a.planAllowance),
       plan: str(obj(a.plan).plan) || str(a.plan),
       live: livePlan(a.plan),
+      ...(a.planSettlementPending === true ? { planHold: 'settling' as const } : !!a.planManagementError && { planHold: 'unavailable' as const }),
       ...(a.billingProvider === 'autumn' ? { cancels: 'personal' as const } : a.planCancelable === true && { cancels: 'company' as const }),
       pricing: { minPurchaseUsd: num(obj(a.pricing).minPurchaseUsd) ?? 10, maxLimitUsd: num(obj(a.pricing).maxLimitUsd) ?? MAX_LIMIT_USD, minFinalUsd: num(obj(a.pricing).minFinalChargeUsd) ?? 0.5, ...(num(obj(a.pricing).markupBps) !== undefined && { markupPercent: num(obj(a.pricing).markupBps)! / 100 }) },
       pastDue: due ? { period: str(due.period), blockedFrom: str(due.blockedFrom), invoiceUrl: str(due.invoiceUrl) } : null,
