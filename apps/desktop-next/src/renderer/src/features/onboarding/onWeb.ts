@@ -1,7 +1,7 @@
 import { useAccount } from '@/models/account'
 import { plansNow } from '@/models/cloudPlans'
 import { useLists } from '@/models/sessions'
-import { call } from '@/services/platform'
+import { call, platformStarted } from '@/services/platform'
 import { orgPath, site } from '@/services/site'
 import { keepHere, stepsNow, useHere } from './state'
 
@@ -28,6 +28,8 @@ const when = <T>(store: { getState(): T; subscribe(tell: (state: T) => void): ()
   })
 
 async function known(): Promise<Known> {
+  // The website said who they are with the page, so that can be known before anything can be asked.
+  await platformStarted
   await when(useAccount, ({ auth }) => auth.status === 'signed-in')
   // The steps depend on what plans connect here. Without that answer they begin with GitHub.
   const plans = Promise.race([plansNow(), new Promise((resolve) => setTimeout(resolve, PATIENCE / 2))])
