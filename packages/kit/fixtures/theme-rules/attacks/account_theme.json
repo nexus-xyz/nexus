@@ -1,0 +1,57 @@
+{
+  "suite": "account_theme",
+  "about": "Hostile themes in the account form: each must be refused. A case with `pending` is one the rules still accept; the runners check that it still does, so the flag goes once the rules refuse it.",
+  "cases": [
+    { "name": "a url() as a colour", "input": { "version": 1, "name": "Url", "dark": { "nx-bg": "url(https://example.test/x.png)" } }, "expect": { "ok": false, "code": "bad_colour", "at": "dark.nx-bg" } },
+    { "name": "a var() with a fallback colour", "input": { "version": 1, "name": "Var", "dark": { "nx-bg": "var(--nx-bg, #000000)" } }, "expect": { "ok": false, "code": "bad_colour", "at": "dark.nx-bg" } },
+    { "name": "an expression() as a colour", "input": { "version": 1, "name": "Expr", "dark": { "nx-bg": "expression(alert(1))" } }, "expect": { "ok": false, "code": "bad_colour" } },
+    { "name": "a colour keyword", "input": { "version": 1, "name": "Keyword", "dark": { "nx-bg": "transparent" } }, "expect": { "ok": false, "code": "bad_colour" } },
+    { "name": "currentColor", "input": { "version": 1, "name": "Current", "dark": { "nx-fg": "currentColor" } }, "expect": { "ok": false, "code": "bad_colour" } },
+    { "name": "a colour after a closing parenthesis", "input": { "version": 1, "name": "Tail", "dark": { "nx-bg": "rgb(0 0 0) url(x)" } }, "expect": { "ok": false, "code": "bad_colour" } },
+    { "name": "a colour too long to read", "input": { "version": 1, "name": "Long", "dark": { "nx-bg": "rgb(0                                                                                0 0)" } }, "expect": { "ok": false, "code": "bad_colour" } },
+    { "name": "a key named __proto__", "input": { "version": 1, "name": "Proto", "dark": { "nx-bg": "#101820" }, "__proto__": { "polluted": true } }, "expect": { "ok": false, "code": "unknown_field", "at": "__proto__" } },
+    { "name": "a key named constructor", "input": { "version": 1, "name": "Ctor", "dark": { "nx-bg": "#101820" }, "constructor": 1 }, "expect": { "ok": false, "code": "unknown_field", "at": "constructor" } },
+    { "name": "a token named __proto__", "input": { "version": 1, "name": "Proto", "dark": { "__proto__": "#101820" } }, "expect": { "ok": false, "code": "unknown_token", "at": "dark.__proto__" } },
+    { "name": "a CSS custom property as a token", "input": { "version": 1, "name": "Custom", "dark": { "--nx-bg": "#101820" } }, "expect": { "ok": false, "code": "unknown_token" } },
+    { "name": "a font as a token", "input": { "version": 1, "name": "Font", "dark": { "font-family": "#101820" } }, "expect": { "ok": false, "code": "unknown_token" } },
+    { "name": "a right-to-left override in the name", "input": { "version": 1, "name": "Mine\u202egnp.exe", "dark": { "nx-bg": "#101820" } }, "expect": { "ok": false, "code": "bad_name" } },
+    { "name": "a bidi isolate in the name", "input": { "version": 1, "name": "Mine\u2067x", "dark": { "nx-bg": "#101820" } }, "expect": { "ok": false, "code": "bad_name" } },
+    { "name": "a zero-width space in the name", "input": { "version": 1, "name": "Pa\u200bper", "dark": { "nx-bg": "#101820" } }, "expect": { "ok": false, "code": "bad_name" } },
+    { "name": "a zero-width joiner in the name", "input": { "version": 1, "name": "Pa\u200dper", "dark": { "nx-bg": "#101820" } }, "expect": { "ok": false, "code": "bad_name" } },
+    { "name": "a byte order mark before the name is not white space", "input": { "version": 1, "name": "\ufeffPaper", "dark": { "nx-bg": "#101820" } }, "expect": { "ok": false, "code": "bad_name" } },
+    { "name": "a bell character in the name", "input": { "version": 1, "name": "Pa\u0007per", "dark": { "nx-bg": "#101820" } }, "expect": { "ok": false, "code": "bad_name" } },
+    { "name": "a new line in the name", "input": { "version": 1, "name": "Pa\nper", "dark": { "nx-bg": "#101820" } }, "expect": { "ok": false, "code": "bad_name" } },
+    { "name": "a next-line character around the name is trimmed, as Rust trims it", "input": { "version": 1, "name": "\u0085Paper\u0085", "dark": { "nx-bg": "#101820" } }, "expect": { "ok": true, "name": "Paper" } },
+    { "name": "a closing angle bracket in the description", "input": { "version": 1, "name": "Desc", "description": "a > b", "dark": { "nx-bg": "#101820" } }, "expect": { "ok": false, "code": "bad_description", "at": "description" } },
+    { "name": "an opening angle bracket in the description", "input": { "version": 1, "name": "Desc", "description": "<img src=x onerror=alert(1)", "dark": { "nx-bg": "#101820" } }, "expect": { "ok": false, "code": "bad_description" } },
+    { "name": "a description that is not text", "input": { "version": 1, "name": "Desc", "description": ["<b>"], "dark": { "nx-bg": "#101820" } }, "expect": { "ok": false, "code": "bad_description" } },
+    {
+      "name": "a right-to-left override in the description",
+      "pending": "the description takes any character but C0, C1, delete, < and >; format characters (Cf) such as U+202E pass",
+      "input": { "version": 1, "name": "Desc", "description": "Calm \u202eblues", "dark": { "nx-bg": "#101820" } },
+      "expect": { "ok": false, "code": "bad_description" }
+    },
+    {
+      "name": "an alpha pair on a text token",
+      "pending": "the account form measures a translucent text colour over its surface instead of refusing it",
+      "input": { "version": 1, "name": "Alpha", "light": { "nx-fg": "#1c1c1ef0" } },
+      "expect": { "ok": false, "code": "translucent_text", "at": "light.nx-fg" }
+    },
+    {
+      "name": "an alpha on a surface text sits on",
+      "pending": "the account form lays a translucent surface over white instead of refusing it",
+      "input": { "version": 1, "name": "Alpha", "light": { "nx-bg": "rgba(255, 255, 255, 0.9)" } },
+      "expect": { "ok": false, "code": "translucent_text", "at": "light.nx-bg" }
+    },
+    {
+      "name": "a layout that hides the inbox",
+      "input": { "version": 1, "name": "Hide", "dark": { "nx-bg": "#101820" }, "layout": { "sidebar": ["assistant", "new-session", "search", "more"] } },
+      "expect": { "ok": false, "code": "essential_hidden", "at": "layout.sidebar.inbox" }
+    },
+    {
+      "name": "a layout that hides the side chat",
+      "input": { "version": 1, "name": "Hide", "dark": { "nx-bg": "#101820" }, "layout": { "sidePane": { "tabs": ["artifacts", "agents"] } } },
+      "expect": { "ok": false, "code": "essential_hidden", "at": "layout.sidePane.tabs.side-chat" }
+    }
+  ]
+}
