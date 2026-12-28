@@ -10,6 +10,7 @@ import { isAway, openInEditor } from './editors'
 import { earlierReports } from './earlierChoice'
 import { takeErrors } from './errors'
 import { draftFiles } from './draftFiles'
+import { jpegOf } from './heic'
 import { pdfFiles } from './pdfFiles'
 import { claimLinks, ownsLinks } from './links'
 import { log } from './log'
@@ -65,6 +66,7 @@ const handlers: Handlers = {
   'app.draftFile.read': ({ scope, id }) => drafts().read(scope, id),
   'app.draftFile.drop': ({ scope, id }) => drafts().drop(scope, id),
   'app.draftFile.sweep': ({ scope, keep }) => drafts().sweep(scope, keep),
+  'app.jpegOf': ({ data }) => jpegOf(data),
   'app.pdf.reading': async ({ file }) => (await pdfs()).reading(file),
   'app.pdf.keepReading': async ({ file, reading }) => (await pdfs()).keepReading(file, reading),
   'app.pdf.notes': async (of) => (await pdfs()).notes(of),
