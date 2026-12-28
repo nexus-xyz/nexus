@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use nexus_agent_memory::tools::SHARING_ENV;
 use serde_json::json;
 
-use super::{BUILTIN, McpServer, SERVE_ARG, TOKEN_VAR, URL_VAR};
+use super::{BUILTIN, McpServer, NEXUS_OFF_VAR, SERVE_ARG, TOKEN_VAR, URL_VAR};
 
 /// Recognize the Nexus MCP command regardless of the name assigned to the server.
 pub fn is_nexus_command(command: &str, first_arg: Option<&str>) -> bool {
@@ -30,9 +30,11 @@ pub(crate) fn is_nexus_server(server: &McpServer) -> bool {
         is_nexus_command(command, server.args.first().map(String::as_str))
             || (server.name == BUILTIN
                 && server.args == [SERVE_ARG]
-                && [URL_VAR, TOKEN_VAR]
-                    .iter()
-                    .all(|name| server.secrets.iter().any(|secret| secret == name)))
+                && [&[URL_VAR, TOKEN_VAR][..], &[NEXUS_OFF_VAR]].iter().any(|names| {
+                    names
+                        .iter()
+                        .all(|name| server.secrets.iter().any(|secret| secret == name))
+                }))
     })
 }
 

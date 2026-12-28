@@ -206,6 +206,13 @@ async fn a_change_returns_an_undo_token_the_agent_may_use_once() {
         json!({"id": "session.restore", "result": {"restored": ["other"]}})
     );
     assert!(!bench.archived("other"));
+    // The agent's undo leaves one row, which names the change it took back.
+    let rows = bench.action_rows("lead");
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert_eq!(
+        (rows[1].action.as_str(), rows[1].undoes.as_deref()),
+        ("app.undo", Some(token.as_str()))
+    );
     // Once only.
     let (failed, again) = bench
         .call("lead", DO, json!({"id": "app.undo", "args": {"token": token}}))
@@ -242,7 +249,24 @@ async fn the_person_sees_a_notice_naming_the_session_and_undoes_it() {
         ["App action session.pin: pinned 2 sessions (other, plan)."]
     );
     assert!(bench.notices("other").is_empty());
-    let undone = bench.workbench.undo_app_action(&token, None).expect("undone");
+    // The person's row is drawn from the record's kind: the titles of what it touched, and its undo.
+    let rows = bench.action_rows("lead");
+    let [pinned] = rows.as_slice() else {
+        panic!("one row: {rows:?}")
+    };
+    let targets: Vec<_> = pinned
+        .targets
+        .iter()
+        .map(|target| (target.id.as_str(), target.title.as_str()))
+        .collect();
+    assert_eq!(targets, [("other", "other"), ("plan", "plan")]);
+    assert_eq!(
+        (pinned.done.as_str(), pinned.undo.as_deref()),
+        ("pinned 2 sessions", Some(token.as_str()))
+    );
+    // `undoSessionAction` names the session that made the change. Another one's name undoes nothing.
+    assert!(bench.workbench.undo_session_action("other", &token).is_err());
+    let undone = bench.workbench.undo_session_action("lead", &token).expect("undone");
     assert_eq!(undone["undone"][0]["id"], "session.pin");
     assert!(!bench.workbench.record("other").expect("a session").summary.pinned);
     assert!(bench.workbench.undo_app_action(&token, None).is_err());
@@ -262,6 +286,20 @@ impl Bench {
     }
 
     /// The notice rows in session `id`'s log.
+    /// The app action records in session `id`'s transcript, oldest first.
+    fn action_rows(&self, id: &str) -> Vec<crate::event::AppActionNotice> {
+        self.workbench
+            .store()
+            .events_after(id, 0)
+            .expect("events")
+            .into_iter()
+            .filter_map(|row| match row.event.notice_kind() {
+                Some(crate::event::NoticeKind::AppAction(notice)) => Some(notice),
+                _ => None,
+            })
+            .collect()
+    }
+
     fn notices(&self, id: &str) -> Vec<String> {
         self.workbench
             .store()
@@ -312,8 +350,9 @@ async fn a_delete_waits_for_the_person_and_approve_deletes_it() {
     let notices = bench.host.notices.lock().expect("notices").clone();
     assert_eq!(notices.last().map(|n| n.text.as_str()), Some("“lead” deleted “other”."));
     assert!(notices.last().is_some_and(|n| n.undo.is_none()));
-    // Answered once only.
-    assert!(bench.answer("lead", &request, true).await.is_err());
+    // Answered once only, with the words that `answerSessionRequest` knows a closed request by.
+    let again = bench.answer("lead", &request, true).await;
+    assert_eq!(again, Err(crate::app_actions::NOT_WAITING.into()));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -553,7 +592,7 @@ async fn an_unlinked_folder_stops_being_its_projects_copy_and_the_undo_links_it_
     bench
         .workbench
         .store()
-        .set_project_links(SCOPE, std::slice::from_ref(&pick))
+        .set_project_links(SCOPE, std::slice::from_ref(&pick), &[])
         .expect("linked");
     let (failed, answer) = bench
         .call(
@@ -569,7 +608,7 @@ async fn an_unlinked_folder_stops_being_its_projects_copy_and_the_undo_links_it_
     bench
         .workbench
         .store()
-        .set_project_links(SCOPE, std::slice::from_ref(&pick))
+        .set_project_links(SCOPE, std::slice::from_ref(&pick), &[])
         .expect("written");
     assert!(links().is_empty(), "{:?}", links());
     let token = answer["undo"].as_str().expect("an undo token").to_string();
@@ -674,7 +713,7 @@ async fn a_link_write_carries_its_revision_so_a_retry_repairs_the_store_and_an_o
     bench
         .workbench
         .store()
-        .set_project_links(SCOPE, std::slice::from_ref(&pick))
+        .set_project_links(SCOPE, std::slice::from_ref(&pick), &[])
         .expect("linked");
     let answer = |value: Value| *bench.host.next_answer.lock().expect("the next answer") = Some(value);
     let unlink = json!({"id": "project.unlink_folder", "args": {"project": project}});

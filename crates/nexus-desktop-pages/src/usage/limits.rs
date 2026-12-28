@@ -128,11 +128,11 @@ impl UsagePage {
         let detail = match me.limit {
             Some(limit) => format!(
                 "{} spent of {} · {} left · resets {resets}",
-                cents(me.spent),
+                spend_text(me.spent),
                 budget_text(limit),
-                cents(me.remaining.unwrap_or(0.).max(0.))
+                spend_text(me.remaining.unwrap_or(0.).max(0.))
             ),
-            None => format!("{} spent · no limit · resets {resets}", cents(me.spent)),
+            None => format!("{} spent · no limit · resets {resets}", spend_text(me.spent)),
         };
         let color = if me.at_limit {
             palette.destructive
@@ -213,8 +213,8 @@ impl UsagePage {
                                 .justify_between()
                                 .text_size(px(11.))
                                 .text_color(palette.faint)
-                                .child(format!("{} spent", cents(spent)))
-                                .child(format!("{} left", cents(remaining.max(0.)))),
+                                .child(format!("{} spent", spend_text(spent)))
+                                .child(format!("{} left", spend_text(remaining.max(0.)))),
                         ),
                 );
             }
@@ -494,7 +494,7 @@ impl UsagePage {
                             div()
                                 .text_size(px(13.))
                                 .text_color(palette.foreground)
-                                .child(cents(person.spent)),
+                                .child(spend_text(person.spent)),
                         )
                         .child(
                             div()

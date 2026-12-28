@@ -1,0 +1,28 @@
+import type { Access } from '@/models/access'
+import { site } from '@/services/site'
+
+// What the website's page of a setting has and ours does not yet. In a browser on the website a row at the foot of the
+// page opens it in a new tab, so that nothing it has is out of reach. When a part is built here, its row goes.
+
+export interface OnWebsite {
+  label: string
+  /** Below the organization. */
+  path: string
+  visible?(access: Access): boolean
+}
+
+/** For the page `section`, in a browser on the website. The installed app has none. */
+export const onWebsite = (section: string, access: Access): readonly OnWebsite[] => (site ? (ON_WEBSITE[section] ?? []).filter((one) => one.visible?.(access) ?? true) : [])
+
+const can = (permission: string) => (access: Access) => access.can(permission)
+
+/** By the id of the section. */
+const ON_WEBSITE: Record<string, readonly OnWebsite[]> = {
+  notifications: [{ label: 'Push notifications in this browser', path: '/settings/preferences#web-push' }],
+  general: [{ label: 'Public page, synced sessions and what members may change', path: '/settings/general' }],
+  'model-policy': [{ label: 'Bots, meetings and mobile navigation', path: '/settings/model-policy' }],
+  models: [{ label: "A model's spend and who can use it", path: '/models' }],
+  'skill-library': [{ label: 'Export a skill', path: '/skills' }],
+  bots: [{ label: 'Company bots and their spend', path: '/bots', visible: can('spend.read_all') }],
+  audit: [{ label: 'Coding agent sessions', path: '/settings/audit' }],
+}

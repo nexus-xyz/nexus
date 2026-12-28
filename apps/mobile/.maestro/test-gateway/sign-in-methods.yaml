@@ -1,0 +1,29 @@
+# Settings' "Sign-in methods" row opens Nexus UI's account page in the system browser (web-links.ts
+# `openSignInMethods`). The browser holds no Nexus session, so the person signs in there before they add a method.
+#
+# Today's behaviour. devices.test.ts holds the rule it misses, the row opens the page signed in, as an expected
+# failure. When a fix opens the page signed in, this flow fails at its last step: change SESSION to "present".
+appId: ${APP_ID}
+---
+- runFlow: ../common/sign-in-with-key.yaml
+
+# action: settings.open
+- runFlow:
+    file: ../common/open-link.yaml
+    env:
+      LINK: nexus://settings
+- extendedWaitUntil:
+    visible: "Maestro Tester.*"
+    timeout: 30000
+
+# action: settings.open-sign-in-methods
+- scrollUntilVisible:
+    element: "Sign-in methods"
+    direction: DOWN
+    centerElement: true
+- tapOn: "Sign-in methods"
+- runFlow:
+    file: ../common/page-opened.yaml
+    env:
+      PAGE: /app/settings/account
+      SESSION: none

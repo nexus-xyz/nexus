@@ -1,0 +1,32 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "composite": true,
+    "lib": [
+      "ES2023",
+      "DOM"
+    ],
+    "types": [
+      "node",
+      "electron-vite/node",
+      "vite/client"
+    ],
+    "baseUrl": ".",
+    "paths": {
+      "@shared/*": [
+        "src/shared/*"
+      ]
+    }
+  },
+  "include": [
+    "*.config.ts",
+    "vite.renderer.ts",
+    "vite.notices.ts",
+    "package.json",
+    "dev/**/*",
+    "src/main/**/*",
+    "src/host/**/*",
+    "src/preload/**/*",
+    "src/shared/**/*"
+  ]
+}

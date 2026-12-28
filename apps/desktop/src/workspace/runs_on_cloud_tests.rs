@@ -16,7 +16,7 @@ use crate::workspace::machine_source::MachineSource;
 use crate::workspace::overlay::{Overlay, OverlaySlot as _};
 use crate::workspace::{Auth, Workspace};
 
-fn cloud_account(reason: Option<&str>) -> CloudAccount {
+pub(super) fn cloud_account(reason: Option<&str>) -> CloudAccount {
     CloudAccount {
         availability: CloudAvailability {
             available: reason.is_none(),

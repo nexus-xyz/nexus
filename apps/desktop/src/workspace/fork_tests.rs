@@ -261,6 +261,17 @@ fn a_fork_opens_when_it_is_ready_and_a_second_click_makes_no_second_fork(cx: &mu
     })));
     cx.run_until_parked();
     assert_eq!(open_id(&workspace, cx), Some("the-fork".into()));
+    workspace.update(cx, |workspace, _| {
+        workspace.code_list.loaded = true;
+        workspace.code_list.error = None;
+        let View::Code(view) = &workspace.view else {
+            panic!("the fork's view")
+        };
+        assert!(
+            !workspace.code_missing(view),
+            "the list on screen has it a moment later"
+        );
+    });
     assert_eq!(
         notice(&workspace, cx),
         None,

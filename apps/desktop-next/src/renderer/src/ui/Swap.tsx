@@ -1,0 +1,69 @@
+import { Component, createRef, type ReactNode } from 'react'
+import { cn } from '@/lib/cn'
+import { motion } from './motion'
+
+// One thing that takes another's place: a number that counts, "Copy" that becomes "Copied", an icon that changes. `of`
+// says what it is now: the swap runs when that changes, and not when the parent draws again.
+//   <Swap of={count}>{count}</Swap>
+
+interface Props {
+  of: string | number | boolean | undefined
+  children: ReactNode
+  className?: string
+}
+
+export class Swap extends Component<Props> {
+  private box = createRef<HTMLSpanElement>()
+  override getSnapshotBeforeUpdate(before: Props) {
+    return before.of !== this.props.of ? (this.box.current?.firstElementChild?.cloneNode(true) as HTMLElement | undefined) : null
+  }
+  /** What was there in the last picture, until the next one. */
+  private was?: HTMLElement
+  private frame = 0
+  override componentDidUpdate(_: Props, __: unknown, was: HTMLElement | null | undefined) {
+    // A hidden window draws no picture, so nothing moves in it.
+    if (!was || document.hidden) return
+    this.was ??= was
+    // Just before the next picture: the page is measured once then, apart from the drawing (AnimatedList does the same).
+    this.frame ||= requestAnimationFrame(() => {
+      const was = this.was
+      this.drop()
+      if (was) this.swap(was)
+    })
+  }
+  override componentWillUnmount() {
+    this.drop()
+  }
+  private drop() {
+    cancelAnimationFrame(this.frame)
+    this.frame = 0
+    this.was = undefined
+  }
+  private swap(was: HTMLElement) {
+    const box = this.box.current
+    const now = box?.firstElementChild
+    if (!now) return
+    // A swap in the middle of another starts over from the last thing: only one goes at a time.
+    box.querySelectorAll('[data-ghost]').forEach((one) => one.remove())
+    const travels = motion('move', box).duration > 0
+    now.getAnimations().forEach((one) => one.cancel())
+    now.animate([{ opacity: 0, ...(travels && { translate: '0 4px' }) }, { opacity: 1 }], motion('swap', box))
+    const out = motion('swap-out', box)
+    if (!out.duration) return
+    was.dataset.ghost = ''
+    was.setAttribute('aria-hidden', 'true')
+    was.style.position = 'absolute'
+    // A press on it is for what took its place, such as Stop where Send was.
+    was.style.pointerEvents = 'none'
+    box.append(was)
+    const gone = () => was.remove()
+    was.animate([{ opacity: 1 }, { opacity: 0, translate: '0 -4px' }], { ...out, fill: 'forwards' }).finished.then(gone, gone)
+  }
+  override render() {
+    return (
+      <span ref={this.box} className={cn('relative inline-flex items-center', this.props.className)}>
+        <span className="inline-flex items-center gap-[inherit]">{this.props.children}</span>
+      </span>
+    )
+  }
+}

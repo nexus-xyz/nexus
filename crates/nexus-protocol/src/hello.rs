@@ -1,5 +1,6 @@
 //! The first frame each way. The app sends [`ClientHello`] within 10 seconds; the server answers [`ServerHello`], or
 //! an error with code `protocol_unsupported` that carries its own hello under `nexus.hello`, then closes.
+//! On a connection that a computer's engine opened to Gateway, Gateway is the app: it sends the first hello.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -16,7 +17,8 @@ pub const PROTOCOL_VERSION: u32 = 2;
 pub struct ClientHello {
     /// The message format the app speaks: 2.
     pub protocol: u32,
-    /// A Gateway token, or the engine's token from its token file. Never in the URL.
+    /// A Gateway token, or the engine's token from its token file. Never in the URL. Gateway sends none to an engine that
+    /// connected to it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<Token>,
     /// Who the app is, for the server's logs and for consent on an engine.
@@ -85,6 +87,62 @@ open_enum! {
         Consent = "consent",
         Workspace = "workspace",
         Terminals = "terminals",
+        ChatSettings = "chatSettings",
+        FullWorkspace = "fullWorkspace",
+        SharedCommands = "sharedCommands",
+        CommandHistory = "commandHistory",
+        SessionLifecycle = "sessionLifecycle",
+        RelatedSessions = "relatedSessions",
+        SessionCards = "sessionCards",
+        WorkspaceExtras = "workspaceExtras",
+        SessionRequests = "sessionRequests",
+        AgentWork = "agentWork",
+        SessionDetails = "sessionDetails",
+        ProjectSettings = "projectSettings",
+        CloudProjects = "cloudProjects",
+        CloudClones = "cloudClones",
+        Folders = "folders",
+        Schedules = "schedules",
+        NestedSessions = "nestedSessions",
+        Projects = "projects",
+        NoProject = "noProject",
+        PullRequests = "pullRequests",
+        PullRequestWatch = "pullRequestWatch",
+        DeleteFile = "deleteFile",
+        Machines = "machines",
+        GitSetup = "gitSetup",
+        TerminalList = "terminalList",
+        CommitFiles = "commitFiles",
+        EngineSettings = "engineSettings",
+        McpServers = "mcpServers",
+        MergeBack = "mergeBack",
+        CancelStart = "cancelStart",
+        Agents = "agents",
+        AgentAccounts = "agentAccounts",
+        CustomAgents = "customAgents",
+        AgentInstalls = "agentInstalls",
+        PlanAccount = "planAccount",
+        RewindFiles = "rewindFiles",
+        MessageDelivery = "messageDelivery",
+        SharedMemory = "sharedMemory",
+        StartNotes = "startNotes",
+        KeepSignIn = "keepSignIn",
+        FreshStore = "freshStore",
+        FixedGateway = "fixedGateway",
+        OwnWorktrees = "ownWorktrees",
+        QueueHeldBy = "queueHeldBy",
+        SignOutStopsAgents = "signOutStopsAgents",
+        EngineUpdate = "engineUpdate",
+        SessionsByPerson = "sessionsByPerson",
+        SchedulesByPerson = "schedulesByPerson",
+    }
+}
+
+impl Feature {
+    /// Whether a request for this feature waits for a person, so it is also an open prompt of its session. The app does
+    /// the work of the others by itself.
+    pub fn opens_prompt(&self) -> bool {
+        !matches!(self, Feature::Browser | Feature::Window)
     }
 }
 

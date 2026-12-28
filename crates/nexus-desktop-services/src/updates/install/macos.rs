@@ -11,11 +11,52 @@ use std::os::unix::{ffi::OsStrExt, fs::MetadataExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use nexus_desktop_updates::cef::Files;
+
 use super::{BIN, Relaunch};
 
 /// The app bundle's name in the update's disk image, newest first: `Nexus.app`, then the name of builds before the
 /// rename. The installed bundle keeps its own path, whatever it is called.
 const APPS: [&str; 2] = ["Nexus.app", "Nexus GPUI.app"];
+
+/// CEF's framework in a bundle. A thin update's app lacks it.
+const FRAMEWORK: &str = "Contents/Frameworks/Chromium Embedded Framework.framework";
+
+/// Where a bundle's CEF list is (`cef-version.txt`, packaging/package.sh). Its paths are relative to the framework, and
+/// its hashes are of the framework's files before signing, so the id is the same in every build of this CEF.
+const CEF_LIST: &str = "Contents/Resources";
+
+/// The CEF list of the bundle that holds `exe`, for a thin update.
+pub(super) fn installed_cef(exe: &Path) -> Result<Option<Files>, String> {
+    let app = bundle(exe).ok_or("This copy is not in a macOS app bundle.")?;
+    Files::read(&app.join(CEF_LIST))
+}
+
+/// Copy the installed app's CEF framework into `staged`, an update's app that lacks it. Both lists must name the same
+/// CEF. `ditto` keeps the framework's signature, and `validate` then checks it against the seal of the staged app,
+/// which names the framework by its code hash: a framework other than the one the update was signed with fails there.
+fn graft(installed: &Path, staged: &Path) -> Result<(), String> {
+    let wanted = Files::read(&staged.join(CEF_LIST))?.ok_or("The update has no CEF list.")?;
+    let have = Files::read(&installed.join(CEF_LIST))?.ok_or("This copy has no CEF list.")?;
+    if wanted.id() != have.id() {
+        return Err(format!(
+            "The update needs CEF {}, and this copy has {}.",
+            wanted.id(),
+            have.id()
+        ));
+    }
+    let target = staged.join(FRAMEWORK);
+    if fs::symlink_metadata(&target).is_ok() {
+        return Err("The update already has CEF's framework.".into());
+    }
+    run(
+        Command::new("/usr/bin/ditto")
+            .arg(installed.join(FRAMEWORK))
+            .arg(&target),
+        "copy CEF's framework into the update",
+    )
+    .map(drop)
+}
 
 /// The app bundle in a mounted update: the first of [`APPS`] that is a real folder, never a link.
 fn app_in(volume: &Path) -> Option<PathBuf> {
@@ -31,7 +72,9 @@ fn bundle(exe: &Path) -> Option<&Path> {
     (exe.file_name()? == BIN && macos.ends_with("Contents/MacOS") && app.extension()? == "app").then_some(app)
 }
 
-pub(super) fn install(exe: &Path, bytes: &[u8], version: &str) -> Result<Relaunch, String> {
+/// Install the verified disk image `bytes`. A `thin` image's app gets this bundle's CEF framework (`graft`) before the
+/// same checks as a full one: any failure leaves this bundle as it is, and the full package is fetched instead.
+pub(super) fn install(exe: &Path, bytes: &[u8], version: &str, thin: bool) -> Result<Relaunch, String> {
     let target = bundle(exe).ok_or("This copy is not in a macOS app bundle.")?;
     // Renames must stay on one file system. Prefer the private system temp folder, which also lets an admin-owned
     // /Applications app stage the update before macOS asks for permission to replace it.
@@ -56,7 +99,11 @@ pub(super) fn install(exe: &Path, bytes: &[u8], version: &str) -> Result<Relaunc
         Command::new("/usr/bin/ditto").arg(&source).arg(&staged),
         "copy the updated app",
     )?;
+    if thin {
+        graft(target, &staged)?;
+    }
     validate(&staged, version)?;
+    opens_on(&staged, nexus_desktop_core::crash::read_os_version().as_deref())?;
     drop(mounted);
 
     let backup = work.path().join("previous.app");
@@ -124,6 +171,22 @@ fn run(command: &mut Command, action: &str) -> Result<String, String> {
         ));
     }
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+/// Whether the staged app opens on this Mac, `system`. The app says so itself, whatever the feed said. An app that does
+/// not say, or a Mac that does not, changes nothing: the swap leaves no older copy to go back to.
+fn opens_on(app: &Path, system: Option<&str>) -> Result<(), String> {
+    let minimum = run(
+        Command::new("/usr/libexec/PlistBuddy")
+            .args(["-c", "Print :LSMinimumSystemVersion"])
+            .arg(app.join("Contents/Info.plist")),
+        "read which macOS the updated app needs",
+    )?;
+    let system = system.ok_or("This Mac's macOS version is unknown.")?;
+    if !nexus_desktop_updates::manifest::opens_on(&minimum, system) {
+        return Err(format!("The update needs macOS {minimum}, and this Mac has {system}."));
+    }
+    Ok(())
 }
 
 /// The feed's minisign check authenticates the bytes before this point. Also check the copied bundle's identity,

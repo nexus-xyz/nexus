@@ -57,7 +57,8 @@ fn reading<'a>(
     let place = crate::side::Place::Here(Ok(crate::code::SessionFolder {
         path: folder.into(),
         base: None,
-    }));
+    }
+    .into()));
     let mut made = None;
     let (workspace, cx) = cx.add_window_view(|window, cx| {
         let mut workspace = Workspace::with_machine_source(

@@ -138,13 +138,13 @@ impl Provider for CliSubscriptionProvider {
     ) -> BoxFuture<'a, Result<Prepared, ProviderError>> {
         Box::pin(async move {
             self.launches(agent, cx)?;
-            match &cx.route {
+            let admission = match &cx.route {
                 LaunchRoute::Gateway(gateway) => {
                     return open_gateway_session(gateway, agent, Via::Subscription, cx).await;
                 }
-                LaunchRoute::LocalSubscription(_) => {}
                 LaunchRoute::SavedProvider { .. } => return Err(signed_out(agent)),
-            }
+                LaunchRoute::LocalSubscription(admission) => admission,
+            };
             if cx.request.agent != agent
                 || cx.request.via != Via::Subscription
                 || !crate::agent_launch::supports_local_subscription(agent)
@@ -152,7 +152,7 @@ impl Provider for CliSubscriptionProvider {
                 return Err(not_offered(agent, self.kind()));
             }
             self.refusal(agent, &RefusalContext { home: cx.home })?;
-            crate::agent_launch::prepare_local(cx.request).map_err(ProviderError::Refused)
+            crate::agent_launch::prepare_local(cx.request, *admission).map_err(ProviderError::Refused)
         })
     }
 

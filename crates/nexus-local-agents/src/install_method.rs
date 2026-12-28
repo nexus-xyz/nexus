@@ -326,6 +326,9 @@ fn brew_kind(agent: Agent, real: &Path, configured_prefix: Option<&Path>) -> Opt
         Agent::Grok => "grok",
         Agent::Antigravity => "antigravity",
         Agent::Opencode => "opencode",
+        // https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/install-copilot-cli
+        Agent::Copilot => "copilot-cli",
+        Agent::Vibe | Agent::Muse => return None,
     };
     let prefixes = ["/opt/homebrew", "/usr/local", "/home/linuxbrew/.linuxbrew"];
     configured_prefix

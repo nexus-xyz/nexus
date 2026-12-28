@@ -170,6 +170,32 @@ export const AGENT_CATALOG: AgentCatalogEntry[] = [
     logout: "grok logout",
     resume: "--resume",
   }),
+  agentCatalogEntry({
+    agent: "vibe",
+    executable: "vibe",
+    cliLauncher: false,
+    name: "Mistral Vibe",
+    install: "curl -LsSf https://mistral.ai/vibe/install.sh | bash",
+    plan: "Mistral Vibe",
+    vendor: "Mistral AI",
+    login: "vibe --setup",
+    loginStatus: "vibe, then /whoami",
+    logout: "vibe logout",
+    resume: "--resume",
+  }),
+  agentCatalogEntry({
+    agent: "muse",
+    executable: "muse",
+    cliLauncher: false,
+    name: "Muse Code",
+    install: "curl -fsSL https://dev.meta.ai/install.sh | bash",
+    plan: "Muse Code",
+    vendor: "Meta",
+    login: "muse login",
+    loginStatus: "muse usage --json",
+    logout: "muse logout",
+    resume: "resume",
+  }),
 ];
 
 /** An agent this kit knows. A newer Gateway can name one it does not. */

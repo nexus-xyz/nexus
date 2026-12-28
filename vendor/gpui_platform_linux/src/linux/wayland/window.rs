@@ -147,7 +147,8 @@ pub struct WaylandWindowState {
     window_controls: WindowControls,
     client_inset: Option<Pixels>,
     client_corner_radii: Corners<Pixels>,
-    accesskit_adapter: Option<accesskit_unix::Adapter>,
+    // Nexus: removed `accesskit_adapter` with accesskit_unix (RUSTSEC-2026-0724 in its zbus 5).
+    // Restore it when accesskit_unix supports zbus >= 6.9.
 }
 
 pub enum WaylandSurfaceState {
@@ -652,7 +653,6 @@ impl WaylandWindowState {
             window_controls: WindowControls::default(),
             client_inset: None,
             client_corner_radii: Corners::default(),
-            accesskit_adapter: None,
         })
     }
 
@@ -1648,9 +1648,8 @@ impl WaylandWindowStatePtr {
             fun(focus);
             self.callbacks.borrow_mut().active_status_change = Some(fun);
         }
-        if let Some(adapter) = self.state.borrow_mut().accesskit_adapter.as_mut() {
-            adapter.update_window_focus_state(focus);
-        }
+        // Nexus: no accesskit adapter to tell about focus (RUSTSEC-2026-0724; restore when
+        // accesskit_unix supports zbus >= 6.9).
     }
 
     pub fn set_hovered(&self, focus: bool) {
@@ -2303,58 +2302,14 @@ impl PlatformWindow for WaylandWindow {
         }
     }
 
-    fn a11y_init(&self, callbacks: gpui::A11yCallbacks) {
-        let activation_handler = TrivialActivationHandler {
-            callback: callbacks.activation,
-        };
-        let action_handler = TrivialActionHandler(callbacks.action);
-        let deactivation_handler = TrivialDeactivationHandler {
-            callback: callbacks.deactivation,
-        };
+    // Nexus: accesskit_unix is removed, so the a11y methods are no-ops. Its zbus 5 has
+    // RUSTSEC-2026-0724. Restore the AT-SPI adapter when accesskit_unix supports zbus >= 6.9.
+    fn a11y_init(&self, _callbacks: gpui::A11yCallbacks) {}
 
-        let adapter =
-            accesskit_unix::Adapter::new(activation_handler, action_handler, deactivation_handler);
-
-        self.borrow_mut().accesskit_adapter = Some(adapter);
-    }
-
-    fn a11y_tree_update(&self, tree_update: accesskit::TreeUpdate) {
-        let mut state = self.borrow_mut();
-        if let Some(adapter) = state.accesskit_adapter.as_mut() {
-            adapter.update_if_active(|| tree_update);
-        }
-    }
+    fn a11y_tree_update(&self, _tree_update: accesskit::TreeUpdate) {}
 
     fn a11y_update_window_bounds(&self) {
         // Wayland doesn't expose window position, so this is a no-op
-    }
-}
-
-struct TrivialActivationHandler {
-    callback: Box<dyn Fn() -> Option<accesskit::TreeUpdate> + Send + 'static>,
-}
-
-impl accesskit::ActivationHandler for TrivialActivationHandler {
-    fn request_initial_tree(&mut self) -> Option<accesskit::TreeUpdate> {
-        (self.callback)()
-    }
-}
-
-struct TrivialActionHandler(Box<dyn Fn(accesskit::ActionRequest) + Send + 'static>);
-
-impl accesskit::ActionHandler for TrivialActionHandler {
-    fn do_action(&mut self, request: accesskit::ActionRequest) {
-        (self.0)(request);
-    }
-}
-
-struct TrivialDeactivationHandler {
-    callback: Box<dyn Fn() + Send + 'static>,
-}
-
-impl accesskit::DeactivationHandler for TrivialDeactivationHandler {
-    fn deactivate_accessibility(&mut self) {
-        (self.callback)();
     }
 }
 
