@@ -16,7 +16,7 @@ function RepoName({ name }: { name: string }) {
 
 const BOX = 'flex min-h-0 flex-col overflow-hidden rounded-md ring-1 ring-ring-control ring-inset'
 /** As tall with no list as with one, so the window never changes its size. On a phone it takes what is left. */
-export const REPO_BOX = `${BOX} h-[clamp(180px,calc(100vh-380px),344px)] max-sm:h-auto max-sm:min-h-[220px] max-sm:flex-1`
+export const REPO_BOX = `${BOX} h-[clamp(180px,calc(100vh-424px),344px)] max-sm:h-auto max-sm:min-h-[220px] max-sm:flex-1`
 
 /** The repositories of a project: a search, the list, and under it those that are chosen. */
 export function RepoPick({ repos, loading, picked, onToggle }: { repos: readonly LinkedRepo[]; loading: boolean; picked: readonly LinkedRepo[]; onToggle(repo: LinkedRepo): void }) {
@@ -41,7 +41,6 @@ export function RepoPick({ repos, loading, picked, onToggle }: { repos: readonly
   return (
     <div className={REPO_BOX}>
       <SearchRow
-        autoFocus
         data-repo-search
         role="combobox"
         aria-expanded
