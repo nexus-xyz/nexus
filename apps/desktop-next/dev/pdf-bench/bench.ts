@@ -5,6 +5,7 @@ import { pageText, type PageText } from '../../src/renderer/src/features/pdf/rea
 import { indexPage, type PageIndex } from '../../src/renderer/src/features/pdf/read/pageIndex'
 import { hashing, idOf, keyOf } from '../../src/renderer/src/features/pdf/read/key'
 import { decode } from '../../src/renderer/src/models/workbench/bytes'
+import { afterFirstPaint, marksByWindow } from '../../src/renderer/src/features/pdf/read/marks'
 import { paint } from '../../src/renderer/src/features/pdf/read/theme'
 
 ;(globalThis as { pdfjsLib?: unknown }).pdfjsLib = pdfjs
@@ -19,6 +20,7 @@ export interface Job {
   step?: number
   zoomStep?: number
   theme?: 'light' | 'dark'
+  marks?: boolean
   disableLayers?: boolean
   disableFontFace?: boolean
   hwa?: boolean
@@ -434,6 +436,19 @@ const jobs: Record<Job['kind'], () => Promise<object>> = {
     links.setViewer(viewer)
     const marks: Record<string, number> = {}
     const t0 = now()
+    let scanning: Promise<void> | undefined
+    let closed = false
+    async function scanMarks() {
+      await afterFirstPaint(t0)
+      if (closed) return
+      const visible = (viewer as unknown as { _getVisiblePages(): { views: { id: number }[] } })._getVisiblePages().views
+      const windowPages = visible.length ? visible.map(({ id }) => id) : [viewer.currentPageNumber]
+      marks.scanStart = now() - t0
+      for await (const batch of marksByWindow(pdf, () => closed, windowPages)) {
+        marks.found = (marks.found ?? 0) + batch.length
+      }
+      if (!closed) marks.scanEnd = now() - t0
+    }
     let rendered = 0
     let paintMs = 0
     bus.on('pagesinit', () => {
@@ -444,6 +459,7 @@ const jobs: Record<Job['kind'], () => Promise<object>> = {
     bus.on('pagerendered', ({ source, cssTransform }: { source: { id: number; canvas?: HTMLCanvasElement }; cssTransform?: boolean }) => {
       rendered++
       marks.firstPixels ??= now() - t0
+      if (job.marks && !cssTransform && source.canvas) scanning ??= scanMarks()
       if (job.theme === 'dark' && !cssTransform && source.canvas) {
         const s = now()
         paint(source.canvas, 'dark')
@@ -506,6 +522,8 @@ const jobs: Record<Job['kind'], () => Promise<object>> = {
     let fontFaces = 0
     document.fonts.forEach(() => fontFaces++)
     const end = { ...held(), fontFaces }
+    closed = true
+    await scanning
     viewer.setDocument(null as unknown as PDFDocumentProxy)
     links.setDocument(null)
     await task.destroy()
