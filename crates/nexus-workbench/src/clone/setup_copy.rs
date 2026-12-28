@@ -10,6 +10,9 @@
 //! in both places. What the script made is then copied in through the home folder, since that does not show what is
 //! written below it.
 //!
+//! A run beside an agent gets its whole copy from that folder below too ([`How::CopyBelow`]), as the agent waits for it. It
+//! is made before the agent starts, so none of the agent's work is in it.
+//!
 //! What comes from a run is on the disk before any of it is moved into a clone, and each part is moved whole. So a
 //! machine that stops hard never finds a part of the setup in a clone that is there by name only.
 //!
@@ -106,6 +109,8 @@ pub(super) enum How<'a> {
     Below(&'a Path),
     /// A copy of all of it.
     Copy,
+    /// A copy of all of it, read in the folder below the home folder. It is in this folder, on a disk of its own.
+    CopyBelow(&'a Path),
     /// A copy as it was with each of these.
     Began(&'a [Began]),
 }
@@ -121,6 +126,8 @@ pub(super) struct RepoCopy {
     pub(super) layer: bool,
     /// Where the layer reads the clone, when that is not at the clone's path.
     pub(super) below: Option<Below>,
+    /// Whether the copy is outside the home folder, so that what the script made is first brought there.
+    outside: bool,
     /// The disk that the clone is on. Open since before the run, and one for each repository: a write that failed since
     /// then is told once to each that opened it.
     disk: std::fs::File,
@@ -153,7 +160,7 @@ impl Copies {
     pub(super) fn make(home: &Path, run_id: &str, repos: &[&Path], how: How, path: &str) -> std::io::Result<Copies> {
         let stage = home.join(COPIES).join(run_id);
         let (root, disk) = match how {
-            How::Below(folder) => (
+            How::Below(folder) | How::CopyBelow(folder) => (
                 folder.join(format!("{}{run_id}", elsewhere(home))),
                 home.parent().unwrap_or(home),
             ),
@@ -161,7 +168,7 @@ impl Copies {
         };
         // A name in a folder of everybody's: made by this run, or it is not used.
         match how {
-            How::Below(_) => crate::private_fs::create_dir(&root)?,
+            How::Below(_) | How::CopyBelow(_) => crate::private_fs::create_dir(&root)?,
             _ => crate::private_fs::create_dir_all(&root)?,
         }
         let mut copies = Copies {
@@ -173,8 +180,28 @@ impl Copies {
         let number = std::fs::metadata(home)?.dev();
         // A layer takes no more than what the script makes.
         if !matches!(how, How::Layer | How::Below(_)) {
-            let free = rustix::fs::statvfs(&copies.root)?;
-            if !fits(size_of(repos)?, free.f_bavail * free.f_frsize) {
+            let free = |at: &Path| rustix::fs::statvfs(at).map(|disk| disk.f_bavail * disk.f_frsize);
+            let mut size = match how {
+                // Through the home folder this takes as long as all the rest.
+                How::CopyBelow(_) => {
+                    let empty = copies.root.join("under");
+                    crate::private_fs::create_dir(&empty)?;
+                    total(&Below::sizes(home, repos, &empty).map_err(Error::other)?)?
+                }
+                _ => size_of(repos)?,
+            };
+            // What the script makes is on both disks for a moment when it is brought in. They can be one.
+            if let How::CopyBelow(_) = how {
+                if !fits(0, free(disk)?) {
+                    return Err(Error::other(
+                        "the home folder's disk has no room for what the setup makes",
+                    ));
+                }
+                if std::fs::metadata(disk)?.dev() == std::fs::metadata(&copies.root)?.dev() {
+                    size = size.saturating_add(LEFT_FREE);
+                }
+            }
+            if !fits(size, free(&copies.root)?) {
                 return Err(Error::other("the disk has no room for a copy"));
             }
         }
@@ -410,6 +437,7 @@ impl RepoCopy {
             copy,
             layer,
             below: None,
+            outside: matches!(how, How::Below(_) | How::CopyBelow(_)),
             disk: std::fs::File::open(disk)?,
             index: root.join(format!("{at}.index")),
             plain: root.join(format!("{at}.git")),
@@ -420,6 +448,12 @@ impl RepoCopy {
         match how {
             How::Layer | How::Below(_) => Layer::at(&made.copy).make(repo)?,
             How::Copy => copy_all(repo, &made.copy)?,
+            How::CopyBelow(_) => {
+                let empty = root.join(format!("{at}.under"));
+                crate::private_fs::create_dir(&empty)?;
+                let (below, _) = Below::same(home, repo, &empty).map_err(Error::other)?;
+                below.copy(repo, &empty, &made.copy).map_err(Error::other)?;
+            }
             How::Began(_) => {}
         }
         let mut listed = None;
@@ -673,7 +707,7 @@ impl RepoCopy {
             .chain(new)
             .filter(|relative| written.stat(relative).is_some())
             .collect();
-        let brought = if self.below.is_some() {
+        let brought = if self.outside {
             let free = |relative: &&PathBuf| {
                 !failed(relative) && !self.removed(&clone, relative) && clone.is_empty_or_missing(relative)
             };
@@ -710,7 +744,7 @@ impl RepoCopy {
                 match moved {
                     // By its path, as people find it: the home folder can change at any moment.
                     Ok(Moved::Done)
-                        if self.below.is_some() && std::fs::symlink_metadata(self.clone.join(relative)).is_err() =>
+                        if self.outside && std::fs::symlink_metadata(self.clone.join(relative)).is_err() =>
                     {
                         "it did not arrive".to_string()
                     }
@@ -946,7 +980,12 @@ fn size_of(repos: &[&Path]) -> std::io::Result<u64> {
         .args(repos)
         .stdin(Stdio::null())
         .output()?;
-    String::from_utf8_lossy(&out.stdout)
+    total(&out.stdout)
+}
+
+/// The last line of what `du -c` told.
+fn total(told: &[u8]) -> std::io::Result<u64> {
+    String::from_utf8_lossy(told)
         .lines()
         .last()
         .and_then(|total| total.split_whitespace().next()?.parse().ok())
@@ -990,8 +1029,8 @@ fn same(copy: &Root, clone: &Root, relative: &Path) -> bool {
         && state_of(copy, relative, COMPARED).is_some_and(|state| state_of(clone, relative, COMPARED) == Some(state))
 }
 
-// Each test runs with whole copies, with layers, and with layers that read the clone below the home folder. Only root
-// mounts a layer: without `sudo` those run with copies too.
+// Each test runs with whole copies and with layers, and with both when they read the clone below the home folder. Only
+// root mounts: without `sudo` all run with copies of the clone itself.
 #[cfg(test)]
 #[allow(clippy::duplicate_mod)]
 #[path = "setup_copy_tests.rs"]
@@ -999,6 +1038,10 @@ mod below;
 #[cfg(test)]
 #[path = "setup_copy_tests.rs"]
 mod copied;
+#[cfg(test)]
+#[allow(clippy::duplicate_mod)]
+#[path = "setup_copy_tests.rs"]
+mod copied_below;
 #[cfg(test)]
 mod first_start_tests;
 #[cfg(test)]

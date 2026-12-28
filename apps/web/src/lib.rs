@@ -29,6 +29,7 @@ mod elsewhere;
 pub mod fonts;
 pub mod gateway;
 pub mod health;
+pub mod hold;
 pub mod images;
 mod inbox;
 pub mod lines;

@@ -27,6 +27,8 @@ const MOST = 4
 /** A machine that has no login by then failed its run. */
 const YOUNG_MS = 10 * 60_000
 const TRIES = 5
+/** How many runs' sessions are remembered: a machine that wakes gets the login again, in the way of a bot's. */
+const CLAIMS = 200
 const AGENT = 'claude-code'
 
 interface Where {
@@ -153,7 +155,7 @@ export class BotRuns {
     const session = str(answer.sessionId)
     if (!session || !here()) return false
     this.#seen.add(session)
-    await this.plans.change((kept) => ({ ...kept, claims: { ...Object.fromEntries(Object.entries(kept.claims).filter(([, at]) => Date.now() - at < YOUNG_MS)), [session]: Date.now() } }))
+    await this.plans.change((kept) => ({ ...kept, claims: Object.fromEntries([...Object.entries(kept.claims).slice(1 - CLAIMS), [session, Date.now()]]) }))
     await this.plans.runs(session, approval)
     return true
   }
