@@ -1,5 +1,5 @@
 import { Cloud } from 'lucide-react'
-import { Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { useCopy, usePlaceChoice, localStart } from '@/models/copies'
 import { ArtBehind, BackgroundButton } from '@/features/backgrounds'
@@ -36,7 +36,7 @@ import { Recents } from './Recents'
 import { useCloudNotes } from '@/models/sessions/cloudNotes'
 import { PlanHint, Starters } from './Starters'
 import { changed, choicesFor, forgetChoices, type Intent, keepLast, lastWorkedIn, NONE, opensWith, savedProject, useChosen, useLastProject, usePicked } from './start'
-import { hasRepository, isBare, NotSeen, ownMachine, sawPayer, usePay, usePlanQuestion, useSkipped, useStart } from './startWith'
+import { NotSeen, ownMachine, sawPayer, usePay, usePlanQuestion, useStart } from './startWith'
 import type { begin as Begin } from './begin'
 import { readBegin } from './index'
 import { OWN } from '@/models/ownAgents'
@@ -87,10 +87,7 @@ export function Home({ project: asked }: { project?: string }) {
   const before = loading ? savedProject(saved, asked, last) : undefined
   /** That one is still to come, so no other stands in its place meanwhile. */
   const comes = loading && (!!before || !!asked || (last !== NONE && last !== ''))
-  // One with no repository is only there when the person picks it: on its own the page goes on to the next.
-  const [skipped, skip] = useSkipped()
-  const [byHand, setByHand] = useState<string>()
-  const listed = opensWith(projects, { asked, last, before: before?.id, recent, comes, skipped: skipped.filter((id) => id !== byHand) })
+  const listed = opensWith(projects, { asked, last, before: before?.id, recent, comes })
   // A repository that has no project yet stays the choice until the session is sent, which makes one.
   const kept = usePickedRepository()
   const madeOf = projects.find(({ id }) => id === kept?.project)
@@ -128,7 +125,7 @@ export function Home({ project: asked }: { project?: string }) {
   const ready = useLocalReady()
   const notAllowed = useNotAllowed()
   const made = useRef(false)
-  const bare = none && local && ready && !loading && !inCloud && !workspace && (all.length === 0 || skipped.length > 0)
+  const bare = none && local && ready && !loading && !inCloud && !workspace && all.length === 0
   useEffect(() => {
     if (!bare || made.current) return
     made.current = true
@@ -150,8 +147,6 @@ export function Home({ project: asked }: { project?: string }) {
   // Nothing says yet which project it is, and "No project" would be wrong.
   const unnamed = none && loading && !awaited && !inCloud && (asked ?? last) !== NONE
   const start = useStart(cut ? undefined : (askCopy && !missing ? folders[0] : project ?? awaited), missing ? {} : chosen, !!project)
-  const wrong = listed && listed === picked && listed.id !== asked && listed.id !== byHand && isBare(start.error) ? listed.id : undefined
-  useLayoutEffect(() => void (wrong && skip(wrong)))
   const byPlan = !askCopy && (!!repo || project?.server === 'cloud')
   const pay = usePay(byPlan && ownMachine(start.data), start.data?.start.agent.value, chosen.plan)
   const cloudToo = useCloudToo((s) => s.agents)
@@ -227,7 +222,6 @@ export function Home({ project: asked }: { project?: string }) {
     setRefused(undefined)
     forgetAgain()
     setLast(id)
-    setByHand(id)
     forgetChoices({ section })
     if (asked) replaceRoute('home')
   }
@@ -381,7 +375,7 @@ export function Home({ project: asked }: { project?: string }) {
           <div data-step className="rounded-lg empty:hidden">
           <Suspense>{refused instanceof NotSeen && !cannot && <Waits start={refused} />}</Suspense>
           <Suspense>{stopped && !(stopped instanceof NotSeen) && (
-            <Refused error={stopped} words={startWords(stopped, project?.server ?? 'cloud')} chosen={chosen} onChoose={choose} onReset={() => (setRefused(undefined), setChosen({}))} onRetry={() => (setRefused(undefined), void start.refetch())} onAddRepo={picked ? () => (hasRepository(picked.id), navigate('project', { project: picked.id })) : undefined} onNoProject={() => (pick(NONE), focusComposer())} onHere={here || undefined} />
+            <Refused error={stopped} words={startWords(stopped, project?.server ?? 'cloud')} chosen={chosen} onChoose={choose} onReset={() => (setRefused(undefined), setChosen({}))} onRetry={() => (setRefused(undefined), void start.refetch())} onAddRepo={picked ? () => navigate('project', { project: picked.id }) : undefined} onNoProject={() => (pick(NONE), focusComposer())} onHere={here || undefined} />
           )}</Suspense>
           </div>
           </div>

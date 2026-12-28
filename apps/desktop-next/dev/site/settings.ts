@@ -181,7 +181,7 @@ export async function settings(tools: Parameters<typeof eachOf>[0]) {
     () => each('New session says that the credits ran out, and the terms are in the menu', async (_site, _context, page) => {
       await page.goto('/app/acme')
       await signIn(page, 'Sam')
-      await page.getByRole('main').getByRole('alert').getByRole('button').waitFor()
+      await page.getByRole('main').getByRole('alert').getByRole('button', { name: 'Buy credits' }).waitFor()
       await page.getByRole('button', { name: 'Sam Example, Acme' }).click()
       await page.getByRole('menuitem', { name: 'More on Nexus' }).press('ArrowRight')
       await page.getByRole('menuitem', { name: 'Privacy policy' }).waitFor()

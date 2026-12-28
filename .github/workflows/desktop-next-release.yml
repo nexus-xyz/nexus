@@ -1,7 +1,8 @@
 # A release of the Electron app (apps/desktop-next), from main and by hand. apps/desktop-next/docs/RELEASE.md says how.
 #
 # Four kinds of job, kept apart, as in release.yml:
-#   build     packs the app for each system. It runs npm and cargo, so it holds no secret and no identity.
+#   build     packs the app for each system. It runs npm and cargo, so it holds no secret and no identity. The engine is
+#             the one that main compiled and signed (desktop-next-build.yml), or compiled here when there is none.
 #   sign      signs what they made with the secrets of `release`: Apple's, and our updater key. It runs nothing from npm
 #             and has no way to the bucket.
 #   open      opens the final files as a person does, and runs a session. It holds nothing either.
@@ -112,6 +113,8 @@ jobs:
     timeout-minutes: 90
     permissions:
       contents: read
+      actions: read # the engine that main already built
+      attestations: read # and GitHub's signature on it
     env:
       NEXUS_BUILD_VERSION: ${{ needs.plan.outputs.version }}
       NEXUS_PLACE: ${{ inputs.place }}
@@ -124,12 +127,43 @@ jobs:
         with:
           ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
-      # From the commit that the app was made for (src/shared/nexus-kit), and built here: more jobs than this one write to
-      # the cache.
+      # The engine that main compiled from the same commit (src/shared/nexus-kit), when GitHub's signature says that it is
+      # that file (`sign-engine` in desktop-next-build.yml). Never one from a cache: more jobs than that one write there.
+      # Without one it is compiled here, as `The engine` below does.
+      - name: Is there a signed engine?
+        id: signed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SYSTEM: ${{ matrix.system }}
+          COMMIT: ${{ needs.plan.outputs.engine }}
+        run: |
+          signed() {
+            local name="desktop-next-parts-$SYSTEM-$COMMIT" run file said
+            run=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$name&per_page=100" \
+              --jq '[.artifacts[] | select(.expired | not) | select(.workflow_run.head_repository_id == .workflow_run.repository_id and .workflow_run.head_branch == "main")] | sort_by(.created_at) | last | .workflow_run.id // empty') || return 1
+            [[ -n "$run" ]] || { echo 'main has kept none.'; return 1; }
+            gh run download "$run" --repo "$GITHUB_REPOSITORY" --name "$name" --dir '${{ runner.temp }}/engine' || return 1
+            file='${{ runner.temp }}/engine/'"nexus-host$([[ "$RUNNER_OS" != Windows ]] || echo .exe)"
+            said=$(gh attestation verify "$file" --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/desktop-next-build.yml" --source-ref refs/heads/main \
+              --deny-self-hosted-runners --predicate-type https://nexus.inc/attestations/desktop-next-engine/v1 \
+              --format json --jq 'any(.[].verificationResult.statement.predicate; .commit == env.COMMIT and .system == env.SYSTEM)') || return 1
+            [[ "$said" == true ]] || { echo 'Its signature names another commit or system.'; return 1; }
+            mkdir -p apps/desktop-next/resources/bin
+            cp "$file" apps/desktop-next/resources/bin/ && chmod +x apps/desktop-next/resources/bin/nexus-host*
+          }
+          if signed; then
+            echo 'engine=yes' >> "$GITHUB_OUTPUT"
+            echo "The $SYSTEM engine is the one that main built: run it was taken from and signature checked." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::notice::No signed engine for $SYSTEM. It is compiled here."
+          fi
       - uses: ./.github/actions/desktop-next-engine-source
+        if: steps.signed.outputs.engine != 'yes'
         with:
           commit: ${{ needs.plan.outputs.engine }}
       - name: The engine
+        if: steps.signed.outputs.engine != 'yes'
         working-directory: engine
         env:
           TARGET: ${{ matrix.target }}

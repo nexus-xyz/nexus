@@ -15,8 +15,9 @@
 //!   switch is on. Any process of the person's can read Credential Manager, a restricted one too.
 //!
 //! On macOS and Windows the app's data folder is also its config folder. Its worktrees, plan accounts, and model
-//! catalogs stay open. This folder holds no sign-in. On macOS the sign-in stays
-//! in the Keychain, where its item's access list makes macOS ask the person before another program reads it; closing
+//! catalogs stay open. This folder holds no sign-in. On every system the sandbox closes its `cloud` folder, which
+//! holds the SSH key of each cloud machine (`nexus_host::agent_sandbox::desktop_closed_folders`).
+//! On macOS the sign-in stays in the Keychain, where its item's access list makes macOS ask the person before another program reads it; closing
 //! the Keychain would also close Claude Code's own login there.
 //!
 //! How each system enforces it:
