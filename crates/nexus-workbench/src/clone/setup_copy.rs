@@ -5,6 +5,14 @@
 //! at the end. So a run costs what its script does, not what the clone holds. A run beside an agent gets a whole copy,
 //! as a layer would show it what the agent does meanwhile, and so does one on a machine that cannot have the layer.
 //!
+//! A cloud machine's home folder is at first on a file system that a process serves (FUSE), which cannot have a layer.
+//! There the layer reads the clone in the folder below it ([`How::Below`], [`Below`]), but only when the clone is the same
+//! in both places. What the script made is then copied in through the home folder, since that does not show what is
+//! written below it.
+//!
+//! What comes from a run is on the disk before any of it is moved into a clone, and each part is moved whole. So a
+//! machine that stops hard never finds a part of the setup in a clone that is there by name only.
+//!
 //! The copies are under `~/.nexus` ([`COPIES`]), which only the host's user may enter. The run sees each copy at its
 //! clone's own path, through a mount only it has ([`crate::setup_user::Mount`]). So what the script makes holds the
 //! right paths (a Python environment's, for one), while the clone stays the host's.
@@ -50,10 +58,14 @@ use super::{Began, git_command, side_by_side};
 use crate::cloud_setup::Changes;
 use crate::process;
 use crate::project_env::Secrets;
-use crate::setup_user::Layer;
+use crate::setup_user::{Below, Layer};
 
 /// Under the home folder: the copies of the run that goes on, in a folder of its own.
 const COPIES: &str = ".nexus/setup-copies";
+
+/// The start of the name of a run's folder outside the home folder, for [`How::Below`]. What tells the home folder follows,
+/// then the run's id.
+const ELSEWHERE: &str = "nexus-setup-";
 
 /// Under the home folder: one patch per repository whose tracked files the last setup changed.
 const PATCHES: &str = ".nexus/setup-changes";
@@ -89,6 +101,9 @@ const LFS_POINTER_MOST: u64 = 1024;
 pub(super) enum How<'a> {
     /// A layer over the clone. Nobody may work in the clone meanwhile.
     Layer,
+    /// A layer over the clone in the folder below the home folder. What the script writes goes in this folder, on a disk
+    /// of its own (`/var/tmp`).
+    Below(&'a Path),
     /// A copy of all of it.
     Copy,
     /// A copy as it was with each of these.
@@ -104,6 +119,11 @@ pub(super) struct RepoCopy {
     pub(super) copy: PathBuf,
     /// Whether it is a layer over the clone.
     pub(super) layer: bool,
+    /// Where the layer reads the clone, when that is not at the clone's path.
+    pub(super) below: Option<Below>,
+    /// The disk that the clone is on. Open since before the run, and one for each repository: a write that failed since
+    /// then is told once to each that opened it.
+    disk: std::fs::File,
     /// The files git looks at: the copy, or the clone under a layer before the run.
     tree: PathBuf,
     /// The clone's index as it was before the run.
@@ -123,22 +143,36 @@ pub(super) struct RepoCopy {
 pub(super) struct Copies {
     root: PathBuf,
     home: PathBuf,
+    /// In the home folder: what is brought there from another disk, before it is moved into the clones.
+    stage: PathBuf,
     pub(super) repos: Vec<RepoCopy>,
 }
 
 impl Copies {
     /// Makes the run's own of each of `repos` for run `run_id`. `path` is git's `PATH`. An error leaves nothing.
     pub(super) fn make(home: &Path, run_id: &str, repos: &[&Path], how: How, path: &str) -> std::io::Result<Copies> {
-        let root = home.join(COPIES).join(run_id);
-        crate::private_fs::create_dir_all(&root)?;
+        let stage = home.join(COPIES).join(run_id);
+        let (root, disk) = match how {
+            How::Below(folder) => (
+                folder.join(format!("{}{run_id}", elsewhere(home))),
+                home.parent().unwrap_or(home),
+            ),
+            _ => (stage.clone(), home),
+        };
+        // A name in a folder of everybody's: made by this run, or it is not used.
+        match how {
+            How::Below(_) => crate::private_fs::create_dir(&root)?,
+            _ => crate::private_fs::create_dir_all(&root)?,
+        }
         let mut copies = Copies {
             root,
             home: home.to_path_buf(),
+            stage,
             repos: Vec::new(),
         };
-        let disk = std::fs::metadata(&copies.root)?.dev();
+        let number = std::fs::metadata(home)?.dev();
         // A layer takes no more than what the script makes.
-        if !matches!(how, How::Layer) {
+        if !matches!(how, How::Layer | How::Below(_)) {
             let free = rustix::fs::statvfs(&copies.root)?;
             if !fits(size_of(repos)?, free.f_bavail * free.f_frsize) {
                 return Err(Error::other("the disk has no room for a copy"));
@@ -151,13 +185,13 @@ impl Copies {
         }
         // The clone's parts are moved in by name at the end, which needs one disk.
         for repo in repos {
-            if std::fs::symlink_metadata(repo)?.dev() != disk {
+            if std::fs::symlink_metadata(repo)?.dev() != number {
                 return Err(Error::other(format!("{} is on another disk", repo.display())));
             }
         }
         let numbered: Vec<(usize, &Path)> = repos.iter().copied().enumerate().collect();
         copies.repos = side_by_side(&numbered, |(at, repo)| {
-            RepoCopy::make(&copies.root, *at, repo, how, path)
+            RepoCopy::make((&copies.root, home, disk), *at, repo, how, path)
         })
         .into_iter()
         .collect::<std::io::Result<_>>()?;
@@ -178,7 +212,12 @@ impl Copies {
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            if let Err(error) = repo.deliver(path, &name, &patches, &mut changes) {
+            let to = Delivery {
+                name: &name,
+                patches: &patches,
+                stage: self.stage.join(format!("{name}.in")),
+            };
+            if let Err(error) = repo.deliver(path, &to, &mut changes) {
                 eprintln!("nexus-workbench: setup in {}: {error}", repo.clone.display());
                 changes
                     .left
@@ -206,15 +245,43 @@ impl Copies {
 impl Drop for Copies {
     fn drop(&mut self) {
         remove(&self.root);
+        if self.stage != self.root {
+            remove(&self.stage);
+        }
     }
 }
 
+/// The start of the name of the folders outside `home` that hold its runs.
+fn elsewhere(home: &Path) -> String {
+    use sha2::{Digest, Sha256};
+    use std::os::unix::ffi::OsStrExt;
+    let told = Sha256::digest(home.as_os_str().as_bytes());
+    let told: String = told.iter().take(6).map(|byte| format!("{byte:02x}")).collect();
+    format!("{ELSEWHERE}{told}-")
+}
+
+/// Where what one repository's run made goes.
+struct Delivery<'a> {
+    /// The repository's folder name.
+    name: &'a str,
+    /// The folder for the patches.
+    patches: &'a Path,
+    /// The repository's folder in [`Copies::stage`].
+    stage: PathBuf,
+}
+
 /// Removes the copies a run that was cut off left. Call it once none of its processes is left.
-pub(super) fn clear_left(home: &Path) {
-    let Ok(entries) = std::fs::read_dir(home.join(COPIES)) else {
-        return;
+pub(super) fn clear_left(home: &Path, outside: &Path) {
+    let inside = std::fs::read_dir(home.join(COPIES)).into_iter().flatten().flatten();
+    let start = elsewhere(home);
+    let mine = |entry: &std::fs::DirEntry| {
+        let own = entry
+            .metadata()
+            .is_ok_and(|meta| meta.is_dir() && meta.uid() == nix::unistd::getuid().as_raw());
+        own && entry.file_name().to_string_lossy().starts_with(&start)
     };
-    for entry in entries.flatten() {
+    let outside = std::fs::read_dir(outside).into_iter().flatten().flatten().filter(mine);
+    for entry in inside.chain(outside) {
         remove(&entry.path());
     }
 }
@@ -235,6 +302,43 @@ fn remove(root: &Path) {
     }
     if let Err(error) = crate::setup_user::remove(root) {
         eprintln!("nexus-workbench: could not remove {}: {error}", root.display());
+    }
+}
+
+/// What a run made, brought from another disk into the home folder.
+struct Staged {
+    at: PathBuf,
+    root: Root,
+    brought: HashSet<PathBuf>,
+    /// What could not be brought, and why.
+    left: HashMap<PathBuf, String>,
+}
+
+impl Staged {
+    /// Copies `parts` of the folder `from` to the same places in `at`, a new folder. All of it goes in the open folder, so
+    /// in one view of the home folder.
+    fn bring(from: &Root, at: &Path, parts: &[&Path]) -> std::io::Result<Staged> {
+        crate::private_fs::create_dir_all(at)?;
+        let root = Root::open(at)?;
+        let left = root.bring(from, parts)?;
+        Ok(Staged {
+            at: at.to_path_buf(),
+            root,
+            brought: parts.iter().map(|part| part.to_path_buf()).collect(),
+            left,
+        })
+    }
+
+    /// Opens `clone`, and this folder again when the home folder changed since it was opened: both are then of one view.
+    fn beside(&mut self, clone: &Path) -> std::io::Result<Root> {
+        for _ in 0..3 {
+            let open = Root::open(clone)?;
+            if open.disk()? == self.root.disk()? {
+                return Ok(open);
+            }
+            self.root = Root::open(&self.at)?;
+        }
+        Err(Error::other("the home folder does not stay in one place"))
     }
 }
 
@@ -290,14 +394,23 @@ impl GitState {
 
 impl RepoCopy {
     /// Makes the run's own of `repo`, the project's repository number `at`, in `root`.
-    fn make(root: &Path, at: usize, repo: &Path, how: How, path: &str) -> std::io::Result<RepoCopy> {
+    /// `disk`: a folder on the disk that the clone is on.
+    fn make(
+        (root, home, disk): (&Path, &Path, &Path),
+        at: usize,
+        repo: &Path,
+        how: How,
+        path: &str,
+    ) -> std::io::Result<RepoCopy> {
         let copy = root.join(at.to_string());
-        let layer = matches!(how, How::Layer);
+        let layer = matches!(how, How::Layer | How::Below(_));
         let mut made = RepoCopy {
             clone: repo.to_path_buf(),
             tree: if layer { repo.to_path_buf() } else { copy.clone() },
             copy,
             layer,
+            below: None,
+            disk: std::fs::File::open(disk)?,
             index: root.join(format!("{at}.index")),
             plain: root.join(format!("{at}.git")),
             git: GitState::default(),
@@ -305,9 +418,15 @@ impl RepoCopy {
             differed: HashMap::new(),
         };
         match how {
-            How::Layer => Layer::at(&made.copy).make(repo)?,
+            How::Layer | How::Below(_) => Layer::at(&made.copy).make(repo)?,
             How::Copy => copy_all(repo, &made.copy)?,
             How::Began(_) => {}
+        }
+        let mut listed = None;
+        if let How::Below(_) = how {
+            let (below, held) = Below::same(home, repo, &made.copy).map_err(Error::other)?;
+            made.below = Some(below);
+            listed = Some(held);
         }
         if let How::Began(began) = how {
             made.make_plain_git(path)?;
@@ -318,7 +437,11 @@ impl RepoCopy {
         }
         let files = Root::open(&made.tree)?;
         made.git = GitState::read(&files);
-        made.before = files.all()?;
+        // Listed once: each name takes a while through a home folder that is on fuse.
+        made.before = match listed {
+            Some(listed) => listed,
+            None => files.all()?,
+        };
         made.differed = made
             .edited(path)?
             .into_iter()
@@ -446,21 +569,21 @@ impl RepoCopy {
         }
     }
 
-    fn deliver(&self, path: &str, name: &str, patches: &Path, changes: &mut Changes) -> std::io::Result<()> {
+    fn deliver(&self, path: &str, to: &Delivery, changes: &mut Changes) -> std::io::Result<()> {
         let written = Root::open(&self.written())?;
         if !self.layer {
-            let found = self.look(path, name, patches, None, changes)?;
-            return self.move_in(name, &written, &found, changes);
+            let found = self.look(path, to.name, to.patches, None, changes)?;
+            return self.move_in(to, &written, &found, changes);
         }
         if written.names(Path::new("")).is_empty() {
             return Ok(());
         }
         let layer = Layer::at(&self.copy);
         layer.show().map_err(Error::other)?;
-        let found = self.look(path, name, patches, Some(&written), changes);
+        let found = self.look(path, to.name, to.patches, Some(&written), changes);
         // Its parts are moved from under it.
         layer.hide().map_err(Error::other)?;
-        self.move_in(name, &written, &found?, changes)
+        self.move_in(to, &written, &found?, changes)
     }
 
     /// Finds what the script made, and tells what of it no clone gets. `written`: all that it wrote, when the copy is a
@@ -528,27 +651,69 @@ impl RepoCopy {
         })
     }
 
-    /// Moves what was `found` from `written` into the clone, and tells what stays out.
-    fn move_in(&self, name: &str, written: &Root, found: &Found, changes: &mut Changes) -> std::io::Result<()> {
-        let clone = Root::open(&self.clone)?;
+    /// Moves what was `found` from `written` into the clone, and tells what stays out. All of it is on the disk before
+    /// the first part is moved.
+    fn move_in(&self, to: &Delivery, written: &Root, found: &Found, changes: &mut Changes) -> std::io::Result<()> {
+        let name = to.name;
+        let mut clone = Root::open(&self.clone)?;
         let Found {
             tidied,
             ignored,
             modules,
             new,
         } = found;
-        for relative in ignored.iter().chain(modules).chain(new) {
-            // Under a layer, what the script did not touch is the clone's own.
-            if written.stat(relative).is_none() {
-                continue;
-            }
-            let failed = |folder: &PathBuf| folder.starts_with(relative) || relative.starts_with(folder);
-            let why = if tidied.failed.iter().any(failed) {
+        let failed = |relative: &Path| {
+            let of = |folder: &PathBuf| folder.starts_with(relative) || relative.starts_with(folder);
+            tidied.failed.iter().any(of)
+        };
+        // Under a layer, what the script did not touch is the clone's own.
+        let made: Vec<&PathBuf> = ignored
+            .iter()
+            .chain(modules)
+            .chain(new)
+            .filter(|relative| written.stat(relative).is_some())
+            .collect();
+        let brought = if self.below.is_some() {
+            let free = |relative: &&PathBuf| {
+                !failed(relative) && !self.removed(&clone, relative) && clone.is_empty_or_missing(relative)
+            };
+            let wanted: Vec<&Path> = made.iter().copied().filter(free).map(PathBuf::as_path).collect();
+            let mut staged = Staged::bring(written, &to.stage, &wanted)?;
+            // The home folder can have changed meanwhile. A part is only moved between two folders of one view of it.
+            clone = staged.beside(&self.clone)?;
+            Some(staged)
+        } else {
+            None
+        };
+        if !made.is_empty() {
+            rustix::fs::syncfs(&self.disk)
+                .map_err(|error| Error::other(format!("the disk could not write all of it: {error}")))?;
+        }
+        for relative in made {
+            let why = if failed(relative) {
                 "a folder in it cannot be read".to_string()
             } else if self.removed(&clone, relative) {
                 REMOVED.to_string()
             } else {
-                match clone.take(written, relative) {
+                let moved = match &brought {
+                    None => clone.take(written, relative),
+                    Some(staged) => match staged.left.get(relative.as_path()) {
+                        Some(why) => Err(Error::other(why.clone())),
+                        None if staged.root.stat(relative).is_none() && staged.brought.contains(relative.as_path()) => {
+                            Err(Error::other("it did not arrive"))
+                        }
+                        // It was in the clone already.
+                        None if staged.root.stat(relative).is_none() => Ok(Moved::Taken),
+                        None => clone.take(&staged.root, relative),
+                    },
+                };
+                match moved {
+                    // By its path, as people find it: the home folder can change at any moment.
+                    Ok(Moved::Done)
+                        if self.below.is_some() && std::fs::symlink_metadata(self.clone.join(relative)).is_err() =>
+                    {
+                        "it did not arrive".to_string()
+                    }
                     Ok(Moved::Done) => continue,
                     Ok(Moved::Taken) if same(written, &clone, relative) => continue,
                     Ok(Moved::Taken) => "the folder already has one".to_string(),
@@ -825,10 +990,17 @@ fn same(copy: &Root, clone: &Root, relative: &Path) -> bool {
         && state_of(copy, relative, COMPARED).is_some_and(|state| state_of(clone, relative, COMPARED) == Some(state))
 }
 
-// Each test runs with whole copies and with layers. Only root mounts a layer: without `sudo` those run with copies too.
+// Each test runs with whole copies, with layers, and with layers that read the clone below the home folder. Only root
+// mounts a layer: without `sudo` those run with copies too.
+#[cfg(test)]
+#[allow(clippy::duplicate_mod)]
+#[path = "setup_copy_tests.rs"]
+mod below;
 #[cfg(test)]
 #[path = "setup_copy_tests.rs"]
 mod copied;
+#[cfg(test)]
+mod first_start_tests;
 #[cfg(test)]
 #[allow(clippy::duplicate_mod)]
 #[path = "setup_copy_tests.rs"]
