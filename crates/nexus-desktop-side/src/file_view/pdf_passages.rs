@@ -116,9 +116,19 @@ pub(super) struct Passages {
     popover: Option<(NoteId, usize, Point<Pixels>)>,
     /// The passage note whose marker the pointer rests on: its words show beside it.
     hovered: Option<NoteId>,
+    /// A highlight waits for selected pages that have left the text cache.
+    pending_mark: Option<((Mark, Mark), Option<Hue>, bool)>,
 }
 
 impl Passages {
+    pub(super) fn popover_page(&self) -> Option<usize> {
+        self.spans(&self.popover.as_ref()?.0)?.first().map(|span| span.page)
+    }
+
+    pub(super) fn waiting_for(&self, selection: (Mark, Mark)) -> bool {
+        self.pending_mark.is_some_and(|(marks, ..)| marks == selection)
+    }
+
     /// Whether a passage's popover shows: Escape closes it.
     pub(super) fn open(&self) -> bool {
         self.popover.is_some()
@@ -908,6 +918,24 @@ impl FileView {
         }));
     }
 
+    pub(super) fn resume_highlight(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pdf) = self.pdf_mut() else { return };
+        let Some((marks, hue, note)) = pdf.notes.passages.pending_mark.take() else {
+            return;
+        };
+        let Some(canvas) = pdf.canvas.as_ref().filter(|canvas| canvas.selection == Some(marks)) else {
+            return;
+        };
+        if canvas
+            .selection_pages(marks.0, marks.1)
+            .all(|page| canvas.texts.contains_key(&page))
+        {
+            self.highlight_selection(hue, note, window, cx);
+        } else {
+            pdf.notes.passages.pending_mark = Some((marks, hue, note));
+        }
+    }
+
     /// Highlight the selection in `hue` (the last one used when None), with a card to type on when `note`: its anchor
     /// is made off the UI thread, and the note added once it is. The selection clears. The same passage marked again
     /// takes the colour (and the card) rather than a second mark. Answers whether there was a selection to mark.
@@ -936,6 +964,7 @@ impl FileView {
                 Some(Ok((text, _))) => Some(text),
                 // A page it needs has no text yet: asked for, to mark once it has.
                 Some(Err(missing)) => {
+                    pdf.notes.passages.pending_mark = canvas.selection.map(|marks| (marks, hue, note));
                     for page in missing {
                         canvas.engine.text(page);
                     }

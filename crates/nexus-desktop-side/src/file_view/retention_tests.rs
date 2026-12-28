@@ -2560,6 +2560,23 @@ fn whole_book_scroll_memory(cx: &mut TestAppContext) {
         }
         y += 400.;
     }
+    let text_bytes = view.update(cx, |view, _| {
+        let canvas = pdf_of(view).canvas.as_ref().unwrap();
+        canvas
+            .texts
+            .values()
+            .map(|page| {
+                page.text.len()
+                    + std::mem::size_of_val(page.ink.as_slice())
+                    + page
+                        .glyphs
+                        .iter()
+                        .map(|glyph| glyph.text.len() + std::mem::size_of_val(glyph))
+                        .sum::<usize>()
+            })
+            .sum::<usize>()
+    });
+    println!("text kept at the end {:.3} MB", text_bytes as f64 / 1e6);
     println!(
         "scrolled {height:.0} pt in {steps} steps ({:.0} ms): page images held max {:.1} MB, mean {:.1} MB; footprint max \
          {foot_max:.0} MB, at the end {:.0} MB",
@@ -2624,6 +2641,99 @@ fn page_bytes(view: &gpui_kit::Entity<FileView>, cx: &mut gpui_kit::VisualTestCo
 
 fn scroll(view: &gpui_kit::Entity<FileView>, y: f32, cx: &mut gpui_kit::VisualTestContext) {
     view.update(cx, |view, _| pdf_of(view).canvas.as_ref().unwrap().scroll_to((0., y)));
+}
+
+fn text_book(dir: &TempDir, stream: &str) -> FileViewState {
+    let bytes = super::super::pdf::tests::pdf_built(60, stream, "", "");
+    std::fs::write(dir.path().join("book.pdf"), bytes).unwrap();
+    FileViewState {
+        path: "book.pdf".into(),
+        ..Default::default()
+    }
+}
+
+#[gpui_kit::test]
+fn page_text_is_kept_only_near_the_view(cx: &mut TestAppContext) {
+    init(cx);
+    let dir = TempDir::new();
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let view = open_laid_out(
+        &host,
+        dir.path(),
+        text_book(&dir, "BT /F1 12 Tf 72 720 Td (loss function) Tj ET"),
+        cx,
+    );
+    first_page_read(&view, cx);
+    let height = view.update(cx, |view, _| {
+        pdf_of(view).canvas.as_ref().unwrap().layout.as_ref().unwrap().height
+    });
+    let mut y = 0.;
+    while y < height {
+        scroll(&view, y, cx);
+        drawn_under(&view, &[&view], usize::MAX, cx);
+        y += 400.;
+    }
+    view.update(cx, |view, _| {
+        let canvas = pdf_of(view).canvas.as_ref().unwrap();
+        assert!(canvas.in_view.contains(&59));
+        assert!(!canvas.texts.contains_key(&0));
+        assert!(canvas.texts.len() <= super::pdf_canvas::TEXT_PAGES_KEPT + canvas.in_view.len());
+    });
+    scroll(&view, 0., cx);
+    first_page_read(&view, cx);
+}
+
+#[gpui_kit::test]
+fn copying_again_after_scrolling_reloads_evicted_selection_pages(cx: &mut TestAppContext) {
+    use super::super::reader::Mark;
+
+    init(cx);
+    let dir = TempDir::new();
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let view = open_laid_out(
+        &host,
+        dir.path(),
+        text_book(&dir, "BT /F1 12 Tf 72 400 Td (loss function) Tj ET"),
+        cx,
+    );
+    first_page_read(&view, cx);
+    let page_30 = view.update(cx, |view, _| {
+        let canvas = pdf_of(view).canvas.as_mut().unwrap();
+        canvas.selection = Some((Mark { page: 0, glyph: 0 }, Mark { page: 16, glyph: 12 }));
+        canvas.layout.as_ref().unwrap().pages[29][1]
+    });
+    let copy = |cx: &mut gpui_kit::VisualTestContext| {
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(String::new()));
+        view.update_in(cx, |view, window, cx| {
+            view.copy_selection(&super::CopyPdfText, window, cx)
+        });
+        for _ in 0..400 {
+            view.update_in(cx, |view, window, cx| view.draw_pdf(window, cx));
+            cx.run_until_parked();
+            if let Some(text) = cx
+                .read_from_clipboard()
+                .and_then(|item| item.text())
+                .filter(|text| !text.is_empty())
+            {
+                return text;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("the selection never copied");
+    };
+    let before = copy(cx);
+    assert_eq!(before.matches("loss function").count(), 17);
+    scroll(&view, page_30, cx);
+    drawn_under(&view, &[&view], usize::MAX, cx);
+    view.update(cx, |view, _| {
+        let canvas = pdf_of(view).canvas.as_ref().unwrap();
+        assert!(canvas.in_view.contains(&29));
+        assert!(canvas.texts.contains_key(&0));
+        assert!(!canvas.texts.contains_key(&8));
+    });
+    scroll(&view, 0., cx);
+    first_page_read(&view, cx);
+    assert_eq!(copy(cx), before);
 }
 
 #[gpui_kit::test]

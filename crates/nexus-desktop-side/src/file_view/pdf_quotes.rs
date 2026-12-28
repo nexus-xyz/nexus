@@ -301,6 +301,12 @@ pub(super) struct Quotes {
     waiting: Option<Waiting>,
 }
 
+impl Quotes {
+    pub(super) fn waiting_page(&self) -> Option<usize> {
+        self.waiting.as_ref()?.page.checked_sub(1)
+    }
+}
+
 enum Select {
     Done,
     Later,
