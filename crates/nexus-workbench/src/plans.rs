@@ -26,7 +26,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 use crate::event::SessionAgent;
-use crate::process::{self, Spawn};
+use crate::process::Spawn;
 
 /// How long a probe may take: the agent's start and one request to its vendor.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
@@ -44,6 +44,24 @@ pub(crate) const CLAUDE_PROBE: [&str; 9] = [
     "",
     "--no-session-persistence",
 ];
+
+/// A Codex tier as a person says it: `plus` is Plus, `self_serve_business_prolite` is Business.
+pub fn tier_name(tier: &str) -> String {
+    let lower = tier.to_lowercase();
+    if lower.contains("business") {
+        return "Business".into();
+    }
+    lower
+        .split('_')
+        .filter(|word| !word.is_empty() && !matches!(*word, "self" | "serve"))
+        .map(|word| {
+            let mut chars = word.chars();
+            let first = chars.next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
+            format!("{first}{}", chars.as_str())
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
 
 /// One usage limit.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -203,7 +221,7 @@ pub(crate) async fn claude_with_tier(
     tier: TierUpdate,
 ) -> PlanUsage {
     if let Some(dir) = &config_dir {
-        env.insert("CLAUDE_CONFIG_DIR".into(), dir.to_string_lossy().into_owned());
+        crate::accounts::set_account_dir_env(&mut env, SessionAgent::Claude, dir);
     }
     let state = claude_state_file(&|name| env.get(name).cloned());
     let spawn = Spawn {
@@ -304,7 +322,7 @@ pub(crate) fn codex_server(
     requests: &[Value],
 ) -> (Spawn, Vec<String>) {
     if let Some(home) = home {
-        env.insert("CODEX_HOME".into(), home.to_string_lossy().into_owned());
+        crate::accounts::set_account_dir_env(&mut env, SessionAgent::Codex, home);
     }
     let spawn = Spawn {
         program,
@@ -359,14 +377,46 @@ pub(crate) async fn codex_with_tier(
     usage
 }
 
-/// Uses one of the resets banked on the Codex login in `home`, which clears its limits now. `attempt` names this try:
-/// send the same one to retry it after a failure, so a retry cannot spend a second reset. Answers what happened.
+/// What a reset did ([`codex_reset`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResetOutcome {
+    Reset,
+    NothingToReset,
+    NoneLeft,
+    /// An earlier try with the same name used it.
+    AlreadyUsed,
+}
+
+impl ResetOutcome {
+    /// It, as a sentence.
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::Reset => "Reset used. This account's Codex limits are clear.",
+            Self::NothingToReset => "Nothing to reset right now.",
+            Self::NoneLeft => "No reset is left on this account.",
+            Self::AlreadyUsed => "That reset was already used.",
+        }
+    }
+}
+
+/// [`codex_reset`], with what happened as a sentence.
 pub async fn use_codex_reset(
     program: PathBuf,
     env: HashMap<String, String>,
     home: Option<PathBuf>,
     attempt: &str,
 ) -> Result<&'static str, String> {
+    codex_reset(program, env, home, attempt).await.map(ResetOutcome::text)
+}
+
+/// Uses one of the resets banked on the Codex login in `home`, which clears its limits now. `attempt` names this try:
+/// send the same one to retry it after a failure, so a retry cannot spend a second reset. Answers what happened.
+pub async fn codex_reset(
+    program: PathBuf,
+    env: HashMap<String, String>,
+    home: Option<PathBuf>,
+    attempt: &str,
+) -> Result<ResetOutcome, String> {
     let (spawn, lines) = codex_server(
         program,
         env,
@@ -381,13 +431,12 @@ pub async fn use_codex_reset(
     reset_outcome(answer.get("outcome").and_then(Value::as_str))
 }
 
-/// Codex's answer to a reset, as a sentence.
-fn reset_outcome(outcome: Option<&str>) -> Result<&'static str, String> {
+fn reset_outcome(outcome: Option<&str>) -> Result<ResetOutcome, String> {
     match outcome {
-        Some("reset") => Ok("Reset used. This account's Codex limits are clear."),
-        Some("nothingToReset") => Ok("Nothing to reset right now."),
-        Some("noCredit") => Ok("No reset is left on this account."),
-        Some("alreadyRedeemed") => Ok("That reset was already used."),
+        Some("reset") => Ok(ResetOutcome::Reset),
+        Some("nothingToReset") => Ok(ResetOutcome::NothingToReset),
+        Some("noCredit") => Ok(ResetOutcome::NoneLeft),
+        Some("alreadyRedeemed") => Ok(ResetOutcome::AlreadyUsed),
         other => Err(format!(
             "Codex answered an unknown outcome ({}).",
             other.unwrap_or("none")
@@ -536,7 +585,7 @@ fn group_name(name: &str) -> &str {
 }
 
 /// Starts `spawn`, writes `lines` to it, and reads its output until `answer` has found each of `ids` or the output
-/// ends; then closes its stdin and lets it end by itself ([`process::retire`]): it may be saving a renewed sign-in.
+/// ends; then closes its stdin and lets it end by itself ([`crate::agent_sandbox::ProbeChild::retire`]): it may be saving a renewed sign-in.
 /// Fails when it cannot start or takes longer than [`PROBE_TIMEOUT`].
 pub(crate) async fn ask(
     agent: SessionAgent,
@@ -545,9 +594,17 @@ pub(crate) async fn ask(
     ids: &[&str],
     answer: fn(&Value) -> Option<(String, Value)>,
 ) -> Result<HashMap<String, Value>, String> {
-    let mut child = crate::agent_sandbox::spawn_probe(spawn, agent)
-        .map_err(|error| format!("Could not start {}: {error}", spawn.program.display()))?;
-    let (stdin, stdout) = (child.stdin.take(), child.stdout.take());
+    let deadline = tokio::time::Instant::now() + PROBE_TIMEOUT;
+    let mut child = crate::agent_sandbox::spawn_probe(
+        spawn,
+        agent,
+        deadline.into_std(),
+        crate::agent_sandbox::ProbeEnd::RenewLogin,
+    )
+    .await
+    .map_err(|error| format!("Could not start {}: {error}", spawn.program.display()))?;
+    let (stdin, stdout) = (child.take_stdin(), child.take_stdout());
+    let stderr = child.take_stderr();
     let read = async move {
         let (Some(mut stdin), Some(stdout)) = (stdin, stdout) else {
             return HashMap::new();
@@ -573,10 +630,21 @@ pub(crate) async fn ask(
         drop(stdin);
         found
     };
-    // A timed-out read is dropped with its stdin, so the probe sees its input end either way. It is never killed on
-    // the spot: a kill during a sign-in renewal costs the login.
-    let found = tokio::time::timeout(PROBE_TIMEOUT, read).await;
-    process::retire(child);
+    let drain = async {
+        if let Some(mut stderr) = stderr {
+            let _ = tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await;
+        }
+        std::future::pending::<()>().await;
+    };
+    let found = tokio::time::timeout_at(deadline, async {
+        tokio::select! {
+            answer = read => answer,
+            () = drain => unreachable!("the drain stays pending after EOF"),
+        }
+    })
+    .await;
+    // Leave room for the CLI to save a renewed token after either answer or timeout.
+    child.retire();
     found.map_err(|_| {
         format!(
             "{} did not answer within {} seconds.",
@@ -791,7 +859,7 @@ fn window_label(minutes: Option<i64>) -> String {
 }
 
 /// Epoch milliseconds of an RFC 3339 time, as Anthropic writes them (`2026-10-21T20:09:59.868119+00:00`, `…Z`).
-fn rfc3339_ms(time: &str) -> Option<i64> {
+pub(crate) fn rfc3339_ms(time: &str) -> Option<i64> {
     let (date, clock) = time.split_once('T')?;
     let (clock, offset_minutes) = match clock.strip_suffix('Z') {
         Some(clock) => (clock, 0),
@@ -820,7 +888,9 @@ fn rfc3339_ms(time: &str) -> Option<i64> {
     Some(seconds * 1000 + millis)
 }
 
+// The agy usage tests run on Unix only: their fixtures are unused on Windows.
 #[cfg(test)]
+#[cfg_attr(not(unix), allow(dead_code, unused_imports))]
 mod tests {
     use super::*;
 
@@ -872,6 +942,24 @@ mod tests {
         }
         assert!(saved.exists(), "the probe was stopped before it saved");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_probe_drains_stderr_before_its_answer() {
+        let spawn = Spawn {
+            program: "/bin/sh".into(),
+            args: vec![
+                "-c".into(),
+                r#"head -c 1048576 /dev/zero >&2; printf '%s\n' '{"id":1,"result":{"ready":true}}'"#.into(),
+            ],
+            env: std::env::vars().collect(),
+            cwd: std::env::temp_dir(),
+        };
+        let answers = ask(SessionAgent::Codex, &spawn, &[], &["1"], codex_answer)
+            .await
+            .expect("the answer follows the large stderr write");
+        assert_eq!(answers["1"]["ready"], true);
     }
 
     #[test]
@@ -1245,10 +1333,10 @@ mod tests {
         );
 
         assert_eq!(
-            reset_outcome(Some("reset")),
+            reset_outcome(Some("reset")).map(ResetOutcome::text),
             Ok("Reset used. This account's Codex limits are clear.")
         );
-        assert_eq!(reset_outcome(Some("noCredit")), Ok("No reset is left on this account."));
+        assert_eq!(reset_outcome(Some("noCredit")), Ok(ResetOutcome::NoneLeft));
         assert!(reset_outcome(Some("later")).is_err() && reset_outcome(None).is_err());
     }
 

@@ -21,3 +21,11 @@ export function appsOn(me: { features?: GatewayFeatures } | null | undefined): b
 export function agentSessionAuditOn(me: { features?: GatewayFeatures } | null | undefined): boolean {
   return me?.features?.agentSessionAudit === true;
 }
+
+/**
+ * Whether the Gateway that answered serves bots: the person's Nexus as a bot, and the bots they make. Gateway sends
+ * `bots` only with bots on; an older Gateway leaves it out, which reads as off.
+ */
+export function botsOn(me: { features?: GatewayFeatures } | null | undefined): boolean {
+  return me?.features?.bots === true;
+}

@@ -164,7 +164,8 @@ async fn armed(gateway: &str, cloud: bool) -> (Workbench, tempfile::TempDir, Str
         args: vec![],
         env: Default::default(),
     };
-    wb.arm(&record, &live, &mut spawn, &mut SessionMcp::default()).await;
+    wb.arm(&record, &live, &mut spawn, &mut SessionMcp::default(), None)
+        .await;
     let grant = live.state().grant.clone().expect("a grant: the crew tools are on");
     let port = wb.orchestra().await.expect("loopback listener");
     (

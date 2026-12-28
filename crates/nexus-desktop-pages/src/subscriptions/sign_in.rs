@@ -23,7 +23,7 @@ use nexus_workbench::event::SessionAgent;
 use nexus_workbench::harness::{PlanDepth, PlanProbe, harness};
 use nexus_workbench::plans::PlanUsage;
 
-use super::login::{self, Event, Exit, Finish, Mode, Runner};
+use super::login::{self, Event, Exit, Finish, Mode, Runner, Unsuccessful};
 use super::{Load, Plans, account_controls, login_key, login_name};
 
 /// How often a waiting sign-in reads its login.
@@ -59,20 +59,11 @@ enum SignInSource {
     Checklist,
 }
 
-/// Both agents can report an interrupted login as an ordinary nonzero exit.
 fn unsuccessful(status: Option<i32>, reason: Option<String>) -> Step {
-    let text = reason.as_deref().unwrap_or_default().to_ascii_lowercase();
-    if status == Some(130)
-        || text.contains("cancelled")
-        || text.contains("canceled")
-        || text.contains("access_denied")
-        || text.contains("user denied")
-    {
-        Step::Cancelled
-    } else if text.contains("timed out") || text.contains("timeout") {
-        Step::TimedOut
-    } else {
-        Step::Failed(reason)
+    match login::unsuccessful(status, reason) {
+        Unsuccessful::Cancelled => Step::Cancelled,
+        Unsuccessful::TimedOut => Step::TimedOut,
+        Unsuccessful::Failed(reason) => Step::Failed(reason),
     }
 }
 

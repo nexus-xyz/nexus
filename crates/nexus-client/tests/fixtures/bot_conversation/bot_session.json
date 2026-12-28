@@ -1,0 +1,17 @@
+{
+  "id": "bss_shepherd",
+  "kind": "bot",
+  "botId": "bot_shepherd",
+  "openedBy": "usr_ana",
+  "title": "Shepherd",
+  "createdAt": 1799000000000,
+  "updatedAt": 1799050000000,
+  "conversation": {
+    "generation": 4,
+    "sessionId": "cs_conv_4",
+    "needsSignIn": true,
+    "enrolled": true,
+    "state": "bound",
+    "startedAt": 1799050000000
+  }
+}

@@ -21,7 +21,7 @@ pub(crate) async fn discover_with_env(
     env: Option<&std::collections::HashMap<String, String>>,
 ) -> std::io::Result<Option<Vec<Model>>> {
     // Refresh first so new models appear without a desktop release. Offline clients use Codex's bundled catalog.
-    for (args, deadline) in [
+    for (args, limit) in [
         (vec!["debug", "models"], Duration::from_secs(3)),
         (vec!["debug", "models", "--bundled"], Duration::from_secs(2)),
     ] {
@@ -30,13 +30,12 @@ pub(crate) async fn discover_with_env(
             command.env_clear().envs(env);
         }
         command.args(args).env("PATH", path);
-        let mut command = output::async_probe(crate::Agent::Codex, command, env.is_none())?;
-        let output = command
+        let deadline = std::time::Instant::now() + limit;
+        let mut command = output::async_probe(crate::Agent::Codex, command, env.is_none(), deadline).await?;
+        command
             .stdin(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .kill_on_drop(true)
-            .output();
-        if let Ok(Ok(output)) = tokio::time::timeout(deadline, output).await
+            .stderr(std::process::Stdio::null());
+        if let Ok(output) = crate::probe::output(&mut command, false, deadline).await
             && output.status.success()
             && let Some(models) = parse(&String::from_utf8_lossy(&output.stdout))
         {

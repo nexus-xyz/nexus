@@ -73,6 +73,7 @@ fn a_frame_request_while_the_app_is_busy_leaves_the_start_card_answerable(cx: &m
         });
         start_choice(&workspace, cx);
         present(cx);
+        aim(cx);
         let point = cx.debug_bounds("start-new").unwrap().center();
         cx.simulate_click(point, Modifiers::none());
     });

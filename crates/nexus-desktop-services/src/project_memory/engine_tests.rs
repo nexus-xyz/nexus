@@ -92,17 +92,17 @@ fn a_cache_left_by_a_failed_sign_out_is_never_restored_or_synced() {
         epoch: gate::advance(root, |epoch| epoch),
     };
     assert_eq!(restored(&target), None, "never restored");
-    assert!(target.open().is_none(), "never synced");
+    assert!(!matches!(target.open(), Some(Ok(_))), "never synced");
     // Each open asks for the sweep again: the leftover goes, unread.
     wait_until(|| !leftover.exists());
     assert!(
-        target.open().is_none(),
+        !matches!(target.open(), Some(Ok(_))),
         "still nothing opens while the stuck entry stays"
     );
 
     // The stuck entry goes: the sweep ends the cleanup, and the next open finds no cache.
     std::fs::remove_dir(&stuck).expect("unstick");
-    wait_until(|| matches!(target.open_existing(), Some(Ok(None))));
+    wait_until_cleared(&target);
     assert!(
         target.open().is_some_and(|opened| opened.is_ok()),
         "a fresh cache opens"
@@ -215,10 +215,17 @@ fn the_restore_waits_out_a_cache_held_for_a_moment() {
 /// Polls `done` for up to 10 s; the sweep runs on a thread of its own.
 fn wait_until(done: impl Fn() -> bool) {
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while !done() && std::time::Instant::now() < deadline {
+    while !done() {
+        assert!(std::time::Instant::now() < deadline, "not within 10 s");
         std::thread::sleep(Duration::from_millis(50));
     }
-    assert!(done(), "not within 10 s");
+}
+
+/// Waits until the cleanup ended, its last sweep too, and an open finds no cache. Each open while the cleanup is
+/// pending asks for a sweep, and one asked for late goes round once more after the mark went: an open meanwhile is
+/// busy, which the app tries again. With no sweep left and no mark, nothing asks for another.
+fn wait_until_cleared(target: &Target) {
+    wait_until(|| !super::super::sweep::sweeping(&target.root) && matches!(target.open_existing(), Some(Ok(None))));
 }
 
 /// #2083 (D171/D172): the sweep removes outside the cache gate. A session that holds a cache's write lock keeps its
@@ -277,10 +284,10 @@ fn a_sign_in_before_the_sign_out_is_handled_still_finds_the_cleanup_pending() {
         epoch: gate::advance(root, |epoch| epoch),
     };
     assert_eq!(restored(&target), None, "never restored");
-    assert!(target.open().is_none(), "never opened");
+    assert!(!matches!(target.open(), Some(Ok(_))), "never opened");
     assert!(leftover.exists(), "the old cache is still there, unread");
     REFUSED.lock().expect("seam").remove(&leftover);
-    wait_until(|| matches!(target.open_existing(), Some(Ok(None))));
+    wait_until_cleared(&target);
     assert!(
         target.open().is_some_and(|opened| opened.is_ok()),
         "a fresh cache opens"
@@ -326,6 +333,7 @@ fn a_sign_out_removes_the_caches_when_no_project_syncs_after_it() {
 #[test]
 fn the_retry_deletes_a_populated_cache_that_would_not_go_past_a_new_sign_in() {
     use super::super::cleanup::REFUSED;
+    use super::super::sweep::test_events::{self, Event};
     let tmp = tempfile::tempdir().expect("temp dir");
     let root = tmp.path().to_path_buf();
     let account = "gw|person|org";
@@ -351,11 +359,13 @@ fn the_retry_deletes_a_populated_cache_that_would_not_go_past_a_new_sign_in() {
         }
     };
     stick(true);
-    // The production sign-out: its removal fails, and it schedules the background retry (a second apart in tests).
+    let sweep = test_events::observe(&root);
     super::super::cleanup::sign_out(root.clone());
+    let timeout = Duration::from_secs(10);
+    assert_eq!(sweep.recv_timeout(timeout), Ok(Event::FirstAttemptFailed));
     assert!(leftover.exists(), "the removal failed");
 
-    // The same account signs in again before the first retry.
+    // The same account signs in again while the cache still cannot be removed.
     let target = Target {
         project_id: PROJECT.into(),
         cache: leftover.clone(),
@@ -364,14 +374,12 @@ fn the_retry_deletes_a_populated_cache_that_would_not_go_past_a_new_sign_in() {
         epoch: gate::advance(&root, |epoch| epoch),
     };
     assert_eq!(restored(&target), None, "never restored");
-    assert!(target.open().is_none(), "never synced");
+    assert!(!matches!(target.open(), Some(Ok(_))), "never synced");
     assert!(leftover.exists(), "still stuck");
     stick(false);
     // Nothing here opens the cache again: only the retry the sign-out scheduled can remove it now.
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while leftover.exists() && std::time::Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    // The sweep can delete the database before it clears the sign-out mark.
+    assert_eq!(sweep.recv_timeout(timeout), Ok(Event::Finished));
     assert!(!leftover.exists(), "the sign-out's retry deleted it, unread");
     assert!(matches!(target.open_existing(), Some(Ok(None))));
 }

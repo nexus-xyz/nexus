@@ -103,7 +103,7 @@ impl Ops {
                     .ok_or_else(|| crate::setup::agent::not_installed(SessionAgent::Claude))?;
                 let mut env = super::plan_env(SessionAgent::Claude);
                 if let Some(dir) = account_dir(account.as_deref())? {
-                    env.insert("CLAUDE_CONFIG_DIR".into(), dir.to_string_lossy().into_owned());
+                    accounts::set_account_dir_env(&mut env, SessionAgent::Claude, &dir);
                 }
                 let (approval, events) = cloud_approval::start(cloud_approval::Request {
                     program,
@@ -176,7 +176,14 @@ fn account_dir(account: Option<&str>) -> Result<Option<PathBuf>, String> {
 /// Why an approval ended without a token.
 pub fn failure(end: &End) -> String {
     match end {
-        End::Failed => "Claude wasn't approved for cloud sessions. The browser page was closed or declined.".into(),
+        End::Declined => {
+            "The approval was declined in the browser, so Claude can't run on Cloud. Approve again to allow it.".into()
+        }
+        End::Failed(why) if why.is_empty() => {
+            "Claude Code ended the approval without a token. Approve again, or check that Claude Code is up to date."
+                .into()
+        }
+        End::Failed(why) => format!("Claude Code ended the approval without a token: {why}"),
         End::TimedOut => "The approval took longer than 10 minutes.".into(),
         End::Cancelled => "The approval was cancelled.".into(),
         End::NotStarted(why) => format!("Claude Code could not start the approval: {why}"),
@@ -272,6 +279,10 @@ impl StartApproval {
         cx.notify();
         match event {
             Event::Link(link) => self.approving.link = Some(link),
+            Event::OpenBrowser(link) => {
+                crate::external_link::open_in_browser(&link, cx).detach();
+                self.approving.link = Some(link);
+            }
             Event::Ended(end) => {
                 self.approving.handle = None;
                 self.approving.step = Step::Failed(failure(&end));
@@ -388,6 +399,10 @@ impl Plans {
         };
         match event {
             Event::Link(link) => approving.link = Some(link),
+            Event::OpenBrowser(link) => {
+                crate::external_link::open_in_browser(&link, cx).detach();
+                approving.link = Some(link);
+            }
             Event::Ended(end) => {
                 approving.handle = None;
                 if end != End::Cancelled {

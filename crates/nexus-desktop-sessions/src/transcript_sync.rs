@@ -105,7 +105,7 @@ pub fn block_key(block: &Block, seq: i64) -> BlockKey {
             seq,
             kind: BlockKind::Omitted,
         },
-        Block::Notice(_) | Block::Watched(_) | Block::AccountMove { .. } => BlockKey::Event {
+        Block::Notice(_) | Block::Watched(_) | Block::AppAction { .. } | Block::AccountMove { .. } => BlockKey::Event {
             seq,
             kind: BlockKind::Notice,
         },
@@ -150,7 +150,9 @@ pub fn row_element_id(block: Option<&Block>, seq: Option<i64>, ix: usize) -> (&'
         Block::Text(_) => ("code-row-text", seq),
         Block::Turn { .. } => ("code-row-turn", seq),
         Block::Error(..) => ("code-row-error", seq),
-        Block::Notice(_) | Block::Watched(_) | Block::AccountMove { .. } => ("code-row-notice", seq),
+        Block::Notice(_) | Block::Watched(_) | Block::AppAction { .. } | Block::AccountMove { .. } => {
+            ("code-row-notice", seq)
+        }
         Block::Voice(_) => ("code-row-voice", seq),
         Block::Queued { .. } => ("code-row-queued", seq),
         Block::Inbox(message) => ("code-row-inbox", message.inbox_id as u64),
@@ -520,7 +522,7 @@ mod tests {
         measured: bool,
     }
 
-    /// Minimal `ListState` model matching `vendor/gpui-pre/src/elements/list.rs`'s `remeasure_items` and `splice`.
+    /// Minimal `ListState` model matching `vendor/gpui/src/elements/list.rs`'s `remeasure_items` and `splice`.
     fn apply_edits(
         old_blocks: &[Block],
         old_starts: &[i64],

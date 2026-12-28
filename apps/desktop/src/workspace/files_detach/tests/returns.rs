@@ -16,18 +16,19 @@ fn factory(probe: &Probe, source: &SourceStore, rpc: &Rpc, ready: bool, cx: &mut
     let (probe, source, rpc) = (probe.clone(), source.source(), rpc.clone());
     cx.cx.update(|cx| {
         cx.global_mut::<Registry>().app_window_factory = Some(Rc::new(move |cx| {
-            let (window, workspace) = gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| {
-                    let mut workspace = crate::workspace::gateway_chat::tests::fixture_model(window, cx, &probe);
-                    workspace.fixture_terminal_views();
-                    if ready {
-                        install_source(&mut workspace, &source, &rpc);
-                    }
-                    workspace.journal.place_sink = Some(Rc::new(RefCell::new(vec![])));
-                    workspace
+            let (window, workspace) =
+                nexus_desktop_ui::open_window::open_window(gpui_kit::WindowOptions::default(), cx, |window, cx| {
+                    cx.new(|cx| {
+                        let mut workspace = crate::workspace::gateway_chat::tests::fixture_model(window, cx, &probe);
+                        workspace.fixture_terminal_views();
+                        if ready {
+                            install_source(&mut workspace, &source, &rpc);
+                        }
+                        workspace.journal.place_sink = Some(Rc::new(RefCell::new(vec![])));
+                        workspace
+                    })
                 })
-            })
-            .ok()?;
+                .ok()?;
             crate::windows::retention_fixtures::register(Arc::new(probe.clone()), window, workspace.clone(), false, cx);
             record.borrow_mut().push((window, workspace.clone()));
             Some((window, workspace))
@@ -80,8 +81,8 @@ fn failed_explicit_return_keeps_detached_state_then_retry_uses_one_fresh_origina
     let mut visual = VisualTestContext::from_window(fresh_window, &cx.cx);
     draw(&mut visual);
     let current = attached(&fresh, &mut visual).expect("fresh native original source receives Files");
-    current.read_with(&mut visual, |files, cx| assert_eq!(files.snapshot(cx), before));
-    moved.read_with(&mut visual, |files, _| assert!(files.is_retired()));
+    current.read_with(&visual, |files, cx| assert_eq!(files.snapshot(cx), before));
+    moved.read_with(&visual, |files, _| assert!(files.is_retired()));
     visual
         .cx
         .update(|cx| super::super::returning::return_from(owner, window.window_id(), false, cx));
@@ -175,7 +176,7 @@ fn explicit_navigation_cancels_pending_return_but_exact_session_recovers_plain_s
     assert_eq!(made.borrow().len(), 1);
     let (fresh_window, fresh) = made.borrow()[0].clone();
     let mut visual = VisualTestContext::from_window(fresh_window, &cx.cx);
-    fresh.read_with(&mut visual, |workspace, _| assert!(workspace.returns.files.is_some()));
+    fresh.read_with(&visual, |workspace, _| assert!(workspace.returns.files.is_some()));
     fresh.update_in(&mut visual, |workspace, window, cx| workspace.new_chat(window, cx));
     visual.run_until_parked();
     fresh.update_in(&mut visual, |workspace, window, cx| {
@@ -198,6 +199,6 @@ fn explicit_navigation_cancels_pending_return_but_exact_session_recovers_plain_s
     visual.run_until_parked();
     draw(&mut visual);
     let current = attached(&fresh, &mut visual).expect("person explicitly reopened exact original session");
-    current.read_with(&mut visual, |files, cx| assert_eq!(files.snapshot(cx), before));
+    current.read_with(&visual, |files, cx| assert_eq!(files.snapshot(cx), before));
     assert_eq!(made.borrow().len(), 1);
 }

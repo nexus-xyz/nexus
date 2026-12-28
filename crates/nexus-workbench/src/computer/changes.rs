@@ -19,7 +19,7 @@ impl Api {
         workbench.check_creation_admission(Some(&guard)).await?;
         workbench.checkpoint_written(&local.local).await;
         let record = workbench.record(&local.local)?;
-        if record.scope != backend.identity().scope {
+        if record.scope.scope() != backend.identity().scope {
             return Err("Account changed.".into());
         }
         let dir = workbench.workdir(&record).ok_or("This session’s folder is gone.")?;

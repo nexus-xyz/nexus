@@ -150,7 +150,11 @@ fn a_pinned_session_leads_its_section_with_or_without_a_dragged_order(cx: &mut T
     // Once the rows have glided to their places (`sidebar_hold.rs`).
     cx.executor().advance_clock(crate::motion::UI_LONG * 2);
     cx.run_until_parked();
-    cx.update(|window, cx| window.draw(cx).clear(cx));
+    // gpui 0.3.0 delivers the glides' next-frame requests only on a frame, which a test has to simulate.
+    cx.update(|window, cx| {
+        window.simulate_next_frame(cx);
+        window.draw(cx).clear(cx);
+    });
     assert!(top(cx, "code-three-title") < top(cx, "code-two-title"));
     assert!(top(cx, "code-two-title") < top(cx, "code-one-title"));
 }
@@ -857,7 +861,11 @@ fn a_session_started_from_a_sections_plus_goes_in_it_on_top(cx: &mut TestAppCont
     // Once its row has glided in (`sidebar_hold.rs`).
     cx.executor().advance_clock(std::time::Duration::from_secs(2));
     cx.run_until_parked();
-    cx.update(|window, cx| window.draw(cx).clear(cx));
+    // gpui 0.3.0 delivers the glides' next-frame requests only on a frame, which a test has to simulate.
+    cx.update(|window, cx| {
+        window.simulate_next_frame(cx);
+        window.draw(cx).clear(cx);
+    });
     let head = format!("section-{week}").leak();
     assert!(top(cx, "code-fresh-title") > top(cx, head));
     assert!(
@@ -1184,5 +1192,23 @@ fn an_empty_section_says_how_to_fill_it(cx: &mut TestAppContext) {
     assert!(
         cx.debug_bounds("project-count-gateway").is_some(),
         "its project keeps its row"
+    );
+}
+
+/// An empty project's line is one row, clear of the project under it.
+#[gpui_kit::test]
+fn an_empty_projects_line_stays_off_the_next_project(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (_workspace, cx) = fixture(
+        cx,
+        vec![project("empty", vec![]), project("next", vec![session("one", "next")])],
+    );
+    draw_settled(cx);
+    let hint = bounds(cx, "empty-project-hint");
+    let (above, below) = (bounds(cx, "project-empty"), bounds(cx, "project-next"));
+    assert_eq!(f32::from(hint.size.height), crate::workspace::sidebar::ROW);
+    assert!(
+        above.bottom() <= hint.top() && hint.bottom() <= below.top(),
+        "{above:?}, {hint:?}, {below:?}"
     );
 }

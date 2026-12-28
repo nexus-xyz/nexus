@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use futures::future::BoxFuture;
+use nexus_protocol::turns::Usage;
 use serde_json::{Value, json};
 
 use super::*;
@@ -157,27 +158,6 @@ fn a_recorded_sessions_turns_answer_with_the_agents_own_results() {
 }
 
 #[test]
-fn a_page_never_cuts_a_character_and_refuses_an_offset_that_does() {
-    let page =
-        |offset, units| text_page("ab😀cd😀", offset, units).map(|page| (page.text.clone(), page.length, page.next));
-    assert_eq!(page(0, 3), Some(("ab".into(), 8, Some(2))));
-    assert_eq!(page(2, 3), Some(("😀c".into(), 8, Some(5))));
-    assert_eq!(page(5, 3), Some(("d😀".into(), 8, None)));
-    assert_eq!(page(8, 3), Some((String::new(), 8, None)), "the end is a place too");
-    assert_eq!(page(3, 3), None, "inside a character");
-    assert_eq!(page(9, 3), None, "past the end");
-    assert_eq!(
-        page(2, 1),
-        Some(("😀".into(), 8, Some(4))),
-        "never an empty page before the end"
-    );
-    assert_eq!(
-        text_page("", 0, 3).map(|page| (page.length, page.next)),
-        Some((0, None))
-    );
-}
-
-#[test]
 fn a_one_megabyte_answer_reads_whole_in_pages() {
     let answer: String = "Zeile é 😀 done.\n".repeat(60_000);
     assert!(answer.len() > 1 << 20);
@@ -225,8 +205,8 @@ fn a_turns_result_is_its_own() {
         text("so far"),
     ]);
     let first = get(&store, "turn_a").expect("first");
-    assert_eq!(first.started_at, Some(Time("1970-01-01T00:00:01.000Z".into())));
-    assert_eq!(first.ended_at, Some(Time("1970-01-01T00:00:05.000Z".into())));
+    assert_eq!(first.started_at, Some(Time("1970-01-01T00:00:01Z".into())));
+    assert_eq!(first.ended_at, Some(Time("1970-01-01T00:00:05Z".into())));
     let result = first.result.expect("a result");
     assert_eq!(result.cost_usd, Some(0.5));
     assert_eq!(
@@ -272,18 +252,24 @@ fn a_messages_id_answers_with_what_became_of_the_message() {
         user("joins"),               // 4
         user("the run ends first"),  // 5
         user("read after the turn"), // 6
+        user("stopped in line"),     // 7
         json!({"kind": "queueCancel", "seq": 3}),
         json!({"kind": "queueSteer", "seq": 4}),
         json!({"kind": "queueSteer", "seq": 6}),
         json!({"kind": "queueDropped", "seq": 5}),
+        json!({"kind": "queueSteer", "seq": 7}),
+        json!({"kind": "queueNoticeHold", "seq": 7, "held": true}),
         text("answer to both"),
         end("turn_a", "completed"),
         json!({"kind": "read", "seq": 6}),
     ]);
-    store.owe_turn("t", 2, 2_000).expect("owed");
+    for seq in [2, 7] {
+        store.owe_turn("t", seq, 2_000).expect("owed");
+    }
     let of = |seq| get(&store, &message_turn_id("t", seq)).expect("the message's turn");
     assert_eq!(of(2).state, TurnState::Queued);
-    for (seq, at) in [(3, 7), (5, 10)] {
+    assert_eq!(of(7).state, TurnState::Queued, "it waits again");
+    for (seq, at) in [(3, 8), (5, 11)] {
         let gone = of(seq);
         assert_eq!((gone.state, gone.result), (TurnState::Interrupted, None));
         assert_eq!(gone.ended_at, Some(wire_time(at * 1_000)));

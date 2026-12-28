@@ -58,7 +58,7 @@ export function ChatNextStep({ core, sessionId, consent, onUse }: {
     : step.kind === "idle" ? "Generating a suggestion can incur a Chat charge."
       : step.kind === "error" ? "Couldn’t get a suggestion. Trying again can incur a Chat charge."
         : step.kind === "absent" ? "No suggestion was available."
-          : step.kind === "unavailable" ? "Suggestions are unavailable for this chat." : undefined;
+          : step.kind === "unavailable" ? "Suggestions are unavailable for this session." : undefined;
   return (
     <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
       {step.kind === "ready" ? <Text style={[styles.heading, { color: theme.foreground }]} accessibilityRole="header">Suggested next step</Text> : null}

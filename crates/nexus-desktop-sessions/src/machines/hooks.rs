@@ -162,6 +162,7 @@ impl Server {
         if let Some(since) = &mut self.since_read {
             since.threads.insert(after.id.clone());
         }
+        *self.changes.entry(after.id.clone()).or_default() += 1;
         let told = self.told_changed(&after, live);
         self.threads.insert(after.id.clone(), after);
         told

@@ -149,8 +149,9 @@ impl Workspace {
             let summary = match &machine {
                 Some(machine) => crate::machines::get().thread(machine, &id),
                 None => {
-                    let overview = runs.call("wb_overview", json!({})).await.map_err(lost)??;
-                    serde_json::from_value::<Vec<ThreadSummary>>(overview["threads"].clone())
+                    // Not `wb_overview`: that one waits until every agent has listed its models.
+                    let threads = runs.call("wb_threads", json!({})).await.map_err(lost)??;
+                    serde_json::from_value::<Vec<ThreadSummary>>(threads)
                         .map_err(|error| error.to_string())?
                         .into_iter()
                         .find(|summary| summary.id == id)
@@ -424,3 +425,7 @@ impl Workspace {
         Some(body.child(quiet(words::RESTART_NOTE.into())).into_any_element())
     }
 }
+
+#[cfg(test)]
+#[path = "connection_tests.rs"]
+mod tests;

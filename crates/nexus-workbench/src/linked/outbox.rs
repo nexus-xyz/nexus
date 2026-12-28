@@ -26,7 +26,7 @@ pub enum MessageProgress {
     Read,
     /// The sender took it back before the agent had it.
     Cancelled,
-    /// Nobody took it in time, or the recipient was archived. Its sender got a notice.
+    /// The time ran out or the recipient became unavailable before delivery.
     Expired,
 }
 

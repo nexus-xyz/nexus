@@ -1,4 +1,4 @@
-import { CoreError, type ReferralList, type ReferredPerson, referralInvitations, referralRewardText } from "@nexus/kit";
+import { CoreError, type MissionList, missionRows, missionsCount, missionsDiscountText, type ReferralList, type ReferredPerson, referralInvitations, referralProgram, referredMissionsText } from "@nexus/kit";
 import * as Clipboard from "expo-clipboard";
 import { useCallback, useEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { Platform, Share, StyleSheet, Text, View } from "react-native";
@@ -19,8 +19,9 @@ import { font, mono, text, useTheme, type Theme } from "@/theme";
 import { useToast } from "@/toast";
 
 /**
- * Whether the page shows referral rewards. Not on iOS: a reward pays for a purchase on the web, which App Review forbids
- * pointing to (3.1.1) and can read as manipulating referrals (5.6.3). iOS keeps the link and who joined.
+ * Whether the page shows the program's offer and amounts. Not on iOS: App Review can read a referral reward as
+ * manipulating referrals (5.6.3). iOS keeps the link, who joined, and the missions. No platform shows a purchase link
+ * or a button that pays (3.1.1).
  */
 const REWARDS = Platform.OS !== "ios";
 
@@ -38,8 +39,9 @@ const rise = (beat: number) =>
  * that copies it on a tap, Message (the phone's Messages, where the person picks the contacts) and Share (the system's
  * share sheet), then two figures (who joined, and the invitations left while sign-up is invite-only, in the danger
  * tone once none is left), how the link works, and the people who joined through it, oldest first as the Gateway sends
- * them, masked. Gateway supplies the program pause, lifetime reward progress and each reward's state; the offer and
- * sharing follow those values (`referralOffer`).
+ * them, masked, with each person's missions. Your own missions follow, from `GET /v1/missions`. The Gateway supplies the
+ * program, its amounts and your progress; the offer and sharing follow those values (`referralOffer`). A Gateway with
+ * no program shows no offer, and one with no missions route shows no missions.
  */
 export default function Referrals() {
   const core = useCore();
@@ -59,7 +61,11 @@ export default function Referrals() {
     return () => clearTimeout(copiedTimer.current);
   }, []);
 
+  const [missions, setMissions] = useState<MissionList | null>(null);
+
   const load = useCallback(() => {
+    // An older Gateway has no missions route: the page then shows no missions, and says nothing.
+    core.missions().then(setMissions, () => setMissions(null));
     core.referrals().then(
       (list) => {
         setFirst(list);
@@ -89,6 +95,9 @@ export default function Referrals() {
     return error ? <Blank title="Couldn't load your referrals" body={error.text} tone="danger" action={{ label: "Try again", onPress: load }} /> : <Loading alone />;
   }
   const offer = referralOffer(first, ui, REWARDS);
+  const program = referralProgram(first);
+  const myMissions = missions ? missionRows(missions) : [];
+  const discount = REWARDS && missions ? missionsDiscountText(missions) : null;
   const invites = referralInvitations(first);
   const link = offer.link;
   const invitation = invite(link, texts);
@@ -125,6 +134,7 @@ export default function Referrals() {
         <View style={[styles.disc, { backgroundColor: theme.card, borderColor: theme.separator }, Platform.OS === "ios" && styles.discShadow]}>
           <NexusMark size={34} />
         </View>
+        {offer.program ? <Text style={[styles.heroTier, { color: theme.tertiary }]}>{offer.program.tier}</Text> : null}
         <Text style={[styles.heroTitle, { color: offer.usedUp ? theme.danger : theme.foreground }]} accessibilityRole="header">
           {offer.title}
         </Text>
@@ -174,7 +184,13 @@ export default function Referrals() {
           </Figure>
         ) : null}
       </Reanimated.View>
-      {REWARDS && offer.progress ? <Footnote>{offer.progress}</Footnote> : null}
+      {/* Your progress in the program: the credit earned, and the people toward the next free month. */}
+      {offer.program ? (
+        <Reanimated.View entering={rise(2)} style={styles.figures}>
+          <Figure theme={theme} label="Credit earned" value={offer.program.creditEarned} />
+          <Figure theme={theme} label="Next free month" value={offer.program.nextFreeMonth} note="people" />
+        </Reanimated.View>
+      ) : null}
 
       {link ? (
         <Reanimated.View entering={rise(3)}>
@@ -186,12 +202,27 @@ export default function Referrals() {
               title="They join Nexus"
               body={left !== null ? "They sign up through your link. Each one uses an invitation." : "They sign up through your link."}
             />
-            <Step
-              theme={theme}
-              n={3}
-              title={REWARDS ? "You get credit" : "They show up here"}
-              body={REWARDS ? "Once a person who joined qualifies." : "With the day they joined."}
-            />
+            {offer.program ? (
+              offer.program.facts.map((fact, n) => <Step key={fact} theme={theme} n={3 + n} title={n === 0 ? "You get credit" : "You get free months"} body={fact} />)
+            ) : (
+              <Step theme={theme} n={3} title="They show up here" body="With the day they joined." />
+            )}
+          </Section>
+        </Reanimated.View>
+      ) : null}
+
+      {/* Your own missions, as the Gateway counts them. */}
+      {missions && myMissions.length ? (
+        <Reanimated.View entering={rise(3)}>
+          <Section title={`Your missions · ${missionsCount(missions)}`} footer={discount ?? undefined}>
+            {myMissions.map((mission) => (
+              <Row
+                key={mission.key}
+                leading={<Icon name={mission.done ? "picked" : "unpicked"} size={20} color={mission.done ? theme.foreground : theme.tertiary} />}
+                label={mission.label}
+                tone={mission.done ? undefined : "muted"}
+              />
+            ))}
           </Section>
         </Reanimated.View>
       ) : null}
@@ -218,7 +249,7 @@ export default function Referrals() {
                 label={email}
                 tone={person.email ? undefined : "muted"}
                 value={day(person.joinedAt)}
-                detail={REWARDS ? referralRewardText(person, first) : undefined}
+                detail={referredMissionsText(person, program) ?? undefined}
               />
             );
           })}
@@ -306,6 +337,7 @@ const styles = StyleSheet.create({
   },
   // A soft lift, so the disc reads as an object on the ground. Android keeps it flat, as Material's surfaces.
   discShadow: { shadowColor: "#000000", shadowOpacity: 0.08, shadowRadius: 12, shadowOffset: { width: 0, height: 4 } },
+  heroTier: { ...text.caption, fontFamily: font.medium },
   heroTitle: { ...text.xxl, fontFamily: font.display, textAlign: "center", letterSpacing: -0.4 },
   heroBody: { ...text.secondary, fontFamily: font.regular, textAlign: "center", maxWidth: 320 },
   shareBlock: { gap: 10 },

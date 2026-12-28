@@ -96,7 +96,7 @@ fn a_stand_in_carries_gateway_s_id_title_and_machine() {
         progress: None,
         read: false,
     };
-    let session = cloud_stand_in("cs_1", &machine, "Fix login redirect").expect("a summary that parses");
+    let session = cloud_stand_in("cs_1", &machine, "Fix login redirect", None).expect("a summary that parses");
     assert_eq!(session.id, "cs_1");
     assert_eq!(session.title, "Fix login redirect");
     assert_eq!(session.machine.as_deref(), Some("cm_1"));

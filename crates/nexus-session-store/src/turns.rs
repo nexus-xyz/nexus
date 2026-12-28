@@ -3,16 +3,6 @@
 use nexus_protocol::session::StoredEvent;
 use nexus_protocol::turns::{Turn, TurnState};
 use nexus_protocol::wire::{Seq, Time};
-use nexus_session_types::event::TurnStatus;
-
-/// The state a `turnEnd` event leaves its turn in.
-pub(crate) fn ended_as(status: TurnStatus) -> TurnState {
-    match status {
-        TurnStatus::Completed => TurnState::Done,
-        TurnStatus::Interrupted => TurnState::Interrupted,
-        TurnStatus::Error => TurnState::Failed,
-    }
-}
 
 /// One turn, from its `turnStart` event to its `turnEnd`.
 #[derive(Debug, Clone, PartialEq)]

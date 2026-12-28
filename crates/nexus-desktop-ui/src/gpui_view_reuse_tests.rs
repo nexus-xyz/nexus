@@ -1,4 +1,4 @@
-// GPUI's `reuse_in_parent_draw` (a Nexus patch in `vendor/gpui-pre/src/view.rs`) is tested here: the vendored copy
+// GPUI's `reuse_in_parent_draw` (a Nexus patch in `vendor/gpui/src/view.rs`) is tested here: the vendored copy
 // omits upstream's test fixtures, so its own tests do not build.
 //
 // A row reuses its frame while the view around it draws again. When that parent was reused whole in the frame before,

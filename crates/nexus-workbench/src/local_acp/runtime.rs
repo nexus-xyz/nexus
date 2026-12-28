@@ -8,10 +8,14 @@ use tokio::sync::{broadcast, mpsc, watch};
 use uuid::Uuid;
 
 use super::LaunchRequest;
-use crate::{Result, Workbench, acp_profile::Profiles, event::WbEvent};
+use crate::{Result, UpdateActivity, Workbench, acp_profile::Profiles, event::WbEvent};
 
 mod approvals;
 use approvals::Approvals;
+mod shown;
+pub use shown::Admitted;
+use shown::Shown;
+pub(crate) use shown::Waits;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod group;
 
@@ -75,8 +79,10 @@ pub struct LocalProcess {
 }
 
 #[derive(Clone)]
-struct Control {
-    prompts: mpsc::Sender<String>,
+pub(crate) struct Control {
+    session: String,
+    prompts: mpsc::Sender<Waits>,
+    shown: Arc<Shown>,
     decisions: mpsc::Sender<Decision>,
     approvals: Arc<Approvals>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -116,14 +122,19 @@ impl LocalProcess {
     }
 
     /// Admit a message to the process's bounded pending queue. Ending the process cancels pending messages.
-    pub fn prompt(&self, text: String) -> Result<()> {
+    pub fn prompt(&self, text: String) -> Result<Admitted> {
         if text.len() > 256 * 1024 {
             return Err("Limit the local ACP message to 256 KiB.".into());
         }
-        self.send(&self.control.prompts, text)
+        if *self.control.stop.borrow() {
+            return Err("The local ACP process is stopping.".into());
+        }
+        let control = &self.control;
+        let send = |message| control.prompts.try_send(message).map_err(queue_error);
+        control.shown.admit(text, send)
     }
 
-    /// Approval IDs that have been published and can still accept a decision.
+    /// Recorded approval IDs that can still accept a decision.
     pub fn pending_approvals(&self) -> Vec<String> {
         self.control.approvals.available()
     }
@@ -134,10 +145,14 @@ impl LocalProcess {
             .reserve(&self.control.decisions, request_id, allow)
     }
 
-    /// Cancel the active turn. An agent that acknowledges cancellation can begin the next turn.
+    /// Cancel the active turn. An agent that acknowledges cancellation can begin the next turn. When the message has yet
+    /// to start its turn, that turn ends before the agent gets the message.
     pub fn interrupt(&self) -> Result<()> {
         if *self.control.stop.borrow() {
             return Err("The local ACP process is stopping.".into());
+        }
+        if self.control.shown.stop_next() {
+            return Ok(());
         }
         self.control.approvals.pause();
         self.control
@@ -155,13 +170,6 @@ impl LocalProcess {
     pub async fn wait(&self) -> Result<()> {
         self.control.wait().await
     }
-
-    fn send<T>(&self, queue: &mpsc::Sender<T>, item: T) -> Result<()> {
-        if *self.control.stop.borrow() {
-            return Err("The local ACP process is stopping.".into());
-        }
-        queue.try_send(item).map_err(queue_error)
-    }
 }
 
 fn queue_error<T>(error: mpsc::error::TrySendError<T>) -> String {
@@ -172,6 +180,33 @@ fn queue_error<T>(error: mpsc::error::TrySendError<T>) -> String {
 }
 
 impl Control {
+    /// Recorded approval IDs that can still accept a decision.
+    pub(crate) fn pending_approvals(&self) -> Vec<String> {
+        self.approvals.available()
+    }
+
+    pub(crate) fn queue(&self) -> Vec<Waits> {
+        self.shown.queue()
+    }
+
+    pub(crate) fn waits(&self, turn: &str) -> bool {
+        self.shown.waits(turn)
+    }
+
+    /// The seqs of the events that opened the prompts that wait, oldest first.
+    pub(crate) fn prompts(&self) -> Vec<i64> {
+        self.shown.marks().prompts()
+    }
+
+    /// The turn under way. The outer None: this process started or ended no turn yet.
+    pub(crate) fn turn(&self) -> Option<Option<nexus_protocol::turns::Turn>> {
+        self.shown.marks().turn()
+    }
+
+    pub(crate) fn texts(&self) -> Vec<crate::stream_snapshot::Message> {
+        self.shown.texts()
+    }
+
     fn request_stop(&self) {
         self.approvals.close();
         self.stop.send_replace(true);
@@ -198,6 +233,9 @@ impl Control {
     }
 }
 
+/// A message on its way to a process ([`Workbench::admit_local_acp`]).
+pub struct Sending(#[allow(dead_code, reason = "its drop ends the claim")] UpdateActivity);
+
 #[derive(Default)]
 pub(crate) struct Processes(Mutex<ProcessState>);
 
@@ -206,6 +244,8 @@ struct ProcessState {
     epoch: u64,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     force_stopped: bool,
+    /// Their turns hold the machine ([`Workbench::local_acp_holds_machine`]).
+    hold: bool,
     running: HashMap<Uuid, Control>,
 }
 
@@ -219,6 +259,26 @@ impl Processes {
         {
             self.state().force_stopped = false;
         }
+    }
+
+    /// The process that runs session `id` now. Call while the store is held, so it fits what the log says.
+    pub(crate) fn of(&self, id: &str) -> Option<Control> {
+        let state = self.state();
+        let mut running = state.running.values();
+        // One that ended stays here a moment, beside the one that goes on with its session.
+        running
+            .find(|control| control.session == id && !control.shown.is_over())
+            .cloned()
+    }
+
+    /// The sessions whose turn holds the machine.
+    pub(crate) fn holding(&self) -> Vec<String> {
+        let state = self.state();
+        let working = state
+            .running
+            .values()
+            .filter(|control| state.hold && control.shown.works());
+        working.map(|control| control.session.clone()).collect()
     }
 
     fn stop_all(&self) -> Vec<Control> {
@@ -266,6 +326,18 @@ impl Workbench {
             let _ = (request, profiles, cwd);
             Err(super::UNAVAILABLE.into())
         }
+    }
+
+    /// From now on a turn of a local ACP process holds the machine ([`crate::lease`]), as every other turn. For a host
+    /// that runs on its own. The desktop app does not ask for it: it ends these processes when it quits.
+    pub fn local_acp_holds_machine(&self) {
+        self.inner.custom_processes.state().hold = true;
+    }
+
+    /// Lets a message go to a local ACP process, unless the machine is about to stop. The stop waits while the answer
+    /// is kept: until the process has the message, or has ended.
+    pub fn admit_local_acp(&self) -> Result<Sending> {
+        UpdateActivity::begin(self).map(Sending)
     }
 
     /// Request shutdown without waiting for the processes to drain.

@@ -1,10 +1,11 @@
 import type { ComputerPresence } from "@nexus/kit/computer-types";
-import { Redirect, router } from "expo-router";
+import { router } from "expo-router";
 import { useState } from "react";
 import { ActivityIndicator, Alert, StyleSheet, View } from "react-native";
 import { useAuth, useCore } from "@/auth";
 import { CONFIRM_HREF, confirmLabel, UNCONFIRMED_TEXT } from "@/code-sessions";
 import { ConnectButton, ConnectHeader } from "@/connect-controls";
+import { shownPresence } from "@/computer-off";
 import { computerState, issueFix, issueText, linkStateText, linkStateWords, LIST_REMOVAL_UNSUPPORTED, onlineText, removals, REMOVE_AND_REVOKE, REMOVE_FROM_LIST, removeFromListText, removeText, STATE_DETAIL, STATE_WORDS, trustContext } from "@/computer-status";
 import { listRemovalAvailable, removeComputer, removeFromList, useComputers } from "@/computers";
 import { haptic } from "@/haptics";
@@ -14,14 +15,8 @@ import { orgLabel, orgSwitchKey } from "@/orgs";
 import { RowMenu, type RowAction } from "@/row-menu";
 import { useTheme } from "@/theme";
 import { useToast } from "@/toast";
-import { COMPUTER_SESSIONS_ON_PHONE } from "@/phone-sessions";
 
-/** Settings instead while the phone shows no computer sessions (`phone-sessions.ts`). */
-export default function ComputersRoute() {
-  return COMPUTER_SESSIONS_ON_PHONE ? <Computers /> : <Redirect href="/settings" />;
-}
-
-function Computers() {
+export default function Computers() {
   const computers = useComputers({ poll: true });
   const theme = useTheme();
   const { switchOrg, gateway } = useAuth();
@@ -168,7 +163,7 @@ function Computers() {
         {loading || computers.computers.length ? <Section title="Your computers" footer="Turn on Remote control on a computer to start sessions, send messages and answer approvals. The computer must be awake and online. Touch and hold a computer to remove it from this list, or to remove and revoke it.">
           {loading ? <Row label="Loading computers…" accessory={<ActivityIndicator color={theme.muted} />} /> : null}
           {computers.computers.map((computer) => {
-            const state = computerState(computer, computers.awake(computer));
+            const state = computerState(shownPresence(computer), computers.awake(computer));
             const actions = menu(computer, computer);
             // Its device link, once this phone opened one: online on the same network or through Nexus, asleep, or why not.
             const link = state === "off" ? undefined : computers.link(computer.computerId);

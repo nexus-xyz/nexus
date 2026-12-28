@@ -110,7 +110,19 @@ pub(super) fn accounts<'a>(
     })
 }
 
+/// What the usage limit's row over the composer adds when the session can go on now on another account.
+pub(super) const PICK_ANOTHER: &str = "Or pick another account for this session in the usage gauge below.";
+
 impl Accounts<'_> {
+    /// Whether the person can pick another account for the session that is not known to be used up.
+    pub(super) fn another_has_room(&self) -> bool {
+        self.moves
+            && self
+                .rows
+                .iter()
+                .any(|row| !row.checked && row_limits(row.plan).all(|limit| limit.used_percent < 100.))
+    }
+
     /// The account the session moves to at its next turn, while a pick waits: its name.
     pub(super) fn waiting(&self) -> Option<String> {
         self.rows

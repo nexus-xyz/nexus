@@ -6,11 +6,15 @@
 //! they were. It is the one place that reads a notice's words: a notice logged now carries its kind, so its words
 //! never reach it.
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 
-use super::WbEvent;
+use super::{Wake, WbEvent};
 
+pub mod app_action;
 pub mod legacy;
+
+pub use app_action::{AppActionNotice, AppActionTarget};
 
 #[cfg(test)]
 mod tests;
@@ -25,8 +29,14 @@ pub enum NoticeKind {
     Resumed { after: Resumed },
     /// The person restarted the agent: its next message starts a new process.
     AgentRestarted,
+    /// The account the agent ran on was signed out. Nothing resumes the turn but the person.
+    SignedOut,
+    /// The Nexus agent starts without the model context from its earlier run.
+    AgentContextReset,
     /// The agent stopped between turns, and what it left running in the background stopped with it.
     BackgroundEnded,
+    /// Desktop runs Claude Code under its own sandbox on macOS.
+    ClaudeSandboxDisabled,
     /// The session moved into a new worktree (`moving`): its agent is told at its next start.
     Moved,
     /// Nexus interrupted an automatic turn at the crew's spend cap (`linked::spend`).
@@ -37,6 +47,18 @@ pub enum NoticeKind {
     Omitted,
     /// A watched command ended (`terminal::watch`).
     Watch(WatchNotice),
+    /// What became of a wake-up that an update of Nexus outlived (`wake::kept`).
+    Wakeup(WakeupNotice),
+    /// An agent changed the app through an app action, or undid such a change (`app_actions::undo`).
+    AppAction(AppActionNotice),
+}
+
+/// Whom a `Notice` row is for, when it is not the person.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NoticeAudience {
+    /// Someone who looks into how Nexus works. A person can do nothing about it, so an app may leave it out.
+    Developer,
 }
 
 /// Which stop cut a turn ([`NoticeKind::Cut`]).
@@ -88,12 +110,37 @@ pub enum WatchEnd {
     NoCode,
 }
 
+/// A wake-up the agent set, kept while a newer Nexus takes over ([`NoticeKind::Wakeup`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WakeupNotice {
+    /// The session whose agent set it. A fork's log has its source's rows, and the wake-up is not the fork's.
+    pub session: String,
+    /// The tool call that set it: its input in the log says what the agent asked to be told.
+    pub call: String,
+    pub wake: Wake,
+    pub step: WakeupStep,
+}
+
+/// How far a kept wake-up got.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WakeupStep {
+    /// Nexus stops for an update: the next one starts the agent at its time.
+    Waits,
+    /// Its time came: the next turn is the wake-up.
+    Starts,
+    /// It will not come, and the row says why.
+    Ended,
+}
+
 impl NoticeKind {
     /// The `Notice` row of this kind that says `text`.
     pub fn notice(self, text: impl Into<String>) -> WbEvent {
         WbEvent::Notice {
             text: text.into(),
             kind: Some(self),
+            audience: None,
         }
     }
 
@@ -101,7 +148,7 @@ impl NoticeKind {
     pub fn process_ended(&self) -> bool {
         matches!(
             self,
-            NoticeKind::Cut { .. } | NoticeKind::AgentRestarted | NoticeKind::BackgroundEnded
+            NoticeKind::Cut { .. } | NoticeKind::AgentRestarted | NoticeKind::SignedOut | NoticeKind::BackgroundEnded
         )
     }
 
@@ -117,6 +164,7 @@ impl WbEvent {
         WbEvent::Notice {
             text: text.into(),
             kind: None,
+            audience: None,
         }
     }
 
@@ -125,14 +173,27 @@ impl WbEvent {
     pub fn notice_kind(&self) -> Option<NoticeKind> {
         match self {
             WbEvent::Notice { kind: Some(kind), .. } => Some(kind.clone()),
-            WbEvent::Notice { text, kind: None } => legacy::kind(text),
+            WbEvent::Notice { text, kind: None, .. } => legacy::kind(text),
+            _ => None,
+        }
+    }
+
+    /// Whom a `Notice` row is for: as it was logged, or for a row from before it was said, by its words. None: the
+    /// person, or another event.
+    pub fn notice_audience(&self) -> Option<NoticeAudience> {
+        match self {
+            WbEvent::Notice {
+                audience: Some(audience),
+                ..
+            } => Some(*audience),
+            WbEvent::Notice { text, .. } => legacy::audience(text),
             _ => None,
         }
     }
 }
 
-/// Reads a kind this build does not know as none, so a newer host's row still reads, with its words.
-pub(super) fn known<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<NoticeKind>, D::Error> {
+/// Reads a kind or an audience this build does not know as none, so a newer host's row still reads, with its words.
+pub(super) fn known<'de, D: Deserializer<'de>, T: DeserializeOwned>(deserializer: D) -> Result<Option<T>, D::Error> {
     let value = Option::<serde_json::Value>::deserialize(deserializer)?;
     Ok(value.and_then(|value| serde_json::from_value(value).ok()))
 }

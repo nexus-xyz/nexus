@@ -1,9 +1,9 @@
 //! Turns and prompts. A turn is the agent's work on one message. A prompt is a question that waits on a person.
 
-use nexus_session_types::event::{QUESTION_TOOL, WbEvent};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::facts::PromptQuestion;
 use crate::hello::Feature;
 use crate::open_enum;
 use crate::wire::Time;
@@ -79,47 +79,13 @@ pub struct OpenPrompt {
     pub summary: String,
     /// The decisions the agent accepts.
     pub options: Vec<PromptOption>,
-    /// For a `ui` prompt: the app feature it waits for. Only an app that offers it can answer.
+    /// A `ui` prompt names the app feature that handles it.
+    /// An approval can require a full review before the person allows it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub feature: Option<Feature>,
-}
-
-impl OpenPrompt {
-    /// The prompt that an `approval` event opens. `None` for any other event.
-    ///
-    /// The event names no options, so the prompt gets the three decisions every agent takes. `getSession` and
-    /// `sessionLive` carry the server's own list.
-    pub fn from_event(event: &WbEvent) -> Option<Self> {
-        let WbEvent::Approval {
-            request_id,
-            tool,
-            description,
-            ..
-        } = event
-        else {
-            return None;
-        };
-        let option = |decision, label: &str| PromptOption {
-            decision,
-            label: label.to_owned(),
-            rule: None,
-        };
-        Some(OpenPrompt {
-            request_id: request_id.clone(),
-            kind: if tool == QUESTION_TOOL {
-                PromptKind::Question
-            } else {
-                PromptKind::Approval
-            },
-            summary: description.clone().unwrap_or_else(|| tool.clone()),
-            options: vec![
-                option(Decision::Allow, "Allow"),
-                option(Decision::AllowSession, "Allow for this session"),
-                option(Decision::Deny, "Deny"),
-            ],
-            feature: None,
-        })
-    }
+    /// What a `question` prompt asks, in order. Any other prompt has none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub questions: Vec<PromptQuestion>,
 }
 
 open_enum! {

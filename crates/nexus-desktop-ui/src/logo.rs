@@ -89,9 +89,12 @@ fn rasterize_mark(
     side: i32,
     inset: bool,
 ) -> Result<Arc<RenderImage>, ImageCacheError> {
-    let bytes = crate::assets::Assets
-        .load(path)?
-        .ok_or_else(|| ImageCacheError::Asset(path.into()))?;
+    // Naming `Assets` in the browser would put every picture of Desktop's in the download.
+    #[cfg(not(target_family = "wasm"))]
+    use crate::assets::Assets as Marks;
+    #[cfg(target_family = "wasm")]
+    use crate::assets::web_icons::WebAssets as Marks;
+    let bytes = Marks.load(path)?.ok_or_else(|| ImageCacheError::Asset(path.into()))?;
     let svg = renderer.parse_svg(&bytes)?;
     // SpaceXAI ink reaches the side pixels at device size. The inset gives it a clear border.
     let border = i32::from(inset && side > 2);
@@ -165,7 +168,7 @@ mod tests {
                     assert_eq!(inner_pixels, reference.as_bytes(0).unwrap(), "{context}");
 
                     let (mut left, mut top, mut right, mut bottom) = (side, side, 0, 0);
-                    for (ix, pixel) in pixels.chunks_exact(4).enumerate() {
+                    for (ix, pixel) in pixels.as_chunks::<4>().0.iter().enumerate() {
                         if pixel[3] == 0 {
                             continue;
                         }

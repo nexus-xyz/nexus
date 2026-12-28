@@ -1,6 +1,7 @@
-//! Referrals (`ui/src/app/app/[org]/referrals/page.tsx`): one card with the reward, the person's
-//! link with Share on X and Copy, how it works as one strip, and the figures (people joined, rewards earned,
-//! invitations); then the people who joined, and one line of fine print that never repeats the hero. While sign-up is invite-only, the link shows only to a person Nexus approved
+//! Referrals (`ui/src/app/app/[org]/referrals/page.tsx`): one card with the offer, the person's
+//! link with Share on X and Copy, how it works as one strip, and the figures (people joined, credit earned, the next
+//! free month, invitations); then the people who joined with their missions, the person's own missions, and the fine
+//! print that never repeats the hero. While sign-up is invite-only, the link shows only to a person Nexus approved
 //! who has invitations left, with a meter of those used; a person who used them all sees that in the danger tone.
 //! Reads `GET /v1/referrals`, a page at a time. A Gateway without that route answers 404, and the page
 //! says referrals are not available yet.
@@ -9,10 +10,10 @@
 //! invited you to Nexus") and confirms the new account. The name is the person's `user.name` from
 //! `GET /v1/tenants/me`, the one Gateway gives the sign-up page.
 //!
-//! The reward's amount comes from the Gateway (`rewardUsdDecimal`), and the words are the kit's (`kit/src/referrals.ts`).
-//! While Nexus pays no reward (`rewardsActive` not true), nothing on the page promises money, and at the
-//! lifetime limit the page says so. While the program is off (`enabled` false), the page says referrals are
-//! paused and shows no link, as Nexus UI does: a link then records nobody.
+//! The offer and every amount come from the Gateway's `program` (see [`crate::referral_program`]). A Gateway that sends
+//! no program gets no offer, and nothing on the page promises money. The person's own missions come from
+//! `GET /v1/missions`; a Gateway without that route shows none. While the program is off (`enabled` false), the page
+//! says referrals are paused and shows no link, as Nexus UI does: a link then records nobody.
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{h_flex, v_flex};
@@ -22,144 +23,58 @@ use serde_json::Value;
 
 use super::{Ctx, Load, Verb, fetch, palette, ui};
 use crate::palette::Palette;
+use crate::referral_program::{
+    Missions, Program, next_free_month, person_missions, program_terms, read_missions, read_program, usd_text,
+};
 
 /// Whether the settings nav opens this page here (true) or in the browser.
 pub const NATIVE: bool = true;
 
-/// The condition, in the kit's words (`REFERRAL_CONDITION`): the Gateway rewards only a purchase of at least $10 in the
-/// referred person's personal organization.
-const CONDITION: &str = "buys at least $10 of Nexus credits in their personal account";
-
-/// What the page says while Nexus pays no reward (`NO_REWARD` in the kit).
-const NO_REWARD: &str = "Nexus does not pay referral rewards now.";
-
-/// The reward's other condition (`REFERRAL_EMAIL_CONDITION` in the kit): a reward needs the person's email.
-const EMAIL_CONDITION: &str = "That person needs a confirmed email address on their Nexus account.";
-
 /// A live person Nexus has no email for yet (`EMAIL_PENDING` in the kit).
 const EMAIL_PENDING: &str = "Email pending";
-
-/// What a referral earns: the glossary's `promotionalCredit`, in lower case. Never "Nexus credit".
-const REWARD_NAME: &str = "promotional credit";
-
-/// The offer (`referralTerms` in the kit), split so each place says one thing: the hero's title names the offer, the
-/// flow strip says how it works in plain steps, and the foot gives the exact condition once. The hero has no body: a
-/// sentence there would explain the offer a second time, above the steps.
-#[derive(Debug, Clone, PartialEq)]
-struct Terms {
-    title: &'static str,
-    /// The flow's last stop: its words, the part picked out, and the words after it (each may be empty).
-    step: (String, String, String),
-    /// The exact condition, in the kit's words: the foot's fine print.
-    condition: String,
-}
 
 /// The last line of every foot.
 const PROGRAM_CHANGES: &str = "Nexus can change or end the program at any time.";
 
-/// The foot of the page: the exact condition, the one place the page states it, then that the program can change.
-fn fine_print(offer: &Terms) -> String {
-    format!("{} {PROGRAM_CHANGES}", offer.condition)
+/// The offer, split so each place says one thing: the hero's title names the offer, the flow strip says how it works in
+/// plain steps, and the foot gives each fact once. The hero has no body: a sentence there would explain the offer a
+/// second time, above the steps.
+#[derive(Debug, Clone, PartialEq)]
+struct Terms {
+    title: String,
+    /// "Founding User · tier 1", or "Tier 3"; None without a program.
+    tier: Option<String>,
+    /// The flow's last stop: its words, the part picked out, and the words after it (each may be empty).
+    step: (String, String, String),
+    /// The foot's fine print.
+    foot: String,
 }
 
-/// The offer for this person (`referralTermsFor` in the kit): at the lifetime limit (`progress`, granted and limit), the
-/// limit's words, which promise no money.
-fn terms(reward: Option<&str>, progress: Option<(u64, u64)>) -> Terms {
-    if let Some((granted, limit)) = progress
-        && granted >= limit
-    {
+/// The offer for this person. Without a program (an older Gateway, or one this build cannot read) the page names no
+/// amount and no condition.
+fn terms(program: Option<&Program>) -> Terms {
+    let Some(program) = program else {
         return Terms {
-            title: "Lifetime reward limit reached",
-            step: ("No more rewards".into(), String::new(), String::new()),
-            condition: format!(
-                "Each account earns rewards for up to {limit} referrals. Yours reached that limit, so further \
-                 referrals do not earn credit."
-            ),
+            title: "Invite people to Nexus".into(),
+            tier: None,
+            step: ("They show up".into(), "below".into(), String::new()),
+            foot: PROGRAM_CHANGES.into(),
         };
-    }
-    match reward {
-        None => Terms {
-            title: "Invite people to Nexus",
-            step: ("No reward now".into(), String::new(), String::new()),
-            condition: format!("{NO_REWARD} This page shows the reward when Nexus pays one."),
-        },
-        Some(reward) => Terms {
-            title: "Invite people, earn promotional credit",
-            step: (
-                "You get".into(),
-                reward.into(),
-                // Short, so a whole name fits on the strip; the foot gives the exact condition.
-                "after they buy $10".into(),
-            ),
-            condition: format!(
-                "You get {reward} of {REWARD_NAME} when a person who joined through your link {CONDITION}. \
-                 {EMAIL_CONDITION}"
-            ),
-        },
-    }
-}
-
-/// The reward for one referral as text (`$1`, `$2.50`), from the Gateway's six-decimal string; None while Nexus pays
-/// none (`referralReward` in the kit).
-fn reward_text(value: &Value) -> Option<String> {
-    if value.get("enabled").and_then(Value::as_bool) == Some(false)
-        || value.get("rewardsActive").and_then(Value::as_bool) != Some(true)
-    {
-        return None;
-    }
-    let decimal = value.get("rewardUsdDecimal")?.as_str()?.trim();
-    let (whole, fraction) = decimal.split_once('.').unwrap_or((decimal, ""));
-    if whole.is_empty() || fraction.len() > 6 || !(whole.bytes().chain(fraction.bytes()).all(|b| b.is_ascii_digit())) {
-        return None;
-    }
-    let micros = whole.parse::<i64>().ok()?.checked_mul(1_000_000)? + format!("{fraction:0<6}").parse::<i64>().ok()?;
-    if micros <= 0 {
-        return None;
-    }
-    // Whole dollars without cents, else cents (`budgetText` in the kit).
-    let cents = (micros + 5_000) / 10_000;
-    Some(if cents % 100 == 0 {
-        format!("${}", cents / 100)
-    } else {
-        format!("${}.{:02}", cents / 100, cents % 100)
-    })
-}
-
-/// A referral's reward (`ReferralReward` in the kit).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Reward {
-    /// None yet, and one may come.
-    Pending,
-    Rewarded,
-    /// Final: it never will.
-    NotRewarded,
-    /// The Gateway does not say.
-    Unknown,
-}
-
-/// One person's reward: the Gateway's `reward`, else, on an older Gateway, `rewarded` and the lifetime limit.
-fn reward_of(person: &Value, limit_reached: bool) -> Reward {
-    match person.get("reward").and_then(Value::as_str) {
-        Some("rewarded") => Reward::Rewarded,
-        Some("not_rewarded") => Reward::NotRewarded,
-        Some("pending") => Reward::Pending,
-        _ => match person.get("rewarded").and_then(Value::as_bool) {
-            Some(true) => Reward::Rewarded,
-            Some(false) if limit_reached => Reward::NotRewarded,
-            Some(false) => Reward::Pending,
-            None => Reward::Unknown,
-        },
-    }
-}
-
-/// The reward column (`referralRewardText` in the kit). "Not yet rewarded" only while Nexus pays rewards.
-fn reward_line(reward: Reward, paying: bool) -> &'static str {
-    match reward {
-        Reward::Rewarded => "Rewarded",
-        Reward::NotRewarded => "Not rewarded",
-        Reward::Pending if paying => "Not yet rewarded",
-        Reward::Pending => "No reward now",
-        Reward::Unknown => "Reward status unavailable",
+    };
+    let words = program_terms(program);
+    Terms {
+        title: words.title,
+        tier: Some(words.tier),
+        step: (
+            "You get".into(),
+            usd_text(program.credit_usd_per_invitee),
+            // Short, so a whole name fits on the strip; the foot gives each fact.
+            "per person who finishes the missions".into(),
+        ),
+        foot: format!(
+            "{} {} {} {PROGRAM_CHANGES}",
+            words.invitee, words.credit, words.free_month
+        ),
     }
 }
 
@@ -174,9 +89,11 @@ pub fn build(ctx: Ctx, _window: &mut Window, cx: &mut App) -> Option<AnyView> {
             more_error: None,
             copied: false,
             inviter: None,
+            missions: None,
         };
         page.load(cx);
         page.load_inviter(cx);
+        page.load_missions(cx);
         page
     });
     Some(view.into())
@@ -191,7 +108,8 @@ struct Person {
     email: Option<String>,
     /// The Gateway's `erased`; on an older Gateway, a missing email.
     erased: bool,
-    reward: Reward,
+    /// "3 of 5 missions" or "Missions done"; None without a program, or on an older Gateway.
+    missions: Option<String>,
 }
 
 /// The Person column (`referredEmail` in Nexus UI): the masked email, Erased, or Email pending for a live person.
@@ -211,16 +129,14 @@ struct ReferralList {
     code: String,
     /// False while the program is off: the link records and admits nobody. True on an older Gateway.
     enabled: bool,
-    /// Lifetime rewards, granted and the limit; None on an older Gateway.
-    progress: Option<(u64, u64)>,
     people: Vec<Person>,
     next_cursor: Option<String>,
     /// While sign-up is invite-only: how many more people the code admits. None while sign-up is open.
     invites_left: Option<u64>,
     /// While sign-up is invite-only: how many people Nexus approved the code to admit in all. None on older Gateways.
     invites_allowed: Option<u64>,
-    /// The reward for one referral (`$1`); None while Nexus pays none.
-    reward: Option<String>,
+    /// The program and the person's progress in it; None on an older Gateway, or while the program is paused.
+    program: Option<Program>,
 }
 
 /// What the link can do (`referralInvitations` in the kit).
@@ -325,8 +241,9 @@ fn invitations_figure(invites: Invitations) -> Option<Figure> {
     }
 }
 
-/// The hero's figures: the people who joined (`+` while more pages wait), the rewards against the lifetime limit, and
-/// the invitations. The rewards show only while Nexus pays one or has paid one, so a quiet program promises no money.
+/// The hero's figures: the people who joined (`+` while more pages wait), the credit earned and the next free month
+/// ("2 of 3"), and the invitations. The program's figures show only with a program, so an older Gateway promises no
+/// money.
 fn figures(list: &ReferralList, joined: usize, more_left: bool) -> Vec<Figure> {
     let mut figures = vec![Figure {
         label: "People joined",
@@ -335,14 +252,20 @@ fn figures(list: &ReferralList, joined: usize, more_left: bool) -> Vec<Figure> {
         meter: None,
         danger: false,
     }];
-    if let Some((granted, limit)) = list.progress
-        && (list.reward.is_some() || granted > 0)
-    {
+    if let Some(program) = &list.program {
+        let (toward, every) = next_free_month(program);
         figures.push(Figure {
-            label: "Rewards earned",
-            value: granted.min(limit).to_string(),
-            unit: Some(format!("of {limit}")),
+            label: "Credit earned",
+            value: usd_text(program.credit_earned_usd),
+            unit: None,
             meter: None,
+            danger: false,
+        });
+        figures.push(Figure {
+            label: "Next free month",
+            value: toward.to_string(),
+            unit: Some(format!("of {every}")),
+            meter: Some(toward as f32 / every as f32),
             danger: false,
         });
     }
@@ -384,10 +307,7 @@ fn read_list(value: &Value) -> Option<ReferralList> {
         .and_then(Value::as_str)
         .filter(|handle| !handle.is_empty());
     let code = handle.or(value.get("code").and_then(Value::as_str))?.to_string();
-    let progress = value.get("rewardProgress");
-    let count = |key: &str| progress.and_then(|progress| progress.get(key)).and_then(Value::as_u64);
-    let progress = count("granted").zip(count("limit"));
-    let limit_reached = progress.is_some_and(|(granted, limit)| granted >= limit);
+    let program = read_program(value);
     let people = value
         .get("referred")
         .and_then(Value::as_array)
@@ -400,7 +320,7 @@ fn read_list(value: &Value) -> Option<ReferralList> {
                         joined_at: person.get("joinedAt")?.as_str()?.to_string(),
                         erased: person.get("erased").and_then(Value::as_bool).unwrap_or(email.is_none()),
                         email,
-                        reward: reward_of(person, limit_reached),
+                        missions: person_missions(person, program.as_ref()),
                     })
                 })
                 .collect()
@@ -409,7 +329,6 @@ fn read_list(value: &Value) -> Option<ReferralList> {
     Some(ReferralList {
         code,
         enabled: value.get("enabled").and_then(Value::as_bool) != Some(false),
-        progress,
         people,
         next_cursor: value
             .get("nextCursor")
@@ -418,7 +337,7 @@ fn read_list(value: &Value) -> Option<ReferralList> {
             .map(String::from),
         invites_left: value.get("invitesLeft").and_then(Value::as_u64),
         invites_allowed: value.get("invitesAllowed").and_then(Value::as_u64),
-        reward: reward_text(value),
+        program,
     })
 }
 
@@ -472,9 +391,19 @@ struct ReferralsPage {
     /// The name the sign-up page shows for this person's link: None until Gateway answers (or when it fails), and
     /// `Some(None)` when the person has no name.
     inviter: Option<Option<String>>,
+    /// The person's own missions; None until Gateway answers, and on a Gateway without them.
+    missions: Option<Missions>,
 }
 
 impl ReferralsPage {
+    /// The person's own missions. A failure, or a Gateway without the route, shows none and says nothing.
+    fn load_missions(&mut self, cx: &mut Context<Self>) {
+        let request = self.ctx.gateway.query(nexus_client::account::MISSIONS.into());
+        super::read(cx, request, |this, answer, _| {
+            this.missions = answer.ok().and_then(|value| read_missions(&value));
+        });
+    }
+
     /// Who the person is, for the step that shows what their link's sign-up page says. A failure leaves the plain step.
     fn load_inviter(&mut self, cx: &mut Context<Self>) {
         let request = self.ctx.gateway.query(nexus_client::account::TENANT.into());
@@ -687,21 +616,51 @@ fn flow_strip(stops: [(Lucide, Words); 3], palette: Palette) -> Div {
     strip
 }
 
-/// A referral's reward as a state after a dot: mint when rewarded, a ring while one may come, grey otherwise.
-fn reward_status(reward: Reward, paying: bool, palette: Palette) -> Div {
-    let dot = div().flex_none().size(px(7.)).rounded(px(4.));
-    let dot = match reward {
-        Reward::Rewarded => dot.bg(Palette::success()),
-        Reward::Pending if paying => dot.border_1().border_color(palette.steel()),
-        _ => dot.bg(palette.steel().opacity(0.55)),
-    };
+/// One mission of the person's own: a check in a circle once done, an empty circle before.
+fn mission_row(label: &'static str, done: bool, palette: Palette) -> Div {
     h_flex()
-        .flex_none()
-        .gap(px(6.))
-        .text_size(px(12.))
-        .text_color(palette.muted)
-        .child(dot)
-        .child(reward_line(reward, paying))
+        .min_h(px(40.))
+        .gap(px(12.))
+        .px(px(16.))
+        .text_size(px(13.))
+        .child(ui::icon(
+            if done { Lucide::CircleCheck } else { Lucide::Circle },
+            if done { palette.foreground } else { palette.faint },
+        ))
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .truncate()
+                .text_color(if done { palette.strong } else { palette.muted })
+                .child(label),
+        )
+}
+
+/// The person's own missions, with what they unlock for a person who joined through someone's link.
+fn missions_group(missions: &Missions, palette: Palette) -> Div {
+    let mut card = ui::card_frame(palette);
+    for (ix, (label, done)) in missions.rows.iter().enumerate() {
+        if ix > 0 {
+            card = card.child(div().h(px(1.)).ml(px(44.)).bg(palette.border));
+        }
+        card = card.child(mission_row(label, *done, palette));
+    }
+    v_flex()
+        .mt(px(16.))
+        .child(
+            ui::group_head("Your missions", palette).child(
+                div()
+                    .flex_none()
+                    .text_size(px(12.))
+                    .text_color(palette.faint)
+                    .child(format!("{} of {} done", missions.done, missions.total)),
+            ),
+        )
+        .child(card)
+        .when_some(missions.discount.clone(), |group, discount| {
+            group.child(ui::setting_detail(discount, palette).mt(px(8.)))
+        })
 }
 
 /// A person's round mark: the first letter of their masked email, else a person icon.
@@ -730,7 +689,7 @@ fn person_avatar(person: &Person, palette: Palette) -> Div {
 /// starts here.
 const PERSON_TEXT: f32 = 16. + 28. + 16.;
 
-fn person_row(person: &Person, paying: bool, palette: Palette) -> Div {
+fn person_row(person: &Person, with_missions: bool, palette: Palette) -> Div {
     h_flex()
         .min_h(px(52.))
         .gap(px(16.))
@@ -757,13 +716,17 @@ fn person_row(person: &Person, paying: bool, palette: Palette) -> Div {
                 .text_color(palette.faint)
                 .child(ui::day(&person.joined_at).to_string()),
         )
-        .child(
-            h_flex()
-                .flex_none()
-                .w(px(150.))
-                .justify_end()
-                .child(reward_status(person.reward, paying, palette)),
-        )
+        .when(with_missions, |row| {
+            row.child(
+                div()
+                    .flex_none()
+                    .w(px(150.))
+                    .text_right()
+                    .text_size(px(12.))
+                    .text_color(palette.muted)
+                    .child(person.missions.clone().unwrap_or_default()),
+            )
+        })
 }
 
 fn share_button(palette: Palette, enabled: bool) -> Stateful<Div> {
@@ -821,8 +784,8 @@ impl Render for ReferralsPage {
         let closed = link_closed(list);
         let used_up = matches!(invites, Invitations::UsedUp(_));
         let notice = invitations_notice(invites);
-        let offer = terms(list.reward.as_deref(), list.progress);
-        let paying = list.reward.is_some();
+        let offer = terms(list.program.as_ref());
+        let with_missions = list.program.is_some();
         let people: Vec<&Person> = list.people.iter().chain(self.more.iter()).collect();
         let more_left = self.cursor.is_some();
 
@@ -843,8 +806,14 @@ impl Render for ReferralsPage {
                     Some(body.clone()),
                     palette,
                 ),
-                // The strip under the link says how the offer works, so the title stands alone.
-                None => offer_head(Lucide::Gift, palette.muted, offer.title, None, palette),
+                // The strip under the link says how the offer works, so the title has only the tier under it.
+                None => offer_head(
+                    Lucide::Gift,
+                    palette.muted,
+                    offer.title.clone(),
+                    offer.tier.clone(),
+                    palette,
+                ),
             };
             let mut top = v_flex().p(px(20.)).gap(px(16.)).child(head);
             if !closed {
@@ -899,7 +868,11 @@ impl Render for ReferralsPage {
                 ),
                 (Lucide::UserCheck, vec![(seen, false), (name, true)]),
                 (
-                    Lucide::CircleDollarSign,
+                    if list.program.is_some() {
+                        Lucide::CircleDollarSign
+                    } else {
+                        Lucide::Users
+                    },
                     vec![(reward_lead, false), (reward, true), (reward_when, false)],
                 ),
             ];
@@ -948,13 +921,15 @@ impl Render for ReferralsPage {
                     .child(div().flex_none().w(px(28.)))
                     .child(div().flex_1().child("Person"))
                     .child(div().flex_none().w(px(96.)).text_right().child("Joined"))
-                    .child(div().flex_none().w(px(150.)).text_right().child("Reward")),
+                    .when(with_missions, |head| {
+                        head.child(div().flex_none().w(px(150.)).text_right().child("Missions"))
+                    }),
             );
             for (ix, person) in people.iter().enumerate() {
                 if ix > 0 {
                     card = card.child(div().h(px(1.)).ml(px(PERSON_TEXT)).bg(palette.border));
                 }
-                card = card.child(person_row(person, paying, palette));
+                card = card.child(person_row(person, with_missions, palette));
             }
             if more_left {
                 card = card.child(
@@ -991,22 +966,45 @@ impl Render for ReferralsPage {
             joined = joined.child(ui::error_line(error.clone(), palette).mt(px(8.)));
         }
 
-        let foot = ui::setting_detail(fine_print(&offer), palette)
+        let foot = ui::setting_detail(offer.foot.clone(), palette)
             .mt(px(16.))
             .max_w(px(560.));
 
-        column.child(hero).child(joined).child(foot)
+        column
+            .child(hero)
+            .child(joined)
+            .when_some(self.missions.as_ref(), |column, missions| {
+                column.child(missions_group(missions, palette))
+            })
+            .child(foot)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        CONDITION, EMAIL_CONDITION, Figure, Invitations, NO_REWARD, REWARD_NAME, Reward, Terms, figures, fine_print,
-        invitations, invitations_figure, invitations_notice, inviter_name, is_missing_route, join_stop, link_closed,
-        person_name, read_list, referral_link, reward_line, share_on_x, terms,
+        Figure, Invitations, PROGRAM_CHANGES, figures, invitations, invitations_figure, invitations_notice,
+        inviter_name, is_missing_route, join_stop, link_closed, person_name, read_list, referral_link, share_on_x,
+        terms,
     };
     use serde_json::json;
+
+    fn program() -> serde_json::Value {
+        json!({
+            "tier": 2,
+            "missions": 5,
+            "invitee": {"plan": "pro", "planName": "Pro", "interval": "month", "discountPercent": 30},
+            "referrer": {
+                "creditUsdPerInvitee": 1.0, "creditExpiresDays": 60, "plan": "pro", "planName": "Pro",
+                "freeMonthEvery": 4
+            },
+            "creditEarnedUsd": 3.0,
+            "pendingPayers": 0,
+            "confirmedPayers": 6,
+            "towardNextFreeMonth": 2,
+            "freeMonthsEarned": 1
+        })
+    }
 
     #[test]
     fn reads_a_page_of_referrals() {
@@ -1096,32 +1094,46 @@ mod tests {
     }
 
     #[test]
-    fn the_figures_count_people_and_promise_no_money_without_a_reward() {
-        let list = |extra: serde_json::Value| {
-            let mut value = json!({"code": "x", "referred": []});
-            value
-                .as_object_mut()
-                .expect("object")
-                .extend(extra.as_object().expect("object").clone());
-            read_list(&value).expect("a list")
-        };
+    fn the_figures_show_credit_and_the_next_free_month_only_with_a_program() {
         let labels = |figures: Vec<Figure>| figures.into_iter().map(|figure| figure.label).collect::<Vec<_>>();
-        let paying = list(json!({
-            "rewardsActive": true, "rewardUsdDecimal": "1.000000",
-            "rewardProgress": {"granted": 2, "limit": 10}, "invitesLeft": 3, "invitesAllowed": 10
-        }));
-        let all = figures(&paying, 5, true);
+        let with_program = read_list(
+            &json!({"code": "x", "referred": [], "program": program(), "invitesLeft": 3, "invitesAllowed": 10}),
+        )
+        .expect("a list");
+        let all = figures(&with_program, 5, true);
         assert_eq!(all[0].value, "5+", "more pages wait");
-        assert_eq!((all[1].value.as_str(), all[1].unit.as_deref()), ("2", Some("of 10")));
-        assert_eq!(labels(all), ["People joined", "Rewards earned", "Invitations used"]);
-        let quiet = list(json!({"rewardProgress": {"granted": 0, "limit": 10}}));
-        assert_eq!(labels(figures(&quiet, 0, false)), ["People joined"]);
-        let paid_before = list(json!({"rewardProgress": {"granted": 3, "limit": 10}}));
+        assert_eq!(all[1].value, "$3");
         assert_eq!(
-            labels(figures(&paid_before, 4, false)),
-            ["People joined", "Rewards earned"],
-            "rewards already earned still show"
+            (all[2].value.as_str(), all[2].unit.as_deref()),
+            ("2", Some("of 4")),
+            "2 of 4 toward the next free month"
         );
+        assert_eq!(
+            labels(all),
+            ["People joined", "Credit earned", "Next free month", "Invitations used"]
+        );
+        let older = read_list(&json!({
+            "code": "x", "referred": [], "rewardsActive": true, "rewardUsdDecimal": "1.000000",
+            "rewardProgress": {"granted": 3, "limit": 10}
+        }))
+        .expect("a list");
+        assert_eq!(labels(figures(&older, 4, false)), ["People joined"], "an older Gateway");
+    }
+
+    #[test]
+    fn each_person_shows_their_missions() {
+        let page = read_list(&json!({
+            "code": "x",
+            "program": program(),
+            "referred": [
+                {"joinedAt": "2026-10-30T12:00:00Z", "email": null, "missionsDone": 3, "missionsComplete": false},
+                {"joinedAt": "2026-10-30T12:00:00Z", "email": null, "missionsDone": 5, "missionsComplete": true},
+                {"joinedAt": "2026-10-30T12:00:00Z", "email": null}
+            ]
+        }))
+        .expect("a list");
+        let missions: Vec<Option<&str>> = page.people.iter().map(|person| person.missions.as_deref()).collect();
+        assert_eq!(missions, [Some("3 of 5 missions"), Some("Missions done"), None]);
     }
 
     #[test]
@@ -1149,34 +1161,41 @@ mod tests {
         assert_eq!(stop(None), "They sign up", "before Gateway says who the person is");
     }
 
-    /// The flow's last stop names the reward only while Nexus pays one, in plain words; the foot keeps the exact
-    /// condition.
+    /// With a program, the strip names the credit and the foot states each fact once. Without one (an older Gateway),
+    /// nothing promises money and no old terms show.
     #[test]
-    fn the_last_stop_promises_no_money_without_a_reward() {
-        let words = |terms: Terms| {
-            let (lead, picked, tail) = terms.step;
+    fn the_offer_comes_from_the_program_and_degrades_to_none() {
+        let words = |step: (String, String, String)| {
+            let (lead, picked, tail) = step;
             [lead, picked, tail].join(" ").trim().to_string()
         };
-        assert_eq!(words(terms(Some("$1"), None)), "You get $1 after they buy $10");
-        assert_eq!(words(terms(None, None)), "No reward now");
-        assert_eq!(words(terms(Some("$1"), Some((10, 10)))), "No more rewards");
-    }
-
-    /// The page states the exact condition once, in the foot: the hero has only a title, and the strip plain steps.
-    #[test]
-    fn the_foot_states_the_condition_once() {
-        let paying = terms(Some("$1"), None);
+        let with_program = read_list(&json!({"code": "x", "referred": [], "program": program()})).expect("a list");
+        let offer = terms(with_program.program.as_ref());
+        assert_eq!(offer.tier.as_deref(), Some("Tier 2"));
         assert_eq!(
-            fine_print(&paying),
+            words(offer.step.clone()),
+            "You get $1 per person who finishes the missions"
+        );
+        assert_eq!(
+            offer.foot,
             format!(
-                "You get $1 of promotional credit when a person who joined through your link {CONDITION}. \
-                 {EMAIL_CONDITION} Nexus can change or end the program at any time."
+                "They get 30% off their first month of Pro after they finish 5 missions. You get $1 of promotional \
+                 credit for each person who finishes the missions. It expires after 60 days. You get a free month of \
+                 Pro for every 4 people who become paying customers. {PROGRAM_CHANGES}"
             )
         );
-        assert!(fine_print(&terms(None, None)).starts_with(NO_REWARD));
+
+        let older = read_list(&json!({
+            "code": "x", "referred": [], "rewardsActive": true, "rewardUsdDecimal": "1.000000"
+        }))
+        .expect("a list");
+        let none = terms(older.program.as_ref());
+        assert_eq!(none.title, "Invite people to Nexus");
+        assert_eq!(none.tier, None);
+        let all = format!("{} {} {}", none.title, words(none.step), none.foot);
         assert!(
-            fine_print(&terms(Some("$1"), Some((10, 10)))).contains("do not earn credit"),
-            "the limit"
+            !all.contains('$') && !all.contains("credit") && !all.contains("Pro"),
+            "{all}"
         );
     }
 
@@ -1187,93 +1206,12 @@ mod tests {
     }
 
     #[test]
-    fn the_amount_comes_from_the_gateway_and_only_while_it_pays() {
-        let list = |extra: serde_json::Value| {
-            let mut value = json!({"code": "x", "referred": []});
-            value
-                .as_object_mut()
-                .expect("object")
-                .extend(extra.as_object().expect("object").clone());
-            read_list(&value).expect("a list").reward
-        };
-        let paying = json!({"rewardsActive": true, "rewardUsdDecimal": "1.000000"});
-        assert_eq!(list(paying.clone()).as_deref(), Some("$1"));
-        assert_eq!(
-            list(json!({"rewardsActive": true, "rewardUsdDecimal": "2.500000"})).as_deref(),
-            Some("$2.50")
-        );
-        assert_eq!(
-            list(json!({"rewardsActive": false, "rewardUsdDecimal": "1.000000"})),
-            None
-        );
-        assert_eq!(
-            list(json!({"rewardsActive": true, "rewardUsdDecimal": "0.000000"})),
-            None
-        );
-        assert_eq!(
-            list(json!({"rewardsActive": true, "rewardUsdDecimal": "1.000000", "enabled": false})),
-            None
-        );
-        assert_eq!(list(json!({})), None, "an older Gateway sends neither field");
-    }
-
-    #[test]
-    fn the_words_match_the_kit_and_promise_no_money_without_a_reward() {
-        let paying = terms(Some("$1"), None);
-        assert!(paying.condition.contains(CONDITION));
-        assert!(paying.condition.ends_with(EMAIL_CONDITION), "{}", paying.condition);
-        let quiet = terms(None, None);
-        assert!(!quiet.condition.contains(EMAIL_CONDITION));
-        let all = format!(
-            "{} {} {} {} {}",
-            quiet.title, quiet.step.0, quiet.step.1, quiet.step.2, quiet.condition
-        );
-        assert!(!all.contains('$') && !all.to_lowercase().contains("earn"), "{all}");
-    }
-
-    /// The reward's name is the glossary's, as `kit/src/fixtures/billing-words.json` holds it.
-    #[test]
-    fn the_reward_has_the_glossary_name() {
-        let fixture: serde_json::Value =
-            serde_json::from_str(include_str!("../../../packages/kit/src/fixtures/billing-words.json"))
-                .expect("fixture");
-        let name = fixture["terms"]["promotionalCredit"]
-            .as_str()
-            .expect("promotionalCredit");
-        assert_eq!(REWARD_NAME, name.to_lowercase());
-        let paying = terms(Some("$1"), None);
-        for text in [paying.title, paying.condition.as_str()] {
-            assert!(text.contains(REWARD_NAME) && !text.contains("Nexus credit "), "{text}");
-        }
-    }
-
-    #[test]
-    fn the_limit_promises_no_money_as_the_kit_says() {
-        assert_eq!(terms(Some("$1"), Some((9, 10))), terms(Some("$1"), None));
-        for granted in [10, 11] {
-            let capped = terms(Some("$1"), Some((granted, 10)));
-            assert_eq!(capped.title, "Lifetime reward limit reached");
-            assert!(
-                capped.condition.contains("further referrals do not earn credit"),
-                "{}",
-                capped.condition
-            );
-            let all = format!(
-                "{} {} {} {} {}",
-                capped.title, capped.step.0, capped.step.1, capped.step.2, capped.condition
-            );
-            assert!(!all.contains('$'), "{all}");
-        }
-        let list = read_list(&json!({"code": "x", "referred": [], "rewardProgress": {"granted": 10, "limit": 10}}))
-            .expect("a list");
-        assert_eq!(list.progress, Some((10, 10)));
-    }
-
-    #[test]
-    fn a_paused_program_shows_no_link_as_web_does() {
-        let paused = read_list(&json!({"code": "x", "referred": [], "enabled": false})).expect("a list");
+    fn a_paused_program_shows_no_link_and_no_offer_as_web_does() {
+        let paused =
+            read_list(&json!({"code": "x", "referred": [], "enabled": false, "program": program()})).expect("a list");
         assert!(!paused.enabled);
         assert!(link_closed(&paused), "a link that records nothing");
+        assert_eq!(paused.program, None);
         let open = read_list(&json!({"code": "x", "referred": []})).expect("a list");
         assert!(open.enabled, "an older Gateway sends no switch");
         assert!(!link_closed(&open));
@@ -1293,38 +1231,5 @@ mod tests {
         .expect("a list");
         let names: Vec<&str> = page.people.iter().map(person_name).collect();
         assert_eq!(names, ["Erased", "Email pending", "b***@example.com", "Erased"]);
-    }
-
-    #[test]
-    fn each_referral_shows_its_reward_and_a_final_state() {
-        let page = read_list(&json!({
-            "code": "x",
-            "rewardProgress": {"granted": 10, "limit": 10},
-            "referred": [
-                {"joinedAt": "2026-10-30T12:00:00Z", "email": null, "reward": "pending", "rewarded": false},
-                {"joinedAt": "2026-10-30T12:00:00Z", "email": null, "reward": "not_rewarded", "rewarded": false},
-                {"joinedAt": "2026-10-30T12:00:00Z", "email": null, "reward": "rewarded", "rewarded": true},
-                {"joinedAt": "2026-10-30T12:00:00Z", "email": null, "rewarded": false},
-                {"joinedAt": "2026-10-30T12:00:00Z", "email": null}
-            ]
-        }))
-        .expect("a list");
-        let rewards: Vec<Reward> = page.people.iter().map(|person| person.reward).collect();
-        assert_eq!(
-            rewards,
-            [
-                Reward::Pending,
-                Reward::NotRewarded,
-                Reward::Rewarded,
-                Reward::NotRewarded,
-                Reward::Unknown
-            ]
-        );
-        assert_eq!(reward_line(Reward::Pending, true), "Not yet rewarded");
-        assert_eq!(
-            reward_line(Reward::Pending, false),
-            "No reward now",
-            "never waits for a reward no one pays"
-        );
     }
 }

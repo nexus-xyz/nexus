@@ -19,6 +19,7 @@ pub async fn queued_allow_yields_to_the_buffered_tool_withdrawal() {
     let (unblock, release) = std_mpsc::channel();
     *fixture.host.2.lock().expect("install publication gate") = Some(OwnerGate {
         skip: 0,
+        ready: None,
         entered,
         release,
     });
@@ -63,10 +64,10 @@ pub async fn cancellation_replies_share_one_write_budget() {
         .record_start(&start, "fixture", "Offline")
         .expect("claim fixture");
     let (output, _) = broadcast::channel(1);
-    let approvals = Approvals::default();
+    let (approvals, shown) = (Approvals::default(), Shown::default());
     let mut session = Session {
         driver: local_driver(&start, fixture.dir.path()).expect("create the local driver"),
-        turns: Turns::new(&wb, &run, &output, &approvals),
+        turns: Turns::new(&wb, &run, &output, &approvals, &shown),
     };
 
     let (mut writer, mut reader) = duplex(2);

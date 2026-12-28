@@ -2,7 +2,7 @@
 //! queue until this app asks for it (`POST /v1/bots/plan/claim`). Gateway then starts the run's machine, and the app
 //! gives that machine the sign-in at its connect, as it does for every cloud machine.
 //!
-//! The app asks on each poll, and at once when a chat wants a run to start ([`Cloud::claim_bot_runs`]). It says which
+//! The app asks on each poll; opening a bot's chat never asks ([`Cloud::claim_bot_runs`]). It says which
 //! agents it has a sign-in for, never the sign-in. A bot runs on one of this computer's Claude logins, as a session
 //! does (issue #1816): the login the person pinned for it ([`Cloud::set_bot_login`]), else the one new sessions start
 //! on. With "Switch accounts automatically" on, a run takes the ready login with the most left. A login runs here
@@ -205,7 +205,7 @@ impl Inner {
     /// start on. With switching on, a bot with no pin takes the ready login with the most left, while one has some.
     /// A login with no cloud approval falls back to the token every machine gets, else the first account saved.
     /// None with no account at all.
-    fn bot_account(&self, owner: Owner, bot: &str) -> Option<String> {
+    pub(super) fn bot_account(&self, owner: Owner, bot: &str) -> Option<String> {
         let secrets = self.secrets(owner).ok()?;
         let known = self
             .bot_runs
@@ -272,7 +272,17 @@ impl Inner {
 
     pub(super) async fn claim_bot_runs(self: &Arc<Self>) -> Result<usize, String> {
         let owner = self.owner()?;
-        if self.unavailable().is_some() || self.bot_runs.lacks_route(owner) {
+        // The same rule as the poll's: only while a run of a bot that still runs per message waits.
+        if !self.may_claim(owner).await {
+            return Ok(0);
+        }
+        self.claim_bot_runs_as(owner).await
+    }
+
+    /// [`Inner::claim_bot_runs`] for sign-in `owner` only: nothing once another sign-in replaced it, so a poll never
+    /// claims for a sign-in it did not read.
+    pub(super) async fn claim_bot_runs_as(self: &Arc<Self>, owner: Owner) -> Result<usize, String> {
+        if !self.owns(owner) || self.unavailable().is_some() || self.bot_runs.lacks_route(owner) {
             return Ok(0);
         }
         let body = self.claim_body(owner)?;
@@ -280,6 +290,7 @@ impl Inner {
         while started < CLAIMS_PER_ASK {
             // No sync may save the new machine before its account is known: its connect would bring another one.
             let _sync = self.sync_lock.lock().await;
+            self.still(owner)?;
             let gateway = self.provider(owner)?;
             let claimed = match gateway.claim_bot_run(&body).await {
                 Ok(Some(claimed)) => claimed,

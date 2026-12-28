@@ -10,7 +10,7 @@ use nexus_workbench::cloud_agent::cloud_agent;
 use nexus_workbench::event::{SessionAgent, Via};
 
 use super::RECONNECTING as RETRY_STEP;
-use super::{AUTO_RETRIES, CloudInfo, CloudProgress, CloudRepo, CloudState, CloudStep, WAKING};
+use super::{AUTO_RETRIES, CloudInfo, CloudProgress, CloudRepo, CloudState, CloudStep, STOPPING, WAKING};
 use crate::machine_view::{Action, StatusView, Tone, status_view};
 use crate::machines::CloudView;
 
@@ -216,6 +216,9 @@ pub fn machine_line(machine: &CloudView, now: i64) -> Option<StartLine> {
         Some(progress) if progress.detail.as_deref() == Some(RETRY_STEP) => {
             format!("{} · {RETRY_STEP}", coming.title)
         }
+        Some(progress) if progress.detail.as_deref() == Some(STOPPING) => {
+            format!("{} · {}", coming.title, tr(STOPPING))
+        }
         Some(progress) => format!("{} · {}", coming.title, step_line(progress.step)),
         None => coming.title,
     }))
@@ -384,8 +387,20 @@ pub fn start_failure(start: &super::CloudStart, error: &str) -> String {
     if let Some(cause) = start.run.local_host_error() {
         return cause.message().into();
     }
+    // Gateway ended the start at its deadline: its reason is written for the person and says where the start stood.
+    if let Some(reason) = start.run.timed_out() {
+        return reason;
+    }
+    // The agent's sign-in failed on a machine that runs: its own words say what to do.
+    if let Some(reason) = start.run.sign_in_failed() {
+        return reason;
+    }
     if error == stuck_error(Step::Booting) || error == stuck_error(Step::Connecting) {
         return error.into();
+    }
+    // The machine is fine: the person did not finish Codex's sign-in on it.
+    if let Some(line) = nexus_cloud::desktop::codex_sign_in::told(error) {
+        return line.into();
     }
     match error {
         NOT_STARTED
@@ -410,7 +425,10 @@ pub fn refused(error: &nexus_cloud::Error) -> String {
         nexus_cloud::Error::NotFound => start_refusal(404, None).into(),
         nexus_cloud::Error::Unauthorized(_) => start_refusal(401, None).into(),
         nexus_cloud::Error::RateLimited { .. } => start_refusal(429, None).into(),
-        nexus_cloud::Error::DataExpired | nexus_cloud::Error::LocalHost(_) => error.to_string(),
+        nexus_cloud::Error::AgentModel { .. }
+        | nexus_cloud::Error::DataExpired
+        | nexus_cloud::Error::StillStopping(_)
+        | nexus_cloud::Error::LocalHost(_) => error.to_string(),
         nexus_cloud::Error::Other(line) if line == "Sign in to Nexus to use your cloud machine." => line.clone(),
         nexus_cloud::Error::Network(_) | nexus_cloud::Error::Other(_) => start_refusal(0, None).into(),
     }
@@ -525,6 +543,50 @@ pub fn session_title(text: &str) -> String {
 pub enum End {
     Archive,
     Delete,
+}
+
+/// The question before an archive that takes cloud sessions with it: their machines and their conversations are
+/// deleted, with no Undo.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArchiveQuestion {
+    pub title: String,
+    pub text: String,
+    /// The button that goes on.
+    pub action: &'static str,
+}
+
+/// What to ask before `cloud` cloud sessions archive. `title` names the session when it goes alone. `others` archive
+/// with them and can come back.
+pub fn archive_question(title: &str, cloud: usize, others: usize) -> ArchiveQuestion {
+    let deletes = if cloud == 1 {
+        "deletes its cloud machine and its conversation"
+    } else {
+        "deletes their cloud machines and their conversations"
+    };
+    let asked = match (cloud, others) {
+        (1, 0) => format!("Archive \u{201c}{title}\u{201d}?"),
+        (_, 0) => format!("Archive {cloud} cloud sessions?"),
+        _ => format!("Archive {} sessions?", cloud + others),
+    };
+    let what = match (cloud, others) {
+        (_, 0) => format!("This {deletes}, for everyone."),
+        (1, _) => format!("One is a cloud session. This {deletes}, for everyone."),
+        _ => format!("{cloud} are cloud sessions. This {deletes}, for everyone."),
+    };
+    let rest = match others {
+        0 => "",
+        1 => " You can bring the other one back.",
+        _ => " You can bring the others back.",
+    };
+    ArchiveQuestion {
+        title: asked,
+        text: format!("{what} You can\u{2019}t undo it.{rest} Branches and pull requests stay on GitHub."),
+        action: if cloud == 1 {
+            "Archive and delete conversation"
+        } else {
+            "Archive and delete conversations"
+        },
+    }
 }
 
 /// The one question before a machine goes with commits that are on no remote (`unpushedText`, for one session).

@@ -2,85 +2,270 @@
 //! fitted to the pane's width, with Previous, "Page N of M" and Next. The Nexus app draws with PDF.js; this build
 //! draws with hayro, a PDF rasterizer in Rust on the CPU. Neither runs a PDF's scripts. A page draws off the UI
 //! thread, at the scale `nexus_workbench::output_files::pdf_scale` gives. The page's text goes to screen readers, as
-//! PDF.js's `getTextContent` does there: each text run, joined by spaces.
+//! PDF.js's `getTextContent` does there: each text run, joined by spaces. Each glyph's box is kept too, in the drawn
+//! page's logical pixels, so text can be selected (`reader.rs`), and so are the page's links.
 
+use std::collections::HashMap;
 use std::io::Cursor;
 use std::sync::Arc;
 
 use gpui_kit::{Image, ImageFormat};
 use hayro::hayro_interpret::font::GlyphRun;
 use hayro::hayro_interpret::hayro_cmap::BfString;
+use hayro::hayro_interpret::kurbo::Point;
 use hayro::hayro_interpret::kurbo::{Affine, BezPath, Rect};
 use hayro::hayro_interpret::{
     BlendMode, ClipPath, Context, Device, DrawMode, DrawProps, Image as PdfImage, ImageDrawProps, InterpreterCache,
-    InterpreterSettings, SoftMask, interpret_page,
+    InterpreterSettings, SoftMask, TransformExt, interpret_page,
 };
 use hayro::hayro_syntax::Pdf;
+use hayro::hayro_syntax::object::dict::keys::{A, ANNOTS, D, DEST, DESTS, KIDS, LIMITS, NAMES, RECT, S, SUBTYPE, URI};
+use hayro::hayro_syntax::object::{
+    Array, Dict, MaybeRef, Name, Object, ObjectIdentifier, Rect as PdfRect, String as PdfString,
+};
+use hayro::hayro_syntax::page::{Page, Pages};
+use hayro::hayro_syntax::xref::XRef;
 use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::{PixmapSettings, RenderCache, RenderSettings};
 use nexus_workbench::output_files::pdf_scale;
 
-/// A page drawn: the image, its size in logical pixels, the document's page count, and the page's text.
+/// Pages drawn side by side (one, or a book's two-page spread): each page's image, their size together in logical
+/// pixels, the document's page count, their text, each glyph with its box, and their links. Boxes are from the top
+/// left of the pages together, so a selection can run from the left page onto the right one.
 pub struct Drawn {
-    pub image: Arc<Image>,
+    pub sheets: Vec<Sheet>,
     pub size: (f32, f32),
     pub pages: usize,
     pub text: String,
+    pub glyphs: Arc<Vec<PageGlyph>>,
+    pub links: Arc<Vec<PageLink>>,
+}
+
+/// One drawn page: its number (from 1), its image, its size in logical pixels, and how far from the left it sits.
+#[derive(Clone)]
+pub struct Sheet {
+    pub page: usize,
+    pub image: Arc<Image>,
+    pub size: (f32, f32),
+    pub left: f32,
+}
+
+/// One glyph on a drawn page: its text, its box `[left, top, right, bottom]` in logical pixels from the page's
+/// top left (across, from its origin to its ink's right edge), and its font size in the same pixels, in the order
+/// the page draws it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PageGlyph {
+    pub text: String,
+    pub rect: [f32; 4],
+    pub em: f32,
+}
+
+/// A link on a drawn page: its box, as `PageGlyph`'s, and where it goes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PageLink {
+    pub rect: [f32; 4],
+    pub target: LinkTarget,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum LinkTarget {
+    /// A page of the same document, from 1: a table of contents' entries, a reference to a figure or an equation.
+    Page(usize),
+    /// A web address.
+    Web(String),
 }
 
 /// Draw page `page` (from 1) of the PDF in `bytes`, `width` logical pixels across on a screen of `ratio` (slow: run
 /// it off the UI thread). The error is the reason, for "This PDF could not be displayed."
 pub fn draw(bytes: Arc<Vec<u8>>, page: usize, width: f32, ratio: f32) -> Result<Drawn, String> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| draw_inner(bytes, page, width, ratio)))
-        .unwrap_or_else(|_| Err("It could not be read.".into()))
+    draw_pages(bytes, page, 1, width, ratio)
 }
 
-fn draw_inner(bytes: Arc<Vec<u8>>, page: usize, width: f32, ratio: f32) -> Result<Drawn, String> {
+/// Draw `count` pages from `first` side by side, each fitted to its share of `width`, as `draw` draws one. Pages past
+/// the document's last are left out (a spread whose right page is missing).
+pub fn draw_pages(bytes: Arc<Vec<u8>>, first: usize, count: usize, width: f32, ratio: f32) -> Result<Drawn, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        draw_inner(bytes, first, count, width, ratio)
+    }))
+    .unwrap_or_else(|_| Err("It could not be read.".into()))
+}
+
+fn draw_inner(bytes: Arc<Vec<u8>>, first: usize, count: usize, width: f32, ratio: f32) -> Result<Drawn, String> {
     let pdf = Pdf::new(bytes).map_err(|error| match error {
         hayro::hayro_syntax::LoadPdfError::Decryption(_) => "It is encrypted.".to_string(),
         hayro::hayro_syntax::LoadPdfError::Invalid => "It is not a valid PDF.".to_string(),
     })?;
     let pages = pdf.pages();
-    let count = pages.len();
-    let sheet = pages
-        .get(page.saturating_sub(1))
-        .ok_or_else(|| format!("It has no page {page}."))?;
-    let (base_width, base_height) = sheet.render_dimensions();
+    let total = pages.len();
+    if first == 0 || first > total {
+        return Err(format!("It has no page {first}."));
+    }
     let ratio = ratio.clamp(1., 2.);
-    let scale = pdf_scale(base_width, base_height, width, ratio);
-    let pixels = scale * ratio;
-    let cache = RenderCache::new();
-    let pixmap = hayro::render(
-        sheet,
-        &cache,
-        &InterpreterSettings::default(),
-        &RenderSettings::default(),
-        &PixmapSettings {
-            x_scale: pixels,
-            y_scale: pixels,
-            bg_color: WHITE,
-        },
-    );
-    let (wide, high) = (u32::from(pixmap.width()), u32::from(pixmap.height()));
-    // Opaque on white, so its premultiplied pixels are its plain ones.
-    let rgba =
-        ::image::RgbaImage::from_raw(wide, high, pixmap.data_as_u8_slice().to_vec()).ok_or("The page did not draw.")?;
-    let mut png = Vec::new();
-    rgba.write_to(&mut Cursor::new(&mut png), ::image::ImageFormat::Png)
-        .map_err(|error| error.to_string())?;
+    let share = width / count.max(1) as f32;
+    let (mut sheets, mut texts, mut glyphs, mut links) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let (mut left, mut tallest) = (0f32, 0f32);
+    for page in first..(first + count.max(1)).min(total + 1) {
+        let sheet = &pages[page - 1];
+        let (base_width, base_height) = sheet.render_dimensions();
+        let scale = pdf_scale(base_width, base_height, share, ratio);
+        let pixels = scale * ratio;
+        let cache = RenderCache::new();
+        let pixmap = hayro::render(
+            sheet,
+            &cache,
+            &InterpreterSettings::default(),
+            &RenderSettings::default(),
+            &PixmapSettings {
+                x_scale: pixels,
+                y_scale: pixels,
+                bg_color: WHITE,
+            },
+        );
+        let (wide, high) = (u32::from(pixmap.width()), u32::from(pixmap.height()));
+        // Opaque on white, so its premultiplied pixels are its plain ones.
+        let rgba = ::image::RgbaImage::from_raw(wide, high, pixmap.data_as_u8_slice().to_vec())
+            .ok_or("The page did not draw.")?;
+        let mut png = Vec::new();
+        rgba.write_to(&mut Cursor::new(&mut png), ::image::ImageFormat::Png)
+            .map_err(|error| error.to_string())?;
+        // From the page's points to the drawn pages' logical pixels, as hayro draws: a box lands on its glyph.
+        let start = Affine::translate((f64::from(left), 0.))
+            * Affine::scale(f64::from(scale))
+            * sheet.initial_transform(true).to_kurbo();
+        let (text, page_glyphs) = text_of(sheet, start);
+        texts.push(text);
+        glyphs.extend(page_glyphs);
+        links.extend(links_of(pages, sheet, start));
+        let size = (base_width * scale, base_height * scale);
+        sheets.push(Sheet {
+            page,
+            image: Arc::new(Image::from_bytes(ImageFormat::Png, png)),
+            size,
+            left,
+        });
+        left += size.0;
+        tallest = tallest.max(size.1);
+    }
     Ok(Drawn {
-        image: Arc::new(Image::from_bytes(ImageFormat::Png, png)),
-        size: (base_width * scale, base_height * scale),
-        pages: count,
-        text: text_of(sheet),
+        sheets,
+        size: (left, tallest),
+        pages: total,
+        text: texts
+            .into_iter()
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join(" "),
+        glyphs: Arc::new(glyphs),
+        links: Arc::new(links),
     })
 }
 
-/// The page's text for a screen reader: its text runs (visible or not), joined by spaces.
-fn text_of(sheet: &hayro::hayro_syntax::page::Page<'_>) -> String {
+/// The page's links that go somewhere this viewer can follow: to a page of the document (directly, or by a named
+/// destination) or to a web address. `start` places their boxes as `text_of` places glyphs.
+pub(super) fn links_of(pages: &Pages<'_>, sheet: &Page<'_>, start: Affine) -> Vec<PageLink> {
+    let Some(annotations) = sheet.raw().get::<Array<'_>>(ANNOTS) else {
+        return Vec::new();
+    };
+    let xref = sheet.xref();
+    let catalog = xref.get::<Dict<'_>>(xref.root_id()).unwrap_or_default();
+    let numbers: HashMap<ObjectIdentifier, usize> = pages
+        .iter()
+        .enumerate()
+        .filter_map(|(n, page)| Some((page.raw().obj_id()?, n + 1)))
+        .collect();
+    annotations
+        .iter::<Dict<'_>>()
+        .filter(|link| link.get::<Name<'_>>(SUBTYPE).as_deref() == Some(b"Link".as_slice()))
+        .filter_map(|link| {
+            let area = link.get::<PdfRect>(RECT)?;
+            let action = link.get::<Dict<'_>>(A);
+            let target = match action.as_ref().and_then(|action| action.get::<Name<'_>>(S)).as_deref() {
+                Some(b"URI") => {
+                    let address = action?.get::<PdfString<'_>>(URI)?;
+                    LinkTarget::Web(std::string::String::from_utf8_lossy(address.as_bytes()).into_owned())
+                }
+                Some(b"GoTo") => LinkTarget::Page(page_of(action?.get::<Object<'_>>(D)?, xref, &catalog, &numbers, 0)?),
+                Some(_) => return None,
+                None => LinkTarget::Page(page_of(link.get::<Object<'_>>(DEST)?, xref, &catalog, &numbers, 0)?),
+            };
+            let placed = start.transform_rect_bbox(Rect::new(area.x0, area.y0, area.x1, area.y1));
+            Some(PageLink {
+                rect: [placed.x0 as f32, placed.y0 as f32, placed.x1 as f32, placed.y1 as f32],
+                target,
+            })
+        })
+        .collect()
+}
+
+/// The page, from 1, a destination goes to: an explicit one (`[page /XYZ …]`), one under `/D` in a dictionary, or a
+/// named one, looked up in the catalog's `/Dests` (PDF 1.1) or its `/Names` tree (LaTeX's hyperref writes these).
+fn page_of<'a>(
+    destination: Object<'a>,
+    xref: &'a XRef,
+    catalog: &Dict<'a>,
+    numbers: &HashMap<ObjectIdentifier, usize>,
+    depth: u8,
+) -> Option<usize> {
+    if depth > 4 {
+        return None;
+    }
+    let again = |destination| page_of(destination, xref, catalog, numbers, depth + 1);
+    match destination {
+        Object::Array(explicit) => match explicit.raw_iter().next()? {
+            MaybeRef::Ref(page) => numbers.get(&page.into()).copied(),
+            MaybeRef::NotRef(_) => None,
+        },
+        Object::Dict(holder) => again(holder.get::<Object<'a>>(D)?),
+        Object::Name(name) => again(named(xref, catalog, &name)?),
+        Object::String(name) => again(named(xref, catalog, name.as_bytes())?),
+        _ => None,
+    }
+}
+
+/// The named destination `key`: in the catalog's `/Dests`, else in its `/Names` `/Dests` tree, whose kids give the
+/// range of keys they hold in `/Limits`.
+fn named<'a>(xref: &'a XRef, catalog: &Dict<'a>, key: &[u8]) -> Option<Object<'a>> {
+    if let Some(found) = catalog
+        .get::<Dict<'a>>(DESTS)
+        .and_then(|dests| dests.get::<Object<'a>>(key))
+    {
+        return Some(found);
+    }
+    let mut node = catalog.get::<Dict<'a>>(NAMES)?.get::<Dict<'a>>(DESTS)?;
+    for _ in 0..32 {
+        if let Some(pairs) = node.get::<Array<'a>>(NAMES) {
+            let mut items = pairs.raw_iter();
+            while let (Some(name), Some(value)) = (items.next(), items.next()) {
+                let found = matches!(name, MaybeRef::NotRef(Object::String(ref name)) if name.as_bytes() == key);
+                if found {
+                    return match value {
+                        MaybeRef::Ref(at) => xref.get::<Object<'a>>(at.into()),
+                        MaybeRef::NotRef(value) => Some(value),
+                    };
+                }
+            }
+            return None;
+        }
+        node = node.get::<Array<'a>>(KIDS)?.iter::<Dict<'a>>().find(|kid| {
+            let Some(limits) = kid.get::<Array<'a>>(LIMITS) else {
+                return true;
+            };
+            let mut ends = limits.iter::<PdfString<'a>>();
+            match (ends.next(), ends.next()) {
+                (Some(low), Some(high)) => low.as_bytes() <= key && key <= high.as_bytes(),
+                _ => true,
+            }
+        })?;
+    }
+    None
+}
+
+/// The text of the page for a screen reader (its text runs, visible or not, joined by spaces), and each visible glyph
+/// with its box, placed by `start`.
+pub(super) fn text_of(sheet: &Page<'_>, start: Affine) -> (String, Vec<PageGlyph>) {
     let cache = InterpreterCache::new();
     let mut context = Context::new(
-        Affine::IDENTITY,
+        start,
         Rect::new(f64::MIN, f64::MIN, f64::MAX, f64::MAX),
         &cache,
         sheet.xref(),
@@ -88,33 +273,103 @@ fn text_of(sheet: &hayro::hayro_syntax::page::Page<'_>) -> String {
     );
     let mut text = TextRuns::default();
     interpret_page(sheet, &mut context, &mut text);
-    text.runs.join(" ").split_whitespace().collect::<Vec<_>>().join(" ")
+    let joined = text.runs.join(" ").split_whitespace().collect::<Vec<_>>().join(" ");
+    (joined, text.glyphs)
 }
 
-/// A hayro device that keeps only each glyph run's Unicode text.
+/// A hayro device that keeps each glyph run's Unicode text, and each visible glyph's box.
 #[derive(Default)]
 struct TextRuns {
     runs: Vec<String>,
+    glyphs: Vec<PageGlyph>,
     /// The last run was a fill: text both filled and stroked comes as a fill, then the same run as a stroke.
     filled: bool,
 }
 
-impl<'a> Device<'a> for TextRuns {
-    fn draw_glyph_run(&mut self, run: &GlyphRun<'_, 'a>, _: DrawProps<'a>, mode: &DrawMode) {
-        let mut text = String::new();
-        for glyph in run.glyphs() {
-            match glyph.as_unicode() {
-                Some(BfString::Char(char)) => text.push(char),
-                Some(BfString::String(string)) => text.push_str(&string),
-                None => {}
+/// The text of a glyph, or none when the font gives no Unicode for it.
+fn unicode(glyph: &hayro::hayro_interpret::font::Glyph<'_>) -> Option<String> {
+    match glyph.as_unicode()? {
+        BfString::Char(char) => Some(char.to_string()),
+        BfString::String(string) => Some(string),
+    }
+}
+
+/// The boxes of a run's glyphs, placed by `props.transform * glyph.transform()` as hayro draws them, and their font
+/// size. Across, a glyph runs from its origin to its ink's right edge, so the gap a word space leaves stays a gap
+/// (TeX writes no space glyphs: it moves the next word along). A glyph without ink (a space) runs to the next glyph's
+/// origin. Up and down, every glyph of the run spans the run's ink, from its highest to its lowest point, so a line
+/// is one even band. A run with no outline ink (Type3 glyphs) takes a band of the glyph's unit square.
+fn boxes(run: &GlyphRun<'_, '_>, transform: Affine) -> Vec<([f32; 4], f32)> {
+    use hayro::hayro_interpret::font::Glyph;
+    use hayro::hayro_interpret::kurbo::Shape;
+    let glyphs = run.glyphs();
+    let placed: Vec<Affine> = glyphs.iter().map(|glyph| transform * glyph.transform()).collect();
+    let inks: Vec<Option<Rect>> = glyphs
+        .iter()
+        .zip(&placed)
+        .map(|(glyph, place)| match &**glyph {
+            Glyph::Outline(outline) => {
+                let path = outline.outline();
+                (!path.elements().is_empty()).then(|| (*place * path).bounding_box())
             }
-        }
+            Glyph::Type3(_) => None,
+        })
+        .collect();
+    let (top, bottom) = inks
+        .iter()
+        .flatten()
+        .fold(None, |band: Option<(f64, f64)>, ink| match band {
+            Some((top, bottom)) => Some((top.min(ink.y0), bottom.max(ink.y1))),
+            None => Some((ink.y0, ink.y1)),
+        })
+        .unwrap_or_else(|| {
+            let unit = placed
+                .first()
+                .map(|place| place.transform_rect_bbox(Rect::new(0., 0., 1., 1.)))
+                .unwrap_or_default();
+            (unit.y0, unit.y1)
+        });
+    (0..glyphs.len())
+        .map(|n| {
+            let left = placed[n] * Point::ZERO;
+            // Outlines are in units of 1/1000 em (`hayro_font::UNITS_PER_EM`).
+            let em = placed[n].determinant().abs().sqrt() * 1000.;
+            let right = match (inks[n], placed.get(n + 1)) {
+                (Some(ink), _) => ink.x1,
+                (None, Some(next)) => (*next * Point::ZERO).x,
+                (None, None) => left.x + em * 0.25,
+            };
+            (
+                [
+                    left.x.min(right) as f32,
+                    top as f32,
+                    left.x.max(right) as f32,
+                    bottom as f32,
+                ],
+                em as f32,
+            )
+        })
+        .collect()
+}
+
+impl<'a> Device<'a> for TextRuns {
+    fn draw_glyph_run(&mut self, run: &GlyphRun<'_, 'a>, props: DrawProps<'a>, mode: &DrawMode) {
+        let texts: Vec<Option<String>> = run.glyphs().iter().map(|glyph| unicode(glyph)).collect();
+        let text: String = texts.iter().flatten().map(String::as_str).collect();
         let stroke = matches!(mode, DrawMode::Stroke(_));
         let again = stroke && self.filled && self.runs.last() == Some(&text);
         self.filled = matches!(mode, DrawMode::Fill(_));
-        if !again {
-            self.runs.push(text);
+        if again {
+            return;
         }
+        if !matches!(mode, DrawMode::Invisible) {
+            for (text, (rect, em)) in texts.into_iter().zip(boxes(run, props.transform)) {
+                if let Some(text) = text {
+                    self.glyphs.push(PageGlyph { text, rect, em });
+                }
+            }
+        }
+        self.runs.push(text);
     }
     fn draw_path(&mut self, _: &BezPath, _: DrawProps<'a>, _: &DrawMode) {}
     fn push_clip_path(&mut self, _: &ClipPath) {}
@@ -137,8 +392,14 @@ pub(crate) mod tests {
 
     /// A PDF of `pages` Letter pages, each drawn by `stream`, with Helvetica as `/F1`.
     fn pdf_of(pages: usize, stream: &str) -> Vec<u8> {
+        pdf_built(pages, stream, "", "")
+    }
+
+    /// As `pdf_of`, with `catalog` added to the catalog and `first` to the first page's dictionary. Page `n` (from 1)
+    /// is object `1 + 2n`.
+    fn pdf_built(pages: usize, stream: &str, catalog: &str, first: &str) -> Vec<u8> {
         let mut objects = vec![
-            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            format!("<< /Type /Catalog /Pages 2 0 R {catalog} >>"),
             format!(
                 "<< /Type /Pages /Kids [{}] /Count {pages} >>",
                 (0..pages)
@@ -150,8 +411,9 @@ pub(crate) mod tests {
         for n in 0..pages {
             objects.push(format!(
                 "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents {} 0 R \
-                 /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> >>",
-                4 + 2 * n
+                 /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> {} >>",
+                4 + 2 * n,
+                if n == 0 { first } else { "" }
             ));
             objects.push(format!("<< /Length {} >>\nstream\n{stream}\nendstream", stream.len()));
         }
@@ -181,7 +443,7 @@ pub(crate) mod tests {
         let drawn = draw(Arc::new(pdf(3)), 2, 306., 2.).expect("the page draws");
         assert_eq!(drawn.pages, 3);
         assert!((drawn.size.0 - 306.).abs() < 0.01 && (drawn.size.1 - 396.).abs() < 0.01);
-        let png = ::image::load_from_memory(&drawn.image.bytes).expect("a PNG");
+        let png = ::image::load_from_memory(&drawn.sheets[0].image.bytes).expect("a PNG");
         // Twice the logical size on a 2x screen.
         assert_eq!((png.width(), png.height()), (612, 792));
         let png = png.to_rgba8();
@@ -198,6 +460,200 @@ pub(crate) mod tests {
         let drawn = draw(Arc::new(pdf_of(1, stream)), 1, 306., 1.).expect("the page draws");
         assert_eq!(drawn.text, "Quarterly report Revenue grew Hidden note Outlined");
         assert_eq!(draw(Arc::new(pdf(1)), 1, 306., 1.).expect("the page draws").text, "");
+    }
+
+    #[test]
+    fn each_visible_glyph_gets_a_box_where_the_page_draws_it() {
+        // Letter page (612 x 792 pt) drawn 306 px wide: half a pixel per point. "AB" at 18 pt from (72, 700), y up.
+        let stream = "BT /F1 18 Tf 72 700 Td (AB) Tj ET BT /F1 12 Tf 3 Tr 72 600 Td (Hidden) Tj ET";
+        let drawn = draw(Arc::new(pdf_of(1, stream)), 1, 306., 1.).expect("the page draws");
+        let texts: Vec<&str> = drawn.glyphs.iter().map(|glyph| glyph.text.as_str()).collect();
+        assert_eq!(texts, ["A", "B"], "invisible text is not selectable");
+        let [left, top, right, bottom] = drawn.glyphs[0].rect;
+        // 18 pt at half a pixel per point: 9 px to the em. A and B sit on the baseline and reach cap height (~0.72 em).
+        let baseline = (792. - 700.) * 0.5;
+        assert!((left - 36.).abs() < 0.5, "starts at x 72 pt: {left}");
+        assert!(
+            (bottom - baseline).abs() < 0.5,
+            "the ink ends on the baseline: {bottom}"
+        );
+        assert!(
+            top < baseline - 5. && top > baseline - 9.,
+            "the ink reaches cap height: {top}"
+        );
+        assert!(
+            right > left + 5. && right <= drawn.glyphs[1].rect[0] + 0.01,
+            "A ends where its ink ends, at or before B: {right}"
+        );
+        assert_eq!(drawn.glyphs[0].rect[1], drawn.glyphs[1].rect[1], "one band per run");
+        assert!(
+            (drawn.glyphs[0].em - 9.).abs() < 0.01,
+            "9 px to the em: {}",
+            drawn.glyphs[0].em
+        );
+    }
+
+    #[test]
+    fn a_spread_draws_two_pages_side_by_side_and_places_the_right_pages_glyphs_after_the_left_ones() {
+        let stream = "BT /F1 18 Tf 72 700 Td (AB) Tj ET";
+        let drawn = draw_pages(Arc::new(pdf_of(3, stream)), 2, 2, 612., 1.).expect("the spread draws");
+        let placed: Vec<(usize, f32)> = drawn.sheets.iter().map(|sheet| (sheet.page, sheet.left)).collect();
+        assert_eq!(placed, [(2, 0.), (3, 306.)]);
+        assert!((drawn.size.0 - 612.).abs() < 0.01 && (drawn.size.1 - 396.).abs() < 0.01);
+        assert_eq!(drawn.glyphs.len(), 4);
+        assert!(
+            (drawn.glyphs[2].rect[0] - (306. + 36.)).abs() < 0.5,
+            "the right page's A: {:?}",
+            drawn.glyphs[2]
+        );
+        assert_eq!(drawn.text, "AB AB");
+        // The last page alone when its spread has no right page.
+        let last = draw_pages(Arc::new(pdf_of(3, stream)), 3, 2, 612., 1.).expect("the last page draws");
+        assert_eq!(last.sheets.len(), 1);
+    }
+
+    #[test]
+    fn a_word_space_made_by_moving_the_next_word_copies_as_a_space_and_a_kern_does_not() {
+        // TeX's way: no space glyph, the next word moved along by a third of an em; and a kern inside a word.
+        let stream = "BT /F1 18 Tf 72 700 Td [(Shallow) -333 (nets) ( ) (are) 120 (wide)] TJ ET";
+        let drawn = draw(Arc::new(pdf_of(1, stream)), 1, 306., 1.).expect("the page draws");
+        let last = drawn.glyphs.len() - 1;
+        assert_eq!(
+            crate::reader::text_between(&drawn.glyphs, 0, last),
+            "Shallow nets arewide"
+        );
+    }
+
+    #[test]
+    fn a_pages_links_go_to_pages_directly_by_name_or_to_the_web() {
+        let annotations = "/Annots [\
+             << /Type /Annot /Subtype /Link /Rect [72 700 172 720] /Dest [5 0 R /XYZ 0 792 null] >> \
+             << /Type /Annot /Subtype /Link /Rect [72 600 172 620] /A << /S /GoTo /D (chapter.2) >> >> \
+             << /Type /Annot /Subtype /Link /Rect [72 500 172 520] /A << /S /URI /URI (https://udlbook.github.io) >> >> \
+             << /Type /Annot /Subtype /Link /Rect [72 400 172 420] /A << /S /GoTo /D (nowhere) >> >> \
+             << /Type /Annot /Subtype /Text /Rect [72 300 172 320] >> ]";
+        let names = "/Names << /Dests << /Kids [ << /Limits [(a) (d)] /Names [(chapter.2) [5 0 R /Fit]] >> ] >> >>";
+        let drawn = draw(Arc::new(pdf_built(2, "", names, annotations)), 1, 306., 1.).expect("the page draws");
+        let targets: Vec<&LinkTarget> = drawn.links.iter().map(|link| &link.target).collect();
+        assert_eq!(
+            targets,
+            [
+                &LinkTarget::Page(2),
+                &LinkTarget::Page(2),
+                &LinkTarget::Web("https://udlbook.github.io".into())
+            ],
+            "a name that leads nowhere, and a note, are no links"
+        );
+        // Half a pixel per point, y down from the page's top.
+        assert_eq!(drawn.links[0].rect, [36., 36., 86., 46.]);
+    }
+
+    /// Drawing a page per request (parse, render, PNG) against a document kept open with raw pixels, on a real PDF:
+    /// `PDF_BENCH=book.pdf cargo test --release -p nexus-desktop-side -- pdf::tests::render_bench --ignored --nocapture`.
+    /// `PDF_BENCH_EVERY` samples every Nth page (default 10). Without `PDF_BENCH` it does nothing.
+    #[test]
+    #[ignore]
+    fn render_bench() {
+        use std::time::Instant;
+        let Ok(path) = std::env::var("PDF_BENCH") else {
+            return;
+        };
+        let Ok(bytes) = std::fs::read(&path) else {
+            eprintln!("no PDF at {path}");
+            return;
+        };
+        let every: usize = std::env::var("PDF_BENCH_EVERY")
+            .ok()
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(10);
+        let bytes = Arc::new(bytes);
+        let ms = |since: Instant| since.elapsed().as_secs_f64() * 1000.;
+        let started = Instant::now();
+        let pdf = Pdf::new(bytes.clone()).expect("the PDF reads");
+        let pages = pdf.pages();
+        println!(
+            "{path}: {} pages, {:.1} MB; parse + page tree {:.1} ms",
+            pages.len(),
+            bytes.len() as f64 / 1e6,
+            ms(started)
+        );
+        let sample: Vec<usize> = (1..=pages.len()).step_by(every.max(1)).collect();
+        let report_in = |name: &str, unit: &str, mut values: Vec<f64>| {
+            values.sort_by(f64::total_cmp);
+            let at = |q: f64| values[((values.len() - 1) as f64 * q).round() as usize];
+            println!(
+                "  {name:<44} p50 {:>7.1} {unit}  p95 {:>7.1} {unit}  max {:>7.1} {unit}",
+                at(0.5),
+                at(0.95),
+                at(1.)
+            );
+        };
+        let report = |name: &str, times: Vec<f64>| report_in(name, "ms", times);
+        // Today: every draw parses the PDF, renders with a new cache, encodes a PNG (and GPUI decodes it again).
+        for (label, width, ratio) in [
+            ("1x (612 px wide, 1x screen)", 612., 1.),
+            ("2x (612 px wide, 2x screen)", 612., 2.),
+        ] {
+            let (mut total, mut decode) = (Vec::new(), Vec::new());
+            for &page in &sample {
+                let since = Instant::now();
+                let drawn = draw(bytes.clone(), page, width, ratio).expect("the page draws");
+                total.push(ms(since));
+                let since = Instant::now();
+                let _ = ::image::load_from_memory(&drawn.sheets[0].image.bytes).expect("a PNG");
+                decode.push(ms(since));
+            }
+            println!("today, {label}:");
+            report("draw (parse + render + PNG + text + links)", total);
+            report("PNG decode (GPUI does this on upload)", decode);
+        }
+        // Kept open: one parsed document, one render cache, raw pixels; text and links timed apart.
+        let cache = RenderCache::new();
+        for scale in [1f32, 2., 4.] {
+            let (mut render, mut text, mut bytes_per) = (Vec::new(), Vec::new(), Vec::new());
+            for &page in &sample {
+                let sheet = &pages[page - 1];
+                let since = Instant::now();
+                let pixmap = hayro::render(
+                    sheet,
+                    &cache,
+                    &InterpreterSettings::default(),
+                    &RenderSettings::default(),
+                    &PixmapSettings {
+                        x_scale: scale,
+                        y_scale: scale,
+                        bg_color: WHITE,
+                    },
+                );
+                render.push(ms(since));
+                bytes_per.push(pixmap.data_as_u8_slice().len() as f64 / 1e6);
+                let since = Instant::now();
+                let start = Affine::scale(f64::from(scale)) * sheet.initial_transform(true).to_kurbo();
+                let _ = text_of(sheet, start);
+                let _ = links_of(pages, sheet, start);
+                text.push(ms(since));
+            }
+            println!("kept open, {scale}x pixels per point:");
+            report("render to raw pixels", render);
+            report("glyph boxes + links", text);
+            report_in("per page (raw RGBA)", "MB", bytes_per);
+        }
+        // A page rendered again at the same scale, the second time (what the cache saves on a revisit).
+        let since = Instant::now();
+        for &page in sample.iter().take(10) {
+            let _ = hayro::render(
+                &pages[page - 1],
+                &cache,
+                &InterpreterSettings::default(),
+                &RenderSettings::default(),
+                &PixmapSettings {
+                    x_scale: 2.,
+                    y_scale: 2.,
+                    bg_color: WHITE,
+                },
+            );
+        }
+        println!("kept open, 10 pages again at 2x: {:.1} ms each", ms(since) / 10.);
     }
 
     #[test]

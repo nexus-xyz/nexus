@@ -1,0 +1,91 @@
+import { useEffect, useRef, useState } from 'react'
+import { Plus, SquareTerminal, X } from 'lucide-react'
+import { CLOSABLE, closeTab, openTool, useOpenTabs } from '@/models/pane'
+import { commands, type Tool } from '@/models/registry'
+import { focusAddress } from '@/models/web'
+import { useFollow } from '@/models/workbench/follow'
+import { cn } from '@/lib/cn'
+import { Icon, IconButton, Menu, MenuContent, MenuItem, MenuTrigger, Tabs, TabsList, TabsTrigger } from '@/ui'
+import { Dot } from './Dot'
+import { useCaption, useMarks, useTools } from './entries'
+
+/** The room a named tab takes, about: its padding, 7 px a letter and what it says beside its name. */
+const widthOf = ({ label, id }: Tool, says: boolean) => 22 + 7 * label.length + (says ? 16 : 0) + (CLOSABLE.has(id) ? 24 : 0)
+
+/** The tabs of the pane, with "+" for what is not open. `onPick`: the person chose a tab. */
+export function TabStrip({ session, tool, onPick }: { session: string; tool: string; onPick(): void }) {
+  const offered = useTools(session)
+  const opened = useOpenTabs(session)
+  const shown = [...offered.filter(({ id }) => !CLOSABLE.has(id)), ...(opened ?? []).flatMap((one) => offered.filter(({ id }) => id === one))]
+  const more = offered.filter((one) => CLOSABLE.has(one.id) && !opened?.includes(one.id))
+  const dots = useFollow((s) => s.dots[session])
+  const mark = useMarks(session)
+  const caption = useCaption(session)
+  const box = useRef<HTMLDivElement>(null)
+  const [room, setRoom] = useState(Infinity)
+  useEffect(() => {
+    const watch = new ResizeObserver(([entry]) => setRoom(entry!.contentRect.width))
+    watch.observe(box.current!)
+    return () => watch.disconnect()
+  }, [])
+  // Too narrow for the names: only the open one has its name. The others are icons, named for the pointer and the screen reader.
+  const says = (id: string) => Object.values(mark(id)).some(Boolean) || (id !== tool && !!dots?.[id])
+  const compact = shown.reduce((sum, one) => sum + widthOf(one, says(one.id)), 32) > room
+  useEffect(() => {
+    // A block: new Chrome's scrollIntoView answers a promise, which React would take for a cleanup and crash.
+    box.current?.querySelector('[role=tab][data-state=active]')?.scrollIntoView({ inline: 'nearest', block: 'nearest' })
+  }, [tool, compact])
+  const close = (id: string) => closeTab(session, id, shown.find((one) => one.id !== id)!.id)
+  const terminal = commands.get('terminal.new')
+  const newTerminal = terminal?.when?.() ? terminal : undefined
+
+  return (
+    <div ref={box} className="flex min-w-0 flex-1 items-center gap-0.5">
+      <Tabs
+        value={tool}
+        onValueChange={(next) => {
+          onPick()
+          openTool(session, next)
+        }}
+        className="scroll-x min-w-0"
+      >
+        <TabsList bar>
+          {shown.map(({ id, label, icon }, at) => {
+            const { count, busy, waiting } = mark(id)
+            return (
+              // The first tab, Changes, stays in reach while the strip is scrolled to the others.
+              <span key={id} className={cn('flex shrink-0 items-center', at === 0 && compact && 'sticky left-0 z-10 rounded-control bg-cover')}>
+                <TabsTrigger value={id} className={cn(compact ? 'px-2!' : 'px-2.5!', at === 0 && compact && 'rounded-control data-[state=active]:bg-selected')} aria-label={compact ? label : undefined} title={compact ? label : undefined} onKeyDown={(e) => e.key === 'Delete' && CLOSABLE.has(id) && close(id)}>
+                  {compact && <Icon icon={icon} />}
+                  {(!compact || id === tool) && label}
+                  {count !== undefined && <span className="text-xs text-muted-foreground">{count}</span>}
+                  {((id !== tool && dots?.[id]) || busy || waiting) && <Dot busy={busy} waiting={waiting} />}
+                </TabsTrigger>
+                {CLOSABLE.has(id) && !compact && <IconButton size="sm" icon={X} label={`Close ${label}`} tooltip={false} onClick={() => close(id)} />}
+              </span>
+            )
+          })}
+        </TabsList>
+      </Tabs>
+      {(more.length > 0 || newTerminal) && (
+        <Menu>
+          <MenuTrigger asChild>
+            <IconButton size="sm" icon={Plus} label="Add a tool or a terminal" />
+          </MenuTrigger>
+          <MenuContent>
+            {more.map(({ id, label, icon }) => (
+              <MenuItem key={id} icon={icon} detail={caption(id)} movesFocus={CLOSABLE.has(id)} onSelect={() => (onPick(), openTool(session, id), id === 'browser' && focusAddress())}>
+                {label}
+              </MenuItem>
+            ))}
+            {newTerminal && (
+              <MenuItem icon={SquareTerminal} detail={caption('terminal')} movesFocus onSelect={newTerminal.run}>
+                New terminal
+              </MenuItem>
+            )}
+          </MenuContent>
+        </Menu>
+      )}
+    </div>
+  )
+}

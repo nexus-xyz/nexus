@@ -33,7 +33,7 @@ pub fn halo_room(scroll: Stateful<Div>) -> Stateful<Div> {
 }
 
 /// The composer's fill: the board's Composer surface, white or
-/// #323236, at the window's transparency (`frost::Look::surface`): 94% on Frost, see-through on Glass, solid on Opaque.
+/// #1E1E20, at the window's transparency (`frost::Look::surface`): 94% on Frost, see-through on Glass, solid on Opaque.
 pub fn composer_fill(palette: Palette) -> Hsla {
     crate::frost::Look::now(&palette).surface
 }
@@ -54,11 +54,10 @@ pub fn composer_shadow(palette: Palette) -> Vec<BoxShadow> {
 /// The composer's ring: the board's hairline at rest; focused, or with files dragged over the window, a neutral ink a
 /// few steps stronger. No hue and no glow: the toolbar's pill and Stop's arc say what the session does.
 pub fn composer_ring(focused: bool, palette: Palette) -> Hsla {
-    let alpha = if focused { 0.2 } else { 0.06 };
     if palette.dark {
-        white().opacity(alpha)
+        white().opacity(if focused { 0.2 } else { 0.1 })
     } else {
-        black().opacity(alpha)
+        black().opacity(if focused { 0.2 } else { 0.06 })
     }
 }
 

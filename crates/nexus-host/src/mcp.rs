@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use nexus_client::{Client, Method, Result, Transport};
 use nexus_workbench::mcp_bridge::{app_socket_env, gemini_schema, relay_to_app, serve_lines};
-use nexus_workbench::mcp_servers::{ANTIGRAVITY_CLIENT, CLIENT_VAR, SERVE_ARG, TOKEN_VAR, URL_VAR};
+use nexus_workbench::mcp_servers::{ANTIGRAVITY_CLIENT, CLIENT_VAR, NEXUS_OFF_VAR, SERVE_ARG, TOKEN_VAR, URL_VAR};
 use serde_json::Value;
 
 use crate::files::Paths;
@@ -46,6 +46,10 @@ pub fn serve(args: &[String]) -> Option<i32> {
 /// The built-in `nexus` server on stdin and stdout, as the desktop app's `--mcp` serves it.
 fn builtin(redaction: Option<&Paths>) -> i32 {
     let (Ok(url), Ok(token)) = (std::env::var(URL_VAR), std::env::var(TOKEN_VAR)) else {
+        if std::env::var_os(NEXUS_OFF_VAR).is_some() {
+            builtin_without_nexus();
+            return 0;
+        }
         eprintln!("nexus-host {SERVE_ARG}: start it from a Nexus session ({URL_VAR} and {TOKEN_VAR}).");
         return 1;
     };
@@ -61,14 +65,27 @@ fn builtin(redaction: Option<&Paths>) -> i32 {
             ..crate::gateway::client_options(&url, api_key)
         })
     };
+    // A run of a session Gateway owns: a tool call's Gateway requests go through the host, which adds the turn token
+    // (`crate::mcp_bot_turn`).
+    let forward = crate::mcp_bot_turn::Forward::from_env();
+    let call = |api_key: Option<String>,
+                headers: Vec<(String, String)>,
+                method: nexus_client::Method,
+                path: &str,
+                body: Option<Value>| {
+        runtime.block_on(async {
+            if let Some(forward) = &forward {
+                let body = redacted(redaction, body).await?;
+                if let Some(sent) = forward.send(api_key.clone(), &headers, &method, path, body.as_ref()) {
+                    return sent;
+                }
+                return gateway(api_key, headers).call(method, path, body).await;
+            }
+            call_gateway(gateway(api_key, headers), redaction, method, path, body).await
+        })
+    };
     let plain = |api_key: Option<String>, method: nexus_client::Method, path: &str, body: Option<Value>| {
-        runtime.block_on(call_gateway(
-            gateway(api_key, Vec::new()),
-            redaction,
-            method,
-            path,
-            body,
-        ))
+        call(api_key, Vec::new(), method, path, body)
     };
     // Connector changes go as this session's own agent link, as from the desktop app's built-in server.
     let label = match std::env::current_dir()
@@ -89,13 +106,7 @@ fn builtin(redaction: Option<&Paths>) -> i32 {
     let session = nexus_client::mcp::SessionLink::new(Some(token.clone()), label).made_with(machine);
     let unfenced = |method: nexus_client::Method, path: &str, headers: Vec<(String, String)>, body: Option<Value>| {
         let with_headers = |api_key: Option<String>, method: nexus_client::Method, path: &str, body: Option<Value>| {
-            runtime.block_on(call_gateway(
-                gateway(api_key, headers.clone()),
-                redaction,
-                method,
-                path,
-                body,
-            ))
+            call(api_key, headers.clone(), method, path, body)
         };
         session.call(&plain, &with_headers, method, path, body)
     };
@@ -130,11 +141,37 @@ fn builtin(redaction: Option<&Paths>) -> i32 {
     serve_lines(
         std::io::stdin().lock(),
         &mut |line| println!("{line}"),
-        &|message| nexus_client::mcp::handle_with(&tools, &local, version, message, &send),
+        &|message| {
+            let handle = || nexus_client::mcp::handle_with(&tools, &local, version, message, &send);
+            match &forward {
+                Some(forward) => forward.around(message, &local, handle),
+                None => handle(),
+            }
+        },
         relay,
     );
     session.end(&plain);
     0
+}
+
+/// The built-in server of a run that started while Nexus could not be reached: the memory tools and the tools the
+/// host's socket relays. It has no key.
+fn builtin_without_nexus() {
+    let relay = app_socket_env().map(|(address, token)| move |message: &Value| relay_to_app(&address, &token, message));
+    let relay = relay.as_ref().map(|relay| relay as &dyn Fn(&Value) -> Value);
+    let memory = std::env::current_dir()
+        .ok()
+        .and_then(|cwd| nexus_agent_memory::tools::Session::from_mcp_env(&cwd, &|name| std::env::var(name).ok()));
+    let local = memory
+        .as_ref()
+        .map(nexus_workbench::memory::local_tools)
+        .unwrap_or_default();
+    serve_lines(
+        std::io::stdin().lock(),
+        &mut |line| println!("{line}"),
+        &|message| nexus_client::mcp::handle_without_nexus(&local, crate::VERSION, message),
+        relay,
+    );
 }
 
 async fn call_gateway(
@@ -144,11 +181,15 @@ async fn call_gateway(
     path: &str,
     body: Option<Value>,
 ) -> Result<Value> {
-    let body = match (redaction, body) {
+    let body = redacted(redaction, body).await?;
+    client.call(method, path, body).await
+}
+
+async fn redacted(redaction: Option<&Paths>, body: Option<Value>) -> Result<Option<Value>> {
+    Ok(match (redaction, body) {
         (Some(paths), Some(body)) => Some(redact(paths, body).await?),
         (_, body) => body,
-    };
-    client.call(method, path, body).await
+    })
 }
 
 // Only the redaction RPC's explicit refusal identifies a host failure. Transport and handshake errors can

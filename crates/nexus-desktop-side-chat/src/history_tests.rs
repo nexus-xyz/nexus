@@ -80,7 +80,7 @@ fn turns(chat: &SideChat) -> Vec<usize> {
 
 fn fill(chat: &mut SideChat, events: Vec<StoredEvent>, cx: &mut Context<SideChat>) {
     chat.events = events;
-    chat.blocks = super::own_blocks(&chat.events, 100);
+    chat.blocks = super::own_blocks(&chat.events, 100, chat.summary.agent);
     for (ix, block) in chat.blocks.iter().enumerate() {
         if let Block::Text(text) = block {
             chat.texts.insert(ix, cx.new(|cx| TextViewState::markdown(text, cx)));

@@ -147,6 +147,11 @@ function refreshStore(core: CoreClient, store: Store) {
     const rows = listedRows(store.forgotten, view.rows);
     if (!view.error) store.cache.save(rows);
     publish(store, { ...view, rows });
+  }, (error: unknown) => {
+    // A read that throws (an answer of the wrong shape) must free the store, or no later refresh would run.
+    if (controller.signal.aborted) return;
+    store.request = undefined;
+    publish(store, { ...store.view, availability: store.view.availability === "ready" ? "ready" : "error", error: cloudError(error), loading: false });
   });
 }
 
