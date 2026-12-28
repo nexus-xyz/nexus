@@ -13,7 +13,7 @@ function livePlan(value: unknown): LivePlan | null {
     interval: p.interval === 'year' ? 'year' : 'month',
     seats: num(p.seats) ?? 0,
     ends: str(p.cancelAt) || (p.cancelAtPeriodEnd === true ? str(p.currentPeriodEnd) : ''),
-    pending: pending && str(pending.plan) ? { plan: str(pending.plan), at: str(pending.at) } : null,
+    pending: pending && str(pending.plan) ? { plan: str(pending.plan), at: str(pending.at), interval: str(pending.interval), seats: num(pending.seats) ?? 0 } : null,
   }
 }
 function trialOf(value: unknown): Trial | null {
@@ -90,6 +90,7 @@ export default defineRest<'billing'>({
       allowance: allowanceOf(a.planAllowance),
       plan: str(obj(a.plan).plan) || str(a.plan),
       live: livePlan(a.plan),
+      ...(a.billingProvider === 'autumn' ? { cancels: 'personal' as const } : a.planCancelable === true && { cancels: 'company' as const }),
       pricing: { minPurchaseUsd: num(obj(a.pricing).minPurchaseUsd) ?? 10, maxLimitUsd: num(obj(a.pricing).maxLimitUsd) ?? MAX_LIMIT_USD, minFinalUsd: num(obj(a.pricing).minFinalChargeUsd) ?? 0.5, ...(num(obj(a.pricing).markupBps) !== undefined && { markupPercent: num(obj(a.pricing).markupBps)! / 100 }) },
       pastDue: due ? { period: str(due.period), blockedFrom: str(due.blockedFrom), invoiceUrl: str(due.invoiceUrl) } : null,
     }
@@ -129,6 +130,7 @@ export default defineRest<'billing'>({
     })),
   'billing.startPlan': async (body, rest) => ({ url: str(obj(await rest.post('/v1/billing/plan', body)).url) }),
   'billing.changePlan': async (body, rest) => change(await rest.post('/v1/billing/plan/change', body)),
+  'billing.keepPlan': async (_p, rest) => void (await rest.delete('/v1/billing/plan/change')),
   'billing.seats': async (_p, rest) => {
     const a = obj(await rest.get('/v1/orgs/seats'))
     const limit = num(a.limit) ?? null

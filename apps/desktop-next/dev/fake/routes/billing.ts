@@ -4,6 +4,7 @@ import type { World } from '../world'
 
 const make = () => ({
   mode: 'test',
+  planCancelable: true as boolean,
   plan: { plan: 'teams_pro_v4', status: 'active', interval: 'month', seats: 3, cancelAtPeriodEnd: false, pendingChange: null as object | null } as { plan: string; status: string; interval: string; seats: number; cancelAtPeriodEnd: boolean; pendingChange: object | null } | null,
   pricing: { markupBps: 500, thresholdUsd: '50.00', minPurchaseUsd: '10.00', defaultLimitUsd: '200.00', maxLimitUsd: '100000' },
   credits: { purchasedUsd: '50.000000', remainingUsd: '18.400000' },
@@ -57,12 +58,26 @@ export default {
     return { url: 'https://checkout.stripe.example/c/1' }
   },
   'POST /v1/billing/plan/change': ({ world, body }) => {
+    const free = body as { plan: string; seats?: number; dryRun?: boolean }
+    if (free.plan === 'free') {
+      // A personal plan refuses `seats`, so none are sent.
+      if (free.seats !== undefined || typeof free.dryRun !== 'boolean') throw new Refused(400, 'invalid_request', 'dryRun is required, and Free has no seats.')
+      const at = '2027-01-01T00:00:00Z'
+      if (!free.dryRun) Object.assign(part(world, 'billing', make).plan!, { cancelAtPeriodEnd: true, currentPeriodEnd: at })
+      return { when: 'period_end', at }
+    }
     const b = ask(body)
     if (typeof b.dryRun !== 'boolean') throw new Refused(400, 'invalid_request', 'dryRun is required.')
     const billing = part(world, 'billing', make)
     const up = b.plan === 'teams_max_v4'
-    if (!b.dryRun) Object.assign(billing.plan!, up ? { plan: b.plan, interval: b.interval } : { pendingChange: { plan: b.plan, seats: b.seats, at: '2027-01-01T00:00:00Z' } })
+    if (!b.dryRun) Object.assign(billing.plan!, up ? { plan: b.plan, interval: b.interval } : { pendingChange: { plan: b.plan, interval: b.interval, seats: b.seats, at: '2027-01-01T00:00:00Z' } })
     return up ? { when: 'now', amountDueUsd: '412.50' } : { when: 'period_end', at: '2027-01-01T00:00:00Z' }
+  },
+  'DELETE /v1/billing/plan/change': ({ world }) => {
+    const plan = part(world, 'billing', make).plan
+    if (!plan || (!plan.cancelAtPeriodEnd && !plan.pendingChange)) throw new Refused(409, 'no_pending_change', 'No change is scheduled.')
+    Object.assign(plan, { cancelAtPeriodEnd: false, pendingChange: null })
+    return { plan }
   },
   'POST /v1/billing/seats': ({ world, body }) => {
     const { seats: n, dryRun } = body as { seats: number; dryRun: boolean }
