@@ -44,12 +44,6 @@ export async function startWithoutProject(draft: string, text: string, model: st
   }
 }
 
-/** The same start goes on from another box. */
-export function moveMade(from: string, to: string) {
-  const session = made.getState()[from]
-  if (session) made.putAll({ [from]: undefined, [to]: session })
-}
-
 interface Started {
   session: string
   attachments: string[]
@@ -57,7 +51,7 @@ interface Started {
   sent(): void
 }
 /** Answers the session, or undefined when somebody else is signed in now. Throws why not. */
-export async function startChat(draft: string, text: string, model: string | undefined, more: ReturnType<typeof sentWith>): Promise<Started | undefined> {
+async function startChat(draft: string, text: string, model: string | undefined, more: ReturnType<typeof sentWith>): Promise<Started | undefined> {
   const same = samePerson()
   let session = made.getState()[draft]
   if (session) {
