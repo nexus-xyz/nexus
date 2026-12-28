@@ -4,6 +4,7 @@ import type { Watch, WatchItem } from '@shared/nexus-kit/protocol/client'
 import { replaceEqualDeep } from '@tanstack/react-query'
 import { core, type CoreServerName } from '@/services/core'
 import { kept } from '../kept'
+import { useCopy } from '../copies'
 import { joinProjects } from './join'
 import { call, platform } from '@/services/platform'
 import { goesWithout } from '../account'
@@ -117,7 +118,7 @@ function readLinks(projects: Lists['projects']) {
     if (request !== generation || useLists.getState().projects !== projects) return
     const links = shared.map(({ id, repos }) => ({ id, repos: repos.map(({ name }) => ({ name })) }))
     savedLinks.put('cloud', links)
-    useLists.setState({ joined: joinProjects(projects, links) })
+    useLists.setState({ joined: joinProjects(projects, links, useCopy.getState()) })
   }, () => {})
 }
 
@@ -149,7 +150,7 @@ function publish() {
     unsure: !!sources.get('local')?.unsure,
     sessions: sameItems(was.sessions.values(), sessions.values()) ? was.sessions : sessions,
     projects: list,
-    joined: changed ? joinProjects(list, cloudIsOff() ? [] : savedLinks.getState().cloud ?? []) : was.joined,
+    joined: changed ? joinProjects(list, cloudIsOff() ? [] : savedLinks.getState().cloud ?? [], useCopy.getState()) : was.joined,
     loaded: was.loaded.local === loaded.local && was.loaded.cloud === loaded.cloud && was.loaded.nexus === loaded.nexus ? was.loaded : loaded,
     projectsIn: was.projectsIn.local === projectsIn.local && was.projectsIn.cloud === projectsIn.cloud && was.projectsIn.nexus === projectsIn.nexus ? was.projectsIn : projectsIn,
   })
@@ -262,6 +263,7 @@ useCloudOff.subscribe(() => {
   publish()
 })
 useStarts.subscribe(publish)
+useCopy.subscribe((choices) => useLists.setState(({ projects }) => ({ joined: joinProjects(projects, cloudIsOff() ? [] : savedLinks.getState().cloud ?? [], choices) })))
 
 /** Puts a row that a call answered in the list, before the watch brings it. */
 export function takeRow(server: CoreServerName, row: SessionRow) {

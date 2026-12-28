@@ -278,3 +278,5 @@ Over a limit? `DRAWS=1 npx tsx dev/draws.ts` lists what drew. Raise a limit only
 ### Project folders in the session list
 
 On desktop, `models/sessions/join.ts` groups folders with a visible cloud project by an explicit link or an unambiguous GitHub remote. The sidebar and settings use that view. Session operations keep the original project and server. Removing a project leaves the folder and its sessions intact.
+
+The project picker shows one row per joined project. The place menu remembers Local or Cloud per project on this computer. The first local start asks which matching folder to use. Project settings can change or forget the choice without touching files.

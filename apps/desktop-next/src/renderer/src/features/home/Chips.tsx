@@ -1,5 +1,5 @@
 import { OWN } from '@/models/ownAgents'
-import { type ReactNode, useEffect, useState } from 'react'
+import { Suspense, type ReactNode, useEffect, useState } from 'react'
 import { Cloud, Download, Folder, FolderMinus, FolderPlus, FolderX, GitBranch, GitPullRequest, Laptop, LayoutList, Settings } from 'lucide-react'
 import type { Place, Project } from '@shared/nexus-kit/protocol/types'
 import type { LinkedRepo } from '@shared/rest/projects'
@@ -13,17 +13,19 @@ import { writeDraft, readDraft } from '@/models/drafts'
 import { navigate } from '@/models/navigation'
 import { openOverlay } from '@/models/overlay'
 import { keepPayer } from '@/models/payer'
-import { idle } from '@/models/registry'
+import { idle, part } from '@/models/registry'
 import { useFreeRepos } from '@/models/repositories'
 import { useArrangement } from '@/models/sessions/arrangement'
 import type { CoreServerName } from '@/services/core'
 import { platform } from '@/services/platform'
 import { AgentMark, Button, Icon, IconButton, Menu, MenuCheckItem, MenuContent, MenuItem, MenuSeparator, MenuTrigger, ProjectIcon, Skeleton } from '@/ui'
-import { ReviewDialog } from './Review'
+
 import { reviewNumber } from './reviewLink'
 import { SearchMenu } from './SearchMenu'
 import type { Intent } from './start'
 import type { Pay, Start } from './startWith'
+
+const ReviewDialog = part(() => import('./Review').then((m) => m.ReviewDialog))
 
 interface Props {
   start: Start | undefined
@@ -117,7 +119,7 @@ const PLACES: Record<string, string> = {
  * its own. One word says it: Local, Worktree or Cloud. `onCloud`: there is no account, or the cloud does not take this
  * organization yet, so the cloud is there to pick and says why.
  */
-export function PlaceChip({ start, onChoose, onCloud, review }: Props & { onCloud?(): void; review?: string }) {
+export function PlaceChip({ start, onChoose, onCloud, review, joined }: Props & { joined?: string; onCloud?(): void; review?: string }) {
   const [asking, setAsking] = useState(false)
   const notYet = useCloudNotYet()
   const notAllowed = useNotAllowed()
@@ -125,16 +127,17 @@ export function PlaceChip({ start, onChoose, onCloud, review }: Props & { onClou
   const { where, worktree, base } = start.start
   const { where: all, worktree: copies, base: bases } = start.choices
   const places = notYet ? all.filter(({ value }) => value.kind !== 'cloud') : all
-  const local = where.value.kind === 'local'
+  const local = joined ? joined === 'local' : where.value.kind === 'local'
+  const shown = joined ? [{ value: { kind: 'local' }, name: LOCAL }, { value: { kind: 'cloud' }, name: 'Cloud' }] as typeof places : places
   // A cloud session has a machine of its own: there is nothing to keep apart from.
   const own = where.value.kind === 'cloud' && !where.value.machine
   const apart = !own && copies.length > 0 && !!worktree.value
-  const name = nameOf(places.find(({ value }) => same(value, where.value)))
+  const name = joined ? local ? LOCAL : 'Cloud' : nameOf(places.find(({ value }) => same(value, where.value)))
   return (
     <>
       <Picker wide chip={<Chip spare={!review} icon={review ? GitPullRequest : local ? Laptop : Cloud}>{review ? `Review ${reviewNumber(review)}` : apart && local ? (name === LOCAL ? 'Worktree' : `${name}, worktree`) : name}</Chip>}>
-        {places.map(({ value, name }) => (
-          <MenuCheckItem key={`${value.kind}:${value.machine ?? ''}`} checked={same(value, where.value)} mark={<Icon icon={value.kind === 'local' ? Laptop : Cloud} />} detail={value.kind === 'cloud' && value.machine ? 'Same machine, in a separate worktree' : PLACES[value.kind]} onSelect={() => onChoose({ where: value })}>
+        {shown.map(({ value, name }) => (
+          <MenuCheckItem key={`${value.kind}:${value.machine ?? ''}`} checked={joined ? joined === value.kind : same(value, where.value)} mark={<Icon icon={value.kind === 'local' ? Laptop : Cloud} />} detail={value.kind === 'cloud' && value.machine ? 'Same machine, in a separate worktree' : PLACES[value.kind]} onSelect={() => onChoose({ where: value })}>
             {nameOf({ value, name })}
           </MenuCheckItem>
         ))}
@@ -161,13 +164,13 @@ export function PlaceChip({ start, onChoose, onCloud, review }: Props & { onClou
         )}
       </Picker>
       {asking && (
-        <ReviewDialog
+        <Suspense><ReviewDialog
           onClose={() => setAsking(false)}
           onPick={(url) => {
             onChoose({ review: url, worktree: true, base: undefined })
             if (!readDraft('home').trim()) writeDraft('home', 'Review this pull request')
           }}
-        />
+        /></Suspense>
       )}
       {!review && apart && bases.length > 0 && (
         <SearchMenu

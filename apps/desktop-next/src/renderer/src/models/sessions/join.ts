@@ -6,7 +6,7 @@ export type ListedProject = Project & { server: CoreServerName }
 type Shared = { id: string; repos: readonly { name: string }[] }
 
 /** Only visible projects participate. An explicit link never falls back to another project with the same repository. */
-export function joinProjects(projects: readonly ListedProject[], shared: readonly Shared[]) {
+export function joinProjects(projects: readonly ListedProject[], shared: readonly Shared[], choices: Readonly<Record<string, string | undefined>> = {}) {
   const cloud = new Map(projects.filter((p) => p.server === 'cloud').map((p) => [p.id, p]))
   const owners = new Map<string, Set<string>>()
   for (const { id, repos } of shared) {
@@ -16,15 +16,19 @@ export function joinProjects(projects: readonly ListedProject[], shared: readonl
       owners.set(key, ids.add(id))
     }
   }
+  const candidates = new Map<string, ListedProject[]>()
   const aliases = new Map<string, string>()
   for (const folder of projects) {
     if (folder.server !== 'local' || folder.archived) continue
     const matches = new Set(folder.repositories?.flatMap((key) => [...(owners.get(key.toLowerCase()) ?? [])]))
-    const id = folder.cloud || (matches.size === 1 ? [...matches][0] : undefined)
+    const possible = [...(folder.cloud ? [folder.cloud] : matches)].filter((id) => cloud.has(id) && (!folder.org || folder.org === cloud.get(id)?.org))
+    const chosen = possible.find((id) => choices[id] === folder.id)
+    for (const id of chosen ? [chosen] : possible) candidates.set(id, [...(candidates.get(id) ?? []), folder])
+    const id = chosen || folder.cloud || (matches.size === 1 ? [...matches][0] : undefined)
     const project = id && cloud.get(id)
     if (project && (!folder.org || folder.org === project.org)) aliases.set(folder.id, project.id)
   }
-  return { aliases, visible: aliases.size ? projects.filter(({ id }) => !aliases.has(id)) : projects }
+  return { candidates, aliases, visible: aliases.size ? projects.filter(({ id }) => !aliases.has(id)) : projects }
 }
 
 /** Keep the original arrangement on disk. A project's own drag order takes precedence over its folders' orders. */

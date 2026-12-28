@@ -48,7 +48,7 @@ export function Palette({ close, query: start = '' }: { close(): void; query?: s
   const entries = menuEntries.use()
   const sections = settingsSections.use()
   const sessions = useLists((s) => s.sessions)
-  const projects = useLists((s) => s.projects)
+  const { visible: projects, aliases } = useLists((s) => s.joined)
   const route = useNavigation((s) => s.route)
   const current = sessionOf(route) || undefined
 
@@ -132,6 +132,7 @@ export function Palette({ close, query: start = '' }: { close(): void; query?: s
     const actions = [...doable].map(([head, items]): Group => ({ head, items }))
     if (scope === 'actions') return [mine, saved, ...actions]
     const names = new Map(projects.map(({ id, name }) => [id, name]))
+    for (const [folder, project] of aliases) names.set(folder, names.get(project)!)
     // Put away ones show only when the person looks for them.
     const recent: Group = {
       head: 'Sessions',
@@ -145,7 +146,7 @@ export function Palette({ close, query: start = '' }: { close(): void; query?: s
     // New session is among the pages already.
     const others = actions.map(({ head, items }) => ({ head, items: items.filter(({ id }) => id !== 'session.new') }))
     return [recent, mine, { ...saved, typed: true }, pages, ...others, settings, inProject, accounts]
-  }, [all, runs, entries, sections, access, sessions, projects, current, scope, words, orgs, here, signedIn])
+  }, [all, runs, entries, sections, access, sessions, projects, aliases, current, scope, words, orgs, here, signedIn])
 
   const { data: messages } = said
   const groups = useMemo(() => {
