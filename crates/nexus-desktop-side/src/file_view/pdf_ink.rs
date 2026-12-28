@@ -688,7 +688,7 @@ pub(super) fn draw_bitmap(
     let mut pixmap = Pixmap::new(wide, high);
     context.render(&mut pixmap, &mut Resources::default());
     let (red, green, blue) = ((colour >> 16) as u8, (colour >> 8) as u8, colour as u8);
-    let mut pixels = pixmap.data_as_u8_slice().to_vec();
+    let mut pixels = pixmap.take_rgba8(hayro::vello_cpu::peniko::ImageAlphaType::AlphaPremultiplied);
     for pixel in pixels.as_chunks_mut::<4>().0 {
         *pixel = [blue, green, red, pixel[3]];
     }

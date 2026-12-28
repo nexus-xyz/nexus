@@ -21,7 +21,7 @@ export interface Budget {
 
 const day = (at: string | Date) => new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric', timeZone: 'UTC' }).format(new Date(at))
 /** "$50", and "$12.50". */
-const limitText = (usd: number) => (Math.round(usd * 100) % 100 === 0 ? `$${Math.round(usd)}` : dollarsOf(usd))
+const limitText = (usd: number) => (Number.isInteger(usd) ? `$${usd}` : dollarsOf(usd))
 
 /** Undefined while a part of it is still read: it never says a number it does not have. */
 export function budgetOf(spend: Spend | undefined, own: PersonBudget | undefined, now = new Date()): Budget | undefined {

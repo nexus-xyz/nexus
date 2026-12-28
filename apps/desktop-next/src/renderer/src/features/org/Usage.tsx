@@ -7,7 +7,7 @@ import { replaceRoute, useNavigation } from '@/models/navigation'
 import { call } from '@/services/platform'
 import { Button, Input, SearchField, Select, Switch } from '@/ui'
 import type { Budgets, Report, Spend } from '@shared/rest/usage'
-import { count, isUsd, resetDay, tokens, usd } from './format'
+import { count, estimateOf, isUsd, resetDay, tokens, usd } from './format'
 import { movers } from './movers'
 import { TeamBudgets } from './TeamBudgets'
 import { ProductBudgets } from './ProductBudgets'
@@ -125,8 +125,8 @@ function pace(s: Spend) {
   if (now < start.getTime() || now >= end) return ''
   const projected = (s.spentUsd / Math.max(1, (now - start.getTime()) / 86_400_000)) * Math.round((end - start.getTime()) / 86_400_000)
   const by = resetDay(new Date(end - 86_400_000).toISOString())
-  if (projected > s.budgetUsd) return `On pace for ${usd(projected)} by ${by}, over the ${usd(s.budgetUsd)} budget. Calls stop when it runs out.`
-  return `On pace for ${usd(projected)} by ${by}, ${projected * 5 > s.budgetUsd * 4 ? 'close to' : 'well within'} the ${usd(s.budgetUsd)} budget.`
+  if (projected > s.budgetUsd) return `On pace for ${estimateOf(projected)} by ${by}, over the ${usd(s.budgetUsd)} budget. Calls stop when it runs out.`
+  return `On pace for ${estimateOf(projected)} by ${by}, ${projected * 5 > s.budgetUsd * 4 ? 'close to' : 'well within'} the ${usd(s.budgetUsd)} budget.`
 }
 
 /** A member is told what is left for them: the tightest of the caps on them, the figure the next refusal gives. */
@@ -241,8 +241,8 @@ function Groups({ report, what, open }: { report: Report; what: string; open?(ke
             const go = open?.(g.key)
             const name = g.direct ? `${g.label} itself` : g.label
             return go && !g.direct ? (
-              <Button size="sm" variant="ghost" className="-ml-2.5" aria-label={`${what === 'Team' && g.key !== 'unassigned' ? 'People' : 'Calls'} of ${g.label}`} onClick={go}>
-                {name}
+              <Button size="sm" variant="ghost" className="-ml-2.5 max-w-[calc(100%+0.625rem)] min-w-0" title={name} aria-label={`${what === 'Team' && g.key !== 'unassigned' ? 'People' : 'Calls'} of ${g.label}`} onClick={go}>
+                <span className="fade-end min-w-0">{name}</span>
               </Button>
             ) : (
               name

@@ -2,22 +2,15 @@ import { useState } from 'react'
 import type { RemoteController, RemoteLink, RemoteView } from '@shared/contract'
 import { Row, Section, Status } from '@/features/settings'
 import { signIn } from '@/models/account'
+import { setPrefs, useDesktop } from '@/models/desktop'
+import { platform } from '@/services/platform'
 import { Button, Spinner, Switch } from '@/ui'
 import { answerDevice, requestApproval, sameNetwork, turnOff, turnOn } from './act'
-import { nameOf } from './questions'
+import { ago, nameOf } from './questions'
 import { useRemote } from './state'
 
 // Settings › This computer › Remote control: the GPUI app's Settings › Devices, "Phone control"
 // (crates/nexus-desktop-pages/src/devices/view.rs). The window reads the state on its own (./state.ts).
-
-/** "just now", "2 min ago", "3 h ago": as the engine says it (session_sync/control.rs `ago`). */
-export function ago(at: number, now = Date.now()): string {
-  const minutes = Math.floor(Math.max(0, now - at) / 60_000)
-  if (minutes < 1) return 'just now'
-  if (minutes < 60) return `${minutes} min ago`
-  if (minutes < 1440) return `${Math.floor(minutes / 60)} h ago`
-  return minutes < 2880 ? '1 day ago' : `${Math.floor(minutes / 1440)} days ago`
-}
 
 const REASONS: Record<string, string> = {
   signed_out: 'signed out of Nexus',
@@ -125,6 +118,7 @@ function Switches({ view }: { view: RemoteView }) {
           <Status tone={link.tone}>{link.text}</Status>
         </Row>
       )}
+      {on && <KeepAwake />}
       {on && (
         <Row anchor="same-network" label="Faster on the same network" hint="Phones on this computer's network connect to it directly. When that fails, they use the encrypted relay.">
           <Switch label="Faster on the same network" checked={!!control?.sameNetwork} disabled={!!busy} onCheckedChange={(next) => void act('network', () => sameNetwork(next))()} />
@@ -132,6 +126,17 @@ function Switches({ view }: { view: RemoteView }) {
       )}
       {said}
     </Section>
+  )
+}
+
+/** The installed app's main keeps the computer awake (src/main/awake.ts): a browser has no say in it. */
+function KeepAwake() {
+  const prefs = useDesktop((s) => s.state?.prefs)
+  if (!platform().has.desktop || !prefs) return null
+  return (
+    <Row anchor="remote-awake" label="Keep this computer awake while Remote control is on" hint="So your phone always reaches it. On a laptop, only while it's plugged in. While Remote control is on, a running turn keeps it awake either way.">
+      <Switch label="Keep this computer awake while Remote control is on" checked={prefs.keepAwakeRemote} onCheckedChange={(keepAwakeRemote) => void setPrefs({ keepAwakeRemote })} />
+    </Row>
   )
 }
 

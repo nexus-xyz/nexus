@@ -234,9 +234,11 @@ TestFlight ("TestFlight" below).
   - Settings › Notifications shows Phone push, with two switches: "Push when a session needs you" and "Push when a
     session finishes" (`PUT /v1/notifications/phone-push`). The section is hidden when Gateway cannot push to this
     platform. When the system blocks notifications, a row opens the system's Settings (`src/use-phone-push.ts`).
+  - A third switch, "Push when a bot needs you", shows only when Gateway's answer has `bots`.
   - A tap on a push opens the session it names. A computer's session (`computerId`, `sessionId`) opens on its
     session screen, with its requests above the composer. A cloud session's "A session needs you" opens it with its
     requests in a sheet. A push that names only its inbox item opens that item's session (`src/push.ts`).
+    A bot push (`source: "bot"`, `botId`) opens the bot's page.
   - Push needs a native build: `expo-notifications` is a native module. iOS needs the App ID's Push Notifications
     capability and an APNs key on Gateway. Android needs the Firebase project's `google-services.json`, named by
     `NEXUS_MOBILE_GOOGLE_SERVICES_FILE` at build time (`app.config.ts`), and its FCM credentials on Gateway. Without

@@ -51,6 +51,15 @@ describe("where a tap on a push lands", () => {
     expect(onScreen(target, "/session/0ther", { id: "0ther", source: "synced" })).toBe(false);
   });
 
+  it("opens the bot a bot push names", () => {
+    const data = pushData({ aps: { alert: "x" }, kind: "bots.spend_cap_reached", source: "bot", botId: "bot_1", seq: 4, runId: "brun_2" });
+    const target: Screen = { pathname: "/bot-overview/[id]", params: { id: "bot_1" } };
+    expect(pushLanding(data)).toEqual({ kind: "screen", target });
+    expect(onScreen(target, "/bot-overview/bot_1", { id: "bot_1" })).toBe(true);
+    // A bot push that names no bot opens the Inbox.
+    expect(pushLanding({ kind: "bots.loop_stopped", source: "bot" })).toEqual({ kind: "inbox" });
+  });
+
   it("reads the inbox item when the push names only it, and opens the Inbox when it names nothing", () => {
     expect(pushLanding({ kind: "sessions.needs_you", eventId: "ntf_1", path: "/app" })).toEqual({ kind: "item", eventId: "ntf_1", pushKind: "sessions.needs_you" });
     expect(pushLanding({ path: "/app/usage" })).toEqual({ kind: "inbox" });

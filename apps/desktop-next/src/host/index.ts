@@ -93,6 +93,7 @@ async function start({ appVersion, hostBinary, packaged, replaces }: Extract<Mai
   const remote = new Remote(auth, local, place ? (gateway) => askOldSecret(`${gateway}#e2e-device`) : undefined, place ? (gateway) => oldSignedInAt(gateway) : undefined)
   local.signedIn = remote.signedIn
   auth.beforeSignOut = remote.beforeSignOut
+  remote.watchOn((on) => toMain({ kind: 'remote-on', on }))
   const context: HostContext = { auth, local, plans, remote, code: codeOf(local, broadcast), cloudOff: () => cloud.off, cloudLooked: (looks) => cloud.looked(looks), sessionOpened: (session) => carry.opened(session), authState: () => (restoring ? { status: 'checking' } : auth.state()) }
 
   /** Ends the windows' core connections, by server. */
