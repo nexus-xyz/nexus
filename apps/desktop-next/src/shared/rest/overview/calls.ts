@@ -4,7 +4,17 @@ import { list, num, obj, query, str } from '../read'
 export default defineRest<'overview'>({
   'overview.runs': async (_p, rest) => {
     const answer = obj(await rest.get('/v1/agents/sessions'))
-    const runs = list(answer.sessions).map((s) => ({ id: str(s.id), agent: str(s.agent), model: str(s.model), person: str(s.person) || 'Someone', status: str(s.status) || 'interrupted', startedAt: str(s.startedAt), tookMs: num(s.durationMs) ?? null, access: s.via === 'subscription' ? 'subscription' : str(s.access) }))
+    const runs = list(answer.sessions).map((s) => {
+      const spend = obj(s.spend)
+      const usage = obj(s.usage)
+      const priced = (num(usage.calls) ?? 0) > (num(usage.unpricedCalls) ?? 0)
+      return {
+        gateway: s.via === 'nexus',
+        billed: s.via === 'nexus' ? num(spend.usdDecimal) ?? num(spend.usd) : undefined,
+        estimate: s.via === 'subscription' && priced ? num(usage.estimatedCostUsdDecimal) ?? num(usage.estimatedCostUsd) : undefined,
+        id: str(s.id), agent: str(s.agent), model: str(s.model), person: str(s.person) || 'Someone', status: str(s.status) || 'interrupted', startedAt: str(s.startedAt), tookMs: num(s.durationMs) ?? null, access: s.via === 'subscription' ? 'subscription' : str(s.access),
+      }
+    })
     return { runs, running: num(answer.running) ?? runs.filter((one) => one.status === 'running').length }
   },
   'overview.today': async ({ today, yesterday }, rest) => {

@@ -14,6 +14,7 @@ export interface Route {
   calls: number
   people: number
   blocked: number
+  micros: number
 }
 export interface Routes {
   /** The calls of the last hour, or the latest ones when it had none. */
@@ -34,9 +35,10 @@ export function routesOf(calls: readonly Call[], runs: readonly AgentRun[], now:
     const from = agent && agentName(agent) !== 'The agent' ? agentName(agent) : (FROM[one.product] ?? (one.product || 'Other'))
     const model = one.model ? modelName(one.model) : '–'
     const key = `${from} ${model}`
-    const row = rows.get(key) ?? { key, from, model, calls: 0, people: 0, blocked: 0, who: new Set<string>() }
+    const row = rows.get(key) ?? { key, from, model, calls: 0, people: 0, blocked: 0, micros: 0, who: new Set<string>() }
     rows.set(key, row)
     row.calls++
+    row.micros += Math.round((Number(one.costUsd) || 0) * 1_000_000)
     if (one.status === 'refused') row.blocked++
     if (one.userId) row.who.add(one.userId)
   }
@@ -44,7 +46,7 @@ export function routesOf(calls: readonly Call[], runs: readonly AgentRun[], now:
   if (all.length <= MOST) return { lastHour: recent.length > 0, rows: all }
   const rest = all.slice(MOST - 1)
   const sum = (of: (one: Route) => number) => rest.reduce((total, one) => total + of(one), 0)
-  return { lastHour: recent.length > 0, rows: [...all.slice(0, MOST - 1), { key: 'others', from: `${rest.length} others`, model: '', calls: sum((one) => one.calls), people: 0, blocked: sum((one) => one.blocked) }] }
+  return { lastHour: recent.length > 0, rows: [...all.slice(0, MOST - 1), { key: 'others', from: `${rest.length} others`, model: '', calls: sum((one) => one.calls), people: 0, blocked: sum((one) => one.blocked), micros: sum((one) => one.micros) }] }
 }
 
 export function versusYesterday(today: number, yesterday: number): string {
@@ -73,3 +75,20 @@ export function took(run: AgentRun, now: number): string {
 
 /** Those that work now first, then the newest. */
 export const newest = (runs: readonly AgentRun[], most = 5) => [...runs].sort((a, b) => Number(b.status === 'running') - Number(a.status === 'running') || b.startedAt.localeCompare(a.startedAt)).slice(0, most)
+
+/** Pages are newest first. A quiet hour still shows the newest page. */
+export async function hourCalls(read: (cursor?: string) => Promise<{ calls: Call[]; nextCursor: string }>, at: number, signal: AbortSignal) {
+  const calls: Call[] = []
+  const seen = new Set<string>()
+  let cursor: string | undefined
+  do {
+    signal.throwIfAborted()
+    const page = await read(cursor)
+    calls.push(...page.calls)
+    cursor = page.nextCursor
+    if (!cursor || !page.calls.length || page.calls.some((one) => Date.parse(one.at) < at - HOUR)) break
+    if (seen.has(cursor)) throw new Error('Could not load all calls.')
+    seen.add(cursor)
+  } while (cursor)
+  return { calls, at }
+}

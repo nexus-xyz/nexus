@@ -611,11 +611,19 @@ export default {
       await page.getByRole('group', { name: 'Failed today' }).getByText(/3 blocked/).waitFor()
     },
   },
+  'overview-phone': {
+    path: '/settings?section=overview',
+    size: [390, 844],
+    run: async (page) => {
+      await page.getByText('nexus auth login').waitFor()
+      await page.getByText('~$1.20 on plan').scrollIntoViewIfNeeded()
+    },
+  },
   'overview-setup': {
     world: 'setup-left',
     path: '/settings?section=overview',
     run: async (page) => {
-      await page.getByRole('region', { name: 'Finish setup' }).getByText('1 of 3 done').waitFor()
+      await page.getByRole('region', { name: 'Finish setup' }).getByText('1 of 3 organization steps done').waitFor()
       await page.getByRole('group', { name: 'Failed today' }).getByText(/3 blocked/).waitFor()
       await page.getByRole('table', { name: 'Newest agent sessions' }).getByText('Kim Park').waitFor()
     },

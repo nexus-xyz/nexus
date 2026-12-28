@@ -23,7 +23,6 @@ const ON_WEBSITE: Record<string, readonly OnWebsite[]> = {
   notifications: [{ label: 'Push notifications in this browser', path: '/settings/preferences#web-push' }],
   connections: [{ label: 'Connector requests and what your agents may write', path: '/settings/connectors' }],
   skills: [{ label: 'Publish a skill', path: '/skills?publish=skill' }],
-  overview: [{ label: 'Live routes, session costs and setup commands', path: '/overview' }],
   general: [{ label: 'Public page, synced sessions and what members may change', path: '/settings/general' }],
   members: [{ label: 'People who have not joined, and who manages billing', path: '/settings/members', visible: can('members.manage') }],
   'model-policy': [{ label: 'Bots, meetings and mobile navigation', path: '/settings/model-policy' }],
