@@ -1,5 +1,6 @@
 export interface Job {
-  kind: 'baseline' | 'micro' | 'transport' | 'open' | 'render' | 'compute' | 'parallel' | 'text' | 'quick' | 'viewer' | 'book'
+  kind: 'baseline' | 'micro' | 'transport' | 'open' | 'render' | 'compute' | 'parallel' | 'text' | 'quick' | 'viewer' | 'book' | 'vector'
+  canvasControl?: boolean
   timeout?: number
   path: string
   label?: string

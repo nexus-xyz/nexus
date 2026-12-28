@@ -1,5 +1,7 @@
 import type { Job } from './job'
 // Each renderer runs one job. The main process supplies the PDF and collects metrics.
+import { vectorPage } from './vector'
+import { CHANNEL_THRESHOLD, difference } from './vectorData'
 import * as pdfjs from 'pdfjs-dist'
 import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist'
 import { pageText, type PageText } from '../../src/renderer/src/features/pdf/read/glyphs'
@@ -86,9 +88,138 @@ async function readText(pdf: PDFDocumentProxy, n: number) {
   return { page, text, index, content: t1 - t0, glyphs: t2 - t1, index_ms: t3 - t2 }
 }
 
+const VECTOR_PAGES = 40
+const SETTLE_MS = 1000
+
+async function reference(page: PDFPageProxy, scale: number) {
+  const viewport = page.getViewport({ scale: scale * devicePixelRatio })
+  const canvas = document.createElement('canvas')
+  canvas.width = Math.floor(viewport.width)
+  canvas.height = Math.floor(viewport.height)
+  canvas.style.width = canvas.width / devicePixelRatio + 'px'
+  canvas.style.height = canvas.height / devicePixelRatio + 'px'
+  canvas.style.display = 'block'
+  await page.render({ canvas, viewport }).promise
+  return canvas
+}
+
+// Readbacks allocate full-page buffers. Run them only after the final memory sample.
+async function comparePage(page: PDFPageProxy, scale: number) {
+  const { root, skipped, text } = await vectorPage(page, scale)
+  document.body.replaceChildren(root)
+  document.body.style.background = 'white'
+  document.documentElement.style.overflow = 'hidden'
+  await document.fonts.ready
+  await frame()
+  await frame()
+  const height = Math.ceil(page.getViewport({ scale }).height)
+  const response = await fetch('page.png?height=' + height)
+  if (!response.ok) throw new Error(await response.text())
+  const bitmap = await createImageBitmap(await response.blob())
+  try {
+    const canvas = await reference(page, scale)
+    const { width, height } = canvas
+    if (bitmap.width < width || bitmap.width - width > 1 || bitmap.height < height || bitmap.height - height > Math.ceil(devicePixelRatio)) {
+      throw new Error('Screenshot and PDF scales differ')
+    }
+    const ctx = canvas.getContext('2d')!
+    const expected = ctx.getImageData(0, 0, width, height)
+    ctx.drawImage(bitmap, 0, 0)
+    const actual = ctx.getImageData(0, 0, width, height)
+    return { page: page.pageNumber, text, skipped, ...difference(expected.data, actual.data) }
+  } finally {
+    bitmap.close()
+    root.remove()
+    page.cleanup()
+  }
+}
+
+async function vectorScroll(pdf: PDFDocumentProxy) {
+  const host = document.getElementById('pane')!
+  host.style.overflow = 'hidden'
+  host.style.background = 'white'
+  host.replaceChildren()
+  const pages = []
+  let top = 0
+  for (let n = 1; n <= Math.min(VECTOR_PAGES, pdf.numPages); n++) {
+    const page = await pdf.getPage(n)
+    const scale = host.clientWidth / page.getViewport({ scale: 1 }).width
+    const height = page.getViewport({ scale }).height
+    const slot = document.createElement('div')
+    slot.style.height = height + 'px'
+    slot.style.overflow = 'hidden'
+    host.append(slot)
+    pages.push({ page, scale, slot, top, bottom: top + height })
+    top += height
+  }
+  async function sample() {
+    await sleep(SETTLE_MS)
+    const memory = await metrics()
+    const footprint = job.footprint ? await (await fetch('footprint')).json() : undefined
+    return { memory, footprint }
+  }
+  const empty = await sample()
+  let atRest
+  const timings: { page: number; build_ms: number; throughNextPaint_ms: number }[] = []
+  const gaps: number[] = []
+  const end = Math.max(0, host.scrollHeight - host.clientHeight)
+  let last = await frame()
+  for (let y = 0; ; y = Math.min(y + SCROLL_STEP_PX, end)) {
+    host.scrollTop = y
+    const pending = []
+    for (const item of pages) {
+      const { page, scale, slot, top, bottom } = item
+      if (bottom <= y || top >= y + host.clientHeight) {
+        if (slot.firstChild) {
+          slot.replaceChildren()
+          page.cleanup()
+        }
+      } else if (!slot.firstChild) {
+        const start = now()
+        slot.append(job.canvasControl ? await reference(page, scale) : (await vectorPage(page, scale)).root)
+        pending.push({ page: page.pageNumber, start, build_ms: now() - start })
+      }
+    }
+    // Two frame callbacks bracket a paint opportunity, not a GPU completion fence.
+    for (let i = 0; i < 2; i++) {
+      const stamp = await frame()
+      if (y) gaps.push(stamp - last)
+      last = stamp
+    }
+    for (const { page, start, build_ms } of pending) timings.push({ page, build_ms, throughNextPaint_ms: now() - start })
+    if (!y) {
+      atRest = await sample()
+      last = await frame()
+    }
+    if (y === end) break
+  }
+  const afterScroll = await sample()
+  host.replaceChildren()
+  const comparisons = []
+  if (!job.canvasControl) {
+    for (const { page, scale } of pages) comparisons.push(await comparePage(page, scale))
+  }
+  return {
+    mode: job.canvasControl ? 'canvas' : 'vector', dpr: devicePixelRatio, pages: pages.length,
+    empty, atRest, afterScroll, timings, frameGaps: stats(gaps),
+    build_ms: stats(timings.map(t => t.build_ms)),
+    throughNextPaint_ms: stats(timings.map(t => t.throughNextPaint_ms)),
+    channelThreshold: CHANNEL_THRESHOLD, comparisons,
+  }
+}
+
 const jobs: Record<Job['kind'], () => Promise<object>> = {
   async book() {
     return (await import('./book')).runBook(job, metrics)
+  },
+
+  async vector() {
+    const task = open(await bytesOf(job.path))
+    try {
+      return await vectorScroll(await task.promise)
+    } finally {
+      await task.destroy()
+    }
   },
 
   async baseline() {

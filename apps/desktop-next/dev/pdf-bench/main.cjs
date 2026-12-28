@@ -19,6 +19,7 @@ const DEFAULT_TIMEOUT_MS = 300_000
 const BETWEEN_JOBS_MS = 1500
 const W = 728
 const H = 900
+const MAX_CAPTURE_HEIGHT = 8192
 const TYPES = { '.mjs': 'text/javascript', '.js': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm', '.svg': 'image/svg+xml' }
 let win
 let d
@@ -157,6 +158,16 @@ const server = http.createServer((req, res) => {
   }
   if (url.pathname === '/snapshot' && jobs[at - 1].snapshot) {
     snapshot(d, at).then((file) => res.writeHead(200).end(file), (e) => res.writeHead(500).end(String(e)))
+    return
+  }
+  // Capture the actual Chromium raster, including embedded fonts outside the visible pane.
+  if (url.pathname === '/page.png' && jobs[at - 1].kind === 'vector') {
+    const height = Number(url.searchParams.get('height'))
+    if (!Number.isInteger(height) || height < 1 || height > MAX_CAPTURE_HEIGHT) return res.writeHead(400).end()
+    d.sendCommand('Page.captureScreenshot', {
+      format: 'png', captureBeyondViewport: true, clip: { x: 0, y: 0, width: W, height, scale: 1 },
+    }).then(({ data }) => res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'no-store' }).end(Buffer.from(data, 'base64')),
+      (error) => res.writeHead(500).end(String(error)))
     return
   }
   if (url.pathname === '/metrics') {
