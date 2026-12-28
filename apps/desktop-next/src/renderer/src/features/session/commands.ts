@@ -1,4 +1,4 @@
-import { useChosen } from '@/features/home'
+import { startInCloud, useChosen } from '@/features/home'
 import { ownCommand } from '@/features/composer'
 import { openModes, openPicker } from '@/features/model-picker'
 import { showConnection } from '@/features/side-pane'
@@ -43,6 +43,7 @@ export function runOwn(session: string, text: string, beside: boolean): boolean 
   else if (name === 'clear') {
     const { agent, model, effort, mode } = row
     useChosen.setState({ ...(agent && { agent }), ...(model && { model }), ...(effort && { effort }), ...(mode && { mode }), of: row.project ?? undefined }, true)
+    if (!row.project && row.where.kind === 'cloud') startInCloud()
     navigate('home', { project: row.project ?? undefined })
   } else if (name === 'model' || name === 'effort') openPicker(true)
   else if (name === 'permissions') openModes()

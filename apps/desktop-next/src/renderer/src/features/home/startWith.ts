@@ -82,7 +82,7 @@ export function useStart(project: { id: string; server: CoreServerName } | undef
   const known = usual && !asked.isPlaceholderData ? asked.data : undefined
   const [id, server] = [project?.id, project?.server]
   useEffect(() => {
-    if (!id || !server || !known) return
+    if (id === undefined || !server || !known) return
     keepUsual({ id, server }, known)
   }, [id, server, known])
   return asked

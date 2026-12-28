@@ -261,6 +261,10 @@ impl Protocol for Titled {
         self.inner.launch_model(model);
     }
 
+    fn live_default_model_refusal(&self) -> Option<&'static str> {
+        self.inner.live_default_model_refusal()
+    }
+
     fn require_launch_model(&mut self, model: &str) {
         self.inner.require_launch_model(model);
     }

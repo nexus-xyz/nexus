@@ -153,6 +153,11 @@ pub fn os_version() -> Option<String> {
         .clone()
 }
 
+/// The contract's `osVersion`: [`os_version`]'s major and minor parts only (`10.0`), as PRIVACY.md says.
+pub fn sent_os_version() -> Option<String> {
+    os_version().as_deref().and_then(crate::daily_active::major_minor)
+}
+
 /// The app's version as the contract takes it (`0.31.0+abc1234`), or `unknown`.
 pub fn app_version(version: &str) -> String {
     if fits(version, 32, |c| c.is_ascii_alphanumeric() || ".+-".contains(c)) {
@@ -213,7 +218,7 @@ pub fn heartbeat_body(app: App, surface: Surface) -> Value {
         "appVersion": app_version(crate::app::version()),
         "os": os(),
     });
-    if let (Some(version), Some(fields)) = (os_version(), body.as_object_mut()) {
+    if let (Some(version), Some(fields)) = (sent_os_version(), body.as_object_mut()) {
         fields.insert("osVersion".into(), Value::from(version));
     }
     body
@@ -416,9 +421,6 @@ static INSTALLED: OnceLock<(App, Queue)> = OnceLock::new();
 /// is. A panic the last run left is queued once, and the workbench's and the updater's failures are reported from now
 /// on.
 pub fn install(dir: &Path, app: App) {
-    if app == App::Desktop {
-        crate::usage::set(true);
-    }
     if INSTALLED.set((app, Queue::new(dir))).is_err() {
         return;
     }
@@ -581,7 +583,7 @@ pub async fn send_errors(client: &Client, queue: &Queue) -> usize {
     let batch = queue.take();
     let taken = batch.len();
     let sender = owner_of(client);
-    let version = os_version();
+    let version = sent_os_version();
     let errors: Vec<Value> = batch
         .into_iter()
         .filter_map(|mut entry| {

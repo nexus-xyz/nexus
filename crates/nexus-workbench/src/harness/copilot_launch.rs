@@ -3,7 +3,7 @@ use serde_json::Value;
 use super::super::{LaunchSteps, SpawnFacts};
 use crate::driver::Protocol;
 use crate::event::PermissionMode;
-use crate::mcp_servers::{SessionMcp, nexus_read_only_tools};
+use crate::mcp_servers::{SessionMcp, antigravity_grants::nexus_read_only_tools};
 use crate::orchestra;
 use crate::process::Spawn;
 
