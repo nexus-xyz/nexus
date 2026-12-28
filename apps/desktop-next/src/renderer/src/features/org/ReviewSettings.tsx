@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
-import { Loaded, One, Row, Section, useSave, useWeb } from '@/features/settings'
+import { Loaded, One, Row, Section, useSave } from '@/features/settings'
 import { useAccess } from '@/models/access'
 import { call } from '@/services/platform'
 import { Badge, Button, EmptyState, Select, Switch, Textarea } from '@/ui'
@@ -10,7 +10,6 @@ export function ReviewSettings({ repo, back }: { repo: string; back(): void }) {
   const queryKey = ['repository-review', repo]
   const read = useQuery({ queryKey, queryFn: () => call('repoReview.status', { repo }) })
   const access = useAccess()
-  const web = useWeb()
   const save = useSave(queryKey)
   const [draft, setDraft] = useState<Partial<ReviewChoices>>({})
   return (
@@ -29,6 +28,7 @@ export function ReviewSettings({ repo, back }: { repo: string; back(): void }) {
                 </Row>
                 <Row label="On GitHub">
                   <Select label="On GitHub" disabled={locked} value={config.mode} options={[
+                    // eslint-disable-next-line no-restricted-syntax -- Gateway calls the mode that never posts to GitHub shadow.
                     { value: 'shadow', label: 'Post nothing' }, { value: 'comment', label: 'Comment' }, { value: 'comment_and_check', label: 'Comment and check' },
                   ]} onValueChange={(mode) => setDraft({ ...draft, mode })} />
                 </Row>
@@ -57,9 +57,6 @@ export function ReviewSettings({ repo, back }: { repo: string; back(): void }) {
           )
         }}
       </Loaded>
-      {access.can('review.configure') && <Section>
-        <Row label="Preview policy and advanced settings" open={() => web.open(`/repositories/review?repo=${encodeURIComponent(repo)}`)} away />
-      </Section>}
     </One>
   )
 }
