@@ -1558,7 +1558,8 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
         };
         assert!(systemctl(&["start", &unit]).is_err(), "it has one after a setup");
 
-        // A machine of an older host: the manager runs, and starts with the machine.
+        // A machine of an older host: the account has no end, and the manager runs, and starts with the machine.
+        sudo(&["usermod", "--expiredate", "", USER].map(AsRef::as_ref)).unwrap_or_else(|e| panic!("{e}"));
         systemctl(&["unmask", &unit]).unwrap_or_else(|e| panic!("{e}"));
         systemctl(&["start", &unit]).unwrap_or_else(|e| panic!("{e}"));
         let starts = Path::new("/var/lib/systemd/linger").join(USER);
@@ -1581,6 +1582,7 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
             .0
             .unwrap_or_else(|e| panic!("{e}"));
         assert!(systemctl(&["start", &unit]).is_err(), "a script gave it one");
+        assert_eq!(account_end(), "1", "the next setup ends the account");
     }
 
     /// While a process of the script lives, a clone it ran in stays the setup user's, and git does not read it as the
