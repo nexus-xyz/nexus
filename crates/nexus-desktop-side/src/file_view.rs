@@ -41,21 +41,29 @@ mod git;
 mod language;
 mod merge;
 mod pdf_canvas;
+mod pdf_card_place;
 mod pdf_cards;
 mod pdf_contents;
+mod pdf_desk;
+mod pdf_desk_place;
 mod pdf_find;
 mod pdf_flags;
 mod pdf_ink;
+mod pdf_lift;
 mod pdf_marks;
 mod pdf_memory;
 mod pdf_notes_list;
+mod pdf_outline;
 mod pdf_passages;
+mod pdf_peek;
 mod pdf_toolbar;
+mod pdf_undo;
 use editor::{Draft, LocalDocument, Resolve};
 pub use pdf_cards::{DeletePdfNote, EditPdfNote, NOTE_EDITOR_CONTEXT, NOTE_KEYS_CONTEXT, NOTE_TOOL_KEYS, PdfNoteTool};
 pub use pdf_contents::CONTENTS_KEYS;
 pub use pdf_flags::{NextNote, PreviousNote};
 pub use pdf_ink::{ERASER_KEYS, PEN_KEYS, PdfEraserTool, PdfPenTool, UNDO_INK_KEYS, UndoPdfInk};
+pub use pdf_lift::{LIFT_KEYS, LiftPdfNote};
 pub use pdf_notes_list::NOTES_KEYS;
 pub use pdf_passages::{
     HUE_KEYS, HighlightPdf, HighlightPdfApricot, HighlightPdfIce, HighlightPdfIris, HighlightPdfMint,
@@ -2275,7 +2283,8 @@ impl FileView {
                 || pdf.view_menu
                 || pdf.menu.is_some()
                 || pdf.notes.passages.open()))
-            || (page && (pdf.notes.takes_escape() || pdf.notes.ink.takes_escape()))
+            || ((page || pdf.notes.typing_focused(window, cx))
+                && (pdf.notes.takes_escape() || pdf.notes.ink.takes_escape()))
             || (pdf.find.open && (page || find))
             || has_keys(pdf.goto.as_ref().map(|(input, _)| input))
             || (has_keys(contents.filter.as_ref().map(|(input, _)| input))
@@ -2294,6 +2303,33 @@ impl FileView {
             cx.notify();
         }
         open
+    }
+
+    /// Esc on a PDF's page, in every layout, most local first, each step taking the key (as `apps/desktop/docs/sticky-notes.md` orders it): a drag
+    /// (a stroke, a card moved or lifted), then typing in a note, then every popover at once (a passage's, a link's or a
+    /// flag's preview, the page's menus, a card's menu, the desk's pile), then the markup tool in hand, then the note
+    /// selected, then the find bar. The go-to-page field and the sidebar's filter take it in their own fields. Answers
+    /// whether it took the key; else it goes on, to the window.
+    pub(super) fn escape_on_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.cancel_ink(cx) || self.escape_note_edit(window, cx) {
+            return true;
+        }
+        if self.close_passage_popover(cx)
+            | self.close_preview(cx)
+            | self.close_flag_preview(cx)
+            | self.close_pdf_menus(cx)
+            | self.close_note_popovers(window, cx)
+        {
+            return true;
+        }
+        if self.escape_note_tools(window, cx) {
+            return true;
+        }
+        if self.pdf_mut().is_some_and(|pdf| pdf.find.open) {
+            self.close_find(window, cx);
+            return true;
+        }
+        false
     }
 }
 
@@ -2571,20 +2607,9 @@ fn selectable_page(
         .children(menu)
         .on_action(cx.listener(|this, _: &PdfPreviousPage, _, cx| this.turn(-1, cx)))
         .on_action(cx.listener(|this, _: &PdfNextPage, _, cx| this.turn(1, cx)))
-        // Escape cancels a stroke being drawn, ends a note's drag or typing, closes a passage's popover or a menu, drops a
-        // note's tool or selection, else the find bar; with none of them it goes on.
+        // Escape in the order every layout keeps (`FileView::escape_on_page`); with nothing left it goes on.
         .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-            if event.keystroke.key != "escape" {
-                return;
-            }
-            if this.cancel_ink(cx)
-                || this.escape_note_edit(window, cx)
-                || (this.close_passage_popover(cx) | this.close_pdf_menus(cx))
-                || this.escape_note_tools(window, cx)
-            {
-                cx.stop_propagation();
-            } else if this.pdf_mut().is_some_and(|pdf| pdf.find.open) {
-                this.close_find(window, cx);
+            if event.keystroke.key == "escape" && this.escape_on_page(window, cx) {
                 cx.stop_propagation();
             }
         }))
@@ -3017,7 +3042,10 @@ impl Render for FileView {
                 let chip = back_chip(pdf, palette, cx);
                 let room = (pane - pdf.contents.pushes(pane), 600.);
                 let bar = pdf_find::find_bar(pdf, room, palette, cx);
-                let area = with_travel(area.child(pages).children(chip).children(bar), cx).into_any_element();
+                // The view's own marks over the page, as on the canvas (`pdf_marks.rs`).
+                let view_marks = pdf_marks::paint_view(pdf, room, cx);
+                let area = area.child(pages).children(view_marks).children(chip).children(bar);
+                let area = with_travel(area, cx).into_any_element();
                 pdf_contents::beside_pages(pdf, measure, area, toolbar, pane, palette, cx)
             }
         };
@@ -3396,3 +3424,10 @@ mod tests {
 
 #[cfg(test)]
 mod retention_tests;
+
+#[cfg(test)]
+mod pdf_escape_tests;
+
+#[cfg(test)]
+#[path = "pdf_notes_recovery_tests.rs"]
+mod pdf_notes_recovery_tests;

@@ -47,6 +47,7 @@ import {
   Tooltip,
   SplitButton,
 } from '@/ui'
+import { ConnectorGrid, ConnectorTile } from '@/features/org'
 import { Markdown } from '@/ui/Markdown'
 import { LimitBars, Meter } from '@/ui/Meter'
 import { Moving, Pickers } from './Moving'
@@ -309,6 +310,42 @@ function Sections() {
           <Avatar name="Acme Labs" square size={20} />
           <Spinner />
         </Row>
+      </Section>
+      <Section title="ConnectorTile · ConnectorGrid">
+        <ConnectorGrid>
+          <ConnectorTile
+            id="github"
+            name="GitHub"
+            purpose="Repositories, pull requests and issues."
+            detail="sam@example.com"
+            status={{ text: 'Connected', tone: 'success' }}
+            action={<Button size="sm">Manage</Button>}
+            open={() => notify('Opened GitHub')}
+          />
+          <ConnectorTile
+            id="slack"
+            name="Slack"
+            purpose="Channels and messages."
+            detail="2 accounts"
+            status={{ text: 'Reconnect needed', tone: 'warning' }}
+            action={<Button size="sm">Reconnect</Button>}
+            open={() => notify('Opened Slack')}
+          />
+          <ConnectorTile
+            id="google-workspace"
+            name="Google Workspace Directory and Contacts"
+            purpose="Sync users, groups and shared contacts across every workspace."
+            detail="sam.rivera.with.a.long.address@home.example"
+            status={{ text: "Couldn't check access", tone: 'neutral' }}
+            open={() => notify('Opened Google Workspace')}
+          />
+          <ConnectorTile
+            id="local-files"
+            name="Local files"
+            drawn="M12 3 21 20H3L12 3Z"
+            open={() => notify('Opened Local files')}
+          />
+        </ConnectorGrid>
       </Section>
       <Section title="LimitBars · Meter (what is left)">
         <LimitBars of={LIMITS} />

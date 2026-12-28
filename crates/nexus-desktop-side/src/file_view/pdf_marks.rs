@@ -17,7 +17,6 @@
 //! Pages: `PagePlace::page` is the page's index from 0, as the canvas and the engine count; notes name file pages from
 //! 1 (`pdf_notes::PagePoint::page`). Match them with `PagePlace::file_page`.
 
-use super::super::pdf_engine::Key;
 use super::super::pdf_notes::{self, Notes};
 use super::pdf_memory::Held;
 use super::*;
@@ -50,10 +49,16 @@ pub(super) struct PdfNotes {
     pub(super) selected: Option<pdf_notes::NoteId>,
     /// The card being typed in, dragged or showing its menu (`pdf_cards.rs`).
     pub(super) cards: super::pdf_cards::Cards,
-    /// Ink: the stroke being drawn, what ⌘Z takes back, and each page's ink bitmaps (`pdf_ink.rs`).
+    /// Ink: the stroke being drawn, and each page's ink bitmaps (`pdf_ink.rs`).
     pub(super) ink: super::pdf_ink::PdfInk,
+    /// What ⌘Z takes back: strokes, erases and deleted notes (`pdf_undo.rs`).
+    pub(super) undo: super::pdf_undo::History,
     /// Highlights and passage notes: where each is found, and their popover (`pdf_passages.rs`).
     pub(super) passages: super::pdf_passages::Passages,
+    /// The card the pointer rests on and ⌥ held, which peek (`pdf_peek.rs`).
+    pub(super) peek: super::pdf_peek::Peek,
+    /// The desk lifted notes park on (`pdf_lift.rs`).
+    pub(super) lift: super::pdf_lift::Lift,
     /// The revision last saved, or being saved: a change past it saves again.
     saved: Option<u64>,
     _load: Option<Task<()>>,
@@ -69,7 +74,7 @@ impl PdfNotes {
     }
 
     /// Let go of the page ink bitmap at `key` for the cap, to be freed with `free_image`.
-    pub(super) fn let_go_ink(&mut self, key: Key) -> Option<Arc<RenderImage>> {
+    pub(super) fn let_go_ink(&mut self, key: super::pdf_ink::InkKey) -> Option<Arc<RenderImage>> {
         self.ink.let_go(key)
     }
 }
@@ -86,7 +91,7 @@ impl FileView {
         let path = pdf.path.clone();
         let load = cx.background_executor().spawn(async move {
             let key = pdf_notes::key_of(&bytes);
-            pdf_notes::load(&key, &path)
+            pdf_notes::load_with_id(&key, pdf_notes::id_of(&bytes).as_deref(), &path)
         });
         pdf.notes._load = Some(cx.spawn(async move |this, cx| {
             let notes = load.await;
@@ -243,10 +248,14 @@ pub(super) fn paint_view(pdf: &PdfPages, view: (f32, f32), cx: &mut Context<File
     };
     let _ = notes;
 
-    // Flags: notes behind on the left edge, ahead on the right, at their height on their page (`pdf_flags.rs`).
-    marks.extend(super::pdf_flags::flags(pdf, view, cx));
+    // Notes on the desk: loose ones (`pdf_desk.rs`, with the Note tool's catcher under them), and lifted ones with Put
+    // back (`pdf_lift.rs`).
+    marks.extend(super::pdf_desk::ground(pdf, view, cx));
+    marks.push(super::pdf_lift::desk(pdf, view, cx));
 
-    // Notes on the desk: loose ones, and lifted ones with Put back.
+    // Flags: notes behind on the left edge, ahead on the right, at their height on their page (`pdf_flags.rs`). Over
+    // the desk, so a flag's preview (a popover, drawn last) is never under a desk card beside the pages.
+    marks.extend(super::pdf_flags::flags(pdf, view, cx));
 
     marks
 }

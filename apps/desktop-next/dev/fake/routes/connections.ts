@@ -91,7 +91,7 @@ export default {
   },
   'POST /v1/connector-requests/:id/approve': ({ world, params }) => ({ request: decide(world, params.id!, 'approved') }),
   'POST /v1/connector-requests/:id/decline': ({ world, params }) => decide(world, params.id!, 'declined'),
-  'GET /v1/connectors': () => ({ connectors: CATALOG.map(listed) }),
+  'GET /v1/connectors': ({ world }) => ({ connectors: ((world.rest?.connectors as typeof CATALOG | undefined) ?? CATALOG).map(listed) }),
   'GET /v1/connectors/:name': ({ params }) => known(params.name!),
   'GET /v1/connections': ({ world }) => ({ connections: part(world, 'connections', accounts) }),
   'POST /v1/connections/:name/oauth': ({ world, params, body }) => {

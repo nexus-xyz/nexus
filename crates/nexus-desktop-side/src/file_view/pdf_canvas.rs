@@ -39,9 +39,7 @@ const EDGE_TICK: std::time::Duration = std::time::Duration::from_millis((1000. /
 pub(super) const PREVIEW_DELAY: std::time::Duration = crate::motion::HOLD_OFF;
 pub(super) const PREVIEW_GRACE: std::time::Duration = crate::motion::UI_LONG;
 
-/// The popover's padding around the page band, and the height of the page label under it.
-const PREVIEW_PAD: f32 = 4.;
-const PREVIEW_CAPTION: f32 = 24.;
+use pdf_preview::{FOOTER as PREVIEW_CAPTION, PAD as PREVIEW_PAD};
 
 /// The link the pointer rests on: its page (from 0) and its place among that page's links; whether its preview shows
 /// (after `PREVIEW_DELAY`), and whether the pointer is on the link and on the popover. The timer shows the preview, or
@@ -131,9 +129,14 @@ impl Canvas {
         self.sizes.len()
     }
 
-    /// Page `page`'s (from 1) height in points, for a place on it as a share of the page (the Notes list).
+    /// Page `page`'s (from 1) height in points, for a place on it as a share of the page (the Notes list, the flags).
     pub(super) fn page_height(&self, page: usize) -> Option<f32> {
         self.sizes.get(page.checked_sub(1)?).map(|size| size.1)
+    }
+
+    /// Page `page`'s (from 0) width and height in points.
+    pub(super) fn page_size(&self, page: usize) -> Option<[f32; 2]> {
+        self.sizes.get(page).map(|size| [size.0, size.1])
     }
 
     /// Bring the box `[left, top, right, bottom]` (points) of page `page` (from 0) into view, a third of the way down
@@ -1503,23 +1506,9 @@ pub(super) fn element(
         .on_action(cx.listener(|this, _: &PdfZoomIn, _, cx| this.zoom_step(true, cx)))
         .on_action(cx.listener(|this, _: &PdfZoomOut, _, cx| this.zoom_step(false, cx)))
         .on_action(cx.listener(|this, _: &PdfActualSize, _, cx| this.zoom_canvas(Zoom::Scale(1.), None, cx)))
-        // Escape cancels a stroke being drawn, ends a note's drag or typing, closes a passage's popover, a link's or a
-        // flag's preview or a menu, drops a note's tool or selection, else the find bar; with none of them it goes on.
+        // Escape in the order every layout keeps (`FileView::escape_on_page`); with nothing left it goes on.
         .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-            if event.keystroke.key != "escape" {
-                return;
-            }
-            if this.cancel_ink(cx)
-                || this.escape_note_edit(window, cx)
-                || (this.close_passage_popover(cx)
-                    | this.close_preview(cx)
-                    | this.close_flag_preview(cx)
-                    | this.close_pdf_menus(cx))
-                || this.escape_note_tools(window, cx)
-            {
-                cx.stop_propagation();
-            } else if this.pdf_mut().is_some_and(|pdf| pdf.find.open) {
-                this.close_find(window, cx);
+            if event.keystroke.key == "escape" && this.escape_on_page(window, cx) {
                 cx.stop_propagation();
             }
         }))
@@ -1658,11 +1647,13 @@ fn link_preview(pdf: &PdfPages, canvas: &Canvas, palette: Palette, cx: &mut Cont
             let (shown, [band_left, band_top, band_right, band_bottom], shrink) =
                 canvas.preview_band((view_wide, view_high))?;
             let size = canvas.sizes[shown];
-            let (inner, band_high) = ((band_right - band_left) * shrink, (band_bottom - band_top) * shrink);
-            let wide = inner + 2. * PREVIEW_PAD;
+            let frame = pdf_preview::frame([band_left, band_top, band_right, band_bottom], shrink);
+            let (inner, band_high, wide) = (frame.inner, frame.band_high, frame.wide);
             let name = pdf.page_name(*to);
+            // The band never shrinks and the label sits under it, in a column, so the label never covers the band.
             let band = div()
                 .relative()
+                .flex_none()
                 .w(px(inner))
                 .h(px(band_high))
                 .overflow_hidden()
@@ -1680,6 +1671,7 @@ fn link_preview(pdf: &PdfPages, canvas: &Canvas, palette: Palette, cx: &mut Cont
                     )
                 });
             let caption = div()
+                .flex_none()
                 .h(px(PREVIEW_CAPTION))
                 .px(px(6.))
                 .flex()
@@ -1689,11 +1681,13 @@ fn link_preview(pdf: &PdfPages, canvas: &Canvas, palette: Palette, cx: &mut Cont
                 .child(format!("Page {name}"));
             let popover = shell("pdf-preview", format!("Preview of page {name}"))
                 .w(px(wide))
+                .flex()
+                .flex_col()
                 .p(px(PREVIEW_PAD))
                 .pb_0()
                 .child(band)
                 .child(caption);
-            (popover, (wide, band_high + PREVIEW_PAD + PREVIEW_CAPTION))
+            (popover, (frame.wide, frame.high))
         }
         LinkTarget::Web(address) => {
             // About 7 px a character at 12 px, inside 10 px of padding each side.
