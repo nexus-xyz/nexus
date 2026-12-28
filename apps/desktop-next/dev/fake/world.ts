@@ -49,6 +49,7 @@ export interface World {
   startsInCloud?(start: Record<string, string>): Promise<string>
   /** The engine clones, and tells the repositories of its projects (the `projects` feature). By project. */
   repositories?: Record<string, string[]>
+  downloadRepos?: string[]
   /** The id of a cloud project that is not listed until somebody makes one. The engine's fake takes none later. */
   spare?: string
   /** More repositories that the organization linked on GitHub. */

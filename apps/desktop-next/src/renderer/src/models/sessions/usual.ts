@@ -39,7 +39,9 @@ export async function askUsual(server: CoreServerName, asked: Asked): Promise<Re
     answer = await askStart(server, { ...asked, ...usual })
   }
   const agent = answer.start.agent.value
-  const more = usualFor(answer, asked, { ...(agent ? useUsual.getState()[entry(agent)] : undefined), worktree: last?.worktree })
+  const local = server === 'local' && asked.where?.kind === 'local' && answer.start.where.value.kind === 'local'
+  const more = usualFor(answer, asked, { ...(agent ? useUsual.getState()[entry(agent)] : undefined), worktree: local ? undefined : last?.worktree })
+  if (local && !asked.review && !asked.base && asked.worktree == null && answer.start.worktree.value && ['default', 'person'].includes(answer.start.worktree.from) && answer.choices.worktree.includes(false)) more.worktree = false
   if (Object.keys(more).length === 0) return { ...answer, usual }
   try {
     return { ...(await askStart(server, { ...asked, ...usual, ...more })), usual: { ...usual, ...more } }

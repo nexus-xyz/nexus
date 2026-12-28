@@ -331,7 +331,7 @@ export class Hub {
       // A newer build of the engine's fake has these two with empty lists. A world has them only when it says so.
       const old = hello.replace(/"(machines|projects)",|,"(machines|projects)"(?=[,\]])/g, '')
       const said = this.lacks.includes('terminalList') ? old : old.replace('"terminals"', '"terminals","terminalList"')
-      this.#hello = this.pushed || this.clones ? said.replace('"features":[', `"features":["${this.pushed ? 'machines' : 'projects'}",`) : said
+      this.#hello = this.pushed || this.clones ? said.replace('"features":[', `"features":["${this.pushed ? 'machines' : 'projects","cloudClones'}",`) : said
       this.before.forEach(({ call, args }, at) => void this.#ask(call, { ...args, idempotencyKey: `before:${at}` }))
       return [...this.#clients].forEach((client) => this.#welcome(client))
     }
