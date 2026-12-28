@@ -20,8 +20,10 @@ import { getDeviceSecret, setDeviceSecret } from './tokens'
 export const FRESH_SIGN_IN_MS = 18 * 60 * 60 * 1000
 /** A sign-out waits this long for the engine to take this computer's yes back from Gateway. */
 const SIGN_OUT_WAIT_MS = 5_000
-/** The person's devices are read again after this long, at most once a poll of the page. */
-const DEVICES_HELD_MS = 15_000
+/** The person's devices are read again after this long: the page asks every 3 s, and the devices change a few times a year. */
+const DEVICES_HELD_MS = 5 * 60_000
+/** The same while the list is known to be behind: this computer waits for a yes, or a device it does not have asks. */
+const DEVICES_BEHIND_MS = 15_000
 
 interface Listed {
   id: string
@@ -149,13 +151,21 @@ export class Remote {
     }
   }
 
-  async #device(): Promise<{ device: RemoteDevice; names: Record<string, string> }> {
+  async #device(control: RemoteControlState | null): Promise<{ device: RemoteDevice; names: Record<string, string> }> {
     const signIn = this.auth.engineSignIn()
-    const directory = readDirectory(await this.auth.gateway.shared('/v1/devices', DEVICES_HELD_MS).catch(() => ({})))
-    const names = Object.fromEntries(directory.devices.filter((one) => one.name).map((one) => [one.id, one.name]))
     const secret = signIn ? await getDeviceSecret(signIn.gateway).catch(() => null) : null
     const keys = secret ? devicePublic(secret) : null
-    const listed = keys ? thisDevice(directory.devices, keys) : undefined
+    const read = async (held: number) => {
+      const answer = await this.auth.gateway.shared('/v1/devices', held).catch(() => null)
+      const directory = readDirectory(answer)
+      return { directory, listed: keys ? thisDevice(directory.devices, keys) : undefined, failed: !answer }
+    }
+    const first = await read(DEVICES_HELD_MS)
+    let { directory, listed } = first
+    const asked = [...(control?.controllers ?? []), ...(control?.asks ?? []), ...(control?.turnOnAsks ?? [])].map((one) => one.deviceId)
+    const waits = !!keys && (!listed || listed.state === 'pending')
+    if (!first.failed && (waits || asked.some((id) => !directory.devices.some((one) => one.id === id)))) ({ directory, listed } = await read(DEVICES_BEHIND_MS))
+    const names = Object.fromEntries(directory.devices.filter((one) => one.name).map((one) => [one.id, one.name]))
     return { device: { state: deviceState(listed), code: keys?.code ?? null, trust: directory.trust }, names }
   }
 
@@ -167,8 +177,8 @@ export class Remote {
 
   async view(): Promise<RemoteView> {
     const blocked = !this.auth.engineSignIn() ? 'signed-out' : this.local.view.state !== 'ready' ? 'engine' : this.#engineOld ? 'update' : undefined
-    const { device, names } = blocked === 'signed-out' ? { device: { state: 'unknown' as const, code: null, trust: 'approvals' as const }, names: {} } : await this.#device()
     const control = blocked ? null : await this.local.v1<RemoteControlState>('wb_code_control', {}).catch(() => null)
+    const { device, names } = blocked === 'signed-out' ? { device: { state: 'unknown' as const, code: null, trust: 'approvals' as const }, names: {} } : await this.#device(control)
     const at = this.#signedInAt()
     return { ...(blocked && { blocked }), device, control, freshSignIn: !!at && Date.now() - at < FRESH_SIGN_IN_MS, names }
   }
