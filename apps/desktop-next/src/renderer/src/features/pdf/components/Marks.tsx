@@ -6,7 +6,6 @@ import { boxesOf, spanBoxes } from '../read/blocks'
 import { onPage } from '../read/find'
 import type { Notebook } from '../notebook'
 import type { Box } from '../read/glyphs'
-import { runsOn } from '../read/text'
 import { Cards } from './Cards'
 import { noteColour, TINT } from './hues'
 import { LiveInk } from './Draw'
@@ -33,11 +32,12 @@ function PageMarks({ notebook, frame }: { notebook: Notebook; frame: Frame }) {
     hits.forEach((hit, n) => boxes[from + n === matches.current ? 1 : 0].push(...spanBoxes(text.glyphs, blocks, hit.first, hit.last)))
     return boxes
   }, [matches, text, page, book])
+  const read = useStore(book.store, (state) => state.selection && state.read)
   const chosen = useMemo(() => {
-    if (!selection || !text) return
+    if (!selection || !text || read === undefined) return
     const [from, to] = Book.ends(selection, book.pageOf)
-    return boxesOf(text.glyphs, runsOn(from, to, page - 1, book.pageOf(page - 1)))
-  }, [selection, text, page, book])
+    return boxesOf(text.glyphs, book.selectionRuns(from, to, page - 1))
+  }, [selection, text, page, book, read])
   return (
     <div aria-hidden className="absolute overflow-hidden" style={{ left: frame.left, top: frame.top, width: frame.width, height: frame.height }}>
       <Highlights notebook={notebook} frame={frame} />

@@ -2,7 +2,7 @@ import { expect, it } from 'vitest'
 import { Blocks, boxesOf, spanBoxes } from './blocks'
 import type { Glyph } from './glyphs'
 import { typeset } from './sample'
-import { glyphAt, lineBoxes, type Mark, NO_PAGE, ordered, type Page, runsOn, textAcross } from './text'
+import { glyphAt, lineBoxes, type Mark, NO_PAGE, ordered, type Page, runningLines, runsOn, textAcross } from './text'
 
 /** `n` words of one line from `x` to `right`, 4 points apart, `em` tall from `top` (pdf_blocks_tests' `line`). */
 const line = (top: number, x: number, right: number, n: number, em: number): Glyph[] => {
@@ -131,4 +131,47 @@ it('a drag down the first column flows into the top of the second, whichever col
     expect(copied(leaf(g), a, b)).toBe(expected)
     expect(copied(leaf(g), b, a)).toBe(expected)
   }
+})
+
+function columnsWithCaption() {
+  const head = typeset([['Journal issue 3', 25]], 322)
+  const caption = typeset([['FIG. 2. Measurements over time.', 160], 'The solid line shows the mean.'], 322)
+  const glyphs = [...typeset(LEFT, 72), ...head, ...caption, ...typeset([[RIGHT[0]!, 220], ...RIGHT.slice(1)], 322)]
+  const page = leaf(glyphs)
+  const neighbor = leaf(typeset([['Journal issue 4', 25]], 322))
+  const book = (n: number) => n === 0 ? page : n === 1 ? neighbor : NO_PAGE
+  return { glyphs, page, book }
+}
+
+it('a two-column drag skips the running head and the column-width caption between the columns', () => {
+  const { glyphs, page, book } = columnsWithCaption()
+  const [a, b] = marks(glyphs, LEFT[4]!, RIGHT[0]!)
+  expect(textAcross(a, b, book)).toBe(LEFT[4] + ' ' + RIGHT[0])
+  expect(textAcross(b, a, book)).toBe(LEFT[4] + ' ' + RIGHT[0])
+  expect(boxesOf(glyphs, runsOn(a, b, 0, page, runningLines(0, book)))).toHaveLength(2)
+})
+
+it('a drag that starts inside a caption keeps the caption', () => {
+  const { glyphs, book } = columnsWithCaption()
+  const [a, b] = marks(glyphs, 'Measurements', RIGHT[0]!)
+  expect(textAcross(a, b, book)).toBe('Measurements over time. The solid line shows the mean. ' + RIGHT[0])
+})
+
+it('a drag that starts inside a running head keeps that head', () => {
+  const { glyphs, book } = columnsWithCaption()
+  const [a, b] = marks(glyphs, 'issue', RIGHT[0]!)
+  expect(textAcross(a, b, book)).toBe('issue 3 ' + RIGHT[0])
+})
+
+it('a repeated footer beside body text drops only the matching lines', () => {
+  const glyphs = typeset([['The last paragraph', 720], 'Journal 3'])
+  const page = leaf(glyphs)
+  const neighbor = leaf(typeset([['Journal 4', 732]]))
+  const book = (n: number) => n === 0 ? page : n === 1 ? neighbor : NO_PAGE
+  expect(page.blocks?.blocks).toHaveLength(1)
+  expect(textAcross({ page: 0, glyph: 0 }, { page: 0, glyph: Infinity }, book)).toBe('The last paragraph')
+})
+
+it('a Roman numeral table label marks a caption', () => {
+  expect(Blocks.of(typeset(['TABLE IV. Results'])).blocks[0]?.kind).toBe('caption')
 })
