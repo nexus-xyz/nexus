@@ -83,6 +83,10 @@ mkdir -p "$unit_dir/default.target.wants"
 cat > "$unit_dir/nexus-host.service" <<'UNIT'
 [Unit]
 Description=Nexus host (agent sessions for the Nexus desktop app)
+# By name, and not only through basic.target: when that target is reached before the home folder with these units is
+# there, a later start of the host would not wait for its run folder, and the host ends without it.
+Wants=nexus-host-run.service
+After=nexus-host-run.service
 
 [Service]
 Environment=NEXUS_HOST_DIR=%h/.nexus/host

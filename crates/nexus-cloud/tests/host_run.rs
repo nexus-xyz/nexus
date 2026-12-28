@@ -112,6 +112,10 @@ fn the_unit_runs_on_each_boot_before_any_other_user_unit() {
         host.contains("ExecStart=") && !host.contains("DefaultDependencies"),
         "{host}"
     );
+    // Also when basic.target was reached before the units were there.
+    for line in ["Wants=nexus-host-run.service", "After=nexus-host-run.service"] {
+        assert!(host.lines().any(|l| l == line), "{line}: {host}");
+    }
 }
 
 #[test]
