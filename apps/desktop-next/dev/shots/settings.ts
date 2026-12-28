@@ -997,10 +997,6 @@ export default {
       await page.getByText('Mastercard ending 4444', { exact: false }).first().waitFor()
       },
     },
-  /** Back from Stripe's page with no change: the marks and the bank's secret leave the address, and Billing says so. */
-  'billing-back-left': { world: 'billing-no-card', path: '/settings?section=billing', run: (page) => backFromStripe(page, 'checkout=credits_cancelled&session_id=cs_1', 'You left Stripe before finishing.') },
-  'billing-back-unconfirmed': { world: 'billing-no-card', path: '/settings?section=billing', run: (page) => backFromStripe(page, 'confirmed=1&payment_intent_client_secret=pi_secret_1', 'Not confirmed yet.') },
-  'billing-back-unconfirmed-phone': { world: 'billing-no-card', path: '/settings?section=billing', size: [390, 844], run: (page) => backFromStripe(page, 'checkout=plan&session_id=cs_1', 'Not confirmed yet.') },
   /** A cancelled plan says when it ends, and "Keep my plan" takes the cancellation back. */
   'plan-ending': {
     world: 'plan-ending',
@@ -1078,6 +1074,10 @@ export default {
     },
   },
   'plan-settling-phone': { world: 'plan-settling', path: '/settings?section=billing', size: [390, 844], run: async (page) => page.getByText('Your plan is still updating.', { exact: false }).scrollIntoViewIfNeeded() },
+  /** Back from Stripe's page with no change: the marks and the bank's secret leave the address, and Billing says so. */
+  'billing-back-left': { world: 'billing-no-card', path: '/settings?section=billing', run: (page) => backFromStripe(page, 'checkout=credits_cancelled&session_id=cs_1', 'You left Stripe before finishing.') },
+  'billing-back-unconfirmed': { world: 'billing-no-card', path: '/settings?section=billing', run: (page) => backFromStripe(page, 'confirmed=1&payment_intent_client_secret=pi_secret_1', 'Not confirmed yet.') },
+  'billing-back-unconfirmed-phone': { world: 'billing-no-card', path: '/settings?section=billing', size: [390, 844], run: (page) => backFromStripe(page, 'checkout=plan&session_id=cs_1', 'Not confirmed yet.') },
   plans: {
     path: '/settings?section=billing',
     run: async (page) => {
