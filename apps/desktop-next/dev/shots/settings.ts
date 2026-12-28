@@ -942,6 +942,8 @@ export default {
       await ask.waitFor({ state: 'hidden' })
     },
   },
+  'billing-price-change': { ...at('billing', 'Nexus pricing and the Customer Terms change on', { world: 'price-change' }) },
+  'billing-price-change-phone': { ...at('billing', 'Nexus pricing and the Customer Terms change on', { world: 'price-change', size: [390, 844] }) },
   plans: {
     path: '/settings?section=billing',
     run: async (page) => {

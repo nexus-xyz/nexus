@@ -92,6 +92,7 @@ export default defineRest<'billing'>({
       live: livePlan(a.plan),
       pricing: { minPurchaseUsd: num(obj(a.pricing).minPurchaseUsd) ?? 10, maxLimitUsd: num(obj(a.pricing).maxLimitUsd) ?? MAX_LIMIT_USD, minFinalUsd: num(obj(a.pricing).minFinalChargeUsd) ?? 0.5, ...(num(obj(a.pricing).markupBps) !== undefined && { markupPercent: num(obj(a.pricing).markupBps)! / 100 }) },
       pastDue: due ? { period: str(due.period), blockedFrom: str(due.blockedFrom), invoiceUrl: str(due.invoiceUrl) } : null,
+      pricingChange: str(obj(a.pricingChange).effectiveOn),
     }
   },
   'billing.receipts': async (_p, rest) =>
