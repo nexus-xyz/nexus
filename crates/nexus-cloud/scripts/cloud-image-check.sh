@@ -214,6 +214,8 @@ for d in /home/user /var/lib/ascii-lazy/retired/*; do
 done
 for p in $(pgrep -f "nexus-host serve"); do readlink "/proc/$p/cwd"; done
 cat /proc/sys/kernel/random/boot_id
+# What a layer over a clone needs.
+echo "kernel $(uname -r), $(mount --version), overlay: $(grep -c overlay /proc/filesystems)"
 LOOK' 60 >&2 || true
 }
 wake=0
