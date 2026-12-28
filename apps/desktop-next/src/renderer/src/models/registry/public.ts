@@ -1,14 +1,17 @@
 import type { ArrangedRegistry } from './registry'
 
-// The ids a theme's layout may name (docs/ARRANGEMENT.md). They are an API: renaming or removing one is a new version.
+// The ids a theme's layout may name, as `<registry>:<id>` (docs/ARRANGEMENT.md). They are an API: renaming or removing
+// one is a new version.
 
 export const ARRANGEMENT_VERSION = 1
 
-export const PUBLIC_IDS: Readonly<Record<ArrangedRegistry, readonly string[]>> = {
-  tools: ['changes', 'files', 'browser', 'agents', 'commands', 'artifacts'],
-  slots: ['terminal', 'ide', 'ide.session', 'pane', 'share'],
-  rail: ['work', 'channels', 'inbox', 'artifacts'],
-  commands: [
+const all = (registry: ArrangedRegistry, ids: readonly string[]) => ids.map((id) => `${registry}:${id}`)
+
+export const PUBLIC_IDS: readonly string[] = [
+  ...all('tool', ['changes', 'files', 'browser', 'agents', 'commands', 'artifacts']),
+  ...all('slot', ['terminal', 'ide', 'ide.session', 'pane', 'share']),
+  ...all('rail', ['work', 'channels', 'inbox', 'artifacts']),
+  ...all('command', [
     'session.new',
     'changes.toggle',
     'files.find',
@@ -34,6 +37,6 @@ export const PUBLIC_IDS: Readonly<Record<ArrangedRegistry, readonly string[]>> =
     'voice.start',
     'dictation.toggle',
     'settings.open',
-  ],
-  menus: ['session.editor', 'session.terminal', 'session.share', 'session.fork', 'session.copy-branch', 'session.remove-worktree', 'session.menu.export'],
-}
+  ]),
+  ...all('menu', ['session.editor', 'session.terminal', 'session.share', 'session.fork', 'session.copy-branch', 'session.remove-worktree', 'session.menu.export']),
+]

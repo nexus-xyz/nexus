@@ -30,8 +30,9 @@ describe('features', () => {
     const arranged = [commands, tools, menuEntries, slotEntries, railTabs] as const
     const before = arranged.map((registry) => registry.all())
     for (const [at, registry] of arranged.entries()) expect(registry.every(), 'no layout, no change').toBe(before[at])
-    const everything = before.flatMap((items) => items.map(({ id }) => id))
-    setArrangement({ hide: everything, order: { commands: [...everything].reverse(), tools: [...everything].reverse(), menus: [...everything].reverse(), slots: [...everything].reverse(), rail: [...everything].reverse() } })
+    const names = ['command', 'tool', 'menu', 'slot', 'rail']
+    const everything = before.flatMap((items, at) => items.map(({ id }) => `${names[at]}:${id}`))
+    setArrangement({ hide: everything, order: [...everything].reverse() })
     try {
       for (const [at, registry] of arranged.entries()) {
         const fixed = before[at]!.filter((item) => item.fixed)
@@ -50,8 +51,11 @@ describe('features', () => {
   })
 
   it('register every id that a layout may name (docs/ARRANGEMENT.md)', () => {
-    const registries = { commands, tools, menus: menuEntries, slots: slotEntries, rail: railTabs }
-    for (const [name, ids] of Object.entries(PUBLIC_IDS)) for (const id of ids) expect(registries[name as keyof typeof registries].get(id), `${name}: ${id}`).toBeDefined()
+    const registries = { command: commands, tool: tools, menu: menuEntries, slot: slotEntries, rail: railTabs }
+    for (const qualified of PUBLIC_IDS) {
+      const [name, id] = [qualified.slice(0, qualified.indexOf(':')), qualified.slice(qualified.indexOf(':') + 1)]
+      expect(registries[name as keyof typeof registries]?.get(id), qualified).toBeDefined()
+    }
   })
 
   it('have an address for every view, and read it back', () => {

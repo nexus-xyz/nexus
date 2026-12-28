@@ -8,14 +8,20 @@ let reloading = false
 import.meta.hot?.on('vite:beforeUpdate', () => void (reloading = true))
 import.meta.hot?.on('vite:afterUpdate', () => void (reloading = false))
 
-/** The registries an arrangement can change. Their names and the ids in them are public: docs/ARRANGEMENT.md. */
-export type ArrangedRegistry = 'commands' | 'tools' | 'menus' | 'slots' | 'rail'
+/** The registries an arrangement can change, as the prefix of an id: `tool:changes`. Public: docs/ARRANGEMENT.md. */
+export type ArrangedRegistry = 'command' | 'tool' | 'menu' | 'slot' | 'rail'
 
-/** What a layout changes: entries it hides, and ids that come first in a registry, in this order. Unknown ids do nothing. */
+/**
+ * What a layout changes, by `<registry>:<id>`: entries it hides, and entries that come first in their registry, in this
+ * order. An id with no prefix, an unknown prefix or an unknown id does nothing.
+ */
 export interface Arrangement {
   readonly hide?: readonly string[]
-  readonly order?: Readonly<Partial<Record<ArrangedRegistry, readonly string[]>>>
+  readonly order?: readonly string[]
 }
+
+/** The ids of `name` among `<registry>:<id>`. */
+const idsIn = (name: ArrangedRegistry, qualified: readonly string[] = []) => qualified.flatMap((one) => (one.startsWith(`${name}:`) ? [one.slice(name.length + 1)] : []))
 
 type Entry = { id: string; order?: number; fixed?: true }
 
@@ -36,10 +42,10 @@ export interface Registry<T extends Entry> {
  * places between, those in `order` first.
  */
 export function arrange<T extends Entry>(sorted: readonly T[], name: ArrangedRegistry, arrangement: Arrangement): readonly T[] {
-  const hide = new Set(arrangement.hide)
+  const hide = new Set(idsIn(name, arrangement.hide))
   const kept = sorted.filter((item) => item.fixed || !hide.has(item.id))
   const free = new Map(kept.filter((item) => !item.fixed).map((item) => [item.id, item]))
-  const first = [...new Set(arrangement.order?.[name])].flatMap((id) => free.get(id) ?? [])
+  const first = [...new Set(idsIn(name, arrangement.order))].flatMap((id) => free.get(id) ?? [])
   const moving = [...first, ...[...free.values()].filter((item) => !first.includes(item))]
   let at = 0
   return kept.map((item) => (item.fixed ? item : moving[at++]!))

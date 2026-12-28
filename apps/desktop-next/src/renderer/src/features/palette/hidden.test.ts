@@ -18,7 +18,7 @@ describe('the palette', () => {
   })
 
   it('still finds what a layout hides, under its own head', () => {
-    setArrangement({ hide: ['test.terminal', 'test.settings', 'test.menu', 'test.browser', 'test.channels'] })
+    setArrangement({ hide: ['command:test.terminal', 'command:test.settings', 'menu:test.menu', 'tool:test.browser', 'rail:test.channels'] })
     expect(commands.all().map(({ id }) => id)).not.toContain('test.terminal')
     expect(tools.all().map(({ id }) => id)).not.toContain('test.browser')
     expect(railTabs.all().map(({ id }) => id)).not.toContain('test.channels')

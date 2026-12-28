@@ -11,7 +11,8 @@ export { ahead, holdParts, idle, loadPart, part, preloadParts, sessionParts, try
 export { type Arrangement, setArrangement } from './registry'
 export { ARRANGEMENT_VERSION, PUBLIC_IDS } from './public'
 
-// A layout may hide and order the entries of commands, tools, menus, slots and the rail (docs/ARRANGEMENT.md). `fixed`
+// A layout may hide and order the entries of commands, tools, menus, slots and the rail by `<registry>:<id>`, such as
+// `tool:changes` (docs/ARRANGEMENT.md). `fixed`
 // ones it never hides or moves: what a person must always reach, such as Settings, sign-in and cards that ask.
 
 // ---- Commands: the palette, shortcuts, and the app menu --------------------------------------------------------
@@ -40,7 +41,7 @@ export interface Command {
   fixed?: true
   run(): void
 }
-export const commands = createRegistry<Command>('commands')
+export const commands = createRegistry<Command>('command')
 export const defineCommand = commands.add
 
 // ---- Side pane tools: files, changes, terminal, browser… -------------------------------------------------------
@@ -55,7 +56,7 @@ export interface Tool {
   fixed?: true
   component: Part<{ session: string }>
 }
-export const tools = createRegistry<Tool>('tools')
+export const tools = createRegistry<Tool>('tool')
 let withTools: (session: string) => boolean = () => true
 /** Which sessions have side-pane tools at all. A chat has none. */
 export const toolsOnlyWhere = (rule: (session: string) => boolean) => void (withTools = rule)
@@ -159,7 +160,7 @@ export interface MenuEntry<Name extends keyof Menus = keyof Menus> {
   fixed?: true
   run(about: Menus[Name]): void
 }
-export const menuEntries = createRegistry<MenuEntry<never>>('menus')
+export const menuEntries = createRegistry<MenuEntry<never>>('menu')
 export const defineMenuItem = <Name extends keyof Menus>(entry: MenuEntry<Name>) => menuEntries.add({ ...entry, fixed: entry.menu === 'session' ? entry.fixed : true } as unknown as MenuEntry<never>)
 
 // ---- Slots: places inside another feature's view ---------------------------------------------------------------
@@ -189,7 +190,7 @@ export interface SlotEntry<Name extends keyof Slots = keyof Slots> {
   fixed?: true
   component: ComponentType<Slots[Name]>
 }
-export const slotEntries = createRegistry<SlotEntry<never>>('slots')
+export const slotEntries = createRegistry<SlotEntry<never>>('slot')
 /** What asks the person for an answer, or for trust in a folder, a layout never hides. */
 const ASKING: readonly (keyof Slots)[] = ['session.tray', 'home.setup']
 export const defineSlot = <Name extends keyof Slots>(entry: SlotEntry<Name>) => slotEntries.add({ ...entry, fixed: ASKING.includes(entry.slot) || entry.fixed } as unknown as SlotEntry<never>)

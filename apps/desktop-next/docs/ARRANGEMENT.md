@@ -6,17 +6,19 @@ This is an API. A theme names the ids below, so they stay as they are. **Version
 
 ## The shape
 
+Every id names its registry first: `<registry>:<id>`. The registries are `tool`, `slot`, `rail`, `command` and `menu`.
+
 ```ts
 setArrangement({
-  hide: ['terminal', 'files', 'changes'],
-  order: { tools: ['browser'], rail: ['channels'] },
+  hide: ['slot:terminal', 'tool:files', 'tool:changes', 'command:terminal.toggle'],
+  order: ['tool:browser', 'rail:channels'],
 })
 setArrangement(null) // the default interface
 ```
 
-- `hide`: ids hidden in every registry that has them. `artifacts` is both a side-pane tool and a rail tab, and it hides both.
-- `order`: per registry, ids that come first, in this order. The rest follow in their usual order.
-- An id that no registry knows does nothing. So does an id that is `fixed`.
+- `hide`: the entries to hide. `tool:artifacts` hides the side-pane tool, and `rail:artifacts` hides the rail tab.
+- `order`: the entries that come first in their registry, in this order. The rest follow in their usual order.
+- An id with no prefix (`terminal`), an unknown registry (`tools:files`) or an unknown id does nothing. So does an id that is `fixed`.
 - A change shows at once, with no reload: every list that the registry gives is drawn again.
 
 Nothing reads a theme's layout yet. Until it does, only tests call `setArrangement`.
@@ -31,15 +33,17 @@ Nothing reads a theme's layout yet. Until it does, only tests call `setArrangeme
 
 ## Ids a layout may name
 
-| Registry (`order` key) | Ids |
-| --- | --- |
-| `tools`: the side pane | `changes`, `files`, `browser`, `agents`, `commands`, `artifacts` |
-| `slots`: buttons in the session's title bar | `terminal`, `ide`, `ide.session`, `pane`, `share` |
-| `rail`: the sidebar's tabs | `work` and `inbox` (fixed), `channels`, `artifacts` |
-| `commands`: rows of the palette | `session.new`, `changes.toggle`, `files.find`, `browser.toggle`, `terminal.toggle`, `terminal.new`, `terminal.split`, `terminal.maximize`, `ide.toggle`, `ide.session`, `artifacts.toggle`, `pane.toggle`, `bot.new`, `nexus.open`, `library.open`, `issues.open`, `inbox.open` (fixed), `schedule.new`, `project.new`, `project.open`, `session.share`, `session.side-chat`, `voice.start`, `dictation.toggle`, `settings.open` (fixed) |
-| `menus`: the session menu | `session.editor`, `session.terminal`, `session.share`, `session.fork`, `session.copy-branch`, `session.remove-worktree`, `session.menu.export` |
+Each id below goes after its prefix: `tool:changes`, `slot:terminal`, `command:changes.toggle`, `menu:session.share`.
 
-The terminal is no side-pane tool: hide `terminal` (its title-bar button), `terminal.toggle` and `session.terminal`. The editor is the same with `ide`, `ide.toggle` and `session.editor`. Bots have no tab or tool yet: `bot.new` is their command.
+| Prefix | Ids |
+| --- | --- |
+| `tool:` the side pane | `changes`, `files`, `browser`, `agents`, `commands`, `artifacts` |
+| `slot:` buttons in the session's title bar | `terminal`, `ide`, `ide.session`, `pane`, `share` |
+| `rail:` the sidebar's tabs | `work` and `inbox` (fixed), `channels`, `artifacts` |
+| `command:` rows of the palette | `session.new`, `changes.toggle`, `files.find`, `browser.toggle`, `terminal.toggle`, `terminal.new`, `terminal.split`, `terminal.maximize`, `ide.toggle`, `ide.session`, `artifacts.toggle`, `pane.toggle`, `bot.new`, `nexus.open`, `library.open`, `issues.open`, `inbox.open` (fixed), `schedule.new`, `project.new`, `project.open`, `session.share`, `session.side-chat`, `voice.start`, `dictation.toggle`, `settings.open` (fixed) |
+| `menu:` the session menu | `session.editor`, `session.terminal`, `session.share`, `session.fork`, `session.copy-branch`, `session.remove-worktree`, `session.menu.export` |
+
+The terminal is no side-pane tool: hide `slot:terminal` (its title-bar button), `command:terminal.toggle` and `menu:session.terminal`. The editor is the same with `slot:ide`, `command:ide.toggle` and `menu:session.editor`. Bots have no tab or tool yet: `command:bot.new` is their command.
 
 Other ids are internal and may change. `features.test.ts` fails when an id of this table is missing.
 
@@ -59,4 +63,4 @@ Other ids are internal and may change. `features.test.ts` fails when an id of th
 
 Not in a registry, so no layout reaches them: the cards that ask (questions, approvals, secret requests), the Browser's address field (it is part of the Browser), sign-in, and every dialog.
 
-The coming **Restore default interface** command will be `interface.restore`, and fixed: it calls `setArrangement(null)`.
+The coming **Restore default interface** command will be `command:interface.restore`, and fixed: it calls `setArrangement(null)`.
