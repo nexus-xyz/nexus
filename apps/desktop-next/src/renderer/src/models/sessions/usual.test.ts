@@ -86,3 +86,11 @@ it('starts without the usual choices when they are refused', async () => {
   world.refuse = true
   expect(await values()).toEqual(['claude', null, null, 'auto', true])
 })
+
+it('uses the project folder for Local unless the person or project chose a worktree', async () => {
+  const where = { kind: 'local' }
+  expect((await values({ where }))[4]).toBe(false)
+  expect((await values({ where, worktree: true }))[4]).toBe(true)
+  fixed = { worktree: { value: true, from: 'project' } }
+  expect((await values({ where }))[4]).toBe(true)
+})

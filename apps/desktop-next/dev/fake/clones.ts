@@ -20,7 +20,7 @@ export class Clones {
   #next = 7_000
 
   /** `repositories`: of the world's projects, by their id. */
-  constructor(private readonly repositories: Record<string, string[]>) {}
+  constructor(private readonly repositories: Record<string, string[]>, private readonly sources = ['acme/docs']) {}
 
   answer({ id, call, args = {} }: Frame, send: (frame: string) => void): boolean {
     if (call === 'watchProjects') {
@@ -32,6 +32,13 @@ export class Clones {
     }
     if (call === 'unwatch' && this.#subs.delete(args.sub as number)) return (send(JSON.stringify({ id, ok: {} })), true)
     if (call === 'updateProject' && args.archived !== undefined) this.#archived[args.archived ? 'add' : 'delete'](String(args.project))
+    if (call === 'cloneCloudProject') {
+      const clone: ProjectClone = { id: `cl_${++this.#next}`, source: this.sources[0]!, cloud: String(args.cloud), state: 'running', repositories: this.sources.map((source, i) => ({ source, state: i ? 'waiting' : 'running' })) }
+      this.#clones.push(clone)
+      send(JSON.stringify({ id, ok: { clone } }))
+      this.#go(clone, 0)
+      return true
+    }
     if (call !== 'cloneProject') return false
     const source = String(args.source ?? '')
     if (!args.idempotencyKey || !/^[\w.-]+\/[\w.-]+$|^(https:\/\/|git@)\S+$/.test(source)) return (send(JSON.stringify({ id, error: { type: 'invalid_request_error', code: 'invalid_request', message: 'Name a repository as owner/name, or by its address.', param: 'source' } })), true)
@@ -47,8 +54,8 @@ export class Clones {
     if (stage) Object.assign(clone, { stage: stage[0], percent: stage[1] })
     else {
       const name = clone.source.replace(/\.git$/, '').split(/[/:]/).slice(-2).join('/')
-      const fails = name.includes('private')
-      const project = { id: `pr_${clone.id}`, name: name.split('/')[1]!, org: 'org_acme', git: true, repositories: [`github.com/${name.toLowerCase()}`] }
+      const fails = name.includes('private') || clone.repositories?.some(({ source }) => source.includes('private'))
+      const project = { id: `pr_${clone.id}`, name: name.split('/')[1]!, cloud: clone.cloud, org: 'org_acme', git: true, repositories: (clone.repositories?.map(({ source }) => source) ?? [name]).map((one) => `github.com/${one.toLowerCase()}`) }
       if (!fails) this.#made.push(project)
       Object.assign(clone, { stage: undefined, percent: undefined, ...(fails ? { state: 'failed', error: { type: 'invalid_request_error', code: 'clone_failed', message: 'Git could not read this repository. Check its name, and that git on this computer is signed in to GitHub.' } } : { state: 'done', project: project.id }) })
     }

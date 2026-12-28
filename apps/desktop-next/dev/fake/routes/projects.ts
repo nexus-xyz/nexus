@@ -31,7 +31,7 @@ const projects = (world: World) =>
       return [
         id,
         made(id, name, {
-          repos: [{ repoKey: 'github:9002', fullName: 'acme/docs', baseBranch: null }],
+          repos: (world.downloadRepos ?? ['acme/docs']).map((fullName, i) => ({ repoKey: `github:${9002 + i}`, fullName, baseBranch: null })),
           members: [{ subjectKind: 'user', subjectId: 'u_sam', role: 'admin' }, { subjectKind: 'user', subjectId: 'u_kim', role: 'member' }, { subjectKind: 'team', subjectId: 'team_core', teamSlug: 'core', role: 'member' }],
           secrets: [{ name: 'SENTRY_DSN', updatedBy: 'u_ana', updatedAt: WHEN }],
           setup: { status: 'failed', currentVersion: 3, verifiedVersion: 2, script: 'npm ci\nnpm run db:migrate', failedStep: 'npm run db:migrate', updatedAt: WHEN },
