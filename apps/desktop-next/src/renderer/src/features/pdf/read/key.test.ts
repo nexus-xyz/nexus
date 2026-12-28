@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { hashing, idOf, keyOf } from './key'
 
 const text = (words: string) => new TextEncoder().encode(words)
@@ -53,4 +53,52 @@ it("reads the file's own name, the last one, and none that is too plain", () => 
   expect(idOf(text(`/ID [<aa>] trailer << /IDTree 3 /ID [ <${id}> <00>] >>`))).toBe('0123456789abcdef0123456789abcdef')
   expect(idOf(text(`/ID [<${'00'.repeat(16)}> <00>]`))).toBeUndefined()
   expect(idOf(text('no name'))).toBeUndefined()
+})
+
+it('keeps the notes key for a repeating 1 MiB pattern', async () => {
+  const bytes = Uint8Array.from({ length: 1 << 20 }, (_, i) => i)
+  expect(await keyOf(bytes)).toBe('100000-44ec7540579dd3f094e756fbaa88e06d')
+})
+
+it('shares one worker across readers and stops it only after the last reply', async () => {
+  const replies: (() => void)[] = []
+  const terminate = vi.fn()
+  const ports: Port[] = []
+  class Port {
+    constructor() {
+      ports.push(this)
+    }
+    terminate = terminate
+    onmessage!: (event: MessageEvent) => void
+    postMessage(message: unknown, transfer: Transferable[]) {
+      const data = structuredClone(message, { transfer })
+      self.onmessage?.(new MessageEvent('message', { data }))
+    }
+  }
+  vi.useFakeTimers()
+  vi.stubGlobal('Worker', Port)
+  vi.stubGlobal('self', {
+    postMessage(data: unknown) {
+      replies.push(() => ports[0]!.onmessage(new MessageEvent('message', { data })))
+    },
+  })
+  try {
+    await import('./key.worker')
+    const bytes = text('abc')
+    const first = keyOf(bytes)
+    const second = keyOf(new Uint8Array())
+    expect(ports).toHaveLength(1)
+    expect(bytes).toEqual(text('abc'))
+    replies[1]!()
+    expect(await second).toBe(`0-ef46db3751d8e999${plain(new Uint8Array(), 0x9e3779b9n)}`)
+    vi.advanceTimersByTime(30_000)
+    expect(terminate).not.toHaveBeenCalled()
+    replies[0]!()
+    expect(await first).toBe(`3-44bc2cf5ad770999${plain(bytes, 0x9e3779b9n)}`)
+    vi.advanceTimersByTime(30_000)
+    expect(terminate).toHaveBeenCalledOnce()
+  } finally {
+    vi.unstubAllGlobals()
+    vi.useRealTimers()
+  }
 })
