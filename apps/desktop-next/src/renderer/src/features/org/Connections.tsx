@@ -13,6 +13,7 @@ import { inOrder, shelfOf, SHELVES, statusOf, tabOf } from './connectorWords'
 import { Account, DRAWER, KeyForm, useConnect } from './ConnectorAccounts'
 import { asked, ConnectorAsk, useRequests } from './ConnectorAsk'
 import { useConnectorFilters } from './ConnectorFilters'
+import { CustomMcp } from './CustomMcp'
 
 const TABS = ['all', 'connected', 'discover', 'preview'] as const
 
@@ -43,7 +44,7 @@ export function Connections() {
               const mine = (id: string) => listed.filter((a) => a.connector === id && a.scope !== 'org')
               const shared = (id: string) => listed.filter((a) => a.connector === id && a.scope === 'org')
               const placed = inOrder(all.map((c) => ({ name: c.name, connector: c, accounts: listed.filter((a) => a.connector === c.id), shelf: shelfOf(c, mine(c.id), own, shared(c.id).length > 0) })).filter((one) => one.shelf))
-              if (!placed.length) return <EmptyState title="No connectors are available" description="Ask your administrator to make a connector available, then refresh this page." />
+              if (!placed.length) return [<EmptyState key="none" title="No connectors are available" description="Ask your administrator to make a connector available, then refresh this page." />, <CustomMcp key="custom-mcp" />]
               const seen = placed.map((one) => one.connector)
               const places = new Set(placed.map((one) => tabOf(one.shelf!)))
               const shelves = SHELVES.map((shelf) => ({ ...shelf, list: placed.filter((one) => one.shelf === shelf.id && filters.shows(one.connector, tabOf(shelf.id), seen, places)).map((one) => one.connector) })).filter((shelf) => shelf.list.length)
@@ -65,6 +66,7 @@ export function Connections() {
                     ))}
                   </Section>
                 )),
+                <CustomMcp key="custom-mcp" />,
               ]
             }}
           </Loaded>

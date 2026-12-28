@@ -22,7 +22,7 @@ interface Props {
   onChoose(change: Intent): void
   onReset(): void
   onRetry(): void
-  /** For a project of the server with no repository: where one is added, and a start in no project. */
+  /** For a server that still takes no project without a repository: where one is added, and a start in no project. */
   onAddRepo?: () => void
   onNoProject?: () => void
   /** For a project of the cloud: its folder on this computer. */

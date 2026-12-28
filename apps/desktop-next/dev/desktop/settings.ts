@@ -32,6 +32,16 @@ const look = (page: Page) =>
   })
 const zoom = (app: ElectronApplication) => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().map((win) => Math.round(win.webContents.getZoomFactor() * 100)))
 
+/** The height of the system's part of the title bar, in the page's pixels. */
+const overlay = (page: Page) =>
+  page.evaluate(() => {
+    const probe = document.body.appendChild(document.createElement('div'))
+    probe.style.cssText = 'position:fixed;visibility:hidden;height:env(titlebar-area-height, 0px)'
+    const { height } = probe.getBoundingClientRect()
+    probe.remove()
+    return Math.round(height)
+  })
+
 export const settings: Checks = {
   'settings: another organization from the pill, and the way back from Personal': async ({ page }) => {
     const pill = page.getByRole('radiogroup', { name: 'Whose settings' })
@@ -69,6 +79,8 @@ export const settings: Checks = {
         assert.deepEqual([now.theme, now.width, now.still], ['dark', 'wide', true])
       }
       assert.deepEqual(await zoom(app), [110, 110])
+      // The system's buttons stay as high as the page's bar, but for a part of a pixel.
+      for (const one of [page, second]) assert.ok(Math.abs((await overlay(one)) - 36) <= 1, `${await overlay(one)}`)
     })
     // The other window's own write keeps the choice: its sidebar is its own.
     await second.keyboard.press('Control+b')

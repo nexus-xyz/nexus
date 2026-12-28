@@ -43,7 +43,8 @@
 //! not for a saved copy), when the setup script ended (`POST .../setup-ended`, which may be long after `setup-done`:
 //! that one says the code is ready) and when an agent first acts on a thread (`POST .../first-action`), each with the
 //! machine's own Nexus token. The last has the time that each part of the start took: `{ "stepsMs": { "asked",
-//! "prepared", "agentReady", "firstAction" } }`. Gateway only measures with them. An older Gateway answers 404, which is
+//! "prepared", "signIn", "agentReady", "firstAction" } }`. `signIn` is how long the start waited for the person to sign
+//! the agent in, and no other part counts that time. Gateway only measures with them. An older Gateway answers 404, which is
 //! ignored.
 //!
 //! The grant is no credential by itself: Gateway sealed it for this machine, and it works only with the machine's
@@ -701,6 +702,9 @@ fn start_body(up: Instant, times: StartTimes) -> Value {
         "prepared": ms(times.prepared),
         "firstAction": ms(times.first_action),
     });
+    if let Some(person) = times.sign_in {
+        steps["signIn"] = json!(ms(person));
+    }
     if let Some(ready) = times.agent_ready {
         steps["agentReady"] = json!(ms(ready));
     }
@@ -729,6 +733,7 @@ mod tests {
         let times = StartTimes {
             asked: up + Duration::from_millis(1500),
             prepared: Duration::from_millis(700),
+            sign_in: None,
             agent_ready: Some(Duration::from_secs(30)),
             first_action: Duration::from_millis(1300),
         };
@@ -743,6 +748,14 @@ mod tests {
         assert_eq!(
             start_body(up, silent),
             json!({"stepsMs": {"asked": 1500, "prepared": 700, "firstAction": 1300}})
+        );
+        let signed_in = StartTimes {
+            sign_in: Some(Duration::from_secs(31)),
+            ..silent
+        };
+        assert_eq!(
+            start_body(up, signed_in),
+            json!({"stepsMs": {"asked": 1500, "prepared": 700, "signIn": 31000, "firstAction": 1300}})
         );
     }
 

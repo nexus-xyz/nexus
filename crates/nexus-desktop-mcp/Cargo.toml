@@ -31,8 +31,9 @@ nexus-process-tree = { path = "../nexus-process-tree" }
 iana-time-zone = "=0.1.65"
 
 [target.'cfg(unix)'.dependencies]
-# Outside access's caller: the process id at the other end of the socket (SO_PEERCRED, LOCAL_PEERPID).
-nix = { version = "=0.31.3", default-features = false, features = ["socket"] }
+# Outside access's caller: the process id at the other end of the socket (SO_PEERCRED, LOCAL_PEERPID), and whether
+# the client closed it (poll).
+nix = { version = "=0.31.3", default-features = false, features = ["poll", "socket"] }
 
 [dev-dependencies]
 tokio = { version = "=1.53.3", features = ["macros", "rt"] }

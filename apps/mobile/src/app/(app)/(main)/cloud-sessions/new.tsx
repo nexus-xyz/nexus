@@ -13,7 +13,7 @@ import { CloudPayerRow, useCloudPayer } from "@/cloud-payer-row";
 import { CloudProjectPickerRow, useCloudProjectPicker } from "@/cloud-project-picker-row";
 import { rememberCloudRepo } from "@/cloud-repo-picker";
 import { CloudRepoPickerRow } from "@/cloud-repo-picker-row";
-import { cloudSessionBody, cloudStartAttempt, cloudStartModels, cloudStartTarget, NO_REPO_UNAVAILABLE, noRepoRefusal, unavailablePayer, type CloudStartAttempt } from "@/cloud-session-start";
+import { attemptAfter, cloudSessionBody, cloudStartAttempt, cloudStartModels, cloudStartTarget, NO_REPO_UNAVAILABLE, noRepoRefusal, unavailablePayer, type CloudStartAttempt } from "@/cloud-session-start";
 import { cloudError, sessionMissing } from "@/cloud-sessions";
 import { CloudStartSourceRows, CloudTitleField, useCloudStartSource } from "@/cloud-start-fields";
 import { keepCloudStartFiles } from "@/cloud-start-files";
@@ -162,6 +162,7 @@ function CloudForm() {
       haptic("success");
       router.replace({ pathname: "/cloud-sessions/[id]", params: { id: session.id } });
     } catch (error) {
+      last.current = attemptAfter(attempt, error);
       if (!active.current) return;
       if (noRepoRefusal(error, body)) {
         refuseNoRepo();

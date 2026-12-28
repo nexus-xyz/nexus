@@ -10,7 +10,8 @@ import { servedTransport } from '@shared/served'
 import { Auth } from './auth'
 import { Carry } from './carry'
 import { ownFolders } from './carry/own'
-import { bringConnectors, bringSettings, endOlder, oldSecret, oldSignIn, stoppedByUpdate, working } from './carry/takeOver'
+import { bringConnectors, bringSettings, endOlder, oldSecret, oldSignedInAt, oldSignIn, stoppedByUpdate, working } from './carry/takeOver'
+import { Remote } from './remote'
 import { Cloud } from './cloud'
 import { codeOf } from './rpc/code'
 import type { HostContext } from './context'
@@ -88,7 +89,11 @@ async function start({ appVersion, hostBinary, packaged, replaces }: Extract<Mai
   const restored = new Promise<void>((resolve) => (markRestored = resolve))
   dropApprovals()
   const plans = new Plans(auth, (view) => broadcast('plans.state', view), { agents: () => local.agents() })
-  const context: HostContext = { auth, local, plans, code: codeOf(local, broadcast), cloudOff: () => cloud.off, cloudLooked: (looks) => cloud.looked(looks), sessionOpened: (session) => carry.opened(session), authState: () => (restoring ? { status: 'checking' } : auth.state()) }
+  // This build took the older app's place: the computer stays the device that app was, already trusted.
+  const remote = new Remote(auth, local, place ? (gateway) => askOldSecret(`${gateway}#e2e-device`) : undefined, place ? (gateway) => oldSignedInAt(gateway) : undefined)
+  local.signedIn = remote.signedIn
+  auth.beforeSignOut = remote.beforeSignOut
+  const context: HostContext = { auth, local, plans, remote, code: codeOf(local, broadcast), cloudOff: () => cloud.off, cloudLooked: (looks) => cloud.looked(looks), sessionOpened: (session) => carry.opened(session), authState: () => (restoring ? { status: 'checking' } : auth.state()) }
 
   /** Ends the windows' core connections, by server. */
   const open: Record<CoreServerName, Set<(code: number | null) => void>> = { local: new Set(), cloud: new Set(), nexus: new Set() }

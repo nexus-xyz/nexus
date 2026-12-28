@@ -6,9 +6,9 @@ import { resolve } from 'node:path'
 
 // The copies of this repository share node_modules, so what belongs to one copy is kept in its own out/.
 const parts: Record<string, string[]> = {
-  'types: page': ['tsc', '-p', 'tsconfig.web.json', '--noEmit', '--incremental', '--tsBuildInfoFile', 'out/.cache/web.json'],
-  'types: node': ['tsc', '-p', 'tsconfig.node.json', '--noEmit', '--incremental', '--tsBuildInfoFile', 'out/.cache/node.json'],
-  lint: ['eslint', '.', '--cache', '--cache-location', 'node_modules/.cache/eslint/', '--max-warnings', '0'],
+  'types: page': ['bun', 'check', '--no-script', '-p', 'tsconfig.web.json'],
+  'types: node': ['bun', 'check', '--no-script', '-p', 'tsconfig.node.json'],
+  lint: ['bun', 'lint', '--no-script', '.', '--max-warnings', '0'],
   tests: ['vitest', 'run', '--reporter=dot'],
   'website build': ['vite', 'build', '-c', 'vite.site.config.ts', '--logLevel', 'error', '--outDir', resolve('out/.cache/site')],
   'draws and size': ['tsx', 'dev/draws.ts'],

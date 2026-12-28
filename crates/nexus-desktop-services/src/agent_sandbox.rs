@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 use nexus_desktop_core::agent_sandbox as policy;
 use nexus_desktop_core::settings;
 use nexus_desktop_mcp::secret_request::FOLDER;
-use nexus_host::agent_sandbox::{Places, desktop_service_files};
+use nexus_host::agent_sandbox::{Places, desktop_closed_folders, desktop_service_files};
 
 use crate::paths::home;
 
@@ -94,7 +94,11 @@ fn places() -> Places {
             .flatten(),
         sealed: sealed_dir(),
         keyring: cfg!(target_os = "linux") && crate::keychain::vault().in_linux_keyring(),
-        closed: Vec::new(),
+        // The cloud machine keys stay in the default data folder, also for a service with its own.
+        closed: crate::paths::data_dir()
+            .as_deref()
+            .map(desktop_closed_folders)
+            .unwrap_or_default(),
         files: data.as_deref().map(desktop_service_files).unwrap_or_default(),
         data,
     }

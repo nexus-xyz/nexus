@@ -35,7 +35,8 @@ function SessionChanges({ id, thread, hasPull }: { id: string; thread?: string; 
     };
   }, [page, threadId, title, session?.repo]);
 
-  if (error) return <Blank title="Couldn’t open this session" body={error} action={{ label: "Retry", onPress: refresh }} />;
+  // A failed read keeps an open commit or pull request form. A session that is gone has no target.
+  if (error && !target) return <Blank title="Couldn’t open this session" body={error} action={{ label: "Retry", onPress: refresh }} />;
   if (!target && row && !row.live) return <Blank title="This session’s machine isn’t ready" action={{ label: "Retry", onPress: refresh }} />;
   if (!target) return <Blank title={session?.machine?.state === "starting" ? "Waking…" : "Loading changes…"} />;
   return <CloudChangesScreen key={`${target.machineId}:${target.threadId}`} core={core} target={target}

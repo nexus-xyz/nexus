@@ -1,6 +1,5 @@
 //! Where an open Code session runs, and its Move page. The top bar draws no chip for it: the title's menu has "Move to…"
-//! with where it runs as its hint, and a cloud session's Cloud panel has Move too. Both open the session menu's Move
-//! page (`MenuPage::MoveMachine`).
+//! with where it runs as its hint, which opens the session menu's Move page (`MenuPage::MoveMachine`).
 //!
 //! Move lists this computer, the person's servers and Cloud, with a check on where the session runs now. A running
 //! session cannot change machine, so each other row is "New session on …": the new session form, with that machine

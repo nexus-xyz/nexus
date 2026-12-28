@@ -90,6 +90,17 @@ export function cloudStartAttempt(body: CreateSession, last: CloudStartAttempt |
   return last?.signature === signature ? last : { signature, id: newIdempotencyKey() };
 }
 
+const MAY_HAVE_STARTED = new Set([401, 408, 425, 429]);
+
+/**
+ * What the next start of the same request uses after `error`. Gateway answers a refused start's id with the same refusal
+ * for 24 hours, so a refusal ends the attempt. Any other failure keeps it, because the session may have started.
+ */
+export function attemptAfter(attempt: CloudStartAttempt, error: unknown): CloudStartAttempt | null {
+  if (!(error instanceof CoreError) || error.status < 400 || error.status >= 500) return attempt;
+  return MAY_HAVE_STARTED.has(error.status) || error.code?.startsWith("idempotency_") ? attempt : null;
+}
+
 export type CloudProject = { id: string; name: string };
 
 export function cloudProjectChoices(projects: readonly AgentProject[]): CloudProject[] {

@@ -9,39 +9,59 @@ import type { Member } from '@shared/rest/members'
 import { scopeOf, useRequests } from './ConnectorAsk'
 import { useCatalog } from './Connections'
 import { day, when } from './format'
+import { splitRequests } from './connectorWords'
 
-/** What members asked for, for those who decide. Nothing shows while nobody asked. */
-export function ConnectorRequests() {
+/** One read of what members asked for, shared by the two parts that show it. */
+export function useConnectorRequests() {
   const requests = useRequests()
   // Who asked and for which team are names: a row waits for them, so it never shows an id first.
   const members = useQuery({ queryKey: ['members'], queryFn: () => call('members.list'), retry: false })
   const teams = useQuery({ queryKey: ['teams', 'tree'], queryFn: () => call('teams.tree'), retry: false })
   const catalog = useCatalog()
-  if (requests.isError && !requests.data) return (
+  return { requests, members, teams, catalog }
+}
+
+export type ConnectorRequestsRead = ReturnType<typeof useConnectorRequests>
+
+function ready({ requests, members, teams, catalog }: ConnectorRequestsRead) {
+  if (!requests.data?.length || members.isPending || teams.isPending || catalog.isPending) return
+  return { ...splitRequests(requests.data), members: members.data ?? [], teams: teams.data ?? [], catalog: catalog.data ?? [] }
+}
+
+/** Whether the open requests section stands above the list: open requests, or the error that they did not load. */
+export function showsOpenRequests(read: ConnectorRequestsRead) {
+  if (read.requests.isError && !read.requests.data) return true
+  return !!ready(read)?.open.length
+}
+
+/** What members asked for, for those who decide. Nothing shows while nobody asked. */
+export function ConnectorRequestsOpen({ read }: { read: ConnectorRequestsRead }) {
+  if (read.requests.isError && !read.requests.data) return (
     <Section title="Requests">
       <Row label="The connector requests could not be loaded" hint="Refresh to try again." />
     </Section>
   )
-  if (!requests.data?.length || members.isPending || teams.isPending || catalog.isPending) return null
-  const held = requests.data.filter((one) => one.state === 'held')
-  const decided = requests.data.filter((one) => one.state !== 'held')
+  const data = ready(read)
+  if (!data?.open.length) return null
   return (
-    <>
-      {held.length > 0 && (
-        <Section title={`Requests · ${held.length}`} anchor="requests">
-          {held.map((one) => (
-            <Request key={one.id} request={one} members={members.data ?? []} teams={teams.data ?? []} catalog={catalog.data ?? []} />
-          ))}
-        </Section>
-      )}
-      {decided.length > 0 && (
-        <Section title="Decided requests">
-          {decided.map((one) => (
-            <Request key={one.id} request={one} members={members.data ?? []} teams={teams.data ?? []} catalog={catalog.data ?? []} />
-          ))}
-        </Section>
-      )}
-    </>
+    <Section title={`Requests · ${data.open.length}`} anchor="requests">
+      {data.open.map((one) => (
+        <Request key={one.id} request={one} members={data.members} teams={data.teams} catalog={data.catalog} />
+      ))}
+    </Section>
+  )
+}
+
+/** What was decided, at the foot of the page. */
+export function ConnectorRequestsDecided({ read }: { read: ConnectorRequestsRead }) {
+  const data = ready(read)
+  if (!data?.decided.length) return null
+  return (
+    <Section title="Decided requests">
+      {data.decided.map((one) => (
+        <Request key={one.id} request={one} members={data.members} teams={data.teams} catalog={data.catalog} />
+      ))}
+    </Section>
   )
 }
 

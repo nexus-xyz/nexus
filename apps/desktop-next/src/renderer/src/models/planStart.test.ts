@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from 'vitest'
+import { afterAll, beforeEach, expect, it, vi } from 'vitest'
 
 // A start that the server holds for another one goes again with a new key, once, and only if it can be in no session.
 
@@ -21,6 +21,9 @@ const refused = (status: number, code: string) => () => Promise.reject(Object.as
 const other = refused(409, 'plan_login_other_start')
 const none = refused(409, 'plan_login_none_started')
 const start = (text: string) => createOnPlan({ project: 'p', agent: 'claude', login: 'pln_1', text })
+// No list ever brings the session here, and a start waits 15 s for one (`listed`). The clock jumps over that.
+vi.useFakeTimers().setTimerTickMode('nextTimerAsync')
+afterAll(() => void vi.useRealTimers())
 beforeEach(() => {
   server.keys = []
   server.ran = []
