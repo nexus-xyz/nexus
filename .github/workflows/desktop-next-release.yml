@@ -104,7 +104,7 @@ jobs:
           - { system: mac-arm64, runner: macos-26, target: aarch64-apple-darwin, pack: '--mac dir --arm64' }
           # For Intel, on an Apple chip, which compiles the engine in half the time. Its Node is the Intel one (Rosetta), so npm
           # brings the parts for that chip, as on an Intel Mac. `open` below still opens the app on an Intel Mac.
-          - { system: mac-x64, runner: macos-26, target: x86_64-apple-darwin, pack: '--mac dir --x64', node: x64 }
+          - { system: mac-x64, runner: macos-15, target: x86_64-apple-darwin, pack: '--mac dir --x64', node: x64 }
           - { system: windows-x64, runner: windows-2022, target: x86_64-pc-windows-msvc, pack: "--win ${{ inputs.place == 'installed' && 'dir' || 'nsis' }} --x64" }
           # An old one: what is built there also runs on older systems.
           - { system: linux-x64, runner: ubuntu-22.04, target: x86_64-unknown-linux-gnu, pack: "--linux AppImage ${{ inputs.place == 'beside' && 'deb' || '' }} --x64" }
