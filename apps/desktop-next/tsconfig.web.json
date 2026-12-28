@@ -28,7 +28,8 @@
     "dev/pdf-bench/platform.ts",
     "dev/pdf-bench/job.ts",
     "dev/pdf-bench/measure.ts",
-
+    "dev/pdf-bench/vector.ts",
+    "dev/pdf-bench/vectorData.ts",
     "src/shared/**/*",
     "src/preload/api.d.ts"
   ],

@@ -118,9 +118,16 @@ async function read(job: Job) {
   let scanEnd = 0
   let scan: Promise<unknown> | undefined
   const marks = book.marks.bind(book)
-  book.marks = () => {
+  book.marks = async function* () {
     scanStart = now()
-    return (scan = marks().finally(() => { scanEnd = now() }))
+    let finish = () => {}
+    scan = new Promise<void>((done) => (finish = done))
+    try {
+      yield* marks()
+    } finally {
+      scanEnd = now()
+      finish()
+    }
   }
   const notes = new Notebook(book, bytes, job.path)
   try {
