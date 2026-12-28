@@ -6,24 +6,32 @@
 //! - Any other approval ([`Tier::Confirm`]) may be denied by voice. Approving it needs Touch ID as well: voice alone
 //!   never approves it. Merges, deploys, deletes, payments, credentials and every tool this file cannot prove low-risk
 //!   land here.
+//! - Voice takes an answer to a command or an edit only after it said all of what runs ([`said`]): from the request,
+//!   never from its one-line summary. One it cannot say whole waits for the screen, as does one that asks for a full
+//!   review.
 //! - A plan, a private question or several questions ([`Tier::Screen`]) are only read back: they wait for the screen.
 //! - One open question ([`Tier::Question`]) takes free speech as its answer.
 //!
 //! The call binds each answer to the card's request id (`call.rs`), and the app sends it with the person's own
 //! session, through the path a click on the card takes (`session_voice_cards.rs` in the app).
 
+use nexus_desktop_core::prompt_link::clean_prompt;
+use nexus_desktop_transcript::permission_input::{directory, payload};
+use nexus_workbench::event::ApprovalReview;
+use nexus_workbench::tool_rows::{RequestFolder, request_folder};
 use serde_json::Value;
 
 use super::spoken::{clip, sentence};
 
 /// A card waiting in the session, as voice needs it: the request it answers, the tool, its one-line summary, and
-/// what the tool is given (a command, a file, a question).
+/// what the tool is given (a command, a file, a question), and how much of it the person must read to allow it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Card {
     pub request_id: String,
     pub tool: String,
     pub summary: String,
     pub input: Value,
+    pub review: ApprovalReview,
 }
 
 /// How far voice may answer a card.
@@ -64,6 +72,11 @@ const QUESTION_TOOL: &str = "AskUserQuestion";
 /// The tool whose approval asks to leave plan mode with a plan (the app's `code_dock::PLAN_TOOL`).
 const PLAN_TOOL: &str = "ExitPlanMode";
 
+/// The most characters of a request that voice says.
+const SAID_CHARS: usize = 120;
+
+/// Tools that run a command.
+const SHELLS: [&str; 2] = ["Bash", "exec_command"];
 /// Tools that only read.
 const READS: [&str; 6] = ["Read", "Glob", "Grep", "LS", "NotebookRead", "WebSearch"];
 /// Tools that change a file in the session's folder.
@@ -155,7 +168,54 @@ pub fn tier(card: &Card) -> Tier {
             _ => Tier::Screen,
         };
     }
+    if card.review != ApprovalReview::Standard {
+        return Tier::Screen;
+    }
+    if (SHELLS.contains(&card.tool.as_str()) || EDITS.contains(&card.tool.as_str())) && said(card).is_none() {
+        return Tier::Screen;
+    }
     if low_risk(card) { Tier::Voice } else { Tier::Confirm }
+}
+
+/// What a command or an edit does, as voice says it: the command with its folder, or the file. None when that is not
+/// all of it (another field changes what runs, such as a sandbox turned off), when it is too long to say, or when a
+/// character in it cannot be heard.
+fn said(card: &Card) -> Option<String> {
+    let tool = card.tool.as_str();
+    if EDITS.contains(&tool) {
+        return heard(edited(card)).map(str::to_string);
+    }
+    let command = payload(None, tool, &card.input);
+    // `payload` answers with every field when the command alone is not the whole request.
+    if !card
+        .input
+        .as_object()?
+        .values()
+        .any(|value| value.as_str() == Some(&command))
+        || request_folder(&card.input) == RequestFolder::Uncertain
+    {
+        return None;
+    }
+    let command = heard(&command)?;
+    match directory(&card.input) {
+        Some(folder) => Some(format!("{command}, in {}", heard(folder)?)),
+        None => Some(command.to_string()),
+    }
+}
+
+/// The file an edit changes.
+fn edited(card: &Card) -> &str {
+    ["file_path", "notebook_path"]
+        .iter()
+        .find_map(|key| card.input.get(key).and_then(Value::as_str))
+        .unwrap_or_default()
+}
+
+/// `text` when voice can say all of it: something, not too long, and no character that shows nothing.
+fn heard(text: &str) -> Option<&str> {
+    let text = text.trim();
+    let (clean, hidden, _) = clean_prompt(text);
+    (!text.is_empty() && !hidden && clean == text && text.chars().count() <= SAID_CHARS).then_some(text)
 }
 
 /// Whether `card` is proved low-risk: a read, an edit of an ordinary file, or a known safe command, with no risky word.
@@ -169,10 +229,9 @@ fn low_risk(card: &Card) -> bool {
         return !risky(text("file_path")) && !risky(text("path")) && !risky(text("pattern"));
     }
     if EDITS.contains(&tool) {
-        let path = [text("file_path"), text("notebook_path")].concat();
-        return !path.is_empty() && !risky(&path);
+        return !risky(edited(card));
     }
-    if tool == "Bash" {
+    if SHELLS.contains(&tool) {
         return safe_command(text("command"));
     }
     false
@@ -221,11 +280,11 @@ pub fn verb(said: &str) -> Verb {
 
 /// What will run, for the read-back: a command as it is, another tool by its name and what it is given.
 fn what(card: &Card) -> String {
-    let summary = clip(card.summary.trim(), 120);
-    if card.tool == "Bash" {
-        return format!("run: {}", sentence(&summary));
+    let what = said(card).unwrap_or_else(|| clip(card.summary.trim(), SAID_CHARS));
+    if SHELLS.contains(&card.tool.as_str()) {
+        return format!("run: {}", sentence(&what));
     }
-    format!("use {}: {}", card.tool, sentence(&summary))
+    format!("use {}: {}", card.tool, sentence(&what))
 }
 
 /// The one sentence Nexus says for `card`: what will run or what is asked. It names no answer word: the microphone

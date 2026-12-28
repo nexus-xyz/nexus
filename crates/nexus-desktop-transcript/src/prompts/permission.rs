@@ -7,6 +7,7 @@ use gpui_kit::component::input::InputState;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use nexus_desktop_ui::aimed::aimed;
 use nexus_desktop_ui::buttons::{focusable, ghost_button, permission_button};
 use nexus_desktop_ui::card_buttons::{reason_field, text_button};
 use nexus_desktop_ui::palette::Palette;
@@ -116,7 +117,11 @@ fn quick_actions(id: &str, busy: bool, choices: Choices, complete: bool, on: &On
         .gap(px(6.))
         .when(choices.allow, |row| {
             if complete {
-                row.child(quick("allow", ALLOW, true, RequestAct::QuickAllow))
+                row.child(aimed(
+                    "quick-allow",
+                    id,
+                    quick("allow", ALLOW, true, RequestAct::QuickAllow),
+                ))
             } else {
                 row.child(quick("review", "Review", true, RequestAct::Toggle))
             }
@@ -205,17 +210,15 @@ pub fn request_row(request: Request<'_>, on: &OnRequest, palette: Palette) -> (A
     let name = |name: &str| SharedString::from(format!("permission-{name}-{id}"));
     let actions = card_actions()
         .when(choices.allow, |actions| {
-            actions.child(answer(
-                allow_button(name("allow"), !busy, palette).track_focus(open.allow),
-                "allow",
-                RequestAct::Allow,
-            ))
+            let button = allow_button(name("allow"), !busy, palette).track_focus(open.allow);
+            actions.child(aimed("allow", id, answer(button, "allow", RequestAct::Allow)))
         })
         .when(choices.session, |actions| {
-            actions.child(answer(
-                permission_button(name("session"), ALLOW_SESSION, false, !busy, palette),
+            let button = permission_button(name("session"), ALLOW_SESSION, false, !busy, palette);
+            actions.child(aimed(
                 "session",
-                RequestAct::AllowSession,
+                id,
+                answer(button, "session", RequestAct::AllowSession),
             ))
         })
         .when(choices.deny, |actions| {

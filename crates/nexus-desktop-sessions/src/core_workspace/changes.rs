@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use super::{CoreWorkspace, Got, Miss, json, said, text};
 
 /// The most of a patch shown at once.
-const MOST: usize = nexus_workbench::MAX_DIFF;
+pub(super) const MOST: usize = nexus_workbench::MAX_DIFF;
 
 impl CoreWorkspace {
     /// `wb_changes`: the whole session, or the turn that ended at event `turn`.

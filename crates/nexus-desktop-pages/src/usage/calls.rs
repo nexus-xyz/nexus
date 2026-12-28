@@ -532,7 +532,7 @@ impl UsagePage {
             facts = facts.child(fact("Agent session", session.clone()));
         }
         if let Some(session) = &call.chat_session_id {
-            facts = facts.child(fact("Chat session", session.clone()));
+            facts = facts.child(fact("Session", session.clone()));
         }
         body = body.child(facts);
 
@@ -657,7 +657,7 @@ impl UsagePage {
                 .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(curl.clone()))),
         );
         if let Some(chat) = call.chat_session_id.clone() {
-            foot = foot.child(ui::web_link("usage-call-chat", "Open chat", palette).on_click(
+            foot = foot.child(ui::web_link("usage-call-chat", "Open session", palette).on_click(
                 cx.listener(move |this, _, _, cx| this.ctx.open_web(&format!("sessions/{}", encode(&chat)), cx)),
             ));
         }

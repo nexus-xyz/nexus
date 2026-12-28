@@ -13,6 +13,7 @@ For where code goes and how to test it, read [docs/guides/contributing.md](docs/
 - The desktop app's interface in a browser (`apps/web`, the crate `nexus-web-gpui`), GPUI built to WebAssembly. An early
   version: chats only, signed in through nexus.inc. Its [README](apps/web/README.md) describes it.
 - The phone app for iPhone and Android (`apps/mobile`), an Expo app.
+- The next desktop app, on Electron (`apps/desktop-next`). It runs sessions with `nexus-host`, built from the commit that its own files name.
 - `nexus-host`, the headless host that runs Code sessions on a server (`crates/nexus-host`).
 - `@nexus/kit`, the TypeScript Gateway client that the phone app uses (`packages/kit`).
 
@@ -71,6 +72,7 @@ flowchart LR
 | `apps/desktop` | The desktop app, drawn with GPUI. Read its [README](apps/desktop/README.md), [code guide](apps/desktop/docs/code-guide.md) and [ARCHITECTURE.md](apps/desktop/ARCHITECTURE.md). |
 | `apps/cli` | The `nexus` command line, one Rust binary. |
 | `apps/web` | The desktop app's interface in a browser, GPUI built to WebAssembly. Read its [README](apps/web/README.md). |
+| `apps/desktop-next` | The next desktop app (Electron, React). Its [README](apps/desktop-next/README.md) and [ARCHITECTURE.md](apps/desktop-next/docs/ARCHITECTURE.md) describe it. |
 | `apps/mobile` | The phone app (Expo, React Native). Its [README](apps/mobile/README.md) describes it. |
 | `crates` | The shared Rust crates. The next section lists them. |
 | `packages/kit` | `@nexus/kit`: the typed Gateway client, the core protocol's client and session store, and shared types in TypeScript. |
@@ -97,7 +99,8 @@ Each line names the crate's job and the workspace crates it depends on.
 | `nexus-desktop-updates` | The updater: reads a channel's feed and checks signatures. | none |
 | `nexus-remote` | The desktop side of a remote machine: installs and reaches `nexus-host` over SSH. | `nexus-workbench`, `nexus-desktop-updates` |
 | `nexus-desktop-values` | Plain Desktop values the browser app shares: chat width, panel motion, the title bar's double click. Builds for WebAssembly. | none |
-| `nexus-desktop-core` | Desktop settings, managed policy, keychain secrets and the device key. No UI toolkit. | `nexus-client`, `nexus-workbench`, `nexus-remote`, `nexus-providers`, `nexus-local-agents`, `nexus-desktop-values` |
+| `nexus-keyring` | keyring 4.2's `Entry` API on the OS credential stores, with the Secret Service store on zbus 6. Callers name it `keyring`. | none |
+| `nexus-desktop-core` | Desktop settings, managed policy, keychain secrets and the device key. No UI toolkit. | `nexus-client`, `nexus-workbench`, `nexus-remote`, `nexus-providers`, `nexus-local-agents`, `nexus-desktop-values`, `nexus-keyring` |
 | `nexus-host` | The headless workbench for a server. Also a binary. | `nexus-workbench`, `nexus-client`, `nexus-remote`, `nexus-desktop-core`, `nexus-agent-memory` |
 | `nexus-cloud` | Cloud machines: a provider client and the link that reaches a machine's host. | `nexus-client`, `nexus-workbench`, `nexus-remote`, `nexus-desktop-core` |
 | `nexus-pull-requests` | Pull requests through `gh` and `glab`, and the watch that reports changes. | `nexus-workbench`, `nexus-remote`, `nexus-desktop-core` |

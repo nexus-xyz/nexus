@@ -80,6 +80,3 @@ nexus-desktop-voice = { path = "../nexus-desktop-voice", features = ["test-suppo
 nexus-desktop-gateway = { path = "../nexus-desktop-gateway", features = ["test-support"] }
 gpui = { version = "=0.3.0", features = ["test-support"] }
 nexus-cloud = { path = "../nexus-cloud", features = ["fake"] }
-
-[target.'cfg(unix)'.dependencies]
-libc = "0.2"

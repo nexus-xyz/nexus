@@ -282,6 +282,10 @@ impl Protocol for Titled {
         self.inner.can_run_unreserved_steer()
     }
 
+    fn withdraw_notices(&mut self) -> Vec<Out> {
+        self.inner.withdraw_notices()
+    }
+
     fn say_with_seq(&mut self, mut say: Say, seq: Option<i64>) -> Vec<Out> {
         if let Say::User { text, .. } = &mut say
             && let Some(marker) = self.ask.take()
@@ -320,6 +324,10 @@ impl Protocol for Titled {
 
     fn live_steering(&self) -> Option<bool> {
         self.inner.live_steering()
+    }
+
+    fn person_steering(&self) -> Option<bool> {
+        self.inner.person_steering()
     }
 
     fn wake_at(&self, last_line: tokio::time::Instant) -> Option<tokio::time::Instant> {

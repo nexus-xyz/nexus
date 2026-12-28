@@ -222,6 +222,10 @@ fn an_address_reads_its_conversation_and_a_write_waits_for_the_person(cx: &mut T
     let whole = vec![head(200, "text/event-stream"), event("done", reply), Chunk::End];
     service.send(ASK, whole, cx);
     assert_eq!(said(&app, cx).last().expect("the write"), "Send the note to Ana");
+    // A press right after the card came up approves nothing.
+    click("agent-approve", cx);
+    assert_eq!(service.calls(DECIDE), 0);
+    cx.executor().advance_clock(std::time::Duration::from_millis(400));
     click("agent-approve", cx);
     assert_eq!(service.calls(DECIDE), 1);
     let decided =
@@ -292,4 +296,21 @@ fn settings_over_the_assistant_lead_back_to_its_conversation(cx: &mut TestAppCon
     assert_eq!(address(&app, cx), "/acme/agent?c=c-7");
     assert!(drawn("agent-composer", cx));
     assert_eq!(service.calls(READ), 1, "the conversation kept its place");
+}
+
+#[gpui_kit::test]
+fn the_inbox_and_the_assistant_take_each_others_place(cx: &mut TestAppContext) {
+    let (app, _server, _, cx) = signed_in(None, cx);
+    serve(&app, cx);
+    app.update(cx, |app, cx| app.open_inbox(cx));
+    draw(cx);
+    app.update(cx, |app, cx| app.open_assistant(cx));
+    draw(cx);
+    assert_eq!(address(&app, cx), "/acme/agent");
+    assert!(drawn("agent-composer", cx));
+
+    app.update(cx, |app, cx| app.open_inbox(cx));
+    draw(cx);
+    assert_eq!(address(&app, cx), "/acme/notifications");
+    assert!(!drawn("agent-composer", cx), "the Inbox covers the Assistant");
 }

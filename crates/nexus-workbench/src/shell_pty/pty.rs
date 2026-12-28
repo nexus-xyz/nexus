@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use tokio::sync::watch;
 
+use super::kept::Kept;
 use super::output::Output;
 use crate::process::Shell;
 
@@ -67,6 +68,8 @@ pub(super) struct Start<'a> {
     pub path: String,
     pub buffer: usize,
     pub session: Option<String>,
+    /// The shell before it, which the last service had.
+    pub kept: Option<&'a Kept>,
 }
 
 pub(super) fn size(cols: u16, rows: u16) -> PtySize {
@@ -118,6 +121,35 @@ fn kill_all(pids: &[i32]) {
     }
     #[cfg(not(unix))]
     let _ = pids;
+}
+
+/// Whether the shell `pid` runs a program, as far as its processes tell: on Linux, any other process of its session, in
+/// front of its prompt or behind it. On a Mac only the terminal knows, by its foreground group.
+///
+/// On Windows it is a program that the shell started. A loop typed into the shell itself is not seen, nor is a program
+/// whose own parent ended.
+pub(crate) fn runs_program(pid: u32) -> bool {
+    #[cfg(windows)]
+    {
+        in_use(pid, nexus_process_tree::has_child(pid))
+    }
+    #[cfg(not(windows))]
+    {
+        !session_members(pid).is_empty()
+    }
+}
+
+/// A shell that cannot be read is in use: to take it for an idle one can end the person's program. It then holds an
+/// update until the person closes it, so the log says why, once.
+#[cfg(any(windows, test))]
+pub(super) fn in_use(pid: u32, program: std::io::Result<bool>) -> bool {
+    static SAID: std::sync::Once = std::sync::Once::new();
+    program.unwrap_or_else(|error| {
+        SAID.call_once(|| {
+            eprintln!("nexus-workbench: shell {pid}: what runs cannot be read, so it is in use: {error}");
+        });
+        true
+    })
 }
 
 #[cfg(unix)]
@@ -175,6 +207,14 @@ pub(super) struct Parts {
 impl Pty {
     pub(super) fn new(parts: Parts, start: &Start<'_>) -> Pty {
         let size = size(start.cols, start.rows);
+        let output = start.kept.map_or_else(
+            || Output::new(start.buffer),
+            |kept| {
+                let mut output = Output::after(start.buffer, kept.head, &kept.old_text());
+                output.push(kept.line().as_bytes());
+                output
+            },
+        );
         Pty {
             master: Mutex::new(parts.master),
             writer: Mutex::new(parts.writer),
@@ -183,16 +223,18 @@ impl Pty {
             command: start.command.map(str::to_owned),
             folder: start.folder.to_path_buf(),
             session: start.session.clone(),
-            created_at: crate::now_ms(),
+            created_at: start.kept.map_or_else(crate::now_ms, |kept| kept.created_at),
             state: Mutex::new(State {
-                output: Output::new(start.buffer),
+                output,
                 exited: false,
                 exit_code: None,
                 signal: false,
                 ended_at: None,
                 closed: false,
                 size: (size.cols, size.rows),
-                title: title(start.shell, start.command),
+                title: start
+                    .kept
+                    .map_or_else(|| title(start.shell, start.command), |kept| kept.title.clone()),
                 used: Instant::now(),
                 resized: None,
             }),
@@ -352,7 +394,9 @@ impl Pty {
 
     /// Whether something still runs in the shell: its command, a job in the foreground (a dev server, a build), or, on
     /// Linux, a job in the background. A shell at its prompt with nothing started is not busy, and an ended one never
-    /// is. Elsewhere than unix it cannot tell, and says no.
+    /// is.
+    ///
+    /// On Windows, see [`runs_program`].
     pub(super) fn busy(&self) -> bool {
         if self.state().exited {
             return false;
@@ -370,7 +414,7 @@ impl Pty {
                 return true;
             }
         }
-        !session_members(pid).is_empty()
+        runs_program(pid)
     }
 
     /// Closes the shell for the person: whoever follows it hears of it at once.

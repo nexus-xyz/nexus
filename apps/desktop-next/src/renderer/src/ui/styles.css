@@ -1,0 +1,175 @@
+@import "tailwindcss";
+@import "./tokens.css";
+@import "./prose.css";
+@source "../../../../node_modules/streamdown/dist/*.js";
+
+/* App-wide pieces that utilities alone would make noisy. Values come from tokens.css. */
+
+html,
+body,
+#root {
+  height: 100%;
+  overflow: hidden;
+  user-select: none;
+  cursor: default;
+}
+
+/* The window is dragged by its title areas. Controls inside them stay clickable. */
+.drag {
+  -webkit-app-region: drag;
+}
+.no-drag,
+.drag button,
+.drag input,
+.drag a,
+.drag [role="button"],
+.drag [role="separator"] {
+  -webkit-app-region: no-drag;
+}
+
+.selectable {
+  user-select: text;
+  cursor: auto;
+}
+
+/* A row of tabs or chips that is wider than its place: it scrolls, without a bar. */
+.scroll-x {
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+/* Titles fade out over the last 24 px instead of an ellipsis (ui/rows.rs:136-195), and only one that is cut: the
+   timeline of a box that cannot scroll is inactive, and an animation on it does nothing. */
+.fade-end {
+  white-space: nowrap;
+  overflow: hidden;
+  animation-name: fade-cut;
+  animation-fill-mode: both;
+  animation-timeline: scroll(self inline);
+}
+@keyframes fade-cut {
+  from,
+  to {
+    mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent);
+  }
+}
+
+/* The running verb shimmers, muted to strong. */
+.shimmer {
+  background: linear-gradient(
+    90deg,
+    var(--color-muted-foreground) 0%,
+    var(--color-muted-foreground) 27%,
+    var(--color-strong) 50%,
+    var(--color-muted-foreground) 73%,
+    var(--color-muted-foreground) 100%
+  );
+  background-size: 200% 100%;
+  background-clip: text;
+  color: transparent;
+  animation: var(--animate-shimmer);
+}
+
+/* A fold's box (ui/Collapse.tsx). Its height goes between 0 and its own, and cuts the rows, which stay as they are. */
+.collapse-box {
+  interpolate-size: allow-keywords;
+  height: 0;
+  overflow: clip;
+  transition: height var(--reveal-out);
+}
+.collapse-box[data-open] {
+  height: auto;
+  /* Open, a row of it may come from outside its box, as in a list that changes place. */
+  overflow: visible;
+  transition:
+    height var(--reveal),
+    overflow var(--revealed) allow-discrete;
+}
+
+/* The fill behind the picked one (ui/Highlight.tsx). Its size changes too, but it is one empty box out of the flow. */
+.highlight {
+  transition:
+    translate var(--move),
+    width var(--move),
+    height var(--move),
+    opacity var(--hover);
+}
+/* Under the pointer and the arrows it must keep up. */
+.highlight-quick {
+  transition-duration: 90ms;
+}
+
+/* The room for the window's buttons in a view's bar, as the sidebar beside it goes. */
+.slide-bar {
+  transition:
+    padding var(--bar-slide, var(--panel)),
+    border-color var(--hover);
+}
+
+/* What dims the page under the sidebar, in a small window. */
+.shade {
+  transition: opacity var(--swap);
+}
+
+/* What has gone from the page and still leaves the screen (ui/motion.ts). */
+[data-ghost] * {
+  transition: none !important;
+}
+
+/* A notice follows the finger, and goes back when it is let go. */
+.toast[data-swipe="move"] {
+  transition: none;
+}
+
+.scroll-y {
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+/* A list that is cut at its edges, only while more of it is out of sight that way: a line at the top, and at the foot
+   the rows fade into the sidebar. `--edge` is the list's side padding, which both cross, and `--foot` the padding below. */
+.scroll-edges {
+  container-type: scroll-state;
+}
+.scroll-edges::before,
+.scroll-edges::after {
+  content: "";
+  position: sticky;
+  z-index: 2;
+  display: block;
+  flex-shrink: 0;
+  margin-inline: calc(-1 * var(--edge, 8px));
+  opacity: 0;
+  pointer-events: none;
+}
+/* Softly only as the person scrolls: a list that opens has its edges from the start. */
+.scroll-edges:hover::before,
+.scroll-edges:hover::after {
+  transition: opacity var(--hover);
+}
+.scroll-edges::before {
+  top: 0;
+  height: 1px;
+  margin-bottom: -1px;
+  background: var(--color-border);
+}
+.scroll-edges::after {
+  /* What sticks stays inside the padding of its list. */
+  bottom: calc(-1 * var(--foot, 0px));
+  height: 36px;
+  margin-top: -36px;
+  background: linear-gradient(to top, var(--color-sidebar-fade) 15%, transparent);
+}
+@container scroll-state(scrollable: top) {
+  .scroll-edges::before {
+    opacity: 1;
+  }
+}
+@container scroll-state(scrollable: bottom) {
+  .scroll-edges::after {
+    opacity: 1;
+  }
+}
+/* The transcript keeps room for its scrollbar, on both sides: its column lines up with the composer's. */
+.scroll-gutter {
+  scrollbar-gutter: stable both-edges;
+}

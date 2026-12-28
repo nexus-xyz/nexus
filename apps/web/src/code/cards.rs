@@ -195,7 +195,13 @@ impl CodeSession {
         if !self.asks_in_composer() {
             return None;
         }
-        let Some(Block::Approval { tool, input, .. }) = self.dock.permissions.current(&self.asks.blocks) else {
+        let Some(Block::Approval {
+            request_id,
+            tool,
+            input,
+            ..
+        }) = self.dock.permissions.current(&self.asks.blocks)
+        else {
             return None;
         };
         let problem = match &self.dock.problem {
@@ -207,7 +213,7 @@ impl CodeSession {
             None => div().into_any_element(),
         };
         if tool == PLAN_TOOL {
-            return self.render_plan(input, problem, palette, cx);
+            return self.render_plan(request_id, input, problem, palette, cx);
         }
         let questions = questions_of(input);
         let card = QuestionCard {
@@ -231,6 +237,7 @@ impl CodeSession {
 
     fn render_plan(
         &self,
+        request: &str,
         input: &Value,
         problem: AnyElement,
         palette: Palette,
@@ -242,6 +249,7 @@ impl CodeSession {
             .as_ref()
             .map(|(_, body)| prose(external_link::text_view(body).selectable(true), palette).into_any_element());
         let card = PlanCard {
+            request,
             name: self.agent.short_label(),
             plan: plan_of(input),
             body,

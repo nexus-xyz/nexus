@@ -3,6 +3,7 @@
 //! app (`code_view.rs`).
 
 use gpui_kit::SharedString;
+use nexus_view_models::tool_words;
 
 use crate::code_folds::hidden_tool;
 use crate::read::{self, Block};
@@ -25,17 +26,7 @@ pub fn now_doing(blocks: &[Block]) -> Option<(&'static str, String)> {
     if call.output.is_some() || hidden_tool(name) {
         return None;
     }
-    let verb = match name.as_str() {
-        "Bash" | "BashOutput" => "Running",
-        "Read" | "NotebookRead" => "Reading",
-        "Edit" | "MultiEdit" | "NotebookEdit" => "Editing",
-        "Write" => "Writing",
-        "Grep" | "Glob" | "LS" | "WebSearch" => "Searching",
-        "WebFetch" => "Fetching",
-        "Task" | "Agent" => "Starting a sub-agent",
-        _ => "Working",
-    };
-    Some((verb, summary.clone()))
+    Some((tool_words::now(name), summary.clone()))
 }
 
 /// What the agent is doing as the now line shows it, which picks the line's motion: one before the model starts,

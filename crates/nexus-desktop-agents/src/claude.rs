@@ -1,10 +1,18 @@
 use nexus_desktop_core::settings::Settings;
+use nexus_workbench::agent_login::{Way, way};
+use nexus_workbench::event::SessionAgent;
 
 use super::Mode;
 use super::{AgentUi, ServerSetup};
 
 /// Claude Code.
 pub(super) struct Claude;
+
+impl Claude {
+    fn way(&self) -> Way {
+        way(SessionAgent::Claude).expect("Nexus keeps its accounts")
+    }
+}
 
 impl AgentUi for Claude {
     fn settings_anchor(&self) -> &'static str {
@@ -75,32 +83,27 @@ impl AgentUi for Claude {
     }
 
     fn sign_out_args(&self) -> Option<&'static [&'static str]> {
-        Some(&["auth", "logout"])
+        Some(self.way().sign_out)
     }
 
     fn banks_resets(&self) -> bool {
-        false
+        self.way().banks_resets
     }
 
-    /// `--claudeai` signs in to the plan, not Console. A known email is filled in.
-    fn login_args(&self, email: Option<&str>, _mode: Mode) -> Result<Vec<String>, String> {
-        let mut args: Vec<String> = ["auth", "login", "--claudeai"].map(String::from).into();
-        if let Some(email) = email.filter(|email| !email.is_empty()) {
-            args.extend(["--email".into(), email.into()]);
-        }
-        Ok(args)
+    fn login_args(&self, email: Option<&str>, mode: Mode) -> Result<Vec<String>, String> {
+        Ok((self.way().args)(email, mode))
     }
 
     fn device_code(&self) -> bool {
-        false
+        self.way().device_code
     }
 
     fn pastes_code(&self) -> bool {
-        true
+        self.way().pastes_code
     }
 
     fn plan_needs_tier(&self) -> bool {
-        false
+        self.way().needs_tier
     }
 
     fn extra_account_starts(&self) -> bool {

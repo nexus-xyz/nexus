@@ -46,7 +46,7 @@ impl Log {
                 let event = match Row::of(stored) {
                     Row::Event(event) => event.clone(),
                     // A step that cannot show says so in its place.
-                    Row::Note(text) => WbEvent::Notice { text, kind: None },
+                    Row::Note(text) => WbEvent::notice(text),
                 };
                 let seq = i64::try_from(stored.seq.0).unwrap_or(i64::MAX);
                 (seq, millis(&stored.at), event)

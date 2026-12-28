@@ -1,11 +1,12 @@
 //! The pieces of a permission request card, shared by a session's tray and a side chat's: the request's row, its
 //! folder, reason, exact text and error, the remembered rule, the footer, and the tray's header. The app wires the
-//! clicks (`permission_queue.rs`).
+//! clicks (`permission_queue.rs`). What the person approves shows its hidden characters written out.
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use nexus_session_types::hidden_chars::show_hidden;
 
 use crate::buttons::{glyph, permission_button, permission_footer};
 use crate::message_text::MessageText;
@@ -49,18 +50,17 @@ pub fn request_head(
     let (mark, label) = match title {
         Some((mark, title)) => (
             mark,
-            div().text_size(px(14.)).font_weight(FontWeight::MEDIUM).child(title),
+            div()
+                .text_size(px(14.))
+                .font_weight(FontWeight::MEDIUM)
+                .child(show_hidden(&title).into_owned()),
         ),
         None => (
             glyph(crate::fold_rows::tool_icon(tool), palette.icon).into_any_element(),
             div()
                 .font_family("Geist Mono")
                 .text_size(px(13.))
-                .child(if summary.is_empty() {
-                    tool.to_string()
-                } else {
-                    summary.to_string()
-                }),
+                .child(show_hidden(if summary.is_empty() { tool } else { summary }).into_owned()),
         ),
     };
     h_flex()
@@ -101,7 +101,7 @@ pub fn request_folder(request_id: &str, cwd: String, palette: Palette) -> Div {
         .text_color(palette.faint)
         .child(MessageText::new(
             SharedString::from(format!("permission-folder-{request_id}")),
-            cwd,
+            show_hidden(&cwd).into_owned(),
         ))
 }
 
@@ -114,11 +114,11 @@ pub fn request_reason(request_id: &str, reason: String, palette: Palette) -> Div
         .text_color(palette.muted)
         .child(MessageText::new(
             SharedString::from(format!("permission-reason-{request_id}")),
-            reason,
+            show_hidden(&reason).into_owned(),
         ))
 }
 
-/// The exact command, or the full request, in mono, with its copy button at the right.
+/// The exact command, or the full request, in mono, with its copy button at the right: it copies the text as it runs.
 pub fn exact_request(request_id: &str, exact: String, palette: Palette) -> Div {
     let copy = exact.clone();
     let copy_id = SharedString::from(format!("permission-copy-{request_id}"));
@@ -138,7 +138,7 @@ pub fn exact_request(request_id: &str, exact: String, palette: Palette) -> Div {
                 .font_family("Geist Mono")
                 .child(MessageText::new(
                     SharedString::from(format!("permission-exact-{request_id}")),
-                    exact,
+                    show_hidden(&exact).into_owned(),
                 )),
         )
         .child(
@@ -180,7 +180,7 @@ pub fn request_footer(summary: String, actions: Div, palette: Palette) -> Div {
                 .text_size(px(12.))
                 .text_color(palette.muted)
                 .truncate()
-                .child(summary),
+                .child(show_hidden(&summary).into_owned()),
         )
         .child(permission_footer("Allows this exact request once.", actions, palette))
 }
@@ -228,7 +228,7 @@ pub fn remember_rule(title: String, scope: impl Into<SharedString>, button: impl
         .px(px(12.))
         .rounded(px(6.))
         .bg(palette.sidebar)
-        .child(div().text_size(px(13.)).child(title))
+        .child(div().text_size(px(13.)).child(show_hidden(&title).into_owned()))
         .child(div().text_size(px(12.)).text_color(palette.muted).child(scope))
         .child(button)
 }

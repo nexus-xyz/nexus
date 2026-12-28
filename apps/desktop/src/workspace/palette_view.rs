@@ -346,7 +346,7 @@ impl SearchPalette {
             .map(|keys| crate::shortcut_label::keys(&keys).join(" "))
             .unwrap_or_default();
         let keys_of = |entry: &Entry| match entry.go {
-            Go::NewChat if entry.title == "New session" && !new_keys.is_empty() => Some(new_keys.clone()),
+            Go::NewChat if !new_keys.is_empty() => Some(new_keys.clone()),
             Go::ToggleSidebar => Some(toggle_keys.to_string()),
             // The catalog names the shortcut; the keys are the person's (`key_bindings`).
             Go::App(id) => app_keys(id),

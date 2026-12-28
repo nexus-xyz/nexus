@@ -1,5 +1,7 @@
 //! Wire the active GPUI session and its actual resource registries to navigation.
 use super::*;
+use nexus_desktop_ui::aimed::aimed;
+use nexus_workbench::hidden_chars::show_hidden;
 use std::time::{Duration, Instant};
 mod state;
 mod status;
@@ -372,13 +374,11 @@ impl Workspace {
     ) -> Option<AnyElement> {
         use crate::side::browser::agent::Answer;
         let browser = self.side.browsers.get(id)?.clone();
-        if let Some(element) = render_purchase(&browser, palette, cx) {
-            return Some(element);
-        }
         let request = browser.read(cx).permission_request()?;
         let allow = browser.clone();
         let decline = browser;
         let allow_id = request.id.clone();
+        let asked = request.id.clone();
         let decline_id = request.id;
         Some(
             h_flex()
@@ -386,8 +386,10 @@ impl Workspace {
                 .flex_wrap()
                 .text_size(px(12.))
                 .text_color(palette.muted)
-                .child(format!("Agent wants the browser back · {}", request.url))
-                .child(
+                .child(format!("Agent wants the browser back · {}", show_hidden(&request.url)))
+                .child(aimed(
+                    "workbench-browser-allow",
+                    &asked,
                     crate::side::chip("workbench-browser-allow", "Allow", false, palette).on_click(cx.listener(
                         move |_, _, _, cx| {
                             allow.update(cx, |browser, cx| {
@@ -395,7 +397,7 @@ impl Workspace {
                             });
                         },
                     )),
-                )
+                ))
                 .child(
                     crate::side::chip("workbench-browser-decline", "Don't allow", false, palette).on_click(
                         cx.listener(move |_, _, _, cx| {
@@ -463,36 +465,3 @@ impl Workspace {
 #[cfg(test)]
 #[path = "navigation/view_tests.rs"]
 mod view_tests;
-
-/// A purchase waiting in the session's browser, in the conversation: the price and the merchant, with Approve and
-/// Decline. It never offers "always" (`side/browser/agent/checkout.rs`).
-fn render_purchase(
-    browser: &Entity<crate::side::browser::Browser>,
-    palette: Palette,
-    cx: &mut Context<Workspace>,
-) -> Option<AnyElement> {
-    let line = browser.read(cx).purchase_request()?.purchase.prompt("Agent");
-    let approve = browser.clone();
-    let decline = browser.clone();
-    Some(
-        h_flex()
-            .gap(px(6.))
-            .flex_wrap()
-            .text_size(px(12.))
-            .text_color(palette.muted)
-            .child(line)
-            .child(
-                crate::side::chip("workbench-purchase-approve", "Approve", false, palette).on_click(
-                    cx.listener(move |_, _, _, cx| approve.update(cx, |browser, cx| browser.answer_purchase(true, cx))),
-                ),
-            )
-            .child(
-                crate::side::chip("workbench-purchase-decline", "Decline", false, palette).on_click(
-                    cx.listener(move |_, _, _, cx| {
-                        decline.update(cx, |browser, cx| browser.answer_purchase(false, cx))
-                    }),
-                ),
-            )
-            .into_any_element(),
-    )
-}

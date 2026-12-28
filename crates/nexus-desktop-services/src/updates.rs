@@ -77,11 +77,14 @@ fn now() -> u64 {
 }
 
 /// Why this build does not update itself, in the Nexus app's order.
-fn disabled(packaged: bool, pubkey: Option<&str>, version: &str) -> Option<Disabled> {
+fn disabled(packaged: bool, system_package: bool, pubkey: Option<&str>, version: &str) -> Option<Disabled> {
     // The Nexus app's rule: an administrator's Gateway or any forced key means the organization manages updates.
     let policy = crate::managed::policy();
     if policy.managed.is_some() || !policy.forced.is_empty() {
         return Some(Disabled::Managed);
+    }
+    if system_package {
+        return Some(Disabled::PackageManager);
     }
     if !packaged {
         return Some(Disabled::NoUpdater);
@@ -108,7 +111,12 @@ pub fn start() {
     let mut coordinator = Coordinator::of(
         App::Desktop,
         crate::channel::VERSION.to_string(),
-        disabled(packaged, PUBKEY, crate::channel::VERSION),
+        disabled(
+            packaged,
+            !cfg!(debug_assertions) && exe.as_deref().is_some_and(install::system_package),
+            PUBKEY,
+            crate::channel::VERSION,
+        ),
         now(),
     );
     stand_in(&mut coordinator);
@@ -417,6 +425,15 @@ async fn check_feed(
         .flatten()
         .and_then(|exe| install::installed_cef(&exe));
     let build = nexus_desktop_updates::Channel::of(installed);
+    let system = install::system();
+    if system.version.is_none() {
+        // On a Mac and on Windows a feedback report says so too: its system version, read the same way, is `unknown`.
+        log::warn!(
+            "updates: the {} version could not be read, so no app after this one is offered",
+            system.name
+        );
+    }
+    let needs = std::sync::Arc::new(Mutex::new(None));
     let feeds = channel
         .feeds()
         .iter()
@@ -436,12 +453,19 @@ async fn check_feed(
                     cef: cef.clone(),
                     cache: Some(nexus_desktop_updates::cache::Cache::new(cache_dir(channel, served))),
                     progress: progress(updates, generation),
+                    system: system.clone(),
+                    needs: needs.clone(),
                 },
             ))
         })
         .collect::<Vec<_>>();
     let feeds = feeds.iter().map(|(served, feed)| (*served, feed)).collect::<Vec<_>>();
-    nexus_desktop_updates::fetch_newest(&feeds, installed, ready.as_deref(), Some(channel)).await
+    let release = nexus_desktop_updates::fetch_newest(&feeds, installed, ready.as_deref(), Some(channel)).await?;
+    let mut coordinator = lock(&updates.coordinator);
+    if coordinator.generation == generation {
+        coordinator.snapshot.needs_system = lock(&needs).take();
+    }
+    Ok(release)
 }
 
 /// Where a feed keeps its completed download. Each feed of a channel has its own folder: a feed with nothing newer
@@ -588,6 +612,13 @@ pub fn status(snapshot: &Snapshot, announced: bool) -> String {
         ),
         Phase::Installing => "Installing the update and restarting…".into(),
         Phase::Error => "The update could not be prepared.".into(),
+        Phase::Idle if snapshot.needs_system.is_some() => {
+            let needed = snapshot.needs_system.as_deref().unwrap_or_default();
+            format!(
+                "Newer versions of Nexus need {} or later. This computer keeps the version it has.",
+                needed.strip_suffix(".0").unwrap_or(needed)
+            )
+        }
         Phase::Idle if snapshot.last_check.is_some() => match snapshot.channel {
             Some(nexus_desktop_updates::Channel::Beta) => {
                 format!("No newer update is published to the {channel} or stable channel.")
@@ -620,15 +651,22 @@ mod tests {
 
     #[test]
     fn a_build_without_a_package_or_a_key_says_why() {
-        assert_eq!(disabled(false, Some("key"), "0.1.2"), Some(Disabled::NoUpdater));
-        assert_eq!(disabled(true, None, "0.1.2"), Some(Disabled::MissingKey));
-        assert_eq!(disabled(true, Some(" "), "0.1.2"), Some(Disabled::MissingKey));
-        assert_eq!(disabled(true, Some("key"), "0.1.2-beta.1"), None);
-        assert_eq!(disabled(true, Some("key"), "0.1.2-rc.1"), Some(Disabled::InvalidConfig));
-        assert_eq!(disabled(true, Some("key"), "0.1.2"), None);
+        assert_eq!(disabled(false, false, Some("key"), "0.1.2"), Some(Disabled::NoUpdater));
+        assert_eq!(
+            disabled(false, true, Some("key"), "0.1.2"),
+            Some(Disabled::PackageManager)
+        );
+        assert_eq!(disabled(true, false, None, "0.1.2"), Some(Disabled::MissingKey));
+        assert_eq!(disabled(true, false, Some(" "), "0.1.2"), Some(Disabled::MissingKey));
+        assert_eq!(disabled(true, false, Some("key"), "0.1.2-beta.1"), None);
+        assert_eq!(
+            disabled(true, false, Some("key"), "0.1.2-rc.1"),
+            Some(Disabled::InvalidConfig)
+        );
+        assert_eq!(disabled(true, false, Some("key"), "0.1.2"), None);
         // A retired internal version is no channel: a build with one has no valid update configuration.
         assert_eq!(
-            disabled(true, Some("key"), "0.1.3-internal.4"),
+            disabled(true, false, Some("key"), "0.1.3-internal.4"),
             Some(Disabled::InvalidConfig)
         );
     }
@@ -652,6 +690,13 @@ mod tests {
         snapshot.phase = Phase::Ready;
         snapshot.ready_version = Some("0.1.3".into());
         assert!(status(&snapshot, false).ends_with("Restart when your work is finished."));
+        snapshot.phase = Phase::Idle;
+        snapshot.needs_system = Some("macOS 13.0".into());
+        assert_eq!(
+            status(&snapshot, false),
+            "Newer versions of Nexus need macOS 13 or later. This computer keeps the version it has."
+        );
+        snapshot.phase = Phase::Ready;
         assert!(status(&snapshot, true).contains("Download it"));
         // A broken build offers the desktop app's download page, which gives this app.
         let broken = Coordinator::of(App::Desktop, "0.1.2".into(), Some(Disabled::MissingKey), 0);
@@ -765,6 +810,8 @@ mod tests {
                 cef: None,
                 cache: None,
                 progress: Box::new(|_, _, _, _| {}),
+                system: install::system(),
+                needs: Default::default(),
             };
             let mut coordinator = Coordinator::of(App::Desktop, "0.1.2".into(), None, 1);
             assert!(coordinator.begin(Trigger::Manual, 2));

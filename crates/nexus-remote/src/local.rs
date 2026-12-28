@@ -22,6 +22,7 @@
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use futures::future::BoxFuture;
@@ -229,7 +230,9 @@ impl LocalService {
         let found = nexus_task::spawn_blocking(move || local.observe());
         match found.await.map_err(|error| error.to_string())?? {
             Availability::Ready(access) => Ok(access),
-            Availability::Waiting => Err("The background service is not ready.".into()),
+            Availability::Waiting | Availability::Started | Availability::Ended => {
+                Err("The background service is not ready.".into())
+            }
             #[cfg(unix)]
             Availability::Mismatch(error) => Err(error.into()),
         }
@@ -246,23 +249,31 @@ impl LocalService {
         if let Some(paths) = self.wanted_protection() {
             paths.socket()?;
         }
-        let local = self.clone();
-        nexus_task::spawn_blocking(move || {
-            if !local.is_running() {
-                local.spawn()?;
-            }
-            Ok::<_, String>(())
-        })
-        .await
-        .map_err(|error| error.to_string())??;
-
+        // Turns true when the service that this call started ends. None: it has started none.
+        let started = Arc::<std::sync::OnceLock<Arc<AtomicBool>>>::default();
         let probe = self.clone();
         let access = wait_for_access(move || {
-            let local = probe.clone();
+            let (local, started) = (probe.clone(), started.clone());
             async move {
-                nexus_task::spawn_blocking(move || local.observe())
-                    .await
-                    .map_err(|error| error.to_string())?
+                nexus_task::spawn_blocking(move || {
+                    // Read first, so a service that ends after it was seen to run is not missed.
+                    let ended = started.get().map(|ended| ended.load(Ordering::SeqCst));
+                    let found = local.observe()?;
+                    if !matches!(found, Availability::Waiting) || local.is_running() {
+                        return Ok(found);
+                    }
+                    match ended {
+                        // None ran, or the one that ran was on its way out and has let go of its lock now.
+                        None => {
+                            let _ = started.set(local.spawn()?);
+                            Ok(Availability::Started)
+                        }
+                        Some(true) => Ok(Availability::Ended),
+                        Some(false) => Ok(Availability::Waiting),
+                    }
+                })
+                .await
+                .map_err(|error| error.to_string())?
             }
         })
         .await?;
@@ -277,7 +288,8 @@ impl LocalService {
         Ok(access)
     }
 
-    fn spawn(&self) -> Result<()> {
+    /// Starts the service. What it answers turns true when that process ends.
+    fn spawn(&self) -> Result<Arc<AtomicBool>> {
         create_data(&self.data)?;
         let log = open_log(&self.log())?;
         // No console window on Windows (`process::command`).
@@ -292,10 +304,13 @@ impl LocalService {
         let mut child =
             spawn_detached(&mut command).map_err(|e| format!("Could not start the background service: {e}"))?;
         // Reaped when it ends while the app still runs; after the app is gone, the system reaps it.
+        let ended = Arc::<AtomicBool>::default();
+        let ends = ended.clone();
         std::thread::spawn(move || {
             let _ = child.wait();
+            ends.store(true, Ordering::SeqCst);
         });
-        Ok(())
+        Ok(ended)
     }
 
     /// Stops the running service and waits for it: its agents, their MCP servers and shells end first. True when one
@@ -403,22 +418,28 @@ impl SocketAccess {
 
 enum Availability {
     Waiting,
+    /// None ran, and one was started now.
+    Started,
+    /// The service that was started ended, and none runs.
+    Ended,
     #[cfg(unix)]
     Mismatch(&'static str),
     Ready(SocketAccess),
 }
 
+/// None: the service did not start in time, or it ended before it listened.
 async fn wait_for_access<F, Fut>(mut observe: F) -> Result<Option<SocketAccess>>
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Result<Availability>> + Send,
 {
-    let started = tokio::time::Instant::now();
+    let mut started = tokio::time::Instant::now();
     #[cfg(unix)]
     let mut mismatch = None;
     while started.elapsed() < START_TIMEOUT {
         match observe().await? {
             Availability::Ready(access) => return Ok(Some(access)),
+            Availability::Ended => return Ok(None),
             #[cfg(unix)]
             Availability::Mismatch(error) => {
                 let since = mismatch.get_or_insert_with(tokio::time::Instant::now);
@@ -426,10 +447,14 @@ where
                     return Err(error.into());
                 }
             }
-            Availability::Waiting => {
+            found @ (Availability::Waiting | Availability::Started) => {
                 #[cfg(unix)]
                 {
                     mismatch = None;
+                }
+                // The time that an earlier service took to stop does not count.
+                if matches!(found, Availability::Started) {
+                    started = tokio::time::Instant::now();
                 }
             }
         }
@@ -485,31 +510,12 @@ impl Link for LocalService {
         })
     }
 
-    /// Replaces the service with this app's version. The Remote asks only when no session is busy.
+    /// Replaces the service with this app's version. The Remote asks only once nothing runs on it.
     fn update(&self) -> BoxFuture<'_, Result<()>> {
         Box::pin(async move {
             self.stop().await?;
             self.start().await
         })
-    }
-}
-
-/// A service of another version that was busy when the app connected is replaced once it is idle: checked every
-/// minute until the relay closes.
-pub async fn update_when_idle(remote: crate::machine::Remote) {
-    use crate::machine::Status;
-    loop {
-        tokio::time::sleep(Duration::from_secs(60)).await;
-        if !matches!(remote.status(), Status::Connected { update: Some(_), .. }) {
-            if remote.is_closed() {
-                return;
-            }
-            continue;
-        }
-        let idle = remote.sessions_running().await == Some(false);
-        if idle && let Err(error) = remote.update().await {
-            eprintln!("nexus-desktop: background service: update: {error}");
-        }
     }
 }
 
@@ -778,6 +784,41 @@ mod tests {
         assert!(held(&local.lock()));
         drop(lock);
         assert!(local.stop_for_sign_out().await.is_ok());
+    }
+
+    /// A probe can hold the lock for longer than a new service waits for it, for one. The next try starts another.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_service_that_ends_as_it_starts_is_said_at_once() {
+        let temp = tempfile::tempdir().expect("a folder");
+        let mut local = service(temp.path().join("data"));
+        local.program = PathBuf::from("/bin/sh");
+        local.command = vec!["-c".into(), "echo 'No room.' >&2; exit 1".into()];
+        let started = std::time::Instant::now();
+        let error = local.start().await.expect_err("it ended");
+        assert_eq!(error, "The background service did not start: No room.");
+        assert!(started.elapsed() < START_TIMEOUT / 2, "{:?}", started.elapsed());
+    }
+
+    /// A service that stops, or that was just killed, can hold its lock for a moment after it stopped answering.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_start_during_the_last_services_stop_starts_the_next_one() {
+        let temp = tempfile::tempdir().expect("a folder");
+        let mut local = service(temp.path().join("data"));
+        local.program = PathBuf::from("/bin/sh");
+        local.command = vec!["-c".into(), "echo 'The next one.' >&2; exit 1".into()];
+        std::fs::create_dir_all(local.data.join("run")).expect("run folder");
+        let stopping = hold_lock(&local.lock(), std::process::id());
+        let asked = std::time::Instant::now();
+        let (started, ()) = tokio::join!(local.start(), async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert!(!local.log().exists(), "none starts while the lock is held");
+            drop(stopping);
+        });
+        let error = started.expect_err("the next one ends at once");
+        assert_eq!(error, "The background service did not start: The next one.");
+        assert!(asked.elapsed() < START_TIMEOUT / 2, "{:?}", asked.elapsed());
     }
 
     #[tokio::test]

@@ -302,7 +302,12 @@ const COMPUTER_SECTIONS: &[SettingsSection] = &[
     S::Page(PageId::LocalSessions),
     S::Page(PageId::SharedMemory),
 ];
-const CLOUD_MACHINES_SECTIONS: &[SettingsSection] = &[S::Page(PageId::Cloud), S::Page(PageId::Servers)];
+/// Keep awake here is the cloud machines' own rules; this computer's stay under Keep awake.
+const CLOUD_MACHINES_SECTIONS: &[SettingsSection] = &[
+    S::Page(PageId::Cloud),
+    S::Page(PageId::Servers),
+    S::Page(PageId::CloudKeepAwake),
+];
 const SUBSCRIPTIONS_SECTIONS: &[SettingsSection] = &[S::Page(PageId::Agents)];
 const INTEGRATIONS_SECTIONS: &[SettingsSection] = &[S::Page(PageId::Connectors), S::Page(PageId::Mcp)];
 /// Skills, and the instructions every cloud agent session gets: what Nexus gives an agent besides tools. Bring your
@@ -908,6 +913,20 @@ impl Dest {
                     &["cloud machine", "sandbox", "remote", "sleep", "github"],
                     S::Page(PageId::Cloud),
                 ),
+                field(
+                    "Keep cloud machines awake",
+                    "When your cloud machines sleep, which work keeps them awake, and for how long.",
+                    "cloud-keep-awake",
+                    &[
+                        "keep awake",
+                        "sleep after",
+                        "idle",
+                        "background commands",
+                        "longest hold",
+                        "let it sleep",
+                    ],
+                    S::Page(PageId::CloudKeepAwake),
+                ),
             ],
             Dest::Computer => {
                 let mut fields = vec![
@@ -1481,7 +1500,7 @@ impl SettingsSection {
             S::Page(PageId::LocalSessions) => "History",
             S::Page(PageId::Subscriptions) => "Connected plans",
             S::Page(PageId::Connectors) => "Connectors",
-            S::Page(PageId::ConnectorRules) => "Integrations",
+            S::Page(PageId::ConnectorRules) => "Connectors",
             S::Page(PageId::Agents) => AGENTS_PAGE,
             other => other.label(),
         }
@@ -1611,6 +1630,7 @@ impl Dest {
             Dest::Members => "People",
             Dest::Policy => "Model access",
             Dest::Audit => "Audit log",
+            Dest::ConnectorRules => "Connectors",
             other => other.label(),
         }
     }

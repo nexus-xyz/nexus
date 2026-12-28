@@ -92,17 +92,14 @@ impl Channels {
                             .aria_label(format!("{} {caption}", if folded { tr("Show") } else { tr("Hide") }))
                             .hover(move |s| s.bg(p.hover))
                             .when(section_name == "Channels", |row| self.group_drop(row, None, p, cx))
-                            .child(
-                                glyph(
-                                    if folded {
-                                        Lucide::ChevronRight
-                                    } else {
-                                        Lucide::ChevronDown
-                                    },
-                                    p.secondary,
-                                )
-                                .size(px(14.)),
-                            )
+                            .child(crate::ui::buttons::icon_slot(glyph(
+                                if folded {
+                                    Lucide::ChevronRight
+                                } else {
+                                    Lucide::ChevronDown
+                                },
+                                p.secondary,
+                            )))
                             .child(
                                 nav_label(caption)
                                     .text_color(p.text_3())

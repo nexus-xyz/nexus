@@ -111,10 +111,10 @@ impl ProjectPage {
 
     /// What the list shows now; None when it shows nothing (not an admin, or no grants on this Gateway).
     fn shown_grants(&self, state: &MemoryState, cx: &App) -> Option<Shown> {
-        if !state.access.admin {
+        let mode = self.mode.read(cx);
+        if !state.access.admin || !mode.grants_shown() {
             return None;
         }
-        let mode = self.mode.read(cx);
         let grants = &mode.page(self.gateway_id()?)?.grants;
         if grants.unavailable {
             return None;

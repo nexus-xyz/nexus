@@ -1,4 +1,4 @@
-//! Search and filter the personal catalog after the access checks in `mine_shelves`.
+//! Search and filter both catalogs, after the access checks in `mine_shelves` and `group_cards`.
 
 use super::*;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -12,6 +12,8 @@ enum Tab {
     All,
     Connected,
     Discover,
+    On,
+    Off,
     Preview,
 }
 
@@ -22,6 +24,17 @@ impl Tab {
             Self::Connected => shelf == Shelf::Connected,
             Self::Discover => !matches!(shelf, Shelf::Connected | Shelf::Preview),
             Self::Preview => shelf == Shelf::Preview,
+            Self::On | Self::Off => false,
+        }
+    }
+
+    fn includes_group(self, group: Group) -> bool {
+        match self {
+            Self::All => true,
+            Self::On => group == Group::On,
+            Self::Off => group == Group::Off,
+            Self::Preview => group == Group::Preview,
+            Self::Connected | Self::Discover => false,
         }
     }
 }
@@ -36,20 +49,23 @@ pub(super) struct Gallery {
 
 impl Gallery {
     fn replace(&mut self, shelves: Vec<(Shelf, Vec<Card>)>) {
+        let cards = shelves.iter().flat_map(|(_, cards)| cards);
+        self.offer_categories(cards.map(|card| &card.connector));
+        self.shelves = Rc::new(shelves);
+    }
+
+    fn offer_categories<'a>(&mut self, connectors: impl Iterator<Item = &'a Connector>) {
         let mut choices = BTreeMap::new();
-        for (_, cards) in &shelves {
-            for category in cards.iter().filter_map(|card| card.connector.category.as_ref()) {
-                choices
-                    .entry(category.to_lowercase())
-                    .or_insert_with(|| category.clone());
-            }
+        for category in connectors.filter_map(|connector| connector.category.as_ref()) {
+            choices
+                .entry(category.to_lowercase())
+                .or_insert_with(|| category.clone());
         }
         self.category = self
             .category
             .as_ref()
             .and_then(|value| choices.get(&value.to_lowercase()).cloned());
         self.categories = choices.into_values().collect();
-        self.shelves = Rc::new(shelves);
     }
 
     pub(super) fn filtered(&self) -> bool {
@@ -57,21 +73,30 @@ impl Gallery {
     }
 
     pub(super) fn matches(&self, shelf: Shelf, card: &Card, query: &str) -> bool {
-        self.tab.includes(shelf)
-            && self.category.as_ref().is_none_or(|wanted| {
-                card.connector
-                    .category
-                    .as_ref()
-                    .is_some_and(|category| category.to_lowercase() == wanted.to_lowercase())
-            })
-            && matches_filter(card, query)
+        self.tab.includes(shelf) && self.narrows(card, query)
+    }
+
+    pub(super) fn matches_group(&self, group: Group, card: &Card, query: &str) -> bool {
+        self.tab.includes_group(group) && self.narrows(card, query)
+    }
+
+    fn narrows(&self, card: &Card, query: &str) -> bool {
+        self.category.as_ref().is_none_or(|wanted| {
+            card.connector
+                .category
+                .as_ref()
+                .is_some_and(|category| category.to_lowercase() == wanted.to_lowercase())
+        }) && matches_filter(card, query)
     }
 }
 
 impl ConnectorsPage {
     /// Sort once when the account or catalog changes, not on each frame or keystroke.
     pub(super) fn update_gallery(&mut self) {
-        if self.side != Side::Mine {
+        if self.side == Side::Org {
+            if let Load::Ready(catalog) = &self.catalog {
+                self.gallery.offer_categories(catalog.iter());
+            }
             return;
         }
         let (Load::Ready(rights), Load::Ready(catalog)) = (&self.me, &self.catalog) else {
@@ -93,33 +118,40 @@ impl ConnectorsPage {
         {
             return;
         }
-        let shelves = self.gallery.shelves.clone();
-        for (shelf, cards) in shelves.iter() {
-            if let Some(card) = cards.iter().find(|card| self.gallery.matches(*shelf, card, &query)) {
-                if shelf.folds() && !self.unfolded.contains(&shelf.title()) {
-                    self.unfolded.push(shelf.title());
-                    cx.notify();
-                }
-                if self.open.as_ref() != Some(&card.connector.name) {
-                    self.toggle(card, window, cx);
-                }
-                return;
-            }
+        let found = match self.side {
+            Side::Mine => self.gallery.shelves.iter().find_map(|(shelf, cards)| {
+                let card = cards.iter().find(|card| self.gallery.matches(*shelf, card, &query))?;
+                Some((shelf.folds().then(|| shelf.title()), card.clone()))
+            }),
+            Side::Org => self.org_groups().iter().find_map(|(group, cards)| {
+                let card = cards
+                    .iter()
+                    .find(|card| self.gallery.matches_group(*group, card, &query))?;
+                let title = GROUPS.iter().find(|(id, _, _)| id == group).map(|(_, title, _)| *title);
+                Some((title.filter(|_| group.folds()), card.clone()))
+            }),
+        };
+        let Some((folded, card)) = found else { return };
+        if let Some(title) = folded
+            && !self.unfolded.contains(&title)
+        {
+            self.unfolded.push(title);
+            cx.notify();
+        }
+        if self.open.as_ref() != Some(&card.connector.name) {
+            self.toggle(&card, window, cx);
         }
     }
 
     pub(super) fn render_filters(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
         let compact = self.columns == 1;
         let mut tabs = h_flex().flex_wrap().gap(px(2.)).when(compact, |row| row.w_full());
-        for (ix, (tab, label)) in [
-            (Tab::All, "All"),
-            (Tab::Connected, "Connected"),
-            (Tab::Discover, "Discover"),
-            (Tab::Preview, "Preview"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
+        let middle = match self.side {
+            Side::Mine => [(Tab::Connected, "Connected"), (Tab::Discover, "Discover")],
+            Side::Org => [(Tab::On, "On"), (Tab::Off, "Off")],
+        };
+        let choices = [(Tab::All, "All"), middle[0], middle[1], (Tab::Preview, "Preview")];
+        for (ix, (tab, label)) in choices.into_iter().enumerate() {
             let selected = self.gallery.tab == tab;
             tabs = tabs.child(
                 ui::focusable(h_flex().id(("connector-tab", ix)), palette)
@@ -234,5 +266,28 @@ mod tests {
         assert!(!gallery.matches(shelves[1].0, &shelves[1].1[0], "one"));
         gallery.replace(Vec::new());
         assert!(gallery.category.is_none());
+    }
+
+    #[test]
+    fn organization_tabs_follow_the_group_headings() {
+        let catalog = parse_connectors(&json!({"connectors":[{"name":"one"}]}));
+        let rights = Rights {
+            own: true,
+            manage: true,
+        };
+        let card = card(&catalog[0], &[], None, rights);
+        let mut gallery = Gallery::default();
+        for (tab, group) in [
+            (Tab::On, Group::On),
+            (Tab::Off, Group::Off),
+            (Tab::Preview, Group::Preview),
+        ] {
+            gallery.tab = tab;
+            for other in [Group::On, Group::Off, Group::Preview, Group::Unknown] {
+                assert_eq!(gallery.matches_group(other, &card, ""), other == group);
+            }
+        }
+        gallery.tab = Tab::All;
+        assert!(gallery.matches_group(Group::Unknown, &card, "one"));
     }
 }

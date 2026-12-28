@@ -256,36 +256,6 @@ impl Workspace {
         }
     }
 
-    /// Keep a continuous background behind the native sidebar and title
-    /// controls throughout the Board-enabled workspace.
-    pub(super) fn render_board_sidebar_ground(&self, palette: Palette) -> Option<AnyElement> {
-        let open = self.sidebar.open;
-        if !open && self.sidebar.toggles == 0 {
-            return None;
-        }
-        let palette = palette.solid();
-        let width = self.sidebar_room();
-        let surface = div().absolute().top_0().bottom_0().left_0().overflow_hidden().child(
-            div()
-                .h_full()
-                .w(px(width))
-                .bg(palette.sidebar)
-                .border_r_1()
-                .border_color(palette.control_ring(false)),
-        );
-        Some(if self.sidebar.toggles == 0 {
-            surface.w(px(width)).into_any_element()
-        } else {
-            surface
-                .with_animation(
-                    ("board-sidebar-ground", self.sidebar.toggles),
-                    Animation::new(motion::PANEL).with_easing(motion::ease_out),
-                    move |surface, delta| surface.w(px(width * if open { delta } else { 1. - delta })),
-                )
-                .into_any_element()
-        })
-    }
-
     /// The sidebar's card (Frost): from under the window's head to the window's foot, `frost::INSET` in from its top,
     /// left and bottom. It grows and shrinks with the sidebar, and fades as it shuts. None while signed out.
     pub(super) fn render_sidebar_card(&self, look: crate::frost::Look) -> Option<AnyElement> {
@@ -612,13 +582,18 @@ impl Workspace {
     /// The organization's name as the switcher shows it ("Personal" for the person's own account) and its mark: the
     /// logo, the person's icon, or the initials. The sidebar's switcher and the panel's pill both show them.
     pub(super) fn org_mark(&self, palette: Palette, cx: &App) -> (SharedString, AnyElement) {
-        let name: SharedString = self
-            .org_scope
-            .account(cx)
-            .map(|account| account.org_name.clone().into())
-            .unwrap_or_else(|| "Nexus".into());
-        let logo = self.org_scope.account(cx).and_then(|account| account.org_logo.clone());
-        let personal = self.org_scope.account(cx).is_some_and(|account| account.personal);
+        let account = self.org_scope.account(cx);
+        // Mid-switch, the organization picked: its account is not read yet (`cold_start::Switch`).
+        let picked = self.home_load.switch().map(|switch| &switch.to);
+        let (name, logo, personal): (SharedString, _, _) = match (account, picked) {
+            (Some(account), _) => (
+                account.org_name.clone().into(),
+                account.org_logo.clone(),
+                account.personal,
+            ),
+            (None, Some(org)) => (org.name.clone().into(), org.logo.clone(), org.personal),
+            (None, None) => ("Nexus".into(), None, false),
+        };
         let name: SharedString = if personal { tr("Personal") } else { name };
         let mark = match logo {
             None if personal => glyph(Lucide::User, palette.icon).size(px(16.)).into_any_element(),
@@ -817,9 +792,12 @@ impl Workspace {
     /// The sidebar's lists wait for their first read: this computer's projects and sessions (`refresh_code_overview`),
     /// and in Gateway mode the project list (saved or read). Until both are in, the sections and projects show one
     /// skeleton, and then arrive together, as the folders did. An error ends the wait: the overview read answers it. With
-    /// no store open yet (no organization known, offline) nothing is read, so nothing is waited for.
+    /// no store open yet (no organization known, offline) nothing is read, so nothing is waited for. An organization
+    /// switch waits from the pick: the lists shown until the next account is read are the old organization's.
     pub(super) fn sidebar_loading(&self, cx: &App) -> bool {
-        (self.code_scope.is_some() && !self.code_list.loaded) || self.org_scope.projects_mode.read(cx).loading()
+        self.home_load.switch().is_some()
+            || (self.code_scope.is_some() && !self.code_list.loaded)
+            || self.org_scope.projects_mode.read(cx).loading()
     }
 
     /// The projects' group under the sections: its head, then each project with the sessions `listed` left it. With
@@ -859,10 +837,11 @@ impl Workspace {
             )
         });
         // Gateway mode: the saved list while the Gateway can't be reached says so, and skeleton rows wait for the first.
-        let group = group.children(super::gateway_rows::offline_line(
-            self.org_scope.projects_mode.read(cx),
-            palette,
-        ));
+        // Mid-switch, the mode read is the old organization's: its offline line is not the next one's.
+        let group = group.children(
+            super::gateway_rows::offline_line(self.org_scope.projects_mode.read(cx), palette)
+                .filter(|_| self.home_load.switch().is_none()),
+        );
         if self.sidebar_loading(cx) && !self.filtering(sb) {
             // Still at first, then breathing: a read that answers within `HOLD_OFF` shows no loader moving.
             let since = self.home_load.lanes.projects.wait();
@@ -1213,7 +1192,7 @@ impl Workspace {
                     &sb.filter.scroll,
                 ))
                 // A Gateway project is a folder wherever its copies run: where a session runs is its own tag.
-                .child(if crate::paths::new_design() {
+                .child(crate::ui::buttons::icon_slot(if crate::paths::new_design() {
                     // The new design marks a project by its kind: a repository's, or a plain folder's.
                     let repo = gateway || !project.remotes.is_empty();
                     glyph(if repo { Lucide::FolderGit2 } else { Lucide::Folder }, palette.icon).into_any_element()
@@ -1221,7 +1200,7 @@ impl Workspace {
                     glyph(Lucide::Folder, palette.icon).into_any_element()
                 } else {
                     self.project_place_icon(&places, folded, palette)
-                })
+                }))
                 // The name, or the field that renames it (Gateway and Code projects alike).
                 .child(super::gateway_rows::name(
                     project,
@@ -1389,19 +1368,8 @@ impl Workspace {
                 std::time::Instant::now(),
                 cx.reduce_motion(),
             ) - sb.hold.shortfall(&project.id, moment);
-            let empty_hint = empty.then(|| super::session_hints::empty_project_hint(has_plus));
-            let height = if let Some(hint) = &empty_hint {
-                // The sidebar's real width and the hint shaped in the window's font, so a wide sidebar leaves no gap
-                // and a narrow one leaves room for every line.
-                let shaped = super::code_title::title_fit::text_width(
-                    window,
-                    hint,
-                    super::session_hints::HINT_SIZE,
-                    None,
-                    FontWeight::NORMAL,
-                );
-                let room = super::session_hints::empty_project_hint_room(self.sidebar_width());
-                super::session_hints::empty_project_hint_height(shaped, room, ROW)
+            let height = if empty {
+                ROW
             } else {
                 (filed.len() + unread.unnamed_rows() + usize::from(hidden > 0)) as f32 * ROW + sessions_height
             };
@@ -1411,7 +1379,9 @@ impl Workspace {
                 .children(show_more)
                 .children(waiting)
                 .children(chats)
-                .children(empty_hint.map(|hint| div().pl(px(SESSION_INDENT - 8.)).child(note(hint, palette.faint))));
+                .when(empty, |foot| {
+                    foot.child(super::session_hints::empty_project_hint(palette))
+                });
             let foot = self.drop_zone(
                 sb,
                 foot.into_any_element(),

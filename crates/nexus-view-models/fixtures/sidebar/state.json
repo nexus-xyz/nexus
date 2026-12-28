@@ -75,7 +75,7 @@
       ],
       "expect": {
         "groups": [
-          {"key": "gw:p", "rows": [{"id": "a", "title": "New session"}, {"id": "b", "kind": "chat", "title": "New chat"}]}
+          {"key": "gw:p", "rows": [{"id": "a", "title": "New session"}, {"id": "b", "kind": "chat", "title": "New session"}]}
         ]
       }
     },

@@ -64,6 +64,7 @@ async fn a_lead_on_the_host_starts_a_child_through_its_server_and_reads_its_resu
             "project-dirs",
             "folder-setup-run",
             "diff-sources",
+            "commit-files",
             "project-files",
             "file-previews",
             "file-preview-pieces",

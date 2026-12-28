@@ -173,21 +173,30 @@ impl CloudUi {
         self.missing = None;
     }
 
-    /// Whether the new session starts from the project (`POST /v1/sessions`): Cloud is picked, in a Gateway project
-    /// whose default is the cloud, on one of its repositories. Another repository picked from the menu starts from
-    /// that repository alone, as before.
-    pub(super) fn project_start(&self, mode: &ProjectsMode, groups: &Groups) -> Option<InProject> {
+    /// The Gateway project a cloud start names (`POST /v1/sessions` with `projectId`), so its machine knows its project
+    /// (its setup, its folder, its shared memory). On Cloud, with a repository picked: the project New session is in,
+    /// when the repository is one of its own; else the one shown Gateway project that lists the repository (`owner`,
+    /// None when none or several do). So a start from the repository picker, or one sent again after a restart or an
+    /// approval, still names its project. Another repository starts from that repository alone, as before.
+    pub(super) fn start_project(&self, owner: impl FnOnce(&str) -> Option<InProject>) -> Option<InProject> {
+        if !self.on {
+            return None;
+        }
+        let picked = self.repo.as_ref().and_then(super::repo_groups::cloud_repo_key)?;
+        match self.project.as_ref().filter(|project| project.keys.contains(&picked)) {
+            Some(project) => Some(project.clone()),
+            None => owner(&picked),
+        }
+    }
+
+    /// The machine chip while the session follows the project's cloud default (board N-READY-B): Cloud, in a Gateway
+    /// project whose default is the cloud, on one of its repositories, with no pick.
+    pub(super) fn default_chip(&self, mode: &ProjectsMode, groups: &Groups) -> Option<SharedString> {
         let project = self.project.as_ref()?;
         let picked = self.repo.as_ref().and_then(super::repo_groups::cloud_repo_key);
         let in_project = picked.is_some_and(|key| project.keys.contains(&key));
-        (self.on && in_project && self.run_default(project, mode, groups) == RunDefault::Cloud).then(|| project.clone())
-    }
-
-    /// The machine chip while the session follows the project's cloud default (board N-READY-B).
-    pub(super) fn default_chip(&self, mode: &ProjectsMode, groups: &Groups) -> Option<SharedString> {
-        self.project_start(mode, groups)
-            .filter(|_| !self.run_picked)
-            .map(|project| chip_label(&project).into())
+        let follows = self.on && in_project && self.run_default(project, mode, groups) == RunDefault::Cloud;
+        (follows && !self.run_picked).then(|| chip_label(project).into())
     }
 
     /// What Runs on shows of the project's default: the place it picks, which carries the "Default" tag, and why it

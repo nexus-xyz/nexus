@@ -28,6 +28,7 @@ nexus-desktop-sessions = { path = "../nexus-desktop-sessions", default-features 
 nexus-desktop-side = { path = "../nexus-desktop-side" }
 nexus-desktop-ui = { path = "../nexus-desktop-ui" }
 nexus-desktop-voice = { path = "../nexus-desktop-voice" }
+nexus-view-models = { path = "../nexus-view-models" }
 futures = "=0.3.34"
 log = { version = "=0.4.35", features = ["std"] }
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }

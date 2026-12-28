@@ -1,0 +1,62 @@
+import { ChevronLeft, ChevronRight, Copy, Download, X } from 'lucide-react'
+import { useState } from 'react'
+import { failed } from '@/models/notices'
+import type { Picture } from '@/models/sessions'
+import { call } from '@/services/platform'
+import { IconButton, Modal } from '@/ui'
+import { named, source } from '../picture'
+
+export interface Shown {
+  pictures: readonly Picture[]
+  at: number
+  move(at: number): void
+  close(): void
+}
+
+const bytes = (data: string) => Math.floor((data.length * 3) / 4) - (data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0)
+const size = (count: number) => (count < 1024 ? `${count} B` : count < 1024 * 1024 ? `${Math.round(count / 1024)} KB` : `${(count / 1024 / 1024).toFixed(1)} MB`)
+
+/** One picture at full size. Left and right step through the message's pictures; Esc or a click outside closes. */
+export function PictureViewer({ pictures, at, move, close }: Shown) {
+  const [pixels, setPixels] = useState<string>()
+  const [copied, setCopied] = useState(false)
+  const one = pictures[at]!
+  const name = named(one, at)
+  const step = (by: number) => {
+    setPixels(undefined)
+    move((at + by + pictures.length) % pictures.length)
+  }
+  const copy = async () => {
+    // The clipboard takes PNG only.
+    const raw = Uint8Array.from(atob(one.data!), (c) => c.charCodeAt(0))
+    const picture = await createImageBitmap(new Blob([raw], { type: one.type }))
+    const canvas = new OffscreenCanvas(picture.width, picture.height)
+    canvas.getContext('2d')!.drawImage(picture, 0, 0)
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': await canvas.convertToBlob({ type: 'image/png' }) })])
+    setCopied(true)
+    setTimeout(() => setCopied(false), 1400)
+  }
+  return (
+    <Modal title={name} onClose={close} className="top-8 flex max-h-[calc(100vh-64px)] w-[min(900px,calc(100vw-48px))] flex-col">
+      {/* It takes the focus, so the arrows work at once and no button opens with its tooltip. */}
+      <div data-autofocus tabIndex={-1} className="flex min-h-0 flex-1 flex-col outline-none" onKeyDown={(e) => pictures.length > 1 && (e.key === 'ArrowLeft' ? step(-1) : e.key === 'ArrowRight' ? step(1) : undefined)}>
+        <div className="flex items-center gap-2 px-3 py-2 text-sm">
+          <span className="min-w-0 truncate text-foreground">{name}</span>
+          <span className="shrink-0 text-faint">{[pictures.length > 1 && `${at + 1} of ${pictures.length}`, pixels, size(bytes(one.data!))].filter(Boolean).join(' · ')}</span>
+          <span className="flex-1" />
+          {pictures.length > 1 && <IconButton icon={ChevronLeft} label="Previous" onClick={() => step(-1)} />}
+          {pictures.length > 1 && <IconButton icon={ChevronRight} label="Next" onClick={() => step(1)} />}
+          <IconButton icon={Download} label="Download" onClick={() => void call('app.saveImage', { name, data: one.data! }).catch(failed("Couldn't save the image"))} />
+          <IconButton icon={Copy} label={copied ? 'Copied' : 'Copy'} onClick={() => void copy().catch(failed("Couldn't copy the image"))} />
+          <IconButton icon={X} label="Close" onClick={close} />
+        </div>
+        <img
+          src={source(one)}
+          alt={name}
+          className="min-h-0 flex-1 object-contain p-3 pt-0"
+          onLoad={(e) => setPixels(`${e.currentTarget.naturalWidth} × ${e.currentTarget.naturalHeight}`)}
+        />
+      </div>
+    </Modal>
+  )
+}

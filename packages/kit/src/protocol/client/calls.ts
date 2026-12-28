@@ -9,6 +9,8 @@ export type Answer = { ok: Fields } | { error: CallError };
 /** The open connection, for sending. */
 export interface Line {
   send(text: string): void;
+  /** A call goes out, not a `ping`. `first`: no other one waits for its answer. */
+  asked(length: number, first: boolean): void;
   frameBytes: number;
 }
 
@@ -17,6 +19,8 @@ export interface Ask {
   reply(answer: Answer): void;
   /** The app's own call: it waits for the next connection when it was not sent, or when sending twice does no harm. */
   keep?: "unsent" | "always";
+  /** The client's own `ping`: nobody waits for it. */
+  ping?: boolean;
   /** Takes a good answer that comes after the deadline. */
   late?(ok: Fields): void;
 }
@@ -91,6 +95,12 @@ export class Calls {
     } else pending.reply({ error: new CallError("unreadable", "The answer could not be read.") });
   }
 
+  /** Whether a call went out and has no answer yet. A `ping` does not count. */
+  get waiting(): boolean {
+    for (const { sent, ping } of this.#pending.values()) if (sent && !ping) return true;
+    return false;
+  }
+
   timeOut(now: number): void {
     const due = [...this.#pending].filter(([, pending]) => pending.deadline <= now);
     for (const [id, pending] of due) {
@@ -116,6 +126,7 @@ export class Calls {
       pending.reply({ error: new CallError("tooLarge", message) });
       return;
     }
+    if (!pending.ping) line.asked(pending.frame.length, !this.waiting);
     pending.sent = true;
     line.send(pending.frame);
   }

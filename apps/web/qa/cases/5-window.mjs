@@ -64,7 +64,7 @@ export default {
     for (const [role, name] of [["link", "Release plan"], ["textbox", "Message Nexus"]]) t.check(tree.includes(`${role} "${name}"`), `has the ${role} "${name}"`);
     for (const name of ["New session", "Sign out"]) t.check(tree.includes(`link "${name}"`), `has the link "${name}"`);
     await app.page.evaluate(() => document.querySelector("#nexus-a11y nav a").click());
-    t.check((await app.until((x) => x.title === "New chat")).title === "New chat", "New session opens an empty chat in place");
+    t.check((await app.until((x) => x.title === "New session")).title === "New session", "New session opens an empty chat in place");
     t.check((await app.page.evaluate(() => document.documentElement.lang)) !== "", "the page names its language");
   },
 

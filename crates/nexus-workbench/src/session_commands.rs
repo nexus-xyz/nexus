@@ -8,8 +8,8 @@ use std::time::Duration;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use nexus_protocol::args::{
-    AnswerSessionPromptArgs, ChangeQueuedMessageArgs, ConfigureSessionArgs, QueueChange, SendSessionMessageAnswer,
-    SendSessionMessageArgs, UpdateSessionArgs, UploadAttachmentArgs,
+    AnswerSessionPromptArgs, ChangeQueuedMessageArgs, ConfigureSessionArgs, MessageDelivery, QueueChange,
+    SendSessionMessageAnswer, SendSessionMessageArgs, UpdateSessionArgs, UploadAttachmentArgs,
 };
 use nexus_protocol::prompt_events::{always_suggestion, question_name, session_suggestion, unfit_answers};
 use nexus_protocol::related::{
@@ -25,7 +25,9 @@ use sha2::{Digest, Sha256};
 use crate::api::{Api, UpdateArgs, blocking};
 use crate::app_actions;
 use crate::attachments::{self, About, FileInput};
+use crate::driver::Protocol;
 use crate::event::{Decision, Image, SessionAgent, Via, WbEvent};
+use crate::harness::harness;
 use crate::linked::cloud::Location;
 use crate::linked::merge::MergeOutcome;
 use crate::session_choice::{self, Preference};
@@ -106,7 +108,7 @@ const CARDS: &str = "Only a voice call or a receipt can be added.";
 type Done<T = ()> = std::result::Result<T, Refusal>;
 
 /// A name of the app's as this host keeps it: plain, and of one length.
-fn plain_name(of: &str) -> String {
+pub(crate) fn plain_name(of: &str) -> String {
     let digest = Sha256::digest(of);
     digest.iter().take(16).map(|byte| format!("{byte:02x}")).collect()
 }
@@ -153,11 +155,26 @@ fn before(waiting: &[i64], message: i64, position: u32) -> Option<i64> {
     others.nth((position.max(1) - 1) as usize)
 }
 
+/// Whether `agent`, which speaks `protocol`, takes the person's message in the middle of a turn.
+pub(crate) fn takes_a_steer(agent: SessionAgent, protocol: &dyn Protocol) -> bool {
+    let takes = protocol.person_steering();
+    takes.unwrap_or_else(|| harness(agent).session_features().steers_mid_turn)
+}
+
 impl Workbench {
     /// The seqs of the messages that wait for the running turn, first the next one.
     fn waiting_messages(&self, thread_id: &str) -> Vec<i64> {
         let line = self.waiting_line(thread_id);
         line.into_iter().map(|(seq, _)| seq).collect()
+    }
+
+    /// Whether the session's agent takes the person's message in the middle of a turn.
+    fn takes_a_steer(&self, thread_id: &str) -> Result<bool> {
+        if let Some(live) = self.live(thread_id) {
+            return Ok(live.takes_a_steer);
+        }
+        let agent = self.record(thread_id)?.summary.agent;
+        Ok(harness(agent).session_features().steers_mid_turn)
     }
 
     /// The approval that opened prompt `request_id`, while it waits for its answer.
@@ -181,8 +198,8 @@ impl Workbench {
 }
 
 impl Api {
-    /// `sendSessionMessage`: the message starts a turn, or waits for the running one to end. It is logged once for its
-    /// key.
+    /// `sendSessionMessage`: the message starts a turn, or waits for the running one to end. With `steer`, it joins the
+    /// running one when the agent can take it. It is logged once for its key.
     pub async fn send_session_message(&self, args: &SendSessionMessageArgs) -> Done<SendSessionMessageAnswer> {
         let session = &args.session;
         if args.turn.is_some() {
@@ -194,9 +211,18 @@ impl Api {
         if args.text.trim().is_empty() && args.attachments.is_empty() {
             return Err(Refusal::Argument("text", "The message is empty.".into()));
         }
+        let steers = match &args.delivery {
+            None | Some(MessageDelivery::Wait) => false,
+            // Asked first: a message that such an agent's driver holds is out of the queue, and nobody could change it.
+            Some(MessageDelivery::Steer) => self.wb.takes_a_steer(session)?,
+            Some(MessageDelivery::Other(_)) => {
+                let reason = "A message steers the running turn, or waits for its end.";
+                return Err(Refusal::Argument("delivery", reason.into()));
+            }
+        };
         let (images, files) = self.attached(session, &args.attachments)?;
         let key = plain_name(&args.idempotency_key);
-        self.send_files_once(session, &args.text, images, files, true, Some(&key))
+        self.send_files_once(session, &args.text, images, files, !steers, Some(&key))
             .await?;
         let logged = self.wb.store().sent_seq(session, &key)?;
         let seq = match logged {
@@ -209,6 +235,9 @@ impl Api {
                     .ok_or_else(|| "The message was not logged.".to_owned())?
             }
         };
+        if steers {
+            self.wb.steer_when_released(session, seq);
+        }
         let place = self.wb.waiting_messages(session).iter().position(|waits| *waits == seq);
         Ok(SendSessionMessageAnswer {
             turn: message_turn_id(session, seq),
@@ -516,10 +545,16 @@ impl Api {
                 self.send_back(session).await?;
                 nothing
             }
-            SessionFinish::Merge => FinishSessionAnswer {
-                merge: Some(merge(self.wb.merge_subsession(session).await?)),
-                ..nothing
-            },
+            SessionFinish::Merge => {
+                let outcome = match self.wb.record(session)?.summary.parent_thread_id {
+                    Some(_) => self.wb.merge_subsession(session).await?,
+                    None => self.wb.merge_back(session).await?,
+                };
+                FinishSessionAnswer {
+                    merge: Some(merge(outcome)),
+                    ..nothing
+                }
+            }
             SessionFinish::Keep => {
                 let kept = self.wb.keep_subsession(session).await?;
                 FinishSessionAnswer {

@@ -1,0 +1,19 @@
+{
+  "name": "terminal-idle",
+  "about": "The person's own shell that runs says whether it waits at its prompt. One that ended does not. A server that cannot tell, as on Windows, leaves `idle` out: it does not play this.",
+  "covers": ["terminals"],
+  "needs": ["terminals", "engine"],
+  "setup": {"sessions": [{"row": {"id": "cs_a", "kind": "code", "title": "Fix the login redirect", "state": "running", "busy": false, "openPrompts": 0, "queued": 0, "where": {"kind": "cloud", "machine": "cm_1"}, "org": "org_1", "project": null, "agent": "claude", "model": null, "parent": null, "archived": false, "createdAt": "2026-12-21T06:30:00Z", "updatedAt": "2026-12-21T06:59:00Z"},
+    "terminals": [{"id": "tm_1", "kind": "shell"}]}]},
+  "steps": [
+    {"send": {"hello": {"protocol": 2, "token": "$var:token", "client": {"name": "conformance", "version": "1"}}}},
+    {"expect": {"hello": {"protocol": 2}}},
+    {"send": {"id": 1, "call": "watchTerminals", "args": {"session": "cs_a"}}},
+    {"expect": {"id": 1, "ok": {"sub": "$save:sub"}}},
+    {"expect": {"event": "terminalsChanged", "sub": "$var:sub", "payload": {"reset": true, "terminals": [{"id": "tm_1", "kind": "shell", "state": "running", "idle": true}]}}},
+    {"emit": {"session": "cs_a", "exit": {"terminal": "tm_1", "exitCode": 0}}},
+    {"advance": 2000},
+    {"expect": {"event": "terminalsChanged", "sub": "$var:sub", "payload": {"terminals": [{"id": "tm_1", "state": "completed", "idle": "$absent"}]}}},
+    {"expectQuiet": null}
+  ]
+}

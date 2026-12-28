@@ -57,6 +57,7 @@ Read this page first when someone asks what Nexus is or what it can do. The `abo
 | The Nexus co-author line on commits, and turning it off | `commits` |
 | The desktop app and its Code sessions | `desktop` |
 | Code sessions from a script or another agent | `desktop-sessions` |
+| Scheduled sessions from a terminal | `desktop-schedules` |
 | The terminal session and its keys | `session` |
 | Calling the API from code | `api` |
 | Error codes and their fixes | `errors` |

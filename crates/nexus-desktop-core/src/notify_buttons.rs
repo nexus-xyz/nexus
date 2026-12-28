@@ -1,10 +1,12 @@
 //! The buttons on a session's notification ([`crate::notify`]): "Allow once" for a command the body shows whole,
 //! "Answer" for a question, "Review" for a plan, and "Open" otherwise. A turn's end has none: a click opens it.
 
+use nexus_workbench::approval_preview::complete_action;
 use nexus_workbench::event::WbEvent;
+use nexus_workbench::tool_rows::shows_whole_line;
 use serde_json::Value;
 
-use crate::notify_text::ASK_CHARS;
+use crate::notify_text::{ASK_CHARS, cut};
 
 /// The button that allows the approval once, from the notification.
 pub const ALLOW: &str = "allow";
@@ -45,15 +47,20 @@ pub fn buttons(event: &WbEvent) -> Buttons {
     }
 }
 
-/// Whether the body shows all of what `tool` asks: a one-line command or address of `ASK_CHARS` characters at most.
+/// Whether the body shows all of what `tool` asks: a one-line command or address of `ASK_CHARS` characters at most, with
+/// nothing beside it that changes what runs, by the approval card's own rule. The body names no folder, so a request that
+/// reports one opens the session.
 fn shown_whole(tool: &str, input: &Value) -> bool {
     let key = match tool {
         "Bash" => "command",
         "WebFetch" => "url",
         _ => return false,
     };
-    let text = input.get(key).and_then(Value::as_str).map(str::trim).unwrap_or("");
-    !text.is_empty() && !text.contains(['\n', '\r']) && text.chars().count() <= ASK_CHARS
+    // The body reads this one field.
+    let Some(text) = input.get(key).and_then(Value::as_str) else {
+        return false;
+    };
+    complete_action(None, tool, input, None) == Some(text) && shows_whole_line(text.trim(), &cut(text, ASK_CHARS))
 }
 
 #[cfg(test)]
@@ -92,6 +99,21 @@ mod tests {
         // An edit's change is not in the body.
         assert_eq!(allows("Edit", json!({ "file_path": "a.rs" })), None);
         assert_eq!(allows("mcp__linear__save_issue", json!({})), None);
+        // Neither are a field that changes what runs, and a character that shows nothing.
+        for (field, value) in [
+            ("dangerouslyDisableSandbox", json!(true)),
+            ("additionalPermissions", json!({ "network": true })),
+            ("cwd", json!("/elsewhere")),
+        ] {
+            assert_eq!(
+                allows("Bash", json!({ "command": "make", field: value })),
+                None,
+                "{field}"
+            );
+        }
+        assert_eq!(allows("Bash", json!({ "command": "ls \u{202E}txt.x" })), None);
+        // The body names only this tool, not its command.
+        assert_eq!(allows("exec_command", json!({ "cmd": "ls" })), None);
         let shown = buttons(&approval("Bash", json!({ "command": "ls" }))).shown;
         assert_eq!(shown, vec![(ALLOW, "Allow once"), (OPEN, "Open")]);
     }

@@ -5,6 +5,7 @@
 use std::time::Duration;
 
 use nexus_protocol::error::ErrorObject;
+use nexus_protocol::facts::TextKind;
 use nexus_protocol::rows::SessionRow;
 use nexus_protocol::session::{Delta, SessionDelta, SessionEvents, SessionLive, SessionPush, SubscriptionEnded};
 use nexus_session_store::SessionStore;
@@ -43,7 +44,7 @@ pub fn rows() -> Vec<SessionRow> {
 pub fn chat(id: &str) -> SessionStore {
     if !id.is_empty() && !rows().iter().any(|row| row.id == id) {
         let mut store = SessionStore::new(id);
-        let error = ErrorObject::new("session_not_found", "No such chat.");
+        let error = ErrorObject::new("session_not_found", "No such session.");
         store.apply(SessionPush::Ended(SubscriptionEnded { error }));
         return store;
     }
@@ -53,7 +54,7 @@ pub fn chat(id: &str) -> SessionStore {
             (true, "What should we ship first in launch week?"),
             (
                 false,
-                "Start with the pieces people touch on day one: sign-in, the first chat and the install. Then the pieces that make them come back: shared chats and the catalog.",
+                "Start with the pieces people touch on day one: sign-in, the first session and the install. Then the pieces that make them come back: shared sessions and the catalog.",
             ),
         ],
         "preview-2" => &[
@@ -69,7 +70,7 @@ pub fn chat(id: &str) -> SessionStore {
             (true, "Draft the release notes for the desktop beta."),
             (
                 false,
-                "Nexus Desktop beta: faster chat rendering, a new settings layout, and Code sessions that resume after a restart.",
+                "Nexus Desktop beta: faster rendering, a new settings layout, and sessions that resume after a restart.",
             ),
         ],
     };
@@ -94,6 +95,9 @@ pub fn store(id: &str, messages: &[(bool, &str)]) -> SessionStore {
         prompts: Vec::new(),
         turn: None,
         queue: None,
+        requests: None,
+        actions: None,
+        first_message: None,
     };
     store.apply(SessionPush::Live(live));
     store
@@ -129,6 +133,7 @@ impl Step {
                     text,
                     offset: None,
                     parent: None,
+                    kind: Some(TextKind::Text),
                 },
             }),
         }

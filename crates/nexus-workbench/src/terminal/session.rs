@@ -86,6 +86,7 @@ fn terminal(info: &Info, size: (u16, u16), head: u64) -> Terminal {
         bypass: info.bypass_reason.clone(),
         bypass_code: info.bypass_code.clone(),
         agent_inputs: u32::try_from(info.input_count).unwrap_or(u32::MAX),
+        idle: None,
         started_at: info.started_at.map(wire_time),
         ended_at: info.ended_at.map(wire_time),
     }

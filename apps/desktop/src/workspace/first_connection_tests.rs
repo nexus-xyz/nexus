@@ -19,11 +19,20 @@ pub(crate) fn fixture<'a>(
     gateway: &str,
     runner: Rc<CodeRunner>,
 ) -> (Entity<Workspace>, &'a mut VisualTestContext) {
+    let gateway = crate::gateway::Gateway::for_view_test_at(crate::code_run::runtime(), gateway);
+    fixture_on(cx, gateway, runner)
+}
+
+/// [`fixture`] on `gateway`.
+pub(crate) fn fixture_on(
+    cx: &mut TestAppContext,
+    gateway: crate::gateway::Gateway,
+    runner: Rc<CodeRunner>,
+) -> (Entity<Workspace>, &mut VisualTestContext) {
     cx.update(|cx| {
         gpui_kit::init(cx);
         crate::local_providers_opt_in::install(cx, runner.local_providers_opt_in().clone());
     });
-    let gateway = crate::gateway::Gateway::for_view_test_at(crate::code_run::runtime(), gateway);
     let (_, events) = futures::channel::mpsc::unbounded();
     let (_, arrivals) = futures::channel::mpsc::unbounded();
     cx.add_window_view(|window, cx| {

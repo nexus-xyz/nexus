@@ -8,10 +8,10 @@ use serde_json::{Value, json};
 
 use super::conformance_tests::{Host, SCOPE, on_a_still_clock};
 
-/// A running session with a turn under way.
+/// A running session of Claude Code with a turn under way.
 fn session(id: &str) -> Value {
     json!({
-        "row": {"id": id, "title": id, "parent": null, "createdAt": "2026-12-21T06:30:00Z",
+        "row": {"id": id, "title": id, "parent": null, "agent": "claude", "createdAt": "2026-12-21T06:30:00Z",
             "updatedAt": "2026-12-21T06:59:00Z"},
         "events": [{"kind": "user", "text": "Go"}, {"kind": "turnStart", "turnId": "tu_1"}],
     })
@@ -122,7 +122,10 @@ fn text_goes_at_a_pace_and_can_go_away() {
         let pace = Duration::from_millis(50);
         host.sessions["a"].streams("m_1", None, "é").expect("streamed");
         let whole = frame(&mut host).await;
-        assert_eq!(whole["payload"]["delta"], json!({"id": "m_1", "text": "é"}));
+        assert_eq!(
+            whole["payload"]["delta"],
+            json!({"id": "m_1", "text": "é", "kind": "text"})
+        );
         host.sessions["a"].streams("m_1", None, "é b").expect("streamed");
         // Also when the host looks for more right after it sent the first piece.
         quiet(&mut host).await;
@@ -131,13 +134,16 @@ fn text_goes_at_a_pace_and_can_go_away() {
         let rest = frame(&mut host).await;
         assert_eq!(
             rest["payload"]["delta"],
-            json!({"id": "m_1", "text": " b c", "offset": 1})
+            json!({"id": "m_1", "text": " b c", "offset": 1, "kind": "text"})
         );
 
         host.sessions["a"].takes_back("m_1").expect("taken back");
         wait(&mut host, pace).await;
         let gone = frame(&mut host).await;
-        assert_eq!(gone["payload"]["delta"], json!({"id": "m_1", "text": ""}));
+        assert_eq!(
+            gone["payload"]["delta"],
+            json!({"id": "m_1", "text": "", "kind": "text"})
+        );
         quiet(&mut host).await;
     });
 }

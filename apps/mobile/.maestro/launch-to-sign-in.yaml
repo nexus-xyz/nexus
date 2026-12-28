@@ -3,8 +3,7 @@
 appId: ${APP_ID}
 ---
 # action: app.launch-signed-out
-- launchApp:
-    clearState: true
+- runFlow: common/launch-fresh.yaml
 # A debug build loads its JavaScript from Metro: the first bundle can take minutes.
 - extendedWaitUntil:
     visible: "Sign in to Nexus"

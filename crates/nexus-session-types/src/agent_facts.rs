@@ -133,11 +133,12 @@ pub fn facts(agent: SessionAgent) -> AgentFacts {
             offered_modes: &[
                 PermissionMode::Default,
                 PermissionMode::AcceptEdits,
+                PermissionMode::Auto,
                 PermissionMode::BypassPermissions,
                 PermissionMode::Plan,
             ],
-            default_mode: PermissionMode::Default,
-            no_auto_reason: Some("OpenCode has no Auto mode: it has no reviewer that decides which actions run."),
+            default_mode: PermissionMode::Auto,
+            no_auto_reason: None,
             uses_simple_approvals: false,
             local_only: false,
         },
@@ -218,9 +219,10 @@ pub fn mode_change_requires_restart(agent: SessionAgent, started: PermissionMode
         #[cfg(feature = "opencode")]
         SessionAgent::Opencode => {
             let rules = |mode| match mode {
-                PermissionMode::Default | PermissionMode::Plan | PermissionMode::Auto => 0,
+                PermissionMode::Default | PermissionMode::Plan => 0,
                 PermissionMode::AcceptEdits => 1,
-                PermissionMode::BypassPermissions => 2,
+                PermissionMode::Auto => 2,
+                PermissionMode::BypassPermissions => 3,
             };
             rules(started) != rules(next)
         }

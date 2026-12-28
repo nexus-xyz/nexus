@@ -234,6 +234,9 @@ pub struct Availability {
     /// Nobody chose yet.
     #[serde(default, deserialize_with = "lenient")]
     pub default: Option<bool>,
+    /// Changes with each save. An older Gateway sends none.
+    #[serde(default, deserialize_with = "lenient")]
+    pub version: Option<String>,
 }
 
 /// `GET` and `PUT /v1/policies/chat-writes`.

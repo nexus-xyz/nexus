@@ -36,6 +36,15 @@ impl HeldBack {
             .is_some_and(|held| !held.messages().is_empty())
     }
 
+    /// The sessions with messages held here.
+    pub fn sessions(&self) -> Vec<String> {
+        self.by_session
+            .iter()
+            .filter(|(_, held)| !held.messages().is_empty())
+            .map(|(session, _)| session.clone())
+            .collect()
+    }
+
     /// The messages to `session` held here.
     pub fn held(&self, session: &str) -> Option<&Waiting> {
         self.by_session.get(session)
@@ -44,6 +53,16 @@ impl HeldBack {
     /// Keep `message` to `session` here, behind the others. A full queue gives it back.
     pub fn hold_back(&mut self, session: &str, message: waiting::Message) -> Push {
         self.by_session.entry(session.to_string()).or_default().push(message)
+    }
+
+    /// [`HeldBack::hold_back`] for a message that went out before, or was about to: it keeps the id its sends carried,
+    /// so a host that keeps message ids tells the agent once.
+    pub fn hold_back_sent(&mut self, session: &str, message: waiting::Message) -> Push {
+        let id = (!message.send_id.is_empty()).then(|| message.send_id.clone());
+        self.by_session
+            .entry(session.to_string())
+            .or_default()
+            .push_as(message, id)
     }
 
     /// The next held message to send to `session`, taken off its queue. None while one is `on_its_way`, while the next

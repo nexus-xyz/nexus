@@ -1,0 +1,17 @@
+import { browser } from './browser'
+import { desktop } from './desk'
+import { files } from './files'
+import { life } from './life'
+import { nexus } from './nexus'
+import { panel } from './panel'
+import { rows } from './rows'
+import { settings } from './settings'
+import { shell } from './shell'
+import { needDesk, runChecks } from './lab'
+
+// `npx tsx dev/desktop/run.ts [words of a check's name]`: what only the desktop app does, in real Electron
+// (`npm run build` first) on a screen and a D-Bus of its own. Linux only.
+
+needDesk()
+const failed = await runChecks({ ...life, ...browser, ...panel, ...desktop, ...files, ...shell, ...settings, ...nexus, ...rows }, process.argv.slice(2))
+process.exit(failed ? 1 : 0)

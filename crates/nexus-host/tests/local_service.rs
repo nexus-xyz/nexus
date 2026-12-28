@@ -7,11 +7,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use futures::{SinkExt as _, StreamExt as _};
 use nexus_remote::client::Pushed;
 use nexus_remote::local::LocalService;
 use nexus_remote::machine::{Backoff, Remote, Sink, Status};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
+use tokio_tungstenite::tungstenite::Message;
 
 /// Hears the relay's statuses.
 struct Statuses(mpsc::UnboundedSender<Status>);
@@ -79,6 +81,22 @@ async fn connected(statuses: &mut mpsc::UnboundedReceiver<Status>) {
     .unwrap_or_else(|_| panic!("the service never connected"));
 }
 
+/// The service's hello on version 2 of the core protocol.
+async fn hello_v2(local: &LocalService) -> Value {
+    let access = local.start_and_locate().await.expect("the service");
+    let stream = access.connect().await.expect("a connection");
+    let (mut socket, _) = tokio_tungstenite::client_async("ws://localhost/", stream)
+        .await
+        .expect("a WebSocket");
+    let hello = json!({"hello": {"protocol": 2, "token": access.token}});
+    socket.send(Message::text(hello.to_string())).await.expect("sent");
+    loop {
+        if let Message::Text(text) = socket.next().await.expect("a frame").expect("a frame") {
+            return serde_json::from_str(&text).expect("JSON");
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_app_starts_reaches_and_stops_its_service() {
     let root = std::env::temp_dir().join(format!("nexus-host-local-service-{}", std::process::id()));
@@ -98,6 +116,14 @@ async fn the_app_starts_reaches_and_stops_its_service() {
     assert!(local.is_running());
     let status = app.call("host_status", Value::Null).await;
     assert!(status.is_ok(), "{status:?}");
+
+    // Version 2 opens the person's private shells here. An app of version 1 runs its own, so it is told of none.
+    let refused = app
+        .call("wb_shell_open", json!({"projectId": "p", "cols": 80, "rows": 24}))
+        .await;
+    assert!(refused.is_err_and(|error| error.to_string().contains("the app runs its own")));
+    let hello = hello_v2(&local).await;
+    assert!(hello["hello"]["limits"]["terminals"].is_u64(), "{hello}");
 
     // A dropped connection is reached again, the same service.
     app.drop_connection();

@@ -32,7 +32,7 @@ use nexus_workbench::driver::label as agent_label;
 use nexus_workbench::event::{Effort, PermissionMode, SessionAgent, Via};
 use nexus_workbench::schedules::{
     DEFAULT_RUNS_PER_DAY, Overlap, RUNS_WHILE_OPEN, Run, RunStatus, Schedule, ScheduleInput, ScheduleView, Trigger,
-    WebhookSecret, When,
+    WebhookSecret, When, elsewhere,
 };
 
 use super::desktop_app::{off_thread, owned_note};
@@ -164,6 +164,7 @@ pub(super) fn input_of(schedule: &Schedule) -> ScheduleInput {
         effort: schedule.effort,
         via: schedule.via,
         worktree: schedule.worktree,
+        repo: schedule.repo.clone(),
         when: schedule.when.clone(),
         enabled: schedule.enabled,
         max_runs_per_day: Some(schedule.max_runs_per_day),
@@ -207,6 +208,8 @@ pub(super) struct Draft {
     pub kind: Kind,
     pub days: Vec<u8>,
     pub worktree: bool,
+    /// In a project that is a folder of repositories, the one each run's worktree comes from.
+    pub repo: Option<String>,
     pub catch_up: bool,
     pub enabled: bool,
     pub title: String,
@@ -232,6 +235,7 @@ impl Draft {
             kind: Kind::Interval,
             days: vec![1, 2, 3, 4, 5],
             worktree: true,
+            repo: None,
             catch_up: true,
             enabled: true,
             title: String::new(),
@@ -255,6 +259,7 @@ impl Draft {
             mode: schedule.permission_mode,
             via: schedule.via,
             worktree: schedule.worktree,
+            repo: schedule.repo.clone(),
             catch_up: schedule.catch_up,
             enabled: schedule.enabled,
             title: schedule.title.clone(),
@@ -334,6 +339,7 @@ impl Draft {
             effort: self.effort,
             via: self.via,
             worktree: self.worktree,
+            repo: self.repo.clone(),
             when,
             enabled: self.enabled,
             max_runs_per_day: Some(max_runs_per_day),
@@ -344,26 +350,44 @@ impl Draft {
     }
 }
 
-/// The store's open projects (id, name) and, when this build does not own it, its schedules for `scope`.
-type Read = Result<(Vec<(String, String)>, Option<Vec<Schedule>>), String>;
+/// The repositories of each open project that is a folder of repositories, by project id.
+type FolderRepos = std::collections::HashMap<String, Vec<String>>;
 
-fn read_store(scope: Option<String>, owned: bool) -> Read {
+/// The store's open projects (id, name), the repositories of those that are folders of repositories, and, when this
+/// build does not own the store, its schedules in `scope` for the person of `sign_in`.
+type Read = Result<(Vec<(String, String)>, FolderRepos, Option<Vec<Schedule>>), String>;
+
+fn read_store(scope: Option<String>, sign_in: Option<String>, owned: bool) -> Read {
     let Some(store) = crate::local_store::open()? else {
-        return Ok((Vec::new(), Some(Vec::new())));
+        return Ok((Vec::new(), FolderRepos::new(), Some(Vec::new())));
     };
-    let projects = store
+    let open: Vec<_> = store
         .projects()
         .map_err(|error| error.to_string())?
         .into_iter()
         .filter(|project| !project.archived)
-        .map(|project| (project.id, project.name))
         .collect();
+    let repos = open
+        .iter()
+        .map(|project| {
+            let names = nexus_workbench::folder_repos(std::path::Path::new(&project.path));
+            (project.id.clone(), names)
+        })
+        .filter(|(_, names)| !names.is_empty())
+        .collect();
+    let projects = open.into_iter().map(|project| (project.id, project.name)).collect();
     let schedules = match (owned, scope) {
         (true, _) => None,
-        (false, Some(scope)) => Some(store.listed_schedules(&scope).map_err(|error| error.to_string())?),
+        (false, Some(scope)) => {
+            let who = elsewhere::Who {
+                scope: &scope,
+                sign_in: sign_in.as_deref(),
+            };
+            Some(elsewhere::list(&store, who).map_err(|error| error.to_string())?)
+        }
         (false, None) => Some(Vec::new()),
     };
-    Ok((projects, schedules))
+    Ok((projects, repos, schedules))
 }
 
 /// The section, a view inside the Projects & worktrees page.
@@ -372,6 +396,8 @@ pub(super) struct SchedulesSection {
     account: Option<Ctx>,
     list: Load<Vec<ScheduleView>>,
     projects: Vec<(String, String)>,
+    /// The repositories of the open projects that are folders of repositories: the form's picker.
+    repos: FolderRepos,
     /// This build owns the store: the list changes here.
     owned: bool,
     note: Option<String>,
@@ -397,6 +423,8 @@ pub(super) struct SchedulesSection {
     on_machines: Vec<on_machines::OnMachine>,
     /// The store's scope, for Turn off and Delete while another app owns the store.
     scope: Option<String>,
+    /// The sign-in's fingerprint, for the same.
+    sign_in: Option<String>,
     /// This computer's time zone, named beside each next run.
     zone: String,
     /// Opens a bot's page: where a schedule that moved to a local bot runs, and is turned off or deleted, now.
@@ -425,6 +453,7 @@ impl SchedulesSection {
             account,
             list: Load::Loading,
             projects: Vec::new(),
+            repos: FolderRepos::new(),
             owned: false,
             note: None,
             plans: false,
@@ -441,6 +470,7 @@ impl SchedulesSection {
             confirm: None,
             on_machines: Vec::new(),
             scope: None,
+            sign_in: None,
             zone: nexus_workbench::schedules::to_bots::local_timezone(),
             open_bot: None,
             _refresh: refresh,
@@ -464,6 +494,7 @@ impl SchedulesSection {
         let access = (self.ctx.code)(cx);
         self.owned = access.schedules.is_some();
         self.scope = access.scope.clone();
+        self.sign_in = access.sign_in.clone();
         self.open_bot = access.open_bot.clone();
         self.note = (!self.owned).then(|| {
             let who = access.note.unwrap_or_else(|| READ_ONLY.into());
@@ -476,10 +507,11 @@ impl SchedulesSection {
         let (owned, schedules) = (self.owned, access.schedules.clone());
         off_thread(
             cx,
-            move || read_store(access.scope, owned),
+            move || read_store(access.scope, access.sign_in, owned),
             move |this, read, _| match read {
-                Ok((projects, schedules)) => {
+                Ok((projects, repos, schedules)) => {
                     this.projects = projects;
+                    this.repos = repos;
                     if let Some(schedules) = schedules {
                         this.list = Load::Ready(
                             schedules
@@ -565,17 +597,21 @@ impl SchedulesSection {
         self.problem = None;
         self.started = None;
         let target = id.clone();
+        let sign_in = self.sign_in.clone();
         off_thread(
             cx,
             move || {
-                use nexus_workbench::schedules::elsewhere;
                 let store = crate::local_store::open_writing()?.ok_or_else(|| {
                     "The app that runs these schedules keeps them in its memory. Turn it off there.".to_string()
                 })?;
+                let who = elsewhere::Who {
+                    scope: &scope,
+                    sign_in: sign_in.as_deref(),
+                };
                 if delete {
-                    elsewhere::delete(&store, &scope, &target)
+                    elsewhere::delete(&store, who, &target)
                 } else {
-                    elsewhere::pause(&store, &scope, &target)
+                    elsewhere::pause(&store, who, &target)
                 }
             },
             move |this, done, cx| {
@@ -861,10 +897,27 @@ impl SchedulesSection {
             .as_ref()
             .filter(|(key, _)| key.as_deref() == Some(sid))
             .map(|(_, problem)| problem.clone());
+        // In a folder of repositories: say where its runs work when it names none, or one that left the folder.
+        let repo_note = (!schedule.newer && schedule.moved.is_none())
+            .then(|| {
+                rows::repo_note(
+                    schedule.worktree,
+                    schedule.repo.as_deref(),
+                    self.repos.get(&schedule.project_id).map_or(&[][..], Vec::as_slice),
+                )
+            })
+            .flatten();
         v_flex()
             .gap(px(6.))
             .py(px(12.))
             .child(ui::two_lines(schedule.title.clone(), detail, palette))
+            .when_some(repo_note, |row, note| {
+                let text = note.text();
+                row.child(match note {
+                    rows::RepoNote::InFolder => ui::note(text, palette).text_size(px(12.)),
+                    rows::RepoNote::Gone(_) => ui::error_line(text, palette),
+                })
+            })
             .child(actions)
             .when(schedule.webhook && secret.is_none(), |row| {
                 row.child(
@@ -1018,6 +1071,9 @@ impl SchedulesSection {
                 ui::chip(id(&["project", &pid]), name.clone(), draft.project_id == pid, palette).on_click(cx.listener(
                     move |this, _, _, cx| {
                         if let Some(mut draft) = this.typed(cx) {
+                            if draft.project_id != pid {
+                                draft.repo = None;
+                            }
                             draft.project_id = pid.clone();
                             this.draft = Some(draft);
                             cx.notify();
@@ -1108,6 +1164,33 @@ impl SchedulesSection {
                         .into_any_element()
                 }))
         });
+        // A project that is a folder of repositories: each run's worktree comes from the one picked here. With none,
+        // each run starts in the project folder.
+        let repos = self
+            .repos
+            .get(&draft.project_id)
+            .filter(|_| draft.worktree)
+            .map(|names| {
+                let choices = std::iter::once(None).chain(names.iter().map(|name| Some(name.clone())));
+                row()
+                    .child(ui::label("Repository", palette).w(px(64.)))
+                    .children(choices.map(|choice| {
+                        let picked = draft.repo == choice;
+                        let (key, text) = match &choice {
+                            Some(name) => (name.clone(), name.clone()),
+                            None => (String::new(), "Project folder".to_string()),
+                        };
+                        ui::chip(id(&["repo", &key]), text, picked, palette).on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                if let Some(mut draft) = this.typed(cx) {
+                                    draft.repo = choice.clone();
+                                    this.draft = Some(draft);
+                                    cx.notify();
+                                }
+                            },
+                        ))
+                    }))
+            });
         let problem = self
             .problem
             .as_ref()
@@ -1164,6 +1247,7 @@ impl SchedulesSection {
                 |draft, _| draft.worktree = !draft.worktree,
                 cx,
             ))
+            .children(repos)
             .child(Self::switch(
                 "catch-up",
                 "Run a missed run when Nexus opens",
@@ -1300,6 +1384,7 @@ mod tests {
             effort: Some(Effort::High),
             via: Via::Subscription,
             worktree: false,
+            repo: None,
             when,
             enabled: true,
             max_runs_per_day: Some(4),

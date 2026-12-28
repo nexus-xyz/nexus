@@ -108,6 +108,55 @@ fn a_question_step_gives_the_card_the_keys(cx: &mut TestAppContext) {
     });
 }
 
+/// An answer that is refused keeps the person's words on the card, all but a secret, and goes again when they press Submit.
+/// While it is on its way, a second press sends nothing.
+#[gpui_kit::test]
+fn a_refused_answer_keeps_the_words_and_goes_once_per_try(cx: &mut TestAppContext) {
+    use futures::channel::oneshot;
+    use std::sync::Mutex;
+    type Reply = oneshot::Sender<Result<serde_json::Value, String>>;
+
+    let workspace = fixture(cx, QUESTION_TOOL);
+    let calls: Arc<Mutex<Vec<(serde_json::Value, Reply)>>> = Arc::default();
+    let host = calls.clone();
+    let runs = crate::workspace::runs::Runs::deferred(
+        "cm_1",
+        Arc::new(move |name, args| {
+            assert_eq!(name, "wb_approve");
+            let (send, receive) = oneshot::channel();
+            host.lock().unwrap().push((args, send));
+            receive
+        }),
+    );
+    for secret in [false, true] {
+        on_window(&workspace, cx, |ws, window, cx| {
+            ws.code_state.run_fixtures.insert("s1".into(), runs.clone());
+            let View::Code(view) = &mut ws.view else { unreachable!() };
+            let Block::Approval { input, .. } = &mut view.blocks[0] else {
+                unreachable!()
+            };
+            input["questions"][0]["isSecret"] = json!(secret);
+            ws.prepare_question_fields(window, cx);
+            let field = dock(ws).others[0].clone();
+            field.update(cx, |state, cx| state.set_value("release-2", window, cx));
+            ws.pick_custom(0, true, cx);
+            ws.submit_answers(window, cx);
+            ws.submit_answers(window, cx);
+        });
+        let (sent, reply) = calls.lock().unwrap().pop().expect("the answer went");
+        assert_eq!(sent["answers"]["Which branch?"], "release-2");
+        assert!(calls.lock().unwrap().is_empty(), "a second press sent it again");
+        reply.send(Err("The machine did not wake.".into())).unwrap();
+        cx.run_until_parked();
+        workspace.read_with(cx, |ws, cx| {
+            let dock = dock(ws);
+            assert!(dock.permissions.error("q1").is_some());
+            let kept = if secret { "" } else { "release-2" };
+            assert_eq!(dock.others[0].read(cx).value().as_ref(), kept);
+        });
+    }
+}
+
 fn on_window(
     workspace: &Entity<Workspace>,
     cx: &mut TestAppContext,

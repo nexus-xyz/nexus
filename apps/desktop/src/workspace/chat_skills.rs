@@ -158,8 +158,9 @@ impl Workspace {
         true
     }
 
+    /// Esc: the menu stays closed until the text changes. False: no menu shows, and the key keeps its meaning.
     pub(super) fn chat_skill_dismiss(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some((token, _)) = self.chat_skill_rows(cx) else {
+        let Some(SkillMenu { token, .. }) = self.chat_skills_menu(cx) else {
             return false;
         };
         self.chat_skills.dismissed = Some(format!("{}:{}", token.start, token.query));

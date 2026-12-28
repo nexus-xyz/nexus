@@ -16,7 +16,7 @@ pub mod account_controls;
 pub mod cloud_step;
 #[cfg(test)]
 mod cloud_step_tests;
-pub mod login;
+pub use nexus_workbench::agent_login as login;
 #[cfg(test)]
 mod removal_tests;
 pub mod sign_in;
@@ -36,7 +36,7 @@ use nexus_client::local_agents::remove_env_var;
 use nexus_workbench::accounts;
 use nexus_workbench::event::SessionAgent;
 use nexus_workbench::plans::{self, Limit, PlanUsage};
-use nexus_workbench::process::{self, Spawn};
+use nexus_workbench::process;
 use nexus_workbench::usage;
 
 use super::{DeviceCtx, Load};
@@ -262,9 +262,14 @@ fn runtime() -> Result<tokio::runtime::Runtime, String> {
 }
 
 /// Under the Claude accounts: Make active moves new sessions, and an open session only once its own account is at its
-/// limits (the workbench's `rotate`).
+/// limits (the workbench's `rotate`). Only while "Switch accounts near a limit" is on: when it is off, none moves.
 pub const ACTIVE_NOTE: &str = "New Claude sessions start on the Active account. Open sessions keep their \
                                       account until it reaches its limits, then continue on the Active account.";
+
+/// The same line while "Switch accounts near a limit" is off: no open session moves, so it says what the person can do.
+pub const STAYS_NOTE: &str = "New Claude sessions start on the Active account. Open sessions keep their account. When \
+                              its limit is used up, wait for the reset, or pick another account for that session in \
+                              its usage gauge.";
 
 /// One check's readings so far. A check sends one before any login answers, then one each time a login answers.
 pub struct Progress {
@@ -687,86 +692,16 @@ fn remove_login(agent: SessionAgent, id: Option<String>, replacement: Option<Str
 
 /// Sign out the original login without deleting the agent's configuration folder.
 fn sign_out_original(agent: SessionAgent) -> Result<(), String> {
-    let args = nexus_desktop_agents::ui(agent)
-        .sign_out_args()
-        .ok_or("This agent has no sign-out command.")?;
     let program = find(agent).ok_or_else(|| crate::setup::agent::not_installed(agent))?;
-    let logout = Spawn {
-        program,
-        args: args.iter().map(|arg| arg.to_string()).collect(),
-        env: plan_env(agent),
-        cwd: home(),
-    };
-    finish_sign_out(agent, &logout)
-}
-
-fn finish_sign_out(agent: SessionAgent, logout: &Spawn) -> Result<(), String> {
-    runtime()?.block_on(async {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-        let mut child = nexus_workbench::agent_sandbox::spawn_probe(
-            logout,
-            agent,
-            deadline.into_std(),
-            nexus_workbench::agent_sandbox::ProbeEnd::Immediate,
-        )
-        .await
-        .map_err(|error| format!("Could not start sign-out: {error}"))?;
-        let status = tokio::time::timeout_at(deadline, child.wait())
-            .await
-            .map_err(|_| "Sign-out timed out. Try again.".to_string())?
-            .map_err(|error| format!("Could not finish sign-out: {error}"))?;
-        if status.success() {
-            Ok(())
-        } else {
-            Err("The agent could not sign out. Try again.".into())
-        }
-    })
+    runtime()?.block_on(login::sign_out(agent, program, plan_env(agent), home()))
 }
 
 /// Sign the account out of its agent (its stored login goes too), then delete its folder.
 fn remove_account(agent: SessionAgent, id: Option<String>) -> Result<(), String> {
     let Some(id) = id else { return sign_out_original(agent) };
     let root = accounts_root().ok_or("This computer has no app data folder.")?;
-    accounts::remove_with_sign_out(&root, agent, &id, |dir| {
-        // A removal's account id comes from a plan reading, and only Claude Code's and Codex's carry one; both have a
-        // sign-out. An agent without one keeps no login to sign out here.
-        if let (Some(program), Some(args)) = (find(agent), nexus_desktop_agents::ui(agent).sign_out_args()) {
-            let mut env = plan_env(agent);
-            accounts::set_account_dir_env(&mut env, agent, dir);
-            let logout = Spawn {
-                program,
-                args: args.iter().map(|arg| arg.to_string()).collect(),
-                env,
-                cwd: dir.to_path_buf(),
-            };
-            runtime()?.block_on(async {
-                let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-                let logout = nexus_workbench::agent_sandbox::prepare_probe(
-                    &logout,
-                    agent,
-                    deadline.into_std(),
-                    nexus_workbench::agent_sandbox::ProbeEnd::Immediate,
-                )
-                .await
-                .map_err(|error| format!("Could not start sign-out: {error}"))?;
-                // A sign-out process that fails or hangs does not keep the folder.
-                match nexus_workbench::agent_sandbox::spawn_prepared_probe(
-                    &logout,
-                    deadline.into_std(),
-                    nexus_workbench::agent_sandbox::ProbeEnd::Immediate,
-                ) {
-                    Ok(mut child) => {
-                        if tokio::time::timeout_at(deadline, child.wait()).await.is_err() {
-                            log::warn!("signing {id} out did not end; removing it anyway");
-                        }
-                    }
-                    Err(error) => log::warn!("could not sign {id} out: {error}; removing it anyway"),
-                }
-                Ok::<(), String>(())
-            })?;
-        }
-        Ok(())
-    })
+    let program = find(agent);
+    login::sign_out_and_remove(&root, agent, &id, program, plan_env(agent))
 }
 
 // ---------------------------------------------------------------- the state
@@ -1432,9 +1367,9 @@ mod probe_tests;
 #[cfg(test)]
 mod tests {
     use super::{
-        ACTIVE_NOTE, Limit, PlanUsage, Progress, SessionAgent, duplicates, fold_key, folds, groups, limit_label,
-        login_command, plan_name, plan_payer, plans, resets_in, row_folds, starts_open, tightest, used_pct,
-        window_label,
+        ACTIVE_NOTE, Limit, PlanUsage, Progress, STAYS_NOTE, SessionAgent, duplicates, fold_key, folds, groups,
+        limit_label, login_command, plan_name, plan_payer, plans, resets_in, row_folds, starts_open, tightest,
+        used_pct, window_label,
     };
 
     #[gpui_kit::test]
@@ -1543,27 +1478,6 @@ mod tests {
         let codex_answer: serde_json::Value = serde_json::from_str(r#"{"account": null}"#).expect("codex");
         let codex = plans::read_codex(None, &codex_answer, None);
         vec![own, extra, codex]
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn original_sign_out_reports_failure_without_deleting_configuration() {
-        let file = crate::desktop_settings::TempFile::new("original-logout");
-        let directory = file.path().with_extension("config");
-        std::fs::create_dir_all(&directory).unwrap();
-        let config = directory.join("config.toml");
-        std::fs::write(&config, "keep this configuration").unwrap();
-        for (code, succeeds) in [(0, true), (1, false)] {
-            let request = nexus_workbench::process::Spawn {
-                program: "/bin/sh".into(),
-                args: vec!["-c".into(), format!("exit {code}")],
-                env: std::collections::HashMap::new(),
-                cwd: directory.clone(),
-            };
-            assert_eq!(super::finish_sign_out(SessionAgent::Claude, &request).is_ok(), succeeds);
-            assert_eq!(std::fs::read_to_string(&config).unwrap(), "keep this configuration");
-        }
-        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
@@ -1715,6 +1629,12 @@ mod tests {
     fn says_when_open_sessions_move_to_the_active_account() {
         assert!(ACTIVE_NOTE.starts_with("New Claude sessions start on the Active account."));
         assert!(ACTIVE_NOTE.contains("Open sessions keep their account until it reaches its limits"));
+    }
+
+    #[test]
+    fn says_what_to_do_at_a_limit_when_no_session_moves() {
+        assert!(STAYS_NOTE.contains("Open sessions keep their account."));
+        assert!(STAYS_NOTE.contains("wait for the reset, or pick another account for that session"));
     }
 
     #[test]

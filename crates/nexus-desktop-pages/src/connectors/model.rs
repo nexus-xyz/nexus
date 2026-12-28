@@ -42,6 +42,7 @@ pub(super) struct Field {
 /// One connector of `GET /v1/connectors`.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Connector {
+    pub(super) presentation: nexus_desktop_core::agent_cards::ConnectorPresentation,
     pub(super) name: String,
     pub(super) display_name: String,
     pub(super) purpose: String,
@@ -86,6 +87,8 @@ pub(super) struct Availability {
     pub(super) teams: Vec<String>,
     /// Nobody chose yet.
     pub(super) default: bool,
+    /// Changes with each save. None from an older Gateway.
+    pub(super) version: Option<String>,
 }
 
 pub(super) fn string(value: &Value, key: &str) -> Option<String> {
@@ -132,6 +135,7 @@ pub(super) fn parse_fields(form: &wire::Form) -> Vec<Field> {
 }
 
 pub(super) fn parse_connectors(answer: &Value) -> Vec<Connector> {
+    nexus_desktop_core::agent_cards::remember_catalog(answer);
     list(answer, "connectors")
         .iter()
         .filter_map(|entry| {
@@ -155,6 +159,7 @@ pub(super) fn parse_connectors(answer: &Value) -> Vec<Connector> {
                 .join(" ")
                 .to_lowercase();
             Some(Connector {
+                presentation: nexus_desktop_core::agent_cards::connector_presentation(&name).unwrap_or_default(),
                 name,
                 display_name,
                 description,
@@ -219,6 +224,7 @@ fn availability_item(item: wire::Availability) -> Option<Availability> {
         level,
         teams: item.teams,
         default: item.default == Some(true),
+        version: text(item.version),
     })
 }
 

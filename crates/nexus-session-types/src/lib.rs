@@ -22,9 +22,11 @@
 //! offers is in [`agent_facts`].
 
 pub mod app_actions;
+pub mod approval_preview;
 pub mod attention;
 pub mod branch_changes;
 pub mod event;
+pub mod hidden_chars;
 pub mod limit_stop;
 pub mod mode_words;
 pub mod model_label;

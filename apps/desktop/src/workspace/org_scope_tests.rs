@@ -119,6 +119,44 @@ fn the_switcher_stops_the_old_organizations_chats(cx: &mut TestAppContext) {
     assert!(probe.stops().contains(&(a.side, a.turn)), "org A's answer stops");
 }
 
+/// The switcher: from the pick until org B's account, the sidebar waits as a cold start does, under org B's name, and
+/// a failed switch stops the wait.
+#[gpui_kit::test]
+fn the_switcher_holds_the_sidebar_skeleton_until_the_switch_answers(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let probe = Probe::new();
+    let (workspace, cx) = fixture(cx, &probe);
+    read_org_a(&workspace, cx);
+    assert!(!workspace.read_with(cx, |workspace, cx| workspace.sidebar_loading(cx)));
+    let org_b = Org {
+        id: "org-b".into(),
+        slug: Some("org-b".into()),
+        name: "B".into(),
+        personal: false,
+        current: false,
+        logo: None,
+        role: None,
+        provider_org_id: None,
+    };
+    workspace.update_in(cx, |workspace, window, cx| workspace.switch_org(&org_b, window, cx));
+    cx.run_until_parked();
+    workspace.read_with(cx, |workspace, cx| {
+        assert!(workspace.sidebar_loading(cx), "the lists wait for org B");
+        let picked = workspace.home_load.switch().map(|switch| switch.to.name.clone());
+        assert_eq!(picked.as_deref(), Some("B"), "the switcher names org B");
+        assert!(
+            matches!(workspace.view, super::View::NewCode),
+            "the main area shows New session at once, as a launch does, not an empty chat"
+        );
+        assert!(workspace.home_load.mark().is_some(), "its mark turns while org B loads");
+    });
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.handle(Event::SwitchFailed("refused".into()), window, cx)
+    });
+    cx.run_until_parked();
+    assert!(workspace.read_with(cx, |workspace, _| workspace.home_load.switch().is_none()));
+}
+
 /// An account read that names org B with no sign-in before it: the open org A chat closes, because a message sent in
 /// it would go to org A's session.
 #[gpui_kit::test]

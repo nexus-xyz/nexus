@@ -1,8 +1,15 @@
 #!/bin/sh
 # Builds the saved machine image ("golden image") that new Nexus cloud machines start from: a builder
 # machine on boat, the install (cloud-image-install.sh) over boat's /commands, a check that no secret got in, then
-# the saved snapshots `nexus-cloud-<version>-<hash>` and `nexus-cloud` (the alias the Gateway creates machines from). It
-# keeps the three newest versioned snapshots and always deletes the builder, also when a step fails.
+# the saved snapshot `nexus-cloud-<version>-<hash>`, a machine started from it to see that its host runs and stays
+# reachable (cloud-image-check.sh), and then `nexus-cloud` (the alias the Gateway creates machines from). It always
+# deletes its machines, also when a step fails.
+#
+# Which versioned snapshots it deletes:
+#   - after a good build, those older than the three newest, never one KEEP_NAMES lists. Without KEEP_NAMES it deletes
+#     none: it cannot know which ones an environment starts machines from;
+#   - after a failed or stopped build, only the one this run saved.
+# It never saves over a versioned snapshot that exists: a second build of the same version and inputs gets a number.
 #
 # It costs money (a builder machine and saved snapshots), so it builds only when an input changed: <hash> is the first 8
 # characters of a SHA-256 over the host's release version (the app's, without its pre-release: the host updates itself
@@ -39,6 +46,8 @@
 #   NEXUS_CLI_VERSION, NEXUS_CLI_SHA256   the pinned native Nexus CLI (linux-x64) and its download's checksum, as
 #                     `GET https://api.nexus.inc/cli/version?target=linux-x64` answers them. Raise both together.
 #   KEEP              versioned snapshots to keep (default 3)
+#   KEEP_NAMES        snapshots never to delete, separated by spaces: the ones an environment's settings name now, and
+#                     the ones they named before, which are the way back. Unset or empty: no old snapshot is deleted
 #   CLOUD_IMAGE_TIMEOUT_S   how long to wait for each boat state (default 600); CLOUD_IMAGE_POLL_S the pause between asks (3)
 #   CLOUD_IMAGE_DEADLINE_S  the whole build's limit (default 1200); past it the build stops and the builder is deleted
 # Needs curl and jq. Nothing here prints the API key.
@@ -55,7 +64,7 @@ esac
 # The app's `[package]` version (desktop-gpui/Cargo.toml), three folders up from this crate's scripts/.
 app_version="$(sed -n '/^\[package\]/,/^\[/s/^version = "\(.*\)"/\1/p' "$here/../../../Cargo.toml" | head -1)"
 version="${VERSION:-$app_version}"
-claude_version="${CLAUDE_CODE_VERSION:-2.1.334}"
+claude_version="${CLAUDE_CODE_VERSION:-2.1.358}"
 codex_version="${CODEX_VERSION:-0.177.4}"
 opencode_version="${OPENCODE_VERSION:-2.4.3}"
 uv_version="${UV_VERSION:-0.13.7}"
@@ -94,41 +103,19 @@ image_name="${IMAGE_NAME:-nexus-cloud}"
 name="$image_name-$slug-$hash"
 alias_name="$image_name"
 
-say() { echo "cloud-image: $*" >&2; }
-fail() { say "$*"; exit 1; }
-# sq VALUE: VALUE as one single-quoted shell word, for the command the builder runs.
-sq() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
-
-# The key goes to curl in a file, not on its command line, where `ps` would show it. printf is a shell builtin.
-auth="$(mktemp)"
-printf 'Authorization: Bearer %s\n' "$BOAT_API_KEY" > "$auth"
-
-# api METHOD PATH [JSON]: prints the answer's body; fails (and says boat's message, never the key) on a non-2xx.
-api() {
-  method="$1"; path="$2"; body="${3:-}"
-  out="$(mktemp)"
-  set -- -sS -m 120 -o "$out" -w '%{http_code}' -X "$method" -H "@$auth" \
-    -H 'Accept: application/json'
-  [ -z "${BOAT_ORG:-}" ] || set -- "$@" -H "X-Boat-Org: $BOAT_ORG"
-  [ -z "${confirm:-}" ] || set -- "$@" -H "X-Ascii-Confirm-Delete: $confirm"
-  [ -z "${idem:-}" ] || set -- "$@" -H "Idempotency-Key: $idem"
-  [ -z "$body" ] || set -- "$@" -H 'Content-Type: application/json' -d "$body"
-  code="$(curl "$@" "$base$path")" || { rm -f "$out"; say "could not reach boat for $method $path"; return 1; }
-  if [ "$code" -lt 200 ] || [ "$code" -ge 300 ]; then
-    say "$method $path answered $code: $(jq -r '.error.message // .message // "no message"' < "$out" 2>/dev/null || echo unreadable)"
-    rm -f "$out"
-    return 1
-  fi
-  cat "$out"
-  rm -f "$out"
-}
+. "$here/cloud-image-boat.sh"
 
 builder=""
+# The versioned snapshot this run saved, until the alias is saved too: a build that ends before that leaves none.
+own=""
 cleanup() {
   status=$?
+  if [ -n "$own" ]; then
+    if api DELETE "/saved-snapshots/$own" >/dev/null; then say "deleted $own, which this run saved"
+    else say "could not delete $own, which this run may have saved: look, and delete it by hand"; fi
+  fi
   if [ -n "$builder" ]; then
-    confirm="$builder" api DELETE "/sandboxes/$builder" >/dev/null || say "could not delete the builder $builder: delete it by hand"
-    say "builder $builder deleted"
+    delete_machine "$builder"
   fi
   rm -f "$auth"
   exit "$status"
@@ -149,7 +136,6 @@ wait_for() {
   done
 }
 sandbox_is() { [ "$(api GET "/sandboxes/$builder" | jq -r '.sandbox.state')" = "$1" ]; }
-sandbox_up() { case "$(api GET "/sandboxes/$builder" | jq -r '.sandbox.state')" in ready|idle|running) return 0 ;; failed|error) fail "the builder failed" ;; *) return 1 ;; esac; }
 snapshot_ready() {
   case "$(api GET "/saved-snapshots/$1" | jq -r '.status // .snapshot.status')" in
     ready) return 0 ;;
@@ -158,11 +144,14 @@ snapshot_ready() {
   esac
 }
 
-# run_on_builder COMMAND [SECONDS]: the command on the builder; prints its output, fails on a non-zero exit.
+# run_on_builder COMMAND [SECONDS]: the command on the builder; prints its output, fails on a non-zero exit. No
+# command may run past the whole build's limit: the script must still be there to delete the builder.
 run_on_builder() {
-  answer="$(api POST "/sandboxes/$builder/commands" "$(jq -n --arg c "$1" --argjson t "${2:-60}" '{command: $c, timeoutSeconds: $t}')")" || return 1
-  printf '%s\n' "$answer" | jq -r '.stdout, .stderr' >&2
-  [ "$(printf '%s' "$answer" | jq -r '.exitCode')" = 0 ] && [ "$(printf '%s' "$answer" | jq -r '.timedOut')" != true ]
+  seconds="${2:-60}"
+  left=$(( deadline_s - $(date +%s) + started_at ))
+  [ "$left" -gt 0 ] || fail "past the ${deadline_s}s limit for the whole build"
+  [ "$seconds" -le "$left" ] || seconds="$left"
+  run_on "$builder" "$1" "$seconds" >&2
 }
 
 # Unchanged? The newest versioned snapshot carries this hash, and the alias was saved from the same builder.
@@ -180,6 +169,15 @@ if [ "${FORCE:-}" != 1 ]; then
   fi
 fi
 
+# A versioned name that exists stays as it is: an environment may start machines from it.
+saved="$(api GET /saved-snapshots)" || exit 1
+taken="$(printf '%s' "$saved" | jq -r '(.snapshots // .savedSnapshots) | .[].name')" || fail "could not read which snapshots exist"
+n=1
+while printf '%s\n' "$taken" | grep -qxF "$name"; do
+  n=$((n + 1))
+  name="$image_name-$slug-$n-$hash"
+done
+
 say "creating the builder (no environment, small)"
 idem="cloud-image-$$-$(date +%s)"
 created="$(api POST /sandboxes "$(jq -n --arg n "nexus-cloud-image-builder-$slug" \
@@ -187,7 +185,7 @@ created="$(api POST /sandboxes "$(jq -n --arg n "nexus-cloud-image-builder-$slug
 idem=""
 builder="$(printf '%s' "$created" | jq -r '.sandbox.id')"
 [ -n "$builder" ] && [ "$builder" != null ] || fail "boat did not answer a machine id"
-wait_for "the builder to be ready" sandbox_up
+wait_for "the builder to be ready" machine_up "$builder"
 
 # nexus-host: a download on the builder, or a file uploaded through boat's upload URL.
 host_env="HOST_DIR=$(sq "$slug")"
@@ -245,18 +243,36 @@ say "stopping the builder so its disk is saved whole"
 api POST "/sandboxes/$builder/stop" '{}' >/dev/null || exit 1
 wait_for "the builder to be archived" sandbox_is archived
 
-for saved in "$name" "$alias_name"; do
-  say "saving $saved"
-  api POST /saved-snapshots "$(jq -n --arg s "$builder" --arg n "$saved" '{sandboxId: $s, name: $n}')" >/dev/null || exit 1
-  wait_for "$saved to be ready" snapshot_ready "$saved"
-done
+save() {
+  say "saving $1"
+  api POST /saved-snapshots "$(jq -n --arg s "$builder" --arg n "$1" '{sandboxId: $s, name: $n}')" >/dev/null || exit 1
+  wait_for "$1 to be ready" snapshot_ready "$1"
+}
+# The version first, then a machine started from it, and only then the alias new machines start from: an image whose
+# host does not live through its first minutes stays a version nobody uses.
+own="$name"
+save "$name"
+# The check takes about four minutes and seven at most, on top of the build's own limit.
+[ $(( $(date +%s) - started_at )) -lt $(( deadline_s - 300 )) ] || fail "too little time left to check $name: $alias_name was not changed"
+CHECK_IMAGE="$name" sh "$here/cloud-image-check.sh" || fail "a machine from $name failed its check: $alias_name was not changed"
+save "$alias_name"
+own=""
 
+if [ -z "${KEEP_NAMES:-}" ]; then
+  say "KEEP_NAMES is not set: no old snapshot is deleted"
+  say "done: $name and $alias_name"
+  exit 0
+fi
 # Keep the newest $keep versioned snapshots (the alias never matches $image_name-<slug>'s prefix test below).
 old="$(api GET /saved-snapshots | jq -r --arg prefix "$image_name-" --argjson keep "$keep" '
   (.snapshots // .savedSnapshots // [])
   | map(select(.name | startswith($prefix)))
   | sort_by(.createdAt) | reverse | .[$keep:] | .[].name')"
+keep_names=" $(printf '%s' "$KEEP_NAMES" | tr '\n\t' '  ') "
 for stale in $old; do
+  case "$keep_names" in
+    *" $stale "*) say "keeping $stale: KEEP_NAMES lists it"; continue ;;
+  esac
   say "deleting the old snapshot $stale"
   api DELETE "/saved-snapshots/$stale" >/dev/null || say "could not delete $stale"
 done

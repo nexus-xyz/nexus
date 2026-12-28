@@ -130,6 +130,11 @@ pub trait Backend: Send + Sync {
     /// A fingerprint of the signed-in credential, which names the session browser's website profile; `None` while
     /// signed out or when a pinned execution side was revoked.
     fn marker(&self) -> Option<String>;
+    /// The fingerprint that the session engine knows this sign-in by (`secrets::sign_in`): whose sessions the window
+    /// shows. `None` as [`Self::marker`].
+    fn signed_in_as(&self) -> Option<String> {
+        None
+    }
     /// The live credential generation captured by UI account contexts.
     fn account_credential(&self) -> Option<AccountCredential> {
         #[cfg(any(test, feature = "test-support"))]
@@ -432,6 +437,9 @@ impl Backend for Gateway {
     }
     fn marker(&self) -> Option<String> {
         Gateway::marker(self)
+    }
+    fn signed_in_as(&self) -> Option<String> {
+        Gateway::signed_in_as(self)
     }
     fn account_credential(&self) -> Option<AccountCredential> {
         Gateway::account_credential(self)

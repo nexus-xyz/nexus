@@ -348,7 +348,7 @@ pub fn main_window(mut options: gpui_kit::WindowOptions) -> gpui_kit::WindowOpti
         .as_mut()
         .and_then(|titlebar| titlebar.traffic_light_position.as_mut())
     {
-        at.y += px(INSET);
+        *at = crate::window_head::traffic_lights(INSET, gpui_kit::ui_zoom());
     }
     options
 }
@@ -390,7 +390,7 @@ pub struct Look {
     pub panel_ring: Hsla,
     pub panel_drop: Hsla,
     /// The fill of a surface that sits on the ground in the main pane: the composer, and the new session's recent
-    /// sessions card on an art (the board's Composer: white or #323236). Frost a little under the board's 94%, Glass
+    /// sessions card on an art (the board's Composer: white or #1E1E20). Frost a little under the board's 94%, Glass
     /// clearly see-through, Opaque solid.
     pub surface: Hsla,
     /// A faint 1px ring just inside the window's edge, where the window is see-through.
@@ -434,23 +434,26 @@ impl Look {
     pub fn at(level: impl Into<Frost>, palette: &Palette) -> Look {
         let level = level.into();
         let dark = palette.dark;
-        // The board's colors for the ground and the card. Opaque draws them solid, so
-        // the white card stands off a grey window as it does on Frost. Fills inside are ink at a low alpha
+        // The colors for the ground and the card. Opaque draws them solid. Light: a white card on a grey window. Dark:
+        // the card is one small step over a near-black pane, under the composer's step, so the sidebar floats without
+        // being the brightest thing in the window. Fills inside are ink at a low alpha
         // (`ui/palette.rs`), so they keep their contrast on either.
         let (veil, panel) = if dark {
-            (0x1C1C1E, 0x2C2C2E)
+            (0x111112, 0x18181A)
         } else {
             (0xF4F4F6, 0xFFFFFF)
         };
         // (wash, panel, veil) at each point of `POINTS`. The panel and the veil each lie on the wash, so what the
         // desktop shows through is `(1 - wash) * (1 - panel)` under the sidebar and `(1 - wash) * (1 - veil)` under the
-        // pane. Glass (70) matches Cursor's glass window on macOS (3.31, dark, measured from a screenshot over a
-        // wallpaper): about 12% of the desktop shows through the sidebar and 4% through the chat, so the glass is a
-        // hint of the wallpaper's color, not a view of it. Light, with no screenshot yet, lets a little more through
-        // (20% and 6%). Frost (40), the default, is a step more solid (8% / 3% dark, 14% / 4% light), and still shows
-        // the blur under the sidebar. The clearest (100) lets about 30% through the sidebar and 10% through the pane.
+        // pane. On Glass (70) about 11% of the desktop shows through the sidebar and 5% through the chat in dark, so the
+        // glass is a hint of the wallpaper's color, not a view of it: more under the sidebar would lift the card well
+        // over the pane's tone on a light wallpaper. Light lets more through (20% and 6%), since its card is the lighter
+        // one. Frost (40), the default, is a step more solid (4% / 2% dark, 14% / 4% light), and still shows the blur
+        // under the sidebar. The clearest (100) lets about 30% through the sidebar and 10% through the pane. Near black
+        // has few bytes to round to: Frost's and Glass's dark alphas are ones the transcript's fade can match on every
+        // row (`foot_fade_tests.rs`).
         let (wash, panel_alpha, veil_alpha) = if dark {
-            ([1., 0.70, 0.60, 0.45], [1., 0.73, 0.70, 0.49], [1., 0.90, 0.90, 0.82])
+            ([1., 0.85, 0.56, 0.45], [1., 0.76, 0.76, 0.49], [1., 0.89, 0.88, 0.82])
         } else {
             ([1., 0.60, 0.50, 0.40], [1., 0.65, 0.60, 0.45], [1., 0.90, 0.88, 0.84])
         };
@@ -472,9 +475,9 @@ impl Look {
             wash: ink(veil, wash_alpha),
             veil: ink(veil, veil_alpha),
             panel: ink(panel, panel_alpha),
-            surface: ink(if dark { 0x323236 } else { 0xFFFFFF }, surface_alpha),
+            surface: ink(if dark { 0x1E1E20 } else { 0xFFFFFF }, surface_alpha),
             panel_ring: if dark {
-                rgba(0xFFFFFF0F).into()
+                rgba(0xFFFFFF12).into()
             } else {
                 rgba(0x0000000D).into()
             },
@@ -559,7 +562,7 @@ impl Tiers {
                 page: black(pick(0.14, 0.10)),
                 well: white(0.04),
                 card: white(pick(0.06, 0.05)),
-                floating: Hsla::from(rgb(0x28282C)).opacity(pick(0.96, 0.93)),
+                floating: Hsla::from(rgb(0x202022)).opacity(pick(0.96, 0.93)),
                 chip: white(0.08),
                 thumb: white(0.13),
                 line: white(0.08),
@@ -894,16 +897,16 @@ mod tests {
     }
 
     #[test]
-    fn the_covers_follow_cursors_glass_window() {
+    fn the_covers_at_each_point() {
         let cover = |level: Frost, dark: usize| {
             let look = Look::at(level, &palettes()[dark]);
             [look.sidebar_cover(), look.pane_cover()].map(|value| (value * 100.).round() as u8)
         };
         // Light, then dark: [sidebar, pane], in percent hidden.
         assert_eq!(cover(Transparency::Frost.frost(), 0), [86, 96]);
-        assert_eq!(cover(Transparency::Frost.frost(), 1), [92, 97]);
+        assert_eq!(cover(Transparency::Frost.frost(), 1), [96, 98]);
         assert_eq!(cover(Transparency::Glass.frost(), 0), [80, 94]);
-        assert_eq!(cover(Transparency::Glass.frost(), 1), [88, 96]);
+        assert_eq!(cover(Transparency::Glass.frost(), 1), [89, 95]);
         let clearest = Frost::new(Frost::MAX, Frost::DEFAULT_BLUR);
         assert_eq!(cover(clearest, 0), [67, 90]);
         assert_eq!(cover(clearest, 1), [72, 90]);
@@ -922,7 +925,7 @@ mod tests {
         );
         assert_eq!(
             (rgb(dark.wash), rgb(dark.veil), rgb(dark.panel)),
-            ([28, 28, 30], [28, 28, 30], [44, 44, 46])
+            ([17, 17, 18], [17, 17, 18], [24, 24, 26])
         );
         assert_eq!((light.surface.a * 100.).round(), 78.);
         assert_eq!((dark.surface.a * 100.).round(), 86.);
@@ -993,10 +996,10 @@ mod tests {
         assert_eq!(rgba(light.floating), [250, 250, 251, 242]);
         assert_eq!(rgba(light.well), [0, 0, 0, 9]);
         assert_eq!(rgba(dark.card), [255, 255, 255, 15]);
-        assert_eq!(rgba(dark.floating), [40, 40, 44, 245]);
+        assert_eq!(rgba(dark.floating), [32, 32, 34, 245]);
         let [light, dark] = [false, true].map(|dark| Tiers::at(Transparency::Glass, dark));
         assert_eq!(rgba(light.card), [255, 255, 255, 115]);
         assert_eq!(rgba(light.floating), [250, 250, 251, 235]);
-        assert_eq!(rgba(dark.floating), [40, 40, 44, 237]);
+        assert_eq!(rgba(dark.floating), [32, 32, 34, 237]);
     }
 }

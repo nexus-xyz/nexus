@@ -8,7 +8,7 @@
 //! transcript's foot ([`mark`], [`paint_ground`]), and the strip paints the ground itself in two layers of the same
 //! color: one under the text and one over it ([`layer`]). Together they let exactly as much of the desktop through as
 //! the wash and veil do, so the ground matches the pane's, row by row. The layer over the text can take at most the
-//! pane's whole cover (`Look::pane_cover`, 0.9 to 0.96), so the text fades to a few percent rather than to nothing. It
+//! pane's whole cover (`Look::pane_cover`, 0.9 to 0.98), so the text fades to a few percent rather than to nothing. It
 //! gets there a few pixels above the dock, so where the dock clips the text, the text is already that faint.
 //!
 //! The window stores 8 bits a channel, and the GPU rounds each layer to them as it blends. Two layers with the ideal

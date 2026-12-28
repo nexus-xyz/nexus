@@ -11,6 +11,10 @@ the same SHA. A push skips only with positive proof, and runs on anything else:
   conclusion to be success: a job whose path decision skipped its steps still concludes success, so only a step proves
   that the checks ran.
 
+One push can carry several commits. The queue tests each on its own run, against the commit before it. When the last
+ones touch none of the workflow's paths, their runs are green but skipped the checks. The proof is then on an earlier
+commit, and push_ran walks back to it. Every commit on the way needs a green queue run and a diff outside the paths.
+
 The GitHub API is read with the token in CI_QUEUE_TOKEN. No token, an API error, a timeout, a missing field or an
 unexpected value: the checks run. Standard library only.
 """
@@ -19,10 +23,11 @@ from __future__ import annotations
 
 import fnmatch
 import json
+import time
 import urllib.parse
 import urllib.request
 from collections.abc import Callable
-from typing import Any
+from typing import Any, NamedTuple
 
 # What the pinned Swatinem/rust-cache (v2.9.2) hashes into its key from the tree: every workspace member's Cargo.toml,
 # Cargo.lock, and any rust-toolchain, rust-toolchain.toml or .cargo/config.toml. fnmatch's `*` also crosses `/`, so
@@ -34,6 +39,12 @@ CACHE_KEY_PATHS = (
 )
 
 Api = Callable[[str], Any]
+
+
+class Answer(NamedTuple):
+    ran: bool  # a green queue run ran and passed every entry
+    why: str
+    green: bool = False  # the queue has a green run on the commit, whether or not it ran the checks
 
 
 def cache_or_workflow_files(files: list[str], workflow_path: str) -> list[str]:
@@ -66,12 +77,12 @@ def unmet(entries: list[tuple[str, str | None]], jobs: list[dict[str, Any]]) -> 
     return missing
 
 
-def queue_ran(api: Api, repo: str, workflow_path: str, sha: str, entries: list[tuple[str, str | None]]) -> tuple[bool, str]:
+def queue_ran(api: Api, repo: str, workflow_path: str, sha: str, entries: list[tuple[str, str | None]]) -> Answer:
     """Whether a successful merge_group run of this workflow on `sha` ran and passed every entry, and why."""
     if not entries:
-        return False, "CI_QUEUE_PROOF is empty, so the checks run"
+        return Answer(False, "CI_QUEUE_PROOF is empty, so the checks run")
     if not (repo and workflow_path and sha):
-        return False, "the repository, workflow or commit is unknown, so the checks run"
+        return Answer(False, "the repository, workflow or commit is unknown, so the checks run")
     workflow = urllib.parse.quote(workflow_path.rsplit("/", 1)[-1])
     try:
         runs = api(f"repos/{repo}/actions/workflows/{workflow}/runs"
@@ -86,19 +97,38 @@ def queue_ran(api: Api, repo: str, workflow_path: str, sha: str, entries: list[t
                 continue
             jobs = [j for j in api(f"repos/{repo}/actions/runs/{run_id}/jobs?per_page=100")["jobs"]
                     if j.get("run_id") == run_id and j.get("head_sha") == sha]
+            if not jobs:
+                continue
             missing = unmet(entries, jobs)
             if not missing:
-                return True, f"merge queue run {run_id} ran and passed {len(entries)} checks on this commit"
+                return Answer(True, f"merge queue run {run_id} ran and passed {len(entries)} checks on {sha[:9]}", True)
             seen.append(f"run {run_id} lacks {', '.join(missing)}")
     except Exception as error:  # noqa: BLE001 - any failure runs the checks
-        return False, f"the merge queue's runs cannot be read ({error!r}), so the checks run"
+        return Answer(False, f"the merge queue's runs cannot be read ({error!r}), so the checks run")
     if not seen:
-        return False, "no successful merge queue run of this workflow on this commit, so the checks run"
-    return False, f"no merge queue run passed every check ({'; '.join(seen)}), so the checks run"
+        return Answer(False, f"no successful merge queue run of this workflow on {sha[:9]}, so the checks run")
+    return Answer(False, f"no merge queue run passed every check ({'; '.join(seen)}), so the checks run", True)
 
 
-def github_api(token: str, base: str = "https://api.github.com") -> Api:
+def push_ran(answer: Callable[[str], Answer], commits: list[str], touches: Callable[[str], bool]) -> tuple[bool, str]:
+    """Whether the queue ran the checks on the files this push lands. `commits` are the push's, newest first, and
+    `touches` says whether a commit's own diff matches the workflow's paths."""
+    for commit in commits:
+        found = answer(commit)
+        if found.ran:
+            return True, found.why if commit == commits[0] else f"{found.why}, and no later commit touches the paths"
+        if not found.green or touches(commit):
+            return False, found.why
+    return False, "the merge queue ran the checks on no commit of this push, so the checks run"
+
+
+def github_api(token: str, base: str = "https://api.github.com", seconds: float = 90) -> Api:
+    """Reads the API. All reads together take about `seconds` at most, below the 5 minutes the decision has."""
+    deadline = time.monotonic() + seconds
+
     def get(path: str) -> Any:
+        if time.monotonic() > deadline:
+            raise TimeoutError(f"the GitHub API took more than {seconds} s")
         request = urllib.request.Request(f"{base}/{path}", headers={
             "Authorization": f"Bearer {token}",
             "Accept": "application/vnd.github+json",

@@ -17,6 +17,11 @@ pub const FRESH_FOR: Duration = Duration::from_secs(10);
 /// Folders a walk outside a repository never enters: hidden ones (`.git`, `.venv`) and these.
 const SKIPPED: &[&str] = &["node_modules", "target", "dist", "build", "__pycache__"];
 
+/// Folders of the home folder a walk from above never enters on macOS: they hold the media libraries and the apps' data,
+/// and macOS asks the person for access when Nexus reads them. Desktop, Documents and Downloads stay listed, because
+/// people keep work there.
+const MAC_PRIVATE: &[&str] = &["Library", "Movies", "Music", "Pictures"];
+
 /// A folder's files, relative to it with `/` separators, sorted, and whether the list was cut at [`MAX_FILES`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileList {
@@ -172,7 +177,25 @@ fn ls_files(dir: &Path, limit: Duration, max: u64) -> Option<(Vec<u8>, bool)> {
 }
 
 /// The files under `dir` outside a repository, breadth first, stopping just past [`MAX_FILES`].
+/// On macOS it leaves out [`MAC_PRIVATE`], unless `dir` is one of them or inside one.
 pub(crate) fn walk(dir: &Path) -> Vec<String> {
+    let home = if cfg!(target_os = "macos") {
+        std::env::home_dir()
+    } else {
+        None
+    };
+    walk_without(dir, &home.map(|home| mac_private(&home)).unwrap_or_default())
+}
+
+/// The [`MAC_PRIVATE`] folders of `home`, with links in `home` resolved.
+fn mac_private(home: &Path) -> Vec<PathBuf> {
+    let home = std::fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
+    MAC_PRIVATE.iter().map(|name| home.join(name)).collect()
+}
+
+/// [`walk`], never entering the folders in `left_out` (absolute, links resolved).
+fn walk_without(dir: &Path, left_out: &[PathBuf]) -> Vec<String> {
+    let root = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
     let mut files = Vec::new();
     let mut queue = std::collections::VecDeque::from([PathBuf::new()]);
     while let Some(relative) = queue.pop_front() {
@@ -184,7 +207,8 @@ pub(crate) fn walk(dir: &Path) -> Vec<String> {
             let Ok(kind) = entry.file_type() else { continue };
             let path = relative.join(&name);
             if kind.is_dir() {
-                if !name.starts_with('.') && !SKIPPED.contains(&name.as_str()) {
+                let entered = !name.starts_with('.') && !SKIPPED.contains(&name.as_str());
+                if entered && !left_out.contains(&root.join(&path)) {
                     queue.push_back(path);
                 }
             } else if kind.is_file() {
@@ -275,6 +299,36 @@ mod tests {
         let list = read(&dir).expect("list");
         assert_eq!(*list.files, vec![".env", "a/b/c.txt", "top.txt"]);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_walk_from_home_or_above_leaves_out_the_folders_macos_guards() {
+        let top = temp("home");
+        let home = top.join("ana");
+        for folder in [
+            "Music/Music Library",
+            "Library",
+            "Movies",
+            "Pictures",
+            "Documents",
+            "app/Music",
+        ] {
+            fs::create_dir_all(home.join(folder)).expect("folder");
+            fs::write(home.join(folder).join("x.txt"), "").expect("file");
+        }
+        let left_out = mac_private(&home);
+        let walked = |dir: &Path| {
+            let mut files = walk_without(dir, &left_out);
+            files.sort();
+            files
+        };
+
+        // A project's own folder of the same name stays listed.
+        assert_eq!(walked(&home), ["Documents/x.txt", "app/Music/x.txt"]);
+        assert_eq!(walked(&top), ["ana/Documents/x.txt", "ana/app/Music/x.txt"]);
+        // The person opened the folder itself.
+        assert_eq!(walked(&home.join("Music")), ["Music Library/x.txt"]);
+        let _ = fs::remove_dir_all(&top);
     }
 
     #[test]

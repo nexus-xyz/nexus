@@ -39,6 +39,7 @@
     "./protocol/conformance": "./src/protocol/conformance.ts",
     "./protocol/fake-server": "./src/protocol/fake-server.ts",
     "./protocol/reply-reveal": "./src/protocol/reply-reveal.ts",
+    "./protocol/waiting": "./src/protocol/waiting.ts",
     "./link/*": "./src/link/*.ts",
     "./recipes/*.json": "./recipes/*.json",
     "./package.json": "./package.json"

@@ -34,9 +34,10 @@ impl TypedInputs {
         }
     }
 
-    /// Runs the command with `key`, as typed here when it was.
-    pub(crate) async fn run<T>(&self, key: &str, command: impl Future<Output = T>) -> T {
-        let account = self.all().get(key).cloned();
+    /// Runs the command with `key`, as typed here when it was. `app`: what else marks the input of the app that sent
+    /// it as the person's. It lets an agent propose a custom agent, and nothing about an MCP server.
+    pub(crate) async fn run<T>(&self, key: &str, app: Option<String>, command: impl Future<Output = T>) -> T {
+        let account = self.all().get(key).cloned().or(app);
         with_desktop_input(account, command).await
     }
 }

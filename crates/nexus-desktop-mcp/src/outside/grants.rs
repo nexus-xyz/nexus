@@ -175,7 +175,7 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    nexus_desktop_core::atomic_file::write_atomic_private(path, bytes)
+    nexus_desktop_core::atomic_file::write_atomic_closed(path, bytes)
 }
 
 #[cfg(test)]

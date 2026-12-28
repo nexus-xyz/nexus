@@ -328,12 +328,17 @@ pub fn thinking_label(ms: Option<u64>) -> String {
 
 /// "1 step" or "6 steps", and "2 failed" when any did: a fold row's facts.
 pub fn fold_facts(steps: &[Step]) -> String {
-    let count = if steps.len() == 1 {
+    facts(steps.len(), fold_failures(steps))
+}
+
+/// [`fold_facts`] of steps already counted.
+pub fn facts(steps: usize, failed: usize) -> String {
+    let count = if steps == 1 {
         "1 step".to_string()
     } else {
-        format!("{} steps", steps.len())
+        format!("{steps} steps")
     };
-    match fold_failures(steps) {
+    match failed {
         0 => count,
         failed => format!("{count} · {failed} failed"),
     }

@@ -38,6 +38,7 @@ use crate::driver::Say;
 use crate::event::{
     InboxRelation, Sender, SessionAgent, StoredEvent, ThreadStatus, ThreadSummary, TurnStatus, WbEvent,
 };
+use crate::session_owner::SessionOwner;
 use crate::session_results::ResultAvailability;
 use crate::store::ThreadRecord;
 use crate::{Emit, Live, Sending, StartTurn, UpdateActivity, Workbench, short_id};
@@ -1059,7 +1060,7 @@ impl Workbench {
                         && !state.done
                         && !state.settling_turn
                         && state.turns.is_empty()
-                        && state.unsent.is_empty(),
+                        && state.line_is_empty(),
                     held: state.agents_running() || owed || state.steered_notices.holds(),
                     approval: !state.pending.is_empty(),
                 }
@@ -1602,7 +1603,8 @@ impl Workbench {
             && !parent.summary.dormant()
             && parent.halt.is_none()
             && self.in_scope(&parent.scope)
-            && self.reader().result_resume_armed(&parent.summary.id)?)
+            && self.reader().result_resume_armed(&parent.summary.id)?
+            && !crate::work_owner::waits(self, &parent.summary.id))
     }
 
     async fn resume_results(&self, id: &str) -> crate::Result<()> {
@@ -2077,6 +2079,7 @@ impl Workbench {
     /// The session left the store: nothing travels to it or from it any more.
     pub(crate) fn forget_links(&self, thread_id: &str) {
         self.cut_ways(thread_id);
+        self.forget_subscriptions(thread_id);
         let mut links = self.links();
         links.carried.retain(|(child, _), _| child != thread_id);
         links.blocked.remove(thread_id);
@@ -2603,7 +2606,7 @@ impl Workbench {
                 OrchCode::Halted,
                 "The person stopped that session. Only they can start it again.",
             ),
-            None => Ok(()),
+            None => super::messages::has_folder(self, child),
         }
     }
 
@@ -2833,7 +2836,7 @@ impl Workbench {
     /// The session `parent_id` when it is in this organization (else `org_mismatch`) with orchestration on (else
     /// `off`).
     pub(crate) fn orchestrating_parent(&self, parent_id: &str) -> Result<ThreadRecord, OrchError> {
-        self.orchestrating_parent_matching(parent_id, |scope| self.in_scope(scope))
+        self.orchestrating_parent_matching(parent_id, |owner| self.in_scope(owner))
     }
 
     /// Authorize the caller against the same config snapshot a usage report uses.
@@ -2842,14 +2845,15 @@ impl Workbench {
         parent_id: &str,
     ) -> Result<(ThreadRecord, crate::Config), OrchError> {
         let config = self.config();
-        let parent = self.orchestrating_parent_matching(parent_id, |scope| config.scope == scope)?;
+        let parent = self
+            .orchestrating_parent_matching(parent_id, |owner| config.scope == owner.scope() && self.in_scope(owner))?;
         Ok((parent, config))
     }
 
     fn orchestrating_parent_matching(
         &self,
         parent_id: &str,
-        in_scope: impl FnOnce(&str) -> bool,
+        in_scope: impl FnOnce(&SessionOwner) -> bool,
     ) -> Result<ThreadRecord, OrchError> {
         let Some(parent) = self
             .reader()

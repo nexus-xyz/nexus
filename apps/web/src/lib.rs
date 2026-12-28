@@ -25,10 +25,13 @@ pub mod code;
 mod composer;
 pub mod conversation;
 mod direction;
+mod elsewhere;
 pub mod fonts;
 pub mod gateway;
 pub mod health;
+pub mod hold;
 pub mod images;
+mod inbox;
 pub mod lines;
 mod mac_keys;
 pub mod model_menu;
@@ -51,6 +54,7 @@ mod shell;
 mod skills;
 mod start;
 mod transcript;
+mod usage;
 
 /// The fonts the app draws with, Desktop's weights of them. The browser exposes no system fonts to GPUI; [`fonts`]
 /// fetches the rest on need.

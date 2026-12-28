@@ -9,6 +9,8 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_mcp::outside::ConsentRequest;
 use nexus_desktop_mcp::outside::grants::Scope;
+use nexus_desktop_ui::aimed::aimed;
+use nexus_workbench::hidden_chars::show_hidden;
 
 use super::Workspace;
 
@@ -18,15 +20,16 @@ fn words(request: &ConsentRequest) -> (String, &'static str) {
         Scope::Act => "read, start, message and stop your Code sessions",
         Scope::Read => "read your Code sessions",
     };
+    let client = show_hidden(&request.client);
     if request.from_session {
         return (
-            format!("Allow an agent in a Nexus session, as “{}”, to {what}?", request.client),
+            format!("Allow an agent in a Nexus session, as “{client}”, to {what}?"),
             "A process that one of your Nexus sessions started asks for it, not you. Approve only if you asked that \
              agent for it. Revoke it any time in Settings, MCP servers.",
         );
     }
     (
-        format!("Allow “{}” to {what}?", request.client),
+        format!("Allow “{client}” to {what}?"),
         "A program on this computer asks for it. The name is what it says about itself: approve only a request you \
          just started. Sessions it starts follow your New session choices and never go above their permission mode. \
          Revoke it any time in Settings, MCP servers.",
@@ -133,9 +136,21 @@ impl Render for OutsidePrompt {
                     .gap(px(8.))
                     .justify_end()
                     .child(button("outside-deny", "Deny", false).on_click(deny))
-                    .child(button("outside-read", "Allow read only", !asks_to_act).on_click(read))
+                    .child(aimed(
+                        "outside-read",
+                        &request.id,
+                        button("outside-read", "Allow read only", !asks_to_act)
+                            .debug_selector(|| "outside-read".into())
+                            .on_click(read),
+                    ))
                     .when(asks_to_act, |row| {
-                        row.child(button("outside-act", "Allow read and act", true).on_click(act))
+                        row.child(aimed(
+                            "outside-act",
+                            &request.id,
+                            button("outside-act", "Allow read and act", true)
+                                .debug_selector(|| "outside-act".into())
+                                .on_click(act),
+                        ))
                     }),
             );
         let outside_click = cx.listener(move |this, _, _, cx| this.answer(id.clone(), None, cx));
@@ -180,6 +195,8 @@ mod tests {
             words(&request).0,
             "Allow “nexus CLI” to read, start, message and stop your Code sessions?"
         );
+        request.client = "nexus\u{202E}CLI".into();
+        assert!(words(&request).0.starts_with("Allow “nexus⟨U+202E⟩CLI” to"));
         // A session's process is named as such, whatever it calls itself.
         request.from_session = true;
         request.client = "nexus CLI in a session".into();

@@ -25,7 +25,7 @@ function gateway(events: Record<string, unknown>[], { open = true, after = 0 } =
       return { send: (text) => { server.send(JSON.parse(text)); queueMicrotask(() => deliver()); }, close: () => { deliver = () => {}; } };
     },
   };
-  const on = { events: vi.fn(), text: vi.fn(), live: vi.fn(), refused: vi.fn() };
+  const on = { events: vi.fn(), text: vi.fn(), waiting: vi.fn(), live: vi.fn(), refused: vi.fn() };
   const session = new CoreSession(SESSION, after, { transport, token: "t", version: "1" }, on);
   const emit = async (event: Record<string, unknown>) => { server.emit({ session: SESSION, event } as never); deliver(); await settle(); };
   const delta = async (value: Record<string, unknown>) => { server.emitDelta({ session: SESSION, delta: value } as never); deliver(); await settle(); };
@@ -89,5 +89,22 @@ it("sends, and says a refusal in the server's words", async () => {
   await settle();
   expect(await wrong).toBeInstanceOf(CoreError);
   expect(await wrong).toMatchObject({ code: "prompt_not_open" });
+  session.close();
+});
+
+it("shows what waits, and Resume lets the first message go", async () => {
+  const { on, session } = gateway([{ kind: "turnStart", turnId: "tu_1" }]);
+  await settle();
+  void session.send("And the tests", "key-1");
+  await settle();
+  void session.changeWaiting(on.waiting.mock.lastCall![0][0].turn, { kind: "hold", held: true });
+  void session.interrupt();
+  await settle();
+  const waiting = on.waiting.mock.lastCall![0];
+  expect(waiting).toMatchObject([{ text: "And the tests", held: true }]);
+  const sent = session.changeWaiting(waiting[0].turn, { kind: "sendNow" });
+  await settle();
+  expect(await sent).toBe(true);
+  expect(on.waiting).toHaveBeenLastCalledWith([]);
   session.close();
 });

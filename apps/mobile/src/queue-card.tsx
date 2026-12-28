@@ -83,7 +83,7 @@ export function QueueCard({ queue, held, sending, onSendNow, onSendTextOnly, onR
           <View style={styles.held}>
             {!cannotSendQueued(first) ? (
               <Pressable style={styles.textButton} onPress={() => onSendNow(first.id)} accessibilityRole="button">
-                <Text style={[styles.actionText, { color: theme.foreground }]}>{first.delivery === "retry" ? "Retry" : "Send next"}</Text>
+                <Text style={[styles.actionText, { color: theme.foreground }]}>{first.delivery === "retry" ? "Retry" : "Resume"}</Text>
               </Pressable>
             ) : null}
             <Pressable style={styles.textButton} onPress={onClear} accessibilityRole="button">
