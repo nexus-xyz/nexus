@@ -271,10 +271,10 @@ async fn a_window_command_goes_to_an_app_that_offers_window() {
     assert_eq!(asked.await.expect("ran"), Ok(shown));
 
     // The app's refusal reaches the agent in its words.
-    let asked = send(WindowCommand::UndoInterface);
+    let asked = send(WindowCommand::UndoInterface { change_id: "c1".into() });
     let request = comes(&mut host).await;
     assert_eq!(request["payload"]["command"], "undo_interface");
-    assert_eq!(request["payload"]["args"], json!({}));
+    assert_eq!(request["payload"]["args"], json!({"change_id": "c1"}));
     let answer = json!({"request": request["payload"]["id"], "error": "Nothing to take back."});
     host.send(json!({"id": 2, "call": "answerUiRequest", "args": answer}))
         .await;

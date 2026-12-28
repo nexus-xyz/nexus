@@ -91,13 +91,14 @@ pub enum WindowCommand {
         if_rev: Option<u64>,
     },
     /// Show the person `change`, a partial theme manifest (`{light?, dark?, layout?}`) an agent proposes, with `why`.
-    /// The window checks it against the theme rules and the person keeps or discards it there: that choice stays in
-    /// the window. Answers `{"shown", "refusals": [{code, at, message}]}`.
+    /// The window checks it against the theme rules and shows it as a preview the person keeps or discards there:
+    /// that choice stays in the window. Answers `{"shown", "refusals": [{code, at, message}], "change_id"?}`.
     ProposeInterface { change: Value, why: String },
     /// Answer the interface the window wears. Changes nothing. Answers `{"worn": object | null, "pending"}`.
     ReadInterface,
-    /// Take back the last interface change the person kept: the undo of [`WindowCommand::ProposeInterface`].
-    UndoInterface,
+    /// Take back change `change_id`, only while the window still wears it: the undo of
+    /// [`WindowCommand::ProposeInterface`].
+    UndoInterface { change_id: String },
 }
 
 impl WindowCommand {
@@ -254,9 +255,9 @@ pub const WHY_MAX: usize = 500;
 pub(super) fn interface_propose_args() -> Value {
     json!({"type": "object", "properties": {
         "change": {"type": "object", "description": "A partial theme manifest: {light?: {token: colour}, dark?: \
-            {token: colour}, layout?: {...}}. At most 64 KB. The person approves the proposal first, then sees the \
-            change in the window and keeps or discards it; their choice does not come back. The window checks the \
-            theme rules and answers {shown, refusals}. This never publishes or installs a theme from the catalog."},
+            {token: colour}, layout?: {...}}. At most 64 KB. The window checks the theme rules and shows the change \
+            as a preview; the person keeps or discards it there, and their choice does not come back. Answers \
+            {shown, refusals, change_id}. This never publishes or installs a theme from the catalog."},
         "why": {"type": "string", "maxLength": WHY_MAX,
             "description": "One or two sentences the person reads: why this change helps them."},
     }, "required": ["change", "why"], "additionalProperties": false})
@@ -285,30 +286,30 @@ pub(super) fn interface_propose(_: &dyn Targets, args: &Map<String, Value>) -> R
     })
 }
 
-/// What the person's card asks before `interface.propose` reaches the window.
-pub(super) fn interface_propose_card(args: &Map<String, Value>) -> Result<(String, String), OrchError> {
-    let WindowCommand::ProposeInterface { why, .. } = interface_propose(&NoTargets, args)? else {
-        unreachable!("interface_propose answers a proposal")
-    };
-    Ok((
-        "Show an interface change this agent proposes?".to_string(),
-        format!("{why}\n\nThe window shows it, and you keep or discard it there."),
-    ))
-}
-
 /// `interface.read`.
 pub(super) fn interface_read(_: &dyn Targets, _: &Map<String, Value>) -> Result<WindowCommand, OrchError> {
     Ok(WindowCommand::ReadInterface)
 }
 
+pub(super) fn interface_undo_args() -> Value {
+    json!({"type": "object", "properties": {"change_id": {"type": "string",
+        "description": "The change_id interface.propose's answer gave."}},
+        "required": ["change_id"], "additionalProperties": false})
+}
+
 /// `interface.undo`: only the undo executor runs it, for the step an `interface.propose` left.
-pub(super) fn interface_undo(targets: &dyn Targets, _: &Map<String, Value>) -> Result<WindowCommand, OrchError> {
-    match targets.undo_grant() {
-        Some(_) => Ok(WindowCommand::UndoInterface),
-        None => Err(bad(
+pub(super) fn interface_undo(targets: &dyn Targets, args: &Map<String, Value>) -> Result<WindowCommand, OrchError> {
+    if targets.undo_grant().is_none() {
+        return Err(bad(
             "interface.undo belongs to an undo step: undo a proposal with app.undo and the token it gave.",
-        )),
+        ));
     }
+    let change_id = text(args, "change_id")?
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| bad("change_id is the change interface.propose showed."))?;
+    Ok(WindowCommand::UndoInterface {
+        change_id: change_id.to_string(),
+    })
 }
 
 pub(super) fn project_create_args() -> Value {
@@ -502,11 +503,17 @@ fn undo_of(command: &WindowCommand, result: &Value) -> Vec<Step> {
             id: "layout.theme",
             args: json!({ "on": !on }),
         }],
-        // A proposal the window showed: the person may have kept it, so the undo takes back the last change kept.
-        WindowCommand::ProposeInterface { .. } if result["shown"] == true => vec![Step {
-            id: "interface.undo",
-            args: json!({}),
-        }],
+        // A proposal the window showed, by the id it gave: the window takes it back only while it still wears it. No
+        // id, no undo.
+        WindowCommand::ProposeInterface { .. } if result["shown"] == true => {
+            match result["change_id"].as_str().filter(|id| !id.is_empty()) {
+                Some(change_id) => vec![Step {
+                    id: "interface.undo",
+                    args: json!({ "change_id": change_id }),
+                }],
+                None => Vec::new(),
+            }
+        }
         // A setting goes back to the value the window had before.
         WindowCommand::SetSetting { key, .. } if result["changed"] == true && !result["was"].is_null() => {
             vec![Step {
@@ -937,16 +944,16 @@ mod tests {
             json!({"command": "propose_interface", "change": {"dark": {"main": "#000000"}}, "why": "Night."})
         );
         assert_eq!(serde_json::from_value::<WindowCommand>(sent).ok(), Some(proposal));
-        for (command, name) in [
-            (WindowCommand::ReadInterface, "read_interface"),
-            (WindowCommand::UndoInterface, "undo_interface"),
-        ] {
-            assert_eq!(
-                serde_json::to_value(&command).expect("encodes"),
-                json!({ "command": name })
-            );
-            assert_eq!(command.wait(), WAIT);
-        }
+        assert_eq!(
+            serde_json::to_value(WindowCommand::ReadInterface).expect("encodes"),
+            json!({"command": "read_interface"})
+        );
+        let undo = WindowCommand::UndoInterface { change_id: "c1".into() };
+        assert_eq!(
+            serde_json::to_value(&undo).expect("encodes"),
+            json!({"command": "undo_interface", "change_id": "c1"})
+        );
+        assert_eq!(undo.wait(), WAIT);
     }
 
     #[test]
@@ -955,25 +962,35 @@ mod tests {
             change: json!({}),
             why: "x".into(),
         };
-        let steps = undo_of(&proposal, &json!({"shown": true, "refusals": []}));
+        let steps = undo_of(&proposal, &json!({"shown": true, "refusals": [], "change_id": "c1"}));
         assert_eq!(
             steps,
             [Step {
                 id: "interface.undo",
-                args: json!({})
+                args: json!({"change_id": "c1"})
             }]
         );
-        // Nothing shown, nothing to take back.
+        // Nothing shown, or no id to name it by: nothing to take back.
         let refused = json!({"shown": false, "refusals": [{"code": "contrast", "at": "light.text", "message": "low"}]});
         assert!(undo_of(&proposal, &refused).is_empty());
+        assert!(undo_of(&proposal, &json!({"shown": true, "refusals": []})).is_empty());
+        assert!(undo_of(&proposal, &json!({"shown": true, "refusals": [], "change_id": ""})).is_empty());
         assert!(undo_of(&WindowCommand::ReadInterface, &json!({"worn": null, "pending": false})).is_empty());
+        let Value::Object(args) = steps[0].args.clone() else {
+            unreachable!()
+        };
         assert_eq!(
-            interface_undo(&Folders(None), &Map::new()).map_err(|error| error.code),
+            interface_undo(&Folders(None), &args).map_err(|error| error.code),
             Err(OrchCode::BadInput)
         );
+        let grant = Folders(Some(super::super::undo::test_grant()));
         assert_eq!(
-            interface_undo(&Folders(Some(super::super::undo::test_grant())), &Map::new()),
-            Ok(WindowCommand::UndoInterface)
+            interface_undo(&grant, &args),
+            Ok(WindowCommand::UndoInterface { change_id: "c1".into() })
+        );
+        assert_eq!(
+            interface_undo(&grant, &Map::new()).map_err(|error| error.code),
+            Err(OrchCode::BadInput)
         );
     }
 

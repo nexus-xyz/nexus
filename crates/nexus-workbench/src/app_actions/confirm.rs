@@ -81,7 +81,6 @@ fn card(workbench: &Workbench, caller: &str, action: &Action, args: &Value) -> R
     match action.id {
         "session.delete" => store::session_delete_card(&targets, caller, args),
         "schedule.delete_person" => super::schedules::delete_card(workbench, &targets, args),
-        "interface.propose" => super::window::interface_propose_card(args),
         id => Ok((format!("Run {id}?"), action.summary.to_string())),
     }
 }

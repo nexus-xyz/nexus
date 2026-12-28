@@ -1683,11 +1683,15 @@ The interface commands work on the theme that the window wears:
 
 - `propose_interface` has `args` `{change, why}`. `change` is a partial theme manifest: `{light?, dark?, layout?}`.
   `why` is the agent's reason, 500 characters at most.
-- The app checks `change` against the theme rules. It shows the change, and the person keeps or discards it.
-- `answer` is `{shown, refusals}`. Each refusal is `{code, at, message}`. The choice of the person does not come back.
+- The app checks `change` against the theme rules. It shows the change as a preview. The person keeps or discards it.
+- `answer` is `{shown, refusals, change_id?}`. Each refusal is `{code, at, message}`.
+  `change_id` is a string that the app makes for the change it shows. The choice of the person does not come back.
+- With a `change_id`, the action gets an undo. Without one, it gets none.
 - `read_interface` has no `args`. `answer` is `{worn, pending}`: the worn theme or `null`, and whether a proposal waits.
-- `undo_interface` has no `args`. It takes back the last change that the person kept.
-- The engine sends a proposal only after the person approves it in the session. Its change is 64 KiB at most.
+- `undo_interface` has `args` `{change_id}`. The app takes back that change only while the window still wears it.
+  Otherwise it changes nothing.
+- The engine sends a proposal without a card in the session: the preview in the app is the confirmation.
+  Its change is 64 KiB at most.
 
 ## Errors
 
