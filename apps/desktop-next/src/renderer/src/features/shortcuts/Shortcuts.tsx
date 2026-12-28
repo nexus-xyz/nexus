@@ -44,7 +44,8 @@ function inUse(keys: string, id: string): string | undefined {
 export function Shortcuts() {
   const changed = useBindings()
   const desktop = useDesktop((s) => s.state)
-  const all = commands.use()
+  // Settings lists every shortcut, also those of what a layout hides.
+  const all = commands.useEvery()
   const [query, setQuery] = useState('')
   const [only, setOnly] = useState(false)
   const [recording, setRecording] = useState<string | null>(null)

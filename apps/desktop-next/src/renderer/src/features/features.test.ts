@@ -1,7 +1,7 @@
 import { beforeAll, describe, expect, it } from 'vitest'
 import { normalKeys } from '@/models/keys'
 import { pathOf, routeOf, routes } from '@/models/navigation'
-import { commands, slotEntries, tools } from '@/models/registry'
+import { commands, menuEntries, type MenuEntry, PUBLIC_IDS, railTabs, setArrangement, type SlotEntry, slotEntries, tools } from '@/models/registry'
 import { setPlatform } from '@/services/platform'
 
 // Every feature together: what one registers must not get in the way of another.
@@ -24,6 +24,34 @@ describe('features', () => {
     for (const id of ['changes', 'files']) expect(tools.get(id), id).toBeDefined()
     expect(tools.get('about'), 'the developer sample').toBeUndefined()
     expect(slotEntries.all().length).toBeGreaterThan(0)
+  })
+
+  it('keep what must stay reachable where it is, whatever a layout hides or moves', () => {
+    const arranged = [commands, tools, menuEntries, slotEntries, railTabs] as const
+    const before = arranged.map((registry) => registry.all())
+    for (const [at, registry] of arranged.entries()) expect(registry.every(), 'no layout, no change').toBe(before[at])
+    const everything = before.flatMap((items) => items.map(({ id }) => id))
+    setArrangement({ hide: everything, order: { commands: [...everything].reverse(), tools: [...everything].reverse(), menus: [...everything].reverse(), slots: [...everything].reverse(), rail: [...everything].reverse() } })
+    try {
+      for (const [at, registry] of arranged.entries()) {
+        const fixed = before[at]!.filter((item) => item.fixed)
+        expect(registry.all()).toEqual(fixed)
+      }
+      for (const id of ['settings.open', 'palette.open', 'account.switch', 'session.allow', 'inbox.open']) expect(commands.all().map((one) => one.id), id).toContain(id)
+      for (const id of ['work', 'inbox']) expect(railTabs.all().map((one) => one.id), id).toContain(id)
+      const slots = slotEntries.all() as unknown as SlotEntry[]
+      for (const one of before[3] as unknown as SlotEntry[]) if (one.slot === 'session.tray' || one.slot === 'home.setup') expect(slots, one.id).toContain(one)
+      const menus = menuEntries.all() as unknown as MenuEntry[]
+      for (const one of before[2] as unknown as MenuEntry[]) if (one.menu !== 'session') expect(menus, one.id).toContain(one)
+    } finally {
+      setArrangement(null)
+    }
+    for (const [at, registry] of arranged.entries()) expect(registry.all().map(({ id }) => id)).toEqual(before[at]!.map(({ id }) => id))
+  })
+
+  it('register every id that a layout may name (docs/ARRANGEMENT.md)', () => {
+    const registries = { commands, tools, menus: menuEntries, slots: slotEntries, rail: railTabs }
+    for (const [name, ids] of Object.entries(PUBLIC_IDS)) for (const id of ids) expect(registries[name as keyof typeof registries].get(id), `${name}: ${id}`).toBeDefined()
   })
 
   it('have an address for every view, and read it back', () => {

@@ -29,7 +29,7 @@ export const defaultKeys = (command: Command) => (usual.has(command) ? usual.get
 
 export function applyBindings() {
   const changed = useBindings.getState()
-  for (const command of commands.all()) {
+  for (const command of commands.every()) {
     if (!usual.has(command)) usual.set(command, (platform().kind === 'browser' && IN_BROWSER[command.id]) || command.keys)
     command.keys = (!FIXED.has(command.id) && command.id in changed ? changed[command.id] : usual.get(command)) || undefined
   }

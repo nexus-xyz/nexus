@@ -15,8 +15,9 @@ let known: readonly Command[] = []
 let bound: object = {}
 
 function commandFor(keys: string): Command | undefined {
-  if (known !== commands.all() || bound !== useBindings.getState()) {
-    known = commands.all()
+  // What a layout hides keeps its shortcut.
+  if (known !== commands.every() || bound !== useBindings.getState()) {
+    known = commands.every()
     bound = useBindings.getState()
     applyBindings()
     byKeys.clear()
