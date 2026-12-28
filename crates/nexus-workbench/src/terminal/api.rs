@@ -73,7 +73,7 @@ impl Workbench {
         }
         let scope = self.config().scope;
         let record = self.record(thread)?;
-        if record.scope != scope {
+        if record.scope.scope() != scope || !self.in_scope(&record.scope) {
             return Err("terminal_not_found".into());
         }
         let mode = record.summary.permission_mode;
@@ -147,6 +147,10 @@ impl Workbench {
                 if !human && !self.live_steering(thread, record.summary.agent) {
                     return Err(watch::unsupported_error());
                 }
+                // A command's exit would start a turn no input of Gateway's asked for (`gateway_owned`).
+                if !human && self.gateway_owned(thread) {
+                    return Err(crate::gateway_owned::WATCH_REFUSAL.into());
+                }
             }
             let user_handoff = op == "request_user";
             let object = args.as_object_mut().ok_or("terminal_invalid_arguments")?;
@@ -168,6 +172,7 @@ impl Workbench {
             };
             // The budget sits under the registry's lock, taken before an entry's.
             let wants_watch = !human
+                && !self.gateway_owned(thread)
                 && mode != PermissionMode::Plan
                 && can_set_watch
                 && (watch || (user_handoff && self.live_steering(thread, record.summary.agent)));
@@ -391,12 +396,12 @@ impl Workbench {
             "resize" if human => {
                 let cols = args["cols"].as_u64().unwrap_or(80).clamp(2, 500) as u16;
                 let rows = args["rows"].as_u64().unwrap_or(24).clamp(1, 300) as u16;
-                if let Some(control) = &state.control {
-                    let _ = control.send(process::Control::Resize(cols, rows));
-                }
+                drop(state);
+                entry.resize(cols, rows);
+                return Ok(json!(entry.info()));
             }
-            "take" | "return" | "private" | "share" | "decline" | "close" | "rename" | "delete" | "restore"
-            | "stop"
+            "take" | "return" | "private" | "share" | "unhide" | "decline" | "close" | "rename" | "delete"
+            | "restore" | "stop"
                 if human =>
             {
                 let ended = matches!(
@@ -407,7 +412,7 @@ impl Workbench {
                     || (op == "restore" && (!state.info.deleted || state.info.closed))
                     || (op == "decline" && state.info.status != "awaitingUser")
                     || (op == "return" && (state.info.private || !mode.allows_unasked()))
-                    || (op == "share" && !state.info.private)
+                    || (matches!(op, "share" | "unhide") && !state.info.private)
                 {
                     return Err("terminal_invalid_state".into());
                 }
@@ -441,6 +446,13 @@ impl Workbench {
                         state.reviewed = Output::default();
                         state.reviewed.push(reviewed.as_bytes());
                         state.info.result_shared = true;
+                    }
+                    // The agent reads what comes from now on, and never what came while it was private.
+                    "unhide" => {
+                        state.info.private = false;
+                        state.info.result_shared = false;
+                        state.reviewed = Output::default();
+                        state.output.bytes.clear();
                     }
                     "decline" if state.info.status == "awaitingUser" => state.info.status = "declined".into(),
                     "close" => {

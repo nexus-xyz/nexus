@@ -106,6 +106,13 @@ impl Side {
         args["after"].as_u64().expect("a seq")
     }
 
+    /// Takes the next `unwatch` and answers it. Gives its arguments.
+    pub(crate) async fn unwatched(&mut self) -> Value {
+        let (id, args) = self.call("unwatch").await;
+        self.send(json!({"id": id, "ok": {}}));
+        args
+    }
+
     pub(crate) fn close(&self, code: u16) {
         self.0.send(Incoming::Closed(Some(code)));
     }

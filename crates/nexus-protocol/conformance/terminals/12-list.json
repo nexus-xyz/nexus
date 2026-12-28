@@ -1,0 +1,33 @@
+{
+  "name": "terminal-list",
+  "about": "One watch tells the terminals of a session: all of them first, then each that opens, changes, ends or goes. Output alone sends nothing.",
+  "covers": ["terminals"],
+  "needs": ["terminals", "engine"],
+  "setup": {"sessions": [{"row": {"id": "cs_a", "kind": "code", "title": "Fix the login redirect", "state": "running", "busy": false, "openPrompts": 0, "queued": 0, "where": {"kind": "cloud", "machine": "cm_1"}, "org": "org_1", "project": null, "agent": "claude", "model": null, "parent": null, "archived": false, "createdAt": "2026-12-21T06:30:00Z", "updatedAt": "2026-12-21T06:59:00Z"},
+    "terminals": [{"id": "tm_1", "kind": "shell"}]}]},
+  "steps": [
+    {"send": {"hello": {"protocol": 2, "token": "$var:token", "client": {"name": "conformance", "version": "1"}}}},
+    {"expect": {"hello": {"protocol": 2}}},
+    {"send": {"id": 1, "call": "watchTerminals", "args": {"session": "cs_none"}}},
+    {"expect": {"id": 1, "error": {"type": "not_found", "code": "session_not_found"}}},
+    {"send": {"id": 2, "call": "watchTerminals", "args": {"session": "cs_a"}}},
+    {"expect": {"id": 2, "ok": {"sub": "$save:sub"}}},
+    {"expect": {"event": "terminalsChanged", "sub": "$var:sub", "payload": {"session": "cs_a", "reset": true, "more": false, "terminals": [{"id": "tm_1", "kind": "shell", "state": "running"}], "removed": []}}},
+    {"emit": {"session": "cs_a", "print": {"terminal": "tm_1", "text": "hello\n"}}},
+    {"advance": 2000},
+    {"expectQuiet": null},
+    {"send": {"id": 3, "call": "openTerminal", "args": {"session": "cs_a", "cols": 80, "rows": 24, "idempotencyKey": "k-1"}}},
+    {"expect": {"id": 3, "ok": {"terminal": {"id": "$save:opened", "kind": "shell"}}}},
+    {"expect": {"event": "terminalsChanged", "sub": "$var:sub", "payload": {"reset": false, "terminals": [{"id": "$var:opened"}], "removed": []}}},
+    {"send": {"id": 4, "call": "changeTerminal", "args": {"session": "cs_a", "terminal": "tm_1", "change": {"kind": "rename", "title": "Logs"}, "idempotencyKey": "k-2"}}},
+    {"expect": {"id": 4, "ok": {"terminal": {"title": "Logs"}}}},
+    {"expect": {"event": "terminalsChanged", "sub": "$var:sub", "payload": {"terminals": [{"id": "tm_1", "title": "Logs"}], "removed": []}}},
+    {"emit": {"session": "cs_a", "exit": {"terminal": "tm_1", "exitCode": 0}}},
+    {"advance": 2000},
+    {"expect": {"event": "terminalsChanged", "sub": "$var:sub", "payload": {"terminals": [{"id": "tm_1", "state": "completed", "exitCode": 0}], "removed": []}}},
+    {"send": {"id": 5, "call": "closeTerminal", "args": {"session": "cs_a", "terminal": "$var:opened", "idempotencyKey": "k-3"}}},
+    {"expect": {"id": 5, "ok": {}}},
+    {"expect": {"event": "terminalsChanged", "sub": "$var:sub", "payload": {"terminals": [], "removed": ["$var:opened"]}}},
+    {"expectQuiet": null}
+  ]
+}

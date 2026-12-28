@@ -124,16 +124,19 @@ pub(crate) fn definitions() -> Vec<Value> {
                             that does one task and ends in a pull request. Anyone in the project can open it. It \
                             refuses at the bot's cap on open workers, and a worker can't start workers. Do the work \
                             yourself when it is small. The worker can't see this conversation: its prompt must say \
-                            everything it needs.",
+                            everything it needs. Leave project out: Nexus uses the bot's project, so don't look one \
+                            up first.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "bot_id": bot_id,
-                    "project": {"type": "string", "description": "The project it works in: GitHub owner/repo or the project's id."},
+                    "project": {"type": "string", "description": "Optional. Leave it out and Nexus uses the bot's \
+                                only project. Name one (GitHub owner/repo or the project's id) only if the bot has \
+                                several: the error then lists them."},
                     "prompt": {"type": "string", "minLength": 1, "maxLength": 4000},
                     "title": {"type": "string", "maxLength": 200}
                 },
-                "required": ["bot_id", "project", "prompt"],
+                "required": ["bot_id", "prompt"],
                 "additionalProperties": false
             },
             "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false}
@@ -187,7 +190,11 @@ pub(crate) async fn call(workbench: &Workbench, caller: &str, name: &str, argume
         Err(error) => return Some(result(Err(error.into()))),
     };
     let host = &workbench.inner.host;
-    call_with(host.bots_gateway(), host.cloud_session(caller), name, arguments, policy).await
+    let gateway = super::bot_turn::client(workbench, Some(caller), name, arguments, host.bots_gateway()).await;
+    match gateway {
+        Ok(gateway) => call_with(gateway, host.cloud_session(caller), name, arguments, policy).await,
+        Err(error) => Some(result(Err(error))),
+    }
 }
 
 /// One of [`ASKS`] runs only where the agent asks the person per tool call: not in Plan only, and not in a mode that
@@ -394,10 +401,15 @@ pub(crate) fn create_body(args: &Map<String, Value>) -> Result<Value, OrchError>
         },
     };
     let agent = string(args, "agent")?;
-    if SessionAgent::parse(agent.strip_suffix("-code").unwrap_or(&agent)).is_none() {
-        return Err(bad(format!(
-            "Unknown bot agent {agent}. Choose a supported coding agent."
-        )));
+    match SessionAgent::parse(agent.strip_suffix("-code").unwrap_or(&agent)) {
+        None => {
+            return Err(bad(format!(
+                "Unknown bot agent {agent}. Choose a supported coding agent."
+            )));
+        }
+        #[cfg(feature = "muse")]
+        Some(SessionAgent::Muse) => return Err(bad(crate::schedules::to_bots::MUSE_BOT_REFUSAL)),
+        Some(_) => {}
     }
     let mut body = json!({
         "name": string(args, "name")?,
@@ -438,7 +450,11 @@ async fn start_worker(
     policy: Policy,
 ) -> Result<Value, OrchError> {
     let bot = string(args, "bot_id")?;
-    let project = string(args, "project")?;
+    let project = match args.get("project") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(project)) if project.trim().is_empty() => None,
+        Some(_) => Some(string(args, "project")?),
+    };
     let prompt = string(args, "prompt")?;
     let read = read_target(client, &bot, policy).await?;
     check_bot_agent(policy, &read)?;
@@ -461,7 +477,11 @@ async fn start_worker(
     if let Some(error) = worker_refusal(caller_session, &open, cap) {
         return Err(error);
     }
-    let mut body = json!({"project": project, "prompt": prompt});
+    // Without a project, Gateway uses the bot's only one ([`worker_project_refusal`]).
+    let mut body = json!({"prompt": prompt});
+    if let Some(project) = project {
+        body["project"] = json!(project);
+    }
     if let Some(title) = args
         .get("title")
         .and_then(Value::as_str)
@@ -472,7 +492,53 @@ async fn start_worker(
     if let Some(session) = caller_session {
         body["fromSessionId"] = json!(session);
     }
-    gateway(client.post(&workers_path, body).await, &format!("POST {workers_path}"))
+    let answer = client.post(&workers_path, body).await;
+    let projects = match &answer {
+        Err(nexus_client::Error::Core(error)) => worker_project_refusal(error),
+        _ => None,
+    };
+    gateway(answer, &format!("POST {workers_path}")).map_err(|refusal| projects.unwrap_or(refusal))
+}
+
+/// A worker start Gateway refused for its project, said so the agent can act: the bot has no project
+/// (`bot_has_no_project`), or several and the call named none (`project_required`, with the bot's projects from
+/// `error.nexus.projects` in the message). None for any other refusal.
+pub(crate) fn worker_project_refusal(error: &nexus_client::CoreError) -> Option<OrchError> {
+    let message = match error.code.as_deref()? {
+        "bot_has_no_project" => "The bot has no project, so a worker has nowhere to work. Tell the person: they add a \
+                                 project to the bot, then you can start a worker."
+            .to_string(),
+        "project_required" => {
+            let projects: Vec<String> = error
+                .details
+                .as_ref()
+                .and_then(|details| details["projects"].as_array())
+                .map(|projects| projects.iter().filter_map(project_name).collect())
+                .unwrap_or_default();
+            if projects.is_empty() {
+                "The bot has several projects: call start_worker again with project set to one of them. Ask the \
+                 person which one."
+                    .to_string()
+            } else {
+                format!(
+                    "The bot has several projects: call start_worker again with project set to one of these: {}.",
+                    projects.join(", ")
+                )
+            }
+        }
+        _ => return None,
+    };
+    let mut refusal = OrchError::new(OrchCode::Failed, message);
+    refusal.gateway_code = error.code.clone();
+    Some(refusal)
+}
+
+/// A project in Gateway's list: its name, or an object's `slug`, `name` or `id`.
+fn project_name(project: &Value) -> Option<String> {
+    project
+        .as_str()
+        .or_else(|| ["slug", "name", "id"].iter().find_map(|key| project[key].as_str()))
+        .map(str::to_string)
 }
 
 /// Why a worker can't start: the caller is one of the bot's workers, or the bot is at its cap.
@@ -529,7 +595,9 @@ fn gateway(answer: Result<Value, nexus_client::Error>, what: &str) -> Result<Val
     }
 }
 
+// The Gateway tests run on Unix only: their helpers are unused on Windows.
 #[cfg(test)]
+#[cfg_attr(not(unix), allow(dead_code, unused_imports))]
 mod tests {
     #[cfg(unix)]
     use std::sync::{Arc, Mutex};
@@ -649,6 +717,18 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "muse")]
+    #[test]
+    fn create_bot_refuses_muse_code() {
+        for agent in ["muse", "muse-code"] {
+            let refusal = create_body(&args(
+                json!({"name": "CI Doctor", "job": "Keep CI green", "agent": agent}),
+            ))
+            .expect_err("Muse cannot run bots");
+            assert_eq!(refusal.message, "Muse Code cannot run bots in this version of Nexus.");
+        }
+    }
+
     #[test]
     fn a_worker_cannot_start_workers_and_the_cap_holds() {
         let open = ["cs_1", "cs_2"];
@@ -758,6 +838,74 @@ mod tests {
             call_with(None, None, "start_session", None, Policy::Exempt)
                 .await
                 .is_none()
+        );
+        server.abort();
+    }
+
+    // A bot's conversation has no project of its own: start_worker leaves it to Gateway, which uses the bot's only
+    // project, and says why it can't pick one.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn start_worker_without_a_project_lets_gateway_pick_the_bots_project() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        let (url, server) = crate::agent_launch::test_gateway::fake_gateway(move |path, body| {
+            log.lock().expect("log").push((path.to_string(), body.to_string()));
+            match path {
+                path if path.starts_with("/v1/bots/bot_ci/workers?") => (200, json!({"workers": []})),
+                "/v1/bots/bot_ci" => (200, json!({"id": "bot_ci"})),
+                "/v1/bots/bot_ci/workers" if body.contains("none") => (
+                    400,
+                    json!({"error": {"code": "bot_has_no_project", "message": "The bot has no project."}}),
+                ),
+                "/v1/bots/bot_ci/workers" if body.contains("several") => (
+                    400,
+                    json!({"error": {"code": "project_required", "message": "Name a project.",
+                                     "nexus": {"projects": ["acme/site", {"slug": "acme/api"}]}}}),
+                ),
+                "/v1/bots/bot_ci/workers" => (201, json!({"sessionId": "cs_w1", "runId": "run_1", "open": true})),
+                _ => (404, json!({"error": {"code": "not_found", "message": "No"}})),
+            }
+        })
+        .await;
+        let client = nexus_client::Client::new(nexus_client::ClientOptions::new(&url));
+        let start = |prompt: &str| {
+            let arguments = json!({"bot_id": "bot_ci", "prompt": prompt});
+            let client = client.clone();
+            async move {
+                call_with(Some(client), None, START_WORKER, Some(&arguments), Policy::Exempt)
+                    .await
+                    .expect("a bot tool")
+            }
+        };
+
+        let started = start("Fix the flaky test.").await;
+        assert_eq!(text(&started)["sessionId"], "cs_w1", "{started}");
+        let posted = seen.lock().expect("log").last().cloned().expect("a post");
+        assert_eq!(
+            serde_json::from_str::<Value>(&posted.1).expect("json"),
+            json!({"prompt": "Fix the flaky test."})
+        );
+
+        let none = start("none").await;
+        assert_eq!(none["isError"], true);
+        assert_eq!(text(&none)["code"], "bot_has_no_project");
+        assert!(
+            text(&none)["message"]
+                .as_str()
+                .expect("message")
+                .contains("Tell the person")
+        );
+
+        let several = start("several").await;
+        assert_eq!(several["isError"], true);
+        assert_eq!(text(&several)["code"], "project_required");
+        assert!(
+            text(&several)["message"]
+                .as_str()
+                .expect("message")
+                .ends_with("one of these: acme/site, acme/api."),
+            "{several}"
         );
         server.abort();
     }

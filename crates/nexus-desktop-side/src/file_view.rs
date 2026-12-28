@@ -1234,7 +1234,7 @@ impl FileView {
         self._read = Some(cx.spawn_in(window, async move |this, cx| {
             let read = read.await;
             let kept = match &read {
-                Ok((preview, _)) if stored && preview.media_type == "application/pdf" => {
+                Ok((preview, ..)) if stored && preview.media_type == "application/pdf" => {
                     let key = preview.path.clone();
                     cx.background_executor()
                         .spawn(async move { super::pdf_reading::load(&key) })
@@ -1248,9 +1248,9 @@ impl FileView {
                 }
                 this.state = match read {
                     Err(error) => State::Failed(error.into()),
-                    Ok((mut preview, previews)) => {
+                    Ok((mut preview, previews, bytes)) => {
                         this.previews = previews;
-                        let mut body = body_of(&mut preview, window, cx);
+                        let mut body = body_of(&mut preview, bytes, window, cx);
                         if let Body::Pdf(pdf) = &mut body {
                             pdf.page = 1;
                             this.pdf_resume = this.pdf_resume.or(kept);
@@ -1299,22 +1299,28 @@ impl FileView {
         path: String,
         valid: Guard,
         cx: &mut Context<Self>,
-    ) -> Task<Result<(Preview, bool), String>> {
+    ) -> Task<Result<(Preview, bool, Option<Vec<u8>>), String>> {
         #[cfg(any(test, feature = "test-support"))]
         if let Some(read) = self.pending_preview.take() {
-            return cx
-                .background_executor()
-                .spawn(async move { read.await.expect("fixture preview reply must be completed") });
+            return cx.background_executor().spawn(async move {
+                read.await
+                    .expect("fixture preview reply must be completed")
+                    .map(|(preview, previews)| (preview, previews, None))
+            });
         }
         match &self.place {
             Place::Here(Err(error)) => Task::ready(Err(error.clone())),
             Place::Here(Ok(folder)) => {
-                let dir = folder.path.clone();
+                let folder = folder.clone();
                 cx.background_executor().spawn(async move {
                     if !valid() {
                         return Err("This file view is no longer active.".into());
                     }
-                    output_files::read(&dir, &path).map(|preview| (preview, true))
+                    // An image's or PDF's bytes as read, not through base64 and back.
+                    folder
+                        .preview_bytes(&path)
+                        .await
+                        .map(|(preview, bytes)| (preview, true, bytes))
                 })
             }
             Place::Server(server) => {
@@ -1323,7 +1329,10 @@ impl FileView {
                     if !valid() {
                         return Err("This file view is no longer active.".into());
                     }
-                    server.preview(&path).await
+                    server
+                        .preview(&path)
+                        .await
+                        .map(|(preview, previews)| (preview, previews, None))
                 })
             }
         }
@@ -1468,13 +1477,14 @@ impl FileView {
     }
 }
 
-/// The view of a preview just read. An image's bytes move into the image; the preview keeps none.
-fn body_of(preview: &mut Preview, window: &mut Window, cx: &mut Context<FileView>) -> Body {
+/// The view of a preview just read, with its media `bytes` when they came as they are (a file on this computer), else
+/// decoded from the preview's base64. An image's bytes move into the image; the preview keeps none.
+fn body_of(preview: &mut Preview, bytes: Option<Vec<u8>>, window: &mut Window, cx: &mut Context<FileView>) -> Body {
     if preview.status != Status::Ready {
         return Body::Nothing;
     }
     if preview.media_type == "application/pdf" {
-        let Some(bytes) = preview.bytes() else {
+        let Some(bytes) = bytes.or_else(|| preview.bytes()) else {
             return Body::Nothing;
         };
         preview.data = None;
@@ -1485,7 +1495,7 @@ fn body_of(preview: &mut Preview, window: &mut Window, cx: &mut Context<FileView
         }));
     }
     if preview.media_type.starts_with("image/") {
-        let bytes = preview.bytes();
+        let bytes = bytes.or_else(|| preview.bytes());
         preview.data = None;
         return Body::Image(bytes.and_then(|bytes| image_of(&preview.media_type, bytes)));
     }
@@ -3494,6 +3504,9 @@ mod pdf_escape_tests;
 
 #[cfg(test)]
 mod pdf_speed_tests;
+
+#[cfg(test)]
+mod corpus_tests;
 
 #[cfg(test)]
 #[path = "pdf_notes_recovery_tests.rs"]

@@ -91,7 +91,7 @@ async fn a_result_resume_recovers_when_claude_lost_the_saved_conversation() {
 }
 
 #[tokio::test]
-async fn releasing_a_held_person_message_rearms_an_interrupted_live_parent() {
+async fn sending_a_kept_message_rearms_an_interrupted_live_parent() {
     let s = setup("held-queue-rearms", bounded());
     let (lead, child) = settled_crew(&s).await;
     s.workbench
@@ -111,12 +111,12 @@ async fn releasing_a_held_person_message_rearms_an_interrupted_live_parent() {
         })
         .expect("queued User event")
         .seq;
-    s.workbench.queue_hold(&lead, seq, true).expect("hold for edit");
     s.workbench.interrupt(&lead).expect("interrupt active turn");
     wait_for(&s.workbench, &lead, |events| turn_ends(events).len() == 3).await;
     assert!(!armed(&s, &lead));
-    s.workbench.queue_hold(&lead, seq, false).expect("release edit");
-    answered(&s.workbench, &lead, "Check the docs").await;
+    s.workbench.queue_steer(&lead, seq).expect("send now");
+    // The third end is the stopped turn's: it comes after the message's row.
+    wait_for(&s.workbench, &lead, |events| turn_ends(events).len() == 4).await;
     assert_eq!(launches_of(&s, &lead).len(), 1);
     assert!(armed(&s, &lead));
     s.workbench.shutdown().await;

@@ -105,7 +105,7 @@ impl Workspace {
         }
         let remote = self.side.server.is_some();
         if remote && self.open_session_asleep() {
-            return Err(crate::i18n::tr(super::super::cloud_asleep::NO_SHELL).to_string());
+            return Err(super::super::cloud_asleep::no_shell(self).to_string());
         }
         let key = if remote {
             self.side.terminal_key()

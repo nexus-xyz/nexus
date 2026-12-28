@@ -74,13 +74,13 @@ jobs:
       # Crates RustSec flags and yanked crates in Cargo.lock (deny.toml's [advisories]) fail the job.
       - name: cargo deny (advisories)
         run: cargo deny --locked check advisories
-      # npm audit findings in the packages that ship (the phone app) or run with the release's credentials
-      # (eas-cli). A signal, not a gate: both lockfiles have open findings today.
+      # npm audit findings in the packages that ship (the phone app, the Electron app) or run with the release's credentials
+      # (eas-cli). A signal, not a gate: the lockfiles have open findings today.
       - name: npm audit (production dependencies)
         continue-on-error: true
         run: |
           status=0
-          for dir in apps/mobile .github/tools/eas-cli; do
+          for dir in apps/mobile apps/desktop-next .github/tools/eas-cli; do
             (cd "$dir" && npm audit --omit=dev) || { echo "::warning::npm audit: findings in $dir"; status=1; }
           done
           exit "$status"

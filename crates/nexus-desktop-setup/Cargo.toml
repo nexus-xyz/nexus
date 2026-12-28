@@ -13,6 +13,9 @@ license = "MIT"
 [features]
 # Grok on the person's subscription. The app turns it on with its own `grok` feature.
 grok = ["nexus-desktop-agents/grok"]
+copilot = ["nexus-desktop-agents/copilot"]
+vibe = ["nexus-desktop-agents/vibe"]
+muse = ["nexus-desktop-agents/muse"]
 # `Fixer::inert`, for the app's page tests. `cfg(test)` is set only for this crate's own tests.
 test-support = []
 

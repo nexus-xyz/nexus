@@ -4,6 +4,7 @@
 //! the order the page draws them, with boxes in any one unit (the page's logical pixels, or its points).
 
 use super::pdf::{PageGlyph, PageLink};
+pub use crate::pdf_running::running_lines;
 
 /// One end of a selection: a page (from 0) and a glyph on it. Ends order as the pages read, a book's left page before
 /// its right one.
@@ -71,11 +72,9 @@ pub(crate) fn new_line(glyph: &PageGlyph, next: &PageGlyph) -> bool {
     next.rect[1] > glyph.rect[1] + height(glyph) * 0.5 || next.rect[3] < glyph.rect[1]
 }
 
-/// Whether a space parts `glyph` from `next`: a new line, or a word gap. Words part where the gap from one glyph's ink
-/// to the next glyph is over 0.15 em: a word space is about a third of an em (TeX's shrinks to 0.22), the bearings
-/// between two letters of a word under a tenth.
+/// A new line or a gap wider than a tenth of an em separates words.
 pub(crate) fn parted(glyph: &PageGlyph, next: &PageGlyph) -> bool {
-    new_line(glyph, next) || next.rect[0] - glyph.rect[2] > glyph.em.max(1.) * 0.15
+    new_line(glyph, next) || crate::pdf_words::spaced(glyph, next)
 }
 
 /// The text from glyph `a` to glyph `b` (either order), with a space where words or lines part (`parted`), whitespace
@@ -246,10 +245,6 @@ pub fn broken(text: &str) -> bool {
         && back.next().is_some_and(char::is_alphabetic)
 }
 
-/// How far into a page from its top or bottom edge a running header or footer sits, as a share of the page's height.
-/// A LaTeX book's header sits about 14% down; a body line this near the edge never repeats on the pages around.
-const BAND: f32 = 0.15;
-
 /// How many pages either side a running header or footer is looked for on: two, as a book's left and right pages
 /// carry different ones.
 pub const AROUND: usize = 2;
@@ -265,75 +260,6 @@ pub(crate) fn lines(glyphs: &[PageGlyph]) -> Vec<(usize, usize)> {
         }
     }
     out
-}
-
-/// A line's text with each run of digits as one `#`, so running heads that differ only in their numbers read the same
-/// ("38 3 Shallow neural networks" and "40 3 Shallow neural networks").
-fn masked(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        if !c.is_ascii_digit() {
-            out.push(c);
-        } else if !out.ends_with('#') {
-            out.push('#');
-        }
-    }
-    out
-}
-
-/// A line in the top or bottom band of a page: its first and last glyph, its masked text, its middle and its height.
-struct Banded {
-    span: (usize, usize),
-    text: String,
-    middle: f32,
-    tall: f32,
-}
-
-fn banded(page: Page<'_>) -> Vec<Banded> {
-    if page.height <= 0. {
-        return Vec::new();
-    }
-    lines(page.glyphs)
-        .into_iter()
-        .filter_map(|(first, last)| {
-            let ink = line_boxes(page.glyphs, first, last);
-            let top = ink.iter().map(|line| line[1]).fold(f32::MAX, f32::min);
-            let bottom = ink.iter().map(|line| line[3]).fold(f32::MIN, f32::max);
-            let middle = (top + bottom) / 2.;
-            if middle > page.height * BAND && middle < page.height * (1. - BAND) {
-                return None;
-            }
-            let text = masked(&text_between(page.glyphs, first, last));
-            (!text.is_empty()).then_some(Banded {
-                span: (first, last),
-                text,
-                middle,
-                tall: (bottom - top).max(1.),
-            })
-        })
-        .collect()
-}
-
-/// The running headers and footers of page `at`, each its first and last glyph; `page` gives any page. A line is one
-/// when it sits in the page's top or bottom band and a page up to `AROUND` either side has a line of the same text,
-/// numbers aside, at about the same height. A line on one page alone is never one.
-pub fn running_lines<'a>(at: usize, page: impl Fn(usize) -> Page<'a>) -> Vec<(usize, usize)> {
-    let own = banded(page(at));
-    if own.is_empty() {
-        return Vec::new();
-    }
-    let around: Vec<Banded> = (at.saturating_sub(AROUND)..=at + AROUND)
-        .filter(|&other| other != at)
-        .flat_map(|other| banded(page(other)))
-        .collect();
-    own.into_iter()
-        .filter(|line| {
-            around
-                .iter()
-                .any(|other| other.text == line.text && (other.middle - line.middle).abs() <= line.tall.max(other.tall))
-        })
-        .map(|line| line.span)
-        .collect()
 }
 
 /// The text from glyph `first` to glyph `last` as `text_between` gives it, leaving out the lines `dropped` (in page
@@ -643,7 +569,7 @@ mod tests {
         );
         assert_eq!(running_texts(&book, 4).len(), 2, "the last page looks back");
         assert_eq!(
-            masked("3.12 Universal approximation 140"),
+            crate::pdf_running::masked("3.12 Universal approximation 140"),
             "#.# Universal approximation #"
         );
     }

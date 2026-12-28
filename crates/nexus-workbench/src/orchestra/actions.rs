@@ -174,7 +174,7 @@ fn run(
             _ => return Err(OrchError::new(OrchCode::BadInput, "token is the undo token.")),
         };
         let result = workbench.undo_app_action(token, Some(caller))?;
-        workbench.tell_app_action(caller, title, action, &result, None);
+        workbench.tell_app_action(caller, title, action, &result, None, Some(token.as_str()));
         return Ok(json!({"status": "done", "result": result}));
     }
     let targets = Owned::new(workbench);
@@ -196,8 +196,8 @@ fn run(
         // A read, or a change that changed nothing: nothing to show or undo.
         return Ok(json!({"status": "done", "result": outcome.result}));
     }
-    let token = workbench.keep_app_undo(caller, outcome.undo);
-    workbench.tell_app_action(caller, title, action, &outcome.result, Some(token.clone()));
+    let token = workbench.keep_app_undo(caller, action.id, &outcome.result, outcome.undo);
+    workbench.tell_app_action(caller, title, action, &outcome.result, Some(token.clone()), None);
     Ok(json!({"status": "done", "result": outcome.result, "undo": token}))
 }
 

@@ -1,0 +1,712 @@
+import * as pdfjs from 'pdfjs-dist'
+import type { EventBus, PDFLinkService, PDFViewer as Viewer } from 'pdfjs-dist/web/pdf_viewer.mjs'
+import type { PDFDocumentProxy } from 'pdfjs-dist'
+import commentIcon from 'pdfjs-dist/web/images/annotation-note.svg?inline'
+import { createStore } from 'zustand'
+import { DocText, type Leaf } from './read/anchor'
+import { type Info, oneLine } from './read/citation'
+import { countWords, findOn, type Matches, MOST, noMatches, query, stepped, withPages } from './read/find'
+import { glyphAtOffset, type PageText, pageText } from './read/glyphs'
+import { jumped, NO_TRAIL, type Trail, travelled } from './read/history'
+import { type Labels, printedLabels } from './read/labels'
+import { type Entry, type Item, readOutline, type Spot } from './read/outline'
+import { fold, glyphsIn, indexPage, type PageIndex } from './read/pageIndex'
+import { marksIn, type OtherMark } from './read/marks'
+import { AROUND, inOrder, type Mark, NO_PAGE, type Span, textAcross } from './read/text'
+import { between, fitted, type Pose, textBlock } from './read/textBlock'
+import { paint, type PageTheme } from './read/theme'
+import { measure, openPdf } from './file'
+import { type Layout, type Reading, SCALES, within, type Zoom } from './reading'
+
+// One open PDF: pdf.js's own viewer draws the pages, and this knows the rest: where the person is, what they
+// selected, what they look for. Views read its state and call it. pdf.js never sees React, and React never its pages.
+
+// pdf.js's own viewer takes the library from here.
+;(globalThis as { pdfjsLib?: unknown }).pdfjsLib = pdfjs
+const parts = import('pdfjs-dist/web/pdf_viewer.mjs')
+
+/** pdf.js's scale is of a page at 96 pixels an inch; ours is pixels a point. */
+const POINT = 0.75
+/** Pages whose letters are held. Of the others only the words are. */
+const HELD = 40
+/** How long a followed quote is marked. */
+const FLASH = 2500
+/** To a block of text and back. */
+const GLIDE = 200
+const LAYOUTS: Record<Layout, { scroll: number; spread: number }> = { continuous: { scroll: 0, spread: 0 }, book: { scroll: 0, spread: 2 }, one_page: { scroll: 3, spread: 0 } }
+
+/** A page that is in view, in pixels from the top left of what scrolls. */
+export interface Frame {
+  page: number
+  left: number
+  top: number
+  width: number
+  height: number
+  /** Pixels a point. */
+  scale: number
+}
+export interface Selection {
+  a: Mark
+  b: Mark
+}
+export interface BookState {
+  pages: number
+  failed: boolean
+  /** The page in view, and how far down its first line is. */
+  spot: Spot
+  page: number
+  scale: number
+  zoom: Zoom
+  layout: Layout
+  theme: PageTheme
+  labels: Labels
+  info: Info
+  outline: readonly Entry[]
+  frames: readonly Frame[]
+  trail: Trail
+  selection?: Selection
+  /** It is still being made. */
+  choosing: boolean
+  finding: boolean
+  typed: string
+  matches?: Matches
+  /** Every page was read, and none has words: a scan. */
+  noText: boolean
+  /** Counts the pages whose letters came, so that what lies on them draws. */
+  read: number
+  /** What a followed quote shows on its page for a moment. `sure`: the words are there. */
+  flash?: Flash
+}
+export interface Flash {
+  page: number
+  /** Its letters. Undefined: the page as a whole. */
+  span?: Span
+  sure: boolean
+  n: number
+}
+
+const BLANK: BookState = { pages: 0, failed: false, spot: { page: 1, down: 0 }, page: 1, scale: 1, zoom: 'fit_width', layout: 'continuous', theme: 'light', labels: undefined, info: {}, outline: [], frames: [], trail: NO_TRAIL, choosing: false, finding: false, typed: '', noText: false, read: 0 }
+/** Before a book is open. */
+export const NO_BOOK = createStore<BookState>(() => BLANK)
+
+interface PageView {
+  div: HTMLElement
+  canvas?: HTMLCanvasElement
+  detailView?: { canvas?: HTMLCanvasElement } | null
+  reset(options?: object): void
+}
+interface Insides {
+  _getVisiblePages(): { views: { id: number }[] }
+}
+
+export class Book {
+  readonly store
+  readonly host: HTMLDivElement
+  private viewer?: Viewer
+  private links?: PDFLinkService
+  private bus?: EventBus
+  private pdf?: PDFDocumentProxy
+  private readonly texts = new Map<number, PageText>()
+  private readonly asked = new Map<number, Promise<PageText>>()
+  readonly index: (PageIndex | undefined)[] = []
+  private file?: ReturnType<typeof openPdf>
+  private readonly watch: ResizeObserver
+  private readonly off = new AbortController()
+  private gone = false
+  private pages?: HTMLElement
+  /** Where to be once every page's size is known, unless the person scrolled. */
+  private aim?: Spot
+  private runs = new WeakMap<Element, Map<Node, number>>()
+
+  constructor(host: HTMLDivElement, bytes: Uint8Array, reading: Reading) {
+    this.host = host
+    this.store = createStore<BookState>(() => ({ ...BLANK, spot: reading.spot, page: reading.spot.page, zoom: reading.zoom, layout: reading.mode, theme: reading.theme }))
+    this.watch = new ResizeObserver(() => this.fit())
+    void this.open(bytes, reading)
+  }
+
+  get state() {
+    return this.store.getState()
+  }
+  private set(change: Partial<BookState>) {
+    if (!this.gone) this.store.setState(change)
+  }
+
+  private async open(bytes: Uint8Array, reading: Reading) {
+    const { EventBus, PDFLinkService, PDFViewer } = await parts
+    if (this.gone) return
+    // Under what the reader puts on the pages.
+    const pages = document.createElement('div')
+    this.host.prepend(pages)
+    this.pages = pages
+    pages.className = 'pdfViewer'
+    const bus = (this.bus = new EventBus())
+    const links = (this.links = new PDFLinkService({ eventBus: bus }))
+    // A link inside the document is a jump: there is a way back.
+    const go = links.goToDestination.bind(links)
+    links.goToDestination = async (dest) => {
+      const to = await this.goesTo(dest)
+      if (to) this.jump(to)
+      else await go(dest)
+    }
+    // pdf.js puts the name that the file gives a comment's icon after the path: after a #, it asks for nothing.
+    const viewer = (this.viewer = new PDFViewer({ container: this.host, viewer: pages, eventBus: bus, linkService: links, removePageBorders: true, imageResourcesPath: `${commentIcon}#`, annotationMode: pdfjs.AnnotationMode.ENABLE_STORAGE, abortSignal: this.off.signal } as ConstructorParameters<typeof PDFViewer>[0]))
+    links.setViewer(viewer)
+
+    bus.on('pagesinit', () => {
+      this.layOut()
+      this.zoomTo(this.state.zoom)
+      this.aim = within(reading.spot, viewer.pagesCount)
+      this.place(this.aim)
+      this.watch.observe(this.host)
+      this.tellLaid()
+    })
+    bus.on('pagesloaded', () => {
+      if (this.aim) this.place(this.aim)
+      this.aim = undefined
+      this.look()
+    })
+    bus.on('updateviewarea', () => this.look())
+    bus.on('pagechanging', ({ pageNumber }: { pageNumber: number }) => this.set({ page: pageNumber }))
+    bus.on('scalechanging', ({ scale }: { scale: number }) => {
+      this.set({ scale })
+      this.look()
+    })
+    // Letters in three colours for a flat screen's pixels would turn into fringes on other paper. pdf.js asks for its
+    // context after this, and gets the first one made.
+    bus.on('pagerender', ({ source: { canvas } }: { source: PageView }) => {
+      if (this.state.theme !== 'light') canvas?.getContext('2d', { alpha: true })
+    })
+    // `source`: a page, or the part of one that is drawn sharp at a high zoom.
+    bus.on('pagerendered', ({ source: { canvas }, cssTransform }: { source: PageView; cssTransform?: boolean }) => {
+      if (cssTransform || !canvas) return
+      paint(canvas, this.state.theme)
+      canvas.dataset.themed = ''
+      this.look()
+    })
+    // A press on the words is a press on the document: its keys go on working, and stay when the page is let go.
+    bus.on('textlayerrendered', ({ source: { div } }: { source: PageView }) => div.querySelector('.textLayer')?.removeAttribute('tabindex'))
+    bus.on('annotationlayerrendered', ({ source: { div } }: { source: PageView }) => {
+      for (const mark of this.hidden) for (const one of div.querySelectorAll(`[data-annotation-id="${mark}"], [data-annotation-id="popup_${mark}"]`)) one.remove()
+    })
+    // The person took over.
+    for (const kind of ['wheel', 'pointerdown', 'keydown'] as const) this.host.addEventListener(kind, () => (this.aim = undefined), { passive: true, capture: true, signal: this.off.signal })
+    document.addEventListener('selectionchange', () => this.selected(), { signal: this.off.signal })
+
+    this.file = openPdf(bytes)
+    let pdf: PDFDocumentProxy
+    try {
+      pdf = await this.file.pdf
+    } catch {
+      return this.set({ failed: true })
+    }
+    if (this.gone) return
+    this.pdf = pdf
+    this.index.length = pdf.numPages
+    viewer.setDocument(pdf)
+    links.setDocument(pdf)
+    this.set({ pages: pdf.numPages })
+    this.tellOpen()
+    // None of these may hold up reading, or stop it.
+    void pdf.getPageLabels().then((labels) => this.set({ labels: printedLabels(labels, pdf.numPages) }), () => {})
+    void pdf.getMetadata().then(({ info }) => this.set({ info: { title: oneLine((info as Record<string, unknown>).Title), author: oneLine((info as Record<string, unknown>).Author) } }), () => {})
+    void pdf
+      .getOutline()
+      .then((items) => readOutline(items as Item[] | null, (dest) => this.goesTo(dest)))
+      .then((outline) => this.set({ outline }), () => {})
+  }
+
+  close() {
+    this.gone = true
+    this.off.abort()
+    this.watch.disconnect()
+    this.file?.close()
+    this.pages?.remove()
+    this.texts.clear()
+    this.index.length = 0
+  }
+
+  // Where the person is.
+
+  private view(page: number): PageView | undefined {
+    return this.viewer?.getPageView(page - 1) as PageView | undefined
+  }
+
+  private looking = 0
+  /** Reads which pages are in view, once a frame. */
+  private look() {
+    this.looking ||= requestAnimationFrame(() => {
+      this.looking = 0
+      if (this.gone || !this.viewer?.pagesCount || !this.host.clientWidth) return
+      const { host } = this
+      const at = host.getBoundingClientRect()
+      const frames = (this.viewer as unknown as Insides)._getVisiblePages().views.map(({ id }): Frame => {
+        const box = this.view(id)!.div.getBoundingClientRect()
+        return { page: id, left: box.left - at.left + host.scrollLeft, top: box.top - at.top + host.scrollTop, width: box.width, height: box.height, scale: this.viewer!.currentScale / POINT }
+      })
+      // The line that is read is at the top of the view. In a book the side of its spread that was asked for stays.
+      const row = frames.filter((frame) => frame.top + frame.height > host.scrollTop + 1)
+      const first = row.find((frame) => frame.page === this.state.spot.page && Math.abs(frame.top - row[0]!.top) < 1) ?? row[0]
+      const spot = first && !this.aim ? { page: first.page, down: Math.min(Math.max((host.scrollTop - first.top) / first.height, 0), 1) } : this.state.spot
+      const same = frames.length === this.state.frames.length && frames.every((frame, n) => (Object.keys(frame) as (keyof Frame)[]).every((key) => frame[key] === this.state.frames[n]![key]))
+      this.set({ ...(!same && { frames }), ...((spot.page !== this.state.spot.page || spot.down !== this.state.spot.down) && { spot }) })
+      for (const frame of frames) if (!this.texts.has(frame.page)) void this.text(frame.page).catch(() => {})
+    })
+  }
+
+  /** The place at the top of the view, `above` pixels lower. */
+  private place(to: Spot, above = 0) {
+    const viewer = this.viewer
+    if (!viewer?.pagesCount) return
+    const page = Math.min(Math.max(to.page, 1), viewer.pagesCount)
+    viewer.currentPageNumber = page
+    const box = this.view(page)!.div.getBoundingClientRect()
+    const at = this.host.getBoundingClientRect()
+    this.host.scrollTop += box.top - at.top + to.down * box.height - above
+    if (box.left < at.left || box.right > at.right) this.host.scrollLeft += box.width > at.width ? (box.left > at.left ? box.left - at.left : 0) : box.left - at.left
+    this.set({ spot: { page, down: to.down } })
+    this.look()
+  }
+
+  /** Goes somewhere and keeps the way back. */
+  jump(to: Spot, above = 0) {
+    const from = this.state.spot
+    this.aim = undefined
+    this.place(to, above)
+    this.set({ trail: jumped(this.state.trail, from) })
+  }
+  /** False when there is no way there: the key is then the window's. */
+  travel(way: 'back' | 'forward'): boolean {
+    const gone = travelled(this.state.trail, way, this.state.spot)
+    if (!gone) return false
+    this.place(gone.to)
+    this.set({ trail: gone.trail })
+    return true
+  }
+  /** One page on or back, or one spread: no jump. */
+  turn(by: 1 | -1) {
+    const { layout, page, pages } = this.state
+    const first = layout === 'book' ? page - (page % 2) : page
+    this.place({ page: Math.min(Math.max(first + by * (layout === 'book' ? 2 : 1), 1), pages), down: 0 })
+  }
+
+  async goesTo(dest: unknown): Promise<Spot | undefined> {
+    const { pdf } = this
+    if (!pdf) return
+    const explicit = typeof dest === 'string' ? await pdf.getDestination(dest) : dest
+    if (!Array.isArray(explicit)) return
+    const [ref, kind, ...rest] = explicit as [unknown, { name?: string } | undefined, ...(number | null)[]]
+    const page = typeof ref === 'number' ? ref + 1 : ref && typeof ref === 'object' ? (await pdf.getPageIndex(ref as Parameters<typeof pdf.getPageIndex>[0])) + 1 : 0
+    if (!(page >= 1 && page <= pdf.numPages)) return
+    const name = kind?.name
+    const top = name === 'XYZ' ? rest[1] : name === 'FitH' || name === 'FitBH' ? rest[0] : name === 'FitR' ? rest[3] : undefined
+    if (typeof top !== 'number') return { page, down: 0 }
+    const viewport = (await pdf.getPage(page)).getViewport({ scale: 1 })
+    const [, y] = viewport.convertToViewportPoint(0, top) as [number, number]
+    return { page, down: Math.min(Math.max(y / viewport.height, 0), 1) }
+  }
+
+  // How it is shown. Each keeps the line that is read.
+
+  private fit() {
+    // Another tab of the pane is in front.
+    if (!this.host.clientWidth) return
+    const { zoom } = this.state
+    if (this.viewer?.pagesCount && typeof zoom === 'string') this.zoomTo(zoom)
+    this.look()
+  }
+  zoomTo(zoom: Zoom) {
+    this.set({ zoom })
+    if (!this.viewer?.pagesCount) return
+    const at = this.aim ?? this.state.spot
+    if (typeof zoom === 'string') this.viewer.currentScaleValue = zoom === 'fit_width' ? 'page-width' : 'page-fit'
+    else this.viewer.currentScale = zoom.scale * POINT
+    this.place(at)
+  }
+  /** `origin`: the point of the window that stays where it is. Else the middle of the view does. */
+  zoomBy(factor: number, origin?: readonly [number, number]) {
+    const box = this.host.getBoundingClientRect()
+    const here = this.poseAt(...(origin ?? [box.left + box.width / 2, box.top + box.height / 2]))
+    if (!here) return
+    this.glide++
+    this.pose({ ...here, scale: here.scale * factor }, origin && 200)
+    this.set({ zoom: { scale: this.viewer!.currentScale / POINT } })
+  }
+  /** The point of a page that is at a point of the window, or nearest to it. */
+  private poseAt(x: number, y: number): Pose | undefined {
+    if (!this.viewer?.pagesCount) return
+    const views = (this.viewer as unknown as Insides)._getVisiblePages().views.map(({ id }) => ({ id, box: this.view(id)!.div.getBoundingClientRect() }))
+    const away = ({ box }: (typeof views)[number]) => Math.hypot(Math.max(box.left - x, x - box.right, 0), Math.max(box.top - y, y - box.bottom, 0))
+    if (!views.length) return
+    const { id, box } = views.reduce((a, b) => (away(b) < away(a) ? b : a))
+    const view = this.host.getBoundingClientRect()
+    const scale = this.viewer.currentScale / POINT
+    return { page: id, scale, at: [(x - box.left) / scale, (y - box.top) / scale], shown: [x - view.left, y - view.top] }
+  }
+  private pose({ page, scale, at, shown }: Pose, drawingDelay = 0) {
+    const viewer = this.viewer!
+    this.aim = undefined
+    viewer.updateScale({ drawingDelay, scaleFactor: (Math.min(Math.max(scale, SCALES.least), SCALES.most) * POINT) / viewer.currentScale })
+    const now = viewer.currentScale / POINT
+    const box = this.view(page)!.div.getBoundingClientRect()
+    const view = this.host.getBoundingClientRect()
+    this.host.scrollLeft += box.left + at[0] * now - view.left - shown[0]
+    this.host.scrollTop += box.top + at[1] * now - view.top - shown[1]
+    this.look()
+  }
+  private glide = 0
+  private fitted?: { zoom: Zoom; from: Pose; scale: number }
+  /** Zooms to the text at a point of the window, or back to what was before. */
+  async zoomToText(x: number, y: number) {
+    const here = this.poseAt(x, y)
+    if (!here) return
+    const back = this.fitted && Math.abs(here.scale / this.fitted.scale - 1) < 0.03 ? this.fitted : undefined
+    this.fitted = undefined
+    let to = back?.from
+    if (!to) {
+      const { glyphs } = await this.text(here.page).catch(() => ({ glyphs: [] }))
+      to = fitted(here, textBlock(glyphs, ...here.at), [this.host.clientWidth, this.host.clientHeight])
+    }
+    // The way back starts from what of its page is in view now.
+    const from = to.page === here.page ? { ...here, at: to.at, shown: this.shownAt(to) } : to
+    const turn = ++this.glide
+    const start = performance.now()
+    const time = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : GLIDE
+    for (let t = 0; t < 1; ) {
+      await new Promise(requestAnimationFrame)
+      if (this.gone || turn !== this.glide) return
+      t = time ? Math.min((performance.now() - start) / time, 1) : 1
+      this.pose(between(from, to, 1 - (1 - t) ** 3), t < 1 ? 200 : 0)
+    }
+    const scale = this.viewer!.currentScale / POINT
+    if (back) this.zoomed(back.zoom)
+    else {
+      this.fitted = { zoom: this.state.zoom, from: { ...here }, scale }
+      this.set({ zoom: { scale } })
+    }
+  }
+  /** Where a point of a page is in the view now. */
+  private shownAt({ page, at }: Pose): [number, number] {
+    const box = this.view(page)!.div.getBoundingClientRect()
+    const view = this.host.getBoundingClientRect()
+    const scale = this.viewer!.currentScale / POINT
+    return [box.left + at[0] * scale - view.left, box.top + at[1] * scale - view.top]
+  }
+  /** A fit is a fit again, without a move. */
+  private zoomed(zoom: Zoom) {
+    this.set({ zoom })
+    if (typeof zoom === 'string') this.zoomTo(zoom)
+  }
+  layOutAs(layout: Layout) {
+    const at = this.state.spot
+    this.set({ layout })
+    this.layOut()
+    if (typeof this.state.zoom === 'string') this.zoomTo(this.state.zoom)
+    this.place(at)
+  }
+  private layOut() {
+    if (!this.viewer?.pagesCount) return
+    const { scroll, spread } = LAYOUTS[this.state.layout]
+    if (this.viewer.spreadMode !== spread) this.viewer.spreadMode = spread
+    if (this.viewer.scrollMode !== scroll) this.viewer.scrollMode = scroll
+  }
+  paper(theme: PageTheme) {
+    if (theme === this.state.theme) return
+    this.set({ theme })
+    this.redraw()
+  }
+  /** Pages in view, and the rest when they are. */
+  private redraw() {
+    for (const view of (this.viewer?.getCachedPageViews() ?? []) as Set<PageView>) view.reset()
+    this.viewer?.update()
+  }
+
+  /** Marks that the file has from other apps. */
+  async marks(): Promise<OtherMark[]> {
+    await this.opened
+    return this.pdf && !this.gone ? marksIn(this.pdf, () => this.gone) : []
+  }
+  private hidden: readonly string[] = []
+  /** Those that are notes here now are drawn once. */
+  hide(marks: readonly string[]) {
+    if (!this.pdf || this.hidden.join() === marks.join()) return
+    const before = this.hidden
+    this.hidden = marks
+    for (const mark of before) this.pdf.annotationStorage.remove(mark)
+    for (const mark of marks) this.pdf.annotationStorage.setValue(mark, { noView: true })
+    this.redraw()
+  }
+
+  // Its words.
+
+  /** A page's letters. Asked twice, read once. */
+  text(page: number): Promise<PageText> {
+    const held = this.texts.get(page)
+    if (held) {
+      this.texts.delete(page)
+      this.texts.set(page, held)
+      return Promise.resolve(held)
+    }
+    let asked = this.asked.get(page)
+    if (!asked) {
+      asked = this.readPage(page).finally(() => this.asked.delete(page))
+      this.asked.set(page, asked)
+    }
+    return asked
+  }
+  private async readPage(number: number): Promise<PageText> {
+    if (!this.pdf) throw new Error('The PDF is not open.')
+    const page = await this.pdf.getPage(number)
+    const text = pageText(await page.getTextContent({ includeMarkedContent: true, disableNormalization: true }), page.getViewport({ scale: 1 }), measure)
+    if (this.gone) return text
+    this.texts.set(number, text)
+    this.index[number - 1] ??= indexPage(text.glyphs)
+    for (const old of this.texts.keys()) {
+      if (this.texts.size <= HELD) break
+      if (!this.state.frames.some((frame) => frame.page === old)) this.texts.delete(old)
+    }
+    this.set({ read: this.state.read + 1 })
+    return text
+  }
+  held = (page: number) => this.texts.get(page)
+
+  /** Reads every page's words, from the one in view round to it, one at a time: a page to draw never waits for more. */
+  readAll(each?: () => void): Promise<void> {
+    if (each) this.waiting.add(each)
+    return (this.reading ??= this.opened.then(() => this.readEach()))
+  }
+  /** Once the file's pages can be asked for. Never, for one that does not open. */
+  private tellOpen!: () => void
+  readonly opened = new Promise<void>((done) => (this.tellOpen = done))
+  private readonly waiting = new Set<() => void>()
+  private reading?: Promise<void>
+  private async readEach() {
+    if (!this.pdf) return
+    const pages = this.pdf.numPages
+    const from = this.state.page - 1
+    let since = performance.now()
+    let found: number[] = []
+    for (let n = 0; n < pages && !this.gone; n++) {
+      const at = (from + n) % pages
+      if (!this.index[at]) {
+        const page = await this.pdf.getPage(at + 1)
+        const text = pageText(await page.getTextContent({ includeMarkedContent: true, disableNormalization: true }), page.getViewport({ scale: 1 }), measure).glyphs
+        this.index[at] ??= indexPage(text)
+      }
+      found.push(at)
+      if (performance.now() - since < 60 && n < pages - 1) continue
+      this.searchOn(found)
+      for (const each of this.waiting) each()
+      found = []
+      since = performance.now()
+      // Let the window draw and hear.
+      await new Promise((done) => setTimeout(done))
+    }
+    this.waiting.clear()
+    if (!this.gone) this.set({ noText: this.index.every((page) => !page?.folded.trim()) })
+  }
+
+  /** A page's words as passages are found in them, once it was read. */
+  leaf(page: number): Leaf | undefined {
+    const index = this.index[page - 1]
+    return index && { text: index.folded, lead: index.lead }
+  }
+  whole = () => new DocText(Array.from({ length: this.state.pages }, (_, n) => this.leaf(n + 1)))
+
+  // Find.
+
+  private wanted?: string
+  find(typed: string) {
+    this.stays = false
+    this.wanted = query(typed)
+    this.set({ typed, matches: this.wanted ? noMatches(this.state.pages, this.state.page - 1) : undefined })
+    if (!this.wanted) return
+    void this.readAll()
+    this.searchOn(this.index.flatMap((page, at) => (page ? [at] : [])))
+  }
+  private searchOn(pages: readonly number[]) {
+    const { matches } = this.state
+    if (!this.wanted || !matches || !pages.length) return
+    let room = MOST + 1
+    const found = [...pages].sort((a, b) => a - b).flatMap((page) => {
+      const index = this.index[page]
+      if (!index || matches.searched[page]) return []
+      const hits = findOn(page, index, this.wanted!, room)
+      room -= hits.length
+      return [{ page, hits }]
+    })
+    const next = withPages(matches, found)
+    this.set({ matches: next })
+    if (matches.current < 0 && next.current >= 0 && !this.stays) void this.show(next, true)
+  }
+  step(by: 1 | -1) {
+    const { matches } = this.state
+    if (matches?.hits.length) this.pick(stepped(matches, by).current)
+  }
+  pick(current: number) {
+    const { matches } = this.state
+    if (!matches?.hits[current]) return
+    const next = { ...matches, current }
+    this.set({ matches: next })
+    void this.show(next, false)
+  }
+  private found = false
+  /** Brings a match a third down the view, unless it is in sight already. The first one of a search is a jump. */
+  private async show({ hits, current }: Matches, first: boolean) {
+    const hit = hits[current]!
+    const text = await this.text(hit.page + 1).catch(() => undefined)
+    const box = text?.glyphs[hit.first]?.box
+    if (!box || this.state.matches?.hits[this.state.matches.current] !== hit) return
+    const frame = this.state.frames.find((one) => one.page === hit.page + 1)
+    // The bar and its list lie over the top.
+    const bar = this.host.parentElement?.querySelector('[data-pdf-find]')?.getBoundingClientRect().height ?? 0
+    if (frame) {
+      const y = frame.top + box[1] * frame.scale - this.host.scrollTop
+      if (y > bar + 16 && y < this.host.clientHeight - 40) return
+    }
+    const to = { page: hit.page + 1, down: box[1] / text.height }
+    const above = Math.max(this.host.clientHeight / 3, bar + 24)
+    if (first && !this.found) this.jump(to, above)
+    else this.place(to, above)
+    this.found = true
+  }
+  /** What is in the field, ahead of the search for it. */
+  typing?: string
+  type = (words: string) => void (this.typing = words)
+  /** The field takes the cursor when it opens. */
+  asksCursor = true
+  openFind() {
+    this.set({ finding: true })
+    void this.readAll()
+    if (this.state.typed) this.find(this.state.typed)
+  }
+  /** The search of this file as it was before. `there`: its match was shown, so the pages stay where they are read. */
+  private stays = false
+  findAgain(typed: string, there: boolean) {
+    this.set({ finding: true })
+    void this.readAll()
+    if (typed) this.find(typed)
+    this.stays = there
+  }
+  /** The words stay for the next time. */
+  closeFind() {
+    this.wanted = undefined
+    this.found = false
+    this.asksCursor = true
+    this.typing = undefined
+    this.set({ finding: false, matches: undefined })
+  }
+  get countWords() {
+    const { matches, noText } = this.state
+    return noText ? 'This PDF has no searchable text' : matches ? countWords(matches) : ''
+  }
+
+  // A quote of an answer (nexus #2969).
+
+  private tellLaid!: () => void
+  private readonly laid = new Promise<void>((done) => (this.tellLaid = done))
+  private flashes = 0
+  private flashing?: ReturnType<typeof setTimeout>
+  /** Goes to the page and shows the words there for a moment; where they are not as they are, the nearest, or the page. */
+  async showQuote(page: number, words: string, sure: boolean) {
+    await this.laid
+    if (this.gone || !(page >= 1 && page <= this.state.pages)) return
+    const text = await this.text(page).catch(() => undefined)
+    if (this.gone) return
+    const index = this.index[page - 1]
+    const exact = fold(words).split(/\s+/).filter(Boolean).join(' ')
+    const doc = index && new DocText([{ text: index.folded, lead: index.lead }], page)
+    const at = exact && doc ? doc.locate({ quote: { exact, prefix: '', suffix: '' }, position: { page, start: 0 } }) : undefined
+    const span = at && glyphsIn(index!, at.start[1], at.end[1])
+    const box = span && text?.glyphs[span[0]]?.box
+    this.jump({ page, down: box ? box[1] / text!.height : 0 }, box ? this.host.clientHeight / 3 : 0)
+    clearTimeout(this.flashing)
+    this.set({ flash: { page, span, sure, n: ++this.flashes } })
+    this.flashing = setTimeout(() => this.set({ flash: undefined }), FLASH)
+  }
+
+  // The selection. The browser's own, read as letters, so that it holds when its page is no longer drawn.
+
+  async linkAt(link: Element): Promise<{ url: string } | { to: Spot } | undefined> {
+    const id = link.closest<HTMLElement>('[data-annotation-id]')?.dataset.annotationId
+    const page = Number(link.closest<HTMLElement>('.page')?.dataset.pageNumber)
+    if (!id || !page || !this.pdf) return
+    const all = (await (await this.pdf.getPage(page)).getAnnotations()) as { id: string; url?: string; dest?: unknown }[]
+    const one = all.find((annotation) => annotation.id === id)
+    if (one?.url) return { url: one.url }
+    const to = one?.dest ? await this.goesTo(one.dest) : undefined
+    return to && { to }
+  }
+
+  /** A pointer or a key that may change it is down. */
+  select(on: boolean) {
+    this.set({ choosing: on })
+  }
+  private selected() {
+    const now = document.getSelection()
+    if (!this.state.choosing || !now?.anchorNode || !now.focusNode || !this.host.contains(now.focusNode)) return
+    const b = this.markOf(now.focusNode, now.focusOffset)
+    // Far from where it started, that page may be gone.
+    const a = this.markOf(now.anchorNode, now.anchorOffset) ?? this.state.selection?.a
+    if (!a || !b) return
+    const [from, to] = inOrder(a, b)
+    const empty = now.isCollapsed || (from.page === to.page && from.glyph >= to.glyph)
+    this.set({ selection: empty ? undefined : { a, b } })
+  }
+  /** The letter that a place of the text layer is before. */
+  private markOf(node: Node, offset: number): Mark | undefined {
+    const layer = (node instanceof Element ? node : node.parentElement)?.closest('.textLayer')
+    const page = Number(layer?.closest<HTMLElement>('.page')?.dataset.pageNumber)
+    const text = this.texts.get(page)
+    if (!layer || !text) return
+    let runs = this.runs.get(layer)
+    if (!runs) this.runs.set(layer, (runs = new Map([...layer.querySelectorAll('span[role=presentation]')].map((span, n) => [span as Node, n]))))
+    const span = node instanceof Element ? node : node.parentElement!
+    const own = runs.get(span)
+    if (own !== undefined) return { page: page - 1, glyph: glyphAtOffset(text, own, node instanceof Element && offset ? Infinity : offset) }
+    // Between spans: the first one after this place.
+    const at = node.childNodes[offset] ?? node
+    for (const [one, n] of runs) if (at.compareDocumentPosition(one) & (Node.DOCUMENT_POSITION_FOLLOWING | Node.DOCUMENT_POSITION_CONTAINED_BY) || one === at) return { page: page - 1, glyph: text.runs[n]!.first }
+    return { page: page - 1, glyph: text.glyphs.length }
+  }
+  clearSelection() {
+    if (this.state.selection) this.set({ selection: undefined })
+    if (this.host.contains(document.getSelection()?.anchorNode ?? null)) document.getSelection()?.removeAllRanges()
+  }
+  selectAll() {
+    this.set({ selection: { a: { page: 0, glyph: 0 }, b: { page: this.state.pages - 1, glyph: Infinity } } })
+  }
+  /** The selection's first and last letter: an end is before a letter, so the last one is the one ahead of it. */
+  static ends({ a, b }: Selection): [Mark, Mark] {
+    const [from, to] = inOrder(a, b)
+    return to.glyph > 0 ? [from, { page: to.page, glyph: to.glyph - 1 }] : [from, { page: Math.max(to.page - 1, from.page), glyph: Infinity }]
+  }
+  /** Its words, or a promise of them while a page is still to be read. Never a part of them. */
+  words(selection: Selection): string | Promise<string> {
+    const [from, to] = Book.ends(selection)
+    const over = from.page !== to.page
+    const first = Math.max(from.page - (over ? AROUND : 0), 0)
+    const last = Math.min(to.page + (over ? AROUND : 0), this.state.pages - 1)
+    const numbers = Array.from({ length: last - first + 1 }, (_, n) => first + n)
+    const read = (texts: Map<number, PageText>) => textAcross(from, to, (page) => texts.get(page) ?? NO_PAGE)
+    const held = new Map(numbers.flatMap((page) => (this.texts.has(page + 1) ? [[page, this.texts.get(page + 1)!] as const] : [])))
+    if (held.size === numbers.length) return read(held)
+    return (async () => {
+      for (const page of numbers) if (!held.has(page)) held.set(page, await this.text(page + 1))
+      return read(held)
+    })()
+  }
+
+  /** Draws `band` of a page, in points, for a preview. */
+  async draw(number: number, band: readonly [number, number, number, number], scale: number, canvas: HTMLCanvasElement, signal: AbortSignal) {
+    const page = await this.pdf?.getPage(number)
+    if (!page || signal.aborted) return
+    const sharp = scale * (window.devicePixelRatio || 1)
+    canvas.width = Math.round((band[2] - band[0]) * sharp)
+    canvas.height = Math.round((band[3] - band[1]) * sharp)
+    const task = page.render({ canvas, viewport: page.getViewport({ scale: sharp, offsetX: -band[0] * sharp, offsetY: -band[1] * sharp }) })
+    signal.addEventListener('abort', () => task.cancel(), { once: true })
+    await task.promise
+    paint(canvas, this.state.theme)
+  }
+}

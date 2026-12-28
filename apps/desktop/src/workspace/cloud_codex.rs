@@ -23,12 +23,14 @@ use crate::cloud::waiting::Waiting;
 use crate::pages::ui;
 use crate::palette::Palette;
 
-/// The code the start of `view` waits on, while its machine signs Codex in.
+/// The code the start of `view` waits on, while its machine signs Codex in. None once the start failed or was ended.
 fn waiting_code(view: &CodeView) -> Option<Code> {
-    let start = view.pending.as_ref()?.cloud.as_ref()?;
+    let pending = view.pending.as_ref()?;
+    let start = pending.cloud.as_ref()?;
     let machine = start.run.machine()?;
     let login = crate::machines::get().codex_login(&machine);
-    words::shows_card(start.new.agent, start.new.via, login.as_ref())
+    let over = pending.failed.is_some() || start.waiting.ended();
+    words::shows_card(start.new.agent, start.new.via, login.as_ref(), over)
         .then(|| words::waiting_code(login.as_ref()))
         .flatten()
 }

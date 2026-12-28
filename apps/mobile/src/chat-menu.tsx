@@ -63,7 +63,7 @@ export function ChatMenu(props: {
           <SheetRow label="Cancel" tone="muted" onPress={props.onClose} />
         </>
       ) : step === "rename" ? (
-        <RenameStep value={title} onChange={setTitle} onSave={rename} onCancel={props.onClose} label="Chat title" />
+        <RenameStep value={title} onChange={setTitle} onSave={rename} onCancel={props.onClose} label="Session title" />
       ) : (
         <>
           <SheetTitle>Delete "{chat?.title || "Untitled"}" and its messages? This can't be undone.</SheetTitle>

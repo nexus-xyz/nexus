@@ -1,0 +1,5 @@
+# This test runs scripts as the machine's one setup user. Other tests end every process of that user, as a host does
+# when it starts, so it runs with no other test beside it.
+[[profile.default.overrides]]
+filter = 'package(nexus-workbench) & test(/^setup_user::tests::the_setup_script_runs_as_its_own_user/)'
+threads-required = "num-test-threads"

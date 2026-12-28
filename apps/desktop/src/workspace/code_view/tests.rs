@@ -1,5 +1,7 @@
 use core::prelude::v1::test;
 
+use nexus_workbench::event::TurnStatus;
+
 use super::*;
 
 #[gpui_kit::test]
@@ -201,9 +203,57 @@ fn image_only_edits_and_restores_keep_the_source_prompt() {
 
 #[test]
 fn a_restore_says_how_many_files_change() {
-    assert!(restore_question(0).starts_with("The files are already as they were after this turn."));
+    assert!(restore_question(0).starts_with("No file will change."));
     assert!(restore_question(1).starts_with("1 file will change back to its version from this turn."));
     assert!(restore_question(3).starts_with("3 files will change back to their version from this turn."));
+}
+
+#[test]
+fn a_restore_names_the_files_that_stay() {
+    let leaves = |stayed: &[&str], stayed_count| {
+        restore_leaves(&nexus_desktop_sessions::code_run::Restored {
+            files: 1,
+            stayed: stayed.iter().map(|path| path.to_string()).collect(),
+            stayed_count,
+            ..Default::default()
+        })
+    };
+    let why = "because nothing shows that the agent made";
+    assert_eq!(leaves(&[], 0), None);
+    let one = format!("1 file stays as it is, {why} it as it is now: mine.txt");
+    assert_eq!(leaves(&["mine.txt"], 1), Some(one));
+    let many = format!("9 files stay as they are, {why} them as they are now: a, b, c, d, e and 4 more");
+    assert_eq!(leaves(&["a", "b", "c", "d", "e", "f"], 9), Some(many));
+}
+
+#[test]
+fn a_restore_names_the_files_whose_later_change_it_replaces() {
+    let restored = |edited: &[&str], stayed: &[&str]| {
+        let paths = |paths: &[&str]| paths.iter().map(|path| path.to_string()).collect();
+        nexus_desktop_sessions::code_run::Restored {
+            files: 2,
+            edited: paths(edited),
+            stayed: paths(stayed),
+            ..Default::default()
+        }
+    };
+    assert_eq!(restore_replaces(&restored(&[], &["new.txt"])), None);
+    let one = "1 file changed after the agent's last turn, and restoring replaces that change: a.txt";
+    assert_eq!(restore_replaces(&restored(&["a.txt"], &[])).as_deref(), Some(one));
+    let many = nexus_desktop_sessions::code_run::Restored {
+        edited_count: Some(300),
+        ..restored(&["a", "b", "c", "d", "e", "f"], &[])
+    };
+    let said = "300 files changed after the agent's last turn, and restoring replaces those changes: a, b, c, d, e and \
+                295 more";
+    assert_eq!(restore_replaces(&many).as_deref(), Some(said));
+
+    // After the press: only what the question did not name.
+    let asked = restored(&["a.txt"], &["new.txt"]);
+    assert_eq!(restore_news(&asked, &asked), None);
+    assert_eq!(restore_news(&restored(&[], &["new.txt"]), &asked).as_deref(), Some(one));
+    let left = "1 file stays as it is, because nothing shows that the agent made it as it is now: new.txt";
+    assert_eq!(restore_news(&restored(&["a.txt"], &[]), &asked).as_deref(), Some(left));
 }
 
 fn session() -> CodeSession {

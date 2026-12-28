@@ -4,12 +4,13 @@
 //! state. A run of consecutive messages is one group: a stack of the senders' logos, "{n} messages from sessions", the
 //! most urgent state, and a list that stops at 320 px and scrolls. Everything starts folded. The rules (grouping,
 //! summaries, widths, words, fold keys) are plain functions in `inbox_rows.rs`.
+//! Nexus names itself on a notice row or on the head of a group that contains only notices.
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use nexus_workbench::event::{InboxStatus, Sender, SessionAgent};
+use nexus_workbench::event::{InboxRelation, InboxStatus, Sender, SessionAgent};
 
 use super::super::code_view::CodeView;
 use super::super::disc_stack::{STACK_DISC, disc_stack};
@@ -17,6 +18,7 @@ use super::super::inbox_rows::{self, Group, Mark, RowParts, Wait};
 use super::super::{View, Workspace, session_message_body};
 use super::{arrived_now, facts, fold_head, label, rail, session_title, tag};
 use crate::code::Block;
+use crate::i18n::tr;
 use crate::models::inbox_message::InboxMessage;
 use crate::motion;
 use crate::palette::Palette;
@@ -37,6 +39,7 @@ struct Shared {
     /// This session's agent, for the state's tooltip.
     agent: &'static str,
     logos: bool,
+    notice_group: bool,
     now: i64,
     /// The person's rows in the tray, which go first.
     queued: usize,
@@ -95,6 +98,12 @@ impl Workspace {
             .filter(|block| matches!(block, Block::Queued { .. }))
             .count()
             + self.sent_on_queue().len();
+        let logos = crate::paths::agent_logos();
+        #[cfg(test)]
+        let logos = cx
+            .try_global::<crate::workspace::agent_inbox_tests::InboxAgentLogos>()
+            .map_or(logos, |override_| override_.0);
+        let notice_group = messages.len() > 1 && inbox_rows::only_notices(&messages);
         let shared = Shared {
             parts: RowParts::at_steps(layout.strip.where_icons, layout.control_icons, layout.strip.two_rows),
             wait: if queued > 0 { Wait::YourMessage } else { Wait::Turn },
@@ -102,7 +111,8 @@ impl Workspace {
             agent: self
                 .code_session()
                 .map_or("the agent", |session| crate::agents::ui(session.agent).short_name()),
-            logos: crate::paths::agent_logos(),
+            logos,
+            notice_group,
             now: crate::code::now_ms(),
         };
         if let [message] = messages.as_slice() {
@@ -131,7 +141,7 @@ impl Workspace {
             .min_w_0()
             .gap(px(4.))
             .child(label(
-                inbox_rows::group_label(count, shared.parts.short_head).into(),
+                inbox_rows::group_label(count, notice_group, shared.parts.short_head).into(),
                 id.clone(),
                 palette,
             ))
@@ -154,12 +164,19 @@ impl Workspace {
             .copied();
         let head = fold_head(id, Some(open), palette)
             .role(Role::Button)
-            .aria_label(inbox_rows::group_aria(count, &summary, open))
-            .children(
-                shared
-                    .logos
-                    .then(|| self.agent_message_stack(view, &messages, key, joined, shared.parts.stack, palette, cx)),
-            )
+            .aria_label(inbox_rows::group_aria(count, notice_group, &summary, open))
+            .children(shared.logos.then(|| {
+                self.agent_message_stack(
+                    view,
+                    &messages,
+                    notice_group,
+                    key,
+                    joined,
+                    shared.parts.stack,
+                    palette,
+                    cx,
+                )
+            }))
             .child(words)
             .child(div().flex_1())
             .children((newest > 0).then(|| facts(crate::code::age(newest, shared.now), palette)))
@@ -200,8 +217,7 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// One message's row, folded to one line or open on the rail. `single`: it is a group of one, and says "Message
-    /// from".
+    /// One inbox row, folded to one line or open on the rail. `single`: the row stands alone.
     #[allow(clippy::too_many_arguments)]
     fn agent_message_row(
         &self,
@@ -229,32 +245,46 @@ impl Workspace {
             open,
         );
         let group = format!("inbox-row-{id}");
+        let notice = message.relation == InboxRelation::Notice;
+        let relation = (!notice).then(|| inbox_rows::relation_word(message.relation));
         let actions = h_flex()
             .flex_none()
             .gap(px(2.))
             .child(self.open_button(("inbox-open", id as u64), thread_id, palette, cx))
             .when(!open, |actions| {
-                actions.child(self.copy_button(hover, &message.text, view.copied == Some(hover), palette, cx))
+                let tip = if notice { tr("Copy") } else { tr("Copy agent message") };
+                actions.child(self.copy_button(hover, &message.text, view.copied == Some(hover), tip, palette, cx))
             });
         let first = inbox_rows::first_line(&message.text).to_string();
         let head = fold_head(group.clone(), Some(open), palette)
             .role(Role::Button)
             .aria_label(aria)
-            .when(single, |head| {
-                head.child(label("Message from".into(), group.clone(), palette))
+            // Leave room for the state mark beside the short notice label.
+            .when(notice && !shared.notice_group && shared.parts.short_notice, |head| {
+                head.gap_1()
             })
+            .children(
+                inbox_rows::row_label(message.relation, single, shared.notice_group, shared.parts.short_notice).map(
+                    |words| {
+                        label(words.into(), group.clone(), palette).debug_selector(|| format!("{group}-label-{words}"))
+                    },
+                ),
+            )
             // A box under 600 px moves the relation tag into the logo's tooltip.
             .child(sender_mark(
                 id,
                 agent,
-                (!shared.parts.relation).then(|| inbox_rows::relation_word(message.relation)),
+                relation.filter(|_| !shared.parts.relation),
                 shared.logos,
+                notice,
                 palette,
             ))
             .child(session_title(title, palette).max_w(px(220.)))
-            .when(shared.parts.relation, |head| {
-                head.child(tag(inbox_rows::relation_word(message.relation), palette))
-            })
+            .children(
+                relation
+                    .filter(|_| shared.parts.relation)
+                    .map(|word| tag(word, palette).debug_selector(|| format!("{group}-relation"))),
+            )
             .child(match (shared.parts.first_line && !open, first.is_empty()) {
                 (true, false) => div()
                     .flex_1()
@@ -303,6 +333,7 @@ impl Workspace {
         &self,
         view: &CodeView,
         messages: &[&InboxMessage],
+        notices: bool,
         key: i64,
         joined: bool,
         stack: usize,
@@ -370,7 +401,8 @@ impl Workspace {
                 names.push(name);
             }
         }
-        let tip = format!("From {}", names.join(", "));
+        let prefix = if notices { "About" } else { "From" };
+        let tip = format!("{prefix} {}", names.join(", "));
         h_flex()
             .id(("inbox-stack", key as u64))
             .flex_none()
@@ -389,8 +421,7 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The agent that wrote `message`: the one it recorded, else the one its sender's session runs now. None for an
-    /// older message whose sender is no longer listed.
+    /// The recorded agent for the session in `message.from`, or the agent that session runs now.
     fn sender_agent(&self, message: &InboxMessage) -> Option<SessionAgent> {
         let Sender::Session { thread_id, .. } = &message.from;
         message
@@ -430,6 +461,7 @@ fn sender_mark(
     agent: Option<SessionAgent>,
     relation: Option<&'static str>,
     logos: bool,
+    notice: bool,
     palette: Palette,
 ) -> AnyElement {
     let name = agent.map_or("Agent", |agent| crate::agents::ui(agent).short_name());
@@ -440,8 +472,10 @@ fn sender_mark(
     if !logos {
         return div()
             .id(("inbox-agent", id as u64))
+            .debug_selector(|| format!("inbox-agent-name-{id}"))
             .flex_none()
-            .child(tag(name, palette))
+            .when(notice, |mark| mark.flex_initial().min_w_0())
+            .child(tag(name, palette).when(notice, |name| name.truncate()))
             .into_any_element();
     }
     div()
@@ -482,6 +516,7 @@ fn inbox_state(message: &InboxMessage, words: &str, hovered: bool, shared: &Shar
     let shown = !inbox_rows::words_on_hover(message.state) || hovered;
     let state = h_flex()
         .id(("inbox-state", id))
+        .debug_selector(|| format!("inbox-state-{id}"))
         .flex_none()
         .gap(px(6.))
         .text_size(px(13.))

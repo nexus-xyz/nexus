@@ -30,6 +30,7 @@ struct Data {
     marker_checks_until_revoke: usize,
     stops: Vec<(u64, u64)>,
     events: HashMap<u64, UnboundedSender<Event>>,
+    core: Option<nexus_protocol_client::Client>,
 }
 #[derive(Clone)]
 pub(in crate::workspace) struct Probe {
@@ -61,6 +62,10 @@ impl Probe {
     }
     pub fn revoke_next_dispatch(&self) {
         self.data.lock().expect("fixture data").revoke_on_ask = true;
+    }
+    /// Its Gateway has the core protocol.
+    pub fn connect(&self, client: nexus_protocol_client::Client) {
+        self.data.lock().expect("fixture data").core = Some(client);
     }
     pub fn reads(&self) -> Vec<(String, u64)> {
         self.data.lock().expect("fixture data").reads.clone()
@@ -124,6 +129,9 @@ impl Backend for Probe {
     }
     fn site_url(&self) -> String {
         "https://ui.example.test".into()
+    }
+    fn core(&self) -> Option<nexus_protocol_client::Client> {
+        self.data.lock().expect("fixture data").core.clone()
     }
     fn request(&self, _verb: Verb, _path: String, _body: Option<Value>) -> Request {
         Box::pin(async { Ok(json!({})) })

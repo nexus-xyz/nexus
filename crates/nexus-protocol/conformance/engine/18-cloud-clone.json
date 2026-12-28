@@ -1,0 +1,23 @@
+{
+  "name": "cloud-clone",
+  "about": "The person clones a project of their organization. The clone names each repository, and ends as a project that is linked to the organization's project. The same project again gets the folder it has. A project they are not in starts nothing.",
+  "covers": ["projects", "errors"],
+  "needs": ["ownComputer"],
+  "steps": [
+    {"send": {"hello": {"protocol": 2, "token": "$var:token", "client": {"name": "conformance", "version": "1"}}}},
+    {"expect": {"hello": {"protocol": 2}}},
+    {"send": {"id": 1, "call": "cloneCloudProject", "args": {"cloud": "prj_elsewhere", "idempotencyKey": "k-1"}}},
+    {"expect": {"id": 1, "error": {"type": "invalid_request_error", "code": "invalid_request", "param": "cloud"}}},
+    {"send": {"id": 2, "call": "cloneCloudProject", "args": {"cloud": "prj_website"}}},
+    {"expect": {"id": 2, "error": {"type": "invalid_request_error", "code": "idempotency_key_required", "param": "idempotencyKey"}}},
+    {"send": {"id": 3, "call": "cloneCloudProject", "args": {"cloud": "prj_website", "idempotencyKey": "k-2"}}},
+    {"expect": {"id": 3, "ok": {"clone": {"id": "$save:clone", "source": "Website", "cloud": "prj_website", "state": "running", "repositories": [{"source": "acme/site", "state": "waiting"}, {"source": "acme/api", "state": "waiting"}]}}}},
+    {"send": {"id": 4, "call": "watchProjects", "args": {}}},
+    {"expect": {"id": 4, "ok": {"sub": "$save:sub"}}},
+    {"expect": {"event": "projectsChanged", "sub": "$var:sub", "payload": {"reset": true, "projects": [{"id": "$save:project", "name": "Website", "cloud": "prj_website"}], "clones": [{"id": "$var:clone", "state": "done", "repositories": [{"source": "acme/site", "state": "done"}, {"source": "acme/api", "state": "done"}]}]}}},
+    {"send": {"id": 5, "call": "cloneCloudProject", "args": {"cloud": "prj_website", "idempotencyKey": "k-3"}}},
+    {"expect": {"id": 5, "ok": {"clone": {"state": "running"}}}},
+    {"expect": {"event": "projectsChanged", "sub": "$var:sub", "payload": {"clones": [{"state": "running"}]}}},
+    {"expect": {"event": "projectsChanged", "sub": "$var:sub", "payload": {"projects": [], "clones": [{"state": "done", "project": "$var:project"}]}}}
+  ]
+}

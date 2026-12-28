@@ -182,7 +182,7 @@ pub fn prompt(recording: &Recording) -> String {
 
 /// The desktop app's binary that draws frames from a recording's video (`--frames`): Nexus's (the GPUI app), else the
 /// older Tauri app's.
-fn desktop_binary(ctx: &Context) -> Option<PathBuf> {
+pub(crate) fn desktop_binary(ctx: &Context) -> Option<PathBuf> {
     desktop_binary_in(std::env::consts::OS, Path::new("/"), &ctx.env_fn())
 }
 

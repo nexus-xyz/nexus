@@ -124,6 +124,9 @@ mod tests {
     fn the_tree_tip_promises_undo_only_where_it_exists() {
         let tip = super::super::archive::ARCHIVE_TREE_TIP;
         assert!(!tip.contains("Undo brings them all back"), "{tip}");
-        assert!(tip.contains("Cloud sessions are deleted with their machines"), "{tip}");
+        assert!(
+            tip.contains("Cloud sessions lose their machine and their conversation"),
+            "{tip}"
+        );
     }
 }

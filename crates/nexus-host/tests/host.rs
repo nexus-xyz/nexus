@@ -256,7 +256,7 @@ async fn refuses_a_wrong_token_another_protocol_and_browsers() {
     let wrong = connect(stream, "not-the-token").await.err();
     assert_eq!(wrong.as_deref(), Some("Wrong token."));
 
-    // Another protocol: refused, but told which host this is.
+    // An older protocol: refused, but told which host this is.
     let stream = UnixStream::connect(&host.socket)
         .await
         .unwrap_or_else(|e| panic!("{e}"));
@@ -264,7 +264,7 @@ async fn refuses_a_wrong_token_another_protocol_and_browsers() {
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     use futures::SinkExt as _;
-    let hello = json!({ "hello": { "token": TOKEN, "protocol": PROTOCOL + 1 } });
+    let hello = json!({ "hello": { "token": TOKEN, "protocol": PROTOCOL - 1 } });
     let _ = ws
         .send(tokio_tungstenite::tungstenite::Message::text(hello.to_string()))
         .await;
@@ -308,6 +308,57 @@ async fn refuses_a_wrong_token_another_protocol_and_browsers() {
     let answer = nexus_host::client::next_json(&mut ws).await.unwrap_or_default();
     assert!(answer.get("error").is_some(), "{answer}");
 
+    let _ = host.stop.send(true);
+    let _ = std::fs::remove_dir_all(&host.root);
+}
+
+/// A client that asks for `raw-deltas` gets the text before the "Show replies" filter and no filtered text. Every other
+/// client gets the filtered text only. Both hear that a draft was taken back.
+#[tokio::test]
+async fn sends_raw_text_only_to_the_client_that_asks() {
+    use futures::SinkExt as _;
+    use nexus_workbench::Emit;
+    use nexus_workbench::event::Delta;
+    let host = start("raw");
+    let mut clients = Vec::new();
+    for features in [json!(["raw-deltas"]), json!([])] {
+        assert_eq!(host.hub.wants_raw_deltas(), !clients.is_empty());
+        let stream = UnixStream::connect(&host.socket)
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
+        let (mut ws, _) = tokio_tungstenite::client_async("ws://localhost/", stream)
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
+        let hello = json!({ "hello": { "token": TOKEN, "protocol": PROTOCOL, "clientFeatures": features } });
+        let _ = ws
+            .send(tokio_tungstenite::tungstenite::Message::text(hello.to_string()))
+            .await;
+        let answer = nexus_host::client::next_json(&mut ws).await.unwrap_or_default();
+        assert!(answer.get("hello").is_some(), "{answer}");
+        clients.push(ws);
+    }
+    let delta = |text: &str| Delta {
+        thread_id: "t".into(),
+        id: "m".into(),
+        text: text.into(),
+        parent: None,
+        offset: None,
+    };
+    host.hub.publish_raw_delta(delta("raw"));
+    host.hub.publish(&Emit::Delta(delta("filtered")));
+    host.hub.publish(&Emit::Delta(Delta::withdraw("t", "m", None)));
+    for (ws, text) in clients.iter_mut().zip(["raw", "filtered"]) {
+        for text in [text, ""] {
+            let push = tokio::time::timeout(Duration::from_secs(10), nexus_host::client::next_json(ws))
+                .await
+                .unwrap_or_else(|e| panic!("{e}"))
+                .unwrap_or_default();
+            assert_eq!(
+                (&push["event"], &push["payload"]["text"]),
+                (&json!("wb:delta"), &json!(text))
+            );
+        }
+    }
     let _ = host.stop.send(true);
     let _ = std::fs::remove_dir_all(&host.root);
 }
@@ -827,11 +878,11 @@ async fn host_status_reports_idle_time() {
     )
     .await;
     until(&mut connection, &mut log, |l| l.turn_ends() == 1).await;
-    // The session's status settles just after its turn end is stored.
+    // The session's status settles just after its turn end is stored, and its lease just after that.
     let mut idle = Value::Null;
     for _ in 0..50 {
         let status = call(&mut connection, "host_status", Value::Null, &mut log).await;
-        if status["runningTurns"] == 0 {
+        if status["runningTurns"] == 0 && status["activeWork"] == false {
             idle = status;
             break;
         }
@@ -915,6 +966,118 @@ async fn take_one(listener: tokio::net::TcpListener) -> (String, String, Value) 
         header("authorization"),
         body,
     )
+}
+
+/// A wake runs the repository's `.agents/resume`, but not on a machine whose session runs on a stored plan login: there
+/// the status line says why.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_machine_on_a_plan_login_runs_no_resume_hook() {
+    use nexus_host::cloud::{NO_RESUME, Sources, begin_setup};
+    use nexus_host::gateway::HeadlessHost;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    for on_login in [false, true] {
+        let running = start(if on_login { "resume-login" } else { "resume-none" });
+        let folder = running.root.join("web");
+        let write = |path: &std::path::Path, text: &str, mode: u32| {
+            std::fs::create_dir_all(path.parent().expect("a folder")).expect("folder");
+            std::fs::write(path, text).expect("written");
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("mode");
+        };
+        write(&folder.join(".agents/resume"), "#!/bin/sh\ntouch ran\n", 0o755);
+        write(&running.root.join("agent.env"), "GH_TOKEN=fake-github\n", 0o600);
+        write(
+            &running.root.join("setup.json"),
+            &json!({ "repo": "acme/web", "state": "ready", "path": folder, "projectId": "p1" }).to_string(),
+            0o600,
+        );
+        write(
+            &running.root.join("cloud.json"),
+            &json!({
+                "machineId": "m_1", "gatewayUrl": "http://127.0.0.1:1",
+                "setup": { "repo": "acme/web", "grant": "sealed" }, "planLogin": on_login,
+            })
+            .to_string(),
+            0o600,
+        );
+        let machine = std::sync::Arc::new(HeadlessHost::new(
+            None,
+            running.root.clone(),
+            running.hub.clone(),
+            Shell::sh(),
+            true,
+            nexus_workbench::provider::LocalProvidersOptIn::Disabled,
+        ));
+        let sources = Sources {
+            cloud: running.root.join("cloud.json"),
+            credentials: running.root.join("credentials"),
+            memory_events: running.root.join("memory.events"),
+            vmstat: running.root.join("vmstat"),
+        };
+        begin_setup(
+            running.server.clone(),
+            machine,
+            sources,
+            running.root.join("setup.json"),
+        )
+        .await;
+        // The hook starts in the background.
+        for _ in 0..100 {
+            if folder.join("ran").exists() || running.api.cloud_setup().resume.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(folder.join("ran").exists(), !on_login);
+        assert_eq!(
+            running.api.cloud_setup().resume.as_deref(),
+            on_login.then_some(NO_RESUME)
+        );
+
+        let _ = running.stop.send(true);
+        running.api.workbench().shutdown().await;
+        let _ = std::fs::remove_dir_all(&running.root);
+    }
+}
+
+/// A host that starts again on a machine with a saved setup tells it from its first answer on. Gateway would take "idle"
+/// for a machine that sets nothing up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_host_that_starts_again_knows_its_setup_from_the_first_answer() {
+    let root = root("setup-first");
+    let paths = Paths::at(root.join("h"));
+    std::fs::create_dir_all(&paths.dir).expect("folder");
+    let cloud = json!({ "machineId": "m_1", "gatewayUrl": "http://127.0.0.1:1",
+        "setup": { "repo": "acme/web", "grant": "sealed" } });
+    std::fs::write(paths.cloud(), cloud.to_string()).expect("cloud.json");
+    let saved = json!({ "repo": "acme/web", "state": "failed", "reason": "The script ended with 1." });
+    std::fs::write(paths.setup(), saved.to_string()).expect("setup.json");
+    let (stop, stopped) = watch::channel(false);
+    let (ready, listening) = tokio::sync::oneshot::channel();
+    let (asked, answered) = std::sync::mpsc::channel::<()>();
+    let serving = nexus_task::spawn(nexus_host::serve(
+        paths.clone(),
+        root.join("home"),
+        Listen::Socket,
+        stopped,
+        Shell::sh(),
+        move |_: &Listening| {
+            let _ = ready.send(());
+            // The host goes no further until the first answer is there.
+            let _ = answered.recv_timeout(Duration::from_secs(20));
+        },
+    ));
+    listening.await.expect("the host listens");
+    let token = std::fs::read_to_string(paths.token()).expect("token");
+    let stream = UnixStream::connect(paths.socket()).await.expect("socket");
+    let mut app = connect(stream, token.trim()).await.unwrap_or_else(|e| panic!("{e}"));
+    let (setup, _) = app.call("wb_cloud_setup", json!({})).await;
+    drop(asked);
+    assert_eq!(setup.unwrap_or_else(|e| panic!("{e}"))["state"], "failed");
+    drop(app);
+    let _ = stop.send(true);
+    let _ = tokio::time::timeout(Duration::from_secs(20), serving).await;
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// On a cloud machine (Gateway wrote `cloud.json` and the host's key), the heartbeat posts the sessions' activity

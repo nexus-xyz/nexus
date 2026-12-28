@@ -184,6 +184,8 @@ fn an_open_folder_whose_link_leaves_its_closed_folder_is_dropped() {
     assert_eq!(safe.read_only, [home.join(".nexus/lib")]);
 }
 
+// Seatbelt is the Mac's, and the profile joins Unix paths.
+#[cfg(unix)]
 #[test]
 fn the_seatbelt_profile_denies_then_allows_again() {
     let plan = Plan {
@@ -193,18 +195,27 @@ fn the_seatbelt_profile_denies_then_allows_again() {
         files: vec![PathBuf::from("/run/bus")],
         ..Plan::default()
     };
-    let profile = seatbelt_profile(&plan);
+    let held = BTreeSet::from([PathBuf::from("/Users/a")]);
+    let profile = seatbelt_profile(&plan, &held);
     assert!(profile.starts_with("(version 1)\n(allow default)\n"));
-    let deny = profile.find("(deny file-read* file-write*").expect("a deny rule");
-    let allow = profile.find("(allow file-read* file-write*").expect("an allow rule");
+    let deny = profile
+        .find("(deny file-read* file-write* file-link file-clone\n")
+        .expect("a deny rule");
+    let allow = profile
+        .find("(allow file-read* file-write* file-link file-clone\n")
+        .expect("an allow rule");
     assert!(deny < allow, "the open folders come last, so they win");
     assert!(profile.contains("(subpath \"/Users/a/.nexus\")"));
-    assert!(profile.contains("(deny network-outbound\n  (remote unix-socket (path-literal \"/run/bus\")))"));
+    assert!(profile.contains("(deny network-outbound\n  (remote unix-socket (path-literal \"/run/bus\"))"));
+    assert!(profile.contains("(remote unix-socket (subpath \"/Users/a/.nexus/run\"))"));
     assert!(profile.contains("(subpath \"/Users/a/we\\\"ird\\\\dir\")"), "{profile}");
     assert!(profile.contains("(literal \"/run/bus\")"));
     assert!(profile.contains("(subpath \"/Users/a/.nexus/pages\")"));
-    let read_only = "(allow file-read*\n  (subpath \"/Users/a/.nexus/bin\"))";
+    let read_only = "(allow file-read* file-clone\n  (subpath \"/Users/a/.nexus/bin\"))";
     assert!(profile.find(read_only).is_some_and(|at| deny < at));
+    assert!(profile.contains("(deny file-write-unlink\n  (literal \"/Users/a\"))"));
+    let clones = "(deny file-clone\n  (literal \"/Users\")\n  (literal \"/Users/a\")\n  (literal \"/run\"))\n";
+    assert!(profile.ends_with(clones), "{profile}");
     // Balanced parentheses outside strings: sandbox-exec refuses a profile that is not.
     let mut depth = 0i32;
     let mut in_string = false;
@@ -221,7 +232,36 @@ fn the_seatbelt_profile_denies_then_allows_again() {
         assert!(depth >= 0);
     }
     assert_eq!(depth, 0);
-    assert_eq!(seatbelt_profile(&Plan::default()), "(version 1)\n(allow default)\n");
+    assert_eq!(
+        seatbelt_profile(&Plan::default(), &BTreeSet::new()),
+        "(version 1)\n(allow default)\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn the_folders_and_the_links_to_a_closed_path_are_held() {
+    use std::os::unix::fs::symlink;
+
+    let temp = tempfile::tempdir().expect("a folder");
+    let root = temp.path().canonicalize().expect("its real path");
+    std::fs::create_dir_all(root.join("real/config")).expect("folders");
+    symlink("real", root.join("second")).expect("a link");
+    symlink(root.join("second/config"), root.join("first")).expect("a link to a link");
+    let plan = Plan {
+        files: vec![root.join("first/token")],
+        ..Plan::default()
+    };
+    let held = held_places(&plan);
+    for place in ["", "first", "second", "real", "real/config", "real/config/token"] {
+        let place = if place.is_empty() {
+            root.clone()
+        } else {
+            root.join(place)
+        };
+        assert!(held.contains(&place), "{} is not in {held:?}", place.display());
+    }
+    assert!(held.iter().all(|place| place.parent().is_some()), "{held:?}");
 }
 
 #[test]
@@ -282,6 +322,23 @@ fn icacls_replaces_an_older_modify_grant_for_read_only_folders() {
         icacls_args(dir, WindowsAccess::ReadExecute),
         ["dir", "/grant:r", "*S-1-5-12:(OI)(CI)(RX)"]
     );
+}
+
+#[test]
+fn a_closed_file_gets_an_entry_of_its_own() {
+    use WindowsAccess::*;
+    assert_eq!(
+        icacls_args(Path::new("token"), ClosedFile),
+        ["token", "/deny", "*S-1-5-12:(F)"]
+    );
+    // Windows writes the same rights as a number or as names.
+    for held in ["0xc0042", "DCDTWDWO"] {
+        let folder = format!("D:AI(D;;{held};;;RC)(A;;FA;;;OW)(A;OICIID;FA;;;BA)");
+        assert!(icacls_has_entry(&folder, HeldFolder) && icacls_has_entry(&folder, OwnerHere));
+        assert!(!icacls_has_entry(&folder, Closed) && !icacls_has_entry(&folder, Owner));
+    }
+    // An entry that a file has from its folder is not its own.
+    assert!(!icacls_has_entry("D:AI(D;ID;FA;;;RC)", ClosedFile));
 }
 
 #[test]

@@ -18,6 +18,11 @@ pub const MAX_TEXT: u64 = 1024 * 1024;
 /// What a save over the connection refuses: text over [`MAX_TEXT`], which no read gives whole.
 pub const WRITE_TOO_LARGE: &str = "This file is over the 1 MB editing limit. Open it on its machine to save it.";
 
+/// What a save refuses: a file outside the session's folder.
+pub const NOT_IN_PROJECT: &str = "Only files in the project can be saved here.";
+/// What a save refuses: the file no longer holds the text that was opened.
+pub const CHANGED_ON_DISK: &str = "This file changed on disk since it opened. Read it again, then make your edit.";
+
 /// Whether a preview shows: `ready`, or why not. The wire names are the Nexus app's (`FilePreview["status"]`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -112,17 +117,23 @@ pub fn read(root: &Path, path: &str) -> Result<Preview, String> {
     read_at(root, path, None, false)
 }
 
+/// As [`read`], with an image's or PDF's bytes handed back as they are instead of as base64 in `data`: for a view on
+/// the same computer, which would only decode them again (a 22 MB PDF is 30 MB of base64).
+pub fn read_bytes(root: &Path, path: &str) -> Result<(Preview, Option<Vec<u8>>), String> {
+    read_raw(root, path, None, false)
+}
+
 /// Save `text` over the project's file at `path`, only while it still holds `expected` (the text read): a change on
 /// disk since then fails, never overwritten. The text goes to a file beside it, renamed over it, so a failed write
 /// leaves the old file whole. A symlink keeps pointing at its file, which takes the text.
 pub fn write(root: &Path, path: &str, expected: &str, text: &str) -> Result<(), String> {
     let full = resolve(root, path)?;
     if root.canonicalize().map_or(true, |root| !full.starts_with(root)) {
-        return Err("Only files in the project can be saved here.".into());
+        return Err(NOT_IN_PROJECT.into());
     }
     // The check and the rename are not atomic: a write in that gap is lost. A lock would need the agent to take it too.
     if std::fs::read(&full).map_err(read_error)? != expected.as_bytes() {
-        return Err("This file changed on disk since it opened. Read it again, then make your edit.".into());
+        return Err(CHANGED_ON_DISK.into());
     }
     let name = full.file_name().unwrap_or_default().to_string_lossy();
     let next = full.with_file_name(format!(".{name}.nexus-save-{}", std::process::id()));
@@ -237,7 +248,8 @@ where
     })
 }
 
-const NOT_OPENED: &str = "Open this file from your file manager. Nexus only launches document and image formats.";
+/// What a copy or "Open in default app" refuses: a file that another app could run.
+pub const NOT_OPENED: &str = "Open this file from your file manager. Nexus only launches document and image formats.";
 
 /// The file "Open in default app" opens: a document or image format only ([`can_open`]), never an executable.
 pub fn openable(root: &Path, path: &str) -> Result<PathBuf, String> {
@@ -249,6 +261,15 @@ pub fn openable(root: &Path, path: &str) -> Result<PathBuf, String> {
 }
 
 fn read_at(root: &Path, path: &str, offset: Option<u64>, copy: bool) -> Result<Preview, String> {
+    let (mut preview, bytes) = read_raw(root, path, offset, copy)?;
+    if let Some(bytes) = bytes {
+        preview.data = Some(STANDARD.encode(bytes));
+    }
+    Ok(preview)
+}
+
+/// As [`read_at`], with an image's, PDF's or Office file's bytes beside the preview rather than in its `data`.
+fn read_raw(root: &Path, path: &str, offset: Option<u64>, copy: bool) -> Result<(Preview, Option<Vec<u8>>), String> {
     let full = resolve(root, path)?;
     if copy && !can_open(&full) {
         return Err(NOT_OPENED.into());
@@ -293,7 +314,7 @@ fn read_at(root: &Path, path: &str, offset: Option<u64>, copy: bool) -> Result<P
     };
     if binary_media && metadata.len() > limit {
         preview.status = Status::TooLarge;
-        return Ok(preview);
+        return Ok((preview, None));
     }
     if let (true, Some(offset)) = (binary_media, offset) {
         use std::io::{Seek as _, SeekFrom};
@@ -306,8 +327,7 @@ fn read_at(root: &Path, path: &str, offset: Option<u64>, copy: bool) -> Result<P
             .read_to_end(&mut bytes)
             .map_err(read_error)?;
         preview.offset = Some(offset);
-        preview.data = Some(STANDARD.encode(bytes));
-        return Ok(preview);
+        return Ok((preview, Some(bytes)));
     }
     let mut bytes = Vec::new();
     file.take(limit + 1).read_to_end(&mut bytes).map_err(read_error)?;
@@ -315,9 +335,9 @@ fn read_at(root: &Path, path: &str, offset: Option<u64>, copy: bool) -> Result<P
     if binary_media {
         if preview.truncated {
             preview.status = Status::TooLarge;
-        } else {
-            preview.data = Some(STANDARD.encode(bytes));
+            return Ok((preview, None));
         }
+        return Ok((preview, Some(bytes)));
     } else if bytes.contains(&0)
         || std::str::from_utf8(&bytes).is_err_and(|error| !preview.truncated || error.error_len().is_some())
     {
@@ -326,28 +346,35 @@ fn read_at(root: &Path, path: &str, offset: Option<u64>, copy: bool) -> Result<P
         bytes.truncate(limit as usize);
         preview.text = Some(String::from_utf8_lossy(&bytes).into_owned());
     }
-    Ok(preview)
+    Ok((preview, None))
 }
 
 fn media_type(path: &Path) -> &'static str {
-    match path
-        .extension()
-        .and_then(|s| s.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase()
-        .as_str()
-    {
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "gif" => "image/gif",
-        "webp" => "image/webp",
-        "avif" => "image/avif",
-        "svg" => "image/svg+xml",
-        "pdf" => "application/pdf",
-        "html" | "htm" => "text/html",
-        "md" | "markdown" => "text/markdown",
-        _ => "text/plain",
-    }
+    named_media_type(path).unwrap_or("text/plain")
+}
+
+/// What an image or a document is by its name.
+pub(crate) fn named_media_type(path: &Path) -> Option<&'static str> {
+    Some(
+        match path
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "png" => "image/png",
+            "jpg" | "jpeg" => "image/jpeg",
+            "gif" => "image/gif",
+            "webp" => "image/webp",
+            "avif" => "image/avif",
+            "svg" => "image/svg+xml",
+            "pdf" => "application/pdf",
+            "html" | "htm" => "text/html",
+            "md" | "markdown" => "text/markdown",
+            _ => return None,
+        },
+    )
 }
 
 /// Document associations only. Selecting an output must not turn an executable into a launch button.
@@ -599,6 +626,23 @@ mod tests {
                 .as_deref(),
             Some("日本語")
         );
+    }
+
+    #[test]
+    fn a_read_on_this_computer_hands_media_bytes_over_as_they_are_and_text_as_before() {
+        let f = Fixture::new();
+        let pdf = b"%PDF-1.7\n\0\xff binary".to_vec();
+        std::fs::write(f.root().join("paper.pdf"), &pdf).expect("write the PDF fixture");
+        let (preview, bytes) = read_bytes(&f.root(), "paper.pdf").expect("read the PDF fixture");
+        assert_eq!(bytes.as_deref(), Some(&pdf[..]));
+        assert_eq!(preview.data, None, "no base64 copy beside the bytes");
+        assert_eq!((preview.status, preview.size), (Status::Ready, pdf.len() as u64));
+        let encoded = read(&f.root(), "paper.pdf").expect("read the PDF fixture as before");
+        assert_eq!(encoded.bytes().as_deref(), Some(&pdf[..]), "the same bytes either way");
+        assert_eq!(Preview { data: None, ..encoded }, preview);
+        std::fs::write(f.root().join("notes.txt"), "plain").expect("write the text fixture");
+        let (text, none) = read_bytes(&f.root(), "notes.txt").expect("read the text fixture");
+        assert_eq!((text.text.as_deref(), none), (Some("plain"), None));
     }
 
     #[test]

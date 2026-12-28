@@ -1,0 +1,39 @@
+# First launch and invite-only, on iPhone and Android. Signed out, the app opens on sign-in. Every sign-in button stays
+# off until the person ticks the terms (App Review 1.2). The screen says Nexus is by invitation, and has no field for an
+# invitation code: the sign-in sheet asks for one.
+appId: ${APP_ID}
+---
+# action: app.launch-signed-out
+- runFlow: common/launch-fresh.yaml
+- extendedWaitUntil:
+    visible: "Sign in to Nexus"
+    timeout: 300000
+
+# action: auth.invite-only
+- assertVisible: "Nexus is by invitation.*"
+- assertNotVisible: "(Enter (an |your )?)?[Ii]nvitation code"
+
+# action: auth.terms-gate
+- assertVisible:
+    text: "Continue with Google"
+    enabled: false
+- assertVisible:
+    text: "Sign in with email"
+    enabled: false
+- assertVisible:
+    text: "Continue with Apple"
+    enabled: false
+- tapOn: "Continue with Apple"
+- tapOn: "Continue with Google"
+- tapOn: "Sign in with email"
+- assertNotVisible: "Opening sign-in…"
+- assertVisible: "Sign in to Nexus"
+
+# action: auth.agree-to-terms
+- tapOn: "I agree to the Customer Terms.*"
+- assertVisible:
+    text: "Continue with Google"
+    enabled: true
+- assertVisible:
+    text: "Sign in with email"
+    enabled: true

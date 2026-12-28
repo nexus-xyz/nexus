@@ -4,11 +4,11 @@
 //! - [`Side::Org`], Settings › Integrations, for owners and admins: who in the organization can use each connector,
 //!   the organization's own account, and what agents may change. It applies to everyone.
 //!
-//! Each group is one settings card, as on This computer. A row is the connector's mark, its name and line, and one
-//! status in a few words. Opening it shows the action first (Connect, or who can use it), then what agents can do as
-//! two counts, Read and Change, with the list one click away. A filter over the cards finds a connector by name.
+//! Each group is a grid of tiles: the connector's mark, its name, and its line or one status in a few words. A tile
+//! opens a drawer that shows the action first (Connect, or who can use it), then what agents can do as
+//! two counts, Read and Change, with the list one click away. A filter over the tiles finds a connector by name.
 //!
-//! The per-module write grants and chat's per-connector operations stay in the browser: a row links there.
+//! The per-module write grants and chat's per-connector operations stay in the browser: the drawer links there.
 
 use std::collections::HashMap;
 
@@ -42,7 +42,7 @@ pub(super) const MINE_ADDRESS: &str = "/settings/integrations#connectors";
 pub(super) const ORG_ADDRESS: &str = "/settings/connector-rules";
 
 pub(super) fn build_locked(window: &mut Window, cx: &mut App) -> AnyView {
-    let input = cx.new(|cx| InputState::new(window, cx).placeholder("Filter connectors"));
+    let input = cx.new(|cx| InputState::new(window, cx).placeholder("Search by name or task"));
     ui::locked_page(cx, move |palette| {
         view::locked_toolbar(&input, palette).into_any_element()
     })
@@ -50,28 +50,39 @@ pub(super) fn build_locked(window: &mut Window, cx: &mut App) -> AnyView {
 
 pub fn build(ctx: Ctx, side: Side, window: &mut Window, cx: &mut App) -> Option<AnyView> {
     let view = cx.new(|cx| {
-        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter connectors"));
-        let filter_changes = cx.subscribe(&filter, |_, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                cx.notify();
-            }
-        });
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Search by name or task"));
+        let filter_changes = cx.subscribe_in(
+            &filter,
+            window,
+            |page: &mut ConnectorsPage, _, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => cx.notify(),
+                InputEvent::PressEnter { .. } => page.open_result(window, cx),
+                _ => {}
+            },
+        );
         let mut page = ConnectorsPage {
             ctx,
             side,
+            gallery: gallery::Gallery::default(),
+            columns: 1,
+            drawer: drawer::Drawer::new(cx),
             abilities: HashMap::new(),
             abilities_open: None,
             me: Load::Loading,
             catalog: Load::Loading,
             connections: Load::Loading,
             availability: None,
+            access_review: None,
             chat: None,
+            chat_editor: Default::default(),
             open: None,
             inputs: HashMap::new(),
             busy: None,
             confirm: None,
             notice: None,
             refresh_errors: HashMap::new(),
+            revision: 0,
+            accounts_revision: 0,
             filter,
             _filter_changes: filter_changes,
             unfolded: Vec::new(),
@@ -120,22 +131,33 @@ pub fn row_anchor(connector: &str) -> Option<&'static str> {
     }
 }
 
+mod access_review;
 /// Discover (`assistant_views/discover.rs`) reads its `short_line` too.
 pub(super) mod cards;
+mod chat_review;
+mod drawer;
+mod gallery;
 mod mine_view;
 mod model;
+mod org_gallery;
 mod org_view;
+mod policy;
+mod return_check;
 mod shelves;
 mod state;
 #[cfg(test)]
 mod tests;
+mod tiles;
 mod view;
+mod write_groups;
+mod write_labels;
 
 #[cfg(test)]
 #[path = "connectors_policy_tests.rs"]
 mod policy_tests;
 
 use cards::*;
+pub use drawer::connector_details_key;
 // `list` is also a gpui_kit name: say which one the page means.
 #[allow(unused_imports)]
 use model::list;
