@@ -476,6 +476,24 @@ export default {
   company: at('general', 'Keep member profiles private'),
   'company-address': { path: '/settings?section=general', run: async (page) => { await page.getByRole('textbox', { name: 'Page address' }).fill('acme-labs'); await page.getByRole('button', { name: 'Change', exact: true }).click(); await page.getByRole('dialog').waitFor() } },
   'company-address-phone': { path: '/settings?section=general', size: [390, 844], run: async (page) => { await page.getByRole('textbox', { name: 'Page address' }).fill('acme-labs'); await page.getByRole('button', { name: 'Change', exact: true }).click(); await page.getByRole('dialog').waitFor() } },
+  'public-menu': {
+    path: '/settings?section=general',
+    run: async (page) => {
+      await page.getByRole('switch', { name: 'Public page' }).click()
+      await page.getByRole('button', { name: /, Acme$/ }).click()
+      await page.getByRole('menuitem', { name: 'View public page' }).waitFor()
+    },
+  },
+  'public-menu-phone': {
+    path: '/settings?section=general',
+    size: [390, 844],
+    run: async (page) => {
+      await page.getByRole('switch', { name: 'Public page' }).click()
+      await page.getByRole('button', { name: /sidebar/i }).first().click()
+      await page.getByRole('button', { name: /^Switch organization/ }).click()
+      await page.getByRole('menuitem', { name: 'View public page' }).waitFor()
+    },
+  },
   synced: { path: '/settings?section=general', run: async (page) => page.getByText('Teammates watch sessions').scrollIntoViewIfNeeded() },
   'synced-phone': { path: '/settings?section=general', size: [390, 844], run: async (page) => page.getByText('Teammates watch sessions').scrollIntoViewIfNeeded() },
   general: at('general', 'Session retention'),

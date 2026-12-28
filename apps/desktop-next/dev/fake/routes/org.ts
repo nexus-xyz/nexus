@@ -76,7 +76,10 @@ const systems = () => [
 
 export default {
   'GET /v1/orgs/page': ({ world }) => part(world, 'company', company),
-  'PATCH /v1/orgs/page': ({ world, body }) => Object.assign(part(world, 'company', company), body),
+  'PATCH /v1/orgs/page': ({ world, body }) => {
+    const page = Object.assign(part(world, 'company', company), body)
+    return Object.assign(page, { shown: page.public })
+  },
   'GET /v1/orgs/settings': ({ world }) => part(world, 'orgSettings', settings),
   'PUT /v1/orgs/settings': ({ world, body }) => {
     const input = body as Record<string, unknown>
