@@ -38,6 +38,8 @@ export interface ComposerProps {
   blocked?: boolean
   /** Why it cannot be sent now, in words. */
   why?: string
+  /** What to do is said under the box: the reason is not written in it. It still names Send and is read out. */
+  quiet?: boolean
   /** Send was pressed while it is blocked. */
   onBlocked?(): void
   /** Nexus reads it: it has commands and mentions of its own, and takes no files. */
@@ -104,10 +106,12 @@ const Under = memo(({ draft, where, children, open, onOpenChange }: Pick<Compose
  * wraps: then the text takes the whole width with the buttons under it, until the box is empty again. (Going back as
  * soon as the text fits would jump: beside the buttons it wraps sooner than over them.)
  */
-export function Composer({ draft, session, placeholder, busy, blocked, why: given, onBlocked, nexus, cloud, note, tall = false, where, children, history, suggestion, onSend, onStop, onEmptyEnter }: ComposerProps) {
+export function Composer({ draft, session, placeholder, busy, blocked, why: given, quiet, onBlocked, nexus, cloud, note, tall = false, where, children, history, suggestion, onSend, onStop, onEmptyEnter }: ComposerProps) {
   const field = useRef<HTMLTextAreaElement>(null)
   const picker = useRef<HTMLInputElement>(null)
   const listId = useId()
+  /** The reason, read out after a press that sent nothing. */
+  const [heard, setHeard] = useState('')
   const [text, setText] = useState(() => readDraft(draft))
   const [word, setWord] = useState<Word>()
   const [active, setActive] = useState(0)
@@ -205,6 +209,14 @@ export function Composer({ draft, session, placeholder, busy, blocked, why: give
   }, [draft, add])
 
   async function send(now = !!busy) {
+    if (quiet && why && (blocked || stop)) {
+      // Emptied first, so that a second press is read out too.
+      setHeard('')
+      requestAnimationFrame(() => setHeard(why))
+      // And gone again: it is not on the page twice.
+      setTimeout(() => setHeard(''), 1500)
+      return onBlocked?.()
+    }
     if (stop) return
     if (blocked) return onBlocked?.()
     // Send is never ignored: what is pressed while the one before is on its way follows it.
@@ -310,7 +322,7 @@ export function Composer({ draft, session, placeholder, busy, blocked, why: give
     void addFiles(draft, [new File([words], 'pasted-text.txt', { type: 'text/plain' })])
   }
 
-  const status = why && !empty ? why : (note ?? (holding ? (files.length ? 'Your message is sent when the earlier files have finished uploading.' : 'Your message is sent after the one before it.') : undefined))
+  const status = why && !empty && !quiet ? why : (note ?? (holding ? (files.length ? 'Your message is sent when the earlier files have finished uploading.' : 'Your message is sent after the one before it.') : undefined))
   return (
     <div data-bottom-bar className="@container flex min-w-0 flex-col">
       <Shell>
@@ -336,6 +348,7 @@ export function Composer({ draft, session, placeholder, busy, blocked, why: give
             value={split.body}
             placeholder={invite ?? (offered ? `${offered}  ·  Tab` : placeholder)}
             aria-label={placeholder}
+            aria-description={quiet ? why : undefined}
             aria-autocomplete="list"
             aria-controls={word ? listId : undefined}
             aria-activedescendant={word && found.items.length ? `${listId}-${active}` : undefined}
@@ -361,6 +374,7 @@ export function Composer({ draft, session, placeholder, busy, blocked, why: give
             <End draft={draft} session={session} onStop={stops ? onStop : undefined} sends={!empty} why={why} busy={busy} blocked={blocked || !!stop} onSend={pressed} />
           </div>
         </div>
+        {quiet && <span role="status" className="sr-only">{why && heard}</span>}
         {status && (
           <div role="status" className="px-3.5 pb-2 text-xs text-muted-foreground">
             {status}
