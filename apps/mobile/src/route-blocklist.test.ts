@@ -1,3 +1,4 @@
+import { readdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -42,9 +43,14 @@ describe("routes a build leaves out", () => {
     expect(routeBlockList(APP, production).some((pattern) => pattern.test(fileURLToPath(new URL("./guest.ts", import.meta.url))))).toBe(false);
   });
 
-  it("leaves out the bot screens unless their flag is on", () => {
+  it("leaves out every bot screen unless their flag is on", () => {
     const off = { NODE_ENV: "production" };
-    for (const route of ["(app)/(drawer)/(chat)/bot/[id].tsx", "(app)/(main)/bots.tsx", "(app)/(main)/bot-overview/[id].tsx"]) {
+    // Every route file whose path names a bot: a new bot screen that BOT_ROUTES misses fails here.
+    const routes = readdirSync(APP, { recursive: true, encoding: "utf8" })
+      .map((file) => file.replaceAll("\\", "/"))
+      .filter((file) => file.endsWith(".tsx") && /(^|\/)bots?([-./]|$)/.test(file));
+    expect(routes).toContain("(app)/(main)/bot-history/[id].tsx");
+    for (const route of routes) {
       expect(blocked(route, off), route).toBe(true);
       expect(blocked(route, { ...off, EXPO_PUBLIC_NEXUS_BOTS: "on" }), route).toBe(false);
     }

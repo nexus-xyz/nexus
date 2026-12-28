@@ -131,6 +131,7 @@ export default function MainLayout() {
         {BOTS ? <Stack.Screen name="bots" options={{ title: "Bots" }} /> : null}
         {BOTS ? <Stack.Screen name="bot-overview/[id]" options={{ title: "" }} /> : null}
         {BOTS ? <Stack.Screen name="bot-memory/[id]" options={{ title: "Memory" }} /> : null}
+        {BOTS ? <Stack.Screen name="bot-history/[id]" options={{ title: "History" }} /> : null}
         <Stack.Screen name="team/[slug]" options={{ title: "" }} />
         <Stack.Screen name="analytics" options={{ title: "Analytics" }} />
         <Stack.Screen name="gateway" options={{ title: "Nexus Gateway" }} />
