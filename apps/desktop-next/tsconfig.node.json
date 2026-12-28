@@ -34,6 +34,7 @@
     "src/renderer/src/features/pdf/read/glyphs.ts",
     "src/renderer/src/features/pdf/read/key.ts",
     "src/renderer/src/features/pdf/read/labels.ts",
+    "src/renderer/src/features/pdf/read/labelsInfer.ts",
     "src/renderer/src/features/pdf/read/marks.ts",
     "src/renderer/src/features/pdf/read/outline.ts",
     "src/renderer/src/features/pdf/read/pageIndex.ts",
