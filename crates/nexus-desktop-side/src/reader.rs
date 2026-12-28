@@ -67,10 +67,29 @@ pub fn link_at(links: &[PageLink], x: f32, y: f32) -> Option<&PageLink> {
         .find(|link| x >= link.rect[0] && x <= link.rect[2] && y >= link.rect[1] && y <= link.rect[3])
 }
 
-/// Whether `next` starts a new line after `glyph`: it begins below the middle of `glyph`.
-pub(crate) fn new_line(glyph: &PageGlyph, next: &PageGlyph) -> bool {
-    next.rect[1] > glyph.rect[1] + height(glyph) * 0.5 || next.rect[3] < glyph.rect[1]
+/// PROVISIONAL. Use the middle of a mark when its ink is shorter than this fraction of an em.
+const SHORT_MARK: f32 = 0.5;
+
+fn short(glyph: &PageGlyph) -> bool {
+    glyph.rect[3] - glyph.rect[1] < SHORT_MARK * glyph.em.max(1.)
 }
+
+/// A new line starts below the previous glyph's middle or ends above its top.
+/// A short mark drawn on its own belongs to the line that contains its middle.
+pub(crate) fn new_line(glyph: &PageGlyph, next: &PageGlyph) -> bool {
+    let middle = |g: &PageGlyph| (g.rect[1] + g.rect[3]) * 0.5;
+    let within = |m: f32, g: &PageGlyph| m >= g.rect[1] && m <= g.rect[3];
+    match (short(glyph), short(next)) {
+        (false, false) => next.rect[1] > glyph.rect[1] + height(glyph) * 0.5 || next.rect[3] < glyph.rect[1],
+        (true, false) => !within(middle(glyph), next),
+        (false, true) => !within(middle(next), glyph),
+        (true, true) => (middle(next) - middle(glyph)).abs() > 0.5 * glyph.em.max(next.em).max(1.),
+    }
+}
+
+#[cfg(test)]
+#[path = "reader_marks_tests.rs"]
+mod marks_tests;
 
 /// A new line or a gap wider than a tenth of an em separates words.
 pub(crate) fn parted(glyph: &PageGlyph, next: &PageGlyph) -> bool {

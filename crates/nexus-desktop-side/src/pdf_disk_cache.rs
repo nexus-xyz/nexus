@@ -46,7 +46,7 @@ impl CacheKey {
         let time = modified.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
         sample.extend_from_slice(&time.as_nanos().to_le_bytes());
         let mut id = [0; 32];
-        for (seed, chunk) in id.chunks_exact_mut(8).enumerate() {
+        for (seed, chunk) in id.as_chunks_mut::<8>().0.iter_mut().enumerate() {
             chunk.copy_from_slice(&xxh64(&sample, seed as u64).to_le_bytes());
         }
         Self { id }
