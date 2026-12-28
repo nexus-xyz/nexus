@@ -48,9 +48,13 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: desktop-next-built-${{ matrix.system }}-${{ needs.engine.outputs.commit }}
+          # A pattern, because a system can be on the list and have no such file: its engine came from the cache, and
+          # only the made-up server was missing. Then there is nothing to sign.
+          pattern: desktop-next-built-${{ matrix.system }}-${{ needs.engine.outputs.commit }}
+          merge-multiple: true
           path: built
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        if: hashFiles('built/nexus-host*') != ''
         with:
           subject-path: built/nexus-host*
           predicate-type: https://nexus.inc/attestations/desktop-next-engine/v1
