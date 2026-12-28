@@ -159,10 +159,10 @@ export async function settings(tools: Parameters<typeof eachOf>[0]) {
     }),
     () => each('settings: what is the website’s opens a tab, and this one keeps its place', async (_site, context, page) => {
       await opened(page, 'acme')
-      await page.goto('/app/acme/settings/general')
+      await page.goto('/app/acme/settings/audit')
       const tab = context.waitForEvent('page')
-      await page.getByRole('button', { name: /Public page, synced sessions/ }).click()
-      is('the tab', path(await tab), '/app/acme/settings/general?view=website')
+      await page.getByRole('button', { name: /Coding agent sessions/ }).click()
+      is('the tab', path(await tab), '/app/acme/settings/audit?view=website')
       await page.goto('/app/acme/usage')
       const billing = context.waitForEvent('page')
       await page.getByRole('tab', { name: 'Billing' }).click()

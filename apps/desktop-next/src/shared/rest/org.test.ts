@@ -40,3 +40,12 @@ it('separates unavailable billing permissions from an empty list and changes one
   for (const allow of [true, false]) await org['org.manager']!({ user: 'ana', allow }, rest)
   expect(paths).toEqual(['/v1/billing/managers/ana', '/v1/billing/managers/ana'])
 })
+
+it('distinguishes a forced off switch from a member choice', async () => {
+  const company = (await import('./company')).default
+  const sent: unknown[] = []
+  const rest = { put: async (path: string, body: unknown) => sent.push([path, body]), delete: async (path: string) => sent.push([path]) } as unknown as Rest
+  for (const value of [false, null]) await company['company.lock']!({ setting: 'personalMemory', value }, rest)
+  const path = '/v1/orgs/settings/personal-locks/personalMemory'
+  expect(sent).toEqual([[path, { value: false }], [path]])
+})
