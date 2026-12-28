@@ -1671,6 +1671,17 @@ A `browser` request drives the tabs of its `session`:
 - An app on version 1 gets the browser calls first. With no app, the engine uses a hidden browser of its own.
 - A cloud session uses the browser of its machine, and sends no request.
 
+A `window` request runs an agent's app action in the window, on the engine's own computer:
+
+- `command` is the window command's name, such as `read`, `open_session`, `open_settings`, `side_pane`,
+  `read_settings` or `set_setting`. `args` are its other fields, such as `{"open": true}`.
+- `answer` is `{"ok": result}`, or `{"error": {code, message}}` with a code of the app actions, such as `bad_input`,
+  `policy_locked` or `unsupported` for a command or a setting that this app does not do. An `error` in plain words
+  is a failure.
+- A change answers what an undo needs: `changed`, and for `set_setting` the value it had, `was`.
+- An app on version 1 gets the commands first. Only the session's agent waits for one: a client's `runAppAction` gets
+  `ui_unavailable` from an app on version 2.
+
 ## Errors
 
 An error is the object that Gateway's REST API returns under `error`:

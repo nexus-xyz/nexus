@@ -332,6 +332,9 @@ pub enum OrchCode {
     /// An app action would change a setting that managed policy holds on this computer: the person cannot change it
     /// either.
     PolicyLocked,
+    /// The window that took an app action does not do that command or setting yet, such as the Electron app's: the
+    /// message names it. Another Nexus window may.
+    Unsupported,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1786,6 +1789,7 @@ mod tests {
             (OrchCode::Declined, "declined"),
             (OrchCode::UiUnavailable, "ui_unavailable"),
             (OrchCode::PolicyLocked, "policy_locked"),
+            (OrchCode::Unsupported, "unsupported"),
         ] {
             assert_eq!(serde_json::to_value(code).ok(), Some(serde_json::json!(wire)));
         }
