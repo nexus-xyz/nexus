@@ -3,6 +3,9 @@ export interface Next {
   url: string
   signature: string
   minimumSystem: string
+  /** Not in a version from before 0.16.0-beta.4. */
+  sha256?: string
+  size?: number
 }
 /** Today's app's `latest.json`, as far as the switch looks at it. */
 export interface Today {
