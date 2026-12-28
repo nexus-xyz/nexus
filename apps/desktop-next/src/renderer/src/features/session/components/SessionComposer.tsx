@@ -8,7 +8,7 @@ import { Chip, Composer, filesOf, notUploaded, sendBox, upload, useReturned } fr
 import { addToDraft, readDraft, useHolds } from '@/models/drafts'
 import { type Begun, compactSession, hasEnded, isStart, liveNow, readBack, type Row, stopTurn, useIsSideChat, useLive, useServerOf, useSessionRow, useStart } from '@/models/sessions'
 import { agentName } from '@/lib/format'
-import { AgentMark } from '@/ui'
+import { AgentMark, markOfModel } from '@/ui'
 import { call } from '@/services/platform'
 import { sendFirstThenLost } from '../lost'
 import { runOwn } from '../commands'
@@ -37,9 +37,9 @@ function useSuggested(session: string, busy: boolean, last: number | undefined) 
 }
 
 /** What it starts with, where the pickers stand once it runs. */
-const StartLook = ({ start: { agent, look, chat } }: { start: Begun }) =>
+const StartLook = ({ start: { agent, model, look, chat } }: { start: Begun }) =>
   chat || !(look?.model || agent) ? null : (
-    <Chip aria-disabled tabIndex={-1} className="pointer-events-none text-foreground!" mark={<AgentMark of={agent ?? ''} size={15} />}>
+    <Chip aria-disabled tabIndex={-1} className="pointer-events-none text-foreground!" mark={<AgentMark of={markOfModel(model, agent) ?? ''} size={15} />}>
       {look?.model ?? agentName(agent)}
       {look?.effort && <span className="ml-1.5 text-muted-foreground">{look.effort}</span>}
     </Chip>

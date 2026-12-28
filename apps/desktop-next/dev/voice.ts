@@ -149,6 +149,15 @@ const checks: Record<string, Check> = {
       await shot('dictation-fell-back')
     },
   },
+  'a refusal says why, and the button is well again by itself': {
+    speech: { spent: true },
+    run: async ({ page }) => {
+      await button(page, /^Dictate/).click()
+      await page.locator('[data-dictation-note]').getByText('Dictation needs a short break. Try again in a few minutes.').waitFor()
+      await page.locator('[data-dictation-note]').waitFor({ state: 'detached' })
+      await button(page, /^Dictate/).waitFor()
+    },
+  },
   'dictation: no speech service is said over the box': {
     path: LOGIN,
     says: [],
@@ -293,9 +302,9 @@ const checks: Record<string, Check> = {
       // The answer is said here too.
       await until(async () => assert.ok((await speech()).said.length > 0))
       await shot('voice-away')
-      // Notices come at the right, 16 from the edge. End must stay in reach.
+      // Notices come at the right, 24 from the edge. End must stay in reach.
       const room = await page.locator('[data-voice-away]').getByRole('button', { name: 'End' }).evaluate((end) => window.innerWidth - end.getBoundingClientRect().right)
-      assert.ok(room > 16 + NOTICE, `a notice would cover End: ${room}`)
+      assert.ok(room > 24 + NOTICE, `a notice would cover End: ${room}`)
       await page.locator('[data-voice-away]').getByRole('button', { name: 'Open' }).click()
       await until(async () => assert.equal(await hashOf(page), at))
       await pane(page).waitFor()
@@ -414,7 +423,7 @@ const checks: Record<string, Check> = {
 const built = process.env.VOICE_PAGE
 const PACE = 0.4
 /** How wide a notice is (ui/Toast.tsx). */
-const NOTICE = 320
+const NOTICE = 356
 const page = !kinds.includes('browser') ? undefined : built ? { folder: built, remove: async () => {} } : await buildPage()
 const fake = await startFake({ page: page?.folder, pace: PACE })
 const files = await mkdtemp(join(tmpdir(), 'nexus-voice-'))
@@ -460,7 +469,7 @@ async function one(kind: Lab['kind'], name: string, check: Check) {
     }
     at.setDefaultTimeout(PATIENCE)
     at.on('pageerror', (error) => errors.push(String(error)))
-    at.on('console', (message) => (seen.push(message.text()), message.type() === 'error' && !/50[23]|402/.test(message.text()) && !message.location().url.endsWith('/favicon.ico') && errors.push(message.text())))
+    at.on('console', (message) => (seen.push(message.text()), message.type() === 'error' && !/50[23]|402|429/.test(message.text()) && !message.location().url.endsWith('/favicon.ico') && errors.push(message.text())))
     const tab = at
     await tab.locator('html[data-ready]').waitFor()
     if (check.path === LOGIN) await tab.getByText('All 48 tests pass.').waitFor()

@@ -374,9 +374,6 @@ impl Workspace {
     ) -> Option<AnyElement> {
         use crate::side::browser::agent::Answer;
         let browser = self.side.browsers.get(id)?.clone();
-        if let Some(element) = render_purchase(&browser, palette, cx) {
-            return Some(element);
-        }
         let request = browser.read(cx).permission_request()?;
         let allow = browser.clone();
         let decline = browser;
@@ -468,44 +465,3 @@ impl Workspace {
 #[cfg(test)]
 #[path = "navigation/view_tests.rs"]
 mod view_tests;
-
-/// A purchase waiting in the session's browser, in the conversation: the price and the merchant, with Approve and
-/// Decline. It never offers "always" (`side/browser/agent/checkout.rs`).
-fn render_purchase(
-    browser: &Entity<crate::side::browser::Browser>,
-    palette: Palette,
-    cx: &mut Context<Workspace>,
-) -> Option<AnyElement> {
-    let (asked, line) = {
-        let ask = browser.read(cx).purchase_request()?;
-        (
-            ask.id.to_string(),
-            show_hidden(&ask.purchase.prompt("Agent")).into_owned(),
-        )
-    };
-    let approve = browser.clone();
-    let decline = browser.clone();
-    Some(
-        h_flex()
-            .gap(px(6.))
-            .flex_wrap()
-            .text_size(px(12.))
-            .text_color(palette.muted)
-            .child(line)
-            .child(aimed(
-                "workbench-purchase-approve",
-                &asked,
-                crate::side::chip("workbench-purchase-approve", "Approve", false, palette).on_click(
-                    cx.listener(move |_, _, _, cx| approve.update(cx, |browser, cx| browser.answer_purchase(true, cx))),
-                ),
-            ))
-            .child(
-                crate::side::chip("workbench-purchase-decline", "Decline", false, palette).on_click(
-                    cx.listener(move |_, _, _, cx| {
-                        decline.update(cx, |browser, cx| browser.answer_purchase(false, cx))
-                    }),
-                ),
-            )
-            .into_any_element(),
-    )
-}

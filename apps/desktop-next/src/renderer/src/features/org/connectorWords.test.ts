@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { categoriesOf, groupOf, inOrder, isFound, shelfOf, statusOf, tabOf } from './connectorWords'
+import { categoriesOf, disconnectAsk, groupOf, inOrder, isFound, ownerOf, shelfOf, statusOf, tabOf } from './connectorWords'
 import type { Availability, Connection, Connector } from '@shared/rest/connections'
 
 const connector = (over: Partial<Connector> = {}): Connector => ({ id: 'linear', name: 'Linear', purpose: '', category: '', oauth: true, offered: true, usable: 'yes', connects: ['user'], fields: [], about: '', ...over })
@@ -29,6 +29,22 @@ describe('where a connector sits', () => {
     expect(statusOf(connector({ usable: 'no' }), [account])?.text).toBe('Turned off')
     expect(statusOf(connector({ usable: 'unknown' }), [account])?.text).toBe("Couldn't check access")
     expect(statusOf(connector(), [], false)?.text).toBe('Personal accounts off')
+  })
+})
+
+describe('whose account it is', () => {
+  // Both have the name of the company: only the owner tells them apart.
+  const mine: Connection = { ...account, label: 'Acme' }
+  const shared: Connection = { ...mine, scope: 'org' }
+  it('says it beside the name', () => {
+    expect(ownerOf(mine, 'Acme')).toBe('Only you, in Acme')
+    expect(ownerOf(shared, 'Acme')).toBe('Shared by Acme')
+    expect(ownerOf(mine, 'Sam', true)).toBe('Only you')
+  })
+  it('asks another question for one that others use', () => {
+    expect(disconnectAsk('Linear', mine, 'Acme')).toEqual({ title: 'Disconnect your Linear account?', body: 'This removes Acme for you only.' })
+    expect(disconnectAsk('Linear', mine, 'Acme', { shares: true }).body).toBe('This removes Acme for you only. The account that Acme shares stays connected.')
+    expect(disconnectAsk('Linear', shared, 'Acme')).toEqual({ title: "Disconnect Acme's Linear account?", body: 'This removes Acme for everyone in Acme who uses it, not only for you.' })
   })
 })
 

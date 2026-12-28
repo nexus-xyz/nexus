@@ -125,7 +125,7 @@ function Details({ typing = false, connector, accounts, shared, own, close }: { 
       {!connector.offered && <Note>{connector.name} is in preview and not available here yet. Your accounts are saved but not used.</Note>}
       {((own && accounts.length > 0) || shared.length > 0 || personal) && (
         <Section title="Accounts" action={connect.status}>
-          {own && accounts.map((account) => <Account key={account.account} connector={connector} account={account} reconnect={personal ? connect.press : undefined} />)}
+          {own && accounts.map((account) => <Account key={account.account} connector={connector} account={account} shares={shared.length > 0} reconnect={personal ? connect.press : undefined} />)}
           {shared.map((account) => (
             <Row key={account.account} label={account.label} hint={accounts.length ? `Shared by ${access.orgName}` : `Shared by ${access.orgName}. Agents use it if you don't connect your own.`}>
               {!works(account) && <Badge tone="warning">{account.status === 'suspended' ? 'Suspended' : 'Reconnect needed'}</Badge>}

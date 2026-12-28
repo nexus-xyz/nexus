@@ -345,7 +345,7 @@ export default {
     await click(page, 'Linear')
     await click(page.getByRole('dialog'), 'Disconnect sam@example.com')
     // The question lies over the drawer, which is a dialog too.
-    const asked = page.getByRole('dialog', { name: 'Disconnect Linear?' })
+    const asked = page.getByRole('dialog', { name: 'Disconnect your Linear account?' })
     await click(asked, 'Disconnect')
     await asked.waitFor({ state: 'hidden' })
     await click(page.getByRole('dialog'), 'Close')

@@ -8,7 +8,7 @@ import { dropNotices, NOT_STARTED, notify } from '@/models/notices'
 import { startWords } from '@/models/sessions/starting'
 import { call } from '@/services/platform'
 import { unanswered } from '@/services/unanswered'
-import { type Picked, sentWith, useCloudChoices } from './choices'
+import { sentWith, useCloudChoices } from './choices'
 
 /** Sessions that Gateway made and whose first message did not arrive, by draft: the next try uses the same one. */
 const made = kept<string>('made', { session: (_, session) => session })
@@ -16,24 +16,24 @@ const made = kept<string>('made', { session: (_, session) => session })
 /** Starts a session with no project in the cloud, with the message in `draft` and with what the person picked. */
 export function useStartWithoutProject(draft: string, onStart: (session: string) => void) {
   const offered = useCloudChoices()
-  const [picked, setPicked] = useState<Picked>({})
+  const [model, pick] = useState<string>()
   const starting = useSending((s) => !!s[draft])
 
   async function send(text: string) {
-    const session = await startWithoutProject(draft, text, picked, offered)
+    const session = await startWithoutProject(draft, text, model, offered)
     if (session) onStart(session)
     return !!session
   }
 
-  return { send, starting, choices: { picked, offered, onPick: (change: Picked) => setPicked((was) => ({ ...was, ...change })) } }
+  return { send, starting, model, pick }
 }
 
 /** Answers the session, or undefined once the person was told why not. */
-export async function startWithoutProject(draft: string, text: string, picked: Picked, offered: Parameters<typeof sentWith>[1]): Promise<string | undefined> {
+export async function startWithoutProject(draft: string, text: string, model: string | undefined, offered: Parameters<typeof sentWith>[0]): Promise<string | undefined> {
   const same = samePerson()
   dropNotices(NOT_STARTED)
   try {
-    const done = await startChat(draft, text, picked, sentWith(picked, offered))
+    const done = await startChat(draft, text, model, sentWith(offered))
     done?.sent()
     return done?.session
   } catch (error) {
@@ -57,12 +57,12 @@ interface Started {
   sent(): void
 }
 /** Answers the session, or undefined when somebody else is signed in now. Throws why not. */
-export async function startChat(draft: string, text: string, picked: Pick<Picked, 'model'>, more: ReturnType<typeof sentWith>): Promise<Started | undefined> {
+export async function startChat(draft: string, text: string, model: string | undefined, more: ReturnType<typeof sentWith>): Promise<Started | undefined> {
   const same = samePerson()
   let session = made.getState()[draft]
   if (session) {
     try {
-      return await first(draft, session, text, picked, more)
+      return await first(draft, session, text, model, more)
     } catch (error) {
       // The person deleted the empty session meanwhile: this is a new start.
       if ((error as { code?: string }).code !== 'session_not_found' || !same()) throw error
@@ -72,14 +72,14 @@ export async function startChat(draft: string, text: string, picked: Pick<Picked
   session = await call('ask.start')
   if (!same()) return undefined
   made.put(draft, session)
-  return first(draft, session, text, picked, more)
+  return first(draft, session, text, model, more)
 }
 
 /** Sends the first message to `session`. */
-async function first(draft: string, session: string, text: string, picked: Pick<Picked, 'model'>, more: ReturnType<typeof sentWith>): Promise<Started> {
+async function first(draft: string, session: string, text: string, model: string | undefined, more: ReturnType<typeof sentWith>): Promise<Started> {
   const { ids: attachments, sent } = await upload(draft, 'cloud', session)
   // Nothing is asked before the model is right.
-  if (picked.model) await ask('cloud', 'configureSession', { session, model: picked.model })
+  if (model) await ask('cloud', 'configureSession', { session, model })
   await ask('cloud', 'sendSessionMessage', { session, text, ...(attachments.length && { attachments }), ...more })
   made.put(draft, undefined)
   return { session, attachments, sent }

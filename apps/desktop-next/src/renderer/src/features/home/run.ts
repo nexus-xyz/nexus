@@ -155,7 +155,7 @@ interface Go {
 
 async function chat(id: string, one: Begun, { model, more }: Extract<Spec, { way: 'cloud' }>, on: () => void, arrive: (session: string, start: StartArgs) => void): Promise<string> {
   moveMade('home', startFiles(id))
-  const done = await startChat(startFiles(id), one.text, { model }, more)
+  const done = await startChat(startFiles(id), one.text, model, more)
   on()
   await listed(done!.session, () => arrive(done!.session, { by: 'core', args: { project: '', text: one.text, attachments: done!.attachments } }))
   return done!.session

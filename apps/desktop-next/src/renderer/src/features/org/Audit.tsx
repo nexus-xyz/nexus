@@ -7,7 +7,7 @@ import { notify } from '@/models/notices'
 import { call } from '@/services/platform'
 import { Button, SearchField, Select, Sheet } from '@/ui'
 import type { AuditEvent } from '@shared/rest/audit'
-import { AREAS, changes, kindText, RANGES, SCOPES, surfaceText, targetName, eventText } from './auditText'
+import { AREAS, changes, kindText, RANGES, SCOPES, SESSIONS_AREA, surfaceText, targetName, eventText } from './auditText'
 import { when } from './format'
 
 export function Audit() {
@@ -47,7 +47,7 @@ export function Audit() {
     <>
       <div className="mb-6 flex flex-wrap items-center gap-2">
         <Select label="Time range" value={since} onValueChange={setSince} options={RANGES} />
-        <Select label="Type of change" value={area} onValueChange={setArea} options={AREAS} />
+        <Select label="Type of change" value={area} onValueChange={setArea} options={access.features.agentSessionAudit ? [...AREAS, SESSIONS_AREA] : AREAS} />
         {!!teams.data?.length && <Select label="Team" value={team} onValueChange={setTeam} options={[{ value: 'all', label: 'Any team' }, ...teams.data.map((t) => ({ value: t.slug, label: t.name }))]} />}
         <SearchField aria-label="Person's email" placeholder="Person's email" value={typed} onChange={(e) => setTyped(e.target.value)} className="min-w-36 flex-1" />
       </div>

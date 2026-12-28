@@ -191,6 +191,9 @@ export default {
     run: async (page) => {
       await open(page)
       await row(page, 'acme/api').waitFor()
+      // The cursor is in Name, and the search is next.
+      await page.locator('[role=dialog] input[aria-label=Name]:focus').waitFor()
+      await page.keyboard.press('Tab')
       await page.keyboard.type('api')
       await page.keyboard.press('Enter')
       await page.keyboard.press('Escape')
