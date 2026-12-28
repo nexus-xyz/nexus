@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { FolderTree } from 'lucide-react'
+import { useArrivalIndex } from '@/features/pdf'
 import { useServerOf } from '@/models/sessions'
 import { recallDrafts, setFilesView, useFilesView, useFileWatch } from '@/models/workbench/files'
 import { offers } from '@/models/workbench/server'
@@ -26,6 +27,7 @@ function Folder({ session }: { session: string }) {
   const [wide, setWide] = useState(false)
   const outside = useOpenOutside(session)
   useFileWatch(session)
+  useArrivalIndex(session)
   useEffect(() => recallDrafts(session), [session])
 
   useEffect(() => {

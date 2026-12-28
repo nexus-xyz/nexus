@@ -13,8 +13,12 @@ export interface PdfCache {
 const MAX_BYTES = 1 << 30
 const HEADER = 4
 
+const isAlias = (key: unknown) => typeof key === 'string' && /^sha-[0-9a-f]{64}$/.test(key)
+
 function valid(key: string, part: Part, version: number) {
-  return isNotesKey(key) && (part === 'index' || part === 'marks' || part === 'words') && Number.isSafeInteger(version) && version >= 0
+  if (!Number.isSafeInteger(version) || version < 0) return false
+  if (part === 'alias') return isAlias(key)
+  return isNotesKey(key) && (part === 'index' || part === 'marks' || part === 'words')
 }
 
 export function pdfCache(folder: string, most = MAX_BYTES, saving = true): PdfCache {
@@ -73,7 +77,7 @@ async function trim(folder: string, most: number) {
   const keys = []
   let total = 0
   for (const entry of await readdir(folder, { withFileTypes: true })) {
-    if (!entry.isDirectory() || !isNotesKey(entry.name)) continue
+    if (!entry.isDirectory() || (!isNotesKey(entry.name) && !isAlias(entry.name))) continue
     const dir = join(folder, entry.name)
     const { mtimeMs } = await lstat(dir)
     let size = 0
