@@ -40,7 +40,7 @@ export function Work() {
                     </span>
                     <span role={waits ? 'status' : undefined} className="flex items-center gap-1.5 text-xs text-muted-foreground">
                       {waits && <Spinner size={12} />}
-                      <span className="min-w-0 truncate">{waits ? 'Approve it in your browser' : (standing?.line ?? source.about)}</span>
+                      <span className="min-w-0 text-pretty wrap-anywhere">{waits ? 'Approve it in your browser' : (standing?.line ?? source.about)}</span>
                     </span>
                   </span>
                   {waits ? (

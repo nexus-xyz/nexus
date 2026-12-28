@@ -107,6 +107,7 @@ export default {
   // A server from before one approval brings one product at a time.
   'work-older': {
     world: 'first-day-older',
+    refused: '400',
     run: async (page) => {
       await worked(page, [])
       await page.getByRole('button', { name: 'Connect Google' }).click()

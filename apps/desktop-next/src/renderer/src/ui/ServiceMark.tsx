@@ -33,12 +33,25 @@ const COLORS: Record<string, string> = {
   firecrawl: '#fa5d19',
 }
 
-/** A service's mark in a tile. It stands before the service's name, so it says nothing by itself. */
-export function ServiceMark({ id, name, drawn, className }: { id: string; name: string; /** The catalog's own mark: a path in a box of 24. */ drawn?: string; className?: string }) {
+interface Of {
+  id: string
+  name: string
+  /** The catalog's own mark: a path in a box of 24. */
+  drawn?: string
+}
+/** The mark alone. `size`: its class. */
+export function ServiceGlyph({ id, name, drawn, size = 'size-5' }: Of & { size?: string }) {
   const key = [id, name].map(plain).find((one) => SRC[one])
+  if (key && WHOLE.has(key)) return <img src={SRC[key]} alt="" className={cn(size, 'object-contain')} />
+  if (key) return <span className={cn(size, 'text-foreground')} style={{ backgroundColor: COLORS[key] ?? 'currentColor', mask: `url("${SRC[key]}") center / contain no-repeat` }} />
+  return drawn ? <svg viewBox="-2 -2 28 28" className={cn(size, 'fill-foreground')}><path d={drawn} /></svg> : name.slice(0, 1).toUpperCase()
+}
+
+/** A service's mark in a tile. It stands before the service's name, so it says nothing by itself. */
+export function ServiceMark({ className, ...of }: Of & { className?: string }) {
   return (
     <span aria-hidden className={cn('flex size-8 shrink-0 items-center justify-center rounded-control bg-control text-sm font-medium text-muted-foreground shadow-raised', className)}>
-      {key && WHOLE.has(key) ? <img src={SRC[key]} alt="" className="size-5 object-contain" /> : key ? <span className="size-5 text-foreground" style={{ backgroundColor: COLORS[key] ?? 'currentColor', mask: `url("${SRC[key]}") center / contain no-repeat` }} /> : drawn ? <svg viewBox="-2 -2 28 28" className="size-5 fill-foreground"><path d={drawn} /></svg> : name.slice(0, 1).toUpperCase()}
+      <ServiceGlyph {...of} />
     </span>
   )
 }
