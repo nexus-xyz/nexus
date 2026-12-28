@@ -12,9 +12,10 @@ export interface PdfCache {
 
 const MAX_BYTES = 1 << 30
 const HEADER = 4
+const PAGE = /^page-\d{1,6}-\d{1,3}(\.\d{1,3})?-(light|dark|sepia)$/
 
 function valid(key: string, part: Part, version: number) {
-  return isNotesKey(key) && (part === 'index' || part === 'marks' || part === 'words') && Number.isSafeInteger(version) && version >= 0
+  return isNotesKey(key) && (part === 'index' || part === 'marks' || part === 'words' || (typeof part === 'string' && PAGE.test(part))) && Number.isSafeInteger(version) && version >= 0
 }
 
 export function pdfCache(folder: string, most = MAX_BYTES, saving = true): PdfCache {

@@ -15,7 +15,7 @@ export type Theme = 'system' | 'light' | 'dark'
 
 export interface PdfCacheEntry {
   key: string
-  part: 'index' | 'marks' | 'words'
+  part: 'index' | 'marks' | 'words' | `page-${number}-${number}-${'light' | 'dark' | 'sepia'}`
   version: number
 }
 
