@@ -43,6 +43,34 @@ export function swallowed(previous: Glyph | undefined, box: Box, where: 'run' | 
   return overlap >= 0.5 * Math.min(bottom - top, box[3] - box[1]) && box[0] >= left - 0.01 && box[2] <= right + SWALLOWED_EM * Math.max(previous.em, 1)
 }
 
+// TeX fonts can map a separate accent to a spacing character. Leave ASCII ^ and ~ alone in math and code.
+const COMBINING: Record<string, string> = {
+  '¨': '\u0308', '´': '\u0301', '`': '\u0300', 'ˆ': '\u0302', '˜': '\u0303', '¯': '\u0304',
+  '˘': '\u0306', '˙': '\u0307', '˚': '\u030a', '¸': '\u0327', '˛': '\u0328', 'ˇ': '\u030c', '˝': '\u030b'
+}
+// Require this share of the narrower box to overlap horizontally.
+const ACCENT_OVERLAP = 0.5
+
+/** TeX draws the accent first, so prefer the next letter. Keep the accent's slot for text layer offsets. */
+export function composeAccents(glyphs: Glyph[]) {
+  for (const [k, accent] of glyphs.entries()) {
+    const mark = COMBINING[accent.text]
+    if (!mark) continue
+    for (const j of [k + 1, k - 1]) {
+      const base = glyphs[j]
+      if (!base || !/^\p{L}$/u.test(base.text)) continue
+      const [a, b] = [accent.box, base.box]
+      if (Math.min(a[3], b[3]) <= Math.max(a[1], b[1])) continue
+      const across = Math.min(a[2], b[2]) - Math.max(a[0], b[0])
+      if (across < ACCENT_OVERLAP * Math.min(a[2] - a[0], b[2] - b[0])) continue
+      const letter = base.text === 'ı' ? 'i' : base.text === 'ȷ' ? 'j' : base.text
+      glyphs[j] = { ...base, text: (letter + mark).normalize('NFC') }
+      glyphs[k] = { ...accent, text: '' }
+      break
+    }
+  }
+}
+
 const isRun = (item: TextItem | TextMarkedContent): item is TextItem => 'str' in item
 const split = typeof Intl === 'object' && 'Segmenter' in Intl ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : undefined
 /** The letters of a run as a reader sees them: an accent stays with its letter. */
@@ -105,6 +133,7 @@ export function pageText(content: TextContent, viewport: { width: number; height
     }
     runs.push(run)
   }
+  composeAccents(glyphs)
   return { glyphs, runs, width: viewport.width, height: viewport.height }
 }
 
