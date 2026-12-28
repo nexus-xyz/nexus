@@ -36,6 +36,28 @@ export function keptAccount(token: string): Account | undefined {
 export const forgetAccount = () => rmSync(file(), { force: true })
 
 /**
+ * When the person last finished a sign-in to `gateway` here, in Unix ms: "Enable Remote control on this computer?" takes
+ * a yes only within 18 hours of one (./remote.ts). A kept sign-in at a start is no new one.
+ */
+const signedInFile = () => join(configDir(), 'last-sign-in.json')
+export function keepSignedIn(gateway: string, at = Date.now()) {
+  try {
+    mkdirSync(configDir(), { recursive: true, mode: 0o700 })
+    writeFileSync(signedInFile(), JSON.stringify({ gateway, at }), { mode: 0o600 })
+  } catch {
+    // Remote control then asks the person to sign in again before it turns on.
+  }
+}
+export function signedInAt(gateway: string): number | null {
+  try {
+    const kept = JSON.parse(readFileSync(signedInFile(), 'utf8')) as { gateway?: unknown; at?: unknown }
+    return kept.gateway === gateway && typeof kept.at === 'number' ? kept.at : null
+  } catch {
+    return null
+  }
+}
+
+/**
  * The service on this computer may keep a sign-in of its own (`signInEngine` with `keep`, ./local.ts). Noted before it
  * is asked to, and gone once it said that it forgot. So a sign-out that could not reach it is made up for later. Not in
  * the engine's folder: agents work there.

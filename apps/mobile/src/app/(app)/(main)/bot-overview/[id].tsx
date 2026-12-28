@@ -5,30 +5,25 @@ import { Alert } from "react-native";
 import { useAuth } from "@/auth";
 import { Switch } from "@/controls";
 import { botActions, botStatus, deleteText, newName, resumeBlocked, statusWord } from "@/bot-rules";
-import { runLine } from "@/bot-run-line";
+import { outcome, when } from "@/bot-history";
 import { triggerTitle } from "@/bot-triggers";
 import { botChatHref } from "@/bots-drawer";
-import { Empty, Footnote, Loading, Page, Row, Section } from "@/list";
+import { Footnote, Loading, Page, Row, Section } from "@/list";
 import { AdminHead, Fact, FootAction, SheetField, SheetForm } from "@/people-controls";
 import { Sheet } from "@/sheet";
 import { useToast } from "@/toast";
 import { TriggerSheet } from "@/trigger-sheet";
 import { useBotsClient, useOrgAdmin } from "@/use-bots";
 
-/** Runs per page of the history. */
-const PAGE = 20;
-
-const STATUS_WORDS: Record<RunCard["status"], string> = {
-  queued: "Queued", running: "Running", done: "Done", failed: "Failed", needs_decision: "Needs your decision",
-  cancelled: "Cancelled", expired: "Did not start", unknown: "Unknown",
-};
+/** The newest runs the page reads: enough for the bot's state and its History row. */
+const RECENT = 5;
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 /**
- * One bot's page, as the desktop's bot overview: its job and state, Pause or Resume, its triggers (each one switches
- * on and off), and its runs, newest first. Rename and Delete are for a bot the person may change; Nexus is never renamed
- * or deleted (`bot-rules.ts`).
+ * One bot's page, as the desktop's bot overview: its chat, History and Memory first, then its state, Pause or Resume,
+ * and its triggers (each one switches on and off). Rename and Delete are for a bot the person may change; Nexus is
+ * never renamed or deleted (`bot-rules.ts`).
  */
 export default function BotOverview() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -39,7 +34,6 @@ export default function BotOverview() {
   const [bot, setBot] = useState<Bot>();
   const [triggers, setTriggers] = useState<BotTrigger[]>();
   const [runs, setRuns] = useState<RunCard[]>();
-  const [before, setBefore] = useState<string>();
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [renaming, setRenaming] = useState(false);
@@ -48,17 +42,9 @@ export default function BotOverview() {
   const load = useCallback(() => {
     bots.bot(id).then((read) => { setBot(read); setError(undefined); }, (e: unknown) => setError(message(e)));
     bots.triggers(id).then(setTriggers, () => setTriggers([]));
-    bots.runs(id, { limit: PAGE }).then((page) => { setRuns(page.runs); setBefore(page.nextBefore); }, () => setRuns([]));
+    bots.runs(id, { limit: RECENT }).then((page) => setRuns(page.runs), () => setRuns([]));
   }, [bots, id]);
   useFocusEffect(load);
-
-  const more = () => {
-    if (!before) return;
-    bots.runs(id, { limit: PAGE, before }).then((page) => {
-      setRuns((now) => [...(now ?? []), ...page.runs.filter((run) => !now?.some((one) => one.id === run.id))]);
-      setBefore(page.nextBefore);
-    }, (e: unknown) => toast({ text: message(e) }));
-  };
 
   const act = (work: () => Promise<Bot | void>, done?: string) => {
     setBusy(true);
@@ -119,8 +105,9 @@ export default function BotOverview() {
 
   const actions = botActions(bot, admin);
   const blocked = bot.paused ? resumeBlocked(bot.pausedReason) : undefined;
-  const status = statusWord(botStatus(bot, runs, Date.now())) ?? "Ready";
   const now = Date.now();
+  const status = statusWord(botStatus(bot, runs, now)) ?? "Ready";
+  const newest = runs?.[0];
 
   return (
     <Page onRefresh={load}>
@@ -128,6 +115,13 @@ export default function BotOverview() {
       <AdminHead title={bot.name} purpose={bot.job} />
       <Section>
         <Row label={`Message ${bot.name}`} icon="comment" href={botChatHref(bot.id)} />
+        <Row
+          label="History"
+          detail={newest ? `${when(newest.startedAt ?? newest.queuedAt, now)} · ${outcome(bot, newest, runs ?? [], now)}` : runs ? "No runs yet" : undefined}
+          icon="history"
+          href={{ pathname: "/bot-history/[id]", params: { id: bot.id } }}
+        />
+        <Row label="Memory" detail="What it remembers between runs" icon="brain" href={{ pathname: "/bot-memory/[id]", params: { id: bot.id } }} />
       </Section>
       <Section footer={blocked}>
         <Fact label="State" value={status} />
@@ -151,24 +145,6 @@ export default function BotOverview() {
           />
         ))}
         {actions.length ? <Row label="Add a trigger" icon="plus" tone="primary" onPress={() => setAdding(true)} /> : null}
-      </Section>
-
-      <Section title="Runs">
-        {!runs ? <Loading rows={2} bare /> : null}
-        {runs?.length === 0 ? <Empty>No runs yet.</Empty> : null}
-        {runs?.map((run) => {
-          const line = runLine(bot, run, runs, now);
-          return (
-            <Row
-              key={run.id}
-              label={run.message || run.outcomeLine || STATUS_WORDS[run.status]}
-              detail={line.kind === "note" ? line.title : new Date(run.startedAt ?? run.queuedAt).toLocaleString()}
-              detailTone={line.kind === "note" && line.trouble ? "danger" : undefined}
-              value={STATUS_WORDS[run.status]}
-            />
-          );
-        })}
-        {before ? <Row label="Show older runs" tone="primary" onPress={more} /> : null}
       </Section>
 
       {actions.includes("delete") ? <FootAction label={`Delete ${bot.name}`} tone="danger" onPress={() => remove(bot)} disabled={busy} /> : null}

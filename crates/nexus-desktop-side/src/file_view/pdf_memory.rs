@@ -19,7 +19,7 @@
 use std::cell::RefCell;
 use std::time::{Duration, Instant};
 
-use super::super::pdf_engine::{Key, bucket_scale};
+use super::super::pdf_engine::{Key, TileKey, bucket_scale};
 use super::pdf_canvas::{BUDGET, free_image};
 use super::pdf_ink::InkKey;
 use super::*;
@@ -51,15 +51,18 @@ pub(super) enum Holder {
     LetGo,
     /// Ink drawn on a page: one bitmap per page and zoom bucket (`pdf_marks.rs`, `PdfNotes::held_ink`).
     NoteInk,
+    /// Tiles of the pages past the size cap, at the true zoom over the capped drawing (`pdf_tiles.rs`).
+    Tiles,
 }
 
 impl Holder {
-    const ALL: [Holder; 5] = [
+    const ALL: [Holder; 6] = [
         Holder::Drawings,
         Holder::Preview,
         Holder::OnePage,
         Holder::LetGo,
         Holder::NoteInk,
+        Holder::Tiles,
     ];
 
     fn name(self) -> &'static str {
@@ -69,6 +72,7 @@ impl Holder {
             Holder::OnePage => "one page",
             Holder::LetGo => "let go",
             Holder::NoteInk => "note ink",
+            Holder::Tiles => "tiles",
         }
     }
 }
@@ -92,6 +96,8 @@ pub(super) enum Slot {
     /// One chunk of a page's ink bitmaps at a zoom bucket and theme (`PdfNotes::let_go_ink`).
     #[allow(dead_code, reason = "the ink feature holds these")]
     NoteInk(InkKey),
+    /// One tile of a page past the size cap (`Canvas::let_go_tile`).
+    Tile(TileKey),
     /// Counted, but not let go by the cap: one page at a time keeps only what it shows, and what is let go already
     /// leaves at the next frame.
     Fixed,
@@ -488,6 +494,7 @@ impl PdfPages {
         match slot {
             Slot::Drawing(key) => self.canvas.as_mut()?.let_go(key),
             Slot::NoteInk(key) => self.notes.let_go_ink(key),
+            Slot::Tile(key) => self.canvas.as_mut()?.let_go_tile(key),
             Slot::Fixed => None,
         }
     }
@@ -598,7 +605,7 @@ mod tests {
         ];
         assert_eq!(
             summary(&images),
-            "drawings 2 (5 MB), link preview 0 (0 MB), one page 1 (1 MB), let go 0 (0 MB), note ink 0 (0 MB)"
+            "drawings 2 (5 MB), link preview 0 (0 MB), one page 1 (1 MB), let go 0 (0 MB), note ink 0 (0 MB), tiles 0 (0 MB)"
         );
     }
 }

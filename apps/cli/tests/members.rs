@@ -63,6 +63,19 @@ fn invitations(body: &Value, org: Org, dry_runs: usize) -> Response {
             json!({ "error": { "message": "try again", "type": "server_error" } }),
         );
     }
+    // `invited@` has a pending invitation and `bob@` is a member: nothing to send. Core answers `checkedClerk: false`.
+    if dry_run && matches!(email, "invited@acme.test" | "bob@acme.test") {
+        let (status, count) = if email == "bob@acme.test" {
+            ("already_member", json!({ "already_member": 1 }))
+        } else {
+            ("already_invited", json!({ "already_invited": 1 }))
+        };
+        return answer(
+            200,
+            json!({ "dryRun": true, "role": "member", "checkedClerk": false, "toSend": 0,
+                "results": [{ "email": email, "status": status }], "counts": count }),
+        );
+    }
     if dry_run {
         return answer(
             200,
@@ -371,6 +384,38 @@ fn a_declined_card_sends_nothing() {
     assert_eq!(declined.code, 1);
     assert!(declined.err.contains("the card was declined"), "{}", declined.err);
     assert_eq!(calls(&declined), [(true, false), (false, true)]);
+}
+
+#[test]
+fn a_run_with_nothing_to_send_says_why_and_is_not_a_dry_run() {
+    let invited = run(&["members", "invite", "invited@acme.test"], None);
+    assert_eq!(invited.code, 0, "{}{}", invited.out, invited.err);
+    assert_eq!(calls(&invited), [(true, false)]);
+    assert!(
+        invited.out.contains("Nothing sent: 1 already invited."),
+        "{}",
+        invited.out
+    );
+    assert!(!invited.out.contains("Dry run"), "{}", invited.out);
+    assert!(!invited.out.contains("Clerk"), "{}", invited.out);
+    let member = run(&["members", "invite", "bob@acme.test"], None);
+    assert!(
+        member.out.contains("Nothing sent: 1 already a member."),
+        "{}",
+        member.out
+    );
+    let json = run(&["members", "invite", "invited@acme.test", "--json"], None);
+    assert_eq!(
+        serde_json::from_str::<Value>(&json.out).expect("json")["dryRun"],
+        json!(false)
+    );
+    let dry = run(&["members", "invite", "invited@acme.test", "--dry-run"], None);
+    assert!(
+        dry.out.contains("Dry run: nothing was sent. Nobody would be invited."),
+        "{}",
+        dry.out
+    );
+    assert!(!dry.out.contains("Clerk"), "{}", dry.out);
 }
 
 #[test]

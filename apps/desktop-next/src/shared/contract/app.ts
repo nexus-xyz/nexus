@@ -100,6 +100,8 @@ export interface AppApi extends DesktopApi, ContactsApi, MicrophoneApi, WebApi {
   'app.draftFile.keep': { params: { scope: string; id: string; data: ArrayBuffer }; result: boolean }
   'app.draftFile.read': { params: { scope: string; id: string }; result: ArrayBuffer | null }
   'app.draftFile.drop': { params: { scope: string; id: string }; result: void }
+  /** A HEIC or HEIF picture as a JPEG, which the page can show and agents can read. Null: this computer can't read it. */
+  'app.jpegOf': { params: { data: ArrayBuffer }; result: ArrayBuffer | null }
   /** Where a PDF was read, as today's app keeps it too (`pdf-reading.json`). `file`: its path on this computer. Unchecked: the file can hold anything. */
   'app.pdf.reading': { params: { file: string }; result: unknown }
   'app.pdf.keepReading': { params: { file: string; reading: object }; result: void }

@@ -7,12 +7,14 @@ import type { OpenedEvent } from "@nexus/kit/synced-sessions";
 import { syncedTimeline } from "@nexus/kit/synced-timeline";
 import { turnOpen } from "./cloud-sessions";
 import type { CloudSteer, SteerTarget } from "./cloud-steer";
+import { MessageKeys } from "./message-keys";
 
 export type SideChatRead = { afterSeq: number; events: RelayThreadEvent[] };
 
 /** Both kinds of cloud session use the host. Gateway's side chat contract is unavailable here. */
 export function cloudSideChats(steer: Pick<CloudSteer, "host">, target: SteerTarget) {
   const host = () => steer.host(target);
+  const keys = new MessageKeys();
   const isChild = (chat: RelaySideChat) => chat.sourceThreadId === target.threadId && chat.id !== target.threadId;
   const childId = (chat: RelaySideChat) => {
     if (!isChild(chat)) throw new Error("This side chat belongs to a different session.");
@@ -42,7 +44,7 @@ export function cloudSideChats(steer: Pick<CloudSteer, "host">, target: SteerTar
     },
     async send(chat: RelaySideChat, message: string) {
       const id = childId(chat);
-      await relaySend(await host(), id, message, true);
+      await keys.send(id, message, async (key) => relaySend(await host(), id, message, true, key));
     },
     async approve(chat: RelaySideChat, approval: RelayApproval) {
       const id = childId(chat);
