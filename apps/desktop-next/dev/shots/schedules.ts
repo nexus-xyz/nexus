@@ -10,7 +10,7 @@ const main = (page: Page) => page.getByRole('main')
 const fill = async (page: Page) => {
   await main(page).getByRole('button', { name: 'New schedule' }).click()
   await dialog(page).getByRole('textbox', { name: /^Message/ }).fill('List the open issues that nobody answered.')
-  await dialog(page).getByRole('combobox', { name: 'Billing' }).getByText('Nexus credits').waitFor()
+  await dialog(page).getByRole('combobox', { name: 'Billing' }).getByText("Your organization's key").waitFor()
 }
 const pick = async (page: Page, of: string, option: string) => {
   await dialog(page).getByRole('combobox', { name: of }).click()

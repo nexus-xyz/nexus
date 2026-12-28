@@ -130,7 +130,7 @@ function Fields({ start, id, projects, close }: { start: Draft; id?: string; pro
         {/* A server that lists nobody lets the agent's usual one pay. */}
         {(!!choices?.provider.length || !!providerNow) && (
           <Field label="Billing">
-            <Select className="w-full" label="Billing" value={providerNow} onValueChange={(next) => set({ provider: next, model: undefined, effort: undefined })} options={named(choices?.provider, providerNow).map(({ value }) => ({ value, label: payWords(value) }))} />
+            <Select className="w-full" label="Billing" value={providerNow} onValueChange={(next) => set({ provider: next, model: undefined, effort: undefined })} options={named(choices?.provider, providerNow).map(({ value }) => ({ value, label: payWords(value, agentNow) }))} />
           </Field>
         )}
         <div>

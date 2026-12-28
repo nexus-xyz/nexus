@@ -31,7 +31,7 @@ export default {
       const asked = card(page, 'Start this in its own session?')
       await asked.waitFor()
       assert.equal(await asked.getByRole('button', { name: 'New session' }).count(), 0, 'a yes before all of the task was in view')
-      for (const line of ['Edit files', 'Nexus credits', 'This computer', 'website']) await asked.getByText(line).waitFor()
+      for (const line of ['Edit files', "Your organization's key", 'This computer', 'website']) await asked.getByText(line).waitFor()
       await asked.getByText('U+200B').first().waitFor()
     },
   },
