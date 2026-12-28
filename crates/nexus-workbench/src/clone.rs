@@ -1264,7 +1264,7 @@ pub(crate) fn setup_cut_off(dest: &Path, home: &Path) -> bool {
     let ended = match crate::setup_user::end_all() {
         Ok(()) => {
             crate::setup_user::ports::open();
-            setup_copy::clear_left(home);
+            setup_copy::clear_left(home, Path::new(OUTSIDE));
             true
         }
         Err(why) => {
@@ -1746,6 +1746,11 @@ const AT_ONCE: usize = 4;
 
 /// What `one` answers for each of `all`, in their order, with some of them at once.
 fn side_by_side<T: Sync, R: Send>(all: &[T], one: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    some_at_once(AT_ONCE, all, one)
+}
+
+/// [`side_by_side`] with `most` of them at once.
+fn some_at_once<T: Sync, R: Send>(most: usize, all: &[T], one: impl Fn(&T) -> R + Sync) -> Vec<R> {
     if all.len() < 2 {
         return all.iter().map(one).collect();
     }
@@ -1759,7 +1764,7 @@ fn side_by_side<T: Sync, R: Send>(all: &[T], one: impl Fn(&T) -> R + Sync) -> Ve
         }
     };
     let mut done: Vec<(usize, R)> = std::thread::scope(|scope| {
-        let workers: Vec<_> = (0..AT_ONCE.min(all.len())).map(|_| scope.spawn(work)).collect();
+        let workers: Vec<_> = (0..most.min(all.len())).map(|_| scope.spawn(work)).collect();
         workers
             .into_iter()
             .flat_map(|worker| worker.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
@@ -1815,27 +1820,42 @@ fn nothing_to_install(repos: &[&Path], home: &Path, path: &str) -> bool {
     true
 }
 
+/// Where a run's layers are kept while the home folder is on FUSE: on the machine's disk from its start.
+#[cfg(target_os = "linux")]
+const OUTSIDE: &str = "/var/tmp";
+
 /// Whether a process serves the files at `path` (FUSE). A cloud machine's home folder starts like that, and its disk comes
-/// in its place later: a layer must not be over the first while the second comes.
+/// in its place later.
 #[cfg(target_os = "linux")]
 fn on_fuse(path: &Path) -> bool {
     // `FUSE_SUPER_MAGIC` of the kernel.
     rustix::fs::statfs(path).is_ok_and(|disk| disk.f_type == 0x6573_5546)
 }
 
-/// The run's own layers over `repos`, where the machine can have them, handed to its user.
+/// The run's own layers over `repos`, where the machine can have them, handed to its user. On FUSE they read the clones
+/// in the folder below the home folder.
 #[cfg(target_os = "linux")]
 fn setup_layers(home: &Path, run_id: &str, repos: &[&Path], path: &str) -> Result<setup_copy::Copies, String> {
-    if repos.iter().any(|repo| on_fuse(repo)) {
-        return Err("the home folder is not on its own disk yet".into());
-    }
-    let copies = setup_copy::Copies::make(home, run_id, repos, setup_copy::How::Layer, path)
-        .map_err(|error| error.to_string())?;
+    let how = if repos.iter().any(|repo| on_fuse(repo)) {
+        setup_copy::How::Below(Path::new(OUTSIDE))
+    } else {
+        setup_copy::How::Layer
+    };
+    let copies = setup_copy::Copies::make(home, run_id, repos, how, path).map_err(|error| error.to_string())?;
     for repo in &copies.repos {
         crate::setup_user::hand_over(&repo.written())?;
     }
     crate::setup_user::can_mount(&setup_mounts(&copies), false)?;
     Ok(copies)
+}
+
+/// `why` for the log, with nothing in it that names a file or a folder.
+#[cfg(target_os = "linux")]
+fn without_paths(why: &str) -> String {
+    let words = why
+        .split_whitespace()
+        .map(|word| if word.contains('/') { "…" } else { word });
+    words.collect::<Vec<_>>().join(" ")
 }
 
 /// The run's own copies of `repos`, handed to its user: layers, but for a run beside an agent. None where the machine
@@ -1854,11 +1874,25 @@ fn setup_copies(
 ) -> Option<(setup_copy::Copies, bool)> {
     let hide = hide || began.is_some();
     // A host that was killed leaves its copies. Its script ended before this run ([`end_earlier_run`]).
-    setup_copy::clear_left(home);
+    setup_copy::clear_left(home, Path::new(OUTSIDE));
     if !hide {
         match setup_layers(home, run_id, repos, path) {
-            Ok(layers) => return Some((layers, false)),
-            Err(why) => eprintln!("nexus-workbench: setup: no layer over the clones ({why}), so they are copied"),
+            Ok(layers) => {
+                let below = layers.repos.iter().any(|repo| repo.below.is_some());
+                eprintln!(
+                    "nexus-workbench: setup: works in a layer on {}",
+                    if below {
+                        "the disk below the home folder"
+                    } else {
+                        "the home folder's disk"
+                    }
+                );
+                return Some((layers, false));
+            }
+            Err(why) => eprintln!(
+                "nexus-workbench: setup: works in a copy, no layer: {}",
+                without_paths(&why)
+            ),
         }
     }
     let started = Instant::now();
@@ -1869,6 +1903,7 @@ fn setup_copies(
             copy: repo.to_path_buf(),
             clone: repo.to_path_buf(),
             layer: false,
+            below: None,
         })
         .collect();
     let hidden = hide
@@ -1925,6 +1960,7 @@ fn setup_mounts(copies: &setup_copy::Copies) -> Vec<crate::setup_user::Mount> {
             copy: repo.copy.clone(),
             clone: repo.clone.clone(),
             layer: repo.layer,
+            below: repo.below.clone(),
         })
         .collect()
 }
