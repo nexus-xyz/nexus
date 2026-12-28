@@ -910,7 +910,7 @@ impl FileView {
                 wanted.push(key);
             }
         }
-        canvas.engine.want(&missing);
+        canvas.engine.want_view(&missing, &in_view);
         // The pages in view past the size cap also draw as tiles at the true zoom, over their capped drawing, in the
         // room the pages leave under the cap; only in a column, and only while the pages in view fit as asked.
         // Pages within `KEEP` of the view too, so a tile near a page break is kept and the next page's are asked ahead.
