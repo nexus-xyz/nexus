@@ -1003,9 +1003,9 @@ const steps: Record<string, () => Promise<void>> = {
     late.leave()
 
     // The note never comes, so the engine makes way. The first app starts the next one before the lock was ever seen free.
-    // Windows does not say whose the lock is, so there only an engine with a note can be ended: one that had an account.
-    if (windows) writeFileSync(file, JSON.stringify({ ...(JSON.parse(note.toString()) as object), free: false }))
-    else rmSync(file)
+    // Not on Windows: it does not say whose the lock is, so nobody can end an engine with no note.
+    if (windows) return one.end()
+    rmSync(file)
     let opens = true
     const atOnce = (async () => {
       for (; opens; await wait(5)) await Promise.resolve(one.local.core().open()).then((socket) => socket.on('error', () => {}).terminate(), () => {})
