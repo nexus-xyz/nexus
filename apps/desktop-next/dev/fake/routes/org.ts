@@ -37,7 +37,7 @@ const domainRule = (value: unknown) =>
 /** What Gateway takes for each setting; any other name or value is refused. `null` resets one. */
 const SETTINGS: Record<string, (value: unknown) => boolean> = {
   chatRetentionDays: days,
-  hiddenMobilePlaces: (value) => Array.isArray(value) && value.every((place) => ['nexus', 'artifacts', 'customize'].includes(place as string)),
+  hiddenMobilePlaces: (value) => Array.isArray(value) && value.every((place) => ['assistant', 'artifacts', 'customize'].includes(place as string)),
   agentSubscriptions: flag,
   cloudIdleMinutes: (value) => Number.isInteger(value) && (value as number) >= 5 && (value as number) <= 240,
   cloudEgress: (value) => {
