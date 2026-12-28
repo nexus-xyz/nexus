@@ -7,7 +7,8 @@
 //! the reader itself, never left for GPUI to notice. Every PDF open together keeps under the reader's hard cap
 //! (`pdf_memory.rs`): the pages around the view are asked for only while they fit under it, and the pages in view
 //! draw smaller should they alone pass it. Text is selected and links followed on the page under the
-//! pointer, in its own points; a selection dragged on into the next pages takes them in too, scrolling while the drag
+//! pointer, in its own points. A drag follows the text blocks in reading order (`pdf_blocks.rs`).
+//! A drag extends onto later pages, scrolling while the pointer
 //! holds at the view's top or bottom edge (until the button is seen up or the window goes inactive, should its release
 //! go elsewhere), and copies once every page of it (and the pages around, for their running headers and footers) has
 //! its text, with its citation on ⇧⌘C or from the right-click menu. Back returns from a link or a page gone to, to the line the view
@@ -456,6 +457,7 @@ impl Canvas {
             return Some(Err(missing));
         }
         let text = reader::text_across(a, b, |page| reader::Page {
+            blocks: self.texts.get(&page).map(|t| &t.blocks),
             glyphs: self.texts.get(&page).map_or(&[], |text| text.glyphs.as_slice()),
             height: self.sizes.get(page).map_or(0., |size| size.1),
             ink: self.texts.get(&page).map_or(&[], |text| text.ink.as_slice()),
@@ -1037,7 +1039,17 @@ impl FileView {
         // A page whose text has not come yet extends nothing until it has (the view asks for it as it shows).
         let at = text
             .as_ref()
-            .and_then(|text| reader::glyph_at(&text.glyphs, x, y))
+            .and_then(|text| {
+                if start {
+                    reader::glyph_at(&text.glyphs, x, y)
+                } else {
+                    let anchor = canvas
+                        .selection
+                        .filter(|(from, _)| canvas.selecting && from.page == page)
+                        .map(|(from, _)| from.glyph);
+                    text.blocks.focus_at(&text.glyphs, anchor, x, y)
+                }
+            })
             .map(|glyph| Mark { page, glyph });
         if start {
             if let Some(focus) = &focus {
@@ -1486,13 +1498,14 @@ pub(super) fn element(
     let tints: Vec<Div> = canvas
         .selection
         .map(|(a, b)| {
+            let (from, to) = crate::pdf_blocks::ordered(a, b, |n| canvas.texts.get(&n).map(|t| &t.blocks));
             canvas
                 .shown
                 .iter()
                 .filter_map(|(page, ..)| {
-                    let glyphs = &canvas.texts.get(page)?.glyphs;
-                    let (first, last) = reader::span_on(a, b, *page, glyphs.len())?;
-                    Some((*page, reader::line_boxes(glyphs, first, last)))
+                    let text = canvas.texts.get(page)?;
+                    let runs = crate::pdf_blocks::runs_on(from, to, *page, text.glyphs.len(), Some(&text.blocks));
+                    Some((*page, crate::pdf_blocks::boxes(&text.glyphs, runs)))
                 })
                 .flat_map(|(page, lines)| {
                     lines.into_iter().map(move |line| {

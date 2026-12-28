@@ -39,6 +39,7 @@ pub struct Drawn {
     pub pages: usize,
     pub text: String,
     pub glyphs: Arc<Vec<PageGlyph>>,
+    pub blocks: Arc<crate::pdf_blocks::Blocks>,
     pub links: Arc<Vec<PageLink>>,
 }
 
@@ -172,6 +173,7 @@ fn draw_inner(
             .filter(|text| !text.is_empty())
             .collect::<Vec<_>>()
             .join(" "),
+        blocks: Arc::new(crate::pdf_blocks::Blocks::of(&glyphs)),
         glyphs: Arc::new(glyphs),
         links: Arc::new(links),
     })
@@ -805,7 +807,7 @@ pub(crate) mod tests {
     }
 
     /// Each page of `bytes`: its glyphs, the boxes it draws besides text, and its height.
-    fn read_pages(bytes: Vec<u8>) -> Vec<(Vec<PageGlyph>, Vec<[f32; 4]>, f32)> {
+    pub(crate) fn read_pages(bytes: Vec<u8>) -> Vec<(Vec<PageGlyph>, Vec<[f32; 4]>, f32)> {
         let pdf = Pdf::new(Arc::new(bytes)).expect("the PDF reads");
         pdf.pages()
             .iter()
@@ -826,6 +828,7 @@ pub(crate) mod tests {
         };
         text_across(first, last, |n| {
             read.get(n).map_or(Page::default(), |(glyphs, ink, height)| Page {
+                blocks: None,
                 glyphs,
                 height: *height,
                 ink,
@@ -913,6 +916,7 @@ pub(crate) mod tests {
         let read = read_pages(bytes);
         let leaf = |n: usize| {
             read.get(n).map_or(Page::default(), |(glyphs, ink, height)| Page {
+                blocks: None,
                 glyphs,
                 height: *height,
                 ink,
