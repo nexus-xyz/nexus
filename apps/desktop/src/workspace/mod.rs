@@ -1761,6 +1761,8 @@ impl Workspace {
                     account.update_workspace_services(false);
                 }
                 self.open_code_store(&account.org.clone(), window, cx);
+                // The switch's wait ends here: the organization's own reads hold the skeleton from now on.
+                self.home_load.account_read(&account.org);
                 // A handle rename leaves the organization's sessions and sidebar under the old handle: move them.
                 self.follow_org_rename(&account, window, cx);
                 let before = self.org_scope.account(cx).map(|account| account.org.clone());
@@ -1987,6 +1989,7 @@ impl Workspace {
             Event::SwitchFailed(error) => {
                 self.notice = Some(format!("Couldn't switch: {error}").into());
                 self.switch_failed();
+                self.home_load.switch_ended();
                 if let Some(account) = self.account_gateway() {
                     account.load_account();
                     account.list_sessions();
@@ -2264,6 +2267,7 @@ impl Workspace {
         self.clear_navigation();
         self.settings.shell.positions.clear();
         self.leave_org(cx);
+        self.home_load.switch_ended();
         // The mode and the Gateway's projects (`models/projects_mode.rs`).
         self.org_scope.projects_mode.update(cx, |mode, _| mode.forget());
         self.code_state.diff_comments.clear();

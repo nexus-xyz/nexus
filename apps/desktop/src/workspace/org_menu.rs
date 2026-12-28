@@ -122,6 +122,9 @@ impl Workspace {
         // read lands.
         self.leave_org(cx);
         let leaving = self.org_scope.account(cx).map(|account| account.org.clone());
+        // Until its account is read, the sidebar waits for the next organization's lists as a cold start does, under
+        // its name, rather than show the one left or nothing (`cold_start.rs`).
+        self.home_load.switching(org.clone(), leaving.clone());
         account_gateway.switch_org_keeping(
             org.id.clone(),
             leaving,

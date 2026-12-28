@@ -39,6 +39,16 @@ pub(super) struct HomeLoad {
     opened: Option<Instant>,
     /// The parts that wait on their own reads, each with its placeholder.
     pub(super) lanes: Lanes,
+    /// An organization switch on its way: until the next organization's account is read, its lists wait as a cold
+    /// start's do, under the organization picked.
+    switch: Option<Switch>,
+}
+
+/// An organization switch on its way (`switch_org`): the organization picked, and the one left, whose late reads do not
+/// end the wait.
+pub(super) struct Switch {
+    pub(super) to: super::org_menu::Org,
+    from: Option<String>,
 }
 
 impl HomeLoad {
@@ -56,7 +66,36 @@ impl HomeLoad {
             mark,
             opened: home.then(Instant::now),
             lanes: Lanes::default(),
+            switch: None,
         }
+    }
+
+    /// The person picked organization `to`, leaving `from`: the sidebar and the home's recents wait for its lists as a
+    /// cold start's do (a still placeholder, then breathing, then the list rises in), and the switcher names it.
+    pub(super) fn switching(&mut self, to: super::org_menu::Org, from: Option<String>) {
+        self.switch = Some(Switch { to, from });
+    }
+
+    /// The switch on its way, if any.
+    pub(super) fn switch(&self) -> Option<&Switch> {
+        self.switch.as_ref()
+    }
+
+    /// An account was read for `org`: unless it is the organization left (a late read), the switch is over and the
+    /// organization's own reads take the wait over (`sidebar_loading`).
+    pub(super) fn account_read(&mut self, org: &str) {
+        if self
+            .switch
+            .as_ref()
+            .is_some_and(|switch| switch.from.as_deref() != Some(org))
+        {
+            self.switch = None;
+        }
+    }
+
+    /// The switch failed, or the window signed out: nothing waits on it any more.
+    pub(super) fn switch_ended(&mut self) {
+        self.switch = None;
     }
 
     /// Whether the home was drawn before the account; true once, at the account's arrival.
@@ -206,6 +245,42 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(2));
         assert!(lane.wait() > first);
         assert!(lane.landed.get().is_none());
+    }
+
+    fn org(id: &str) -> super::super::org_menu::Org {
+        super::super::org_menu::Org {
+            id: id.into(),
+            slug: Some(id.into()),
+            name: id.to_uppercase(),
+            personal: false,
+            current: false,
+            logo: None,
+            role: None,
+            provider_org_id: None,
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_switch_waits_for_the_next_organizations_account_not_a_late_read_of_the_old(cx: &mut gpui_kit::TestAppContext) {
+        let load = cx.update(|cx| cx.new(|cx| HomeLoad::new(false, cx)));
+        load.update(cx, |load, _| {
+            assert!(load.switch().is_none());
+            load.switching(org("beta"), Some("alpha".into()));
+            assert_eq!(load.switch().map(|switch| switch.to.name.as_str()), Some("BETA"));
+            load.account_read("alpha");
+            assert!(
+                load.switch().is_some(),
+                "the organization left answers late: still waiting"
+            );
+            load.account_read("beta");
+            assert!(
+                load.switch().is_none(),
+                "the next organization's account ends the switch"
+            );
+            load.switching(org("beta"), Some("alpha".into()));
+            load.switch_ended();
+            assert!(load.switch().is_none(), "a failed switch waits no more");
+        });
     }
 
     #[test]
