@@ -3,6 +3,8 @@ import type { Note } from '@shared/pdfNotes'
 import type { Book } from './book'
 import { Notebook } from './notebook'
 import { DocText } from './read/anchor'
+import { Blocks } from './read/blocks'
+import type { Glyph } from './read/glyphs'
 import { indexPage } from './read/pageIndex'
 import type { OtherMark } from './read/marks'
 import { typeset } from './read/sample'
@@ -34,6 +36,7 @@ function bookOf(...pages: string[][]): Book {
     host: { focus: () => {} },
     state: { pages: pages.length, spot: { page: 1, down: 0 }, frames: [] },
     held: (page: number) => texts[page - 1],
+    blocksOf: (text: { glyphs: Glyph[] }) => Blocks.of(text.glyphs),
     text: async (page: number) => texts[page - 1],
     whole: () => new DocText(pages.map((_, n) => leaf(n + 1))),
     readAll: async (each?: () => void) => each?.(),
