@@ -215,11 +215,17 @@ impl Root {
 
     /// Makes everything below this folder safe to read and to move: only files, folders and links stay, nothing is
     /// named `.git` (git would run what its config names) but this folder's own, no access list is left, and the owner
-    /// may enter each folder. One folder that fails does not stop the others.
-    pub(super) fn tidy(&self) -> Tidied {
+    /// may enter each folder. One folder that fails does not stop the others. Only in the folders that `within` has too,
+    /// when it is given.
+    pub(super) fn tidy(&self, within: Option<&Root>) -> Tidied {
         let mut tidied = Tidied::default();
         let mut folders = vec![PathBuf::new()];
         while let Some(at) = folders.pop() {
+            // One that cannot be opened is there all the same.
+            let missing = |within: &Root| matches!(within.folder(&at), Err(Errno::NOENT | Errno::NOTDIR));
+            if within.is_some_and(missing) {
+                continue;
+            }
             match self.tidy_folder(&at, &mut folders) {
                 Ok(left) if left == 0 && !at.as_os_str().is_empty() => tidied.empty.push(at),
                 Ok(_) => {}

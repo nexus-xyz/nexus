@@ -8,8 +8,8 @@
 //! 2. closes its own home to other users except to pass through it (`o=x`: no listing, no reading of what is private,
 //!    which is everything the host and the machine's preparation write: they run with umask 077) and makes `~/.nexus`
 //!    0700;
-//! 3. copies each of the project's clones and hands the copies to the user (`chown -hR`), so the setup can install into
-//!    them ([`crate::clone`]'s `setup_copy`). The clones stay the host's;
+//! 3. gives the user a layer over each of the project's clones ([`Layer`]), or a copy of it (`chown -hR`), so the setup
+//!    can install there ([`crate::clone`]'s `setup_copy`). The clones stay the host's;
 //! 4. runs the script through `sudo setpriv` as the user, with no new privileges (no sudo, no setuid program), its own
 //!    home and a short list of variables ([`command`]). It runs in the project's folder (`clone::project_folder`),
 //!    outside the host's home, which links each clone by its folder name: the user may list that folder, and enters
@@ -80,10 +80,93 @@ mkdir -p "$config"
 pub(crate) struct Mount {
     pub(crate) copy: std::path::PathBuf,
     pub(crate) clone: std::path::PathBuf,
+    /// `copy` names a layer ([`Layer`]) over the clone, not a whole copy.
+    pub(crate) layer: bool,
 }
 
-/// As root, in a mount namespace of its own: puts `$3` copies in place of their clones (two arguments each), then runs
-/// the rest. When a mount fails nothing runs, so a script never runs in a clone by mistake. With `hide` first, the run
+/// The folders of a layer over a clone, beside each other and with one name: all that a run writes at the clone's path
+/// goes in the first, and the clone itself is only read.
+pub(crate) struct Layer(std::path::PathBuf);
+
+impl Layer {
+    pub(crate) fn at(copy: &Path) -> Layer {
+        Layer(copy.to_path_buf())
+    }
+
+    fn named(&self, end: &str) -> std::path::PathBuf {
+        let mut name = self.0.clone().into_os_string();
+        name.push(end);
+        name.into()
+    }
+
+    /// What the run wrote, and nothing else. What it removed is a mark there.
+    pub(crate) fn written(&self) -> std::path::PathBuf {
+        self.named(".new")
+    }
+
+    /// Makes its folders, for a layer over `clone`. They are empty, so this takes no time whatever the clone holds.
+    pub(crate) fn make(&self, clone: &Path) -> std::io::Result<()> {
+        for end in ["", ".new", ".work", ".seen"] {
+            crate::private_fs::create_dir(&self.named(end))?;
+        }
+        std::os::unix::fs::symlink(clone, self.named(".clone"))?;
+        // The run finds this folder in place of the clone's own.
+        std::fs::set_permissions(self.written(), std::fs::metadata(clone)?.permissions())
+    }
+
+    /// Shows the host the clone with what the run wrote, at the layer's own name. Call it once none of the run's
+    /// processes is left and what it wrote is the host's again.
+    pub(crate) fn show(&self) -> Result<(), String> {
+        sudo(&[
+            "sh".as_ref(),
+            "-c".as_ref(),
+            SHOW_LAYER.as_ref(),
+            "sh".as_ref(),
+            self.0.as_os_str(),
+        ])
+    }
+
+    /// Ends [`Layer::show`]. Nothing to do when nothing is shown.
+    pub(crate) fn hide(&self) -> Result<(), String> {
+        use std::os::unix::fs::MetadataExt;
+        let disk = |path: &Path| std::fs::symlink_metadata(path).map(|meta| meta.dev()).ok();
+        if self.0.parent().and_then(disk) == disk(&self.0) {
+            return Ok(());
+        }
+        // A process that starts just now holds every open file for a moment: the folder is empty at once all the same.
+        const HIDE: &str = r#"umount -- "$1" 2>/dev/null || umount --lazy -- "$1""#;
+        sudo(&[
+            "sh".as_ref(),
+            "-c".as_ref(),
+            HIDE.as_ref(),
+            "sh".as_ref(),
+            self.0.as_os_str(),
+        ])
+    }
+}
+
+/// How a layer is mounted. `redirect_dir`, `metacopy`: each folder and file in it is whole, never a note about the
+/// clone's, so it can be moved.
+macro_rules! layer_options {
+    () => {
+        "index=off,metacopy=off,redirect_dir=off,xino=off"
+    };
+}
+
+/// As root (`sh -c SHOW_LAYER sh <layer>`). The folders are named from their own folder: a path may hold what a mount
+/// option cannot.
+const SHOW_LAYER: &str = concat!(
+    r#"set -eu
+cd "$(dirname "$1")"; n="$(basename "$1")"
+mount -t overlay -o "nosuid,nodev,noexec,lowerdir=$n.clone,upperdir=$n.new,workdir=$n.work,"#,
+    layer_options!(),
+    r#"" overlay "$1"
+"#
+);
+
+/// As root, in a mount namespace of its own: puts `$6` copies in place of their clones (three arguments each), then runs
+/// the rest. When a mount fails nothing runs, so a script never runs in a clone by mistake. A layer shows the clone's
+/// files as the user's own (`$3`; they are `$4:$5`'s on the disk), which changes nothing in the clone. With `hide` first, the run
 /// sees no process but its user's own, has no system bus, and has shared memory of its own that ends with it: an agent
 /// works on the machine meanwhile.
 ///
@@ -91,7 +174,8 @@ pub(crate) struct Mount {
 /// empty folder of its own at each folder there that everybody may write in. A folder that somebody makes there later
 /// is not one of its own, so it cannot write in that one. No run where `$2` (the user's home), a copy, a clone or a
 /// folder for temporary files is in memory: those stay.
-const MOUNT: &str = r#"set -eu
+const MOUNT: &str = concat!(
+    r#"set -eu
 hide="$1"
 on_disk() {
   on="$(stat -f -c %T -- "$1")"
@@ -124,14 +208,23 @@ $mounts
 MOUNTS
   [ ! -d /dev/mqueue ] || mount -t mqueue -o nosuid,nodev,noexec mqueue /dev/mqueue
 fi
-n="$3"; shift 3
+user="$3"; uid="$4"; gid="$5"; n="$6"; shift 6
 while [ "$n" -gt 0 ]; do
-  if [ "$hide" = hide ]; then on_disk "$1"; on_disk "$2"; fi
-  mount --bind -- "$1" "$2"
-  shift 2; n=$((n - 1))
+  if [ "$hide" = hide ]; then on_disk "$2"; on_disk "$3"; fi
+  if [ "$1" = layer ]; then (
+    cd "$(dirname "$2")"; l="$(basename "$2")"
+    mount --bind -o "X-mount.idmap=u:$uid:$(id -u "$user"):1 g:$gid:$(id -g "$user"):1" -- "$3" "$l.seen"
+    mount -t overlay -o "lowerdir=$l.seen,upperdir=$l.new,workdir=$l.work,"#,
+    layer_options!(),
+    r#"" overlay "$3"
+  ); else
+    mount --bind -- "$2" "$3"
+  fi
+  shift 3; n=$((n - 1))
 done
 exec "$@"
-"#;
+"#
+);
 
 /// The arguments that run what follows them with `mounts` in place. Nothing without any.
 fn mounted(mounts: &[Mount], hide: bool) -> Vec<std::ffi::OsString> {
@@ -154,8 +247,12 @@ fn mounted(mounts: &[Mount], hide: bool) -> Vec<std::ffi::OsString> {
     .collect();
     args.push(if hide { "hide" } else { "show" }.into());
     args.push(HOME.into());
+    args.push(USER.into());
+    args.push(nix::unistd::getuid().to_string().into());
+    args.push(nix::unistd::getgid().to_string().into());
     args.push(mounts.len().to_string().into());
     for mount in mounts {
+        args.push(if mount.layer { "layer" } else { "copy" }.into());
         args.push(mount.copy.clone().into_os_string());
         args.push(mount.clone.clone().into_os_string());
     }
@@ -596,13 +693,13 @@ fn left(uid: u32) -> Result<usize, String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
     /// Whether this machine lets the tests be root without a password (CI, a root container): only then can they make
     /// the user. Elsewhere they say so and pass.
-    fn can_sudo() -> bool {
+    pub(crate) fn can_sudo() -> bool {
         let ok = process::command("sudo")
             .args(["-n", "true"])
             .stdin(std::process::Stdio::null())
@@ -930,7 +1027,7 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
         assert_eq!(mode(Path::new(HOME)), 0o755);
 
         // The host is killed while the script runs (a crash, an update). The script goes
-        // on, in its copy: the clone has nothing half made.
+        // on, in its layer: the clone has nothing half made.
         std::fs::remove_dir_all(repo.join("node_modules")).unwrap_or_else(|e| panic!("{e}"));
         write(
             &repo.join(crate::clone::SAVED_SETUP),
@@ -949,7 +1046,7 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
                 .into_iter()
                 .flatten()
                 .flatten()
-                .any(|run| run.path().join("0/node_modules/half").exists())
+                .any(|run| run.path().join("0.new/node_modules/half").exists())
         };
         let started = std::time::Instant::now();
         while !half() && started.elapsed() < Duration::from_secs(30) {
