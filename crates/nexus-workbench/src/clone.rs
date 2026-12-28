@@ -20,6 +20,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
@@ -122,7 +123,6 @@ static AFTER_SETUP: Mutex<Vec<Deferred>> = Mutex::new(Vec::new());
 struct Deferred {
     dest: PathBuf,
     github_https: bool,
-    auth: Option<GithubAuth>,
     /// `origin` when the fetch was put off. None: it did not read, and the fetch does not run.
     origin: Option<Origin>,
 }
@@ -240,7 +240,7 @@ impl Drop for HistoryAfterSetup {
             if !waits {
                 continue;
             }
-            // A new token of the repository that cloned into the folder ([`history`]); without a source, the clone's own.
+            // A new token of the repository that cloned into the folder ([`history`]).
             let token = self.tokens.of(repo);
             match deferred {
                 Some(deferred) if deferred.origin.is_none() || origin_of(repo, &self.path) != deferred.origin => {
@@ -254,10 +254,9 @@ impl Drop for HistoryAfterSetup {
                         deferred.dest,
                         self.path.clone(),
                         deferred.github_https,
-                        deferred.auth,
                         token.source.clone(),
                     ),
-                    None => spawn_deepen(deferred.dest, self.path.clone(), deferred.github_https, deferred.auth),
+                    None => spawn_deepen(deferred.dest, self.path.clone(), deferred.github_https, None),
                 },
                 None => {
                     // Nothing waits after a restart: a machine token goes only to the repository's own GitHub remote.
@@ -271,7 +270,6 @@ impl Drop for HistoryAfterSetup {
                             repo.clone(),
                             self.path.clone(),
                             github_https,
-                            None,
                             token.source.clone(),
                         ),
                         None => spawn_deepen(repo.clone(), self.path.clone(), github_https, None),
@@ -440,7 +438,8 @@ fn git_command_with(path: &str, github_https: bool, auth: Option<&GithubAuth>, l
 /// After a shallow clone at `dest`: `origin`'s other branches are tracked now, so a fetch of a base branch or a switch
 /// to another branch finds them, and the history is fetched in the background. The session never waits for it, and a
 /// failure is only logged: the clone works without it. A clone signed in with `auth` is a machine's own setup's
-/// ([`clone_with`], [`warm`]): its history waits until that setup ends ([`HistoryAfterSetup`]).
+/// ([`clone_with`], [`warm`]): its history waits until that setup ends ([`HistoryAfterSetup`]), and then asks for a
+/// token of its own. The clone's token is not kept for it.
 pub(crate) fn deepen_in_background(dest: PathBuf, path: String, github_https: bool, auth: Option<GithubAuth>) {
     if let Err(error) = track_all_branches(&dest, &path) {
         eprintln!("nexus-workbench: clone {}: {error}", dest.display());
@@ -454,7 +453,6 @@ pub(crate) fn deepen_in_background(dest: PathBuf, path: String, github_https: bo
         waiting.push(Deferred {
             dest,
             github_https,
-            auth,
             origin,
         });
         return;
@@ -1048,6 +1046,7 @@ pub fn project_setup(
         copied: true,
         end: END_SETUP_USER,
         early,
+        began: None,
     };
     end_earlier_run(name)?;
     run_setup(dest, others, home, path, &run, secrets, progress, report)
@@ -1060,6 +1059,8 @@ pub struct RunReport {
     pub failure: Option<crate::cloud_setup::FailureReport>,
     /// What it changed that the clones did not get.
     pub changes: Option<crate::cloud_setup::Changes>,
+    /// It was to run again beside the agent and did not start: it could not be kept apart.
+    not_apart: bool,
 }
 
 /// Ends a run of the setup user's that its host left behind, which can go on in a home folder that was replaced
@@ -1093,6 +1094,7 @@ pub(crate) fn run_project_setup(
         copied: true,
         end: END_SETUP_USER,
         early: None,
+        began: None,
     };
     run_setup(
         dest,
@@ -1123,6 +1125,7 @@ pub(crate) fn run_project_setup_with(
         copied: true,
         end: END_SETUP_USER,
         early: None,
+        began: None,
     };
     let result = run_setup(dest, &[], home, path, &run, secrets, &|_| {}, &mut report);
     (result, report.failure)
@@ -1145,6 +1148,7 @@ pub(crate) fn run_project_setup_as_user(
         copied: true,
         end: END_SETUP_USER,
         early: None,
+        began: None,
     };
     let mut report = RunReport::default();
     if let Err(why) = end_earlier_run(run.name) {
@@ -1171,6 +1175,7 @@ pub(crate) fn run_project_setup_early(
         copied: true,
         end,
         early: Some(early),
+        began: None,
     };
     let mut report = RunReport::default();
     let none = Secrets::default();
@@ -1196,6 +1201,7 @@ pub(crate) fn run_project_setup_ending(
         copied,
         end,
         early: None,
+        began: None,
     };
     let mut report = RunReport::default();
     let secrets = Secrets::default();
@@ -1207,31 +1213,98 @@ pub(crate) fn run_project_setup_ending(
 /// local ports: an agent may work in the clones from then on. Not called where the machine cannot give that.
 pub type Early<'a> = &'a dyn Fn();
 
-/// The command that runs the setup script of the clone `dest` as a run of ours does, from the folder that holds the
-/// project's repositories.
-pub(crate) fn setup_command(dest: &Path) -> String {
-    let quoted = |path: &Path| format!("'{}'", path.to_string_lossy().replace('\'', r"'\''"));
-    format!(
-        "cd {} && {}",
-        quoted(dest.parent().unwrap_or(dest)),
-        quoted(&dest.join(SAVED_SETUP))
-    )
+/// A repository as a setup script that runs beside the agent found it: what a run again needs to make it once more
+/// ([`setup_again`]). Its settings may hold an address with a password: it is kept with the host's own state.
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Began {
+    /// The checked-out commit.
+    pub(crate) commit: String,
+    /// git's settings file.
+    pub(crate) settings: String,
+    /// The commits its history ends at, when it is not whole.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) shallow: Option<String>,
+}
+
+impl std::fmt::Debug for Began {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Began")
+            .field("commit", &self.commit)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Each of `repos` as it is now. None at all when one has no commit or cannot be read.
+pub(crate) fn as_they_are(repos: &[&Path], path: &str) -> Vec<Began> {
+    let one = |repo: &&Path| {
+        let said = asked(
+            repo,
+            path,
+            &["rev-parse", "--verify", "--quiet", "HEAD"],
+            ANSWERS_WITHIN,
+        )?;
+        let git_dir = repo.join(".git");
+        Some(Began {
+            commit: Some(said.trim().to_string()).filter(|commit| !commit.is_empty())?,
+            settings: std::fs::read_to_string(git_dir.join("config")).ok()?,
+            shallow: match std::fs::read_to_string(git_dir.join("shallow")) {
+                Ok(shallow) => Some(shallow),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(_) => return None,
+            },
+        })
+    };
+    repos.iter().map(one).collect::<Option<_>>().unwrap_or_default()
 }
 
 /// After a host that stopped while the setup ran beside the agent: ends what is left of that run. The clone `dest` stays
-/// as it is.
-pub(crate) fn setup_cut_off(dest: &Path, home: &Path) {
+/// as it is. False when a process of it may live.
+pub(crate) fn setup_cut_off(dest: &Path, home: &Path) -> bool {
     #[cfg(target_os = "linux")]
-    {
-        match crate::setup_user::end_all() {
-            Ok(()) => crate::setup_user::ports::open(),
-            Err(why) => eprintln!("nexus-workbench: could not stop an earlier setup script: {why}"),
+    let ended = match crate::setup_user::end_all() {
+        Ok(()) => {
+            crate::setup_user::ports::open();
+            setup_copy::clear_left(home);
+            true
         }
-        setup_copy::clear_left(home);
-    }
+        Err(why) => {
+            eprintln!("nexus-workbench: could not stop an earlier setup script: {why}");
+            false
+        }
+    };
+    #[cfg(not(target_os = "linux"))]
+    let ended = true;
     if let Err(error) = resume_author::cut_off(home, dest) {
         eprintln!("nexus-workbench: could not compare {AGENTS_RESUME}: {error}");
     }
+    ended
+}
+
+/// Runs the script of a setup that was cut off beside the agent again, with the repositories as they were when it
+/// `began`. The clones are the agent's meanwhile: the run gets copies, or None: it did not start, as this
+/// machine cannot keep it apart now. Call it after [`setup_cut_off`].
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn setup_again(
+    dest: &Path,
+    others: &[PathBuf],
+    name: &str,
+    home: &Path,
+    path: &str,
+    secrets: &Secrets,
+    began: &[Began],
+    report: &mut RunReport,
+) -> Option<Result<(), String>> {
+    let run = Run {
+        name,
+        silence: crate::setup::SILENCE,
+        separate: true,
+        copied: true,
+        end: END_SETUP_USER,
+        early: None,
+        began: Some(began),
+    };
+    let ran = run_setup(dest, others, home, path, &run, secrets, &|_| {}, report);
+    (!report.not_apart).then_some(ran)
 }
 
 /// Ends every process of the setup's user. An error when one may be left.
@@ -1252,6 +1325,9 @@ struct Run<'a> {
     copied: bool,
     end: EndAll,
     early: Option<Early<'a>>,
+    /// What a run that was cut off began with, one for each repository. An agent works in the clones: this run
+    /// goes apart from it or not at all.
+    began: Option<&'a [Began]>,
 }
 
 /// Runs the script at `dest`'s [`SAVED_SETUP`] in the project's folder ([`project_folder`]); as its own OS user when
@@ -1275,6 +1351,7 @@ fn run_setup(
         copied,
         end,
         early: _,
+        began,
     } = *run;
     let script = dest.join(SAVED_SETUP);
     if !executable(&script) {
@@ -1291,6 +1368,11 @@ fn run_setup(
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos())
     );
+    let mut timed = Timed::start();
+    if separate && name == DEFAULT_SETUP_NAME && nothing_to_install(&repos, home, path) {
+        timed.step("the check for something to install");
+        return Ok(());
+    }
     // Made before the clones are handed over, so a failure here leaves nothing to take back.
     let folder = match project_folder::ProjectFolder::make(&project_folder::parent(separate), &run_id, &repos) {
         Ok(folder) => folder,
@@ -1309,12 +1391,18 @@ fn run_setup(
     } else {
         Ok(())
     };
+    timed.step("its user");
+    // The settings that are taken out of the clones before they are copied.
+    #[cfg(target_os = "linux")]
+    let mut taken_out = Vec::new();
     // The run's own copies: the clones stay the host's, and nothing of the setup's git config or hooks reaches them.
     #[cfg(target_os = "linux")]
-    let copies = if separate && copied && all_clean(&repos, path) {
+    // An agent works in the clones of a run again: their settings are not touched.
+    let copies = if separate && copied && (began.is_some() || all_clean(&repos, path, &mut taken_out)) {
+        timed.step("the check of the clones");
         prepared
             .is_ok()
-            .then(|| setup_copies(home, &run_id, &repos, run.early.is_some()))
+            .then(|| setup_copies(home, &run_id, &repos, run.early.is_some(), began, path))
             .flatten()
     } else {
         None
@@ -1328,10 +1416,14 @@ fn run_setup(
         early();
     }
     #[cfg(not(target_os = "linux"))]
-    let in_clones = {
+    let (in_clones, hidden) = {
         let _ = copied;
-        true
+        (true, false)
     };
+    if began.is_some() && !hidden {
+        report.not_apart = true;
+        return Err(format!("{name} could not run apart from the agent."));
+    }
     let note_resume =
         || resume_author::before_setup(home, dest).map_err(|error| format!("could not note {AGENTS_RESUME}: {error}"));
     if in_clones {
@@ -1343,6 +1435,7 @@ fn run_setup(
         // No history fetch until each clone is back and clean: a run that stops before that leaves them held.
         hold_history(&repos);
     }
+    timed.step("its own copies");
     // The clones the script itself runs in: none when it has its copies.
     let used: &[&Path] = if in_clones { &repos } else { &[] };
     // Their hooks before the setup user gets them: one it adds or changes would run later as the host's user.
@@ -1457,6 +1550,7 @@ fn run_setup(
     let mut why = why.map(|why| secrets.redact(&why));
     // What left its process group (`setsid`, a double fork) still carries the run's mark: it ends too.
     end_marked(&run_id);
+    timed.step("the script and the end of its processes");
     // While one of the script's processes may live, nothing here touches the clones: they stay the setup user's, and
     // their history stays held.
     if let Err(error) = ended {
@@ -1516,6 +1610,7 @@ fn run_setup(
             }
         }
     }
+    timed.step("what it made");
     let said = match arrived.then(|| resume_author::after_setup(home, dest)) {
         None | Some(Ok(false)) => said,
         Some(Ok(true)) => format!("{said}\n{AGENTS_RESUME}: the setup made or changed it, so Nexus does not run it\n"),
@@ -1611,6 +1706,12 @@ fn run_setup(
         why = Some(why.map_or_else(|| left.clone(), |why| format!("{why}. {left}")));
         said
     };
+    #[cfg(target_os = "linux")]
+    let said = if taken_out.is_empty() {
+        said
+    } else {
+        leftovers::below_first_line(&said, &secrets.redact(&leftovers::taken_out_before(&taken_out)))
+    };
     let log = home.join(SETUP_LOG);
     if let Err(error) = write_log(&log, &said) {
         eprintln!("nexus-workbench: could not write {}: {error}", log.display());
@@ -1626,23 +1727,140 @@ fn run_setup(
 
 /// Whether each of `repos` is clean, after what a clone does not have went. An earlier run may have ended in the clones
 /// and left one that is not: the setup then runs in them again, which cleans them or fails. A clean one may fetch its
-/// history.
+/// history. `taken_out` gets what went.
 #[cfg(target_os = "linux")]
-fn all_clean(repos: &[&Path], path: &str) -> bool {
-    let clean = repos.iter().all(|repo| take_out_planted_config(repo, path).clean);
+fn all_clean(repos: &[&Path], path: &str, taken_out: &mut Vec<String>) -> bool {
+    let mut clean = true;
+    for TakenOut { found, clean: whole } in side_by_side(repos, |repo| take_out_planted_config(repo, path)) {
+        taken_out.extend(found);
+        clean &= whole;
+    }
     if clean {
         repos.iter().for_each(|repo| release_history(repo));
     }
     clean
 }
 
-/// The run's own copies of `repos`, handed to its user. None where the machine cannot give them (a full disk, no private
-/// mounts): the setup then runs in the clones, as it did before there were copies. With `hide`, also whether the run is
-/// kept from the host's processes and from others' local ports: an agent may work beside it only then.
+/// Most repositories that are worked on at once.
+const AT_ONCE: usize = 4;
+
+/// What `one` answers for each of `all`, in their order, with some of them at once.
+fn side_by_side<T: Sync, R: Send>(all: &[T], one: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    if all.len() < 2 {
+        return all.iter().map(one).collect();
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let work = || {
+        let mut done = Vec::new();
+        loop {
+            let at = next.fetch_add(1, Ordering::Relaxed);
+            let Some(item) = all.get(at) else { return done };
+            done.push((at, one(item)));
+        }
+    };
+    let mut done: Vec<(usize, R)> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..AT_ONCE.min(all.len())).map(|_| scope.spawn(work)).collect();
+        workers
+            .into_iter()
+            .flat_map(|worker| worker.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
+            .collect()
+    });
+    done.sort_by_key(|(at, _)| *at);
+    done.into_iter().map(|(_, answer)| answer).collect()
+}
+
+/// Logs how long each step of a setup took.
+struct Timed(Instant);
+
+impl Timed {
+    fn start() -> Timed {
+        Timed(Instant::now())
+    }
+
+    /// `what` ended: it took the time since the step before it.
+    fn step(&mut self, what: &str) {
+        eprintln!(
+            "nexus-workbench: setup: {what} took {} ms",
+            self.0.elapsed().as_millis()
+        );
+        self.0 = Instant::now();
+    }
+}
+
+/// Whether the Nexus default script has nothing to do in `repos`, so that no run is needed. They are looked at as before
+/// a run: what an earlier one left there goes, and one that is not clean needs the run, which says so.
+fn nothing_to_install(repos: &[&Path], home: &Path, path: &str) -> bool {
+    let locked = |repo: &&Path| {
+        let mut files = crate::default_setup::LOCKFILES.iter();
+        files.any(|file| std::fs::symlink_metadata(repo.join(file)).is_ok())
+    };
+    if repos.iter().any(locked)
+        || !side_by_side(repos, |repo| take_out_planted_config(repo, path))
+            .iter()
+            .all(|out| *out == TakenOut::of(Vec::new(), true))
+    {
+        return false;
+    }
+    let noted = resume_author::before_setup(home, repos[0]).and_then(|()| resume_author::after_setup(home, repos[0]));
+    if noted.is_err() {
+        return false;
+    }
+    repos.iter().for_each(|repo| release_history(repo));
+    if let Err(error) = write_log(
+        &home.join(SETUP_LOG),
+        "done\nNo repository has a lock file: nothing to install.\n",
+    ) {
+        eprintln!("nexus-workbench: could not write the setup log: {error}");
+    }
+    true
+}
+
+/// Whether a process serves the files at `path` (FUSE). A cloud machine's home folder starts like that, and its disk comes
+/// in its place later: a layer must not be over the first while the second comes.
 #[cfg(target_os = "linux")]
-fn setup_copies(home: &Path, run_id: &str, repos: &[&Path], hide: bool) -> Option<(setup_copy::Copies, bool)> {
+fn on_fuse(path: &Path) -> bool {
+    // `FUSE_SUPER_MAGIC` of the kernel.
+    rustix::fs::statfs(path).is_ok_and(|disk| disk.f_type == 0x6573_5546)
+}
+
+/// The run's own layers over `repos`, where the machine can have them, handed to its user.
+#[cfg(target_os = "linux")]
+fn setup_layers(home: &Path, run_id: &str, repos: &[&Path], path: &str) -> Result<setup_copy::Copies, String> {
+    if repos.iter().any(|repo| on_fuse(repo)) {
+        return Err("the home folder is not on its own disk yet".into());
+    }
+    let copies = setup_copy::Copies::make(home, run_id, repos, setup_copy::How::Layer, path)
+        .map_err(|error| error.to_string())?;
+    for repo in &copies.repos {
+        crate::setup_user::hand_over(&repo.written())?;
+    }
+    crate::setup_user::can_mount(&setup_mounts(&copies), false)?;
+    Ok(copies)
+}
+
+/// The run's own copies of `repos`, handed to its user: layers, but for a run beside an agent. None where the machine
+/// cannot give them (a full disk, no private mounts): the setup then runs in the clones, as it did before there were
+/// copies. With `hide`, also whether the run is kept from the host's processes and from others' local ports, with a
+/// limit on its memory: an agent may work beside it
+/// only then. With `began`, the copies are the repositories as they were then, and there is no run without all of that.
+#[cfg(target_os = "linux")]
+fn setup_copies(
+    home: &Path,
+    run_id: &str,
+    repos: &[&Path],
+    hide: bool,
+    began: Option<&[Began]>,
+    path: &str,
+) -> Option<(setup_copy::Copies, bool)> {
+    let hide = hide || began.is_some();
     // A host that was killed leaves its copies. Its script ended before this run ([`end_earlier_run`]).
     setup_copy::clear_left(home);
+    if !hide {
+        match setup_layers(home, run_id, repos, path) {
+            Ok(layers) => return Some((layers, false)),
+            Err(why) => eprintln!("nexus-workbench: setup: no layer over the clones ({why}), so they are copied"),
+        }
+    }
     let started = Instant::now();
     // Asked before anything is copied, with each clone over itself.
     let own: Vec<_> = repos
@@ -1650,26 +1868,29 @@ fn setup_copies(home: &Path, run_id: &str, repos: &[&Path], hide: bool) -> Optio
         .map(|repo| crate::setup_user::Mount {
             copy: repo.to_path_buf(),
             clone: repo.to_path_buf(),
+            layer: false,
         })
         .collect();
     let hidden = hide
         && crate::setup_user::can_mount(&own, true)
-            .inspect_err(|why| {
-                eprintln!("nexus-workbench: setup: it could see the host's processes ({why}); the agent waits")
-            })
+            .and_then(|()| crate::setup_user::can_group(true))
+            .inspect_err(|why| eprintln!("nexus-workbench: setup: it cannot run beside an agent: {why}"))
             .is_ok();
+    if began.is_some() && !hidden {
+        return None;
+    }
     let made = if hidden {
         Ok(())
     } else {
         crate::setup_user::can_mount(&own, false)
     };
+    let how = began.map_or(setup_copy::How::Copy, setup_copy::How::Began);
     let made = made
-        .and_then(|()| setup_copy::Copies::make(home, run_id, repos).map_err(|error| error.to_string()))
+        .and_then(|()| setup_copy::Copies::make(home, run_id, repos, how, path).map_err(|error| error.to_string()))
         .and_then(|copies| {
-            copies
-                .repos
-                .iter()
-                .try_for_each(|repo| crate::setup_user::hand_over(&repo.copy))?;
+            side_by_side(&copies.repos, |repo| crate::setup_user::hand_over(&repo.copy))
+                .into_iter()
+                .collect::<Result<(), _>>()?;
             Ok(copies)
         });
     match made {
@@ -1689,7 +1910,7 @@ fn setup_copies(home: &Path, run_id: &str, repos: &[&Path], hide: bool) -> Optio
             Some((copies, hidden))
         }
         Err(why) => {
-            eprintln!("nexus-workbench: setup: no copy of its own ({why}); it runs in the clones");
+            eprintln!("nexus-workbench: setup: no copy of its own ({why})");
             None
         }
     }
@@ -1703,6 +1924,7 @@ fn setup_mounts(copies: &setup_copy::Copies) -> Vec<crate::setup_user::Mount> {
         .map(|repo| crate::setup_user::Mount {
             copy: repo.copy.clone(),
             clone: repo.clone.clone(),
+            layer: repo.layer,
         })
         .collect()
 }
@@ -1716,9 +1938,9 @@ fn deliver_copies(
     secrets: &Secrets,
 ) -> Result<Option<crate::cloud_setup::Changes>, String> {
     let started = Instant::now();
-    for repo in &copies.repos {
-        crate::setup_user::take_back(&repo.copy)?;
-    }
+    side_by_side(&copies.repos, |repo| crate::setup_user::take_back(&repo.written()))
+        .into_iter()
+        .collect::<Result<(), _>>()?;
     let changes = copies.deliver(path, secrets);
     eprintln!(
         "nexus-workbench: setup: what it made was moved in {} ms",
@@ -2479,18 +2701,20 @@ fn executable(file: &Path) -> bool {
 /// Clones `plan` into `dest` (a [`destination`]), with `path` as git's `PATH`, telling `progress` where it stands. A
 /// failed attempt leaves nothing at `dest`.
 pub fn clone(plan: &Plan, dest: &Path, path: &str, progress: &dyn Fn(Progress)) -> Result<(), String> {
-    clone_within(plan, dest, path, STALL_LIMIT, None, progress)
+    clone_within(plan, dest, path, STALL_LIMIT, None, &AtomicBool::new(false), progress)
 }
 
 /// [`clone`], signed in to GitHub with `auth` instead of the person's GitHub CLI: a cloud machine's own setup at boot.
+/// Once `stop` is true, git is killed and the folder goes.
 pub fn clone_with(
     plan: &Plan,
     dest: &Path,
     path: &str,
     auth: &GithubAuth,
+    stop: &AtomicBool,
     progress: &dyn Fn(Progress),
 ) -> Result<(), String> {
-    clone_within(plan, dest, path, STALL_LIMIT, Some(auth), progress)
+    clone_within(plan, dest, path, STALL_LIMIT, Some(auth), stop, progress)
 }
 
 fn clone_within(
@@ -2499,6 +2723,7 @@ fn clone_within(
     path: &str,
     stall: Duration,
     auth: Option<&GithubAuth>,
+    stop: &AtomicBool,
     progress: &dyn Fn(Progress),
 ) -> Result<(), String> {
     let blobless = blobless();
@@ -2511,7 +2736,18 @@ fn clone_within(
             progress(Progress::stage("The SSH key was refused: cloning over HTTPS"));
         }
         let github_https = plan.gh && url.starts_with("https://github.com/");
-        let failed = match run(url, branch, dest, path, github_https, auth, blobless, stall, progress) {
+        let failed = match run(
+            url,
+            branch,
+            dest,
+            path,
+            github_https,
+            auth,
+            blobless,
+            stall,
+            stop,
+            progress,
+        ) {
             Outcome::Done => {
                 // A new clone in the folder: a hold an earlier setup left on it is not this clone's.
                 release_history(dest);
@@ -2531,9 +2767,10 @@ fn clone_within(
                  try again.",
                 git::seconds(stall)
             )),
+            Outcome::Stopped => Some(STOPPED.into()),
             Outcome::NotRun(error) => Some(format!("Could not run git: {error}")),
         };
-        let _ = std::fs::remove_dir_all(dest);
+        remove_clone(dest);
         if let Some(error) = failed {
             return Err(error);
         }
@@ -2541,16 +2778,33 @@ fn clone_within(
     Err(SOURCE_HELP.into())
 }
 
+/// Why a clone that was stopped ([`clone_with`]) did not finish.
+const STOPPED: &str = "The clone was stopped.";
+
+/// Removes a clone's folder. A process of a killed git may write in it for a moment more, so it tries again until the
+/// folder is gone, at most for two seconds.
+pub(crate) fn remove_clone(dest: &Path) {
+    for _ in 0..40 {
+        let _ = std::fs::remove_dir_all(dest);
+        if std::fs::symlink_metadata(dest).is_err() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 enum Outcome {
     Done,
     /// What git said (its lines that were not progress).
     Failed(String),
     Stalled,
+    Stopped,
     NotRun(std::io::Error),
 }
 
 /// One `git clone`. Its stderr is read as it comes: each line (git ends progress lines with `\r`) goes to `progress`
-/// when it is progress, and is kept otherwise. Past `stall` without a line, git is killed with what it started.
+/// when it is progress, and is kept otherwise. Past `stall` without a line, or once `stop` is true, git is killed with
+/// what it started.
 #[allow(clippy::too_many_arguments)]
 fn run(
     url: &str,
@@ -2561,8 +2815,12 @@ fn run(
     auth: Option<&GithubAuth>,
     blobless: bool,
     stall: Duration,
+    stop: &AtomicBool,
     progress: &dyn Fn(Progress),
 ) -> Outcome {
+    if stop.load(Ordering::SeqCst) {
+        return Outcome::Stopped;
+    }
     let mut command = git_command(path, github_https, auth);
     command
         .args(clone_args(url, blobless, branch))
@@ -2614,6 +2872,12 @@ fn run(
     let mut heard = Instant::now();
     let mut open = true;
     let status = loop {
+        if stop.load(Ordering::SeqCst) {
+            process::kill(Some(child.id()));
+            let _ = child.kill();
+            let _ = child.wait();
+            return Outcome::Stopped;
+        }
         if open {
             match lines.recv_timeout(Duration::from_millis(100)) {
                 Ok(line) => {
@@ -3355,6 +3619,34 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// The Nexus default is not run where it has nothing to install, and nothing is made for it.
+    #[test]
+    fn the_default_setup_needs_no_run_without_a_lock_file() {
+        let root = temp("nothing-to-install");
+        let path = std::env::var("PATH").unwrap_or_default();
+        let (one, two, home) = (root.join("one"), root.join("two"), root.join("home"));
+        let git_ok = |repo: &Path, args: &[&str]| {
+            let done = process::command("git").args(args).current_dir(repo).status();
+            assert!(done.is_ok_and(|status| status.success()), "git {args:?}");
+        };
+        for repo in [&one, &two] {
+            std::fs::create_dir_all(repo).unwrap_or_else(|e| panic!("{e}"));
+            git_ok(repo, &["init", "--quiet"]);
+        }
+        let repos = [one.as_path(), two.as_path()];
+        assert!(nothing_to_install(&repos, &home, &path));
+        let log = std::fs::read_to_string(home.join(SETUP_LOG)).unwrap_or_default();
+        assert!(log.starts_with("done\n") && log.contains("nothing to install"), "{log}");
+        assert_eq!(resume_author::held(&home, &one), None);
+        // An earlier setup left something in a clone: the run looks at that.
+        git_ok(&two, &["config", "core.fsmonitor", "touch planted"]);
+        assert!(!nothing_to_install(&repos, &home, &path));
+        assert!(nothing_to_install(&repos, &home, &path));
+        std::fs::write(two.join("yarn.lock"), "").unwrap_or_else(|e| panic!("{e}"));
+        assert!(!nothing_to_install(&repos, &home, &path));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// The fetch after a setup stays in the clone's own repository: a submodule the setup set up is not fetched, since
     /// its remote was never checked.
     #[test]
@@ -4064,6 +4356,7 @@ mod tests {
             &path,
             Duration::from_millis(500),
             None,
+            &AtomicBool::new(false),
             &|_| {},
         )
         .err()

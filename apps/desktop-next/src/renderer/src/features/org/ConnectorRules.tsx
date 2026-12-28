@@ -151,7 +151,7 @@ function Line({ open, ...facts }: Facts & { open(): void }) {
   const trouble = troubleOf(facts)
   const says = rule.availability === 'disabled' ? [] : [!rule.offered && LEVELS.find((l) => l.value === rule.availability)?.label, rule.teams.length && `Only ${rule.teams.join(', ')}`, count && `${count} write ${count === 1 ? 'permission' : 'permissions'}`]
   return (
-    <Row anchor={`rule-${rule.name}`} lead={<ServiceMark id={rule.name} name={connector.name} />} label={connector.name} hint={says.filter(Boolean).join(' · ') || undefined} open={open}>
+    <Row anchor={`rule-${rule.name}`} lead={<ServiceMark id={rule.name} name={connector.name} drawn={connector.drawn} />} label={connector.name} hint={says.filter(Boolean).join(' · ') || undefined} open={open}>
       {trouble && <Badge tone="warning">{trouble}</Badge>}
       {rule.offered && <Level rule={rule} name={connector.name} />}
     </Row>

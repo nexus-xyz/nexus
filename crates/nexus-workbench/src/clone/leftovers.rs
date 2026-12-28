@@ -12,14 +12,38 @@ pub(super) fn breaks_the_clone(entry: &str) -> bool {
     entry.starts_with("link .git/") && entry != "link .git/hooks"
 }
 
-/// What the setup's log says about the entries that were `not_kept`, and about files that need a filter.
-pub(super) fn note(not_kept: &[String], files: &Filtered) -> String {
+/// The first entries by name, and how many more there are.
+fn named(entries: &[String]) -> String {
     /// The most entries that are named.
     const NAMED: usize = 10;
-    let mut names = not_kept.iter().take(NAMED).cloned().collect::<Vec<_>>().join(", ");
-    if not_kept.len() > NAMED {
-        names.push_str(&format!(" and {} more", not_kept.len() - NAMED));
+    let mut names = entries.iter().take(NAMED).cloned().collect::<Vec<_>>().join(", ");
+    if entries.len() > NAMED {
+        names.push_str(&format!(" and {} more", entries.len() - NAMED));
     }
+    names
+}
+
+/// What the setup's log says about the entries that went from the clones before the script ran.
+pub(super) fn taken_out_before(entries: &[String]) -> String {
+    let entries: Vec<_> = entries.iter().map(|entry| without_address(entry)).collect();
+    format!(
+        "Before the setup, Nexus removed git settings that a new clone does not have ({}). To use them, add them again \
+         in the session.",
+        named(&entries)
+    )
+}
+
+/// `entry` without the address that a setting's name can hold (`url.https://...insteadof`): it may have a password.
+fn without_address(entry: &str) -> String {
+    match (entry.split_once('.'), entry.rsplit_once('.')) {
+        (Some((section, middle)), Some((_, name))) if middle.contains(['@', ':']) => format!("{section}.*.{name}"),
+        _ => entry.to_string(),
+    }
+}
+
+/// What the setup's log says about the entries that were `not_kept`, and about files that need a filter.
+pub(super) fn note(not_kept: &[String], files: &Filtered) -> String {
+    let names = named(not_kept);
     let mut note = format!(
         "Nexus did not keep the git hooks and settings that the setup added ({names}). To use them, run the command \
          that adds them again in the session."

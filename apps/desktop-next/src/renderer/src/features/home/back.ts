@@ -28,16 +28,16 @@ export function giveBack(id: string) {
     if (spec.repo) pickRepository(spec.repo)
     else keepLast(spec.none ? NONE : spec.project!.id)
     useChosen.setState({ ...spec.chosen, of: spec.none || spec.repo ? undefined : spec.project?.id }, true)
-    usePicked.setState({ cloud: false, nexus: false, section: spec.section }, true)
+    usePicked.setState({ cloud: false, section: spec.section }, true)
   } else if (spec?.way === 'again') {
     const { start } = spec.again
     if (start.args.project) keepLast(start.args.project)
     chooseAs(start)
-    usePicked.setState({ cloud: false, nexus: false, section: spec.section }, true)
+    usePicked.setState({ cloud: false, section: spec.section }, true)
   } else if (spec && to === 'home') {
     keepLast(NONE)
     forgetChoices({ section: spec.section })
-    usePicked.setState({ cloud: spec.way === 'cloud', nexus: spec.way === 'nexus' })
+    usePicked.setState({ cloud: spec.way === 'cloud' })
   }
   if (spec?.section) fileSessions([id], undefined)
   // The words are in their new place before they leave the old one, also on the disk.

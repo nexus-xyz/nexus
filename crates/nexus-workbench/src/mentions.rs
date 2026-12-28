@@ -140,9 +140,14 @@ const TAGS: [&str; 3] = ["mentions", "session", "pull_request"];
 /// in any case and with spaces or a `/` before the name (`</Session>`, `< / mentions>`), is written `&lt;`. Any other
 /// `<` stays, so code like `Vec<String>` or `a < b` reads as written.
 fn escape(text: &str) -> String {
+    escape_tags(text, &TAGS)
+}
+
+/// `text` in which nothing opens or closes one of `tags`, as [`escape`] says.
+pub(crate) fn escape_tags(text: &str, tags: &[&str]) -> String {
     let mut out = String::with_capacity(text.len());
     for (at, c) in text.char_indices() {
-        if c == '<' && starts_tag(&text[at + 1..]) {
+        if c == '<' && starts_tag(&text[at + 1..], tags) {
             out.push_str("&lt;");
         } else {
             out.push(c);
@@ -151,11 +156,11 @@ fn escape(text: &str) -> String {
     out
 }
 
-/// Whether the text after a `<` names one of [`TAGS`], ignoring case, spaces and a closing `/`.
-fn starts_tag(after: &str) -> bool {
+/// Whether the text after a `<` names one of `tags`, ignoring case, spaces and a closing `/`.
+fn starts_tag(after: &str, tags: &[&str]) -> bool {
     let name = after.trim_start();
     let name = name.strip_prefix('/').unwrap_or(name).trim_start();
-    TAGS.iter()
+    tags.iter()
         .any(|tag| name.get(..tag.len()).is_some_and(|head| head.eq_ignore_ascii_case(tag)))
 }
 

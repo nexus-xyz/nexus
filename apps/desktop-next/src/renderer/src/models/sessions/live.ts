@@ -134,6 +134,9 @@ const AT_WORK = new Set(['text', 'thinking', 'tool', 'turnEnd'])
 /** Its log has the first message, or went past it. A turn that only began has the message a moment later. */
 const HAS_IT = new Set(['user', ...AT_WORK])
 
+/** So long after its queue is empty a start says that it failed, at most, in ms. */
+const FAILS_SOON = 1_000
+
 class Live {
   readonly snapshot: StoreApi<LiveSession> = createStore(() => EMPTY)
   #store: SessionStore
@@ -163,6 +166,8 @@ class Live {
   readonly #going: () => void
   /** The person's words of a cloud start whose log does not have them yet (./cloudStarts.ts). */
   #start: CloudStart | undefined
+  /** When the queue of a start got empty. */
+  #emptied: number | undefined
   /** Nothing of the agent is there yet. */
   #begins: boolean
   readonly #starting: (() => void)[]
@@ -208,7 +213,9 @@ class Live {
       // A start that fails says so on its row, and so does a session that ends or asks no more.
       useLists.subscribe(({ sessions }, was) => {
         const [now, before] = [sessions.get(session)?.row, was.sessions.get(session)?.row]
-        if (now?.state !== before?.state || now?.openPrompts !== before?.openPrompts) this.#schedule()
+        // What waited for a start that fails leaves the queue at once, so it is among the rows in the same picture.
+        if (this.#start && this.#seen && now?.state === 'failed' && before?.state !== 'failed') this.#draw()
+        else if (now?.state !== before?.state || now?.openPrompts !== before?.openPrompts) this.#schedule()
       }),
     ]
     const tail = tails.get(session)
@@ -466,7 +473,7 @@ class Live {
       ...this.#rows(drafts, over ? { cut: !!currentTurn || this.#timeline.inTurn } : undefined),
       // Nobody hears an answer in one that ended.
       prompts: over || then ? EMPTY.prompts : this.#asked(prompts),
-      queue: queue ? this.#waiting(queue) : EMPTY.queue,
+      queue: queue ? (this.#leaving(queue, row?.state) ?? this.#waiting(queue)) : EMPTY.queue,
       // A server can say all of it again (`sessionLive`). What did not change stays the same object.
       requests: over ? EMPTY.requests : replaceEqualDeep(was.requests, this.#store.requests),
       actions: this.#store.actions.length ? replaceEqualDeep(was.actions, this.#store.actions) : EMPTY.actions,
@@ -504,6 +511,19 @@ class Live {
       // The list tells it, a little later.
       () => {},
     )
+  }
+
+  /** The server empties the queue of a start that fails a moment before it says that it failed. Until then it stays as it
+   *  was, less what the person took away: from there the messages go among the rows. */
+  #leaving(queue: readonly QueuedMessage[], state: string | undefined): readonly QueuedMessage[] | undefined {
+    const was = this.snapshot.getState().queue
+    if (!this.#start || state !== 'starting' || queue.length > 0 || was.length === 0) return void (this.#emptied = undefined)
+    const now = performance.now()
+    this.#emptied ??= now
+    if (now - this.#emptied >= FAILS_SOON) return undefined
+    setTimeout(this.#schedule, FAILS_SOON)
+    const kept = new Set(this.#start.waiting?.map(({ turn }) => turn))
+    return was.filter(({ turn }) => kept.has(turn))
   }
 
   #queue: readonly QueuedMessage[] = EMPTY.queue

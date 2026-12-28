@@ -33,7 +33,7 @@ serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 base64 = "=0.22.1"
 # The token in the OS credential store: Keychain (macOS), Credential Manager (Windows), Secret Service (Linux).
-keyring = "=4.2.0"
+keyring = { package = "nexus-keyring", path = "../nexus-keyring" }
 # The device key is wiped from memory after use: nexus-client's pin.
 zeroize = "=1.9.1"
 # The OS's config folder (src/settings.rs `config_dir`).

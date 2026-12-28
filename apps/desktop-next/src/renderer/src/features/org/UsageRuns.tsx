@@ -1,7 +1,7 @@
 import { useInfiniteQuery } from '@tanstack/react-query'
 import { Copy, MoreHorizontal } from 'lucide-react'
 import { useState } from 'react'
-import { Loaded, Section, Table, useWeb } from '@/features/settings'
+import { Loaded, Section, Table } from '@/features/settings'
 import { modelName } from '@/lib/format'
 import { notify } from '@/models/notices'
 import { call } from '@/services/platform'
@@ -10,7 +10,7 @@ import type { AgentRun, AgentRuns } from '@shared/rest/analytics'
 import { count, tokens, usd, when } from './format'
 import { payer, resumeCommand, runAgent } from './runWords'
 import { daysOf, RangeSelect, useView } from './usageDays'
-import { Export, useExportsPassed } from './UsageExport'
+import { Export } from './UsageExport'
 import { spell } from './usageWords'
 
 const STATUSES = [
@@ -52,8 +52,6 @@ export function UsageRuns() {
   const range = useView((s) => s.range)
   const person = useView((s) => s.filters.person)
   const [status, setStatus] = useState('all')
-  const exports = useExportsPassed()
-  const web = useWeb()
   const narrowed = { ...daysOf(range), person, status: status === 'all' ? undefined : status }
   const runs = useInfiniteQuery({
     queryKey: ['usage', 'runs', narrowed],
@@ -70,13 +68,7 @@ export function UsageRuns() {
       foot={footOf(runs.data?.pages[0]?.totals ?? null)}
       action={
         <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
-          {exports ? (
-            <Export name="agent-sessions" params={{ what: 'agents/sessions', ...narrowed }} />
-          ) : (
-            <Button size="sm" onClick={() => web.open('/usage/calls?view=sessions')}>
-              Export on the website
-            </Button>
-          )}
+          <Export name="agent-sessions" params={{ what: 'agents/sessions', ...narrowed }} />
           <Select label="Person" value={person ?? 'all'} onValueChange={(value) => useView.setState((s) => ({ filters: { ...s.filters, person: value === 'all' ? undefined : value } }))} options={[{ value: 'all', label: 'Anyone' }, ...[...names].map(([value, label]) => ({ value, label }))]} />
           <Select label="Status" value={status} onValueChange={setStatus} options={STATUSES} />
           <RangeSelect />

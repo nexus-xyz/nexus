@@ -211,7 +211,7 @@ const CLOUD_PICTURES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/
 /** A program that the person added as an agent gets text alone. */
 export const OWN_NO_FILES = "Your own agents can't take files yet."
 /** Nexus, the person's own agent, reads words. */
-export const NEXUS_NO_FILES = 'Nexus takes no files. Choose “Cloud” or a project to send them.'
+export const NEXUS_NO_FILES = 'Nexus takes no files. Start a new session to send them.'
 
 /** Why a cloud session cannot take the file, short enough for its chip. The server's own rules. */
 export function cloudRefusal({ name, type, size }: { name: string; type: string; size: number }): string | undefined {

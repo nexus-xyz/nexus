@@ -92,3 +92,21 @@ describe('what a connector can change', () => {
     await expect(gateway(detail, () => null).run('connections.abilities', { connector: 'other' })).rejects.toThrow('another connector')
   })
 })
+
+describe('the catalog', () => {
+  it("keeps a connector's own mark only when it is a path", async () => {
+    const drawn = async (path: unknown) => ((await gateway({ connectors: [raw({ icon: { path } })] }, () => null).run('connections.catalog', {})) as { drawn?: string }[])[0]?.drawn
+    expect(await drawn('M12 2L22 20.5h-2e1Z')).toBe('M12 2L22 20.5h-2e1Z')
+    expect(await drawn('M0 0"/><script>')).toBeUndefined()
+    expect(await drawn(undefined)).toBeUndefined()
+  })
+})
+
+it('changes only the personal write switch and verifies the answer', async () => {
+  const personal = gateway({ enabled: false }, (body) => body)
+  await personal.run('connections.setAgentWrites', { enabled: true })
+  expect(personal.sent.map((one) => one.body)).toEqual([{ enabled: true }])
+  const stale = gateway({}, () => ({ enabled: true }))
+  await expect(stale.run('connections.setAgentWrites', { enabled: false })).rejects.toThrow("didn't confirm")
+  expect(await stale.run('connections.agentWrites', {})).toBeNull()
+})

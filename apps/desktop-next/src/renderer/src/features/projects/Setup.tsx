@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 import type { GatewayProject, ProjectSetup } from '@shared/rest/projects'
-import { Loaded, Row, Section, useSave, useWeb } from '@/features/settings'
+import { Loaded, Row, Section, useSave } from '@/features/settings'
 import { navigate } from '@/models/navigation'
 import { addToDraft, readDraft } from '@/models/drafts'
 import { now } from '@/services/core'
@@ -23,7 +23,6 @@ export function Setup({ project }: { project: GatewayProject }) {
 function Known({ project, setup }: { project: GatewayProject; setup: ProjectSetup }) {
   const [script, setScript] = useState<string>()
   const { save, status, busy } = useSave(['project-setup', project.id])
-  const web = useWeb()
   const old = setup.checkedAt === undefined ? '' : age(setup.checkedAt, now())
   const words = setupWords(setup, old && (old === 'now' ? 'just now' : `${old} ago`))
   const next = setup.version + 1
@@ -38,7 +37,7 @@ function Known({ project, setup }: { project: GatewayProject; setup: ProjectSetu
       <Section title="Check" action={script === undefined && status}>
         <Row label={<Badge tone={words.tone}>{words.label}</Badge>} hint={words.detail}>
           {project.admin && setup.needsGithub && (
-            <Button size="sm" onClick={() => web.open('/settings/connectors')}>
+            <Button size="sm" onClick={() => navigate('settings', { section: 'connections', row: 'github' })}>
               Connect GitHub
             </Button>
           )}

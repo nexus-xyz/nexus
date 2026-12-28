@@ -21,7 +21,7 @@ import { EdgeCue } from './EdgeCue'
 import { Group } from './Group'
 import { Loading } from './Loading'
 import { RailList } from './RailList'
-import { SavedList } from './SavedList'
+const SavedList = part(() => import('./SavedList').then((m) => m.SavedList))
 import { SessionRow } from './SessionRow'
 
 const BulkBar = part(() => import('./BulkBar').then((m) => m.BulkBar))
@@ -138,7 +138,7 @@ function List() {
   const arrived = useLists((s) => [s.loaded, s.projectsIn].map((one) => [one.local, one.cloud, one.nexus].join()).join())
   const waiting = useLists((s) => !isListed(s, 'cloud') || (platform().has.localEngine && (!isListed(s, 'local') || s.unsure)))
   if (!loaded) {
-    if (saved) return <SavedList />
+    if (saved) return <Suspense><SavedList /></Suspense>
     return failed.cloud || failed.local ? <EmptyState title="Couldn't load your sessions" action={again} /> : <Loading />
   }
   if (searching && groups.length === 0) {
@@ -171,7 +171,7 @@ function List() {
       <Aside key="snoozed" id="snoozed" icon={AlarmClock} title="Snoozed" rows={snoozed} pick />
       <Aside key="done" id="done" icon={CircleCheck} title="Done" rows={settled} pick />
       </AnimatedList>
-      {!searching && <SavedList />}
+      {saved && !searching && <Suspense><SavedList /></Suspense>}
       {!searching && <CloudNotYet look="row" />}
       <EdgeCue side="bottom" />
     </div>

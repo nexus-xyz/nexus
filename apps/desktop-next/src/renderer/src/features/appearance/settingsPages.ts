@@ -1,6 +1,8 @@
 import { defineSettingsSection, part } from '@/models/registry'
 
 const APPEARANCE = [
+  { anchor: 'colours', label: 'Color themes', words: 'import preview publish' },
+  { anchor: 'agent-logos', label: 'Agent logos', words: 'marks icons', minor: true },
   { anchor: 'theme', label: 'Theme', words: 'dark mode light mode night black white system colors colours' },
   { anchor: 'transparency', label: 'Transparency', words: 'opaque solid frost glass blur see-through translucent window background' },
   { anchor: 'text-size', label: 'Text size', words: 'zoom font size larger bigger smaller scale' },

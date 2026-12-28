@@ -19,17 +19,18 @@ import { SessionRow } from './SessionRow'
 
 /** Where a new session in a project would run. A shared project can start in a folder of this computer or in the cloud, so its "+" says which. */
 function usePlace(project: string | undefined) {
+  const joined = useLists((s) => !!project && [...s.joined.aliases.values()].includes(project))
   const server = useLists((s) => s.projects.find(({ id }) => id === project)?.server)
   const start = useQuery({
     queryKey: ['start-place', server, project],
-    enabled: !!project && server === 'cloud',
+    enabled: !joined && !!project && server === 'cloud',
     staleTime: Infinity,
     queryFn: async () => {
       const { start } = await askStart('cloud', { project: project!, text: '' })
       return { here: start.where.value.kind === 'local' }
     },
   }).data
-  return start ? (start.here ? ', on this computer' : ', in the cloud') : ''
+  return !joined && start ? (start.here ? ', on this computer' : ', in the cloud') : ''
 }
 
 interface Props {
@@ -101,7 +102,9 @@ function Whole({ group, letters }: Props) {
       if (drag.kind === 'group') return drag.id !== key ? (after ? 'after' : 'before') : undefined
       // A session is filed in a section, or goes back to its own project.
       if (drag.kind !== 'session' || drag.from === key) return
-      return kind === 'section' || useLists.getState().sessions.get(drag.id!)?.row.project === id ? 'into' : undefined
+      const { sessions, joined } = useLists.getState()
+      const project = sessions.get(drag.id!)?.row.project
+      return kind === 'section' || (project && (joined.aliases.get(project) ?? project) === id) ? 'into' : undefined
     },
     (drag, after) => {
       if (drag.kind === 'group') {

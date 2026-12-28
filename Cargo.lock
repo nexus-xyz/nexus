@@ -1948,41 +1948,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "darling"
-version = "0.20.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fc7f46116c46ff9ab3eb1597a45688b6715c6e628b5c133e288e709a29bcb4ee"
-dependencies = [
- "darling_core",
- "darling_macro",
-]
-
-[[package]]
-name = "darling_core"
-version = "0.20.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0d00b9596d185e565c2207a0b01f8bd1a135483d02d9b7b0a54b11da8d53412e"
-dependencies = [
- "fnv",
- "ident_case",
- "proc-macro2",
- "quote",
- "strsim",
- "syn 2.0.119",
-]
-
-[[package]]
-name = "darling_macro"
-version = "0.20.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fc34b93ccb385b40dc71c6fceac4b2ad23662c7eeb248cf10d529b7e055b6ead"
-dependencies = [
- "darling_core",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
 name = "dasp_sample"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2021,37 +1986,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9e9de72ce2ad1f90dc62fa25f0f430ef85eb4b0d8fa0be4f30373bc40a21d28e"
 dependencies = [
  "serde_core",
-]
-
-[[package]]
-name = "derive_builder"
-version = "0.20.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "507dfb09ea8b7fa618fcf76e953f4f5e192547945816d5358edffe39f6f94947"
-dependencies = [
- "derive_builder_macro",
-]
-
-[[package]]
-name = "derive_builder_core"
-version = "0.20.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2d5bcf7b024d6835cfb3d473887cd966994907effbe9227e8c8219824d06c4e8"
-dependencies = [
- "darling",
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
-name = "derive_builder_macro"
-version = "0.20.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ab63b0e2bf4d5928aff72e83a7dace85d7bba5fe12dcc3c5a572d78caffd3f3c"
-dependencies = [
- "derive_builder_core",
- "syn 2.0.119",
 ]
 
 [[package]]
@@ -4802,12 +4736,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "913a7d294ad056474749152107309fdee3ec17d2482d1ab70fdc61a81c64b9a3"
 
 [[package]]
-name = "ident_case"
-version = "1.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b9e0384b61958566e926dc50660321d12159025e767c18e043daf26b70104c39"
-
-[[package]]
 name = "idna"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5249,21 +5177,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "keepawake"
-version = "0.6.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0d950f8c457c023d71a2b7fa0a3550e8eb5127811895b666086ff10304911d9a"
-dependencies = [
- "cfg-if",
- "derive_builder",
- "objc2-core-foundation",
- "objc2-io-kit",
- "thiserror 2.0.21",
- "windows 0.62.2",
- "zbus 5.19.0+nexus.1",
-]
-
-[[package]]
 name = "keyboard-types"
 version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5282,18 +5195,6 @@ checksum = "0fbe853b403ae61a04233030ae8a79d94975281ed9770a1f9e246732b534b28d"
 dependencies = [
  "bitflags 2.13.2",
  "serde",
-]
-
-[[package]]
-name = "keyring"
-version = "4.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2270074a3d26bcac93c1dc5d2845eb4c089e8d761ccf6e0ea266a16004640627"
-dependencies = [
- "apple-native-keyring-store",
- "keyring-core",
- "windows-native-keyring-store",
- "zbus-secret-service-keyring-store",
 ]
 
 [[package]]
@@ -5960,12 +5861,12 @@ version = "0.1.0"
 dependencies = [
  "aes",
  "cbc",
- "keyring",
  "nexus-client",
+ "nexus-keyring",
  "reqwest 0.13.5",
  "ring",
  "rusqlite",
- "secret-service 6.0.0",
+ "secret-service",
  "serde",
  "serde_json",
  "sha2",
@@ -6226,7 +6127,6 @@ dependencies = [
  "core-foundation 0.10.1",
  "core-foundation-sys",
  "dirs 7.0.0",
- "keyring",
  "keyring-core",
  "libc",
  "nexus-assistant",
@@ -6234,6 +6134,7 @@ dependencies = [
  "nexus-client-core",
  "nexus-credentials",
  "nexus-desktop-values",
+ "nexus-keyring",
  "nexus-local-agents",
  "nexus-process-tree",
  "nexus-providers",
@@ -6307,7 +6208,6 @@ dependencies = [
  "gtk",
  "image",
  "interprocess",
- "keyring",
  "libc",
  "log",
  "nexus-agent-memory",
@@ -6347,6 +6247,7 @@ dependencies = [
  "nexus-desktop-voice",
  "nexus-desktop-web",
  "nexus-host",
+ "nexus-keyring",
  "nexus-protocol",
  "nexus-protocol-client",
  "nexus-providers",
@@ -6400,15 +6301,18 @@ name = "nexus-desktop-keep-awake"
 version = "0.1.0"
 dependencies = [
  "gpui-kit",
- "keepawake",
  "log",
  "nexus-desktop-core",
  "nexus-desktop-services",
  "nexus-desktop-ui",
  "nexus-remote",
  "nexus-workbench",
+ "objc2-core-foundation",
+ "objc2-io-kit",
  "serde_json",
  "tokio",
+ "windows-sys 0.61.2",
+ "zbus 6.9.0",
 ]
 
 [[package]]
@@ -6613,7 +6517,6 @@ dependencies = [
  "gpui-kit",
  "gpui_platform_apple",
  "interprocess",
- "keyring",
  "libc",
  "log",
  "nexus-agent-memory",
@@ -6628,6 +6531,7 @@ dependencies = [
  "nexus-desktop-updates",
  "nexus-desktop-values",
  "nexus-host",
+ "nexus-keyring",
  "nexus-local-agents",
  "nexus-resources",
  "nexus-task",
@@ -7042,6 +6946,16 @@ dependencies = [
  "serde_json",
  "toml 1.1.8+spec-1.1.0",
  "url",
+]
+
+[[package]]
+name = "nexus-keyring"
+version = "0.1.0"
+dependencies = [
+ "apple-native-keyring-store",
+ "keyring-core",
+ "windows-native-keyring-store",
+ "zbus-secret-service-keyring-store",
 ]
 
 [[package]]
@@ -9901,25 +9815,6 @@ name = "seahash"
 version = "4.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1c107b6f4780854c8b126e228ea8869f4d7b71260f962fefb57b996b8959ba6b"
-
-[[package]]
-name = "secret-service"
-version = "5.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5107b24b91445dd2aa449a258a1807b63240942157292354dc5bfdbeb8bc6db8"
-dependencies = [
- "aes",
- "cbc",
- "futures-util",
- "getrandom 0.4.3",
- "hkdf",
- "hybrid-array",
- "num",
- "once_cell",
- "serde",
- "sha2",
- "zbus 5.19.0+nexus.1",
-]
 
 [[package]]
 name = "secret-service"
@@ -13522,13 +13417,13 @@ dependencies = [
 
 [[package]]
 name = "zbus-secret-service-keyring-store"
-version = "1.0.1"
+version = "2.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "74801d001b9e7729adb4f1825b67b398185fed424749aa3d8bacf70417137d9a"
+checksum = "ef257ab0d97569e09b11c55218e88a120959b1ecbb9e265c0776e69b1026cf65"
 dependencies = [
  "keyring-core",
- "secret-service 5.2.0",
- "zbus 5.19.0+nexus.1",
+ "secret-service",
+ "zbus 6.9.0",
 ]
 
 [[package]]

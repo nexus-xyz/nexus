@@ -21,6 +21,7 @@ use nexus_workbench::store::Store;
 use nexus_workbench::turn_results::message_turn_id;
 use nexus_workbench::{Config, Emit, Host, Launch, LaunchRequest, NewThread, NewWorktree, ProcessEnd, Workbench};
 
+mod cut_between_turns;
 mod held;
 mod start_account;
 mod waiting;
@@ -4194,7 +4195,7 @@ async fn quitting_before_a_checkpoint_releases_its_message_keeps_it() {
     assert_eq!(turn_ends(&events), [TurnStatus::Completed, TurnStatus::Interrupted]);
     assert!(!events.iter().any(|e| e.event == WbEvent::Read { seq: seqs[0] }));
     waiting::assert_waits(&events, &["first recall"]);
-    assert_eq!(thread(&s.workbench, &id).status, ThreadStatus::Idle);
+    assert_eq!(thread(&s.workbench, &id).status, ThreadStatus::Interrupted);
     assert_turns_nest(&events);
     let _ = std::fs::remove_dir_all(&s.root);
 }

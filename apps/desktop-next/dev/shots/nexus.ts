@@ -5,15 +5,14 @@ import type { Shots } from './shots'
 // A session with Nexus, the person's own agent. `nexus` is the world of a service that can do the least: one conversation, and the
 // service's list answers 404. `nexus-many` has every switch on.
 
-const pickNexus = async (page: Page) => {
-  await page.locator('main').getByRole('button', { name: /^(docs|website)$/ }).click()
-  await page.getByRole('option', { name: 'No project' }).or(page.getByRole('menuitemcheckbox', { name: 'No project' })).first().click()
-  await page.locator('main').getByRole('button', { name: 'Local', exact: true }).or(page.locator('main').getByRole('button', { name: 'Cloud' })).first().click()
-  await page.getByRole('menuitemcheckbox', { name: /^Nexus/ }).click()
+/** Nexus has a page of its own with its message box. It is no place that a session runs in. */
+const openNexus = async (page: Page) => {
+  await page.getByRole('region', { name: 'Bots' }).getByRole('button', { name: /^Nexus/ }).first().click()
+  await page.locator('[placeholder="Message Nexus"]:visible').waitFor()
 }
 const bots = (page: Page) => page.getByRole('region', { name: 'Bots' })
 export const ask = async (page: Page, text: string) => {
-  await pickNexus(page)
+  await openNexus(page)
   await page.getByRole('textbox').first().fill(text)
   await page.getByRole('textbox').first().press('Enter')
   await page.waitForURL(/#\/session\/(?!new_)/)
@@ -56,24 +55,25 @@ export default {
       await page.locator('main').getByRole('button', { name: 'docs', exact: true }).click()
       await page.getByRole('option', { name: 'No project' }).or(page.getByRole('menuitemcheckbox', { name: 'No project' })).first().click()
       await page.locator('main').getByRole('button', { name: 'Local', exact: true }).or(page.locator('main').getByRole('button', { name: 'Cloud' })).first().click()
-      await page.getByRole('menuitemcheckbox', { name: /^Nexus/ }).waitFor()
+      await page.getByRole('menuitemcheckbox', { name: 'Cloud' }).waitFor()
+      assert.equal(await page.getByRole('menuitemcheckbox', { name: /^Nexus/ }).count(), 0, 'Nexus is offered as a place')
     },
   },
   answer: { ...one, run: async (page) => (await ask(page, 'What is left today?'), await page.getByRole('button', { name: 'Draft an answer to Kim' }).waitFor()) },
   model: {
     ...one,
     run: async (page) => {
-      await pickNexus(page)
+      await openNexus(page)
       await page.getByRole('button', { name: 'Model: Auto' }).click()
       await page.getByRole('menuitemcheckbox', { name: /^Best/ }).waitFor()
     },
   },
-  commands: { ...one, run: async (page) => (await pickNexus(page), await page.getByRole('textbox').first().pressSequentially('/'), await page.getByRole('option', { name: /remember/ }).waitFor()) },
-  mentions: { ...one, run: async (page) => (await pickNexus(page), await page.getByRole('textbox').first().pressSequentially('What does @'), await page.getByRole('option', { name: /Kim Lee/ }).waitFor()) },
+  commands: { ...one, run: async (page) => (await openNexus(page), await page.getByRole('textbox').first().pressSequentially('/'), await page.getByRole('option', { name: /remember/ }).waitFor()) },
+  mentions: { ...one, run: async (page) => (await openNexus(page), await page.getByRole('textbox').first().pressSequentially('What does @'), await page.getByRole('option', { name: /Kim Lee/ }).waitFor()) },
   mentioned: {
     ...one,
     run: async (page) => {
-      await pickNexus(page)
+      await openNexus(page)
       const box = page.getByRole('textbox').first()
       await box.pressSequentially('What does @le')
       await page.getByRole('option', { name: /Kim Lee/ }).click()
@@ -86,7 +86,7 @@ export default {
   'file-dropped': {
     ...one,
     run: async (page) => {
-      await pickNexus(page)
+      await openNexus(page)
       const given = await page.evaluateHandle(() => {
         const data = new DataTransfer()
         data.items.add(new File(['x'], 'plan.pdf', { type: 'application/pdf' }))
@@ -96,15 +96,15 @@ export default {
       await page.getByText('Nexus takes no files').first().waitFor()
     },
   },
-  // The next session starts as the last one did.
+  // A session with Nexus says nothing about the next one: New session is for an agent and a project.
   again: {
     ...one,
     run: async (page) => {
       await ask(page, 'What is left today?')
       await page.getByRole('button', { name: 'Draft an answer to Kim' }).waitFor()
       await page.getByRole('button', { name: 'New session', exact: true }).first().click()
-      await page.getByText('What can I help you with?').waitFor()
-      await page.locator('[placeholder="Message Nexus"]:visible').first().waitFor()
+      await page.getByRole('heading', { name: 'What should we build?' }).waitFor()
+      assert.equal(await page.locator('[placeholder="Message Nexus"]:visible').count(), 0)
     },
   },
   works: { ...one, run: async (page) => (await ask(page, 'What is left today?'), await page.getByText('Reading your calendar').waitFor()) },
@@ -218,15 +218,6 @@ export default {
       assert.equal(await page.getByRole('button', { name: 'Restore' }).count(), 0, 'Restore is offered, and Nexus cannot do it')
       await page.getByRole('button', { name: /^Archived/ }).click()
       await page.getByText('Find a train to Porto').nth(1).waitFor()
-    },
-  },
-  // Only the message box, also where Nexus has a lot to say.
-  start: {
-    world: 'nexus-many',
-    run: async (page) => {
-      await pickNexus(page)
-      await page.waitForTimeout(1_200)
-      for (const name of ['Morning brief', 'Ideas']) assert.equal(await page.locator('main').getByText(name).count(), 0, `${name} is on the start screen`)
     },
   },
   page: { world: 'nexus-many', path: '/nexus', run: async (page) => (await page.getByText('Kim still waits').waitFor(), await page.locator('main').getByRole('button', { name: /^Find a train/ }).waitFor()) },
