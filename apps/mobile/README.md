@@ -82,7 +82,12 @@ TestFlight ("TestFlight" below).
   In that case the Nexus row opens Nexus as a bot, with its many conversations, in place of the Assistant.
   A bot's chat sends a message as a run and shows the run's answer (`bot/[id]`, `src/bot-run-card.tsx`).
   Open shows the run's cloud session.
-  The bot's page shows its state, Pause or Resume, Rename, Delete, its triggers and its runs (`bot-overview/[id]`).
+  All bots opens a bot's page (`bot-overview/[id]`). Its first rows open the chat, History and Memory.
+  The page also shows the bot's state, Pause or Resume, Rename, Delete and its triggers.
+  History lists the runs as the desktop's History tab does (`bot-history/[id]`, `src/bot-history.ts`).
+  A run that started opens its cloud session.
+  Memory shows the bot's log lines and summaries, with a search (`bot-memory/[id]`).
+  A person who can change the bot forgets a line with a long press.
   New bot makes a cloud bot (`src/new-bot-sheet.tsx`). Bots on a computer or a Claude plan are made on the desktop.
   The rules follow the desktop's (`src/bot-rules.ts`, `src/bot-run-line.ts`, `src/bot-triggers.ts`).
 - **Sign-in:** Apple, Google and email open the system sign-in sheet and use an authorization code with PKCE.
