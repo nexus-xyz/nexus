@@ -168,7 +168,7 @@ export class Book {
       else await go(dest)
     }
     // pdf.js puts the name that the file gives a comment's icon after the path: after a #, it asks for nothing.
-    const viewer = (this.viewer = new PDFViewer({ container: this.host, viewer: pages, eventBus: bus, linkService: links, removePageBorders: true, imageResourcesPath: `${commentIcon}#`, annotationMode: pdfjs.AnnotationMode.ENABLE_STORAGE, abortSignal: this.off.signal } as ConstructorParameters<typeof PDFViewer>[0]))
+    const viewer = (this.viewer = new PDFViewer({ container: this.host, viewer: pages, eventBus: bus, linkService: links, enableHWA: true, removePageBorders: true, imageResourcesPath: `${commentIcon}#`, annotationMode: pdfjs.AnnotationMode.ENABLE_STORAGE, abortSignal: this.off.signal } as ConstructorParameters<typeof PDFViewer>[0]))
     links.setViewer(viewer)
 
     // Use the queue's direction for both decisions. It also knows about page turns and document ends.
