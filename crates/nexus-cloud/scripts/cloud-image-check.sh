@@ -216,6 +216,13 @@ for p in $(pgrep -f "nexus-host serve"); do readlink "/proc/$p/cwd"; done
 cat /proc/sys/kernel/random/boot_id
 LOOK' 60 >&2 || true
 }
+# engine_log: how the host started since the machine's last boot, by the clock that the checks print as `up`. A host that
+# ends and starts again shows here. Nobody is signed in here, and long numbers and addresses are cut out anyway.
+engine_log() {
+  say "the host's log since the boot:"
+  run_on "$machine" 'sudo -n journalctl -b -o short-monotonic --no-pager _UID="$(id -u)" | grep -E "nexus-host| sh\[[0-9]+\]: |systemd\[[0-9]+\]: (Queued|Reached target (basic|default)|Startup|Reload)" \
+    | sed -E "s/([0-9]{1,3}\.){3}[0-9]{1,3}|[0-9a-f]{12,}/*/g" | cut -c1-240 | head -n 60' 60 >&2 || say "it could not be read"
+}
 wake=0
 while [ "$wake" -lt "$wakes" ]; do
   wake=$((wake + 1))
@@ -237,6 +244,7 @@ setsid nohup sh -c '\''for try in 1 2 3 4 5 6; do pgrep -u "$(id -u)" -f "[n]exu
     || fail "could not start the host after the wake"
   look "right after wake $wake"
   if [ -n "$session" ]; then person again; else watch; fi
+  engine_log
 done
 [ -z "$bad" ] || fail "a person's session on a machine from $CHECK_IMAGE failed:$bad"
 say "nexus-host answers on a machine from $CHECK_IMAGE"
