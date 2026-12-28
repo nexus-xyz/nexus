@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from 'react'
+import { Suspense, useEffect, useRef, useState } from 'react'
 import { FolderTree } from 'lucide-react'
-import { useArrivalIndex } from '@/features/pdf'
+import { ArrivalIndex } from '@/features/pdf'
 import { useServerOf } from '@/models/sessions'
 import { recallDrafts, setFilesView, useFilesView, useFileWatch } from '@/models/workbench/files'
 import { offers } from '@/models/workbench/server'
@@ -27,7 +27,6 @@ function Folder({ session }: { session: string }) {
   const [wide, setWide] = useState(false)
   const outside = useOpenOutside(session)
   useFileWatch(session)
-  useArrivalIndex(session)
   useEffect(() => recallDrafts(session), [session])
 
   useEffect(() => {
@@ -41,6 +40,9 @@ function Folder({ session }: { session: string }) {
 
   return (
     <div ref={box} data-files-pane className="flex h-full min-h-0 flex-col">
+      <Suspense fallback={null}>
+        <ArrivalIndex session={session} />
+      </Suspense>
       {!wide && strip}
       <div className="flex min-h-0 flex-1">
         {(wide || !path) && (

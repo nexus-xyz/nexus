@@ -265,3 +265,9 @@ export function useArrivalIndex(session: string) {
     return () => { gone = true }
   }, [session, list.data, list.dataUpdatedAt])
 }
+
+/** {@link useArrivalIndex} as a part that draws nothing, so its code can load apart from the session's page. */
+export function ArrivalIndex({ session }: { session: string }) {
+  useArrivalIndex(session)
+  return null
+}

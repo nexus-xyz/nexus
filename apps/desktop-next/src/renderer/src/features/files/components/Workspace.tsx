@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from 'react'
+import { Suspense, useEffect, useRef, useState } from 'react'
 import { FileCode2, FolderTree } from 'lucide-react'
 import { FILES_MIN, filesWidth, setIdeSizes, useIdeFocus, useIdeSizes } from '@/models/ide'
 import { keysLabel } from '@/models/keys'
-import { useArrivalIndex } from '@/features/pdf'
+import { ArrivalIndex } from '@/features/pdf'
 import { useServerOf } from '@/models/sessions'
 import { recallDrafts, useFilesView, useFileWatch } from '@/models/workbench/files'
 import { offers } from '@/models/workbench/server'
@@ -26,7 +26,6 @@ function Folder({ place }: { place: string }) {
   const [room, setRoom] = useState(0)
   const outside = useOpenOutside(place)
   useFileWatch(place)
-  useArrivalIndex(place)
   useEffect(() => recallDrafts(place), [place])
   useEffect(() => {
     const watch = new ResizeObserver(([entry]) => setRoom(entry!.contentRect.width))
@@ -50,6 +49,9 @@ function Folder({ place }: { place: string }) {
   const width = filesWidth(room, sizes.filesWidth)
   return (
     <div ref={box} data-files-pane data-ide-files className="flex min-h-0 min-w-0 flex-1">
+      <Suspense fallback={null}>
+        <ArrivalIndex session={place} />
+      </Suspense>
       {sizes.files && (
         <>
           <section aria-label="Files" className="flex min-h-0 shrink-0 flex-col border-r border-border" style={{ width }}>
