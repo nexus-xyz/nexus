@@ -130,3 +130,108 @@ fn book_heads_still_match_as_whole_lines() {
     let book = [at("Chapter 1", 20., 60.), at("Chapter 2", 500., 60.)];
     assert_eq!(running_lines(0, leaf(&book)), [(0, book[0].len() - 1)]);
 }
+
+mod doi_stamps {
+    use super::*;
+
+    const ARTICLE: &str = "DOI: 10.1371/journal.pmed.0020124";
+    const TABLE: &str = "DOI: 10.1371/journal.pmed.0020124.t004";
+    const FIGURE: &str = "DOI: 10.1371/journal.pmed.0020124.g001";
+
+    fn plos(stamps: &[Option<(&str, f32, f32)>]) -> Vec<Vec<PageGlyph>> {
+        stamps
+            .iter()
+            .enumerate()
+            .map(|(n, stamp)| {
+                let mut page = at("PLoS Medicine | www.plosmedicine.org", 60., 760.);
+                page.extend(at(&format!("Body text of page {n} goes on here."), 40., 300.));
+                if let Some(&(text, left, top)) = stamp.as_ref() {
+                    page.extend(at(text, left, top));
+                }
+                page
+            })
+            .collect()
+    }
+
+    fn dropped(book: &[Vec<PageGlyph>], n: usize) -> Vec<String> {
+        running_lines(n, leaf(book))
+            .into_iter()
+            .map(|(a, b)| text_between(&book[n], a, b))
+            .collect()
+    }
+
+    #[test]
+    fn a_float_stamp_at_a_different_height_on_each_page_is_running() {
+        let book = plos(&[
+            None,
+            Some(("DOI: 10.1371/journal.pmed.0020124.t002", 220., 724.)),
+            Some(("DOI: 10.1371/journal.pmed.0020124.t003", 40., 729.)),
+            None,
+            Some((TABLE, 40., 690.)),
+            None,
+        ]);
+        assert!(dropped(&book, 4).iter().any(|text| text == TABLE));
+        let copy = text_across(
+            Mark { page: 3, glyph: 0 },
+            Mark {
+                page: 4,
+                glyph: book[4].len() - 1,
+            },
+            leaf(&book),
+        );
+        assert_eq!(
+            copy,
+            "Body text of page 3 goes on here. Body text of page 4 goes on here."
+        );
+    }
+
+    #[test]
+    fn a_figure_stamp_matches_a_table_stamp_by_its_stem() {
+        let book = plos(&[None, None, Some((FIGURE, 40., 726.)), Some((TABLE, 40., 690.))]);
+        assert!(dropped(&book, 2).iter().any(|text| text == FIGURE));
+        assert!(dropped(&book, 3).iter().any(|text| text == TABLE));
+    }
+
+    #[test]
+    fn the_article_doi_without_a_twin_stays() {
+        let book = plos(&[
+            Some((ARTICLE, 390., 722.)),
+            Some((TABLE, 40., 690.)),
+            Some(("DOI: 10.1371/journal.pmed.0020124.t003", 40., 729.)),
+        ]);
+        assert_eq!(dropped(&book, 0), ["PLoS Medicine | www.plosmedicine.org"]);
+    }
+
+    #[test]
+    fn a_short_equation_number_a_few_points_off_stays() {
+        let book = plos(&[Some(("(3.1)", 500., 700.)), Some(("(3.2)", 500., 716.))]);
+        for n in 0..2 {
+            assert_eq!(dropped(&book, n), ["PLoS Medicine | www.plosmedicine.org"]);
+        }
+    }
+
+    #[test]
+    fn a_stamp_drawn_in_the_middle_of_a_page_stays() {
+        let book = plos(&[
+            Some(("DOI: 10.1371/journal.pmed.0020124.g002", 45., 410.)),
+            Some((FIGURE, 40., 726.)),
+        ]);
+        assert_eq!(dropped(&book, 0), ["PLoS Medicine | www.plosmedicine.org"]);
+    }
+
+    #[test]
+    fn stamps_at_opposite_edges_stay() {
+        let book = plos(&[Some((TABLE, 40., 60.)), Some((FIGURE, 40., 726.))]);
+        assert_eq!(dropped(&book, 0), ["PLoS Medicine | www.plosmedicine.org"]);
+    }
+
+    #[test]
+    fn a_stamp_sharing_a_line_only_matches_an_overlapping_piece() {
+        let mut page = at(TABLE, 40., 690.);
+        page.extend(at("Unique note", 460., 690.));
+        let mut book = [page, at(FIGURE, 40., 726.)];
+        assert_eq!(dropped(&book, 0), [TABLE]);
+        book[1] = at(FIGURE, 500., 726.);
+        assert!(dropped(&book, 0).is_empty());
+    }
+}
