@@ -95,3 +95,14 @@ paths = [
   '''(^|/)kit/src/pairing\.test\.ts$''',
   '''(^|/)apps/mobile/src/diagnostics\.test\.ts$''',
 ]
+
+[[allowlists]]
+description = "A cache file name joined to a folder path (key, 'marks-v1.bin') in the PDF cache's test, and the commit message that quotes that line"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = [
+  '''(^|/)apps/desktop-next/src/main/pdfCache\.test\.ts$''',
+  '''(^|/)commit-e09343bb6aa6\.txt$''',
+]
+regexTarget = "line"
+regexes = ['''key, 'marks-v1\.bin''']
