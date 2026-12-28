@@ -13,6 +13,9 @@ const events = Array.from({ length: 70 }, (_, i) => ({
   requestId: `req_${i}`,
   metadata: i % 5 === 2 ? { reason: 'quarter start' } : {},
 }))
+// Coding agent sessions, after the rest.
+for (const [i, action] of ['agent_session.created', 'agent_session.stopped', 'agent_session.created'].entries())
+  events.push({ ...events[0]!, id: `evt_session_${i}`, at: new Date(Date.now() - (i + 1) * 5 * 3_600_000).toISOString(), action, target: { type: 'agent_session', id: `cs_${i}` }, requestId: `req_session_${i}` })
 const HOURS: Record<string, number> = { '24h': 24, '7d': 168, '30d': 720, '90d': 2160 }
 
 /** Who filters by a whole email or user id, as Gateway matches it: a part of one finds nothing. */

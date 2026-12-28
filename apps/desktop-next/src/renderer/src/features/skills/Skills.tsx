@@ -102,6 +102,18 @@ const day = (at: string, before: string) => (at && !Number.isNaN(Date.parse(at))
 
 const useFile = (id: string, version: number) => useQuery({ queryKey: ['skills', 'file', id, version], queryFn: () => call('catalog.skillFile', { id, version }) })
 
+/** Saves a version's file where the person says, exactly as it is. */
+const saveSkill = (text: string) => call('app.saveText', { name: 'SKILL.md', text }).then((saved) => saved && notify('Saved SKILL.md.', { tone: 'success' }))
+
+function Export({ id, version }: { id: string; version: number }) {
+  const content = useFile(id, version).data?.content
+  return (
+    <Button size="sm" disabled={content === undefined} onClick={() => void saveSkill(content!)}>
+      Export…
+    </Button>
+  )
+}
+
 /** One version's text, shown as it is and never as Markdown. */
 function Text({ id, version }: { id: string; version: number }) {
   const file = useFile(id, version)
@@ -184,7 +196,6 @@ function Actions({ skill, version, back, edit, request }: { skill: SkillDetail; 
   const [publishing, setPublishing] = useState(false)
   const content = useFile(skill.id, version).data?.content
   const file = skill.files.find((one) => one.version === version)
-  const save = (text: string) => call('app.saveText', { name: 'SKILL.md', text }).then((saved) => saved && notify('Saved SKILL.md.', { tone: 'success' }))
   const remove = () =>
     confirm({
       title: `Delete every version of ${skill.name}?`,
@@ -212,7 +223,7 @@ function Actions({ skill, version, back, edit, request }: { skill: SkillDetail; 
         <MenuContent align="end" width={260} className="max-w-80">
           <MenuItem onSelect={request}>Add to the library…</MenuItem>
           {can && <MenuItem disabled={content === undefined} onSelect={() => setPublishing(true)}>Publish as setup…</MenuItem>}
-          <MenuItem disabled={content === undefined} onSelect={() => void save(content!)}>
+          <MenuItem disabled={content === undefined} onSelect={() => void saveSkill(content!)}>
             Export…
           </MenuItem>
           {file && (
@@ -271,6 +282,9 @@ export function SkillLibrary() {
   if (open) {
     return (
       <One from="Library" back={() => setOpen(null)} title={open.name} hint={`${from(open)} · Read-only`}>
+        <div className="mb-3 flex justify-end">
+          <Export id={open.id} version={open.version} />
+        </div>
         <Text id={open.id} version={open.version} />
       </One>
     )

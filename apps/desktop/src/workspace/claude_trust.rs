@@ -36,6 +36,8 @@ pub(super) struct Asks {
     pub(super) notice_reads: HashSet<String>,
     /// The same project menu's Memory row: each project's shared memory choice (`project_memory_menu.rs`).
     pub(super) memory: super::project_memory_menu::MemoryMenu,
+    /// Trust carried to cloud copies of a Gateway project (`trust_carry.rs`).
+    pub(super) carry: super::trust_carry::TrustCarry,
 }
 
 pub(super) async fn trust_reply(answer: oneshot::Receiver<Result<Value, String>>) -> Result<ClaudeTrust, String> {
@@ -213,6 +215,10 @@ impl Workspace {
                     this.claude_trust.saving.remove(&id);
                     match result {
                         Ok(answer) => {
+                            if answer.trusted == Some(true) {
+                                // A folder here may now carry its trust to a cloud copy (`trust_carry.rs`).
+                                this.claude_trust.carry.recheck();
+                            }
                             this.claude_trust.read.insert(id.clone(), answer);
                         }
                         Err(error) if from_menu => {

@@ -313,6 +313,31 @@ fn a_copy_that_refused_the_read_does_not_get_a_write(cx: &mut TestAppContext) {
     workspace.read_with(cx, |workspace, cx| assert!(workspace.composer.state(cx).note.is_none()));
 }
 
+/// A sleeping cloud machine answers its read with `Asleep`: the project is not trusted there, so the menu does not
+/// offer Untrust. Trust writes to the copies that answered and skips the sleeping one (`trust_carry.rs` covers it).
+#[gpui_kit::test]
+fn a_sleeping_copy_keeps_trust_on_offer_and_gets_no_write(cx: &mut TestAppContext) {
+    let (workspace, cx) = fixture(cx);
+    let rpc = Rpc::default();
+    install(&workspace, cx, &rpc);
+    open(&workspace, cx);
+    rpc.assert_calls(READ, &["local", "remote"], None);
+    rpc.answer("local", Ok(answer(Some(true))));
+    assert!(
+        drawn(cx, "Checking trust…").is_some(),
+        "no Untrust while a copy is read"
+    );
+    assert_eq!(drawn(cx, "Untrust project"), None);
+    rpc.answer("remote", Err("Asleep"));
+    assert!(drawn(cx, "Trust project").is_some());
+    assert_eq!(drawn(cx, "Untrust project"), None);
+    click(cx, "project-trust");
+    rpc.assert_calls(SET, &["local"], Some(true));
+    rpc.answer("local", Ok(answer(Some(true))));
+    cx.run_until_parked();
+    workspace.read_with(cx, |workspace, cx| assert!(workspace.composer.state(cx).note.is_none()));
+}
+
 #[gpui_kit::test]
 fn a_missing_runner_for_an_answered_copy_prevents_every_write(cx: &mut TestAppContext) {
     let (workspace, cx) = fixture(cx);

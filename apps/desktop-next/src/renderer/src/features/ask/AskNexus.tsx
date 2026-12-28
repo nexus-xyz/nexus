@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { ChevronDown, Maximize2, MessageSquareShare, MoreHorizontal, Settings, SquarePen, X } from 'lucide-react'
-import { CloudChoiceChips, useStartWithoutProject } from '@/features/no-project'
+import { ModelChip, useStartWithoutProject } from '@/features/no-project'
 import { Composer } from '@/features/composer'
 import { SessionView } from '@/features/session'
 import { useAccount } from '@/models/account'
@@ -162,7 +162,7 @@ function Chat({ chat }: { chat: string }) {
 }
 
 function Fresh({ name, onStart }: { name: string | null; onStart(chat: string): void }) {
-  const { send, starting, choices } = useStartWithoutProject(DRAFT, onStart)
+  const { send, starting, model, pick } = useStartWithoutProject(DRAFT, onStart)
   const first = name?.trim().split(/\s+/)[0]
 
   return (
@@ -183,7 +183,7 @@ function Fresh({ name, onStart }: { name: string | null; onStart(chat: string): 
       </div>
       <div className="shrink-0 px-3 pb-3">
         <Composer draft={DRAFT} blocked={starting} placeholder="Ask anything" onSend={send}>
-          <CloudChoiceChips {...choices} />
+          <ModelChip value={model} onPick={pick} />
         </Composer>
       </div>
     </>

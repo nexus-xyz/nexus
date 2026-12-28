@@ -133,7 +133,7 @@ pub(super) fn configure(env: &mut HashMap<String, String>, mcp: &SessionMcp) {
         _ => false,
     };
     let mut tools = inherited_tools(env);
-    for (server, tool) in mcp_servers::nexus_read_only_tools(terminal(mcp)) {
+    for (server, tool) in mcp_servers::antigravity_grants::nexus_read_only_tools(terminal(mcp)) {
         if delivered(server) {
             let key = format!("{server}_{tool}");
             if mcp

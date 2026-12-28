@@ -15,6 +15,7 @@ import { day, usd } from './format'
 import { metersOf } from './freeUsage'
 import { Meters } from './Meters'
 import { Plans, SeatsSection } from './Plans'
+import { buyCredits, canRepeat, checkedReceipts, useUnanswered } from './purchase'
 
 export function Billing() {
   const summary = useQuery({ queryKey: ['billing'], queryFn: () => call('billing.summary'), refetchOnWindowFocus: 'always' })
@@ -32,6 +33,10 @@ function Sections({ data }: { data: Summary }) {
   const client = useQueryClient()
   const receipts = useQuery({ queryKey: ['billing', 'receipts'], queryFn: () => call('billing.receipts') })
   const save = useSave(['billing'])
+  const again = useSave(['billing'])
+  const unanswered = useUnanswered()
+  /** The first send is under way: the dialog says so, and the page under it stays as it was. */
+  const [sending, setSending] = useState(false)
   const [amount, setAmount] = useState('25')
   /** The amount is typed. */
   const [other, setOther] = useState(false)
@@ -88,21 +93,37 @@ function Sections({ data }: { data: Summary }) {
     })
 
   const problem = purchaseProblem(amount.trim(), data.pricing.minPurchaseUsd)
+  const purchase = async (of: string) => {
+    const answer = await buyCredits(of)
+    if (answer.url) {
+      web.openUrl(answer.url)
+      notify("Approve the payment on your bank's page in your browser. It shows here once Stripe confirms it.")
+    } else if (answer.status === 'processing') notify(`Stripe is taking the payment of $${of}. The credits show here once it clears.`)
+    else notify(`$${of} of credits added.`, { tone: 'success' })
+    await client.invalidateQueries({ queryKey: ['billing'] })
+  }
   const buy = () =>
     confirm({
       title: `Buy $${amount} of credits?`,
       body: data.card ? `Nexus charges your ${brand(data.card.brand)} ending ${data.card.last4} now.` : 'You add a card on Stripe in your browser.',
       action: `Buy $${amount}`,
       run: async () => {
-        const answer = await call('billing.buyCredits', { amountUsd: amount.trim() })
-        if (answer.url) {
-          web.openUrl(answer.url)
-          notify("Approve the payment on your bank's page in your browser. It shows here once Stripe confirms it.")
-        } else if (answer.status === 'processing') notify(`Stripe is taking the payment of $${amount}. The credits show here once it clears.`)
-        else notify(`$${amount} of credits added.`, { tone: 'success' })
-        await client.invalidateQueries({ queryKey: ['billing'] })
+        setSending(true)
+        try {
+          await purchase(amount.trim())
+        } finally {
+          setSending(false)
+        }
       },
     })
+  const checked = () =>
+    confirm({
+      title: 'Start a new purchase?',
+      body: 'If the last one went through, a new purchase charges you again. Look at your receipts first.',
+      action: 'I checked, start a new one',
+      run: async () => checkedReceipts(),
+    })
+  const pending = sending ? undefined : unanswered
 
   return (
     <>
@@ -152,26 +173,48 @@ function Sections({ data }: { data: Summary }) {
       )}
       <Section title="Balance" anchor="balance">
         <Figure value={usd(data.credits?.remainingUsd ?? 0)} of={data.credits ? `of ${usd(data.credits.purchasedUsd)} bought${data.promotionalUsd ? ` · ${usd(data.promotionalUsd)} promotional` : ''}` : 'No credits bought yet'} />
-        <Row label="Buy credits" anchor="buy" hint="One payment. You confirm it first.">
-          {['10', '25', '100'].map((preset) => (
-            <Button key={preset} size="sm" variant={!other && amount === preset ? 'secondary' : 'ghost'} aria-pressed={!other && amount === preset} onClick={() => (setOther(false), setAmount(preset))}>
-              ${preset}
+        {pending ? (
+          <Row
+            label="Buy credits"
+            anchor="buy"
+            hint={
+              <span role="status" className="text-warning">
+                {canRepeat(pending) ? `No answer yet for your $${pending.amountUsd} purchase.` : `We don't know if your $${pending.amountUsd} purchase of ${day(new Date(pending.at).toISOString())} went through. Check your receipts.`}
+              </span>
+            }
+          >
+            {again.status}
+            <Button size="sm" variant="ghost" onClick={checked}>
+              I checked my receipts
             </Button>
-          ))}
-          {other ? (
-            <div className="w-20 animate-fade">
-              <Input autoFocus unit="$" aria-label="Amount in US dollars" inputMode="decimal" value={amount} onFocus={(e) => e.target.select()} onChange={(e) => setAmount(e.target.value)} aria-invalid={!!problem} />
-            </div>
-          ) : (
-            <Button size="sm" variant="ghost" onClick={() => setOther(true)}>
-              Other
+            {canRepeat(pending) && (
+              <Button size="sm" variant="primary" loading={again.busy} onClick={() => void again.save(() => purchase(pending.amountUsd))}>
+                Try again
+              </Button>
+            )}
+          </Row>
+        ) : (
+          <Row label="Buy credits" anchor="buy" hint="One payment. You confirm it first.">
+            {['10', '25', '100'].map((preset) => (
+              <Button key={preset} size="sm" variant={!other && amount === preset ? 'secondary' : 'ghost'} aria-pressed={!other && amount === preset} onClick={() => (setOther(false), setAmount(preset))}>
+                ${preset}
+              </Button>
+            ))}
+            {other ? (
+              <div className="w-20 animate-fade">
+                <Input autoFocus unit="$" aria-label="Amount in US dollars" inputMode="decimal" value={amount} onFocus={(e) => e.target.select()} onChange={(e) => setAmount(e.target.value)} aria-invalid={!!problem} />
+              </div>
+            ) : (
+              <Button size="sm" variant="ghost" onClick={() => setOther(true)}>
+                Other
+              </Button>
+            )}
+            {problem && <span role="alert" className="text-sm text-destructive">{problem}</span>}
+            <Button size="sm" variant="primary" disabled={!!problem} onClick={buy}>
+              {problem ? 'Buy' : `Buy $${amount.trim()}…`}
             </Button>
-          )}
-          {problem && <span role="alert" className="text-sm text-destructive">{problem}</span>}
-          <Button size="sm" variant="primary" disabled={!!problem} onClick={buy}>
-            {problem ? 'Buy' : `Buy $${amount.trim()}…`}
-          </Button>
-        </Row>
+          </Row>
+        )}
         <Row
           label="Pricing"
           anchor="pricing"

@@ -1,9 +1,10 @@
 import { giveFiles, moveFiles } from '@/features/composer'
+import { startInCloud } from '@/features/home'
 import { addToDraft, moveDraft } from '@/models/drafts'
 import { flushKept } from '@/models/kept'
 import { navigate } from '@/models/navigation'
 import { notify } from '@/models/notices'
-import { endWaited, type Waited } from '@/models/sessions'
+import { endWaited, knownSession, type Waited } from '@/models/sessions'
 import { dropKept, takeKept } from '@/models/sessions/ended'
 import type { QueuedMessage } from '@shared/nexus-kit/protocol/types'
 
@@ -12,6 +13,7 @@ import type { QueuedMessage } from '@shared/nexus-kit/protocol/types'
  * `waited`, what was refused or never left this device, and what is still in the box, in that order.
  */
 export function goOn(session: string, project: string | undefined, waited: readonly Waited[] = [], queue: readonly QueuedMessage[] = []) {
+  const known = knownSession(session)
   const kept = takeKept(session)
   addToDraft('home', [...waited, ...kept].map(({ text }) => text.trim()).filter(Boolean).join('\n\n'))
   for (const { files } of kept) if (files?.length) giveFiles('home', files)
@@ -24,5 +26,7 @@ export function goOn(session: string, project: string | undefined, waited: reado
   flushKept()
   dropKept(session)
   for (const { turn } of waited) endWaited(session, turn, queue.some((one) => one.turn === turn))
+  // One of the cloud with no project goes on as such.
+  if (!project && known?.server === 'cloud' && known.row.kind !== 'chat') startInCloud()
   navigate('home', project ? { project } : {})
 }

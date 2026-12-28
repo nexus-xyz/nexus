@@ -1,25 +1,29 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
+import type { SessionRow } from '@shared/nexus-kit/protocol/types'
 import { Gauge, type Paying } from '@/features/gauge'
 import { ModelPicker } from '@/features/model-picker'
 import { configureSession, useIsSideChat, useKeeps, useServerOf, useSessionRow } from '@/models/sessions'
 import { openOverlay } from '@/models/overlay'
+import { projectOrNone } from '@/models/sessions/place'
 import { core } from '@/services/core'
 import { agentName } from '@/lib/format'
 import { changeLogin, useSessionLogin } from '../login'
 import { canSwitch, lastHandoff } from '../handoff'
 import { inSession } from '@/models/change'
 
+/** A start like this one can be asked about: in its project, or with none on a cloud machine. */
+const startsAnew = (row: SessionRow | undefined) => !!row && (!!row.project || (row.where.kind === 'cloud' && row.kind !== 'chat'))
 /** What the project offers this session: the same lists as at a start. */
 export function useChoices(session: string) {
   const row = useSessionRow(session)
   const server = useServerOf(session)
   return useQuery({
     queryKey: ['session-choices', server, row?.project, row?.agent, row?.model],
-    enabled: !!server && !!row?.project,
+    enabled: !!server && startsAnew(row),
     staleTime: 30_000,
     // The list stays while the next model's efforts are read.
     placeholderData: keepPreviousData,
-    queryFn: async () => (await core(server!).call('resolveSessionStart', { project: row!.project!, text: '', // A start names no machine of the cloud: it gets a new one.
+    queryFn: async () => (await core(server!).call('resolveSessionStart', { project: projectOrNone(row!.project), text: '', // A start names no machine of the cloud: it gets a new one.
         where: row!.where.kind === 'cloud' ? { kind: 'cloud' } : row!.where, agent: row!.agent, model: row!.model })).choices,
   })
 }
@@ -89,7 +93,7 @@ export function SessionPickers({ session }: { session: string }) {
         fast={fast}
         choices={choices && (side ? { ...choices, agent: [], mode: [] } : choices)}
         refuses={refuses}
-        at={server && row.project ? { server, project: row.project, where: row.where } : undefined}
+        at={server && startsAnew(row) ? { server, project: row.project ?? '', where: row.where } : undefined}
         session
         moving={(account) => `This session switches to this account ${login ? 'the next time its agent starts' : row.background ? 'once its background tasks end' : row.busy ? 'after this turn' : 'with your next message'}. ${keeps(account)}`}
         login={login}

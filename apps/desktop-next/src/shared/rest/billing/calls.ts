@@ -104,8 +104,8 @@ export default defineRest<'billing'>({
       url: str(r.url),
       receipt: r.receipt === true,
     })),
-  'billing.buyCredits': async ({ amountUsd }, rest) => {
-    const a = obj(await rest.post('/v1/billing/credits', { amountUsd }))
+  'billing.buyCredits': async ({ amountUsd, key }, rest) => {
+    const a = obj(await rest.post('/v1/billing/credits', { amountUsd }, { 'idempotency-key': key }))
     return { status: str(a.status), url: str(a.url) }
   },
   'billing.setTopup': async (body, rest) => void (await rest.put('/v1/billing/auto-topup', body)),

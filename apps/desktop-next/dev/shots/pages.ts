@@ -129,6 +129,10 @@ export default {
   },
   'skill-request': { path: '/settings?section=skills', run: async (page) => { await skill(page); await more(page, 'Add to the library…'); await page.getByRole('combobox', { name: 'Target' }).waitFor() } },
   'skill-library': { path: '/settings?section=skill-library', run: async (page) => { await page.getByText('code-review').waitFor() } },
+  'skill-library-open': { path: '/settings?section=skill-library', run: async (page) => { await page.getByRole('button', { name: /^code-review/ }).click(); await page.getByRole('button', { name: 'Export…' }).and(page.locator(':enabled')).waitFor(); await page.mouse.move(0, 0) } },
+  'skill-library-open-phone': { size: [390, 844], path: '/settings?section=skill-library', run: async (page) => { await page.getByRole('button', { name: /^code-review/ }).click(); await page.getByRole('button', { name: 'Export…' }).and(page.locator(':enabled')).waitFor() } },
+  'audit-sessions': { path: '/settings?section=audit', run: async (page) => { await page.getByRole('combobox', { name: 'Type of change' }).click(); await page.getByRole('option', { name: 'Coding agent sessions' }).click(); await page.getByRole('button', { name: 'Agent session stopped' }).waitFor(); await page.mouse.move(0, 0) } },
+  'audit-sessions-phone': { size: [390, 844], path: '/settings?section=audit', run: async (page) => { await page.getByRole('combobox', { name: 'Type of change' }).click(); await page.getByRole('option', { name: 'Coding agent sessions' }).click(); await page.getByRole('button', { name: 'Agent session stopped' }).waitFor() } },
   'skill-promotion': {
     path: '/settings?section=skill-requests',
     run: async (page) => {

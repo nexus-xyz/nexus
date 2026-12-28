@@ -29,7 +29,7 @@ async function call() {
 const opens = () => lines.at(-1)!.tell({ kind: 'open' })
 const breaks = async (heard = false, over = false) => (lines.at(-1)!.tell({ kind: 'closed', over, heard, problem: 'failed' }), await settle())
 
-// Gateway gives three tokens a minute: a line that keeps breaking must not ask for one after the other.
+// Gateway limits how many lines it opens: a line that keeps breaking must not ask for one after the other.
 test.each([false, true])('a line that keeps ending with nothing heard is given up after three (ended by the service: %s)', async (over) => {
   const { heard } = await call()
   for (let at = 0; at < 3; at++) {

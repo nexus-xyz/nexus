@@ -233,6 +233,25 @@ export default {
       await on.getByRole('button', { name: 'Triage', exact: true }).last().waitFor()
     },
   },
+  'company-spend': {
+    world,
+    path: '/settings?section=bots',
+    run: async (on) => {
+      const table = on.getByRole('table', { name: 'Company bots: spend' })
+      await table.getByText('Never').waitFor()
+      await table.scrollIntoViewIfNeeded()
+    },
+  },
+  'company-spend-phone': {
+    world,
+    size: [390, 844],
+    path: '/settings?section=bots',
+    run: async (on) => {
+      const table = on.getByRole('table', { name: 'Company bots: spend' })
+      await table.getByText('Never').waitFor()
+      await table.scrollIntoViewIfNeeded()
+    },
+  },
   'chat-send': {
     world,
     path: page('bot_shepherd'),

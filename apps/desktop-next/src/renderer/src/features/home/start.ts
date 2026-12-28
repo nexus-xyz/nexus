@@ -108,7 +108,7 @@ export function forgetChoices(keep?: { section?: string }) {
 /** New session shows what it was started with, so the next send says the same. */
 export function chooseAs({ by, args }: StartArgs) {
   const picked = by === 'plan' ? { agent: args.agent, model: args.model, effort: args.effort, mode: args.mode, plan: args.login } : { agent: args.agent, model: args.model, effort: args.effort, mode: args.mode, where: args.where, provider: args.provider }
-  useChosen.setState({ ...Object.fromEntries(Object.entries(picked).filter(([, value]) => value != null)), of: args.project ?? undefined }, true)
+  useChosen.setState({ ...Object.fromEntries(Object.entries(picked).filter(([, value]) => value != null)), of: args.project || undefined }, true)
 }
 
 /** What a server takes: it knows no login of a plan. */

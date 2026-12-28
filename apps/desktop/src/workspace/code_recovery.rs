@@ -318,6 +318,8 @@ impl Workspace {
                 // the import offer looks again at what could join.
                 this.link_project_folders(cx);
                 this.read_linked_for_offer(cx);
+                // A cloud machine's projects are listed once it connects: its copy takes this computer's trust.
+                super::trust_carry::TrustCarry::after_listing(this, cx);
                 this.code_list.error = local_error.map(Into::into);
                 // A project can be selected after this read started. Let the queued read validate that selection.
                 if !again {
