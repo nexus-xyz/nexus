@@ -31,7 +31,7 @@ use crate::store::{EventsPage, SearchHit, Store};
 use crate::sync::Pull;
 use crate::{
     Changes, DiffSource, DiffTargets, Emit, GitState, NewReview, NewThread, NewWorktree, Result, ThreadPatch,
-    Workbench, cleanup, clone, cloud_setup, files, mentions, project_env, project_files,
+    Workbench, cleanup, clone, cloud_setup, files, mentions, nexus_note, project_env, project_files,
 };
 
 /// What the commands ask of the machine they run on.
@@ -2451,6 +2451,25 @@ impl Api {
         self.setup_ended_behind(failure);
     }
 
+    /// Whether session `thread_id`'s agent does a turn: it starts, works, or waits for an approval.
+    fn at_work(&self, thread_id: &str) -> bool {
+        use crate::ThreadStatus::{Approval, Running, Starting};
+        self.wb
+            .record(thread_id)
+            .is_ok_and(|record| matches!(record.summary.status, Starting | Running | Approval))
+    }
+
+    /// Tells session `thread_id`'s agent `text` about the setup now, while it does a turn. Otherwise its next message
+    /// takes it along, and this answers false.
+    fn tell_running(&self, thread_id: &str, text: &str) -> bool {
+        if self.at_work(thread_id) && self.wb.steer_notice(thread_id, &nexus_note::note(text)).is_ok() {
+            // A bot's conversation takes it only with its next input.
+            return !self.wb.gateway_owned(thread_id);
+        }
+        self.wb.hold_notice(thread_id, text);
+        false
+    }
+
     /// The setup that ran behind the machine's sessions ended: its result for the command that waits for it, then each
     /// session's row, and its agent.
     fn setup_ended_behind(&self, failure: Option<String>) {
@@ -2466,6 +2485,7 @@ impl Api {
             .split_once('\n')
             .map(|(_, output)| output.to_string())
             .unwrap_or_default();
+        let running = self.setup.running_for_agent(&home);
         let Some((end, sessions)) = self.setup.ended_behind(failure, output) else {
             return;
         };
@@ -2476,13 +2496,14 @@ impl Api {
         for thread_id in &sessions {
             // The agent first: a message that the person sends once they see the row takes the notice along.
             // An agent that did its turn starts no new one for a setup that went well.
-            let works = self
-                .wb
-                .record(thread_id)
-                .is_ok_and(|record| record.summary.status == crate::ThreadStatus::Running);
-            if (works || end.matters())
-                && let Err(why) = self.wb.steer_notice(thread_id, &end.for_agent())
-            {
+            let works = self.at_work(thread_id);
+            // One that has yet to hear that the setup runs hears only how it ended.
+            let unheard = self.wb.take_back_notice(thread_id, &running);
+            if !works && !end.matters() {
+                if unheard {
+                    self.wb.hold_notice(thread_id, &end.for_agent());
+                }
+            } else if let Err(why) = self.wb.steer_notice(thread_id, &nexus_note::note(&end.for_agent())) {
                 // It hears it with its next message.
                 eprintln!("nexus-workbench: {thread_id}: the agent hears later how the setup ended: {why}");
                 self.wb.hold_notice(thread_id, &end.for_agent());
@@ -2852,10 +2873,11 @@ impl Api {
             (None, Some(changes)) => Some(changes.for_agent()),
             (None, None) => None,
         };
-        let context = match told {
-            Some(told) if context.is_empty() => told,
-            Some(told) => format!("{context}\n\n{told}"),
-            None => context,
+        // A slash command goes alone: its agent hears it once it runs.
+        let alone = crate::commands::goes_alone(&text);
+        let context = match &told {
+            Some(told) if !alone => nexus_note::after(&context, &nexus_note::note(told)),
+            _ => context,
         };
         crate::start_timing::mark("mentions");
         // A review names only the pull request's number: its URL and the branch it targets come from the GitHub CLI.
@@ -2922,6 +2944,8 @@ impl Api {
             None => nexus_task::boxed(|| self.wb.create_thread_in_scope(new, context, expected_scope, account)).await?,
         };
         let mut events = Vec::new();
+        // Whether the agent has it.
+        let mut heard = true;
         if behind && !self.setup.follows(&created.id) {
             // Before it follows: the row's end always comes after its start.
             self.wb
@@ -2931,12 +2955,27 @@ impl Api {
             {
                 events = end.for_person(&created.id);
             }
+            if alone && let Some(told) = &told {
+                self.tell_running(&created.id, told);
+            }
+        } else if alone && let Some(told) = told.filter(|_| !behind) {
+            // This start asked again finds it still held, and says nothing twice.
+            let again = self.wb.take_back_notice(&created.id, &told);
+            heard = self.tell_running(&created.id, &told);
+            if !again {
+                events = match (&failed, &untold) {
+                    (Some(end), _) => end.for_person(&created.id),
+                    (None, Some(changes)) => changes.for_person(&created.id),
+                    (None, None) => Vec::new(),
+                };
+            }
         } else if let Some(end) = failed {
             events = end.for_person(&created.id);
         } else if let Some(changes) = untold {
             events = changes.for_person(&created.id);
         }
-        if !events.is_empty() {
+        // Not when it only waits for the next message, which may never come: the next session says it then too.
+        if heard && !events.is_empty() {
             self.setup.changes_told();
         }
         for event in events {

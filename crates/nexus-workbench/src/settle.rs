@@ -189,7 +189,7 @@ impl Workbench {
                     thread_id,
                     live,
                     WbEvent::Notice {
-                        text: text.clone(),
+                        text: crate::nexus_note::words(text).to_string(),
                         kind: notice_kind.cloned(),
                         audience: None,
                     },
