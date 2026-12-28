@@ -534,7 +534,8 @@ mod tests {
             let shown = band((612., 1500.), Some(0.), &text, &[]);
             let elapsed = start.elapsed();
             assert!(shown[3] >= 1410.);
-            assert!(elapsed < std::time::Duration::from_millis(50), "{elapsed:?}");
+            // Loose enough for a debug build on a busy machine; a pass over every pair of glyphs takes seconds.
+            assert!(elapsed < std::time::Duration::from_millis(500), "{elapsed:?}");
         }
     }
 
