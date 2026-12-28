@@ -25,6 +25,12 @@ top="$(findmnt -n -o TARGET -T "$(dirname "$H")")"
 root mount --bind "$top" "$T/below" || say "A FAIL no bind of $top"
 B="$T/below/${H#"$top"}"; B="${B//\/\//\/}"
 say "A below: $(kind "$B") $(id_of "$B"), home: $first, entries $(root ls -A "$B" | wc -l) and $(ls -A "$H" | wc -l)"
+# What the home folder has and the folder below does not: kinds and times, no names.
+boot="$(awk '$1 == "btime" { print $2 }' /proc/stat)"
+against_boot() { if [ "${1:-0}" -le 0 ]; then echo unknown; elif [ "$1" -lt "$boot" ]; then echo "before the boot"; else echo "after the boot"; fi; }
+ls -A "$H" | while IFS= read -r e; do root test -e "$B/$e" || root test -L "$B/$e" || printf '%s\n' "$e"; done > "$T/only"
+n=0; while IFS= read -r e; do n=$((n + 1)); say "A entry $n is only in the home: $(stat -c %F "$H/$e"), a mount of its own: $(mountpoint -q "$H/$e" && echo yes || echo no), made $(against_boot "$(stat -c %W "$H/$e")"), last changed $(against_boot "$(stat -c %Z "$H/$e")")"; done < "$T/only"
+still_only() { local n=0 e; while IFS= read -r e; do n=$((n + 1)); say "$1: entry $n is below: $({ root test -e "$B/$e" || root test -L "$B/$e"; } && echo yes || echo NO), in the home: $([ -e "$H/$e" ] || [ -L "$H/$e" ] && echo yes || echo NO)"; done < "$T/only"; }
 # B. Is what is written through the home there at once?
 echo one > "$P/file"; mkdir "$P/dir"
 say "B a new file is below at once: $([ "$(root cat "$B/.home-probe/file" 2>/dev/null)" = one ] && echo yes || echo NO)"
@@ -48,6 +54,7 @@ c = ctypes.CDLL(None, use_errno=True)
 r = c.renameat2(-100, os.fsencode(sys.argv[1]), -100, os.fsencode(sys.argv[2]), 1)
 print("yes" if r == 0 else "NO " + os.strerror(ctypes.get_errno()))' "$1" "$2"; }
 mkdir "$P/n1" "$P/n3"; say "C a move that never replaces works, home: $(noreplace "$P/n1" "$P/n2"), below: $(noreplace "$B/.home-probe/n3" "$B/.home-probe/n4")"
+still_only "C later"
 # D. Speed of the home, for each way.
 many() { mkdir "$1" && cd "$1" && for d in $(seq 100); do mkdir "$d"; for f in $(seq 50); do echo x > "$d/$f"; done; done; }
 ms "copy the clone, home to home" cp -a "$C" "$P/copy"; rm -rf "$P/copy"
@@ -74,6 +81,7 @@ touch "$T/running"
 exec 5>>"$P/open"; end=$((SECONDS + wait_s)); while [ "$(id_of "$H")" = "$first" ] && [ $SECONDS -lt $end ]; do sleep 1; done
 if [ "$(id_of "$H")" = "$first" ]; then say "F NOTE the home folder did not change in $wait_s s"; else
   say "F changed: home $(kind "$H") $(id_of "$H"), it is the folder that was below: $([ "$(id_of "$H")" = "$(id_of "$B")" ] && echo yes || echo NO), the clone too: $([ "$(id_of "$C")" = "$(id_of "$D")" ] && echo yes || echo NO)"
+  still_only "F after the change"
   for i in ${PROBE_LOOKS:-1 15 45}; do sleep $i; say "F the old folder is mounted: $(root findmnt -n "$R" >/dev/null && echo yes || echo no), usable: $(root timeout 5 ls "$R" >/dev/null 2>&1 && echo yes || echo no), its daemon mounts: $(findmnt -n -t fuse,fuseblk -o TARGET | wc -l), script: $(root grep -c failed "$T/script.log") failures"; done
 fi
 echo late >&5 && say "F a file open since before gets its lines: $(grep -c late "$P/open")"; exec 5>&-
