@@ -112,6 +112,21 @@ const radical = (word: string) => [...word].length >= 4 && /^[fi]+$/.test(word)
 
 const bad3 = (bad: readonly string[]) => bad.slice(0, 3).join(' | ')
 
+/** Poppler can separate a subscript or footnote mark that the reader attaches to the preceding word. */
+export function selectionWordTest(block: Block): (word: string) => boolean {
+  const truth = prose(blockText(block))
+  const known = new Set(truth)
+  const all = blockWords(block)
+  for (let at = 1; at < all.length; at++) {
+    const suffix = all[at]!.text
+    if ([...suffix.replace(/[^\p{L}\p{N}]/gu, '')].length > 2) continue
+    for (const word of words(all[at - 1]!.text + suffix)) known.add(word)
+  }
+  // Long words may span several tokens in the paragraph.
+  const letters = truth.join('')
+  return (word) => known.has(word) || radical(word) || ([...word].length >= 8 && letters.includes(word))
+}
+
 export async function select(ctx: Ctx): Promise<Outcome> {
   if (!ctx.poppler) return NO_POPPLER
   const tried = await trials(ctx, 8)
@@ -119,12 +134,8 @@ export async function select(ctx: Ctx): Promise<Outcome> {
   const bad: string[] = []
   for (const trial of tried) {
     const page = trial.page - 1
-    const truth = prose(blockText(trial.block))
-    const known = new Set(truth)
+    const knownWord = selectionWordTest(trial.block)
     const got = prose(await selectionText(ctx, { page, glyph: trial.first }, { page, glyph: trial.last }))
-    // Words run together by the reader (or apart by poppler) are the same letters: a word that is a stretch of the paragraph's letters is not foreign.
-    const letters = truth.join('')
-    const knownWord = (word: string) => known.has(word) || radical(word) || ([...word].length >= 8 && letters.includes(word))
     const foreign = got.filter((word) => !knownWord(word))
     // A margin note or another column comes in as a run of words; stray single words are poppler's and the reader's different reading of a formula or a hyphen.
     let [run, longest] = [0, 0]

@@ -55,6 +55,15 @@ export function installed(program: string): boolean {
   return false
 }
 
+/** Poppler sometimes cuts a word just after a ligature, leaving two touching boxes. */
+export function appendWord(line: Line, { text, rect }: Word): void {
+  const before = line.words.at(-1)
+  if (before && /[ﬀ-ﬆ]$/.test(before.text) && Math.abs(rect[0] - before.rect[2]) <= 0.5) {
+    before.text += text
+    before.rect = [before.rect[0], Math.min(before.rect[1], rect[1]), rect[2], Math.max(before.rect[3], rect[3])]
+  } else line.words.push({ text, rect })
+}
+
 /** Page `page` (from 1) of the PDF at `path`, read by pdftotext. */
 export function readPage(path: string, page: number): PageTruth | undefined {
   const number = String(page)
@@ -79,7 +88,7 @@ export function readPage(path: string, page: number): PageTruth | undefined {
       const from = line.indexOf('>') + 1
       const to = line.lastIndexOf('</word>')
       if (!rect || !current || to < from) return
-      current.words.push({ text: unescape(line.slice(from, to)), rect })
+      appendWord(current, { text: unescape(line.slice(from, to)), rect })
     }
   }
   const plain = run('pdftotext', ['-f', number, '-l', number, '-enc', 'UTF-8', path, '-'])
