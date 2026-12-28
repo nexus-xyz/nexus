@@ -1317,7 +1317,10 @@ impl FileView {
                         return Err("This file view is no longer active.".into());
                     }
                     // An image's or PDF's bytes as read, not through base64 and back.
-                    folder.preview_bytes(&path).await.map(|(preview, bytes)| (preview, true, bytes))
+                    folder
+                        .preview_bytes(&path)
+                        .await
+                        .map(|(preview, bytes)| (preview, true, bytes))
                 })
             }
             Place::Server(server) => {
