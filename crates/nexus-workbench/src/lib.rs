@@ -4497,11 +4497,14 @@ impl Workbench {
         let repo = PathBuf::from(&project.path);
         let prefix = wanted.branch_prefix.unwrap_or(config.branch_prefix);
         git::check_branch_prefix(&prefix)?;
+        let made_up = branch_for(&prefix, text, id);
         let branch = wanted
             .branch
             .map(|branch| branch.trim().to_string())
             .filter(|branch| !branch.is_empty())
-            .unwrap_or_else(|| branch_for(&prefix, text, id));
+            .unwrap_or_else(|| made_up.clone());
+        // A linked session's start names it before, the same way (linked.rs).
+        let chosen = branch != made_up;
         let session = id.to_owned();
         let worktree = nexus_task::spawn_blocking(move || {
             let repo = worktree_source(
@@ -4514,7 +4517,7 @@ impl Workbench {
                 .or_else(|| git::default_base(&repo))
                 .ok_or_else(|| format!("{} has no branch to start a worktree from.", repo.display()))?;
             let parent = root.join(repo.file_name().unwrap_or_default());
-            let (path, branch) = git::add_session_worktree(&repo, &parent, &branch, &base, &session)?;
+            let (path, branch) = git::add_session_worktree(&repo, &parent, &branch, chosen, &base, &session)?;
             Ok::<_, String>(Worktree {
                 path: path.to_string_lossy().into_owned(),
                 branch,
@@ -4903,12 +4906,7 @@ impl Workbench {
             let base = base
                 .or_else(|| git::default_base(&repo))
                 .ok_or_else(|| format!("{} has no branch to start a worktree from.", repo.display()))?;
-            let parent = root.join(repo.file_name().unwrap_or_default());
-            let name = branch.replace('/', "-");
-            let path = (1..)
-                .map(|n| parent.join(if n == 1 { name.clone() } else { format!("{name}-{n}") }))
-                .find(|path| !path.exists())
-                .unwrap_or_else(|| parent.join(&name));
+            let (path, branch) = moving::free_place(&root, &repo, &branch);
             git::fork_worktree(&repo, &path, &branch, &refname, &base)?;
             Ok::<_, String>(Worktree {
                 path: path.to_string_lossy().into_owned(),
