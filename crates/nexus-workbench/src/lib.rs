@@ -872,6 +872,9 @@ pub struct Config {
     /// A cloud machine's hold and keep-awake settings ([`machine_awake`]), which its heartbeat reads. None elsewhere, and
     /// by default.
     pub machine_awake: Option<Arc<machine_awake::MachineAwake>>,
+    /// A cloud machine's repositories that are fetched when the task needs them ([`cloud_setup::Later`]). None
+    /// elsewhere, and by default.
+    pub later_repositories: Option<cloud_setup::Later>,
     /// The desktop app's link folder on this machine, for `nexus devices serve`. While the desktop app does not run, a
     /// host vouched for on the desktop's computer hosts the link under that computer ([`device_link`]). None elsewhere,
     /// and by default.
@@ -918,6 +921,7 @@ impl Default for Config {
             control_records: Vec::new(),
             resume_cut_turns: false,
             machine_awake: None,
+            later_repositories: None,
             desktop_link: None,
             remote_control_asks: false,
         }
@@ -6652,7 +6656,11 @@ impl Workbench {
         // A folder that is no repository but holds the project's repositories: the agent is told what it has
         // (project_place.rs). Then the project's own instructions, when Claude Code won't load them itself.
         let place = matches!(instruction_channel, harness::Instructions::All { .. })
-            .then(|| project_place::note(&project.name, &cwd))
+            .then(|| {
+                let later = self.later_repositories().filter(|later| later.is_project(&cwd));
+                let later = later.map(|later| later.list()).unwrap_or_default();
+                project_place::note(&project.name, &cwd, &later)
+            })
             .flatten();
         // The Made with Nexus footer, decided for this folder (attribution.rs); its check runs the GitHub CLI.
         let footer = match instruction_channel {

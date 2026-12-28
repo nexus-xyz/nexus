@@ -584,6 +584,11 @@ async fn answer(checked: Checked) -> Response<Body> {
                 let result = super::keep_awake::call(&workbench, &caller, &args, crate::now_ms());
                 return json_response(&rpc_result(&id, result));
             }
+            if grant.toolsets.repositories && name == super::get_repository::NAME {
+                let args = arguments.and_then(Value::as_object).cloned().unwrap_or_default();
+                let result = super::get_repository::call(&workbench, &args).await;
+                return json_response(&rpc_result(&id, result));
+            }
             if grant.toolsets.bots
                 && let Some(result) = super::bots::call(&workbench, &caller, name, arguments).await
             {

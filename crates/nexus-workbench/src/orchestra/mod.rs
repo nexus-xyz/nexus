@@ -15,6 +15,7 @@ pub(crate) use http::{CREW_INSTRUCTIONS, REPORT_INSTRUCTIONS, TERMINAL_INSTRUCTI
 pub mod bot_memory;
 mod bot_turn;
 pub mod bots;
+pub mod get_repository;
 mod inbox_tools;
 pub mod keep_awake;
 mod list_projects;
@@ -211,6 +212,9 @@ pub(crate) fn definitions(
     if toolsets.awake {
         listed.push(keep_awake::definition());
     }
+    if toolsets.repositories {
+        listed.push(get_repository::definition());
+    }
     if toolsets.memory {
         listed.extend(nexus_agent_memory::tools::definitions());
     }
@@ -270,6 +274,10 @@ fn inject_tools(spawn: &mut Spawn, agent: SessionAgent, tools: AppTools, grant: 
             // Pre-allowed: a hold is bounded, the person sees it, and they end it.
             if grant.toolsets.awake {
                 allowed.push(format!("mcp__{SERVER}__{}", keep_awake::NAME));
+            }
+            // Pre-allowed: it fetches only the project's repositories, with the access the person already has.
+            if grant.toolsets.repositories {
+                allowed.push(format!("mcp__{SERVER}__{}", get_repository::NAME));
             }
             spawn.args.push(format!("--allowedTools={}", allowed.join(",")));
             if grant.toolsets.terminal && disallow_native_shell {
@@ -548,6 +556,7 @@ impl Workbench {
             bots: grants_app_actions(&tools) && self.bots_on().await,
             // Every agent on a cloud machine: the machine is the session's own.
             awake: self.machine_awake().is_some(),
+            repositories: self.later_repositories().is_some(),
             // Every agent on a cloud machine, when Gateway serves bot memory: Gateway admits only a bot's run.
             bot_memory: bot_memory::offered(self.machine_awake().is_some(), self.inner.host.bots_gateway()).await,
             ..Toolsets::default()
@@ -558,6 +567,7 @@ impl Workbench {
             && !toolsets.app_actions()
             && !toolsets.bots
             && !toolsets.bot_memory
+            && !toolsets.repositories
         {
             return;
         }
