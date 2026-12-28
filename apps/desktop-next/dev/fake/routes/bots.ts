@@ -18,6 +18,13 @@ export interface FakeRun extends Fields {
   status: string
   queuedAt: string
 }
+export interface FakeProposal {
+  id: string
+  runId: string
+  state: 'open' | 'accepted' | 'replaced'
+  outdated: boolean
+  change: Fields
+}
 export interface FakeBots {
   bots?: FakeBot[]
   /** The newest first. */
@@ -33,14 +40,18 @@ export interface FakeBots {
   broke?: boolean
   /** The person's app asked for runs on their plan before: such a run waits for it, and the budget pays for none. */
   onPlan?: boolean
+  /** What a bot proposes to change of itself, by the bot. `next`: what one proposes at the end of its next run by a message. */
+  setups?: Record<string, FakeProposal[]>
+  next?: Fields
   /** An older Gateway: the newest runs, and no cursor. */
   noCursor?: boolean
 }
-interface State extends Required<Omit<FakeBots, 'noCursor' | 'broke' | 'onPlan'>> {
+interface State extends Required<Omit<FakeBots, 'next' | 'noCursor' | 'broke' | 'onPlan'>> {
   broke: boolean
   onPlan: boolean
   began: number
   noCursor: boolean
+  next?: Fields
   made: number
   /** What a message's run does, and when. */
   moves: { at: number; bot: string; run: string; do: 'start' | 'end' }[]
@@ -48,8 +59,8 @@ interface State extends Required<Omit<FakeBots, 'noCursor' | 'broke' | 'onPlan'>
 
 const state = (world: World): State =>
   part(world, 'botState', () => {
-    const { bots = [], runs = {}, triggers = {}, logs = {}, refuse = {}, talks = {}, noCursor = false, broke = false, onPlan = false } = (world.rest?.bots ?? {}) as FakeBots
-    return { bots, runs, triggers, logs, refuse, talks, noCursor, broke, onPlan, began: Date.now(), made: 0, moves: [] }
+    const { bots = [], runs = {}, triggers = {}, logs = {}, refuse = {}, talks = {}, setups = {}, next, noCursor = false, broke = false, onPlan = false } = (world.rest?.bots ?? {}) as FakeBots
+    return { bots, runs, triggers, logs, refuse, talks, setups, next, noCursor, broke, onPlan, began: Date.now(), made: 0, moves: [] }
   })
 const clock = (s: State) => START + Date.now() - s.began
 const iso = (at: number) => new Date(at).toISOString()
@@ -69,8 +80,11 @@ function settle(s: State) {
       if (talk) run.turn = { ...(run.turn as Fields), sessionId: session, state: 'accepted', startEvent: before.length + 1 }
       s.logs[session] = [...before, { kind: 'user', text: `You are ${name}. ${String(run.message)}` }, { kind: 'turnStart', turnId: `t_${run.id}` }, ...tool('Bash', { command: 'gh run list --limit 5' }, 'success  main  docs')]
     } else if (move.do === 'end' && run.status === 'running') {
-      Object.assign(run, { status: 'done', endedAt: iso(move.at), spendMicros: 42_000, outcomeLine: 'All five checks pass.' })
-      s.logs[session] = [...(s.logs[session] as Event[]), text('All five checks pass on `main`. Nothing needs you.'), turnEnd(`t_${run.id}`, { durationMs: 6000 })]
+      const asks = run.message ? s.next : undefined
+      const said = asks ? 'Here is what I understood.' : 'All five checks pass on `main`. Nothing needs you.'
+      if (asks) s.setups[move.bot] = [{ id: `bsp_${run.id}`, runId: run.id, state: 'open', outdated: false, change: asks }, ...(s.setups[move.bot] ?? []).map((one) => (one.state === 'open' ? { ...one, state: 'replaced' as const } : one))]
+      Object.assign(run, { status: 'done', endedAt: iso(move.at), spendMicros: 42_000, outcomeLine: asks ? said : 'All five checks pass.' })
+      s.logs[session] = [...(s.logs[session] as Event[]), text(said), turnEnd(`t_${run.id}`, { durationMs: 6000 })]
       if (talk) run.turn = { ...(run.turn as Fields), state: 'done', endEvent: s.logs[session].length }
     }
   }
@@ -255,6 +269,27 @@ export default {
     if (talk) run.turn = { kind: 'message', generation: talk.generation, state: 'queued' }
     begin(s, bot.id, run)
     return run
+  },
+  'GET /v1/bots/:bot/setup': (request) => {
+    const s = read(request, 'GET /v1/bots/:bot/setup')
+    const bot = theBot(s, request.params.bot)
+    return { botId: bot.id, instructions: bot.job, projects: bot.projects, triggers: s.triggers[bot.id] ?? [], proposals: s.setups[bot.id] ?? [] }
+  },
+  'POST /v1/bots/:bot/setup/proposals/:id/accept': (request) => {
+    const s = read(request, 'POST /v1/bots/:bot/setup/proposals/:id/accept')
+    const bot = mine(request, s)
+    const { timezone } = only(request.body, 'timezone')
+    const one = s.setups[bot.id]?.find(({ id }) => id === request.params.id)
+    if (!one) throw new Refused(404, 'not_found', 'No such proposal.')
+    if (one.state === 'replaced') throw new Refused(409, 'bot_setup_replaced', 'The bot proposed something newer.')
+    if (one.state === 'open') {
+      const { instructions, projects, addTriggers = [], removeTriggers = [] } = one.change as { instructions?: string; projects?: string[]; addTriggers?: Fields[]; removeTriggers?: string[] }
+      Object.assign(bot, { ...(instructions && { job: instructions }), ...(projects && { projects }) })
+      const added = addTriggers.map((trigger) => ({ id: `btr_new${++s.made}`, enabled: true, allowedSenders: [], ...trigger, ...(trigger.schedule ? { schedule: { timezone, ...(trigger.schedule as Fields) } } : {}) }))
+      s.triggers[bot.id] = [...(s.triggers[bot.id] ?? []).filter(({ id }) => !removeTriggers.includes(String(id))), ...added]
+      one.state = 'accepted'
+    }
+    return { botId: bot.id, instructions: bot.job, projects: bot.projects, triggers: s.triggers[bot.id] ?? [], proposals: s.setups[bot.id] }
   },
   'GET /v1/bots/:bot/triggers': (request) => {
     const s = read(request, 'GET /v1/bots/:bot/triggers')

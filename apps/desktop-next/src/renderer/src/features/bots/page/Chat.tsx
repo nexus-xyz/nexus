@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ArrowDown, Clock, Lock, TriangleAlert } from 'lucide-react'
-import type { Bot, Run } from '@shared/rest/bots'
+import type { Bot, Proposal, Run } from '@shared/rest/bots'
 import { OpensDown } from '@/features/composer'
 import { LANE, Said, StoredRows } from '@/features/session'
 import { useAccess } from '@/models/access'
@@ -25,6 +25,8 @@ import { Composer } from './Composer'
 import { Hello } from './Hello'
 import { useModelMarks } from './marks'
 import { useGauge, usePays } from './pay'
+import { SetupCard } from './SetupCard'
+import { useProposals } from './setup'
 import { EventRow, Faint, Fold, WorkerCard } from './Turns'
 
 /** The bot's one chat: each message or trigger, and what the run it started did. */
@@ -32,6 +34,7 @@ export function Chat({ bot }: { bot: Bot }) {
   const { chat, runs, talk, error, again } = useChat(bot.id)
   const [asked, setAsked] = useState<ReadonlySet<string>>(new Set())
   const steps = useSteps(runs ?? [], (run, at) => at < NEWEST || live(run) || asked.has(run.id), talk)
+  const proposals = useProposals(bot.id, !!runs?.some(live))
   // A wait says how long it is, and a slow start says so.
   useTick(15_000)
   const at = now()
@@ -61,7 +64,7 @@ export function Chat({ bot }: { bot: Bot }) {
             {bot.greeting && <Hello bot={bot} examples={asks && canChange(bot, admin) && !shown.length} />}
             {itemsOf(shown.map(({ run }) => run)).map((item, n) => {
               const view = (run: Run, first: boolean) => (
-                <RunView key={run.id} bot={bot} run={run} line={shown.find((one) => one.run === run)!.line} runs={runs!} first={first} chat={chat} steps={steps.get(run.id)} all={steps} show={() => setAsked((all) => new Set(all).add(run.id))} />
+                <RunView key={run.id} bot={bot} run={run} line={shown.find((one) => one.run === run)!.line} runs={runs!} first={first} chat={chat} steps={steps.get(run.id)} all={steps} proposal={proposals?.find((one) => one.run === run.id)} show={() => setAsked((all) => new Set(all).add(run.id))} />
               )
               const top = n === 0 && !bot.greeting
               return item.kind === 'run' ? view(item.run, top) : <Fold key={item.key} runs={item.runs} title={item.title} source={item.source} first={top}>{item.runs.map((run) => view(run, false))}</Fold>
@@ -131,7 +134,7 @@ function Runs({ children }: { children: React.ReactNode }) {
 
 const NO_ROWS: readonly Row[] = []
 
-function RunView({ bot, run, runs, line, chat, steps, all, first, show }: Pick<Standing, 'line'> & { bot: Bot; run: Run; runs: readonly Run[]; chat: string | undefined; steps: ReturnType<Steps['get']>; all: Steps; first: boolean; show(): void }) {
+function RunView({ bot, run, runs, line, chat, steps, all, proposal, first, show }: Pick<Standing, 'line'> & { proposal: Proposal | undefined; bot: Bot; run: Run; runs: readonly Run[]; chat: string | undefined; steps: ReturnType<Steps['get']>; all: Steps; first: boolean; show(): void }) {
   const { orgName } = useAccess()
   const [asked, setAsked] = useState(false)
   const log = steps?.log
@@ -200,6 +203,8 @@ function RunView({ bot, run, runs, line, chat, steps, all, first, show }: Pick<S
           </div>
         )}
       </div>
+      {/* Once the run ended: until then its steps come in above and would move the button under a press. */}
+      {proposal && !live(run) && <SetupCard bot={bot} proposal={proposal} />}
       <Workers run={run} runs={runs} steps={all} />
       {mark && (
         <div className="pt-3.5">
