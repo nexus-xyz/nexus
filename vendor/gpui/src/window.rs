@@ -132,6 +132,11 @@ fn nexus_unzoom_input(event: PlatformInput) -> PlatformInput {
             event.position = nexus_unzoom(event.position);
             PlatformInput::Pinch(event)
         }
+        // Nexus: smart zoom.
+        PlatformInput::SmartZoom(mut event) => {
+            event.position = nexus_unzoom(event.position);
+            PlatformInput::SmartZoom(event)
+        }
         PlatformInput::Touch(mut event) => {
             event.position = nexus_unzoom(event.position);
             event.predicted_position = event.predicted_position.map(nexus_unzoom);
@@ -7099,6 +7104,12 @@ impl Window {
                 self.mouse_position = pinch.position;
                 self.modifiers = pinch.modifiers;
                 PlatformInput::Pinch(pinch)
+            }
+            // Nexus: smart zoom.
+            PlatformInput::SmartZoom(smart_zoom) => {
+                self.mouse_position = smart_zoom.position;
+                self.modifiers = smart_zoom.modifiers;
+                PlatformInput::SmartZoom(smart_zoom)
             }
             // Translate dragging and dropping of external files from the operating system
             // to internal drag and drop events.

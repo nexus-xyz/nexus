@@ -201,6 +201,15 @@ An error that nothing handled in the page, in main or in the host goes from the 
 - **What voice may never do.** With "Answer cards by voice" off, a card is only announced. With it on, voice says all of a command or edit from the request itself, never from its summary, and takes only a clear verb after that. What is not proved low risk needs Touch ID as well, and without Touch ID voice may only deny it. A plan, a private question, several questions, a request with hidden characters or one too long to say stays on the screen. An answer is bound to the request that was read back.
 - **Proof**: `dev/voice.ts` runs both in Chromium and in the real window, with a sound file as the microphone and a made-up speech service that knows its sounds by their pitch (`dev/fake/speech.ts`).
 
+### Remote control
+
+A phone signed in to the same account starts and steers sessions on this computer. The engine does all of it (`crates/nexus-workbench/src/device_link`): the link that phones reach, the consent, the devices that may control the computer. The app gives it one thing and asks the person three things.
+
+- **The device key.** The engine syncs as this computer only with its device key: an X25519 and an Ed25519 key in 64 bytes (`src/host/deviceKey.ts`). The host keeps it beside the sign-in, as `<gateway>#e2e-device` (`src/host/tokens.ts`), and hands it to the engine after each sign-in of the engine (`host_device_key`, only on the app's own connection). It never reaches the page. An app that took the place of the GPUI app takes that app's key, so the person's devices still know this computer.
+- **Joining the person's devices** (`src/host/remote.ts`). The computer registers its public keys by itself when Gateway trusts a sign-in alone, or when it is the person's first device. Otherwise Settings offers "Request approval", and a trusted device says yes. An engine without `host_device_key` makes the page say to update Nexus.
+- **The questions** (`features/remote-control`). After a sign-in the window asks once to turn Remote control on: a yes needs a sign-in in the last 18 hours, so a later one signs in again first. A phone that asks to control the computer, and a phone that asks to turn Remote control on, are a dialog each. The window reads the engine every 3 s while the person looks at it, and once a minute otherwise.
+- **A sign-out** first asks the engine to take this computer's yes back from Gateway, for at most 5 s (`beforeSignOut` in `src/host/auth.ts`).
+
 ## 8. Numbers
 
 `npm run perf` measures the start, a scroll, a stream and typing, and `npm run perf save` keeps what your computer does. Between two runs of the same version a value can move by half on a busy computer. Compare runs, not apps.

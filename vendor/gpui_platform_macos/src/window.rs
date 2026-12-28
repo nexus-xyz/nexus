@@ -167,6 +167,11 @@ unsafe fn build_classes() {
                 sel!(magnifyWithEvent:),
                 handle_view_event as extern "C" fn(_, Sel, *mut AnyObject),
             );
+            // Nexus: without this method AppKit never sends the two-finger double tap.
+            decl.add_method(
+                sel!(smartMagnifyWithEvent:),
+                handle_view_event as extern "C" fn(_, Sel, *mut AnyObject),
+            );
             decl.add_method(
                 sel!(mouseDragged:),
                 handle_view_event as extern "C" fn(_, Sel, *mut AnyObject),
@@ -3167,6 +3172,7 @@ extern "C" fn handle_view_event(this: &AnyObject, _: Sel, native_event: *mut Any
                 | PlatformInput::MouseExited(_)
                 | PlatformInput::Scroll(_)
                 | PlatformInput::Pinch(_)
+                | PlatformInput::SmartZoom(_)
         ) {
             lock.cursor_visible.store(true, Ordering::Relaxed);
         }

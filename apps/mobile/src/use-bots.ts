@@ -1,7 +1,6 @@
 import { botsOn, createBotsClient, type Bot, type BotsClient, type RunCard } from "@nexus/kit";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useCore, useStored } from "@/auth";
-import { BOTS } from "@/bots-flag";
 import { DRAWER_BOTS, sortBots } from "@/bot-rules";
 import { transientError } from "@/connection-errors";
 
@@ -12,15 +11,14 @@ export function useBotsClient(): BotsClient {
 }
 
 /**
- * Whether this sign-in shows bots: the build's switch (`bots-flag.ts`) and the Gateway's `features.bots`, as last time
- * until the Gateway answers, so the drawer does not move its rows when the answer lands. `load` false reads the cache.
+ * Whether this sign-in shows bots: the Gateway's `features.bots`, as last time until the Gateway answers, so the drawer does not move its rows when the answer lands. `load` false reads the cache.
  */
 export function useBotsShown(load = true): boolean {
   const core = useCore();
   const cache = useStored<boolean>("cache", "bots-served");
   const [served, setServed] = useState(() => ({ core, on: cache.load() ?? false }));
   useEffect(() => {
-    if (!BOTS || !load) return;
+    if (!load) return;
     let active = true;
     core.me().then(
       (me) => {
@@ -32,7 +30,7 @@ export function useBotsShown(load = true): boolean {
     );
     return () => { active = false; };
   }, [core, cache, load]);
-  return BOTS && (served.core === core ? served.on : cache.load() ?? false);
+  return served.core === core ? served.on : cache.load() ?? false;
 }
 
 /** Whether the person is an owner or admin of the organization: they may change its company bots (`bots_menu.rs`). */

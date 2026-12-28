@@ -27,7 +27,11 @@ function fakeBase(origin: string): string {
 }
 
 /** What the site or the fake answers. The installed app's own calls are not here: ask `has.desktop` first. */
-type Own = { [M in Method as M extends `app.${'desktop' | 'web'}.${string}` ? never : M extends `${'app' | 'auth' | 'code' | 'host' | 'local' | 'plans' | 'project'}.${string}` ? M : never]: (params: Api[M]['params']) => Promise<Api[M]['result']> | Api[M]['result'] }
+type Own = { [M in Method as M extends `app.${'desktop' | 'web'}.${string}` ? never : M extends `${'app' | 'auth' | 'code' | 'host' | 'local' | 'plans' | 'project' | 'remote'}.${string}` ? M : never]: (params: Api[M]['params']) => Promise<Api[M]['result']> | Api[M]['result'] }
+const remote = async () => {
+  const { remoteNowhere, remoteSample } = await import('./remoteSample')
+  return FAKE ? remoteSample : remoteNowhere
+}
 
 const NO_DATA: DesktopData = { settingsPath: '', hooks: [], mcpServers: [], worktreesDir: '', reviewsDir: '', usualFolders: { worktrees: '', reviews: '' }, branchPrefix: '', cleanup: { merged: false, archived: false, idleDays: null }, historyOn: false, outsideAccess: false, gateways: [], servers: [] }
 
@@ -168,6 +172,15 @@ export function browserPlatform(): Platform {
     'local.startRequests': async ({ session }) => (await import('./startSample')).requestsSample(session),
     'local.answerStart': async ({ session, request }) => (await import('./startSample')).answerSample(session, request),
     'local.shareMemory': async ({ project, sharing }) => (await import('./folderSample')).shareSample(project, sharing),
+    // A browser has no engine on this computer: only the fake has Remote control, for its pictures.
+    'remote.view': async () => (await remote())['remote.view'](),
+    'remote.set': async (params) => (await remote())['remote.set'](params),
+    'remote.answer': async (params) => (await remote())['remote.answer'](params),
+    'remote.sameNetwork': async (params) => (await remote())['remote.sameNetwork'](params),
+    'remote.controller': async (params) => (await remote())['remote.controller'](params),
+    'remote.dismiss': async (params) => (await remote())['remote.dismiss'](params),
+    'remote.requestApproval': async () => (await remote())['remote.requestApproval'](),
+    'remote.controlledFrom': async (params) => (await remote())['remote.controlledFrom'](params),
     // The website's own pages do these, in this tab. The page is gone before there is an answer.
     'auth.signIn': () => (site ? leave(signInPath()) : without ? fakeSignIn() : signedInElsewhere()),
     'auth.useKey': signedInElsewhere,
@@ -274,6 +287,8 @@ export function browserPlatform(): Platform {
     'app.draftFile.keep': async (params) => (await import('./draftFiles')).keepFile(params),
     'app.draftFile.read': async (params) => (await import('./draftFiles')).readKept(params),
     'app.draftFile.drop': async (params) => (await import('./draftFiles')).dropKept(params),
+    // Safari draws HEIC itself (features/composer/files.ts); other browsers have no way to.
+    'app.jpegOf': () => null,
     // It takes only what is an hour old, so it can wait until the page has nothing else to do.
     'app.draftFile.sweep': async (params) => {
       await new Promise((resolve) => requestIdleCallback(resolve))

@@ -4,7 +4,9 @@
  * desktop and the CLI. Each answer reads leniently (`bots.ts`); a refusal throws the core client's `CoreError`.
  */
 import {
+  BOT_MEMORY_MAX,
   readBot,
+  readBotMemory,
   readBotSession,
   readBotSessionDetail,
   readBotSessions,
@@ -14,6 +16,7 @@ import {
   readTrigger,
   readTriggers,
   type Bot,
+  type BotMemoryItem,
   type BotRunPage,
   type BotSession,
   type BotSessionDetail,
@@ -101,6 +104,26 @@ export function createBotsClient(request: BotsRequest) {
     /** `POST .../sessions/{sessionId}/messages`: queues a run and answers its card. */
     send: async (id: string, session: string, text: string): Promise<RunCard> =>
       unread(readCard(await write("POST", `${botSessionPath(id, session)}/messages`, { text })), "run"),
+    /**
+     * `GET /v1/bots/{id}/memory`: what the bot wakes with, its log lines and summaries of older ones. With `q`, the
+     * lines that hold every word of it instead. `limit` is 1 to 96 (Gateway's default is 96).
+     */
+    memory: async (id: string, query: { limit?: number; q?: string } = {}, signal?: AbortSignal): Promise<BotMemoryItem[]> => {
+      const params = new URLSearchParams();
+      if (query.limit !== undefined) params.set("limit", String(Math.min(Math.max(Math.round(query.limit), 1), BOT_MEMORY_MAX)));
+      const q = query.q?.trim();
+      if (q) params.set("q", q);
+      const search = params.size ? `?${params}` : "";
+      return readBotMemory(await request("GET", `${botPath(id)}/memory${search}`, undefined, undefined, signal));
+    },
+    /** `DELETE /v1/bots/{id}/memory/lines/{seq}`: forgets one log line for good. A line already gone counts as forgotten. */
+    forgetLine: async (id: string, seq: number): Promise<void> => {
+      try {
+        await write("DELETE", `${botPath(id)}/memory/lines/${seq}`);
+      } catch (error) {
+        if (!(error instanceof CoreError && error.status === 404 && error.code === "entry_not_found")) throw error;
+      }
+    },
     /** `GET /v1/bots/{id}/triggers`. */
     triggers: async (id: string, signal?: AbortSignal): Promise<BotTrigger[]> =>
       readTriggers(await request("GET", botTriggersPath(id), undefined, undefined, signal)),

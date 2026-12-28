@@ -40,6 +40,7 @@ mod format;
 mod git;
 mod language;
 mod merge;
+mod pdf_bring_in;
 mod pdf_canvas;
 mod pdf_card_place;
 mod pdf_cards;
@@ -56,6 +57,9 @@ mod pdf_notes_list;
 mod pdf_outline;
 mod pdf_passages;
 mod pdf_peek;
+mod pdf_save_copy;
+mod pdf_smart_zoom;
+mod pdf_tiles;
 mod pdf_toolbar;
 mod pdf_undo;
 use editor::{Draft, LocalDocument, Resolve};
@@ -69,6 +73,7 @@ pub use pdf_passages::{
     HUE_KEYS, HighlightPdf, HighlightPdfApricot, HighlightPdfIce, HighlightPdfIris, HighlightPdfMint,
     HighlightPdfOrchid, LAST_HUE_KEYS,
 };
+pub(crate) use pdf_passages::{Span, anchor_of};
 pub use pdf_toolbar::FOCUS_READING_KEYS;
 
 // Save the edited file (⌘S / Ctrl+S, `main.rs`): bound only while the open file can be saved, so Stash keeps the keys.
@@ -2879,6 +2884,9 @@ impl Render for FileView {
                         )
                     }),
             );
+        }
+        if let Some(strip) = self.bring_in_strip(palette, cx) {
+            column = column.child(strip);
         }
         if let Some(notice) = self.completion_status(cx) {
             column = column.child(faint(notice.into()));

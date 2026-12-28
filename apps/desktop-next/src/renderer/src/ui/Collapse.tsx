@@ -18,7 +18,9 @@ export function Collapse({ open, room = 'moves', className, children }: { open: 
   useLayoutEffect(() => {
     if (open || !here) return
     let still = true
-    void Promise.allSettled(box.current!.getAnimations().map((one) => one.finished)).then(() => still && setHere(false))
+    // An `at-once` fold has no box: it is gone at once.
+    const moving = box.current?.getAnimations() ?? []
+    void Promise.allSettled(moving.map((one) => one.finished)).then(() => still && setHere(false))
     return () => void (still = false)
   }, [open, here])
   if (room === 'at-once') return open ? <div className={cn('animate-fade', className)}>{children}</div> : null
