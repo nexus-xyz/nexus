@@ -13,11 +13,13 @@ import { type Labels, printedLabels } from './read/labels'
 import { inferLabels } from './read/labelsInfer'
 import { type Entry, type Item, readOutline, type Spot } from './read/outline'
 import { fold, glyphsIn, indexPage, type PageIndex } from './read/pageIndex'
-import { afterFirstPaint, marksByWindow } from './read/marks'
+import { afterFirstPaint, marksByWindow, marksIdle } from './read/marks'
 import { AROUND, inOrder, type Mark, NO_PAGE, ordered, type Page, runningLines, runsOn, type Span, textAcross } from './read/text'
 import { between, fitted, type Pose, textBlock } from './read/textBlock'
 import { paint, type PageTheme } from './read/theme'
 import { pageWindow } from './read/window'
+import { cachedIndex, saveIndex } from './cache'
+import { keyOf } from './read/key'
 import { measure, openPdf } from './file'
 import { type Layout, type Reading, SCALES, within, type Zoom } from './reading'
 
@@ -127,7 +129,12 @@ export class Book {
   private aim?: Spot
   private runs = new WeakMap<Element, Map<Node, number>>()
 
-  constructor(host: HTMLDivElement, bytes: Uint8Array, reading: Reading) {
+  private keyed?: Promise<string>
+  get key() {
+    return (this.keyed ??= keyOf(this.bytes))
+  }
+
+  constructor(host: HTMLDivElement, private readonly bytes: Uint8Array, reading: Reading) {
     this.host = host
     this.store = createStore<BookState>(() => ({ ...BLANK, spot: reading.spot, page: reading.spot.page, zoom: reading.zoom, layout: reading.mode, theme: reading.theme }))
     this.watch = new ResizeObserver(() => this.fit())
@@ -472,6 +479,7 @@ export class Book {
   /** Marks that the file has from other apps. */
   async *marks() {
     await this.marksReady
+    await marksIdle()
     if (!this.pdf || this.gone) return
     const { frames, page } = this.state
     try {
@@ -545,6 +553,23 @@ export class Book {
   private async readEach() {
     if (!this.pdf) return
     const pages = this.pdf.numPages
+    const key = await this.key
+    const cached = await cachedIndex(key)
+    if (this.gone) return
+    if (cached?.length === pages && cached.every(Boolean)) {
+      for (let at = 0; at < pages; at++) this.index[at] = cached[at]
+      this.searchOn(cached.map((_, at) => at))
+      for (const each of this.waiting) each()
+    } else {
+      await this.readMissing(pages)
+      if (!this.gone) void saveIndex(key, this.index)
+    }
+    this.waiting.clear()
+    if (!this.gone) this.set({ noText: this.index.every((page) => !page?.folded.trim()) })
+  }
+
+  private async readMissing(pages: number) {
+    if (!this.pdf) return
     const from = this.state.page - 1
     let since = performance.now()
     let found: number[] = []
@@ -564,8 +589,6 @@ export class Book {
       // Let the window draw and hear.
       await new Promise((done) => setTimeout(done))
     }
-    this.waiting.clear()
-    if (!this.gone) this.set({ noText: this.index.every((page) => !page?.folded.trim()) })
   }
 
   /** A page's words as passages are found in them, once it was read. */
