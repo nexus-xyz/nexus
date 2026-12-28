@@ -87,6 +87,18 @@ fn a_heartbeat_carries_only_the_contracts_fields() {
     }
     assert_eq!(body["app"], "desktop-gpui");
     assert_eq!(body["surface"], "review");
+    assert_major_minor_only(&body);
+}
+
+/// `osVersion`, when sent, is the OS release's major and minor parts only: `10.0`, never `10.0.22631`.
+fn assert_major_minor_only(fields: &Value) {
+    let sent = fields.get("osVersion").and_then(Value::as_str);
+    assert_eq!(sent, sent_os_version().as_deref());
+    if let Some(sent) = sent {
+        assert!(sent.split('.').count() <= 2, "{sent}");
+        let raw = os_version().expect("a sent version has a raw one");
+        assert!(raw.starts_with(sent), "{sent} is not a prefix of {raw}");
+    }
 }
 
 #[test]
@@ -261,6 +273,11 @@ async fn a_failed_batch_is_dropped_and_never_retried() {
     assert!(request.to_ascii_lowercase().contains("idempotency-key: "));
     let body: Value = serde_json::from_str(request.split_once("\r\n\r\n").expect("body").1).expect("json");
     assert_eq!(body["errors"].as_array().expect("errors").len(), BATCH);
+    body["errors"]
+        .as_array()
+        .expect("errors")
+        .iter()
+        .for_each(assert_major_minor_only);
     assert_eq!(queue.len(), 5, "the failed batch is gone, the rest waits");
     std::fs::remove_dir_all(&dir).expect("clean up");
 }
@@ -275,6 +292,7 @@ async fn a_heartbeat_goes_once_to_its_route() {
     let body: Value = serde_json::from_str(requests[0].split_once("\r\n\r\n").expect("body").1).expect("json");
     assert_eq!(body["surface"], "chat");
     assert_eq!(body["app"], "desktop");
+    assert_major_minor_only(&body);
 }
 
 /// The `idempotency-key` header of a raw request.
