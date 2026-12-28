@@ -6,7 +6,6 @@ import { AskAdmin, Loaded, Row, Section, Table } from '@/features/settings'
 import { useAccess } from '@/models/access'
 import { navigate, replaceRoute } from '@/models/navigation'
 import { kept } from '@/models/kept'
-import { failed, notify } from '@/models/notices'
 import { useView } from './usageDays'
 import { call } from '@/services/platform'
 import { AgentMark, Badge, Button, Icon } from '@/ui'
@@ -78,11 +77,6 @@ function Figures() {
 }
 
 const useSetup = kept<boolean>('overview-setup')
-const commands = [
-  ['Install the Nexus CLI', 'curl -fsSL https://nexus.inc/install.sh | bash'],
-  ['Sign in from the terminal', 'nexus auth login'],
-] as const
-
 function Setup() {
   const access = useAccess()
   const away = useSetup((s) => s.hidden)
@@ -97,11 +91,12 @@ function Setup() {
     { label: 'Add a provider key', done: !!keys.data?.providers.some((one) => one.key !== 'none' && one.key !== 'nexus'), section: 'providers', can: access.can('provider_keys.manage'), action: 'Open Provider keys' },
   ]
   const done = steps.filter((one) => one.done).length
-  if (away) return <Button size="sm" variant="ghost" onClick={() => useSetup.put('hidden', undefined)}>Show setup</Button>
+  const terminal = <Row label="Set up any terminal" open={() => navigate('settings', { section: 'agents' })} />
+  if (away || done === steps.length) return <Section>{terminal}</Section>
   return (
     <Section
       title="Finish setup"
-      hint={`${done} of ${steps.length} organization steps done`}
+      hint={`${done} of ${steps.length} done`}
       anchor="setup"
       action={
         <Button size="sm" variant="ghost" onClick={() => useSetup.put('hidden', true)}>
@@ -109,11 +104,7 @@ function Setup() {
         </Button>
       }
     >
-      {commands.map(([label, command]) => (
-        <Row key={command} label={label} hint={<code className="break-all">{command}</code>}>
-          <Button size="sm" onClick={() => void navigator.clipboard.writeText(command).then(() => notify('Command copied'), failed("Couldn't copy the command"))}>Copy</Button>
-        </Row>
-      ))}
+      {terminal}
       {steps.map((one) => (
         <Row
           key={one.label}
@@ -186,7 +177,7 @@ function Runs({ all }: { all: boolean }) {
               { head: 'Model', wide: true, cell: (one) => (one.model ? modelName(one.model) : '–') },
               { head: 'Paid by', wide: true, cell: (one) => PAID[one.access] ?? '–' },
               { head: 'Status', cell: (one) => <Badge tone={one.status === 'failed' ? 'danger' : one.status === 'running' ? 'success' : 'neutral'}>{STATUS[one.status] ?? one.status}</Badge> },
-              { head: 'Cost', end: true, cell: (one) => <SessionCost run={one} all={all} /> },
+              ...(all ? [{ head: 'Cost', end: true, cell: (one: AgentRun) => <SessionCost run={one} /> }] : []),
               { head: 'Time', wide: true, end: true, cell: (one) => took(one, runs.dataUpdatedAt) },
             ]}
           />
@@ -196,10 +187,10 @@ function Runs({ all }: { all: boolean }) {
   )
 }
 
-function SessionCost({ run, all }: { run: AgentRun; all: boolean }) {
+function SessionCost({ run }: { run: AgentRun }) {
   if (run.estimate !== undefined) return <span>~{usd(run.estimate)} on plan</span>
   const cost = run.billed === undefined ? undefined : usd(run.billed)
-  if (!all || !run.gateway) return cost ?? '–'
+  if (!run.gateway) return cost ?? '–'
   return (
     <button type="button" className="underline underline-offset-2" onClick={() => {
       useView.setState({ runs: false, filters: { session: run.id } })
