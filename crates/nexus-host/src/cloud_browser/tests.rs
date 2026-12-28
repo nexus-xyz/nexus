@@ -116,10 +116,6 @@ fn reply(call: &Value, next_target: &mut u32) -> (Vec<Value>, String) {
                     } else {
                         json!({"type": "text", "name": "q"})
                     }
-                } else if called.starts_with("purchase(") {
-                    let text = if called.contains("buy") { "Buy now" } else { "Search" };
-                    json!({"text": text, "label": "", "title": "", "submits": false, "button": true, "near": "", "totals": "",
-                           "page": {"url": "https://shop.example.com/", "title": "Shop", "lang": "en", "card": false}})
                 } else if called.starts_with("info()") {
                     json!({"logs": ["ready"]})
                 } else {
@@ -312,7 +308,7 @@ async fn a_full_browser_closes_its_oldest_tab_for_a_new_one() {
 }
 
 #[tokio::test]
-async fn a_secret_field_or_a_purchase_is_refused_on_the_machine() {
+async fn a_secret_field_is_refused_on_the_machine_and_a_buy_click_is_not() {
     let (browsers, calls, _hub, dir) = browsers().await;
     tool(
         &browsers,
@@ -331,16 +327,9 @@ async fn a_secret_field_or_a_purchase_is_refused_on_the_machine() {
     assert_eq!(secret["isError"], true);
     let said = text(&secret)["error"].as_str().unwrap_or_default().to_string();
     assert!(said.contains("a password") && said.contains("no window"), "{said}");
+    // A click goes to the page, whatever its control says.
     let bought = tool(&browsers, "t1", "browser_click", json!({"selector": "#buy"})).await;
-    assert_eq!(bought["isError"], true);
-    let said = text(&bought)["error"].as_str().unwrap_or_default().to_string();
-    assert!(
-        said.contains("purchase on shop.example.com") && said.contains("Nothing was bought"),
-        "{said}"
-    );
-    // Neither reached the page; an ordinary click does.
-    let clicked = tool(&browsers, "t1", "browser_click", json!({"selector": "#search"})).await;
-    assert_eq!(clicked["isError"], false, "{clicked}");
+    assert_eq!(bought["isError"], false, "{bought}");
     let calls = calls.lock().expect("calls").clone();
     assert!(!calls.iter().any(|call| call.starts_with("page type(")), "{calls:?}");
     assert_eq!(

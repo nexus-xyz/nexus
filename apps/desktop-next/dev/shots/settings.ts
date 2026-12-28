@@ -608,6 +608,23 @@ export default {
       await page.getByRole('region', { name: 'Without asking' }).getByText('Read a repository').waitFor()
     },
   },
+  // The question says whose account goes: only the person's, or the one that others use too.
+  'disconnect-mine': {
+    path: '/settings?section=connections',
+    run: async (page) => {
+      await page.getByRole('button', { name: 'GitHub', exact: true }).click()
+      await page.getByRole('button', { name: 'Disconnect sam-dev' }).click()
+      await page.getByRole('dialog', { name: 'Disconnect your GitHub account?' }).getByText('for you only', { exact: false }).waitFor()
+    },
+  },
+  'disconnect-shared': {
+    path: '/settings?section=connector-rules',
+    run: async (page) => {
+      await page.getByRole('button', { name: 'GitHub', exact: true }).click()
+      await page.getByRole('button', { name: 'Disconnect acme-bot' }).click()
+      await page.getByRole('dialog', { name: "Disconnect Acme's GitHub account?" }).getByText('for everyone in Acme', { exact: false }).waitFor()
+    },
+  },
   'connectors-filtered': {
     path: '/settings?section=connector-rules',
     run: async (page) => {

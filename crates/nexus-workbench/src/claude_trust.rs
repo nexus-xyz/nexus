@@ -35,6 +35,13 @@
 //! machine clones, and a project answered before keep the question: a clone carries someone else's settings until the
 //! person looks.
 //!
+//! One clone takes an answer from the person's own computer. A cloud machine that Gateway starts for a Gateway project
+//! clones that project's own folder. When the person trusted the project's own folder on their computer, the desktop
+//! writes Trust to the machine's copy once the machine connects (`trust_carry.rs` in the desktop app). The person
+//! already trusted this Gateway project's content on their own computer, and the cloud copy is a clone of the same
+//! project, made for them. Only a copy with no answer takes it: Don't trust and no answer are never carried, and an
+//! answer the copy has is never changed.
+//!
 //! The answer is kept per project in the store (`project_claude_trust`) and changed in the project's settings. It is
 //! about the project's own folder, but a session can run in a worktree whose branch says something else, so two
 //! launches keep the limit even in a trusted project ([`Place`]):

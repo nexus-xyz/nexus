@@ -24,6 +24,7 @@ export const accounts = () => [{ connector: 'linear', account: 'a1', identity: '
 /** Who the browser is signed in as at the service, so which account an approval brings. */
 export const browser = () => ({ account: 'mine', identity: 'sam-dev' })
 const rules = () => CATALOG.map((c) => ({ name: c.name, availability: c.name === 'stripe' ? 'disabled' : c.connects.includes('user') ? 'available' : 'enabled_for_all', teams: [] as string[], default: true, offered: c.offered, version: '1' }))
+const agentWrites = () => ({ enabled: true })
 const writes = () => ({ enabled: false, default: true, operations: [] as { connector: string; operation: string }[] })
 /** The accounts that Nexus works with, as the agent service tells them: three lists of the tools' own words, without a name. */
 export function agentAccounts(world: World) {
@@ -137,6 +138,13 @@ export default {
     const match = headers['if-match']
     if (match && match !== `"${rule.version}"`) throw new Refused(412, 'version_mismatch', 'This was changed since you read it.')
     return next({ availability, teams: teams ?? [] })
+  },
+  /** The person's own switch, on until they turn it off. */
+  'GET /v1/policies/agent-writes': ({ world }) => part(world, 'agentWrites', agentWrites),
+  'PUT /v1/policies/agent-writes': ({ world, body }) => {
+    const { enabled, ...other } = body as { enabled?: unknown }
+    if (Object.keys(other).length || typeof enabled !== 'boolean') throw new Refused(400, 'invalid_request', 'The body is { "enabled": boolean }.')
+    return Object.assign(part(world, 'agentWrites', agentWrites), { enabled })
   },
   'GET /v1/policies/chat-writes': ({ world }) => part(world, 'chatWrites', writes),
   'PUT /v1/policies/chat-writes': ({ world, body }) => {

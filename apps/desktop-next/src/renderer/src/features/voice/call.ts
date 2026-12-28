@@ -53,6 +53,7 @@ const deaf: Record<SpeechProblem, string> = {
   denied: REFUSED,
   'no-microphone': 'No microphone found. Click Type to continue.',
   unavailable: "Voice isn't available here. Click Type to continue.",
+  busy: 'Voice needs a short break. Click Type to continue.',
   failed: WEAK,
 }
 

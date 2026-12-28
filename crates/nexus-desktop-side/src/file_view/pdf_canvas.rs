@@ -1418,6 +1418,22 @@ pub(super) fn element(
                 .collect()
         })
         .unwrap_or_default();
+    // Each page shown paints its notes (`pdf_marks.rs`): highlights under find's tints, ink under the selection, cards
+    // over the page and its links.
+    let (mut notes_under, mut notes_ink, mut notes_over) = (Vec::new(), Vec::new(), Vec::new());
+    for (page, ..) in &canvas.shown {
+        let origin = placed.pages[*page];
+        let place = pdf_marks::PagePlace {
+            page: *page,
+            origin: [origin[0], origin[1]],
+            scale,
+        };
+        let marks = pdf_marks::paint_page(pdf, place, cx);
+        notes_under.extend(marks.under);
+        notes_ink.extend(marks.ink);
+        notes_over.extend(marks.over);
+    }
+    let view_marks = pdf_marks::paint_view(pdf, canvas.view_size(placed.width), cx);
     // Each link shows the pointing hand, and resting on it previews where it goes.
     let link_boxes: Vec<(usize, usize, [f32; 4])> = canvas
         .shown
@@ -1466,7 +1482,9 @@ pub(super) fn element(
             }
         })
         .key_context("PdfPage");
-    let page_document = pdf_find::with_find_keys(with_travel_keys(page_document, cx), cx)
+    let page_document = pdf_flags::with_note_keys(page_document, cx);
+    let page_document = pdf_find::with_find_keys(with_travel_keys(page_document, cx), cx);
+    let page_document = pdf_cards::with_note_keys(page_document, cx)
         .when_some(pdf.focus.as_ref(), |page, focus| page.track_focus(focus))
         .on_action(cx.listener(FileView::copy_selection))
         .on_action(cx.listener(FileView::copy_with_citation))
@@ -1475,12 +1493,16 @@ pub(super) fn element(
         .on_action(cx.listener(|this, _: &PdfZoomIn, _, cx| this.zoom_step(true, cx)))
         .on_action(cx.listener(|this, _: &PdfZoomOut, _, cx| this.zoom_step(false, cx)))
         .on_action(cx.listener(|this, _: &PdfActualSize, _, cx| this.zoom_canvas(Zoom::Scale(1.), None, cx)))
-        // Escape closes a link's preview or a menu, else the find bar; with none showing it goes on.
+        // Escape ends a note's drag or typing, closes a link's preview or a menu, drops a note's tool or selection, else
+        // the find bar; with none of them it goes on.
         .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
             if event.keystroke.key != "escape" {
                 return;
             }
-            if this.close_preview(cx) | this.close_pdf_menus(cx) {
+            if this.escape_note_edit(window, cx)
+                || (this.close_preview(cx) | this.close_flag_preview(cx) | this.close_pdf_menus(cx))
+                || this.escape_note_tools(window, cx)
+            {
                 cx.stop_propagation();
             } else if this.pdf_mut().is_some_and(|pdf| pdf.find.open) {
                 this.close_find(window, cx);
@@ -1492,9 +1514,12 @@ pub(super) fn element(
         .h(px(placed.height))
         .cursor(CursorStyle::IBeam)
         .children(pages)
+        .children(notes_under)
         .children(found)
+        .children(notes_ink)
         .children(tints)
         .children(links)
+        .children(notes_over)
         // ⌘ or Ctrl with the wheel zooms at the pointer instead of scrolling.
         .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
             let zooming = if cfg!(target_os = "macos") {
@@ -1583,6 +1608,7 @@ pub(super) fn element(
                 }))
                 .child(page_document),
         )
+        .children(view_marks)
         .children(chip)
         .children(bar)
         .children(menu)

@@ -199,6 +199,26 @@ async function everyPage(read: (after: string | undefined) => Promise<{ found: N
 }
 
 export default defineRest<'bots'>({
+  'bots.org': async (_, rest) => {
+    let answer: unknown
+    try {
+      answer = await rest.get('/v1/orgs/bots')
+    } catch (error) {
+      // Bots are off there, or the server has no such view.
+      if (error instanceof GatewayError && error.status === 404) return null
+      throw error
+    }
+    return list(obj(answer).bots).map((b) => ({
+      id: str(b.id),
+      name: str(b.name),
+      createdBy: str(b.createdBy),
+      spentUsd: (num(b.spendWindowMicros) ?? 0) / 1e6,
+      spentTotalUsd: (num(b.spendTotalMicros) ?? 0) / 1e6,
+      lastRunAt: words(b.lastRunAt),
+      idle: bool(b.idle),
+      idleSince: words(b.idleSince),
+    }))
+  },
   'bots.list': async (_p, rest) => list(await rest.get(BOTS), 'bots').flatMap((raw) => readBot(raw) ?? []),
   'bots.get': async ({ bot }, rest) => {
     try {

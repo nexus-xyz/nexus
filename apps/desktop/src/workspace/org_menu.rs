@@ -118,10 +118,20 @@ impl Workspace {
         // The other organization's sessions and account come with `SignedIn`; until then, nothing of this one shows.
         // The account lands the window on New session there (`last_place::lands`).
         self.new_chat(window, cx);
+        // The organization left, read before `leave_org` forgets the account: its late reads do not end the switch.
+        let left = self.org_scope.account(cx).map(|account| account.org.clone());
         // Nor its projects, payer, chats or lists (`org_scope.rs`): New session picks from them before the new store's
         // read lands.
         self.leave_org(cx);
         let leaving = self.org_scope.account(cx).map(|account| account.org.clone());
+        // Until its account is read, the window loads the next organization as a cold start does (`cold_start.rs`): the
+        // sidebar's lists wait under its name, and a main window shows New session at once, its mark turning, rather
+        // than an empty chat. The panel (Ask Nexus) stays on its chat.
+        let home = !self.panel;
+        self.home_load.switching(org.clone(), left, home, cx);
+        if home {
+            self.set_view(super::View::NewCode, cx);
+        }
         account_gateway.switch_org_keeping(
             org.id.clone(),
             leaving,

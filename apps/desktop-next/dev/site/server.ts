@@ -73,6 +73,7 @@ export const OWNS: readonly Owned[] = [
   { pattern: '/settings/schedules' },
   { pattern: '/settings/cloud-machines' },
   { pattern: '/settings/cloud-sleep' },
+  { pattern: '/settings/bot-rules' },
   { pattern: '/settings/connector-rules' },
   { pattern: '/settings/catalog' },
   { pattern: '/settings/skill-library' },

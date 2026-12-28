@@ -122,6 +122,18 @@ const TRIGGER = ['kind', 'prompt', 'schedule', 'filter', 'notify', 'reportTo', '
 const chatOf = (bot: string) => `bss_${bot}`
 
 export default {
+  // Gateway's view of the company bots for those who see everybody's spend.
+  'GET /v1/orgs/bots': (request) => {
+    const s = read(request, 'GET /v1/orgs/bots')
+    if (!admin(request.world)) throw new Refused(403, 'role_required', 'Only owners and admins see this.')
+    const ago = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString()
+    return {
+      windowStart: ago(30),
+      bots: s.bots
+        .filter((bot) => bot.ownerKind === 'company')
+        .map((bot, i) => ({ id: bot.id, name: bot.name, createdBy: i % 2 ? 'u_ana' : 'u_sam', createdAt: ago(90), spendWindowMicros: [12_400_000, 310_000, 0][i % 3], spendTotalMicros: [86_900_000, 4_020_000, 750_000][i % 3], ...(i % 3 < 2 && { lastRunAt: ago(i + 1) }), idle: i % 3 === 2, ...(i % 3 === 2 && { idleSince: ago(44) }) })),
+    }
+  },
   'GET /v1/bots': (request) => ({ bots: read(request, 'GET /v1/bots').bots }),
   'POST /v1/bots': (request) => {
     const s = read(request, 'POST /v1/bots')

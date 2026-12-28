@@ -15,8 +15,8 @@ export const FINISH_WAIT = 2_500
 const MAX_PIECE = 64_000
 const MAX_WAITING = 40
 
-/** `unavailable`: this Nexus has no speech service, or the account may not use it. */
-export type SpeechProblem = 'denied' | 'no-microphone' | 'unavailable' | 'failed'
+/** `unavailable`: this Nexus has no speech service, or the account may not use it. `busy`: too much for now, and later it works. */
+export type SpeechProblem = 'denied' | 'no-microphone' | 'unavailable' | 'busy' | 'failed'
 
 export type SpeechNews =
   | { kind: 'open' }
@@ -70,7 +70,10 @@ function isSpeechAddress(text: string): boolean {
   return protocol === 'wss:' || (protocol === 'ws:' && /^(127\.0\.0\.1|localhost|\[::1\])$/.test(hostname))
 }
 /** Not a fault that another try repairs: 503 (no speech service), and what the account may not do. */
-export const refusedFor = (error: unknown): SpeechProblem => ([401, 402, 403, 404, 503].includes(Number((error as { status?: unknown } | null)?.status)) ? 'unavailable' : 'failed')
+export const refusedFor = (error: unknown): SpeechProblem => {
+  const status = Number((error as { status?: unknown } | null)?.status)
+  return status === 429 ? 'busy' : [401, 402, 403, 404, 503].includes(status) ? 'unavailable' : 'failed'
+}
 
 /** What one message of the service says. */
 function read(data: unknown): { kind: 'turn'; order: number | undefined; words: string } | { kind: 'words'; words: string } | { kind: 'over' } | undefined {
