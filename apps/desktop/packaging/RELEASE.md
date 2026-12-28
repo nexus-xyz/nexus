@@ -42,6 +42,23 @@ each disk image with `package.sh` (`CARGO_BUILD_TARGET` picks the arch). Each Ma
 universal app would carry CEF twice. `feed.py` refuses a release without every package, and the Homebrew cask gives
 each arch its own `url` and `sha256` (`on_arm`, `on_intel`).
 
+Each package also has a thin package, `nexus-desktop-<version>-<platform>-thin.<ext>`: the same package without CEF's
+files. It is signed, listed in `SHA256SUMS` and in `latest.json` under `thin`, with the CEF id it needs. Builds with
+thin updates take it when their installed CEF has that id. Older builds ignore it and read `platforms`, the full
+package. No person installs a thin package by hand.
+
+`latest.json` can also name the app after this one, under `next`: a version of its own for each platform, its signature,
+and `minimumSystem`, the oldest macOS, Windows or glibc it opens on.
+
+- The app reads `next` only when it already has the feed's own `version` or a newer one. So a build that knows the rule
+  always comes first. Builds before the rule ignore the entry.
+- It takes the entry only when it can read this computer's system and the entry's `minimumSystem`, and the first is not
+  older. On a Mac it reads `LSMinimumSystemVersion` in the downloaded app too, before the swap. On a system that is too
+  old it stays as it is, and Settings says what newer versions need.
+- The signature must name the file, the version and `next:<platform key>`. A file signed so is refused in `platforms`.
+- `feed.py` writes `readsNext`, never `next`. A release or a feed moved back therefore ends the offer until somebody
+  adds it again.
+
 Each package also has a debug file: its binary's line tables and symbols, split off before the binary is stripped.
 They name a crash's or a hang's frames without a rebuild. They are signed and listed in `SHA256SUMS`, but they are
 not in `latest.json`, and no installer holds them.

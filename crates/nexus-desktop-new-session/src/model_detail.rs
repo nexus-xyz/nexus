@@ -8,10 +8,12 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use nexus_desktop_ui::card_buttons::{focusable_control, mode_icon};
-use nexus_desktop_ui::model_panel_parts::{reasoning_choices, section, segment, track};
+use nexus_desktop_ui::card_buttons::focusable_control;
+use nexus_desktop_ui::model_panel_parts::{
+    mode_segment, permissions_section, reasoning_choices, reasoning_section, section, segment, track,
+};
 use nexus_desktop_ui::palette::Palette;
-use nexus_desktop_ui::tooltip::{self, Tip as _};
+use nexus_desktop_ui::tooltip;
 use nexus_workbench::event::{Effort, PermissionMode};
 use nexus_workbench::provider::InstanceId;
 
@@ -222,18 +224,14 @@ pub fn render_model_detail<H: ModelPanelHost>(
         let buttons = reasoning_choices("launch-effort", &look.efforts, Effort::as_str)
             .into_iter()
             .map(|(id, effort, name)| {
-                segment(id, name.into_any_element(), look.effort == effort, palette)
-                    // Each level keeps its word whole: on a narrow pane the track wraps.
-                    .flex_none()
-                    .on_click(pick(&row, DetailPick::Effort { effort, in_session }, cx))
+                segment(id, name.into_any_element(), look.effort == effort, palette).on_click(pick(
+                    &row,
+                    DetailPick::Effort { effort, in_session },
+                    cx,
+                ))
             })
-            .collect::<Vec<_>>();
-        pane = pane.child(
-            v_flex()
-                .gap(px(6.))
-                .child(section("Reasoning", palette))
-                .child(track(palette).flex_wrap().children(buttons)),
-        );
+            .collect();
+        pane = pane.child(reasoning_section(buttons, palette));
     }
 
     // Speed: fast mode, on a model that has one.
@@ -273,34 +271,15 @@ pub fn render_model_detail<H: ModelPanelHost>(
         .modes
         .into_iter()
         .map(|each| {
-            let hint = each.hint;
-            segment(
-                SharedString::from(format!("launch-mode-{}", each.mode.as_str())),
-                Icon::new(mode_icon(each.mode))
-                    .size(px(15.))
-                    .text_color(if each.on { palette.foreground } else { palette.muted })
-                    .into_any_element(),
-                each.on,
-                palette,
-            )
-            .tip_icon(hint)
-            .on_click(pick(&row, DetailPick::Mode(each.mode), cx))
+            let id = format!("launch-mode-{}", each.mode.as_str());
+            mode_segment(id.into(), each.mode, each.hint, each.on, palette).on_click(pick(
+                &row,
+                DetailPick::Mode(each.mode),
+                cx,
+            ))
         })
-        .collect::<Vec<_>>();
-    let (mode_name, mode_hint) = look.mode_words;
-    pane.child(
-        v_flex()
-            .gap(px(6.))
-            .child(section("Permissions", palette))
-            .child(track(palette).children(buttons))
-            .child(
-                h_flex()
-                    .gap(px(6.))
-                    .text_size(px(12.))
-                    .child(div().flex_none().child(mode_name))
-                    .child(div().min_w(px(0.)).text_color(palette.faint).child(mode_hint)),
-            ),
-    )
+        .collect();
+    pane.child(permissions_section(buttons, look.mode_words, palette))
 }
 
 #[cfg(test)]

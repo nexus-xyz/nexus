@@ -40,7 +40,6 @@ screen-capture = [
 ]
 test-support = ["gpui/test-support"]
 wayland = [
-    "dep:accesskit_unix",
     "gpui_renderer_wgpu",
     "ashpd/wayland",
     "calloop-wayland-source",
@@ -57,7 +56,6 @@ wayland = [
     "uuid/v5",
 ]
 x11 = [
-    "dep:accesskit_unix",
     "gpui_renderer_wgpu",
     "ashpd",
     "as-raw-xcb-connection",
@@ -77,9 +75,8 @@ doctest = false
 version = "0.24.0"
 features = ["enumn"]
 
-[target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies.accesskit_unix]
-version = "0.22"
-optional = true
+# Nexus: Removed accesskit_unix. Even its latest release needs zbus 5, which has
+# RUSTSEC-2026-0724. Restore it when accesskit_unix supports zbus >= 6.9.
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies.anyhow]
 version = "1.0.86"
@@ -89,8 +86,9 @@ version = "1"
 optional = true
 
 # Nexus: Use ashpd's zbus API for system notifications.
+# Nexus: ashpd 0.14 for zbus 6 (RUSTSEC-2026-0724).
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies.ashpd]
-version = "0.13"
+version = "0.14"
 features = [
     "async-io",
     "inhibit",

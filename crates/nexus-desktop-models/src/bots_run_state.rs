@@ -2,6 +2,7 @@
 //! the bot can take it, then in the chat. A finished run says nothing of itself: its answer is the end. No state and
 //! no Gateway: the views call [`stand`].
 
+use nexus_client::bot_conversation::{Conversation, TurnState};
 use nexus_client::bot_sessions::{RunCard, RunReason, RunReasonCode};
 use nexus_client::bots::{Bot, BotPauseReason, BotRun, BotRunStatus};
 use nexus_desktop_services::model::epoch_ms;
@@ -74,6 +75,13 @@ pub fn stand(bot: &Bot, card: &RunCard, cards: &[RunCard], read: bool, now_ms: i
         place: Place::Chat,
         line,
     };
+    if let Some(note) = turn_doubt(card) {
+        return chat(Line::Note(note));
+    }
+    // An event the person skipped while it waited: the chat keeps it, with a faint line and nothing to do.
+    if card.turn.as_ref().is_some_and(|turn| turn.skipped) {
+        return chat(Line::None);
+    }
     match run.status {
         BotRunStatus::Queued if held(bot) || !next(run, cards) => Standing {
             place: Place::Queue,
@@ -108,6 +116,42 @@ pub fn stand(bot: &Bot, card: &RunCard, cards: &[RunCard], read: bool, now_ms: i
     }
 }
 
+/// A conversation's turn that may not have reached the bot (`delivery_uncertain`).
+pub const DELIVERY_UNCERTAIN: &str = "Nexus can't tell if the bot got this message";
+
+/// A conversation's turn that ended because cloud history went off (`history_off`).
+pub const HISTORY_OFF: &str = "This turn couldn't finish: cloud history was turned off";
+
+/// A conversation's turn whose Stop the machine never confirmed (`stopped_uncertain`).
+pub const STOP_UNCERTAIN: &str = "Nexus couldn't confirm that this turn stopped";
+/// The line under [`STOP_UNCERTAIN`].
+pub const STOP_UNCERTAIN_DETAIL: &str = "Part of it may have run.";
+/// The line under [`DELIVERY_UNCERTAIN`].
+pub const DELIVERY_UNCERTAIN_DETAIL: &str = "Send it again if you still need it.";
+
+/// What a conversation's turn that ended in doubt says: it may have run in part, or not reached the bot. None for
+/// any other run.
+fn turn_doubt(card: &RunCard) -> Option<Note> {
+    let turn = card.turn.as_ref()?;
+    let code = card.reason.as_ref().map(|reason| reason.code);
+    let (title, detail, act) = if turn.state == TurnState::StoppedUncertain {
+        (STOP_UNCERTAIN, Some(STOP_UNCERTAIN_DETAIL), None)
+    } else if code == Some(RunReasonCode::DeliveryUncertain) {
+        let again = card.message.is_some().then_some(Act::SendAgain);
+        (DELIVERY_UNCERTAIN, Some(DELIVERY_UNCERTAIN_DETAIL), again)
+    } else if code == Some(RunReasonCode::HistoryOff) {
+        (HISTORY_OFF, None, None)
+    } else {
+        return None;
+    };
+    Some(Note {
+        trouble: true,
+        title: title.into(),
+        detail: detail.map(String::from),
+        act,
+    })
+}
+
 /// What the composer's queue says over its rows while a pause holds `bot`'s runs.
 pub fn hold_line(bot: &Bot) -> Option<&'static str> {
     held(bot).then(|| {
@@ -129,11 +173,26 @@ fn held(bot: &Bot) -> bool {
     bot.paused && bot.paused_reason != Some(BotPauseReason::Quota)
 }
 
-/// Whether `run` is the one the bot takes next: a bot runs one thing at a time, oldest first.
+/// Where a waiting card goes in its bot's line. Gateway runs a run with no turn first (from before the conversation, or
+/// moved out of it), then the person's messages, then the events, each group oldest first.
+pub fn drain_rank(card: &RunCard) -> u8 {
+    match &card.turn {
+        None => 0,
+        Some(turn) if turn.kind.by_person() => 1,
+        Some(_) => 2,
+    }
+}
+
+/// Whether `run` is the one the bot takes next: a bot runs one thing at a time, in [`drain_rank`] order.
 fn next(run: &BotRun, cards: &[RunCard]) -> bool {
     let busy = cards.iter().any(|card| card.run.status == BotRunStatus::Running);
-    let oldest = cards.iter().rev().find(|card| card.run.status == BotRunStatus::Queued);
-    !busy && oldest.is_none_or(|card| card.run.id == run.id)
+    // Cards are newest first, and `min_by_key` keeps the first of equals: reversed, that is the oldest of the rank.
+    let first = cards
+        .iter()
+        .rev()
+        .filter(|card| card.run.status == BotRunStatus::Queued)
+        .min_by_key(|card| drain_rank(card));
+    !busy && first.is_none_or(|card| card.run.id == run.id)
 }
 
 /// When waiting run `run` could start: once it was sent, or once the run before it ended.
@@ -178,6 +237,8 @@ fn waits_for(reason: &RunReason) -> Option<Note> {
         RunReasonCode::BudgetLimit
         | RunReasonCode::CloudUnavailable
         | RunReasonCode::StartFailed
+        | RunReasonCode::DeliveryUncertain
+        | RunReasonCode::HistoryOff
         | RunReasonCode::Unknown => return None,
     };
     Some(Note {
@@ -187,6 +248,36 @@ fn waits_for(reason: &RunReason) -> Option<Note> {
         act,
     })
 }
+
+/// `standing` of `card` in a chat whose conversation is `conversation`: None when the bot does not talk as one
+/// conversation. While its machine waits for the owner's computer to sign it in (`needsSignIn`), the turn the bot takes
+/// next says so, as a run that waits for that computer does. A late one keeps Take back: the computer may stay off
+/// for hours. A run that is not a turn does not wait for that sign-in, and a line that says what else a run waits for
+/// stays.
+pub fn in_conversation(standing: Standing, card: &RunCard, conversation: Option<&Conversation>) -> Standing {
+    let signing_in = conversation.is_some_and(|conversation| conversation.needs_sign_in);
+    let act = match &standing.line {
+        Line::Starting => None,
+        // The late-start note.
+        Line::Note(note) if note.act == Some(Act::TakeBack) => Some(Act::TakeBack),
+        Line::Note(_) | Line::None | Line::Working => return standing,
+    };
+    if !signing_in || card.turn.is_none() || standing.place != Place::Chat {
+        return standing;
+    }
+    Standing {
+        place: Place::Chat,
+        line: Line::Note(Note {
+            trouble: false,
+            title: WAITING_FOR_SIGN_IN.into(),
+            detail: None,
+            act,
+        }),
+    }
+}
+
+/// The line of a turn whose conversation waits for the owner's computer to sign it in.
+pub const WAITING_FOR_SIGN_IN: &str = "Waiting for your computer";
 
 /// A run the budget refused. One note: the run's own error says the same (`run_blocks` drops it).
 fn budget_limit(reason: &RunReason) -> Note {

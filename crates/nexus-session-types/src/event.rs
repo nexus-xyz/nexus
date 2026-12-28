@@ -7,7 +7,7 @@ use serde_json::Value;
 mod inbox;
 pub use inbox::{InboxRelation, InboxStatus};
 pub mod notice;
-pub use notice::{Cut, NoticeKind, Resumed, WatchEnd, WatchNotice};
+pub use notice::{AppActionNotice, AppActionTarget, Cut, NoticeAudience, NoticeKind, Resumed, WatchEnd, WatchNotice};
 
 /// The agent a session runs: a coding agent ([`nexus_agents::Agent`], [`SessionAgent::coding`]) or Nexus's own agent,
 /// which only sessions have. Its id ([`SessionAgent::as_str`]) is its serde value, on the wire and in stored rows.
@@ -24,6 +24,12 @@ pub enum SessionAgent {
     Opencode,
     #[cfg(feature = "grok")]
     Grok,
+    #[cfg(feature = "copilot")]
+    Copilot,
+    #[cfg(feature = "vibe")]
+    Vibe,
+    #[cfg(feature = "muse")]
+    Muse,
     /// Local profile dispatch tag. A bare tag cannot identify a session on the legacy wire.
     #[serde(skip)]
     Acp,
@@ -31,7 +37,12 @@ pub enum SessionAgent {
 
 impl SessionAgent {
     /// Built-in session agents, in the order the app lists them.
-    pub const ALL: [SessionAgent; 4 + cfg!(feature = "opencode") as usize + cfg!(feature = "grok") as usize] = [
+    pub const ALL: [SessionAgent;
+        4 + cfg!(feature = "opencode") as usize
+            + cfg!(feature = "grok") as usize
+            + cfg!(feature = "copilot") as usize
+            + cfg!(feature = "vibe") as usize
+            + cfg!(feature = "muse") as usize] = [
         SessionAgent::Claude,
         SessionAgent::Codex,
         SessionAgent::Nexus,
@@ -40,6 +51,12 @@ impl SessionAgent {
         SessionAgent::Opencode,
         #[cfg(feature = "grok")]
         SessionAgent::Grok,
+        #[cfg(feature = "copilot")]
+        SessionAgent::Copilot,
+        #[cfg(feature = "vibe")]
+        SessionAgent::Vibe,
+        #[cfg(feature = "muse")]
+        SessionAgent::Muse,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -53,6 +70,50 @@ impl SessionAgent {
             SessionAgent::Opencode => "opencode",
             #[cfg(feature = "grok")]
             SessionAgent::Grok => "grok",
+            #[cfg(feature = "copilot")]
+            SessionAgent::Copilot => "copilot",
+            #[cfg(feature = "vibe")]
+            SessionAgent::Vibe => "vibe",
+            #[cfg(feature = "muse")]
+            SessionAgent::Muse => "muse",
+        }
+    }
+
+    /// The agent as people name it.
+    pub fn label(self) -> &'static str {
+        match self.kind() {
+            SessionKind::Coding(agent) => agent.entry().identity.name,
+            SessionKind::Nexus => "Nexus",
+            SessionKind::Acp => "Custom ACP",
+        }
+    }
+
+    /// The agent's name on the cards that ask for it: "Claude has 2 questions".
+    pub fn short_label(self) -> &'static str {
+        match self {
+            SessionAgent::Claude => "Claude",
+            agent => agent.label(),
+        }
+    }
+
+    /// The maker's key in the brand marks, such as `anthropic`.
+    pub fn maker(self) -> &'static str {
+        match self {
+            SessionAgent::Claude => "anthropic",
+            SessionAgent::Codex => "openai",
+            SessionAgent::Nexus => "nexus",
+            SessionAgent::Acp => "acp",
+            SessionAgent::Antigravity => "google",
+            #[cfg(feature = "opencode")]
+            SessionAgent::Opencode => "opencode",
+            #[cfg(feature = "grok")]
+            SessionAgent::Grok => "grok",
+            #[cfg(feature = "copilot")]
+            SessionAgent::Copilot => "copilot",
+            #[cfg(feature = "vibe")]
+            SessionAgent::Vibe => "mistral",
+            #[cfg(feature = "muse")]
+            SessionAgent::Muse => "meta",
         }
     }
 
@@ -67,6 +128,12 @@ impl SessionAgent {
             "opencode" => Some(SessionAgent::Opencode),
             #[cfg(feature = "grok")]
             "grok" => Some(SessionAgent::Grok),
+            #[cfg(feature = "copilot")]
+            "copilot" => Some(SessionAgent::Copilot),
+            #[cfg(feature = "vibe")]
+            "vibe" => Some(SessionAgent::Vibe),
+            #[cfg(feature = "muse")]
+            "muse" => Some(SessionAgent::Muse),
             _ => None,
         }
     }
@@ -83,6 +150,12 @@ impl SessionAgent {
             SessionAgent::Opencode => SessionKind::Coding(nexus_agents::Agent::Opencode),
             #[cfg(feature = "grok")]
             SessionAgent::Grok => SessionKind::Coding(nexus_agents::Agent::Grok),
+            #[cfg(feature = "copilot")]
+            SessionAgent::Copilot => SessionKind::Coding(nexus_agents::Agent::Copilot),
+            #[cfg(feature = "vibe")]
+            SessionAgent::Vibe => SessionKind::Coding(nexus_agents::Agent::Vibe),
+            #[cfg(feature = "muse")]
+            SessionAgent::Muse => SessionKind::Coding(nexus_agents::Agent::Muse),
         }
     }
 
@@ -150,10 +223,22 @@ impl TryFrom<nexus_agents::Agent> for SessionAgent {
             nexus_agents::Agent::Opencode => Ok(SessionAgent::Opencode),
             #[cfg(feature = "grok")]
             nexus_agents::Agent::Grok => Ok(SessionAgent::Grok),
+            #[cfg(feature = "copilot")]
+            nexus_agents::Agent::Copilot => Ok(SessionAgent::Copilot),
+            #[cfg(feature = "vibe")]
+            nexus_agents::Agent::Vibe => Ok(SessionAgent::Vibe),
+            #[cfg(feature = "muse")]
+            nexus_agents::Agent::Muse => Ok(SessionAgent::Muse),
             #[cfg(not(feature = "opencode"))]
             nexus_agents::Agent::Opencode => Err(agent),
             #[cfg(not(feature = "grok"))]
             nexus_agents::Agent::Grok => Err(agent),
+            #[cfg(not(feature = "copilot"))]
+            nexus_agents::Agent::Copilot => Err(agent),
+            #[cfg(not(feature = "vibe"))]
+            nexus_agents::Agent::Vibe => Err(agent),
+            #[cfg(not(feature = "muse"))]
+            nexus_agents::Agent::Muse => Err(agent),
         }
     }
 }
@@ -166,6 +251,51 @@ pub use SessionAgent as Agent;
 pub const QUESTION_TOOL: &str = "AskUserQuestion";
 /// The tool an agent presents its plan with: the person approves the plan, never a permission.
 pub const PLAN_TOOL: &str = "ExitPlanMode";
+
+/// The refusal of an answer to an approval or question the agent no longer waits on. A client that still shows the
+/// request drops it on this refusal ([`request_gone`]): no answer can reach it.
+pub const REQUEST_GONE: &str = "That request was already answered, or the agent withdrew it.";
+
+/// Whether `error`, as a client got it (a relay may add words around it), is [`REQUEST_GONE`].
+pub fn request_gone(error: &str) -> bool {
+    error.contains(REQUEST_GONE)
+}
+
+/// The approval offers only Deny.
+pub const DENY_ONLY_APPROVAL_FEATURE: &str = "deny-only-approval";
+
+/// Show the full input before offering Allow.
+pub const REVIEW_FULL_APPROVAL_FEATURE: &str = "review-full-approval";
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum ApprovalReview {
+    #[default]
+    Standard,
+    Full,
+    DenyOnly,
+}
+
+impl ApprovalReview {
+    pub fn for_request(tool: &str, input: &serde_json::Value, feature: Option<&str>) -> Self {
+        use crate::tool_rows::{can_allow_request, needs_full_approval};
+
+        if !can_allow_request(tool, input, feature) {
+            Self::DenyOnly
+        } else if needs_full_approval(tool, input, feature) {
+            Self::Full
+        } else {
+            Self::Standard
+        }
+    }
+
+    pub fn allows(self, full_view: bool) -> bool {
+        match self {
+            Self::Standard => true,
+            Self::Full => full_view,
+            Self::DenyOnly => false,
+        }
+    }
+}
 
 /// Claude Code's `--permission-mode`. On screen: Ask first, Auto, Auto-accept edits, Plan only, Full access. Each agent
 /// maps the mode to its own setting. That setting decides what the agent runs without asking. Who answers an ask that
@@ -338,6 +468,15 @@ pub struct Worktree {
     /// Taken off the disk: the session can be read but no longer run.
     #[serde(default)]
     pub removed: bool,
+    /// Another app made the folder and its branch, and still owns them: the session works there, and Nexus never
+    /// removes either. The store also marks it `removed`, for an engine that does not know this word
+    /// ([`Worktree::to_store`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub borrowed: bool,
+    /// The session's id in the app that made the folder, when Nexus owns the folder now. Its saved points there go when
+    /// the session is deleted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub was: Option<String>,
     /// The session's latest pull request: opened from the app, or found by the watch on the branch.
     #[serde(default)]
     pub pull_request: Option<String>,
@@ -360,6 +499,49 @@ pub struct Worktree {
 }
 
 impl Worktree {
+    /// As the store keeps it. An older engine would run in a borrowed folder and delete it with the session. It leaves a
+    /// `removed` one alone.
+    pub fn to_store(&self) -> Option<String> {
+        let removed = self.removed || self.borrowed;
+        serde_json::to_string(&Worktree {
+            removed,
+            ..self.clone()
+        })
+        .ok()
+    }
+
+    /// [`Worktree::to_store`], read back. `borrowed` comes first: its folder is there.
+    pub fn from_store(json: &str) -> Option<Worktree> {
+        let kept: Worktree = serde_json::from_str(json).ok()?;
+        let removed = kept.removed && !kept.borrowed;
+        Some(Worktree { removed, ..kept })
+    }
+
+    /// Whether the session has the folder to work in. The app that made a borrowed one can remove it at any time, so this
+    /// looks on the disk.
+    pub fn is_there(&self) -> bool {
+        !self.removed && (!self.borrowed || std::path::Path::new(&self.path).is_dir())
+    }
+
+    /// Why a session cannot do something in a folder that is not there. `so`: what it cannot do.
+    pub fn gone(&self, so: &str) -> Option<String> {
+        if self.is_there() {
+            return None;
+        }
+        Some(match self.borrowed {
+            true => format!(
+                "Another app made this session's folder, and {} is not there any more, so {so}.",
+                self.path
+            ),
+            false => format!("This session's worktree was removed, so {so}."),
+        })
+    }
+
+    /// The folder and the branch are the session's own, and still there: only then does Nexus remove them.
+    pub fn is_own(&self) -> bool {
+        !self.removed && !self.borrowed
+    }
+
     /// Every pull request the session opened, oldest first, with an older session's one `pull_request`.
     pub fn pulls(&self) -> Vec<&str> {
         let mut pulls: Vec<&str> = self.pull_requests.iter().map(String::as_str).collect();
@@ -665,6 +847,7 @@ pub struct SpendTrip {
 /// what it reads ([`ThreadSummary::take_live`], [`ThreadSummary::with_live`]).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LiveFields {
+    pub capabilities: Option<Box<AgentCapabilities>>,
     pub started_mode: Option<PermissionMode>,
     pub waits_on: Vec<String>,
     pub pending_results: u32,
@@ -698,6 +881,7 @@ impl ThreadSummary {
     /// Its never-stored fields, as the workbench filled them.
     pub fn take_live(&self) -> LiveFields {
         LiveFields {
+            capabilities: self.capabilities.clone(),
             started_mode: self.started_mode,
             waits_on: self.waits_on.clone(),
             pending_results: self.pending_results,
@@ -718,6 +902,7 @@ impl ThreadSummary {
     /// Puts `live` back on a summary read from the store. An unanswered start choice asks the person, as
     /// `fill_live_fields` says.
     pub fn with_live(&mut self, live: &LiveFields) {
+        self.capabilities = live.capabilities.clone();
         self.started_mode = live.started_mode;
         self.waits_on = live.waits_on.clone();
         self.pending_results = live.pending_results;
@@ -817,6 +1002,13 @@ pub struct McpHealth {
     pub detail: Option<String>,
 }
 
+/// The thinking levels the process reported for its active model.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelEfforts {
+    pub model: String,
+    pub levels: Vec<Effort>,
+}
+
 /// One process's observations, distinct from the session's requested settings.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -841,6 +1033,8 @@ pub struct SessionConnection {
     /// or the agent reports nothing about it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fast_off: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_efforts: Option<ModelEfforts>,
 }
 
 /// What the running agent process accepts, by task kind ("agent", "shell"): from its version and the options Nexus
@@ -1176,6 +1370,10 @@ pub enum WbEvent {
         /// session's own agent, or not said.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         parent: Option<String>,
+        /// A tool that waits for an app with this feature, such as `secret` (docs/protocol, "Requests to an app"). Only
+        /// that app can answer it; anyone else can only say no. Absent: the agent asks for a permission or an answer.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        feature: Option<String>,
     },
     ApprovalResolved {
         request_id: String,
@@ -1278,7 +1476,8 @@ pub enum WbEvent {
     QueueSteer {
         seq: i64,
     },
-    /// A queued message waits for an outstanding notice, or is released when its turn starts.
+    /// A queued message waits past the end of a turn, or no longer: for the person to go on (after a stop, a failure or
+    /// a restart), or for a notice the agent has yet to read.
     QueueNoticeHold {
         seq: i64,
         held: bool,
@@ -1305,12 +1504,16 @@ pub enum WbEvent {
         turn: i64,
         files: u32,
     },
-    /// The conversation starts again before this user message. Files remain unchanged.
+    /// The conversation starts again before this user message.
     Rewind {
         before: i64,
         /// An exact native rewind point. None starts a fresh conversation from the retained transcript.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cursor: Option<String>,
+        /// The files went back too, as they were when the last turn before that message ended: how many changed.
+        /// None: they stayed as they were.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        files: Option<u32>,
     },
     Notice {
         text: String,
@@ -1324,6 +1527,9 @@ pub enum WbEvent {
             deserialize_with = "notice::known"
         )]
         kind: Option<NoticeKind>,
+        /// Who the notice is for. None: the person.
+        #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "notice::known")]
+        audience: Option<NoticeAudience>,
     },
     /// A voice call held in the session ended (the desktop's voice mode): its end-of-call card. Nexus writes it, not
     /// the agent, and no agent reads it.
@@ -1334,6 +1540,9 @@ pub enum WbEvent {
     Error {
         text: String,
         detail: Option<String>,
+        /// Why, as a stable word that code can act on. None: `text` says it all.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        code: Option<String>,
     },
 }
 
@@ -1567,6 +1776,27 @@ mod tests {
         .expect("a summary")
     }
 
+    /// An engine from before `borrowed` ignores the word. It must read the worktree as removed, or it would delete the
+    /// other app's folder with the session.
+    #[test]
+    fn an_engine_without_the_word_reads_a_borrowed_worktree_as_removed() {
+        #[derive(Deserialize)]
+        struct Older {
+            path: String,
+            removed: bool,
+        }
+        let kept = json!({"path": "/w", "branch": "b", "base": "main", "removed": true, "borrowed": true}).to_string();
+        let worktree = Worktree::from_store(&kept).expect("a worktree");
+        assert!(worktree.borrowed && !worktree.removed, "it is there for us");
+        let saved = worktree.to_store().expect("json");
+        let older: Older = serde_json::from_str(&saved).expect("an older engine reads it");
+        assert!(older.removed, "{}: {saved}", older.path);
+
+        // The older engine saved the row without the word: the folder is out of reach, and still nobody removes it.
+        let lost = Worktree::from_store(&kept.replace(",\"borrowed\":true", "").replace("\"borrowed\":true,", ""));
+        assert!(lost.is_some_and(|worktree| worktree.removed && !worktree.borrowed && !worktree.is_own()));
+    }
+
     /// A session agent's serde value, its id and its parse are one string, in `ALL`'s order. The webview, stored rows
     /// and session sync read these values.
     #[test]
@@ -1588,6 +1818,12 @@ mod tests {
                 "opencode",
                 #[cfg(feature = "grok")]
                 "grok",
+                #[cfg(feature = "copilot")]
+                "copilot",
+                #[cfg(feature = "vibe")]
+                "vibe",
+                #[cfg(feature = "muse")]
+                "muse",
             ]
         );
     }
@@ -1604,10 +1840,30 @@ mod tests {
             SessionAgent::Opencode => 4,
             #[cfg(feature = "grok")]
             SessionAgent::Grok => 4 + cfg!(feature = "opencode") as usize,
+            #[cfg(feature = "copilot")]
+            SessionAgent::Copilot => 4 + cfg!(feature = "opencode") as usize + cfg!(feature = "grok") as usize,
+            #[cfg(feature = "vibe")]
+            SessionAgent::Vibe => {
+                4 + cfg!(feature = "opencode") as usize
+                    + cfg!(feature = "grok") as usize
+                    + cfg!(feature = "copilot") as usize
+            }
+            #[cfg(feature = "muse")]
+            SessionAgent::Muse => {
+                4 + cfg!(feature = "opencode") as usize
+                    + cfg!(feature = "grok") as usize
+                    + cfg!(feature = "copilot") as usize
+                    + cfg!(feature = "vibe") as usize
+            }
             SessionAgent::Acp => return None,
         })
     }
-    const PLACES: usize = 4 + cfg!(feature = "opencode") as usize + cfg!(feature = "grok") as usize;
+    const PLACES: usize = 4
+        + cfg!(feature = "opencode") as usize
+        + cfg!(feature = "grok") as usize
+        + cfg!(feature = "copilot") as usize
+        + cfg!(feature = "vibe") as usize
+        + cfg!(feature = "muse") as usize;
 
     /// `ALL` is written by hand: every variant is in it once, at its place.
     #[test]
@@ -1622,26 +1878,22 @@ mod tests {
     /// Every coding agent offered in a local session uses the same id as the catalog.
     #[test]
     fn coding_agents_round_trip_through_session_agents() {
-        use nexus_agents::Agent::{Grok, Opencode};
+        use nexus_agents::Agent::{Copilot, Grok, Muse, Opencode, Vibe};
 
         assert_eq!(SessionAgent::parse("cursor"), None);
-
-        #[cfg(not(feature = "opencode"))]
-        {
-            assert_eq!(SessionAgent::try_from(Opencode), Err(Opencode));
-            assert_eq!(SessionAgent::parse(Opencode.as_str()), None);
-        }
-        #[cfg(not(feature = "grok"))]
-        {
-            assert_eq!(SessionAgent::try_from(Grok), Err(Grok));
-            assert_eq!(SessionAgent::parse(Grok.as_str()), None);
-        }
         for coding in nexus_agents::Agent::ALL
             .into_iter()
-            .filter(|&agent| cfg!(feature = "opencode") || agent != Opencode)
-            .filter(|&agent| cfg!(feature = "grok") || agent != Grok)
+            .chain([Opencode, Grok, Copilot, Vibe, Muse])
         {
-            if coding.entry().session.platforms.is_empty() {
+            let enabled = match coding {
+                Opencode => cfg!(feature = "opencode"),
+                Grok => cfg!(feature = "grok"),
+                Copilot => cfg!(feature = "copilot"),
+                Vibe => cfg!(feature = "vibe"),
+                Muse => cfg!(feature = "muse"),
+                _ => true,
+            };
+            if !enabled {
                 assert_eq!(SessionAgent::try_from(coding), Err(coding));
                 assert_eq!(SessionAgent::parse(coding.as_str()), None);
                 continue;
@@ -1649,6 +1901,7 @@ mod tests {
             let agent = SessionAgent::try_from(coding).expect("local session agent");
             assert_eq!(agent.coding(), Some(coding));
             assert_eq!(agent.as_str(), coding.as_str());
+            assert_eq!(SessionAgent::parse(coding.as_str()), Some(agent));
         }
         for agent in SessionAgent::ALL {
             if let Some(coding) = agent.coding() {
@@ -1671,6 +1924,12 @@ mod tests {
             SessionAgent::Opencode => SessionKind::Coding(nexus_agents::Agent::Opencode),
             #[cfg(feature = "grok")]
             SessionAgent::Grok => SessionKind::Coding(nexus_agents::Agent::Grok),
+            #[cfg(feature = "copilot")]
+            SessionAgent::Copilot => SessionKind::Coding(nexus_agents::Agent::Copilot),
+            #[cfg(feature = "vibe")]
+            SessionAgent::Vibe => SessionKind::Coding(nexus_agents::Agent::Vibe),
+            #[cfg(feature = "muse")]
+            SessionAgent::Muse => SessionKind::Coding(nexus_agents::Agent::Muse),
         };
         for agent in SessionAgent::ALL {
             assert_eq!(agent.kind(), expected(agent), "{agent:?}");
@@ -1681,7 +1940,10 @@ mod tests {
     fn live_fields_go_back_on_a_stored_summary_whole() {
         let mut pushed = stored_summary();
         pushed.started_mode = Some(PermissionMode::AcceptEdits);
-        pushed.capabilities = Some(Box::new(AgentCapabilities::default()));
+        pushed.capabilities = Some(Box::new(AgentCapabilities {
+            compact: true,
+            ..AgentCapabilities::default()
+        }));
         pushed.waits_on = vec!["child".into()];
         pushed.pending_results = 2;
         pushed.crew_paused = true;
@@ -1703,8 +1965,6 @@ mod tests {
         assert_ne!(live, LiveFields::default());
         let mut read = stored_summary();
         read.with_live(&live);
-        assert!(read.capabilities.is_none());
-        pushed.capabilities = None;
         assert_eq!(read, pushed);
         // Empty live fields clear what an earlier push put back.
         read.with_live(&LiveFields::default());
@@ -1845,6 +2105,7 @@ mod tests {
             description: None,
             suggestions: vec![],
             parent: Some("agent-a1".into()),
+            feature: None,
         };
         assert_eq!(
             serde_json::to_value(&event).ok(),

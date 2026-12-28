@@ -87,6 +87,7 @@ mod tests {
         Review {
             id: "1".into(),
             author: "alice".into(),
+            writer: true,
             state: state.into(),
             body: String::new(),
             submitted_at: None,

@@ -1,0 +1,13 @@
+# Opens LINK in the app. The iOS Simulator asks "Open in “Nexus”?" for a custom scheme: apps/mobile/scripts/e2e.sh
+# approves the app's schemes before the flows, so no flow answers it. Do not look for the question here. Maestro 2.13's
+# driver can stop when it reads the screen while a link opens, and an unanswered question covers every later flow.
+# A subflow: `maestro test` runs only the flows at the top of the folder it is given, not this one.
+appId: ${APP_ID}
+---
+- openLink: ${LINK}
+# Several flows expect the screen they are already on, so the link gets to act first. This compares pictures only.
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - waitForAnimationToEnd

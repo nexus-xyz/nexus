@@ -15,7 +15,10 @@
 //! keeps its own one, with the person's instructions and skills, and gets the account's token in its environment.
 //! Its id starts with `c_`. [`list`] leaves it out, and no session moves to or from it on its own ([`crate::rotate`]).
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+
+use nexus_local_agents::remove_env_var;
 
 use serde::{Deserialize, Serialize};
 
@@ -41,6 +44,10 @@ pub struct Choice {
     pub skip: Vec<Option<String>>,
 }
 
+/// The plan account that a start names. The session stays on it, as a subsession on one that its agent named does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct NamedAccount(pub Option<String>);
+
 /// The service's call that takes the [`Choice`] list again, after Settings saved it.
 pub const SERVICE_CALL: &str = "host_accounts";
 
@@ -51,6 +58,15 @@ pub fn account_variable(agent: SessionAgent) -> Option<&'static str> {
         SessionKind::Coding(coding) => coding.entry().profile.var,
         SessionKind::Nexus => Some("NEXUS_CONFIG_DIR"),
         SessionKind::Acp => None,
+    }
+}
+
+/// Sets the selected account's profile in a child's environment.
+/// On Windows, clear other spellings before inserting the selected path.
+pub fn set_account_dir_env(env: &mut HashMap<String, String>, agent: SessionAgent, dir: &Path) {
+    if let Some(name) = account_variable(agent) {
+        remove_env_var(env, name);
+        env.insert(name.into(), dir.to_string_lossy().into_owned());
     }
 }
 
@@ -441,6 +457,27 @@ pub fn remove_with_sign_out(
     let dir = dir(root, agent, id)?;
     sign_out(&dir)?;
     std::fs::remove_dir_all(dir).map_err(|error| format!("Could not remove the account's folder: {error}"))
+}
+
+impl crate::Workbench {
+    /// The accounts and rotation of `agent` as they are now. None: its sessions know one login only.
+    pub fn account_choice_of(&self, agent: SessionAgent) -> Option<Choice> {
+        self.accounts_root().ok()?;
+        let rotation = self.rotation_of(agent)?;
+        Some(Choice {
+            agent,
+            account: rotation.active.clone(),
+            rotate: !rotation.manual,
+            skip: rotation.skip.clone(),
+        })
+    }
+}
+
+/// Whether a session of `agent` on its plan can go on with another account once it has started.
+pub fn moves_sessions(agent: SessionAgent) -> bool {
+    harness(agent)
+        .accounts()
+        .is_some_and(|folders| folders.moves_running_session)
 }
 
 #[cfg(test)]

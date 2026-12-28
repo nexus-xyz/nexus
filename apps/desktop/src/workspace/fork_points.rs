@@ -220,6 +220,8 @@ impl Workspace {
                 }
                 match answer {
                     Ok(fork) => {
+                        // The list on screen has it a moment later: its view waits, as for a session just started.
+                        this.code_state.just_started = Some(fork.clone());
                         this.refresh_code(cx);
                         this.open_code(&fork, window, cx);
                     }

@@ -181,7 +181,7 @@ fn a_tools_key_comes_only_from_an_answer_that_says_it_carries_the_tools_grant() 
 }
 
 #[test]
-fn the_tools_key_keeps_the_launch_key_on_a_4xx_and_stops_on_anything_else() {
+fn the_tools_key_keeps_the_launch_key_only_where_the_route_is_not_offered() {
     use crate::error::Transport;
     use serde_json::json;
     let minted = tools_mint_result(Ok(json!({ "token": "nxa_abc.def", "tools": true })));
@@ -192,14 +192,14 @@ fn the_tools_key_keeps_the_launch_key_on_a_4xx_and_stops_on_anything_else() {
         assert_eq!(tools_mint_result(off), (Mint::NotOffered, None));
     }
     assert_eq!(tools_warning(&Mint::NotOffered), None);
-    // A refusal keeps the launch's own key, with a warning.
+    // A refusal leaves the tools off, with a warning.
     let machine = tools_mint_result(refused(
         403,
         json!({ "error": { "message": "scope", "code": MACHINE_TOKEN_SCOPE } }),
     ));
     assert_eq!(machine, (Mint::MachineScope, None));
     assert!(tools_warning(&machine.0).is_some_and(|warning| warning.contains("tools key")));
-    for status in [401, 403, 409] {
+    for status in [401, 403, 409, 429] {
         let (mint, key) = tools_mint_result(refused(status, json!({})));
         assert_eq!(mint, Mint::Refused { status, code: None });
         assert!(tools_warning(&mint).is_some());

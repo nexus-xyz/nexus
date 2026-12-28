@@ -120,9 +120,6 @@ impl Workspace {
                 preferred: window,
             });
         }
-        if !runner.commands_in_process() {
-            return Err("Only in-process local Commands can move to a window.".into());
-        }
         let (data, scope) = runner.store_source();
         if key.source != (Source::Local { data, scope }) {
             return Err("This session's original command owner is unavailable.".into());

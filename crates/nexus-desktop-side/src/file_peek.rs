@@ -66,7 +66,7 @@ impl FilePeek {
             let preview = match place {
                 Some((Place::Here(Ok(folder)), touched)) => {
                     let found = locate(folder.path.clone(), path.clone(), touched).await.unwrap_or(path);
-                    output_files::read(&folder.path, &found)
+                    folder.preview(&found).await
                 }
                 Some((Place::Here(Err(error)), _)) => Err(error),
                 Some((Place::Server(server), _)) => server.preview(&path).await.map(|(preview, _)| preview),
@@ -345,7 +345,8 @@ mod tests {
         let place = crate::Place::Here(Ok(crate::code::SessionFolder {
             path: dir.path().to_path_buf(),
             base: None,
-        }));
+        }
+        .into()));
         let reference = nexus_workbench::inline_media::FileReference {
             path: "a.rs".into(),
             line: Some(2),
@@ -389,7 +390,8 @@ mod tests {
             crate::Place::Here(Ok(crate::code::SessionFolder {
                 path: dir.path().to_path_buf(),
                 base: None,
-            }))
+            }
+            .into()))
         };
         let reference = nexus_workbench::inline_media::FileReference {
             path: "src/frost.rs".into(),

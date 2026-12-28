@@ -23,6 +23,7 @@ use nexus_workbench::awake::{self, Activity, Hold};
 use nexus_workbench::event::ThreadSummary;
 
 mod gate;
+mod inhibit;
 pub use gate::Kept;
 
 const POLL: Duration = Duration::from_secs(2);
@@ -331,7 +332,7 @@ fn holds(engine: Option<&Engine>) -> Option<Vec<gate::Read>> {
         .map(remote)
         .collect();
     if REQUESTS.load(Ordering::SeqCst) > 0 {
-        holds.push(here(unattributed("A chat request")));
+        holds.push(here(unattributed("A request to Nexus")));
     }
     let Some(engine) = engine else { return Some(holds) };
     let Some(remote) = engine.remote() else {
@@ -408,7 +409,7 @@ fn run(rx: mpsc::Receiver<Command>, mut choices: Choices) {
         };
         let display = choices.options.display;
         let result = controller.update(Instant::now(), enabled || remote.on, busy, || {
-            NativeGuard::acquire(display)
+            inhibit::Inhibitor::acquire(display)
         });
         let mut status = STATUS.lock().unwrap_or_else(|p| p.into_inner());
         let shown = if controller.guard.is_some() {
@@ -437,34 +438,6 @@ fn run(rx: mpsc::Receiver<Command>, mut choices: Choices) {
         }
     }
     // Dropping the controller releases the OS inhibitor on the thread that acquired it.
-}
-
-/// keepawake's Linux destructor unwraps the D-Bus release. A desktop bus restart must not kill our worker.
-struct NativeGuard(Option<keepawake::KeepAwake>);
-
-impl NativeGuard {
-    fn acquire(display: bool) -> Result<Self, String> {
-        std::panic::catch_unwind(|| {
-            keepawake::Builder::default()
-                .display(display)
-                .idle(true)
-                .app_name("Nexus")
-                .app_reverse_domain("xyz.nexus.desktop")
-                .reason("Agents are working in Nexus")
-                .create()
-                .map(|guard| Self(Some(guard)))
-                .map_err(|error| error.to_string())
-        })
-        .unwrap_or_else(|_| Err("The operating system's inhibition service failed".into()))
-    }
-}
-
-impl Drop for NativeGuard {
-    fn drop(&mut self) {
-        if let Some(guard) = self.0.take() {
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(guard)));
-        }
-    }
 }
 
 struct Controller<G> {

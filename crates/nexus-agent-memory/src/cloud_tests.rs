@@ -321,7 +321,13 @@ fn the_copy_is_bounded_and_says_what_it_left_out() {
 
     let machine = Store::new(tmp.path().join("machine"));
     machine.install_copy(&copy).unwrap();
-    assert_eq!(machine.copy_mark(), Some(CopyMark { left_out: 22 }));
+    assert_eq!(
+        machine.copy_mark(),
+        Some(CopyMark {
+            left_out: 22,
+            ..CopyMark::default()
+        })
+    );
     let cloud = cloud_session(machine.root(), &clone);
     let listed = cloud.call("recall", &json!({})).unwrap();
     assert_eq!(listed["leftOut"], 22);

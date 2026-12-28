@@ -93,7 +93,7 @@ fn agent(agent: SessionAgent, models: &[&str]) -> AgentInfo {
     }
 }
 
-fn codex_effort_catalog() -> AgentInfo {
+pub(in crate::workspace) fn codex_effort_catalog() -> AgentInfo {
     let mut info = agent(SessionAgent::Codex, &["wide", "narrow", "plain"]);
     let models = info.models.as_mut().unwrap();
     models[0].efforts = vec![Effort::Low, Effort::Medium, Effort::High, Effort::Xhigh];

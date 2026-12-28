@@ -1,6 +1,7 @@
 import * as WebBrowser from "expo-web-browser";
 import { Linking, Platform } from "react-native";
 import { BUILD_HOSTS } from "./build-hosts";
+import { signInMethodsLink } from "./links";
 
 /**
  * Where a web link opens (App Review 3.1.1 and 5.6). Nexus's own site and Nexus UI have Billing, Buy credits and
@@ -169,3 +170,9 @@ export async function openWeb(url: string, options: { ui?: string; inApp?: boole
     return false;
   }
 }
+
+/**
+ * Settings' "Sign-in methods": Nexus UI's account page on `ui`, where Google, Apple and the email code connect. It opens
+ * in the system browser, which holds no Nexus session. `false` when it opened nothing.
+ */
+export const openSignInMethods = (ui: string) => openWeb(signInMethodsLink(ui), { ui });

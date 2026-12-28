@@ -146,8 +146,8 @@ fn narrow_boxes_follow_the_strips_steps() {
     // Under 360 px the stack shows 2.
     assert_eq!(row_parts(359.).stack, 2);
     assert_eq!(row_parts(360.).stack, 4);
-    assert_eq!(group_label(3, false), "3 messages from sessions");
-    assert_eq!(group_label(3, true), "3 messages");
+    assert_eq!(group_label(3, false, false), "3 messages from sessions");
+    assert_eq!(group_label(3, false, true), "3 messages");
 }
 
 #[test]
@@ -204,11 +204,42 @@ fn labels_read_who_what_and_the_fold() {
         "Message from Fix CI, Codex, peer session. Waits for this turn. Collapsed"
     );
     assert_eq!(
-        group_aria(5, "4 waiting", true),
+        group_aria(5, false, "4 waiting", true),
         "5 messages from other sessions, 4 waiting, expanded"
     );
     assert_eq!(relation_word(InboxRelation::Child), "subsession");
     assert_eq!(first_line("\n  CI fails.\nMore"), "CI fails.");
+}
+
+#[test]
+fn a_group_names_nexus_only_when_every_row_is_a_notice() {
+    let peer = msg(1, InboxStatus::Pending, None);
+    let mut notice = msg(2, InboxStatus::Pending, None);
+    notice.relation = InboxRelation::Notice;
+    let notices = only_notices(&[&notice, &notice, &notice]);
+    for narrow in [false, true] {
+        assert_eq!(group_label(3, notices, narrow), "3 Nexus notices");
+    }
+    assert_eq!(
+        group_label(2, only_notices(&[&notice, &peer]), false),
+        "2 messages from sessions"
+    );
+}
+
+#[test]
+fn a_notice_group_label_reads_the_count_summary_and_fold() {
+    assert_eq!(
+        group_aria(3, true, "3 waiting", true),
+        "3 Nexus notices, 3 waiting, expanded"
+    );
+}
+
+#[test]
+fn a_notice_label_reads_the_subject_state_and_fold() {
+    assert_eq!(
+        row_aria("Fix CI", Some("Codex"), InboxRelation::Notice, "Delivered", false),
+        "Nexus notice about Fix CI. Delivered. Collapsed"
+    );
 }
 
 #[test]

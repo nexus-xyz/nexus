@@ -2,6 +2,7 @@
 
 use nexus_protocol::args::RefreshAuthArgs;
 use nexus_protocol::envelope::ClientFrame;
+use nexus_protocol::mcp_servers::ChangeMcpServerArgs;
 use serde_json::{Value, json};
 
 const TOKEN: &str = "nxs_secret";
@@ -15,7 +16,17 @@ fn debug_never_prints_a_token() {
     let hello = frame(json!({"hello": {"protocol": 2, "token": TOKEN, "features": []}}));
     let refresh = frame(json!({"id": 1, "call": "refreshAuth", "args": {"token": TOKEN}}));
     let args = RefreshAuthArgs { token: TOKEN.into() };
-    for printed in [format!("{hello:?}"), format!("{refresh:?}"), format!("{args:?}")] {
+    let server = json!({"name": "db", "runs": {"kind": "command", "command": "db"}, "secrets": [{"name": "KEY", "value": TOKEN}]});
+    let change = json!({"change": {"kind": "add", "server": server}, "idempotencyKey": "k"});
+    let server = frame(json!({"id": 1, "call": "changeMcpServer", "args": change}));
+    let change: ChangeMcpServerArgs = serde_json::from_value(change).expect("a change");
+    for printed in [
+        format!("{hello:?}"),
+        format!("{refresh:?}"),
+        format!("{args:?}"),
+        format!("{server:?}"),
+        format!("{change:?}"),
+    ] {
         assert!(!printed.contains(TOKEN), "{printed}");
     }
 }

@@ -1,4 +1,5 @@
-use super::{PLAN_FOOT, PLAN_HEADING, PLAN_LEDE};
+use super::{PLAN_FOOT, PLAN_HEADING, PLAN_LEDE, SETUP_TITLE};
+use gpui_kit::TestAppContext;
 
 fn sentences(text: &str) -> Vec<&str> {
     text.split_inclusive(['.', '?', ':'])
@@ -28,7 +29,42 @@ fn the_plan_step_explains_who_pays_without_the_word_auto() {
 fn each_way_on_says_what_it_does_to_the_first_answer_and_the_checklist() {
     // The button is named the way its label reads, so the person can match the line to it.
     assert!(PLAN_FOOT.contains("\u{201c}Use credits for now\u{201d}"));
-    assert!(PLAN_FOOT.contains("Finish setup list"));
+    assert!(PLAN_FOOT.contains("Desktop setup list"));
+    assert!(!PLAN_FOOT.contains("Finish setup"));
+}
+
+#[gpui_kit::test]
+fn the_desktop_checklist_title_fits_the_sidebar_row(cx: &mut TestAppContext) {
+    let (workspace, cx) =
+        crate::workspace::gateway_chat::tests::fixture(cx, &crate::workspace::gateway_chat::tests::Probe::new());
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.sidebar.open = true;
+        workspace.onboarding.state = Some(crate::onboarding::State {
+            done: true,
+            skipped: vec![crate::onboarding::Step::Plan],
+            ..Default::default()
+        });
+        // The sidebar is a cached view: it draws the new state only after a notification.
+        cx.notify();
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let width = cx.update(|window, _| {
+        super::super::code_title::title_fit::text_width(window, SETUP_TITLE, 13., None, gpui_kit::FontWeight::NORMAL)
+    });
+    let title = cx
+        .debug_bounds("finish-setup-title")
+        .expect("the Desktop setup title draws");
+    let row = cx.debug_bounds("finish-setup").expect("the Desktop setup row draws");
+    assert!(
+        width <= f32::from(title.size.width) + 1.,
+        "the title clips: {width}px in {:?}",
+        title.size
+    );
+    assert!(
+        title.left() >= row.left() && title.right() <= row.right(),
+        "the title stays inside its row"
+    );
 }
 
 #[test]
