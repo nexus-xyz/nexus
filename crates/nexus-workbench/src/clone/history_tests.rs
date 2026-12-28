@@ -9,14 +9,26 @@ fn auth(token: &str) -> GithubAuth {
     GithubAuth::new(token).unwrap_or_else(|| panic!("plain"))
 }
 
-/// A withdrawn grant leaves the history fetch no token of the setup's, the clone's own included. Only a failed ask
-/// falls back to the clone's own token.
+/// A withdrawn grant leaves the history fetch no token of the setup's, and is not asked again. A failed ask is: the
+/// history still arrives when Gateway does not answer for a moment.
 #[test]
-fn a_withdrawn_grant_leaves_the_fetch_no_token_of_the_setups() {
-    let cached = || Some(auth("ghs_cloned"));
-    assert_eq!(chosen(Err(TokenError::Withdrawn("ended".into())), cached()), None);
-    assert_eq!(chosen(Err(TokenError::Failed("timeout".into())), cached()), cached());
-    assert_eq!(chosen(Ok("ghs_new".into()), cached()), Some(auth("ghs_new")));
+fn a_failed_ask_is_made_again_and_a_withdrawn_grant_is_not() {
+    let asks = AtomicUsize::new(0);
+    let answer = |answers: &[Result<&str, TokenError>]| {
+        asks.store(0, Ordering::SeqCst);
+        new_token(|| {
+            let ask = asks.fetch_add(1, Ordering::SeqCst).min(answers.len() - 1);
+            answers[ask].clone().map(String::from)
+        })
+    };
+    let failed = || Err(TokenError::Failed("timeout".into()));
+    let withdrawn = || Err(TokenError::Withdrawn("ended".into()));
+    assert_eq!(answer(&[failed(), failed(), Ok("ghs_new")]), Some(auth("ghs_new")));
+    assert_eq!(asks.load(Ordering::SeqCst), 3);
+    assert_eq!(answer(&[withdrawn(), Ok("ghs_new")]), None);
+    assert_eq!(asks.load(Ordering::SeqCst), 1);
+    assert_eq!(answer(&[failed()]), None, "it gives up");
+    assert_eq!(asks.load(Ordering::SeqCst), 1 + ASK_AGAIN.len());
 }
 
 /// A token for a repository goes only to GitHub's https remote of that repository, alone.
@@ -141,7 +153,7 @@ async fn the_history_fetch_asks_a_new_token_when_the_setup_ends() {
 async fn the_wait_for_the_asks_ends_at_its_limit() {
     let slow = counting(Duration::from_secs(5));
     let missing = std::env::temp_dir().join(format!("wb-history-slow-{}", std::process::id()));
-    ask_then_deepen(missing, String::new(), false, None, slow.clone());
+    ask_then_deepen(missing, String::new(), false, slow.clone());
     let started = Instant::now();
     tokens_asked(Duration::from_millis(300)).await;
     let waited = started.elapsed();

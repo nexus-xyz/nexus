@@ -44,17 +44,17 @@ const SAME: Record<string, string> = { claude: 'anthropic', codex: 'openai', ant
 
 /** The mark of an agent (`claude`) or of a model's maker (`openai`). Beside its name, so it says nothing by itself. */
 export function AgentMark({ of, size = 16, className }: { of: string | null | undefined; size?: number; className?: string }) {
-  if (of === 'nexus') return <LogoMarkSmall className={cn('shrink-0', className)} style={{ width: size, height: size }} />
+  if (of === 'nexus') return <LogoMarkSmall className={cn('shrink-0 [[data-hide-agent-logos]_&]:hidden', className)} style={{ width: size, height: size }} />
   const mark = SAME[of ?? ''] ?? of ?? ''
   if (mark === 'opencode')
     return (
       // Two tones, and hardly any drawing.
-      <svg viewBox="0 0 240 300" width={size} height={size} aria-hidden className={cn('shrink-0', className)}>
+      <svg viewBox="0 0 240 300" width={size} height={size} aria-hidden className={cn('shrink-0 [[data-hide-agent-logos]_&]:hidden', className)}>
         <path d="M180 240H60V120H180V240Z" style={{ fill: 'light-dark(#d2d2d2, #4b4b4b)' }} />
         <path d="M180 60H60V240H180V60ZM240 300H0V0H240V300Z" style={{ fill: 'light-dark(#1f1f1f, #eeeeee)' }} />
       </svg>
     )
   const file = fileOf(mark)
   if (!file) return <Icon icon={Bot} size={size} className={cn('text-icon', className)} />
-  return <span aria-hidden className={cn('inline-block shrink-0 text-foreground', className)} style={{ width: size, height: size, backgroundColor: COLORS[mark], mask: `url("${file}") center / contain no-repeat` }} />
+  return <span aria-hidden className={cn('inline-block shrink-0 text-foreground [[data-hide-agent-logos]_&]:hidden', className)} style={{ width: size, height: size, backgroundColor: COLORS[mark], mask: `url("${file}") center / contain no-repeat` }} />
 }

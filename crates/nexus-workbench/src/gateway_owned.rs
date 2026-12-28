@@ -263,30 +263,51 @@ impl Workbench {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .entry(thread_id.to_string())
             .or_default()
-            .push(text.to_string());
+            .push(crate::nexus_note::note(text));
     }
 
-    /// The notices held for session `thread_id`'s next input, as one text: back where they were unless that input's
+    /// Takes back Nexus's notice `text` that session `thread_id` was not given yet. Whether it was held.
+    pub(crate) fn take_back_notice(&self, thread_id: &str, text: &str) -> bool {
+        let note = crate::nexus_note::note(text);
+        let mut notices = self
+            .inner
+            .gateway
+            .notices
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(held) = notices.get_mut(thread_id) else {
+            return false;
+        };
+        let before = held.len();
+        held.retain(|held| *held != note);
+        held.len() < before
+    }
+
+    /// The notices held for session `thread_id`'s next input: back where they were unless that input's
     /// row is logged ([`TakenNotices::logged`]). A repeat of an input that is already in the log, or a send that ends
-    /// before its row, takes none of them.
-    pub(crate) fn take_notices_for_input<'a>(&'a self, thread_id: &'a str) -> TakenNotices<'a> {
+    /// before its row, takes none of them. Nor does a slash command, which goes `alone`.
+    pub(crate) fn take_notices_for_input<'a>(&'a self, thread_id: &'a str, alone: bool) -> TakenNotices<'a> {
         TakenNotices {
             workbench: self,
             thread_id,
-            text: self.take_held_notices(thread_id),
+            notices: if alone {
+                Vec::new()
+            } else {
+                self.take_held_notices(thread_id)
+            },
             logged: std::cell::Cell::new(false),
         }
     }
 
-    /// The notices held for session `thread_id`'s next input, once, as one text.
-    pub(crate) fn take_held_notices(&self, thread_id: &str) -> Option<String> {
+    /// The notices held for session `thread_id`'s next input, once.
+    pub(crate) fn take_held_notices(&self, thread_id: &str) -> Vec<String> {
         self.inner
             .gateway
             .notices
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .remove(thread_id)
-            .map(|notices| notices.join("\n\n"))
+            .unwrap_or_default()
     }
 }
 
@@ -294,7 +315,7 @@ impl Workbench {
 pub(crate) struct TakenNotices<'a> {
     workbench: &'a Workbench,
     thread_id: &'a str,
-    pub(crate) text: Option<String>,
+    pub(crate) notices: Vec<String>,
     logged: std::cell::Cell<bool>,
 }
 
@@ -307,20 +328,18 @@ impl TakenNotices<'_> {
 
 impl Drop for TakenNotices<'_> {
     fn drop(&mut self) {
-        if self.logged.get() {
+        if self.logged.get() || self.notices.is_empty() {
             return;
         }
-        if let Some(text) = self.text.take() {
-            self.workbench
-                .inner
-                .gateway
-                .notices
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .entry(self.thread_id.to_string())
-                .or_default()
-                .insert(0, text);
-        }
+        self.workbench
+            .inner
+            .gateway
+            .notices
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .entry(self.thread_id.to_string())
+            .or_default()
+            .splice(0..0, self.notices.drain(..));
     }
 }
 

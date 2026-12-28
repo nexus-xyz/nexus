@@ -2,6 +2,7 @@ import * as M from '@radix-ui/react-context-menu'
 import { Check, ChevronRight } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { cn } from '@/lib/cn'
+import { MenuFill } from './Highlight'
 import { Icon, type IconType } from './Icon'
 import { Comes, useAhead } from './Comes'
 import { Keys } from './Keys'
@@ -22,6 +23,7 @@ export function ContextMenu({ children, content }: { children: ReactNode; conten
       <M.Trigger asChild>{children}</M.Trigger>
       <M.Portal container={container}>
         <M.Content onCloseAutoFocus={onCloseAutoFocus} collisionPadding={12} className={cn(menuContent)}>
+          <MenuFill />
           <AfterCloseProvider value={keep}>
             <Comes>{content}</Comes>
           </AfterCloseProvider>
@@ -64,13 +66,14 @@ export function ContextMenuSub({ label, icon, children }: { label: string; icon?
   useAhead(children)
   return (
     <M.Sub>
-      <M.SubTrigger className={cn(menuItem, 'data-[state=open]:bg-selected')}>
+      <M.SubTrigger className={menuItem}>
         {icon && <Icon icon={icon} className="text-icon" />}
         <span className="min-w-0 flex-1 truncate">{label}</span>
         <Icon icon={ChevronRight} size={14} className="text-faint" />
       </M.SubTrigger>
       <M.Portal container={container}>
         <M.SubContent sideOffset={6} alignOffset={-5} collisionPadding={12} className={menuContent}>
+          <MenuFill />
           <Comes>{children}</Comes>
         </M.SubContent>
       </M.Portal>

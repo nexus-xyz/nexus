@@ -3,16 +3,18 @@
     python3 cloud-image-check-standin.py FOLDER
 
 - Port 47800: Gateway. It gives a made-up git credential, as Gateway does for a session's push, and answers model calls
-  with the command a message names after `run: `, step after step until its output says WORK DONE, then a closing line.
+  with the command a message names as run: `COMMAND`, step after step until its output says WORK DONE, then a closing line.
   Anything else is not found, as for a machine whose Gateway has that part off.
 - Port 47801: GitHub over https, reached as a proxy (`http.proxy`), so git and the host's credential helper see the real
   name `github.com` and no request can leave the machine. It serves FOLDER/repo.git to who brings the credential and
-  answers 401 to anyone else.
+  answers 401 to anyone else. The public repositories that FOLDER/public names, one `owner/name` a line, are fetched from
+  the real GitHub, without the made-up credential. Nothing can be pushed there.
 
 FOLDER/credential is the made-up credential, made here. FOLDER/standin.log has one line per request: never its body.
 """
 
 import base64
+import http.client
 import json
 import os
 import re
@@ -37,7 +39,7 @@ def at(name):
 
 def log(*words):
     with open(at("standin.log"), "a") as file:
-        print(time.strftime("%H:%M:%S", time.gmtime()), *words, file=file)
+        print(f"{time.time():.1f}", *words, file=file)
 
 
 def prepare():
@@ -54,6 +56,7 @@ def prepare():
     if not os.path.exists(at("repo.git")):
         subprocess.run(["git", "init", "-q", "--bare", "-b", "main", at("repo.git")], check=True)
         subprocess.run(["git", "-C", at("repo.git"), "config", "http.receivepack", "true"], check=True)
+        subprocess.run(["git", "-C", at("repo.git"), "config", "uploadpack.allowFilter", "true"], check=True)
     with open(at("credential")) as file:
         return file.read()
 
@@ -100,6 +103,9 @@ class Gateway(Handler):
         if re.fullmatch(r"/v1/cloud/machines/[^/]+/git-credential", path):
             log("gateway: a credential for", json.loads(body).get("repo"))
             return self.json(200, {"repo": "check/project", "username": "x-access-token", "password": CREDENTIAL})
+        if re.fullmatch(r"/v1/cloud/machines/[^/]+/setup-token", path):
+            log("gateway: a token for the clone")
+            return self.json(200, {"token": CREDENTIAL})
         if path == "/v1/agents/sessions" and self.command == "POST":
             log("gateway: a session opened")
             return self.json(200, {"id": "ses_check"})
@@ -116,13 +122,14 @@ class Gateway(Handler):
     def model(self, ask):
         messages = ask.get("messages", [])
         tools = len(ask.get("tools", []))
-        # What the person last asked to run, again and again until its output says it is done.
+        # What the person last asked to run, again and again until its output says it is done. The host may add words of its
+        # own right behind the person's.
         command, steps, done = None, 0, False
         for message in messages:
             content = message["content"]
             if message["role"] != "user":
                 continue
-            if found := re.search(r"run: (.*)", words(content)):
+            if found := re.search(r"run: `([^`]*)`", words(content)):
                 command, steps, done = found.group(1).strip(), 0, False
             elif isinstance(content, list) and any(b.get("type") == "tool_result" for b in content):
                 steps, done = steps + 1, "WORK DONE" in json.dumps(content)
@@ -155,6 +162,17 @@ class Gateway(Handler):
         self.reply(200, body, [("content-type", "text/event-stream")])
 
 
+def public(path, query):
+    """Whether this asks to read a repository that FOLDER/public names."""
+    try:
+        with open(at("public")) as file:
+            names = file.read().split()
+    except OSError:
+        return False
+    found = re.fullmatch(r"/([\w.-]+/[\w.-]+?)(?:\.git)?/(info/refs|git-upload-pack)", path)
+    return bool(found) and found[1] in names and (found[2] == "git-upload-pack" or query == "service=git-upload-pack")
+
+
 class GitHub(Handler):
     """github.com for one repository: git's own server program behind a check of the credential."""
 
@@ -183,6 +201,8 @@ class GitHub(Handler):
         log("github:", self.command, path.rsplit("/", 1)[-1], query, "with the credential" if good else "refused: no credential")
         if not good:
             return self.reply(401, b"", [("www-authenticate", 'Basic realm="GitHub"')])
+        if public(path, query):
+            return self.fetched(body)
         inside = path.removeprefix("/check/project.git")
         if inside == path:
             return self.reply(404, b"")
@@ -197,6 +217,26 @@ class GitHub(Handler):
         self.reply(status, body, [pair for pair in headers if pair[0] not in ("Status", "Content-Length")])
 
     do_POST = do_GET
+
+    def fetched(self, body):
+        """The answer of the real GitHub, passed on as it comes, so a clone takes the time it takes there."""
+        passed = ("accept", "accept-encoding", "content-encoding", "content-type", "git-protocol", "user-agent")
+        headers = {name: value for name in passed if (value := self.headers.get(name))}
+        far = http.client.HTTPSConnection("github.com", timeout=60)
+        try:
+            far.request(self.command, self.path, body or None, headers)
+            answer = far.getresponse()
+            self.send_response(answer.status)
+            for name in ("content-type", "content-encoding", "cache-control"):
+                if value := answer.getheader(name):
+                    self.send_header(name, value)
+            self.send_header("transfer-encoding", "chunked")
+            self.end_headers()
+            while part := answer.read1(1 << 16):
+                self.wfile.write(b"%x\r\n%b\r\n" % (len(part), part))
+            self.wfile.write(b"0\r\n\r\n")
+        finally:
+            far.close()
 
 
 class Server(ThreadingHTTPServer):

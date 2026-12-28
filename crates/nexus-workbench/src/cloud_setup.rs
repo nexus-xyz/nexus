@@ -17,9 +17,9 @@
 //! it: a ready or failed setup stays so, and one that stopped midway runs again from its step. A clone cut off midway
 //! is removed first.
 //!
-//! A project's machine names more repositories, primary first. Each one is cloned beside the primary, in the same
-//! folder, with its own token ([`Sibling`]). One that cannot be had (no token, a failed clone) is left out, with why
-//! ([`LeftOut`]), and the rest go on.
+//! A project's machine names more repositories, primary first. Each one is cloned beside the primary, at the same time,
+//! in the same folder, with its own token ([`Sibling`]). One that cannot be had (no token, a failed clone) is left out,
+//! with why ([`LeftOut`]), and the rest go on.
 //!
 //! A machine made for a Nexus project also names the project's folder ([`Setup::set_project_folder`]), as the desktop
 //! names its own copy: every repository is cloned into `~/<folder>/`, and that folder is the project and the agent's
@@ -42,6 +42,7 @@
 
 use nexus_task::SpawnBoxed;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use futures::future::BoxFuture;
@@ -99,9 +100,9 @@ pub trait TokenSource: Send + Sync {
         Box::pin(async {})
     }
 
-    /// The clone finished, before the setup script runs: the host tells Gateway, to time the start. Best effort: a
-    /// failure is only logged by the caller's source, and an older Gateway that does not know the call is not an
-    /// error. Nothing by default.
+    /// The clones finished, the other repositories' too, before the setup script runs: the host tells Gateway, to time
+    /// the start. Best effort: a failure is only logged by the caller's source, and an older Gateway that does not know
+    /// the call is not an error. Nothing by default.
     fn clone_done(&self) -> BoxFuture<'static, ()> {
         Box::pin(async {})
     }
@@ -122,12 +123,14 @@ pub struct Sibling {
     pub checkout: Checkout,
 }
 
-/// A sibling with its token, or why it has none ([`sibling_auths`]).
-#[derive(Debug, Clone)]
+/// Asks for a repository's token now: the token, or why there is none.
+pub type AskToken = Box<dyn Fn() -> Result<GithubAuth, String> + Send + Sync>;
+
+/// A sibling and who to ask for its token, just before its clone ([`sibling_auths`]).
 pub struct SiblingAuth {
     pub repo: String,
     pub checkout: Checkout,
-    pub auth: Result<GithubAuth, String>,
+    pub auth: AskToken,
 }
 
 /// One repository the setup checks out, as the apps show it: `owner/name`, its folder's name and its base branch (None:
@@ -211,7 +214,8 @@ pub struct ReportOutput {
 /// Supplies the environment for `.agents/resume`. The hook waits while this returns `None`.
 pub type ResumeEnv = Arc<dyn Fn() -> Option<Vec<(String, String)>> + Send + Sync>;
 
-/// The saved state: the step, and where the repository is once its folder was chosen.
+/// The saved state: the step, and where the repository is once its folder was chosen. The programs that bring the
+/// person's sign-ins read `state` with `sed`, which takes the last field of that name: no part of it may have one too.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Saved {
@@ -254,6 +258,9 @@ struct Saved {
     /// How the setup that ran behind no session ended, until one tells it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     end: Option<behind::End>,
+    /// What the script that runs behind the sessions began with, until it ran again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    began: Vec<clone::Began>,
 }
 
 #[derive(Default)]
@@ -302,6 +309,8 @@ struct Inner {
     behind: Option<behind::Behind>,
     /// How the last one that did ended.
     end: Option<behind::End>,
+    /// Each repository when the script behind the sessions began, primary first. None: it does not run again.
+    began: Vec<clone::Began>,
     /// The clones' history, which waits until the script no longer works in them.
     history: Option<clone::HistoryAfterSetup>,
     /// The setup is over, but a process of its user may live: the state on disk stays `setup`, so the person's sign-ins
@@ -330,7 +339,7 @@ pub struct Setup(Arc<Mutex<Inner>>);
 pub enum Start {
     Clone,
     SetupAt(PathBuf),
-    /// The host stopped while the script ran behind its sessions: it does not run again, and they hear that.
+    /// The host stopped while the script ran behind its sessions, which go on.
     CutOff(PathBuf),
 }
 
@@ -373,17 +382,18 @@ impl Setup {
             inner.end = saved.end.clone();
         }
         let start = match saved {
-            // Cut off behind its sessions, which go on. The clone holds their work now, so the script gets no copy of
-            // it.
+            // Cut off behind its sessions, which go on. The clone holds their work now.
             Some(Saved {
                 state,
                 project_id: Some(project_id),
                 path: Some(path),
                 sessions,
+                began,
                 ..
             }) if state == "setup" && path.join(".git").is_dir() => {
                 inner.path = Some(path.clone());
                 inner.cloned = true;
+                inner.began = began;
                 inner.phase = Some(Phase::Ready { project_id });
                 inner.behind = Some(behind::Behind {
                     sessions,
@@ -724,6 +734,7 @@ impl Setup {
         }
         inner.sibling_paths = there;
         inner.phase = Some(Phase::Setup);
+        inner.began = Vec::new();
         inner.start.begin(StepKind::Setup, now_ms());
         save(&inner, "setup");
     }
@@ -741,6 +752,14 @@ impl Setup {
         if matches!(inner.phase, Some(Phase::Ready { .. })) && inner.start.end(now_ms()) {
             save(&inner, "ready");
         }
+    }
+
+    /// Keeps what a run of the script says beside how it ended.
+    fn reported(&self, report: clone::RunReport) {
+        let mut inner = self.inner();
+        inner.failure_report = report.failure;
+        inner.changes = report.changes;
+        inner.changes_told = false;
     }
 
     /// What the script changed that the repositories did not get, until a session told it.
@@ -964,9 +983,10 @@ fn begin_at(steps: &mut Record, start: Option<&Start>) {
 }
 
 /// Saves the state as `state`. A failure is only logged: the setup goes on, and a restart runs it again.
-fn save(inner: &Inner, state: &str) {
+/// Saves the setup with `state`, whole or not at all. False when it could not: the file is as it was before.
+fn save(inner: &Inner, state: &str) -> bool {
     let (Some(file), Some(repo)) = (&inner.file, &inner.repo) else {
-        return;
+        return true;
     };
     let saved = Saved {
         repo: repo.clone(),
@@ -1000,17 +1020,20 @@ fn save(inner: &Inner, state: &str) {
             .map(|behind| behind.sessions.clone())
             .unwrap_or_default(),
         end: inner.end.clone().filter(|_| !inner.changes_told),
+        began: inner.began.clone(),
     };
     let text = serde_json::to_string_pretty(&saved).unwrap_or_default();
     if let Some(folder) = file.parent() {
         let _ = std::fs::create_dir_all(folder);
     }
-    if let Err(error) = std::fs::write(file, format!("{text}\n")) {
-        eprintln!(
-            "nexus-workbench: could not save the setup's state in {}: {error}",
-            file.display()
-        );
-    }
+    crate::private_fs::write(file, format!("{text}\n").as_bytes())
+        .inspect_err(|error| {
+            eprintln!(
+                "nexus-workbench: could not save the setup's state in {}: {error}",
+                file.display()
+            );
+        })
+        .is_ok()
 }
 
 /// Runs `.agents/resume` for at most `limit` after setup is ready and `agent.env` contains an allowed pair.
@@ -1084,34 +1107,37 @@ pub fn source(repo: &str) -> Option<clone::Source> {
     })
 }
 
-/// The tokens of the project's other repositories, asked in order. A refused one leaves its repository out, with why.
-pub async fn sibling_auths(siblings: &[Sibling]) -> Vec<SiblingAuth> {
-    let mut auths = Vec::new();
-    for sibling in siblings {
-        let auth = match sibling.token.token().await {
+/// The project's other repositories, each with who to ask for its token. Nothing is asked here: each clone asks on
+/// `runtime` when it starts, off the async threads. A refused token leaves its repository out, with why.
+pub fn sibling_auths(siblings: &[Sibling], runtime: &tokio::runtime::Handle) -> Vec<SiblingAuth> {
+    let ask = |source: Arc<dyn TokenSource>| -> AskToken {
+        let runtime = runtime.clone();
+        Box::new(move || match runtime.block_on(source.token()) {
             Ok(token) => GithubAuth::new(&token).ok_or_else(|| "Gateway's token has an unexpected shape.".to_string()),
             Err(TokenError::Withdrawn(why) | TokenError::Failed(why)) => Err(format!("No access: {why}")),
-        };
-        auths.push(SiblingAuth {
+        })
+    };
+    siblings
+        .iter()
+        .map(|sibling| SiblingAuth {
             repo: sibling.repo.clone(),
             checkout: sibling.checkout.clone(),
-            auth,
-        });
-    }
-    auths
+            auth: ask(sibling.token.clone()),
+        })
+        .collect()
 }
 
 /// Clones `repo` into the home folder with `auth`, or takes its saved copy (the clone alone), and runs the project's
-/// setup script either way. The project's other repositories (`siblings`, each with its token or why it has none) are
-/// cloned beside it first, at most four at the same time; one that fails is left out ([`Setup::left_out`]), and the run
-/// goes on. From `start`: a run cut off during the setup script, or a Try again after it failed, runs only that again,
-/// and needs no `auth`. When the clone step fails because an app's own clone took the folder (`known` says it is a
-/// project), that clone is the repository's, and nothing more runs. Answers the repository's folder, or why it failed:
-/// a failed setup script fails the run, whatever `known` says, and its clone stays.
-/// `secrets` gives the project's for its setup ([`project_env::Phase::Setup`]), asked just before the script runs:
-/// only it gets them. When they cannot be had, the setup fails with why, and Try again asks again.
-/// `early` runs once the script has copies of its own and no longer works in the clones, before it starts: the machine
-/// may be ready then ([`behind`]). Not called for a script that keeps the agent waiting.
+/// setup script either way. The project's other repositories (`siblings`) are cloned beside it at the same time, at
+/// most four clones at once ([`siblings`]); one that fails is left out ([`Setup::left_out`]), and the run goes on. From
+/// `start`: a run cut off during the setup script, or a Try again after it failed, runs only that again, and needs no
+/// `auth`. When the clone step fails because an app's own clone took the folder (`known` says it is a project), that
+/// clone is the repository's, and nothing more runs. Answers the repository's folder, or why it failed: a failed setup
+/// script fails the run, whatever `known` says, and its clone stays. `secrets` gives the project's for its setup
+/// ([`project_env::Phase::Setup`]), asked just before the script runs: only it gets them. When they cannot be had, the
+/// setup fails with why, and Try again asks again. `early` runs once the script has copies of its own and no longer
+/// works in the clones, before it starts: the machine may be ready then ([`behind`]). Not called for a script that
+/// keeps the agent waiting.
 #[allow(clippy::too_many_arguments)]
 pub fn run(
     setup: &Setup,
@@ -1120,38 +1146,73 @@ pub fn run(
     start: Start,
     home: &Path,
     path: &str,
-    auth: Option<&GithubAuth>,
+    auth: Option<GithubAuth>,
     known: &dyn Fn(&Path) -> bool,
     secrets: &dyn Fn() -> Result<Secrets, String>,
     early: &dyn Fn(&Path),
 ) -> Result<PathBuf, String> {
     let checkout = setup.checkout();
     let parent = setup.parent();
-    let warm = |source: &clone::Source, chosen: &dyn Fn(&Path), progress: &dyn Fn(Progress)| {
-        clone::warm(source, &checkout, &parent, home, path, auth, chosen, progress)
+    let warm =
+        |source: &clone::Source, auth: Option<&GithubAuth>, chosen: &dyn Fn(&Path), progress: &dyn Fn(Progress)| {
+            clone::warm(source, &checkout, &parent, home, path, auth, chosen, progress)
+        };
+    let stop = AtomicBool::new(false);
+    let fetch = |plan: &clone::Plan, dest: &Path, path: &str, auth: &GithubAuth, progress: &dyn Fn(Progress)| {
+        clone::clone_with(plan, dest, path, auth, &stop, progress)
     };
     let agents = |dest: &Path, others: &[PathBuf], name: &str| {
         let secrets = setup_secrets(secrets)?;
         let mut report = clone::RunReport::default();
         let copied = || {
+            let repos: Vec<&Path> = std::iter::once(dest)
+                .chain(others.iter().map(PathBuf::as_path))
+                .collect();
+            setup.began_with(clone::as_they_are(&repos, path));
             setup.release_history();
             early(dest);
         };
         let early = setup.early().then_some(&copied as clone::Early);
         let result = clone::project_setup(dest, others, name, home, path, &secrets, &|_| {}, early, &mut report);
-        let mut inner = setup.inner();
-        inner.failure_report = report.failure;
-        inner.changes = report.changes;
-        inner.changes_told = false;
-        drop(inner);
+        setup.reported(report);
         result
     };
+    if let Start::CutOff(dest) = start {
+        return run_again(setup, &dest, home, path, secrets).map(|()| dest);
+    }
     let steps = Steps {
         warm: &warm,
-        fetch: &clone::clone_with,
+        fetch: &fetch,
+        stop: &stop,
         agents: &agents,
     };
     run_with(setup, repo, siblings, start, home, path, auth, known, &steps)
+}
+
+/// Runs the script of a setup that was cut off behind its sessions once more, apart from them. An error when it failed,
+/// or did not run: it did already, or this machine cannot keep it apart now.
+fn run_again(
+    setup: &Setup,
+    dest: &Path,
+    home: &Path,
+    path: &str,
+    secrets: &dyn Fn() -> Result<Secrets, String>,
+) -> Result<(), String> {
+    // Taken first, on the disk too: a script that stops the host does not run a third time, and one that filled the
+    // disk does not run again.
+    let began = setup.take_began();
+    if !clone::setup_cut_off(dest, home) || began.is_empty() {
+        return Err(behind::CUT_OFF.into());
+    }
+    eprintln!("nexus-workbench: setup: it was cut off, and runs again");
+    let secrets = setup_secrets(secrets)?;
+    let (script, name) = script_to_run(setup.script());
+    install_script(dest, &script)?;
+    let mut report = clone::RunReport::default();
+    let others = setup.sibling_folders();
+    let ran = clone::setup_again(dest, &others, name, home, path, &secrets, &began, &mut report);
+    setup.reported(report);
+    ran.unwrap_or_else(|| Err(behind::CUT_OFF.into()))
 }
 
 /// The project's secrets for its setup script, asked of `secrets`. A script always runs (the saved one or the Nexus
@@ -1161,10 +1222,10 @@ fn setup_secrets(secrets: &dyn Fn() -> Result<Secrets, String>) -> Result<Secret
 }
 
 /// Takes the saved copy of a source, when there is one, telling its folder before it moves there.
-type Warm<'a> = &'a dyn Fn(&clone::Source, &dyn Fn(&Path), &dyn Fn(Progress)) -> Option<PathBuf>;
+type Warm<'a> = &'a dyn Fn(&clone::Source, Option<&GithubAuth>, &dyn Fn(&Path), &dyn Fn(Progress)) -> Option<PathBuf>;
 
 /// Clones a plan into a folder with a token ([`clone::clone_with`]).
-/// Shared by the siblings' clones, which run at the same time.
+/// Shared by the clones, which run at the same time.
 type Fetch<'a> = &'a (dyn Fn(&clone::Plan, &Path, &str, &GithubAuth, &dyn Fn(Progress)) -> Result<(), String> + Sync);
 
 /// Runs the setup script written in the primary's folder, with the other repositories' folders, under the name the
@@ -1175,6 +1236,8 @@ type Agents<'a> = &'a dyn Fn(&Path, &[PathBuf], &str) -> Result<(), String>;
 struct Steps<'a> {
     warm: Warm<'a>,
     fetch: Fetch<'a>,
+    /// Ends every `fetch` that runs, once true.
+    stop: &'a AtomicBool,
     agents: Agents<'a>,
 }
 
@@ -1187,11 +1250,16 @@ fn run_with(
     start: Start,
     home: &Path,
     path: &str,
-    auth: Option<&GithubAuth>,
+    auth: Option<GithubAuth>,
     known: &dyn Fn(&Path) -> bool,
     steps: &Steps,
 ) -> Result<PathBuf, String> {
-    let Steps { warm, fetch, agents } = *steps;
+    let Steps {
+        warm,
+        fetch,
+        stop,
+        agents,
+    } = *steps;
     let checkout = setup.checkout();
     let parent = setup.parent();
     let mut again = false;
@@ -1208,35 +1276,47 @@ fn run_with(
             }
             dest
         }
-        Start::CutOff(dest) => {
-            clone::setup_cut_off(&dest, home);
-            return Err(behind::CUT_OFF.into());
-        }
+        // [`run`] did it.
+        Start::CutOff(_) => return Err(behind::CUT_OFF.into()),
         Start::Clone => {
+            setup.clear_siblings();
             let cloned = (|| {
                 let source = source(repo).ok_or_else(|| format!("{repo} is not a GitHub repository."))?;
                 // Checked first: a bad folder or branch from Gateway never reaches the saved copy or git.
                 let plan = plan_at(repo, &checkout)?;
-                let progress = |progress: Progress| setup.progress(progress);
-                // The copy's folder is saved before its refresh, as a clone's: a restart midway removes it and clones.
-                if let Some(dest) = warm(&source, &|dest| setup.cloning_at(dest), &progress) {
-                    return Ok(dest);
-                }
-                let auth = auth.ok_or_else(|| format!("No access to {repo} for the clone."))?;
-                let dest = clone::destination(&parent, &plan.name, home)?;
-                setup.cloning_at(&dest);
-                fetch(&plan, &dest, path, auth, &progress)?;
+                let place = siblings::Place {
+                    parent: &parent,
+                    home,
+                    path,
+                };
+                let primary = |clones: &siblings::Clones, start_others: &dyn Fn()| {
+                    let progress = |progress: Progress| setup.progress(progress);
+                    // The copy's folder is saved before its refresh, as a clone's: a restart midway removes it and
+                    // clones.
+                    let chosen = |dest: &Path| setup.cloning_at(dest);
+                    if let Some(dest) = warm(&source, auth.as_ref(), &chosen, &progress) {
+                        setup.cloned_into(&dest, repo);
+                        return Ok((dest, true));
+                    }
+                    // Dropped when this clone ends: the others ask for their own.
+                    let auth = auth.ok_or_else(|| format!("No access to {repo} for the clone."))?;
+                    let dest = clone::destination(&parent, &plan.name, home)?;
+                    setup.cloning_at(&dest);
+                    start_others();
+                    clones.primary(repo, |progress| fetch(&plan, &dest, path, &auth, progress))?;
+                    setup.cloned_into(&dest, repo);
+                    Ok((dest, false))
+                };
+                let (dest, saved_copy) =
+                    siblings::clone_together(setup, siblings, &plan.name, place, fetch, stop, primary)?;
                 // Not for a saved copy, which took no clone of its own: only a clone is timed.
-                setup.clone_finished();
+                if !saved_copy {
+                    setup.clone_finished();
+                }
                 Ok(dest)
             })();
             match cloned {
-                Ok(dest) => {
-                    setup.clear_siblings();
-                    setup.cloned_into(&dest, repo);
-                    siblings::clone_siblings(setup, siblings, &parent, home, path, fetch);
-                    dest
-                }
+                Ok(dest) => dest,
                 Err(error) => {
                     // An app's own clone took the folder meanwhile: its project is this repository's.
                     let folder = RepoView::of(repo, &checkout).folder;
@@ -1626,7 +1706,7 @@ mod tests {
         // What the saved state said while the copy was being taken: its folder, still cloning.
         let midway = std::sync::Mutex::new(String::new());
         let taken = copy.clone();
-        let warm = |_: &clone::Source, chosen: &dyn Fn(&Path), _: &dyn Fn(Progress)| {
+        let warm = |_: &clone::Source, _: Option<&GithubAuth>, chosen: &dyn Fn(&Path), _: &dyn Fn(Progress)| {
             chosen(&taken);
             *midway.lock().unwrap_or_else(|e| panic!("{e}")) = std::fs::read_to_string(&file).unwrap_or_default();
             Some(taken.clone())
@@ -1643,11 +1723,12 @@ mod tests {
             Start::Clone,
             &home,
             &path,
-            Some(&auth),
+            Some(auth.clone()),
             &|_| false,
             &Steps {
                 warm: &warm,
-                fetch: &clone::clone_with,
+                fetch: &clone_with,
+                stop: &AtomicBool::new(false),
                 agents: &agents,
             },
         )
@@ -1696,7 +1777,7 @@ mod tests {
         let path = std::env::var("PATH").unwrap_or_default();
         let taken = copy.clone();
         // As the clone does: its history waits.
-        let warm = |_: &clone::Source, chosen: &dyn Fn(&Path), _: &dyn Fn(Progress)| {
+        let warm = |_: &clone::Source, _: Option<&GithubAuth>, chosen: &dyn Fn(&Path), _: &dyn Fn(Progress)| {
             chosen(&taken);
             clone::deepen_in_background(taken.clone(), path.clone(), false, Some(auth.clone()));
             Some(taken.clone())
@@ -1712,11 +1793,12 @@ mod tests {
             Start::Clone,
             &home,
             &path,
-            Some(&auth),
+            Some(auth.clone()),
             &|_| false,
             &Steps {
                 warm: &warm,
-                fetch: &clone::clone_with,
+                fetch: &clone_with,
+                stop: &AtomicBool::new(false),
                 agents: &agents,
             },
         )
@@ -1742,7 +1824,7 @@ mod tests {
             .unwrap_or_else(|| panic!("nothing to run"));
         let takes = std::sync::atomic::AtomicUsize::new(0);
         let taken = copy.clone();
-        let warm = |_: &clone::Source, chosen: &dyn Fn(&Path), _: &dyn Fn(Progress)| {
+        let warm = |_: &clone::Source, _: Option<&GithubAuth>, chosen: &dyn Fn(&Path), _: &dyn Fn(Progress)| {
             takes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             chosen(&taken);
             Some(taken.clone())
@@ -1759,11 +1841,12 @@ mod tests {
             start,
             &home,
             &path,
-            Some(&auth),
+            Some(auth.clone()),
             &|_| false,
             &Steps {
                 warm: &warm,
-                fetch: &clone::clone_with,
+                fetch: &clone_with,
+                stop: &AtomicBool::new(false),
                 agents: &agents,
             },
         )
@@ -1787,7 +1870,8 @@ mod tests {
             &|_| true,
             &Steps {
                 warm: &warm,
-                fetch: &clone::clone_with,
+                fetch: &clone_with,
+                stop: &AtomicBool::new(false),
                 agents: &agents,
             },
         );
@@ -1814,7 +1898,8 @@ mod tests {
             &|_| false,
             &Steps {
                 warm: &warm,
-                fetch: &clone::clone_with,
+                fetch: &clone_with,
+                stop: &AtomicBool::new(false),
                 agents: &agents,
             },
         )
@@ -1896,7 +1981,7 @@ mod tests {
                 .is_ok_and(|status| status.success());
             ok.then_some(()).ok_or_else(|| format!("could not clone {}", plan.name))
         };
-        let warm = |_: &clone::Source, _: &dyn Fn(&Path), _: &dyn Fn(Progress)| None;
+        let warm = |_: &clone::Source, _: Option<&GithubAuth>, _: &dyn Fn(&Path), _: &dyn Fn(Progress)| None;
         let agents = |dest: &Path, others: &[PathBuf], _: &str| {
             clone::run_project_setup(dest, others, &home, &path, std::time::Duration::from_secs(30), &|_| {})
         };
@@ -1917,6 +2002,7 @@ mod tests {
         let steps = Steps {
             warm: &warm,
             fetch: &fetch,
+            stop: &AtomicBool::new(false),
             agents: &agents,
         };
         let dest = run_with(
@@ -1926,7 +2012,7 @@ mod tests {
             start,
             &home,
             &path,
-            Some(&auth),
+            Some(auth.clone()),
             &|_| false,
             &steps,
         )
@@ -1993,7 +2079,7 @@ mod tests {
                 .is_ok_and(|status| status.success());
             ok.then_some(()).ok_or_else(|| format!("could not clone {}", plan.name))
         };
-        let warm = |_: &clone::Source, _: &dyn Fn(&Path), _: &dyn Fn(Progress)| None;
+        let warm = |_: &clone::Source, _: Option<&GithubAuth>, _: &dyn Fn(&Path), _: &dyn Fn(Progress)| None;
         let agents = |dest: &Path, others: &[PathBuf], _: &str| {
             clone::run_project_setup(dest, others, &home, &path, std::time::Duration::from_secs(30), &|_| {})
         };
@@ -2016,11 +2102,12 @@ mod tests {
             start,
             &home,
             &path,
-            Some(&auth),
+            Some(auth.clone()),
             &|_| false,
             &Steps {
                 warm: &warm,
                 fetch: &fetch,
+                stop: &AtomicBool::new(false),
                 agents: &agents,
             },
         )
@@ -2088,8 +2175,19 @@ mod tests {
         SiblingAuth {
             repo: repo.into(),
             checkout,
-            auth,
+            auth: Box::new(move || auth.clone()),
         }
+    }
+
+    /// The real clone, which nothing stops.
+    fn clone_with(
+        plan: &clone::Plan,
+        dest: &Path,
+        path: &str,
+        auth: &GithubAuth,
+        progress: &dyn Fn(Progress),
+    ) -> Result<(), String> {
+        clone::clone_with(plan, dest, path, auth, &AtomicBool::new(false), progress)
     }
 
     fn at(folder: &str, branch: Option<&str>) -> Checkout {
@@ -2141,7 +2239,7 @@ mod tests {
                 .push((plan.name.clone(), plan.branch.clone()));
             clone::clone(&local, dest, path, progress)
         };
-        let warm = |_: &clone::Source, _: &dyn Fn(&Path), _: &dyn Fn(Progress)| None;
+        let warm = |_: &clone::Source, _: Option<&GithubAuth>, _: &dyn Fn(&Path), _: &dyn Fn(Progress)| None;
         let runs = std::sync::Mutex::new(Vec::new());
         let agents = |dest: &Path, others: &[PathBuf], _: &str| {
             // Both clones are there when the setup runs.
@@ -2174,21 +2272,27 @@ mod tests {
             start,
             &home,
             &path,
-            Some(&auth),
+            Some(auth.clone()),
             &|_| false,
             &Steps {
                 warm: &warm,
                 fetch: &fetch,
+                stop: &AtomicBool::new(false),
                 agents: &agents,
             },
         )
         .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(dest, home.join("web"));
         assert_eq!(
-            clones.into_inner().unwrap_or_else(|e| panic!("{e}")),
+            {
+                // They clone together: either may be first.
+                let mut clones = clones.into_inner().unwrap_or_else(|e| panic!("{e}"));
+                clones.sort();
+                clones
+            },
             [
+                ("acme-api".to_string(), Some("develop".to_string())),
                 ("web".to_string(), None),
-                ("acme-api".to_string(), Some("develop".to_string()))
             ]
         );
         let said = |at: &Path, args: &[&str]| {
@@ -2243,12 +2347,13 @@ mod tests {
             fetched.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             std::fs::create_dir_all(dest.join(".git")).map_err(|e| e.to_string())
         };
-        let warm = |_: &clone::Source, _: &dyn Fn(&Path), _: &dyn Fn(Progress)| None;
+        let warm = |_: &clone::Source, _: Option<&GithubAuth>, _: &dyn Fn(&Path), _: &dyn Fn(Progress)| None;
         let agents = |_: &Path, _: &[PathBuf], _: &str| Ok(());
         let auth = GithubAuth::new("ghs_secret123").unwrap_or_else(|| panic!("plain"));
         let steps = Steps {
             warm: &warm,
             fetch: &fetch,
+            stop: &AtomicBool::new(false),
             agents: &agents,
         };
         let primary = Setup::default();
@@ -2260,7 +2365,7 @@ mod tests {
             Start::Clone,
             &root,
             &path,
-            Some(&auth),
+            Some(auth.clone()),
             &|_| false,
             &steps,
         )
@@ -2277,7 +2382,7 @@ mod tests {
             Start::Clone,
             &root,
             &path,
-            Some(&auth),
+            Some(auth.clone()),
             &|_| false,
             &steps,
         )
@@ -2296,7 +2401,7 @@ mod tests {
         let fetch = |_: &clone::Plan, _: &Path, _: &str, _: &GithubAuth, _: &dyn Fn(Progress)| -> Result<(), String> {
             Err("GitHub refused the clone.".into())
         };
-        let warm = |_: &clone::Source, _: &dyn Fn(&Path), _: &dyn Fn(Progress)| None;
+        let warm = |_: &clone::Source, _: Option<&GithubAuth>, _: &dyn Fn(&Path), _: &dyn Fn(Progress)| None;
         let agents = |_: &Path, _: &[PathBuf], _: &str| -> Result<(), String> { panic!("no setup runs") };
         let auth = GithubAuth::new("ghs_secret123").unwrap_or_else(|| panic!("plain"));
         let why = run_with(
@@ -2306,11 +2411,12 @@ mod tests {
             Start::Clone,
             &root,
             &path,
-            Some(&auth),
+            Some(auth.clone()),
             &|_| false,
             &Steps {
                 warm: &warm,
                 fetch: &fetch,
+                stop: &AtomicBool::new(false),
                 agents: &agents,
             },
         )
@@ -2330,7 +2436,7 @@ mod tests {
         let theirs = home.join("web");
         std::fs::create_dir_all(theirs.join(".git")).unwrap_or_else(|e| panic!("{e}"));
         let path = std::env::var("PATH").unwrap_or_default();
-        let warm = |_: &clone::Source, _: &dyn Fn(&Path), _: &dyn Fn(Progress)| None;
+        let warm = |_: &clone::Source, _: Option<&GithubAuth>, _: &dyn Fn(&Path), _: &dyn Fn(Progress)| None;
         let ran = std::sync::atomic::AtomicUsize::new(0);
         let agents = |_: &Path, _: &[PathBuf], _: &str| {
             ran.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -2345,11 +2451,12 @@ mod tests {
             Start::Clone,
             &home,
             &path,
-            Some(&auth),
+            Some(auth.clone()),
             &|_| false,
             &Steps {
                 warm: &warm,
-                fetch: &clone::clone_with,
+                fetch: &clone_with,
+                stop: &AtomicBool::new(false),
                 agents: &agents,
             },
         )
@@ -2365,11 +2472,12 @@ mod tests {
             Start::Clone,
             &home,
             &path,
-            Some(&auth),
+            Some(auth.clone()),
             &known,
             &Steps {
                 warm: &warm,
-                fetch: &clone::clone_with,
+                fetch: &clone_with,
+                stop: &AtomicBool::new(false),
                 agents: &agents,
             },
         )

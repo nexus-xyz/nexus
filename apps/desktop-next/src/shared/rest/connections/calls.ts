@@ -36,12 +36,16 @@ const refusal = (error: unknown) => {
 /** What Gateway says of a connector that it has no words for. What it can do is told from its actions. */
 const NO_PURPOSE = /^.{1,60} can read it, and each write asks you first\.?$/
 
+/** Only what a path is made of. */
+const PATH = /^[MmLlHhVvCcSsQqTtAaZz\d\s,.eE+-]{1,20000}$/
+
 export default defineRest<'connections'>({
   'connections.catalog': async (_p, rest) =>
     list(await rest.get('/v1/connectors'), 'connectors').flatMap((c) => {
       const id = str(c.name)
       const form = obj(c.form)
       const required = strings(form.required)
+      const drawn = str(obj(c.icon).path)
       const label = (name: string) => name.replace(/_/g, ' ').replace(/^./, (first) => first.toUpperCase())
       return id
         ? [
@@ -50,6 +54,7 @@ export default defineRest<'connections'>({
               name: str(c.displayName) || label(id.replace(/-/g, ' ')),
               purpose: NO_PURPOSE.test(str(c.purpose)) ? '' : str(c.purpose) || str(c.description),
               category: str(c.category),
+              ...(PATH.test(drawn) && { drawn }),
               oauth: bool(c.oauth),
               offered: c.offered !== false,
               // Absent on an older Gateway: usable. `null`: it could not check.
@@ -101,6 +106,18 @@ export default defineRest<'connections'>({
     const answer = await rest.put(`/v1/policies/connectors/${seg(base.name)}`, { availability, ...(teams.length && { teams }) }, base.version ? { 'if-match': `"${base.version}"` } : undefined).catch(over(RULE_MOVED))
     const saved = ruleOf(answer)
     if (!sameRule(saved, { ...base, availability, teams: [...teams].sort(), version: saved.version })) throw new Error("Nexus didn't confirm this change. Refresh to see who can use it now.")
+  },
+  'connections.agentWrites': async (_, rest) => {
+    const [mine, org] = await Promise.all([
+      rest.get('/v1/policies/agent-writes').catch(() => null),
+      rest.get('/v1/policies/chat-writes').catch(() => null),
+    ])
+    const enabled = obj(mine).enabled
+    return typeof enabled === 'boolean' ? { enabled, waiting: obj(org).enabled === false } : null
+  },
+  'connections.setAgentWrites': async ({ enabled }, rest) => {
+    const answer = await rest.put('/v1/policies/agent-writes', { enabled })
+    if (obj(answer).enabled !== enabled) throw new Error("Nexus didn't confirm this change. Refresh to check your settings.")
   },
   'connections.setChatWrites': async ({ base, enabled = base.enabled, writes }, rest) => {
     // The read brings the version that the save then goes over (shared/etag.ts).

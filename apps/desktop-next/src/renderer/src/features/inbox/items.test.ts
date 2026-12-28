@@ -47,6 +47,7 @@ describe('inbox', () => {
     expect(to('meeting', { meetingId: 'mtg_1' })).toEqual({ web: '/meetings/mtg_1' })
     expect(to('limit_change')).toEqual({ settings: 'usage-limits' })
     expect(to('usage_month')).toEqual({ settings: 'usage' })
+    expect(to('connector_request', {}, 'requests.connector_requested')).toEqual({ settings: 'connector-rules', row: 'requests' })
     expect(to('connector_request', {}, 'requests.connector_request_decided')).toEqual({ settings: 'connections' })
     expect(to('security_change', { action: 'org.recovery_key_changed' })).toEqual({ web: '/settings/general' })
   })

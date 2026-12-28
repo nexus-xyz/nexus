@@ -759,6 +759,19 @@ pub async fn serve_locked(
         host.own_account().begins();
     }
 
+    // A cloud machine's own setup at boot: the repository `cloud.json` names, cloned with no app connected.
+    // A server without `cloud.json` looks for one, as the line out does; the app's own service never sets up.
+    // Before the host listens: whoever asks first must not hear that the machine has no setup.
+    let setup = local.is_none().then(|| {
+        let sources = cloud::Sources {
+            cloud: paths.cloud(),
+            credentials: paths.credentials(),
+            memory_events: cloud::MEMORY_EVENTS.into(),
+            vmstat: cloud::VMSTAT.into(),
+        };
+        nexus_task::spawn(cloud::begin_setup(server.clone(), host.clone(), sources, paths.setup()))
+    });
+
     let (listening, accept) = match listen {
         Listen::Socket => listen_on_socket(&paths, server.clone(), stop.clone()).await?,
         Listen::Port(port) => listen_on_port(port, &paths, server.clone(), stop.clone()).await?,
@@ -865,18 +878,6 @@ pub async fn serve_locked(
             runtime.spawn_boxed(cloud::first_action(sources.clone(), up, times));
         }));
     }
-
-    // A cloud machine's own setup at boot: the repository `cloud.json` names, cloned with no app connected.
-    // A server without `cloud.json` looks for one, as the line out does; the app's own service never sets up.
-    let setup = local.is_none().then(|| {
-        let sources = cloud::Sources {
-            cloud: paths.cloud(),
-            credentials: paths.credentials(),
-            memory_events: cloud::MEMORY_EVENTS.into(),
-            vmstat: cloud::VMSTAT.into(),
-        };
-        nexus_task::spawn(cloud::begin_setup(server.clone(), host.clone(), sources, paths.setup()))
-    });
 
     // A cloud session's `git push` and `gh`: git's helper points at this binary, and the agents' token stays in
     // memory. A machine whose `cloud.json` has no push grant does nothing; the app's own service never does.

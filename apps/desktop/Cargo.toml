@@ -35,7 +35,7 @@ nexus-desktop-pages = { path = "../../crates/nexus-desktop-pages", default-featu
 # The side pane tools: Changes, Files, Terminal and Browser (`src/side` before step 8).
 nexus-desktop-side = { path = "../../crates/nexus-desktop-side" }
 nexus-credentials.workspace = true
-keyring = "=4.2.0"
+keyring = { package = "nexus-keyring", path = "../../crates/nexus-keyring" }
 # `mcp`: the built-in Nexus MCP server Code sessions get (`crates/nexus-desktop-services/src/mcp.rs`).
 nexus-client = { path = "../../crates/nexus-client", features = ["mcp"] }
 # The Code sessions' store and events.

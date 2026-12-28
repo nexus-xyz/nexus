@@ -7,14 +7,11 @@ import { scopedStore, useScopeEpoch } from '@/models/scope'
 import type { Saved, SavedRow, StartArgs } from '@/models/sessions'
 import { makeWorkspace, useWorkspace } from '@/models/sessions/noProject'
 
-/** What the next New session begins with: the project of the last one, and whether that was one with Nexus. */
-const useBegins = kept<string | boolean>('new-session', { was: { project: 'home.project', nexus: 'home.nexus' } })
+/** What the next New session begins with: the project of the last one. */
+const useBegins = kept<string>('new-session', { was: { project: 'home.project' } })
 /** Stands for the project when the person picked "No project". */
 export const NONE = 'none'
-export const lastProject = () => (typeof useBegins.getState().project === 'string' ? (useBegins.getState().project as string) : '')
-/** The next session with no project starts the same way as the last one. */
-export const lastWithNexus = () => useBegins.getState().nexus === true
-export const keepLastWithNexus = (yes: boolean) => useBegins.put('nexus', yes)
+export const lastProject = () => useBegins.getState().project ?? ''
 /** As it was when the page opened: another window's session does not move this page. It is read again once the app knows who it is. */
 export function useLastProject(): [string, (project: string) => void] {
   const epoch = useScopeEpoch()
@@ -30,7 +27,6 @@ export function keepLast(project: string) {
 /** The next New session has no project: without this it would take the first one. */
 export function startWithoutProject() {
   keepLast(NONE)
-  usePicked.setState({ nexus: false })
   if (!useWorkspace.getState().id) void makeWorkspace()
 }
 
@@ -75,18 +71,12 @@ export type Intent = Partial<Pick<StartIntent, 'where' | 'agent' | 'provider' | 
 /** `of`: the project the choices were made under. A writer from outside replaces the whole, and so leaves it out. */
 export const useChosen = scopedStore<Intent & { of?: string }>(() => ({}), { early: true })
 /** The rest of what was picked. Both stay while the person looks elsewhere, as the typed words do, until the session starts. */
-export const usePicked = scopedStore<{ section?: string; cloud: boolean; nexus?: boolean }>(() => ({ cloud: false }), { early: true })
-
-/** The next New session is with Nexus, the person's own agent. */
-export function startWithNexus() {
-  keepLast(NONE)
-  usePicked.setState({ cloud: false, nexus: true })
-}
+export const usePicked = scopedStore<{ section?: string; cloud: boolean }>(() => ({ cloud: false }), { early: true })
 
 /** The next New session runs in the cloud, with no project until one is picked. */
 export function startInCloud() {
   keepLast(NONE)
-  usePicked.setState({ cloud: true, nexus: false })
+  usePicked.setState({ cloud: true })
 }
 
 /** The choices that count for `project`: another project has its own branches, models and places. */

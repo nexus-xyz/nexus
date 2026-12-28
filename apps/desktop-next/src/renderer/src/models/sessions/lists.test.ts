@@ -18,7 +18,8 @@ vi.mock('@/services/core', () => ({
     call: (name: string) => (name === 'listProjects' ? (asks.count++, asks.held.then(() => ({ projects: [...listed] }))) : Promise.resolve(undefined)),
   }),
 }))
-vi.mock('@/services/platform', () => ({ platform: () => ({ has }) }))
+const shared = vi.fn()
+vi.mock('@/services/platform', () => ({ call: shared, platform: () => ({ has }) }))
 
 const { familyOf, hasMachine, isListed, readCloudProjects, readProjects, retryLists, useLists } = await import('./lists')
 
@@ -140,5 +141,35 @@ it('a long list in many parts asks for the projects once, and once more for what
   await readProjects()
   expect(useLists.getState().projects.map(({ name }) => name)).toEqual(['renamed'])
   expect(asks.count).toBe(3)
+  has.localEngine = false
+})
+
+it('keeps folders joined across a rename, a failed read and a restart, but not a change of organization', async () => {
+  const { savedLinks } = await import('./lists')
+  const { resetScope } = await import('../scope')
+  has.localEngine = true
+  const folder = { id: 'folder', name: 'mine', repositories: ['github.com/acme/docs'] }
+  listed.splice(0, listed.length, folder)
+  const cloud = () => accounts.at(-1)!({ kind: 'push', push: { reset: true, projects: [{ id: 'docs', name: 'Docs' }] } } as unknown as WatchItem<AccountChanged>)
+  shared.mockResolvedValueOnce([{ id: 'docs', repos: [{ name: 'acme/docs' }] }]).mockRejectedValue(new Error('offline'))
+  retryLists()
+  cloud()
+  await readProjects()
+  const group = () => useLists.getState().joined.aliases.get('folder')
+  await vi.waitFor(() => expect(group()).toBe('docs'))
+  const seen: (string | undefined)[] = []
+  const stop = useLists.subscribe(() => seen.push(group()))
+  listed[0] = { ...folder, name: 'renamed' }
+  await readProjects()
+  stop()
+  expect(seen.length).toBeGreaterThan(0)
+  expect(new Set(seen)).toEqual(new Set(['docs']))
+  retryLists()
+  cloud()
+  await readProjects()
+  expect(group()).toBe('docs')
+  resetScope(false, true)
+  expect(savedLinks.getState().cloud).toBeUndefined()
+  expect(group()).toBeUndefined()
   has.localEngine = false
 })

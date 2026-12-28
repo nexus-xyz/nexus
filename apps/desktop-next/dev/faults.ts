@@ -820,7 +820,16 @@ Object.assign(tests, {
     await say(page, 'And the rolls')
     await page.getByRole('list', { name: 'Queued messages' }).getByText('And the rolls').waitFor()
     await box(page).fill('Not sent yet')
+    // It goes from the queue to the page's messages. Each picture on the way has it in one of them.
+    await page.evaluate(`(() => {
+      window.without = 0
+      const drawn = new MessageChannel()
+      drawn.port1.onmessage = () => { if (!document.querySelector('[data-view]:not([inert])').innerText.includes('And the rolls')) window.without++ }
+      const next = () => { drawn.port2.postMessage(0); requestAnimationFrame(next) }
+      requestAnimationFrame(next)
+    })()`)
     await begins(page).getByText(/didn't start within 30 minutes/).waitFor()
+    is('pictures without the message that waited', await page.evaluate<number>('window.without'), 0)
     for (const when of ['then', 'after a reload']) {
       is(`first message ${when}`, await shows(page, 'Bake the bread, too slow'), 1)
       is(`message that waited ${when}`, await shows(page, 'And the rolls'), 1)

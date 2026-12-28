@@ -38,7 +38,7 @@ nexus-desktop-record = { path = "../nexus-desktop-record" }
 # (XWayland on a Wayland desktop).
 global-hotkey = "=0.8.0"
 auto-launch = "=0.6.0"
-keyring = "=4.2.0"
+keyring = { package = "nexus-keyring", path = "../nexus-keyring" }
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 serde = { version = "1", features = ["derive"] }
 tokio = { version = "=1.53.3", features = ["rt-multi-thread", "sync", "time", "process", "io-util", "macros"] }

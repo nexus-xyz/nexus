@@ -1040,6 +1040,46 @@ async fn a_machine_on_a_plan_login_runs_no_resume_hook() {
     }
 }
 
+/// A host that starts again on a machine with a saved setup tells it from its first answer on. Gateway would take "idle"
+/// for a machine that sets nothing up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_host_that_starts_again_knows_its_setup_from_the_first_answer() {
+    let root = root("setup-first");
+    let paths = Paths::at(root.join("h"));
+    std::fs::create_dir_all(&paths.dir).expect("folder");
+    let cloud = json!({ "machineId": "m_1", "gatewayUrl": "http://127.0.0.1:1",
+        "setup": { "repo": "acme/web", "grant": "sealed" } });
+    std::fs::write(paths.cloud(), cloud.to_string()).expect("cloud.json");
+    let saved = json!({ "repo": "acme/web", "state": "failed", "reason": "The script ended with 1." });
+    std::fs::write(paths.setup(), saved.to_string()).expect("setup.json");
+    let (stop, stopped) = watch::channel(false);
+    let (ready, listening) = tokio::sync::oneshot::channel();
+    let (asked, answered) = std::sync::mpsc::channel::<()>();
+    let serving = nexus_task::spawn(nexus_host::serve(
+        paths.clone(),
+        root.join("home"),
+        Listen::Socket,
+        stopped,
+        Shell::sh(),
+        move |_: &Listening| {
+            let _ = ready.send(());
+            // The host goes no further until the first answer is there.
+            let _ = answered.recv_timeout(Duration::from_secs(20));
+        },
+    ));
+    listening.await.expect("the host listens");
+    let token = std::fs::read_to_string(paths.token()).expect("token");
+    let stream = UnixStream::connect(paths.socket()).await.expect("socket");
+    let mut app = connect(stream, token.trim()).await.unwrap_or_else(|e| panic!("{e}"));
+    let (setup, _) = app.call("wb_cloud_setup", json!({})).await;
+    drop(asked);
+    assert_eq!(setup.unwrap_or_else(|e| panic!("{e}"))["state"], "failed");
+    drop(app);
+    let _ = stop.send(true);
+    let _ = tokio::time::timeout(Duration::from_secs(20), serving).await;
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// On a cloud machine (Gateway wrote `cloud.json` and the host's key), the heartbeat posts the sessions' activity
 /// with that key. Without `cloud.json` it sends nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

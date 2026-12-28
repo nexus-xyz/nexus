@@ -135,11 +135,13 @@ export default {
       await page.locator('[data-view]:not([inert]) [data-begins]').getByText('Your organization has no credits left.').waitFor()
     },
   },
+  // On Nexus credits the composer has the model and what it may do, and no wallet beside them: the picker says what is left.
   pays: {
     run: async (page) => {
-      await page.getByRole('button', { name: /Billed to your Claude plan/ }).click()
-      await page.getByRole('button', { name: 'Billed to: Claude plan' }).click()
-      await page.getByRole('menuitemcheckbox', { name: 'Acme budget' }).waitFor()
+      await page.getByRole('button', { name: /^Model: / }).click()
+      await page.getByRole('tab', { name: /^Nexus/ }).click()
+      await page.getByText(/left of your \$|left for you|spent this month/).waitFor()
+      if (await page.locator('[data-gauge]:not([inert] *)').count()) throw new Error('Something else than the model says who pays')
     },
   },
   // Nexus's cloud does not answer: no loading bars for ever, and this computer starts all the same.
@@ -425,20 +427,18 @@ export default {
       await page.getByRole('button', { name: /Opus 5.6/ }).click()
       await page.getByRole('option', { name: 'Codex' }).click()
       await page.keyboard.press('Escape')
-      await page.getByRole('button', { name: /^Your budget/ }).click()
-      await page.getByText('Limits on your own plans are separate.', { exact: true }).waitFor()
     },
   },
   // This computer's engine says what is left of the plan: 38% of the week, on the account that new sessions start on.
   plan: {
     world: 'accounts-four',
     run: async (page) => {
-      await page.getByRole('button', { name: /Billed to your Claude plan. Week: 38% left, resets / }).click()
+      await page.getByRole('button', { name: /^Your Claude plan. Week: 38% left, resets / }).click()
       await page.getByRole('meter', { name: '5 hours left' }).waitFor()
     },
   },
   // In a session: the account that it runs as.
-  'plan-session': { world: 'accounts-four', path: '/session/cs_codex', run: (page) => page.getByRole('button', { name: /Billed to your ChatGPT plan. Week: 70% left, resets / }).click() },
+  'plan-session': { world: 'accounts-four', path: '/session/cs_codex', run: (page) => page.getByRole('button', { name: /^Your ChatGPT plan. Week: 70% left, resets / }).click() },
   // Little is left of the plan: said over the message box, until the person closes it.
   low: {
     world: 'accounts-low',

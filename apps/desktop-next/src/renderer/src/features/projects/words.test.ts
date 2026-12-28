@@ -1,5 +1,5 @@
 import { expect, test, vi } from 'vitest'
-import { readLinked, readProject, readSetup } from '@shared/rest/projects'
+import { readLinked, readProject, readSetup } from '@shared/rest/projects/calls'
 import { addPlan, canJoin, copiesOf, runSteps, secretNameOf, secretNameOk, setupPrompt, setupWords, type Step, stepsOf, recentFirst, suggestedName } from './words'
 
 test("a repository's key comes from GitHub's id, wherever the answer has it", () => {

@@ -158,8 +158,9 @@ export async function restartToUpdate() {
   if (state.phase !== 'ready') return
   // Read before the question, which may stop them.
   const working = localAtWork().map(({ id, title, project }) => ({ id, title, project }))
-  await quit(() => {
-    rememberAgents(working)
+  await quit((stopped) => {
+    // Those that were let finish go on in the engine, which outlives the app.
+    if (stopped) rememberAgents(working)
     installing = true
     updater!.quitAndInstall(true, true)
   })

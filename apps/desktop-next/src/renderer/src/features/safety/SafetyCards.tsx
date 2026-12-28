@@ -6,7 +6,7 @@ import { deviceStore } from '@/models/scope'
 import { useLists } from '@/models/sessions'
 import { call } from '@/services/platform'
 import type { CrashSeen, Resumable } from '@shared/contract'
-import { stands } from './reach'
+import { stands, stillStopped } from './reach'
 import { useNotices } from './state'
 
 const AfterCrash = part(() => import('./AfterCrash').then((m) => m.AfterCrash))
@@ -55,6 +55,10 @@ function Resume() {
   const left = useLeft((s) => s.sessions)
   const lists = useLists((s) => s.sessions)
   useEffect(askOnce, [])
+  useEffect(() => {
+    const still = stillStopped(left, (id) => lists.get(id)?.row)
+    if (still.length < left.length) useLeft.setState({ sessions: still })
+  }, [left, lists])
   const waiting = left.filter(({ id }) => stands(lists.get(id)?.row))
   if (waiting.length === 0) return null
   return (

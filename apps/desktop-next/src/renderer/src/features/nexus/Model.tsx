@@ -1,8 +1,6 @@
-import { Gauge } from '@/features/gauge'
 import { Chip } from '@/features/composer'
 import { modelName } from '@/lib/format'
 import { useNexusModels, usePickNexusModel } from '@/models/nexus'
-import { useSessionRow } from '@/models/sessions'
 import { AgentMark, Menu, MenuCheckItem, MenuContent, MenuLabel, MenuTrigger } from '@/ui'
 
 const PICKS = [
@@ -43,16 +41,5 @@ export function NexusModelChip() {
         ))}
       </MenuContent>
     </Menu>
-  )
-}
-
-/** The model of Nexus's next answers, and what is left to pay with. */
-export function NexusModel({ session }: { session: string }) {
-  const row = useSessionRow(session)
-  return (
-    <>
-      <NexusModelChip />
-      <Gauge agent={null} session={{ via: 'gateway', costUsd: row?.details?.costUsd }} />
-    </>
   )
 }

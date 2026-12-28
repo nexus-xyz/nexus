@@ -92,12 +92,10 @@ export function targetOf(item: Notification): Target | undefined {
   if (type === 'meeting' && source?.meetingId) return { web: `/meetings/${encodeURIComponent(source.meetingId)}` }
   if (type === 'limit_change') return { settings: 'usage-limits' }
   if (type === 'spend' || type === 'usage_month' || kind === 'usage.hard_stop_reached' || kind === 'usage.month_report') return { settings: 'usage' }
-  // The website has the list of requests; the person who asked sees the connector here.
-  if (kind === 'requests.connector_requested') return { web: '/settings/connectors' }
+  // A reviewer sees the requests, the person who asked sees their connectors.
+  if (kind === 'requests.connector_requested') return { settings: 'connector-rules', row: 'requests' }
   if (type === 'connector_request' || kind === 'requests.connector_request_decided') return { settings: 'connections' }
   if (['billing_change', 'billing_period', 'billing_state', 'owner_ask'].includes(type) || kind === 'billing.payment_failed') return { settings: 'billing' }
-  if (kind === 'requests.connector_requested') return { settings: 'connector-rules' }
-  if (kind === 'requests.connector_request_decided') return { settings: 'connections' }
   if (type === 'member' || kind === 'requests.member_joined') return { settings: 'members' }
   if (type === 'security_change') return securityTarget(source?.action ?? '')
   if (type === 'provider_key' || kind === 'integrations.provider_key_rejected') return { settings: 'providers' }

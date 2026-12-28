@@ -15,16 +15,24 @@ use super::{USER, sudo};
 /// `sh -c CLOSE sh <user>`, as root. Fails when one rule cannot be set.
 ///
 /// A container's port is a local one too, which leaves through another device than `lo`: a marked connection that does is
-/// dropped, and so is one straight to a container's network. The user has no containers of its own.
+/// dropped. The user reaches other machines only through the devices of the default route, so a container's own network
+/// is closed too, whatever its name. The user has no containers of its own.
+///
+/// No first answer tells who has a UDP port. The user sends no UDP to this machine but to a name server.
 const CLOSE: &str = r#"set -eu
 user="$1"; mark=0x4e58
 rules() {
+  routes="$(ip -o "-$3" route show default)"
+  devices="$(echo "$routes" | awk '{ for (i = 1; i < NF; i++) if ($i == "dev") print $(i + 1) }' | sort -u)"
   "$1" -w 5 -t mangle -N NEXUS_SETUP
   "$1" -w 5 -t mangle -A NEXUS_SETUP -o lo -m owner --uid-owner "$user" -m conntrack --ctstate NEW -j CONNMARK --set-mark "$mark"
   "$1" -w 5 -t mangle -I OUTPUT -j NEXUS_SETUP
+  "$1" -w 5 -N NEXUS_SETUP_OUT
+  for device in lo $devices; do "$1" -w 5 -A NEXUS_SETUP_OUT -o "$device" -j RETURN; done
+  "$1" -w 5 -A NEXUS_SETUP_OUT -j REJECT
   "$1" -w 5 -N NEXUS_SETUP
-  "$1" -w 5 -A NEXUS_SETUP -o docker0 -m owner --uid-owner "$user" -j REJECT
-  "$1" -w 5 -A NEXUS_SETUP -o br-+ -m owner --uid-owner "$user" -j REJECT
+  "$1" -w 5 -A NEXUS_SETUP -m owner --uid-owner "$user" -j NEXUS_SETUP_OUT
+  "$1" -w 5 -A NEXUS_SETUP -o lo -p udp ! --dport 53 -m owner --uid-owner "$user" -m conntrack --ctstate NEW -j REJECT
   "$1" -w 5 -A NEXUS_SETUP -m connmark ! --mark "$mark" -j RETURN
   "$1" -w 5 -A NEXUS_SETUP ! -o lo -j DROP
   "$1" -w 5 -A NEXUS_SETUP -m conntrack --ctdir ORIGINAL -j RETURN
@@ -36,17 +44,19 @@ rules() {
   "$1" -w 5 -A NEXUS_SETUP -j DROP
   "$1" -w 5 -I OUTPUT -j NEXUS_SETUP
 }
-rules iptables icmp
-! grep -qs . /proc/net/if_inet6 || rules ip6tables icmpv6
+rules iptables icmp 4
+! grep -qs . /proc/net/if_inet6 || rules ip6tables icmpv6 6
 "#;
 
 /// `sh -c OPEN`, as root. Takes away what is there of [`CLOSE`], also of a run that was cut off.
 const OPEN: &str = r#"for tables in iptables ip6tables; do
   command -v "$tables" >/dev/null || continue
   for table in mangle filter; do
-    "$tables" -w 5 -t "$table" -S NEXUS_SETUP >/dev/null 2>&1 || continue
-    while "$tables" -w 5 -t "$table" -D OUTPUT -j NEXUS_SETUP 2>/dev/null; do :; done
-    "$tables" -w 5 -t "$table" -F NEXUS_SETUP && "$tables" -w 5 -t "$table" -X NEXUS_SETUP
+    for chain in NEXUS_SETUP NEXUS_SETUP_OUT; do
+      "$tables" -w 5 -t "$table" -S "$chain" >/dev/null 2>&1 || continue
+      while "$tables" -w 5 -t "$table" -D OUTPUT -j "$chain" 2>/dev/null; do :; done
+      "$tables" -w 5 -t "$table" -F "$chain" && "$tables" -w 5 -t "$table" -X "$chain"
+    done
   done
 done
 exit 0

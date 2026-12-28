@@ -19,11 +19,8 @@ export const nexus: Checks = {
     run: async ({ page, fake }) => {
       // What the service was told: the page can say "Undone" only when this went out.
       const decided = () => fake.asked().map((path) => /\/(approve|cancel|decline)(?:$|\?)/.exec(path)?.[1]).filter(Boolean)
-      await page.locator('main').getByRole('button', { name: 'docs', exact: true }).click()
-      await page.getByRole('option', { name: 'No project' }).or(page.getByRole('menuitemcheckbox', { name: 'No project' })).first().click()
-      await page.locator('main').getByRole('button', { name: 'Local', exact: true }).click()
-      await page.getByRole('menuitemcheckbox', { name: /^Nexus/ }).click()
-      await page.getByText('What can I help you with?').waitFor()
+      await page.getByRole('region', { name: 'Bots' }).getByRole('button', { name: /^Nexus/ }).first().click()
+      await page.locator('[placeholder="Message Nexus"]:visible').waitFor()
 
       await ask(page, mail)
       await page.waitForURL(/#\/session\/(?!new_)/)

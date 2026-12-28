@@ -4,6 +4,7 @@ import { now } from '@/services/core'
 import { type Route, useNavigation } from '../navigation'
 import { scopedStore } from '../scope'
 import { namedSections, useArrangement } from './arrangement'
+import { together } from './join'
 import { held } from './hold'
 import { isListed, useLists } from './lists'
 import { filed, useWorkspace } from './noProject'
@@ -52,16 +53,19 @@ let timer: ReturnType<typeof setTimeout> | undefined
 
 function draw() {
   waiting = false
-  const arrangement = useArrangement.getState()
   const lists = useLists.getState()
-  const { sessions, beside, projects } = lists
+  const { sessions, beside, joined: { aliases, visible: projects } } = lists
+  const arrangement = together(useArrangement.getState(), aliases)
   // A start of this window is there at once, wherever its server is.
   const rows = [...sessions.values()].flatMap(({ row, server }) => (isListed(lists, server) || isStart(row.id) ? [row] : []))
   // A side chat shows beside its session and in no list, whatever a server sends.
   const side = new Set([...beside.keys(), ...rows.flatMap((row) => (row.details?.sideChats ?? []).map(({ id }) => id))])
   const workspace = useWorkspace.getState().id
   const input: SidebarInput = {
-    sessions: rows.filter((row) => !side.has(row.id)).map((row) => filed(row, workspace)),
+    sessions: rows.filter((row) => !side.has(row.id)).map((row) => {
+      const project = row.project && aliases.get(row.project)
+      return project ? { ...row, project } : filed(row, workspace)
+    }),
     projects: projects.filter(({ id }) => id !== workspace),
     arrangement: { ...arrangement, sections: namedSections(arrangement.sections) },
     open: rowOf(useNavigation.getState().route),

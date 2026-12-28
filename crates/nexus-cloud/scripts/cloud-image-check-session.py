@@ -20,7 +20,7 @@ import sys
 import threading
 import time
 
-FOLDER, SECONDS, WHICH = os.path.abspath(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
+FOLDER, SECONDS, WHICH = os.path.abspath(sys.argv[1]), int(sys.argv[2]), "".join(sys.argv[3:4])
 HOME = os.path.expanduser("~")
 HOST = os.environ.get("NEXUS_HOST_DIR") or HOME + "/.nexus/host"
 PROJECT = HOME + "/nexus-image-check-session"
@@ -141,6 +141,41 @@ def home():
         return type(error).__name__
 
 
+class Change(threading.Thread):
+    """Sees when the home folder becomes another one."""
+
+    def __init__(self):
+        super().__init__(daemon=True)
+        self.first, self.at = home(), None
+
+    def run(self):
+        while home() == self.first:
+            time.sleep(0.1)
+        self.at = uptime()
+
+
+def disk():
+    """What the machine's disks did so far, and for how long something waited for them."""
+    now = {"MB read": 0.0, "MB written": 0.0, "s busy": 0.0}
+    with open("/proc/diskstats") as file:
+        for line in file:
+            _, _, name, *told = line.split()
+            if os.path.exists("/sys/block/" + name) and not name.startswith(("loop", "ram", "zram", "dm-", "md")):
+                for what, value in zip(now, (int(told[2]) / 2048, int(told[6]) / 2048, int(told[9]) / 1000)):
+                    now[what] += value
+    try:
+        with open("/proc/pressure/io") as file:
+            for line in file:
+                now[f"s {line.split()[0]} waited"] = int(line.rpartition("total=")[2]) / 1e6
+    except OSError:
+        pass
+    return now
+
+
+def disk_since(before):
+    return ", ".join(f"{value - before.get(what, 0):.1f} {what}" for what, value in disk().items())
+
+
 class Pushes(threading.Thread):
     """`git push` of a new branch, one after the other, from a plain shell of the machine."""
 
@@ -215,6 +250,26 @@ def ends(thread):
     return [event.get("status") for event in events(thread) if event["kind"] == "turnEnd"]
 
 
+def machine_has():
+    """Says what this machine has that a container of its image may not have: what is mounted under /run and /dev, the
+    folders outside the home folder that every user may write in, the services that run, and the kinds of file system of
+    the home folder and of the folders for temporary files. Long numbers are cut out, so no name says which machine this
+    is."""
+
+    def told(what, *args):
+        done = subprocess.run(args, capture_output=True, text=True, check=False)
+        lines = {re.sub(r"[0-9a-f]{8,}|\d{5,}", "*", line.strip()) for line in done.stdout.splitlines() if line.strip()}
+        say(f"this machine has: {what} ({len(lines)}):", "; ".join(sorted(lines)[:80]) or "none")
+
+    told("mounts", "sh", "-c", "awk '$2 ~ \"^/(run|dev|tmp|var/tmp)(/|$)\" { print $2, $3 }' /proc/self/mounts")
+    told("folders that all may write in", "sh", "-c",
+        "sudo -n find / \\( -path /proc -o -path /sys -o -path /home -o -path /var/lib/docker -o -path /var/lib/containerd "
+        "\\) -prune -o -type d -perm -0002 -printf '%p %m %F\\n' 2>/dev/null")  # fmt: skip
+    # As a setup that runs beside an agent asks it.
+    told("file systems", "sh", "-c", "for at in ~ /tmp /var/tmp; do echo \"$at $(stat -f -c %T $at)\"; done")
+    told("services", "sh", "-c", "systemctl list-units --type=service,socket --state=active --plain --no-legend | cut -d' ' -f1")
+
+
 def wait_for(what, wait, true):
     end = time.time() + wait
     while time.time() < end:
@@ -238,7 +293,7 @@ echo "WORK DONE, git $?"
 """)
     if os.path.exists(RELEASE):
         os.remove(RELEASE)
-    return f"run: bash {FOLDER}/work.sh {name}"
+    return f"run: `bash {FOLDER}/work.sh {name}`"
 
 
 def steps(name):
@@ -378,6 +433,7 @@ def main():
         check(bool(parts["before"] and parts["during"] and parts["after"]), "there were pushes before, during and after the change")
     check(host_process() == process, "it is one host process from start to end")
     app_calls(thread, project)
+    machine_has()
     # Left at work, for what a sleep does to it.
     asleep = f"agent-asleep-{int(time.time())}"
     call("wb_send", {"threadId": thread, "text": work(asleep), "images": []})

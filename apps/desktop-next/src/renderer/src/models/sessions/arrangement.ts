@@ -39,7 +39,11 @@ const toggled = (list: readonly string[], one: string) => (list.includes(one) ? 
 export const toggleGroup = (group: string) => arrangeBy(({ folded }) => ({ folded: toggled(folded, group) }))
 export const toggleShowAll = (group: string) => arrangeBy(({ showAll }) => ({ showAll: toggled(showAll, group) }))
 export const toggleFamily = (session: string) => arrangeBy(({ foldedSessions }) => ({ foldedSessions: toggled(foldedSessions, session) }))
-export const togglePinnedProject = (project: string) => arrangeBy(({ pinnedProjects }) => ({ pinnedProjects: toggled(pinnedProjects, project) }))
+const belongs = (project: string, id: string) => (useLists.getState().joined.aliases.get(id) ?? id) === project
+export const pinnedProject = (project: string) => useArrangement.getState().pinnedProjects.some((id) => belongs(project, id))
+export const togglePinnedProject = (project: string) => arrangeBy(({ pinnedProjects }) => ({
+  pinnedProjects: pinnedProject(project) ? pinnedProjects.filter((id) => !belongs(project, id)) : [...pinnedProjects, project],
+}))
 export const orderGroups = (order: string[]) => arrangeBy(({ groupOrder }) => ({ groupOrder: keepMissing(groupOrder, order) }))
 
 /** A new section at the end of the list. Answers its id. */

@@ -140,9 +140,18 @@ fn only_clean_clones_are_copied_for_a_setup() {
     crate::clone::hold_history(&[&clean.web]);
     clean.sh("git config core.hooksPath .husky/_");
 
-    assert!(!crate::clone::all_clean(&[&clean.web, &unclean.web], &path));
+    assert!(!crate::clone::all_clean(
+        &[&clean.web, &unclean.web],
+        &path,
+        &mut Vec::new()
+    ));
     assert!(!crate::clone::cleared(&clean.web) && !crate::clone::cleared(&unclean.web));
-    assert!(crate::clone::all_clean(&[&clean.web], &path));
+    clean.sh("git config url.https://me:key@example.com/.insteadOf x; git config alias.own status");
+    let mut taken_out = Vec::new();
+    assert!(crate::clone::all_clean(&[&clean.web], &path, &mut taken_out));
+    let told = crate::clone::leftovers::taken_out_before(&taken_out);
+    assert!(told.contains("url.*.insteadof") && told.contains("alias.own"), "{told}");
+    assert!(!told.contains("key@"), "{told}");
     assert!(crate::clone::cleared(&clean.web));
     assert_eq!(clean.sh("git config --get core.hooksPath || true"), "");
 }

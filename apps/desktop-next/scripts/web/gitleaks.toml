@@ -1,0 +1,7 @@
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "The side pane keyboard shortcut in the built page"
+targetRules = ["generic-api-key"]
+regexes = ['''^Mod\+Shift\+Enter$''']
