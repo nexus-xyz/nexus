@@ -70,6 +70,7 @@ mod pdf_preview;
 pub mod pdf_reading;
 pub mod pdf_running;
 pub mod pdf_theme;
+mod pdf_words;
 pub mod reader;
 pub use crate::code_media::server;
 pub mod shared_terminals;
