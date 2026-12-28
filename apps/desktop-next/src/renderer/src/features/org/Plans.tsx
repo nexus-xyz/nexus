@@ -90,6 +90,24 @@ export function Plans({ data }: { data: Billing }) {
           })
         }}
       </Loaded>
+      {live && !live.ends && !live.pending && (
+        <Row label="Cancellation" hint="You cancel on Stripe's page in your browser.">
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={save.busy}
+            onClick={() =>
+              void save.save(async () => {
+                const { url } = await call('billing.portal')
+                if (!url) throw new Error("Couldn't open Stripe. Try again.")
+                web.openUrl(url)
+              })
+            }
+          >
+            Cancel plan
+          </Button>
+        </Row>
+      )}
     </Section>
   )
 }

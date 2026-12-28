@@ -942,6 +942,8 @@ export default {
       await ask.waitFor({ state: 'hidden' })
     },
   },
+  'plan-cancel': { path: '/settings?section=billing', run: async (page) => page.getByRole('button', { name: 'Cancel plan' }).scrollIntoViewIfNeeded() },
+  'plan-cancel-phone': { path: '/settings?section=billing', size: [390, 844], run: async (page) => page.getByRole('button', { name: 'Cancel plan' }).scrollIntoViewIfNeeded() },
   plans: {
     path: '/settings?section=billing',
     run: async (page) => {
