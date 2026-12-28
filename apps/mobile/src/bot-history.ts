@@ -70,22 +70,21 @@ export function cost(spendMicros: number): string | undefined {
   return spendMicros < 10_000 ? "<$0.01" : centsText(spendMicros);
 }
 
-const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-const two = (n: number) => String(n).padStart(2, "0");
-
-/** When, in local time: "Today, 09:00", "Yesterday, 18:21", "Tue 16 Dec, 17:12". */
-export function when(time: string, now: number): string {
+/**
+ * When, in local time and the device's own clock and date order, as the app's other times: "Today, 9:05 AM" or
+ * "Yesterday, 18:21", then "Tue, Dec 16, 5:12 PM". `locale` is for tests; the app passes none, which means the device's.
+ */
+export function when(time: string, now: number, locale?: string): string {
   const at = new Date(time);
   if (Number.isNaN(at.getTime())) return "";
-  const clock = `${two(at.getHours())}:${two(at.getMinutes())}`;
+  const locales = locale ? [locale] : [];
+  const clock = at.toLocaleTimeString(locales, { hour: "numeric", minute: "2-digit" });
   const day = (date: Date) => new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
-  const today = day(new Date(now));
-  if (day(at) === today) return `Today, ${clock}`;
+  if (day(at) === day(new Date(now))) return `Today, ${clock}`;
   const yesterday = new Date(now);
   yesterday.setDate(yesterday.getDate() - 1);
   if (day(at) === day(yesterday)) return `Yesterday, ${clock}`;
-  return `${DAYS[at.getDay()]} ${at.getDate()} ${MONTHS[at.getMonth()]}, ${clock}`;
+  return `${at.toLocaleDateString(locales, { weekday: "short", day: "numeric", month: "short" })}, ${clock}`;
 }
 
 /** A run's line under its outcome: when, what woke it, how long it took and its cost. */

@@ -57,12 +57,19 @@ describe("cost", () => {
 
 describe("when", () => {
   const now = local(2026, 0, 1, 12, 0);
+  const iso = (...parts: [number, number, number, number, number]) => new Date(local(...parts)).toISOString();
+  // Intl puts a narrow no-break space before AM and PM.
+  const plain = (text: string) => text.replace(/\s/g, " ");
 
   it("says today and yesterday across a year's end, then the day and date", () => {
-    expect(when(new Date(local(2026, 0, 1, 9, 5)).toISOString(), now)).toBe("Today, 09:05");
-    expect(when(new Date(local(2025, 11, 31, 18, 21)).toISOString(), now)).toBe("Yesterday, 18:21");
-    expect(when(new Date(local(2025, 11, 16, 17, 12)).toISOString(), now)).toBe("Tue 16 Dec, 17:12");
+    expect(plain(when(iso(2026, 0, 1, 9, 5), now, "en-US"))).toBe("Today, 9:05 AM");
+    expect(plain(when(iso(2025, 11, 31, 18, 21), now, "en-US"))).toBe("Yesterday, 6:21 PM");
+    expect(plain(when(iso(2025, 11, 16, 17, 12), now, "en-US"))).toBe("Tue, Dec 16, 5:12 PM");
     expect(when("not a time", now)).toBe("");
+  });
+
+  it("follows the locale's clock", () => {
+    expect(when(iso(2025, 11, 31, 18, 21), now, "en-GB")).toBe("Yesterday, 18:21");
   });
 });
 
@@ -70,6 +77,6 @@ describe("historyDetail", () => {
   it("leaves out what a run that never started does not have", () => {
     const now = local(2026, 0, 1, 12, 0);
     const queued = card({ status: "queued", queuedAt: new Date(local(2026, 0, 1, 11, 0)).toISOString(), source: "manual" });
-    expect(historyDetail(queued, [], now)).toBe("Today, 11:00 · Run now");
+    expect(historyDetail(queued, [], now)).toMatch(/^Today, .+ · Run now$/);
   });
 });
