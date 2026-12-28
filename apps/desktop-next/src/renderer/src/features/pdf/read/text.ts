@@ -1,3 +1,4 @@
+import type { Blocks } from './blocks'
 import type { Box, Glyph } from './glyphs'
 
 // What a selection covers and how it reads: on a page and across pages, without the running headers and footers in
@@ -12,6 +13,9 @@ export type Span = readonly [first: number, last: number]
 export interface Page {
   glyphs: readonly Glyph[]
   height: number
+  /** Its blocks in reading order, when they are known: a selection then reads them in that order and leaves out the
+   * notes and captions that hold neither of its ends. */
+  blocks?: Blocks
 }
 export const NO_PAGE: Page = { glyphs: [], height: 0 }
 
@@ -244,26 +248,49 @@ function textWithout(glyphs: readonly Glyph[], [first, last]: Span, dropped: rea
   return parts.filter(Boolean).join(' ')
 }
 
+/** The ends of a selection in reading order: by page, and on one page by its blocks' order when it has blocks. */
+export function ordered(a: Mark, b: Mark, page: (page: number) => Page): [Mark, Mark] {
+  const blocks = a.page === b.page ? page(a.page).blocks : undefined
+  const [x, y] = [blocks?.rank(a.glyph), blocks?.rank(b.glyph)]
+  if (x !== undefined && y !== undefined) return x <= y ? [a, b] : [b, a]
+  return inOrder(a, b)
+}
+
+/** What a selection from `from` to `to` (in order) covers on page `at`: its glyphs' spans in reading order. Through the
+ * blocks when the page has them (notes and captions that hold neither end left out), else all between the two ends. */
+export function runsOn(from: Mark, to: Mark, at: number, { glyphs, blocks }: Page): Span[] {
+  if (at < from.page || at > to.page) return []
+  if (blocks && !blocks.empty) return blocks.runs(at === from.page ? from.glyph : undefined, at === to.page ? to.glyph : undefined, glyphs.length)
+  const span = spanOn(from, to, at, glyphs.length)
+  return span ? [span] : []
+}
+
 /** The selection's text in reading order. Pages join with a space; a word broken between them joins whole. */
 export function textAcross(a: Mark, b: Mark, page: (page: number) => Page): string {
-  const [from, to] = inOrder(a, b)
+  const [from, to] = ordered(a, b, page)
   let out = ''
   /** Where in `out` a broken word's hyphen is, while the pages after it have nothing to go on at. */
   let open: number | undefined
+  const read = (glyphs: readonly Glyph[], runs: readonly Span[], dropped: readonly Span[]) =>
+    runs
+      .map((run) => textWithout(glyphs, run, dropped))
+      .filter(Boolean)
+      .join(' ')
   for (let at = from.page; at <= to.page; at++) {
-    const { glyphs } = page(at)
-    const span = spanOn(from, to, at, glyphs.length)
-    if (!span) continue
+    const leaf = page(at)
+    const { glyphs } = leaf
+    const runs = runsOn(from, to, at, leaf)
+    if (!runs.length) continue
     const dropped = from.page === to.page ? [] : runningLines(at, page)
     const hyphen = open ?? (broken(out) ? out.length - 1 : undefined)
     open = undefined
     const resume = hyphen === undefined ? undefined : resumes(glyphs, dropped)
-    if (hyphen !== undefined && resume?.kind === 'word' && resume.span[0] >= span[0] && resume.span[1] <= span[1]) {
-      const rest = textWithout(glyphs, span, [...dropped, resume.span].sort((x, y) => x[0] - y[0]))
+    if (hyphen !== undefined && resume?.kind === 'word' && runs.some(([first, last]) => resume.span[0] >= first && resume.span[1] <= last)) {
+      const rest = read(glyphs, runs, [...dropped, resume.span].sort((x, y) => x[0] - y[0]))
       out = out.slice(0, hyphen) + textBetween(glyphs, ...resume.span) + out.slice(hyphen + 1) + (rest && ` ${rest}`)
       continue
     }
-    const text = textWithout(glyphs, span, dropped)
+    const text = read(glyphs, runs, dropped)
     if (!text) {
       open = hyphen
       continue

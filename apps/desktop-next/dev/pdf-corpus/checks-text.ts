@@ -3,7 +3,8 @@ import { citation, cited } from '../../src/renderer/src/features/pdf/read/citati
 import { DocText, type Leaf, type TextAnchor } from '../../src/renderer/src/features/pdf/read/anchor'
 import { findOn, MOST, query } from '../../src/renderer/src/features/pdf/read/find'
 import { glyphsIn, fold, indexPage, type PageIndex } from '../../src/renderer/src/features/pdf/read/pageIndex'
-import { lineBoxes, type Mark, textAcross } from '../../src/renderer/src/features/pdf/read/text'
+import { boxesOf } from '../../src/renderer/src/features/pdf/read/blocks'
+import { type Mark, ordered, runsOn, textAcross } from '../../src/renderer/src/features/pdf/read/text'
 import { pageTyped, printed } from '../../src/renderer/src/features/pdf/read/labels'
 import { centre, type Ctx, drawPage, edgeBand, fail, gramAgreement, glyphsInRect, inside, openNode, type Outcome, pagesText, pass, plainLine, prose, readText, skip, words } from './ctx'
 import { type Block, blockText, blockWords, type Line, lineText, linesOf, type PageTruth, readPlain, type Rect } from './truth'
@@ -145,11 +146,13 @@ export async function select(ctx: Ctx): Promise<Outcome> {
     }
     const why: string[] = []
     if (longest >= 2 || foreign.length > Math.max(2, Math.floor((got.length * 3) / 100))) why.push(`the text holds ${foreign.length} words from outside the paragraph (${foreign.slice(0, 5).join(' ')})`)
-    // What is tinted: no line box may sit on another block. The reader tints a passage by its lines (`lineBoxes`).
+    // What is tinted: no line box may sit on another block.
     const truthPage = ctx.truth(trial.page)
     if (truthPage) {
       const { glyphs } = await ctx.text(trial.page)
-      const strays = lineBoxes(glyphs, trial.first, trial.last).flatMap((tint) => {
+      const leaf = { glyphs, height: (await ctx.size(trial.page))[1], blocks: await ctx.blocks(trial.page) }
+      const [from, to] = ordered({ page, glyph: trial.first }, { page, glyph: trial.last }, () => leaf)
+      const strays = boxesOf(glyphs, runsOn(from, to, page, leaf)).flatMap((tint) => {
         const found = truthPage.blocks.find((other) => blockWords(other).length >= 3 && !sameRect(other.rect, trial.block.rect) && besideRect(trial.block.rect, other.rect) && !inside(trial.block.rect, centre(tint), 2) && inside(other.rect, centre(tint), 0))
         return found ? [found] : []
       })

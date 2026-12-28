@@ -4,6 +4,7 @@ import { createCanvas } from '@napi-rs/canvas'
 // pdf.js asks Node for its legacy build, which brings the canvas classes of @napi-rs/canvas that its drawing needs.
 import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
+import { Blocks } from '../../src/renderer/src/features/pdf/read/blocks'
 import { type Info, oneLine } from '../../src/renderer/src/features/pdf/read/citation'
 import { type Glyph, type PageText, pageText } from '../../src/renderer/src/features/pdf/read/glyphs'
 import { type Labels, printedLabels } from '../../src/renderer/src/features/pdf/read/labels'
@@ -147,6 +148,7 @@ export class Ctx {
   readonly poppler = installed('pdftotext')
   readonly qpdf = installed('qpdf')
   private readonly texts = new Map<number, PageText>()
+  private readonly blocked = new Map<number, Blocks>()
   private readonly indexes = new Map<number, PageIndex>()
   private readonly truths = new Map<number, PageTruth | undefined>()
   private sampled?: number[]
@@ -202,6 +204,11 @@ export class Ctx {
     if (!text) this.texts.set(page, (text = await readText(this.pdf, page)))
     return text
   }
+  async blocks(page: number): Promise<Blocks> {
+    let blocks = this.blocked.get(page)
+    if (!blocks) this.blocked.set(page, (blocks = Blocks.of((await this.text(page)).glyphs)))
+    return blocks
+  }
   async index(page: number): Promise<PageIndex> {
     let index = this.indexes.get(page)
     if (!index) this.indexes.set(page, (index = indexPage((await this.text(page)).glyphs)))
@@ -245,7 +252,7 @@ export class Ctx {
   /** The pages `from` to `to` (from 0) that exist, as the selection code wants them. */
   async around(from: number, to: number): Promise<Map<number, Page>> {
     const pages = new Map<number, Page>()
-    for (let page = Math.max(from, 0); page <= Math.min(to, this.pages - 1); page++) pages.set(page, { glyphs: (await this.text(page + 1)).glyphs, height: (await this.size(page + 1))[1] })
+    for (let page = Math.max(from, 0); page <= Math.min(to, this.pages - 1); page++) pages.set(page, { glyphs: (await this.text(page + 1)).glyphs, height: (await this.size(page + 1))[1], blocks: await this.blocks(page + 1) })
     return pages
   }
 }
