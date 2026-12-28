@@ -78,6 +78,7 @@ pub(super) fn around(ctx: &Ctx, from: usize, to: usize) -> HashMap<usize, Arc<Pa
 pub(super) fn page_of<'a>(ctx: &Ctx, texts: &'a HashMap<usize, Arc<PageText>>, page: usize) -> Page<'a> {
     match texts.get(&page) {
         Some(text) => Page {
+            blocks: Some(&text.blocks),
             glyphs: &text.glyphs,
             height: ctx.opened.sizes.get(page).map_or(0., |size| size.1),
             ink: &text.ink,
@@ -319,7 +320,21 @@ pub(super) fn select(ctx: &Ctx) -> Outcome {
         let glyphs = &texts[&(trial.page - 1)].glyphs;
         let truth_page = ctx.truth(trial.page);
         if let Some(page) = truth_page.as_deref() {
-            let boxes = reader::line_boxes(glyphs, trial.first, trial.last);
+            // The boxes the canvas tints for this drag (`pdf_blocks`: by block, in reading order).
+            let page0 = trial.page - 1;
+            let (from, to) = crate::pdf_blocks::ordered(
+                Mark {
+                    page: page0,
+                    glyph: trial.first,
+                },
+                Mark {
+                    page: page0,
+                    glyph: trial.last,
+                },
+                |n| texts.get(&n).map(|text| &text.blocks),
+            );
+            let runs = crate::pdf_blocks::runs_on(from, to, page0, glyphs.len(), Some(&texts[&page0].blocks));
+            let boxes = crate::pdf_blocks::boxes(glyphs, runs);
             let strays: Vec<&Block> = boxes
                 .iter()
                 .filter_map(|tint| {
