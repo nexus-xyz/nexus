@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import { referralsOf } from '@shared/rest/referrals/calls'
-import { closed, countsOf, dollars, linkOf, missionsOf, nameOf, onX, progressOf, termsOf } from './words'
+import { closed, countsOf, dollars, linkOf, missionsOf, nameOf, onX, progressOf, rewardOf, termsOf } from './words'
 
 const program = {
   tier: 1,
@@ -91,4 +91,10 @@ it('makes the links, with the handle before the code', () => {
   expect(onX('https://n.co/r/x')).toBe('https://x.com/intent/post?text=Join%20me%20on%20Nexus%3A%20https%3A%2F%2Fn.co%2Fr%2Fx')
   expect([0, 1, 1.5, 0.25].map(dollars)).toEqual(['$0', '$1', '$1.50', '$0.25'])
   expect(() => referralsOf({})).toThrow()
+})
+
+it('uses reported rewards independently of mission progress', () => {
+  const referred = [{ reward: 'not_rewarded', rewarded: true }, { rewarded: true }, { rewarded: false }, { missionsComplete: true }]
+  const people = read({ referred: referred.map((one) => ({ joinedAt: '2026-01-01', ...one })) }).people
+  expect(people.map((one) => rewardOf(one.reward))).toEqual(['Not rewarded', 'Rewarded', 'Pending', 'Unavailable'])
 })

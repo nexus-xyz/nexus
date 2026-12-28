@@ -1,6 +1,7 @@
+import { planOf } from '@/lib/format'
 import { navigate } from '@/models/navigation'
 import { Button, Pill } from '@/ui'
-import { type Paying, planOf, usePaying } from './Gauge'
+import { type Paying, usePaying } from './Gauge'
 import { closeWarning, useClosedWarnings, warningOf, warningWords } from './plan'
 
 /** Says that little of the plan is left. Closed, it stays away until that limit resets, or runs out. */

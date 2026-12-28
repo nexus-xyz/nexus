@@ -1,5 +1,10 @@
 //! A cloud machine's setup script runs in its own copy of each repository, never in the clone the agent works in.
 //!
+//! While no agent works in the clone, that copy is a layer over it ([`How::Layer`], [`crate::setup_user::Layer`]): the run
+//! sees the clone's files as its own, all it writes goes in a folder beside it, and only that folder is looked through
+//! at the end. So a run costs what its script does, not what the clone holds. A run beside an agent gets a whole copy,
+//! as a layer would show it what the agent does meanwhile, and so does one on a machine that cannot have the layer.
+//!
 //! The copies are under `~/.nexus` ([`COPIES`]), which only the host's user may enter. The run sees each copy at its
 //! clone's own path, through a mount only it has ([`crate::setup_user::Mount`]). So what the script makes holds the
 //! right paths (a Python environment's, for one), while the clone stays the host's.
@@ -39,12 +44,13 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
-use beneath::{Moved, Root};
+use beneath::{Moved, Root, Tidied};
 
-use super::{Began, git_command};
+use super::{Began, git_command, side_by_side};
 use crate::cloud_setup::Changes;
 use crate::process;
 use crate::project_env::Secrets;
+use crate::setup_user::Layer;
 
 /// Under the home folder: the copies of the run that goes on, in a folder of its own.
 const COPIES: &str = ".nexus/setup-copies";
@@ -78,13 +84,28 @@ const DIFF: [&str; 6] = [
 const LFS_POINTER: &[u8] = b"version https://git-lfs.github.com/spec/v1\n";
 const LFS_POINTER_MOST: u64 = 1024;
 
+/// What a run gets of each repository.
+#[derive(Clone, Copy)]
+pub(super) enum How<'a> {
+    /// A layer over the clone. Nobody may work in the clone meanwhile.
+    Layer,
+    /// A copy of all of it.
+    Copy,
+    /// A copy as it was with each of these.
+    Began(&'a [Began]),
+}
+
 /// One repository of the run.
 #[derive(Debug)]
 pub(super) struct RepoCopy {
     /// The clone the agent works in.
     pub(super) clone: PathBuf,
-    /// The run's own copy of it.
+    /// The run's own copy of it. With a layer, what the host sees of it while it is shown ([`Layer::show`]).
     pub(super) copy: PathBuf,
+    /// Whether it is a layer over the clone.
+    pub(super) layer: bool,
+    /// The files git looks at: the copy, or the clone under a layer before the run.
+    tree: PathBuf,
     /// The clone's index as it was before the run.
     index: PathBuf,
     /// The host's own git folder for it, with no settings.
@@ -106,15 +127,8 @@ pub(super) struct Copies {
 }
 
 impl Copies {
-    /// Copies each of `repos` for run `run_id`; with `began`, as each was there. `path` is git's `PATH`.
-    /// An error leaves nothing.
-    pub(super) fn make(
-        home: &Path,
-        run_id: &str,
-        repos: &[&Path],
-        began: Option<&[Began]>,
-        path: &str,
-    ) -> std::io::Result<Copies> {
+    /// Makes the run's own of each of `repos` for run `run_id`. `path` is git's `PATH`. An error leaves nothing.
+    pub(super) fn make(home: &Path, run_id: &str, repos: &[&Path], how: How, path: &str) -> std::io::Result<Copies> {
         let root = home.join(COPIES).join(run_id);
         crate::private_fs::create_dir_all(&root)?;
         let mut copies = Copies {
@@ -123,51 +137,30 @@ impl Copies {
             repos: Vec::new(),
         };
         let disk = std::fs::metadata(&copies.root)?.dev();
-        let free = rustix::fs::statvfs(&copies.root)?;
-        if !fits(size_of(repos)?, free.f_bavail * free.f_frsize) {
-            return Err(Error::other("the disk has no room for a copy"));
+        // A layer takes no more than what the script makes.
+        if !matches!(how, How::Layer) {
+            let free = rustix::fs::statvfs(&copies.root)?;
+            if !fits(size_of(repos)?, free.f_bavail * free.f_frsize) {
+                return Err(Error::other("the disk has no room for a copy"));
+            }
         }
-        if began.is_some_and(|began| began.len() != repos.len()) {
+        if let How::Began(began) = how
+            && began.len() != repos.len()
+        {
             return Err(Error::other("the repositories are not those it began with"));
         }
-        for (at, repo) in repos.iter().enumerate() {
-            // The clone's parts are moved in by name at the end, which needs one disk.
+        // The clone's parts are moved in by name at the end, which needs one disk.
+        for repo in repos {
             if std::fs::symlink_metadata(repo)?.dev() != disk {
                 return Err(Error::other(format!("{} is on another disk", repo.display())));
             }
-            let mut made = RepoCopy {
-                clone: repo.to_path_buf(),
-                copy: copies.root.join(at.to_string()),
-                index: copies.root.join(format!("{at}.index")),
-                plain: copies.root.join(format!("{at}.git")),
-                git: GitState::default(),
-                before: HashMap::new(),
-                differed: HashMap::new(),
-            };
-            match began {
-                None => {
-                    copy_all(repo, &made.copy)?;
-                    std::fs::copy(repo.join(".git/index"), &made.index)?;
-                    made.make_plain_git(path)?;
-                }
-                Some(began) => {
-                    made.make_plain_git(path)?;
-                    made.go_back_to(&began[at], path)?;
-                }
-            }
-            let copy = Root::open(&made.copy)?;
-            made.git = GitState::read(&copy);
-            made.before = copy.all()?;
-            made.differed = made
-                .edited(path)?
-                .into_iter()
-                .map(|relative| {
-                    let was = state_of(&copy, &relative, COMPARED);
-                    (relative, was)
-                })
-                .collect();
-            copies.repos.push(made);
         }
+        let numbered: Vec<(usize, &Path)> = repos.iter().copied().enumerate().collect();
+        copies.repos = side_by_side(&numbered, |(at, repo)| {
+            RepoCopy::make(&copies.root, *at, repo, how, path)
+        })
+        .into_iter()
+        .collect::<std::io::Result<_>>()?;
         Ok(copies)
     }
 
@@ -178,7 +171,8 @@ impl Copies {
         let mut changes = Changes::default();
         let patches = self.home.join(PATCHES);
         let _ = std::fs::remove_dir_all(&patches);
-        for repo in &self.repos {
+        let told = side_by_side(&self.repos, |repo| {
+            let mut changes = Changes::default();
             let name = repo
                 .clone
                 .file_name()
@@ -190,6 +184,14 @@ impl Copies {
                     .left
                     .push(format!("{name}: what it made could not be moved ({error})"));
             }
+            changes
+        });
+        for one in told {
+            changes.files.extend(one.files);
+            changes.diff.push_str(&one.diff);
+            changes.apply.extend(one.apply);
+            changes.fetch.extend(one.fetch);
+            changes.left.extend(one.left);
         }
         // Before they are cut: a value cut in two would not be found.
         changes.diff = secrets.redact(&changes.diff);
@@ -220,6 +222,14 @@ pub(super) fn clear_left(home: &Path) {
 /// Removes `root`. A run that was cut off leaves files of the setup's user, and a package cache has folders nobody may
 /// write in: what the host's user cannot remove, root does.
 fn remove(root: &Path) {
+    // A layer that is still shown goes first.
+    for entry in std::fs::read_dir(root).into_iter().flatten().flatten() {
+        if entry.file_type().is_ok_and(|kind| kind.is_dir())
+            && let Err(error) = Layer::at(&entry.path()).hide()
+        {
+            eprintln!("nexus-workbench: could not end {}: {error}", entry.path().display());
+        }
+    }
     if std::fs::remove_dir_all(root).is_ok() || std::fs::symlink_metadata(root).is_err() {
         return;
     }
@@ -279,6 +289,57 @@ impl GitState {
 }
 
 impl RepoCopy {
+    /// Makes the run's own of `repo`, the project's repository number `at`, in `root`.
+    fn make(root: &Path, at: usize, repo: &Path, how: How, path: &str) -> std::io::Result<RepoCopy> {
+        let copy = root.join(at.to_string());
+        let layer = matches!(how, How::Layer);
+        let mut made = RepoCopy {
+            clone: repo.to_path_buf(),
+            tree: if layer { repo.to_path_buf() } else { copy.clone() },
+            copy,
+            layer,
+            index: root.join(format!("{at}.index")),
+            plain: root.join(format!("{at}.git")),
+            git: GitState::default(),
+            before: HashMap::new(),
+            differed: HashMap::new(),
+        };
+        match how {
+            How::Layer => Layer::at(&made.copy).make(repo)?,
+            How::Copy => copy_all(repo, &made.copy)?,
+            How::Began(_) => {}
+        }
+        if let How::Began(began) = how {
+            made.make_plain_git(path)?;
+            made.go_back_to(&began[at], path)?;
+        } else {
+            std::fs::copy(repo.join(".git/index"), &made.index)?;
+            made.make_plain_git(path)?;
+        }
+        let files = Root::open(&made.tree)?;
+        made.git = GitState::read(&files);
+        made.before = files.all()?;
+        made.differed = made
+            .edited(path)?
+            .into_iter()
+            .map(|relative| {
+                let was = state_of(&files, &relative, COMPARED);
+                (relative, was)
+            })
+            .collect();
+        made.tree = made.copy.clone();
+        Ok(made)
+    }
+
+    /// The folder with what the run wrote: the setup user's while it runs.
+    pub(super) fn written(&self) -> PathBuf {
+        if self.layer {
+            Layer::at(&self.copy).written()
+        } else {
+            self.copy.clone()
+        }
+    }
+
     /// Makes [`RepoCopy::plain`]: a git folder that knows the clone's objects and what it ignores, and no setting.
     fn make_plain_git(&self, path: &str) -> std::io::Result<()> {
         let git_dir = self.clone.join(".git");
@@ -386,14 +447,38 @@ impl RepoCopy {
     }
 
     fn deliver(&self, path: &str, name: &str, patches: &Path, changes: &mut Changes) -> std::io::Result<()> {
+        let written = Root::open(&self.written())?;
+        if !self.layer {
+            let found = self.look(path, name, patches, None, changes)?;
+            return self.move_in(name, &written, &found, changes);
+        }
+        if written.names(Path::new("")).is_empty() {
+            return Ok(());
+        }
+        let layer = Layer::at(&self.copy);
+        layer.show().map_err(Error::other)?;
+        let found = self.look(path, name, patches, Some(&written), changes);
+        // Its parts are moved from under it.
+        layer.hide().map_err(Error::other)?;
+        self.move_in(name, &written, &found?, changes)
+    }
+
+    /// Finds what the script made, and tells what of it no clone gets. `written`: all that it wrote, when the copy is a
+    /// layer.
+    fn look(
+        &self,
+        path: &str,
+        name: &str,
+        patches: &Path,
+        written: Option<&Root>,
+        changes: &mut Changes,
+    ) -> std::io::Result<Found> {
         let (copy, clone) = (Root::open(&self.copy)?, Root::open(&self.clone)?);
         // Before git runs there.
-        let tidied = copy.tidy();
+        let tidied = copy.tidy(written);
         if tidied.failed.contains(Path::new("")) {
             return Err(Error::other("its folder cannot be read"));
         }
-        // What is about the whole repository goes first: a long list is cut.
-        let mut left = Vec::new();
         // One listing that fails does not stop the others.
         let mut listed = |what: std::io::Result<Vec<PathBuf>>| {
             what.unwrap_or_else(|error| {
@@ -410,41 +495,6 @@ impl RepoCopy {
         let new = listed(self.list(path, &["ls-files", "-z", "-o", "--exclude-standard"]));
         let modules = listed(self.submodules(path, &copy, &clone));
         let large = listed(self.fetched_large_files(path, &copy, &clone));
-        for relative in ignored.iter().chain(&modules).chain(&new) {
-            let failed = |folder: &PathBuf| folder.starts_with(relative) || relative.starts_with(folder);
-            let why = if tidied.failed.iter().any(failed) {
-                "a folder in it cannot be read".to_string()
-            } else if self.removed(&clone, relative) {
-                REMOVED.to_string()
-            } else {
-                match clone.take(&copy, relative) {
-                    Ok(Moved::Done) => continue,
-                    Ok(Moved::Taken) if same(&copy, &clone, relative) => continue,
-                    Ok(Moved::Taken) => "the folder already has one".to_string(),
-                    Ok(Moved::Refused) => "it leads out of the folder".to_string(),
-                    Err(error) => error.to_string(),
-                }
-            };
-            left.push(format!("{name}/{}: not moved, {why}", relative.display()));
-        }
-        // Those in a folder that goes whole went with it, or stay out with it.
-        let whole: HashSet<&Path> = ignored.iter().chain(&modules).map(PathBuf::as_path).collect();
-        for relative in &tidied.empty {
-            if relative.ancestors().any(|above| whole.contains(above)) {
-                continue;
-            }
-            let why = if self.removed(&clone, relative) {
-                REMOVED.to_string()
-            } else {
-                match clone.make_folders(&copy, relative) {
-                    Ok(Moved::Done) => continue,
-                    Ok(Moved::Taken) => "the folder already has one".to_string(),
-                    Ok(Moved::Refused) => "it leads out of the folder".to_string(),
-                    Err(error) => error.to_string(),
-                }
-            };
-            left.push(format!("{name}/{}: not made, {why}", relative.display()));
-        }
         for relative in &modules {
             changes.left.push(format!(
                 "{name}/{}: a submodule, moved without its git folder",
@@ -470,7 +520,66 @@ impl RepoCopy {
                 "{name}: its edits to tracked files could not be kept ({error})"
             ));
         }
-        changes.left.append(&mut left);
+        Ok(Found {
+            tidied,
+            ignored,
+            modules,
+            new,
+        })
+    }
+
+    /// Moves what was `found` from `written` into the clone, and tells what stays out.
+    fn move_in(&self, name: &str, written: &Root, found: &Found, changes: &mut Changes) -> std::io::Result<()> {
+        let clone = Root::open(&self.clone)?;
+        let Found {
+            tidied,
+            ignored,
+            modules,
+            new,
+        } = found;
+        for relative in ignored.iter().chain(modules).chain(new) {
+            // Under a layer, what the script did not touch is the clone's own.
+            if written.stat(relative).is_none() {
+                continue;
+            }
+            let failed = |folder: &PathBuf| folder.starts_with(relative) || relative.starts_with(folder);
+            let why = if tidied.failed.iter().any(failed) {
+                "a folder in it cannot be read".to_string()
+            } else if self.removed(&clone, relative) {
+                REMOVED.to_string()
+            } else {
+                match clone.take(written, relative) {
+                    Ok(Moved::Done) => continue,
+                    Ok(Moved::Taken) if same(written, &clone, relative) => continue,
+                    Ok(Moved::Taken) => "the folder already has one".to_string(),
+                    Ok(Moved::Refused) => "it leads out of the folder".to_string(),
+                    Err(error) => error.to_string(),
+                }
+            };
+            changes
+                .left
+                .push(format!("{name}/{}: not moved, {why}", relative.display()));
+        }
+        // Those in a folder that goes whole went with it, or stay out with it.
+        let whole: HashSet<&Path> = ignored.iter().chain(modules).map(PathBuf::as_path).collect();
+        for relative in &tidied.empty {
+            if relative.ancestors().any(|above| whole.contains(above)) {
+                continue;
+            }
+            let why = if self.removed(&clone, relative) {
+                REMOVED.to_string()
+            } else {
+                match clone.make_folders(written, relative) {
+                    Ok(Moved::Done) => continue,
+                    Ok(Moved::Taken) => "the folder already has one".to_string(),
+                    Ok(Moved::Refused) => "it leads out of the folder".to_string(),
+                    Err(error) => error.to_string(),
+                }
+            };
+            changes
+                .left
+                .push(format!("{name}/{}: not made, {why}", relative.display()));
+        }
         Ok(())
     }
 
@@ -491,8 +600,8 @@ impl RepoCopy {
             .arg("--git-dir")
             .arg(&self.plain)
             .arg("--work-tree")
-            .arg(&self.copy)
-            .current_dir(&self.copy)
+            .arg(&self.tree)
+            .current_dir(&self.tree)
             .env("GIT_OBJECT_DIRECTORY", self.clone.join(".git/objects"))
             .env("GIT_INDEX_FILE", &self.index)
             .env("GIT_OPTIONAL_LOCKS", "0")
@@ -606,6 +715,14 @@ impl RepoCopy {
     }
 }
 
+/// What a run made that a clone may get.
+struct Found {
+    tidied: Tidied,
+    ignored: Vec<PathBuf>,
+    modules: Vec<PathBuf>,
+    new: Vec<PathBuf>,
+}
+
 /// Keeps `git` from every settings file but its repository's own.
 fn without_settings(git: &mut std::process::Command) {
     git.env("GIT_CONFIG_GLOBAL", "/dev/null")
@@ -708,6 +825,11 @@ fn same(copy: &Root, clone: &Root, relative: &Path) -> bool {
         && state_of(copy, relative, COMPARED).is_some_and(|state| state_of(clone, relative, COMPARED) == Some(state))
 }
 
+// Each test runs with whole copies and with layers. Only root mounts a layer: without `sudo` those run with copies too.
 #[cfg(test)]
 #[path = "setup_copy_tests.rs"]
-mod tests;
+mod copied;
+#[cfg(test)]
+#[allow(clippy::duplicate_mod)]
+#[path = "setup_copy_tests.rs"]
+mod layered;

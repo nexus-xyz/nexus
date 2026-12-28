@@ -9,6 +9,7 @@ import { connectPlan } from '@/models/plans'
 import { OWN_CLOUD } from '@shared/planLogins'
 import { navigate } from '@/models/navigation'
 import { keyCaps } from '@/models/keys'
+import { useBudget } from '@/models/budget'
 import { cn } from '@/lib/cn'
 import { agentName } from '@/lib/format'
 import { useTick } from '@/lib/useTick'
@@ -242,15 +243,17 @@ const isSpent = (account: Account | undefined, now: number) => !!account && !!le
 /** "ana@acme.com · Claude Max", and "Used up" when a pick there would stop at once. */
 const hintOf = (account: Account, now: number) => [account.name, account.about, account.why ?? (isSpent(account, now) && 'Used up')].filter(Boolean).join(' · ')
 
-/** Whose models these are. What is left of a plan is said by the ring beside the picker, so here only that nothing is. Without an account: the pins. */
+/** Whose models these are, and what is left to pay with. Without an account: the pins. */
 function Head({ account, spent, says }: { account: Account | undefined; spent: boolean; /** Why nothing can be picked, or what comes of a pick. */ says: string }): ReactNode {
+  const budget = useBudget(account?.key === NEXUS && !account.why)
+  const about = account?.key === NEXUS && budget ? `${budget.figure} ${budget.rest}` : account?.about
   return (
     <div className="flex shrink-0 flex-col gap-1 px-3.5 pt-2.5 pb-1.5 text-xs text-muted-foreground">
       <p className="flex h-5 min-w-0 items-center gap-2.5">
         <span className="flex size-4 shrink-0 items-center justify-center text-icon">{account ? <AgentMark of={account.agent ?? 'nexus'} /> : <Icon icon={Star} />}</span>
         <CutName className="text-sm font-medium text-foreground">{account?.name ?? 'Pinned'}</CutName>
         <span className="ml-auto shrink-0">
-          {account?.about ?? 'Press a number to pick one'}
+          {about ?? 'Press a number to pick one'}
           {spent && <span className="text-destructive"> · Used up</span>}
         </span>
       </p>

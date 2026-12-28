@@ -53,7 +53,6 @@ export function usePaid(session: string): Paying | undefined {
       via: payer?.via ? (payer.via === 'subscription' ? 'subscription' : 'gateway') : provider?.startsWith('subscription') ? 'subscription' : provider === 'nexus' ? 'gateway' : undefined,
       account: details?.account ?? '',
       email: payer?.account?.email,
-      costUsd: details?.costUsd,
       context: details?.contextTokens && details.contextWindow ? { used: details.contextTokens, of: details.contextWindow } : undefined,
       limited: limited ?? undefined,
     },

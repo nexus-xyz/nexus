@@ -107,6 +107,18 @@ export default defineRest<'connections'>({
     const saved = ruleOf(answer)
     if (!sameRule(saved, { ...base, availability, teams: [...teams].sort(), version: saved.version })) throw new Error("Nexus didn't confirm this change. Refresh to see who can use it now.")
   },
+  'connections.agentWrites': async (_, rest) => {
+    const [mine, org] = await Promise.all([
+      rest.get('/v1/policies/agent-writes').catch(() => null),
+      rest.get('/v1/policies/chat-writes').catch(() => null),
+    ])
+    const enabled = obj(mine).enabled
+    return typeof enabled === 'boolean' ? { enabled, waiting: obj(org).enabled === false } : null
+  },
+  'connections.setAgentWrites': async ({ enabled }, rest) => {
+    const answer = await rest.put('/v1/policies/agent-writes', { enabled })
+    if (obj(answer).enabled !== enabled) throw new Error("Nexus didn't confirm this change. Refresh to check your settings.")
+  },
   'connections.setChatWrites': async ({ base, enabled = base.enabled, writes }, rest) => {
     // The read brings the version that the save then goes over (shared/etag.ts).
     if (!samePolicy(chatPolicyOf(await rest.get('/v1/policies/chat-writes')), base)) throw new Error(WRITES_MOVED)

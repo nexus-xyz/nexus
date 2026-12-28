@@ -5,7 +5,6 @@ import { showHidden } from '@shared/links'
 import type { Brief, Intro } from '@shared/nexus-agent/settings'
 import { attentionOf, markOf } from '@shared/view-models/attention'
 import { Composer, OpensDown } from '@/features/composer'
-import { Gauge } from '@/features/gauge'
 import { age, timeOfDay } from '@/lib/format'
 import { useTick } from '@/lib/useTick'
 import { useAccess } from '@/models/access'
@@ -112,7 +111,6 @@ function Ask() {
       <OpensDown>
         <Composer draft={DRAFT} nexus blocked={paused} why={paused ? 'Nexus is paused. Resume it to send.' : undefined} placeholder="Message Nexus" onSend={begins}>
           <NexusModelChip />
-          <Gauge agent={null} />
         </Composer>
       </OpensDown>
       {paused ? (

@@ -10,6 +10,7 @@ import { notify } from '@/models/notices'
 import { call } from '@/services/platform'
 import { Badge, Button, EmptyState, IconButton, Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger, Select, Textarea } from '@/ui'
 import type { LibrarySkill, SkillDetail } from '@shared/rest/catalog'
+import { PublishSkill } from './PublishSkill'
 import { RequestForm, Requests } from './Requests'
 import { decode, edited, invalid } from './text'
 
@@ -179,21 +180,11 @@ function Link({ name }: { name: string }) {
 
 function Actions({ skill, version, back, edit, request }: { skill: SkillDetail; version: number; back(): void; edit(content: string): void; request(): void }) {
   const client = useQueryClient()
-  const { can, live } = useLive(skill.name)
+  const { can } = useLive(skill.name)
+  const [publishing, setPublishing] = useState(false)
   const content = useFile(skill.id, version).data?.content
   const file = skill.files.find((one) => one.version === version)
   const save = (text: string) => call('app.saveText', { name: 'SKILL.md', text }).then((saved) => saved && notify('Saved SKILL.md.', { tone: 'success' }))
-  const publish = () =>
-    confirm({
-      title: `Publish ${skill.name} to your profile?`,
-      body: 'Anyone with the link can view and add it. It also shows on your public profile.',
-      action: 'Publish',
-      run: async () => {
-        const { handle } = await call('catalog.publish', { ...skill, version })
-        if (!handle) notify('Published. Pick a handle on the web to get its link.')
-        await client.invalidateQueries({ queryKey: ['skills', 'published'] })
-      },
-    })
   const remove = () =>
     confirm({
       title: `Delete every version of ${skill.name}?`,
@@ -220,7 +211,7 @@ function Actions({ skill, version, back, edit, request }: { skill: SkillDetail; 
         </MenuTrigger>
         <MenuContent align="end" width={260} className="max-w-80">
           <MenuItem onSelect={request}>Add to the library…</MenuItem>
-          {can && !live && <MenuItem onSelect={() => void publish()}>Publish as setup…</MenuItem>}
+          {can && <MenuItem disabled={content === undefined} onSelect={() => setPublishing(true)}>Publish as setup…</MenuItem>}
           <MenuItem disabled={content === undefined} onSelect={() => void save(content!)}>
             Export…
           </MenuItem>
@@ -235,6 +226,7 @@ function Actions({ skill, version, back, edit, request }: { skill: SkillDetail; 
           </MenuItem>
         </MenuContent>
       </Menu>
+      {publishing && content !== undefined && <PublishSkill skill={skill} version={version} content={content} close={() => setPublishing(false)} />}
     </>
   )
 }

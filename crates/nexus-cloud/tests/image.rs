@@ -698,28 +698,37 @@ async fn a_check_of_the_clones_that_cannot_run_fails_and_still_deletes_its_machi
     let host = host_file(dir.path());
     let built = build(&fake, &host, "0.1.0-internal.1").await;
     assert!(built.status.success(), "{}", text(&built));
-    // Here no systemd starts the stand-in, so nothing is asked of GitHub.
-    let output = nexus_workbench::process::async_command("sh")
-        .arg(script_path().with_file_name("cloud-image-check.sh"))
-        .env("BOAT_API_KEY", "boat_fake")
-        .env("BOAT_API_BASE", fake.url())
-        .env("CHECK_IMAGE", "nexus-cloud")
-        .env("CHECK_CLONES", "1")
-        .env("CHECK_SECONDS", "1")
-        .env("CHECK_GRACE_S", "1")
-        .env("CLOUD_IMAGE_POLL_S", "0.2")
-        .output()
-        .await
-        .unwrap_or_else(|e| panic!("{e}"));
-    let said = text(&output);
-    assert!(!output.status.success(), "{said}");
-    assert!(
-        said.contains("the clones on a machine from nexus-cloud failed"),
-        "{said}"
-    );
+    for (clones, wanted) in [
+        ("1", "once the home folder changed"),
+        ("five", "at once: five"),
+        ("place", "at once: place"),
+        ("2", "CHECK_CLONES is 1, small, one, five, place, home or nothing"),
+    ] {
+        // Here no systemd starts the stand-in, so nothing is asked of GitHub.
+        let output = nexus_workbench::process::async_command("sh")
+            .arg(script_path().with_file_name("cloud-image-check.sh"))
+            .env("BOAT_API_KEY", "boat_fake")
+            .env("BOAT_API_BASE", fake.url())
+            .env("CHECK_IMAGE", "nexus-cloud")
+            .env("CHECK_CLONES", clones)
+            .env("CHECK_SECONDS", "1")
+            .env("CHECK_GRACE_S", "1")
+            .env("CLOUD_IMAGE_POLL_S", "0.2")
+            .output()
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
+        let said = text(&output);
+        assert!(!output.status.success(), "{said}");
+        assert!(said.contains(wanted), "{said}");
+        assert_eq!(
+            said.contains("the clones on a machine from nexus-cloud failed"),
+            clones != "2",
+            "{said}"
+        );
+        assert!(builders(&fake).iter().all(|id| fake.state(id).is_none()));
+    }
     assert!(home.join(".nexus-image-check/clones.py").is_file());
     assert!(!home.join(".nexus-image-check/sign-in").exists());
-    assert!(builders(&fake).iter().all(|id| fake.state(id).is_none()));
 }
 
 /// The log line of a clone, as the host writes it: what a check of the clones reads must stay what the host says.
@@ -737,7 +746,7 @@ import sys
 sys.argv = ["clones.py", ".", "1"]
 sys.stderr = sys.stdout
 import clones
-print(clones.LINE.findall("nexus-workbench: setup: clone 1 of 2: began at 0 ms, clone 900 ms"))
+print(clones.LINE.findall("[   12.345678] * nexus-host[812]: nexus-workbench: setup: clone 1 of 2: began at 0 ms, clone 900 ms"))
 print(clones.LINE.findall("nexus-workbench: setup: clone 2 of 2: began at 3 ms, token 40 ms, clone 700 ms, not done"))
 at = lambda began, took: {"began": began, "token": 0, "clone": took}
 print(clones.most_at_once([at(0, 10), at(1, 4), at(5, 4), at(2, 9)]))

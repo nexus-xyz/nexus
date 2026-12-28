@@ -1,3 +1,4 @@
+import { newIdempotencyKey } from '../../nexus-kit/idempotency-key'
 import { defineRest } from '../api'
 import { list, obj, str } from '../read'
 
@@ -20,7 +21,7 @@ export default defineRest<'profile'>({
     const body = Uint8Array.from(atob(data), (c) => c.charCodeAt(0))
     if (body.length > 1024 * 1024) throw new Error('Choose a smaller photo.')
     const response = await fetch(`${rest.base}${path}`, {
-      method: 'POST', headers: { ...rest.headers('POST', path), 'content-type': 'image/jpeg' },
+      method: 'POST', headers: { ...rest.headers('POST', path), 'content-type': 'image/jpeg', 'idempotency-key': newIdempotencyKey() },
       body, redirect: 'error', signal: AbortSignal.timeout(30_000),
     })
     if (!response.ok) throw new Error("Couldn't upload the photo. Try again later.")

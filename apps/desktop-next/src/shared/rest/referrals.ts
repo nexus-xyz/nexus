@@ -20,6 +20,7 @@ export interface Joined {
   erased: boolean
   missionsDone?: number
   missionsComplete: boolean
+  reward?: string
 }
 export interface Referrals {
   /** The last part of the link: the person's handle, or their code. */

@@ -274,3 +274,7 @@ Over a limit? `DRAWS=1 npx tsx dev/draws.ts` lists what drew. Raise a limit only
 - **Ask Nexus closes at once** and its answer goes on. GPUI's Mac bar stops the answer.
 - **With the app in front, news shows as a line in it**, not as a system notification.
 - **First run is a card and up to three steps** (`features/onboarding`), on one drawn place that the camera moves through (`features/stage`). It is drawn in a worker, and only while something moves. What was skipped waits in the sidebar; the person menu runs it again.
+
+### Project folders in the session list
+
+On desktop, `models/sessions/join.ts` groups folders with a visible cloud project by an explicit link or an unambiguous GitHub remote. The sidebar and settings use that view. Session operations keep the original project and server. Removing a project leaves the folder and its sessions intact.

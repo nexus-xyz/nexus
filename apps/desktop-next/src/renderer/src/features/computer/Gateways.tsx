@@ -1,6 +1,5 @@
 import { Loaded, Row, Section, Status } from '@/features/settings'
 import { useSignedIn } from '@/models/account'
-import { navigate } from '@/models/navigation'
 import { useDesktopData } from './data'
 import { SettingsFile } from './SettingsFile'
 
@@ -31,9 +30,6 @@ export function Gateways() {
           </>
         )}
       </Loaded>
-      <Section anchor="routing">
-        <Row label="Billing for each agent" open={() => navigate('settings', { section: 'agents' })} />
-      </Section>
     </>
   )
 }
