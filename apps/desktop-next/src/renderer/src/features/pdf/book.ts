@@ -9,6 +9,7 @@ import { countWords, findOn, type Matches, MOST, noMatches, query, stepped, with
 import { glyphAtOffset, type PageText, pageText } from './read/glyphs'
 import { jumped, NO_TRAIL, type Trail, travelled } from './read/history'
 import { type Labels, printedLabels } from './read/labels'
+import { inferLabels } from './read/labelsInfer'
 import { type Entry, type Item, readOutline, type Spot } from './read/outline'
 import { fold, glyphsIn, indexPage, type PageIndex } from './read/pageIndex'
 import { marksIn, type OtherMark } from './read/marks'
@@ -208,7 +209,10 @@ export class Book {
     this.set({ pages: pdf.numPages })
     this.tellOpen()
     // None of these may hold up reading, or stop it.
-    void pdf.getPageLabels().then((labels) => this.set({ labels: printedLabels(labels, pdf.numPages) }), () => {})
+    void pdf
+      .getPageLabels()
+      .then((labels) => printedLabels(labels, pdf.numPages) ?? inferLabels(pdf.numPages, (page) => this.letters(page)))
+      .then((labels) => this.set({ labels }), () => {})
     void pdf.getMetadata().then(({ info }) => this.set({ info: { title: oneLine((info as Record<string, unknown>).Title), author: oneLine((info as Record<string, unknown>).Author) } }), () => {})
     void pdf
       .getOutline()
@@ -454,6 +458,13 @@ export class Book {
     }
     return asked
   }
+  /** Read a sample without evicting pages in view or changing the read count. */
+  private async letters(number: number): Promise<PageText> {
+    if (!this.pdf || this.gone) throw new Error('The PDF is not open.')
+    const page = await this.pdf.getPage(number)
+    return pageText(await page.getTextContent({ includeMarkedContent: true, disableNormalization: true }), page.getViewport({ scale: 1 }), measure)
+  }
+
   private async readPage(number: number): Promise<PageText> {
     if (!this.pdf) throw new Error('The PDF is not open.')
     const page = await this.pdf.getPage(number)

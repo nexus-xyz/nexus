@@ -7,6 +7,7 @@ import type { PDFDocumentProxy } from 'pdfjs-dist'
 import { type Info, oneLine } from '../../src/renderer/src/features/pdf/read/citation'
 import { type Glyph, type PageText, pageText } from '../../src/renderer/src/features/pdf/read/glyphs'
 import { type Labels, printedLabels } from '../../src/renderer/src/features/pdf/read/labels'
+import { inferLabels } from '../../src/renderer/src/features/pdf/read/labelsInfer'
 import { type Entry, type Item, readOutline, type Spot } from '../../src/renderer/src/features/pdf/read/outline'
 import { fold, indexPage, type PageIndex } from '../../src/renderer/src/features/pdf/read/pageIndex'
 import { type Page } from '../../src/renderer/src/features/pdf/read/text'
@@ -174,6 +175,7 @@ export class Ctx {
       throw new Error(`It is not a PDF the reader opens: ${error instanceof Error ? error.message : String(error)}`, { cause: error })
     }
     const labels = printedLabels(await pdf.getPageLabels().catch(() => null), pdf.numPages)
+      ?? (await inferLabels(pdf.numPages, (page) => readText(pdf, page)))
     const meta = (await pdf.getMetadata().catch(() => ({ info: {} }))).info as Record<string, unknown>
     const items = (await pdf.getOutline().catch(() => null)) as Item[] | null
     const outline = await readOutline(items, (dest) => goesTo(pdf, dest)).catch(() => [])
