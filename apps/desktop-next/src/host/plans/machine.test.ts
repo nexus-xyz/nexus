@@ -138,7 +138,7 @@ it('ChatGPT gives no login away: the machine asks for a code', async () => {
 function sealing(auth: { gateway: Gateway }, answer: () => unknown) {
   const got: { path: string; body: unknown }[] = []
   const get = auth.gateway.get.bind(auth.gateway)
-  auth.gateway.get = (async (path: string) => (path === '/v1/plan-logins' ? { makers: [{ maker: 'claude', offer: 'on' }], logins: [] } : path.endsWith('/plan-login/machine') ? answer() : path.endsWith('/plan-login') ? { loginId: 'device', canChange: false } : get(path))) as never
+  auth.gateway.get = (async (path: string) => (path.startsWith('/v1/plan-logins') ? { makers: [{ maker: 'claude', offer: 'on' }], logins: [] } : path.endsWith('/plan-login/machine') ? answer() : path.endsWith('/plan-login') ? { loginId: 'device', canChange: false } : get(path))) as never
   auth.gateway.forSecret = () => ({ post: async (path: string, body: unknown) => void got.push({ path, body }) }) as never
   return got
 }
