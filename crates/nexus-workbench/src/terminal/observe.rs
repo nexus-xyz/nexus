@@ -1,7 +1,8 @@
 //! Records provider-owned commands without executing, approving, or replaying them.
 use super::*;
+use crate::event::{NoticeAudience, WbEvent};
 use crate::harness::harness;
-use crate::{Live, Workbench, event::WbEvent};
+use crate::{Live, Workbench};
 
 impl Terminals {
     pub(super) fn note_routing_failure(&self, thread: &str, command: &str, error: &str) {
@@ -62,6 +63,7 @@ impl Workbench {
         let own_shell = match harness.app_tools() {
             crate::harness::AppTools::NotOffered => true,
             crate::harness::AppTools::AcpHttp(profile) => !injected || !profile.shell_disabled_at_launch,
+            crate::harness::AppTools::SessionHttp => !injected,
             _ => false,
         };
         let code = if own_shell {
@@ -148,6 +150,8 @@ impl Workbench {
             thread,
             WbEvent::Notice {
                 kind: None,
+                // An agent with its own shell does this all day, and a person can do nothing about it.
+                audience: Some(NoticeAudience::Developer),
                 text: format!(
                     "{}{code}): {reason} The provider requested command {call} outside the workbench; Nexus did not rerun it.",
                     super::BYPASS_NOTICE

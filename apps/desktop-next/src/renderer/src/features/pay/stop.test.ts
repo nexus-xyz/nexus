@@ -1,0 +1,41 @@
+import { expect, test } from 'vitest'
+import { stopOf } from './stop'
+
+test('reads the refusals that money explains', () => {
+  expect(stopOf("The organization's budget is used up. Calls resume Jan 1.", 'Acme')).toMatchObject({ what: "Acme's budget is used up.", why: 'Calls resume Jan 1.' })
+  expect(stopOf("Your monthly limit doesn't cover this call.", 'Acme')?.what).toBe("Your monthly limit in Acme doesn't cover this call.")
+  expect(stopOf("Your Nexus credits don't cover this call.", '')?.what).toBe("Your organization's Nexus credits don't cover this call.")
+  expect(stopOf('No Anthropic key for this organization yet.', 'Acme')?.ask).toContain('nexus keys add anthropic')
+  expect(stopOf("The model didn't answer. Try again in a moment.", 'Acme')).toBeUndefined()
+})
+
+/** Gateway's words as they are. */
+test('reads what an agent passes on as it is', () => {
+  const seen = 'API Error: 402 person limit: this call may cost up to $3.104000, and $1.250000 of your $5.00 monthly limit is left (set for you); it resets on 2027-01-01 (UTC)'
+  expect(stopOf(seen, 'Acme')).toMatchObject({
+    what: 'This model may need up to $3.11 for one message. You have $1.25 of your $5 monthly limit left.',
+    why: 'It resets Jan 1.',
+    smaller: true,
+    fix: { label: 'Raise limit', section: 'usage-limits' },
+  })
+  const what = (text: string) => stopOf(text, 'Acme')?.what
+  expect(what("this call may cost up to $1.500000, and $1.00 of this month's budget is left; it resets on 2026-11-01 (UTC)")).toBe("This model may need up to $1.50 for one message. Acme has $1 of this month's budget left.")
+  expect(what('team limit: this call may cost up to $0.600000, and $0.30 is left for you; it resets on 2026-10-19 (UTC)')).toBe("This model may need up to $0.60 for one message. Your team's limit has $0.30 left.")
+  expect(what("person limit: this call may cost up to $1.500000, and $0.00 of your $2.00 monthly limit is left (the organization's default per person); it resets on 2026-11-01 (UTC)")).toBe('Your $2 monthly limit is used up.')
+  expect(what('product budget: this call may cost up to $0.600000, and $0.30 is left of the weekly budget of nexus chat; it resets on 2026-10-19 (UTC)')).toBe('This model may need up to $0.60 for one message. The weekly budget for nexus chat has $0.30 left.')
+  expect(what("this call may cost up to $0.600000 with Nexus's rate, and $0.100000 of the Nexus credits is left: buy more in Billing (`nexus billing`), add your own key for this provider (`nexus keys add <provider> <key>`), or ask for fewer tokens")).toBe('This model may need up to $0.60 for one message. Acme has $0.10 of Nexus credits left.')
+  expect(what("this call may cost up to $0.35 with Nexus's rate, and $0.20 of this month's usage limit of $50.00 is left: an owner or an admin raises the limit")).toBe('This model may need up to $0.35 for one message. Acme has $0.20 of its $50 usage limit left.')
+  expect(what('this call may cost up to $0.120000, and $0.010000 of the Nexus credit is left: add your own key')).toBe('This model may need up to $0.12 for one message. Acme has $0.01 of Nexus credit left.')
+  expect(what('the free start pays for cheaper models only: pick a cheaper model, or add your own key')).toBe("The free start doesn't cover this model.")
+  expect(what('you hold no seat in this organization, so its plan’s allowance does not pay for your calls')).toBe("You have no seat in Acme, so its plan doesn't pay for your messages.")
+  expect(what('the Nexus credits are used up and this organization does not pay after the fact: buy credits')).toBe("Acme's Nexus credits are used up.")
+  expect(what('a payment on the card was disputed, so calls the card pays stopped')).toBe("A payment for Acme didn't go through.")
+  expect(what('a charge for usage failed, and $3.00 of usage is unpaid, so calls the card pays stopped')).toBe("A payment for Acme didn't go through.")
+  expect(what('a charge of $3.00 for usage is still going through, and until it is paid')).toBe('A payment for Acme is still going through.')
+  expect(what('this organization has an unpaid Nexus invoice for 2026-11; an owner can pay it in billing')).toBe('A payment for Acme is past due.')
+  // As Codex and an older Claude Code pass it on.
+  expect(what('unexpected status 402 Payment Required: the Nexus credits are used up, url: https://api.nexus.inc/v1/responses')).toBe("Acme's Nexus credits are used up.")
+  expect(what('API Error: 402 {"type":"error","error":{"type":"billing_error","message":"the Nexus credits are used up"}}')).toBe("Acme's Nexus credits are used up.")
+  expect(what('API Error: 402 something new')).toBeUndefined()
+  expect(what('API Error: 500 person limit: this call may cost up to $1.00')).toBeUndefined()
+})

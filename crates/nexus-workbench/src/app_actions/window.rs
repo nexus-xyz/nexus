@@ -26,6 +26,10 @@ pub const WAIT: Duration = Duration::from_secs(10);
 /// member, or, on this computer, cloning each repository.
 pub const CREATE_WAIT: Duration = Duration::from_secs(180);
 
+/// How long a window has to answer [`WindowCommand::LinkFolder`]: a link to a project the window does not list waits
+/// for one more read of the Gateway's projects, which may take up to 15 s.
+pub const LINK_WAIT: Duration = Duration::from_secs(20);
+
 /// The longest a project's name may be, as the Gateway takes it.
 const NAME_MAX: usize = 120;
 
@@ -93,6 +97,7 @@ impl WindowCommand {
     pub fn wait(&self) -> Duration {
         match self {
             WindowCommand::CreateProject { .. } => CREATE_WAIT,
+            WindowCommand::LinkFolder { .. } => LINK_WAIT,
             _ => WAIT,
         }
     }

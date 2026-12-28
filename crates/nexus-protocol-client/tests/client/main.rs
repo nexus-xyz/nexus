@@ -3,6 +3,7 @@
 #![cfg(not(target_family = "wasm"))]
 
 mod server;
+mod terminals;
 mod trouble;
 
 use std::sync::{Arc, Mutex};
@@ -65,7 +66,7 @@ async fn a_gap_or_a_lag_starts_the_session_again_without_the_app() {
     started(&mut session).await;
     side.events(1, [1, 3]);
     assert_eq!(seqs(&mut session).await, [1], "nothing after the gap");
-    assert_eq!(side.call("unwatch").await.1, json!({"sub": 1}));
+    assert_eq!(side.unwatched().await, json!({"sub": 1}));
     assert_eq!(side.watched(2).await, 1);
     started(&mut session).await;
     side.events(2, [2, 3]);
@@ -252,6 +253,33 @@ async fn a_refusal_counts_when_the_server_never_closes() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_call_refused_for_its_token_goes_again_with_a_new_one() {
+    let tokens = Counted::default();
+    let (client, mut server) = start(tokens.clone());
+    let refusal =
+        |id| json!({"id": id, "error": {"type": "authentication_error", "code": "invalid_token", "message": "No."}});
+    let begin = Instant::now();
+    // The server refuses each call at once, and closes the connection seconds later. No key: the app could not repeat it.
+    let mut side = server.up().await;
+    let answer = client.request("stopSession", args(json!({"session": "cs_a"})));
+    let (id, _) = side.call("stopSession").await;
+    side.send(refusal(id));
+    let mut side = server.up().await;
+    let (id, _) = side.call("stopSession").await;
+    side.send(json!({"id": id, "ok": {}}));
+    assert!(answer.await.is_ok());
+
+    let mut session = client.watch_session("cs_a", Seq(4));
+    let (id, _) = side.call("watchSession").await;
+    assert!(begin.elapsed().is_zero(), "the app waits for nothing");
+    side.send(refusal(id));
+    let mut side = server.up().await;
+    assert_eq!(side.watched(1).await, 4);
+    assert_eq!(started(&mut session).await, 4, "the app hears of no refusal");
+    assert_eq!(*tokens.0.lock().expect("the list"), [false, true, true]);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_hello_without_the_reconnect_limits_gets_the_specs_waits() {
     let (client, mut server) = start("t".to_owned());
     let old = json!({"frameBytes": 1000, "pingIntervalMs": 20_000, "quietTimeoutMs": 45_000});
@@ -330,6 +358,26 @@ async fn a_refused_watch_is_tried_again_only_when_that_can_help() {
     assert_eq!(session.next().await, None, "the stream ends with it");
 }
 
+/// An engine that has no sign-in yet does not say when it has one.
+#[tokio::test(start_paused = true)]
+async fn a_watch_refused_for_a_missing_sign_in_comes_back_by_itself() {
+    let (client, mut server) = start("t".to_owned());
+    let mut session = client.watch_session("cs_a", Seq(0));
+    let mut side = server.up().await;
+    let begin = Instant::now();
+    let mut asked = Vec::new();
+    let out = json!({"type": "authentication_error", "code": "engine_signed_out", "message": "No sign-in."});
+    for _ in 0..7 {
+        let (id, _) = side.call("watchSession").await;
+        asked.push(begin.elapsed().as_secs());
+        side.send(json!({"id": id, "error": out}));
+    }
+    let waits: Vec<u64> = asked.windows(2).map(|two| two[1] - two[0]).collect();
+    assert_eq!(waits, [1, 1, 2, 4, 4, 4]);
+    side.watched(5).await;
+    assert_eq!(started(&mut session).await, 0, "the app hears of no refusal");
+}
+
 #[tokio::test(start_paused = true)]
 async fn dropping_a_watch_unwatches_and_dropping_the_client_closes() {
     let (client, mut server) = start("t".to_owned());
@@ -338,12 +386,12 @@ async fn dropping_a_watch_unwatches_and_dropping_the_client_closes() {
     side.watched(5).await;
     started(&mut session).await;
     drop(session);
-    assert_eq!(side.call("unwatch").await.1, json!({"sub": 5}));
+    assert_eq!(side.unwatched().await, json!({"sub": 5}));
 
     // Dropped before the server's answer: the number to end comes with it.
     drop(client.watch_session("cs_b", Seq(0)));
     side.watched(6).await;
-    assert_eq!(side.call("unwatch").await.1, json!({"sub": 6}));
+    assert_eq!(side.unwatched().await, json!({"sub": 6}));
 
     drop(client);
     assert_eq!(side.0.receive().await, None);

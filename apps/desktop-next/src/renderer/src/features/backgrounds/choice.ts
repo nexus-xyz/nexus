@@ -1,0 +1,38 @@
+import { deviceStore } from '@/models/scope'
+import { readJson, writeJson } from '@/services/persist'
+
+// Which art lies behind New session, how strong it is and whether it moves. This device keeps it.
+
+/** In the order that Daily goes through them. */
+export const ARTS = ['eclipse', 'lattice', 'orbits', 'convergence', 'moire', 'horizon'] as const
+export type Art = (typeof ARTS)[number]
+export type Pick = 'none' | 'daily' | Art
+export type Strength = 'faint' | 'normal' | 'bold'
+export interface Choice {
+  pick: Pick
+  strength: Strength
+  motion: boolean
+}
+
+const PICKS: readonly unknown[] = ['none', 'daily', ...ARTS]
+/** What cannot be read is the usual. */
+export function choiceOf(saved: Partial<Record<keyof Choice, unknown>>): Choice {
+  return {
+    pick: PICKS.includes(saved.pick) ? (saved.pick as Pick) : 'none',
+    strength: saved.strength === 'faint' || saved.strength === 'bold' ? saved.strength : 'normal',
+    motion: saved.motion !== false,
+  }
+}
+
+const KEY = 'background'
+export const useChoice = deviceStore(() => choiceOf(readJson<object>(KEY, {}, (v): v is object => typeof v === 'object' && v !== null)))
+export function choose(change: Partial<Choice>) {
+  useChoice.setState(change)
+  writeJson(KEY, useChoice.getState())
+}
+
+/** The art of the choice on a day: Daily has another each day, and each one once in six days. */
+export function artOf(pick: Pick, now = Date.now()): Art | undefined {
+  if (pick === 'none') return undefined
+  return pick === 'daily' ? ARTS[Math.floor(now / 86_400_000) % ARTS.length] : pick
+}

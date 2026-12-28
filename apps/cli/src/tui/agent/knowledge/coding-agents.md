@@ -66,6 +66,12 @@ codex mcp add nexus -- nexus mcp
 
 ## Agents in Nexus for desktop
 
+With multiplayer sessions enabled, GPUI's Team and Following open a native read-only session viewer.
+It shows recent sessions, text, thinking, tools, notices, errors, and active watchers.
+Following changes here and reconnects catch up automatically. Earlier pages load up to 1,000 events in memory.
+Teammate content requires trusted devices, session sync, and shared team-key support. Missing keys show a locked state.
+Rich attachments and full source-app transcript rendering remain separate parity work.
+
 The desktop app runs Claude Code, Codex and you in Code sessions, side by side. See `desktop`.
 
 For a dirty session worktree, choose **Force delete**, then **Confirm delete**. This removes the worktree and its submodules and keeps the session branch.

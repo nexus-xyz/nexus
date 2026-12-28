@@ -6,8 +6,10 @@
 //! The row leaves its place first (`row_exit.rs`), and the call goes once it has folded. A row whose call fails comes
 //! back.
 //!
-//! A cloud session archives by deleting its machine, so it has no Undo; it goes through `end_cloud`, which
-//! asks first when the machine holds commits on no remote.
+//! A cloud session archives by deleting its machine, and its conversation goes with it, so it has no Undo. The archive
+//! asks first (`archive_ask.rs`), then goes through `end_cloud`, which asks again when the machine holds commits on no
+//! remote. A cloud child whose machine is gone has nothing left to
+//! archive: its row is forgotten, as Delete does, with no Undo.
 
 use futures::channel::oneshot;
 use futures::future::join_all;
@@ -19,11 +21,12 @@ use nexus_workbench::app_actions::Notice as AppActionNotice;
 use nexus_workbench::crew_chips::{Crews, Session};
 use serde_json::{Value, json};
 
-use super::Workspace;
+use super::archive_ask::{ArchiveAsk, Archiving};
 use super::notice_host::NoticeDo;
 use super::overlay::OverlaySlot;
 use super::row_exit::{self, Leave};
 use super::runs::Runs;
+use super::{View, Workspace};
 use crate::cloud::words::End;
 
 type Answer = oneshot::Receiver<Result<Value, String>>;
@@ -37,11 +40,14 @@ struct Leaving {
     title: String,
     runs: Runs,
     args: UpdateArgs,
+    /// A cloud child whose machine is gone: `wb_thread_delete` forgets it instead.
+    forget: bool,
 }
 
 /// What "Archive with subsessions" does, as its accessible description.
 pub(super) const ARCHIVE_TREE_TIP: &str = "Stop what still runs, then archive this session and every subsession under \
-     it. Undo brings back the ones on this computer and on servers. Cloud sessions are deleted with their machines.";
+     it. Undo brings back the ones on this computer and on servers. Cloud sessions lose their machine and their \
+     conversation, and Nexus asks first.";
 
 impl Workspace {
     /// The sessions below `id` that are not archived, as this window knows them.
@@ -86,19 +92,26 @@ impl Workspace {
     /// together, with one Undo.
     pub(super) fn archive_with_subsessions(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         self.overlay.close_session_menu();
-        let below = self.open_subsessions(&id);
-        if (self.session_busy(&id) || below.iter().any(|below| self.session_busy(below)))
-            && let Some(runs) = self.runs(&id)
-        {
-            runs.stop(id.clone());
-        }
-        let mut ids = vec![id];
-        ids.extend(below);
-        self.archive_sessions(ids, window, cx);
+        let mut ids = self.open_subsessions(&id);
+        ids.insert(0, id);
+        ArchiveAsk::start(self, Archiving { ids, tree: true }, window, cx);
     }
 
-    /// Archive sessions `ids`: a cloud one with its machine, the others with Undo.
+    /// Archive sessions `ids`: a cloud one with its machine, once the person said yes, the others with Undo.
     pub(super) fn archive_sessions(&mut self, ids: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+        ArchiveAsk::start(self, Archiving { ids, tree: false }, window, cx);
+    }
+
+    /// `archiving` goes: nothing in it needed a question, or the person said yes to it.
+    pub(super) fn archive_now(&mut self, archiving: Archiving, window: &mut Window, cx: &mut Context<Self>) {
+        let Archiving { ids, tree } = archiving;
+        if tree
+            && ids.iter().any(|id| self.session_busy(id))
+            && let Some(first) = ids.first()
+            && let Some(runs) = self.runs(first)
+        {
+            runs.stop(first.clone());
+        }
         let mut here = Vec::new();
         for id in ids {
             match self.cloud_machine_for(&id) {
@@ -112,19 +125,32 @@ impl Workspace {
     /// Archive the sessions among `ids` not archived yet, then offer Undo for the ones that were (`archiveSessions`).
     /// The first failure shows over the composer; the others still archive.
     pub(super) fn archive_with_undo(&mut self, ids: Vec<String>, cx: &mut Context<Self>) {
-        let leaving = self.leaving(ids, |session| !session.archived, |id| archived(id, true), cx);
+        let mut leaving = self.leaving(ids, |session| !session.archived, |id| archived(id, true), cx);
+        for row in &mut leaving {
+            row.forget = self.lost_cloud_child(&row.id);
+        }
+        let forgotten: Vec<String> = leaving
+            .iter()
+            .filter(|row| row.forget)
+            .map(|row| row.id.clone())
+            .collect();
         self.leave_then_update(
             Leave::Archive,
             leaving,
             cx,
-            Box::new(|this, done, titles, failed, cx| {
-                if !done.is_empty() {
+            Box::new(move |this, done, titles, failed, cx| {
+                let (gone, kept): (Vec<_>, Vec<_>) =
+                    done.into_iter().zip(titles).partition(|(id, _)| forgotten.contains(id));
+                if !kept.is_empty() {
+                    let (kept, titles): (Vec<_>, Vec<_>) = kept.into_iter().unzip();
                     this.show_notice(
                         archived_text(&titles),
-                        Some(("Undo", NoticeDo::Restore(done))),
+                        Some(("Undo", NoticeDo::Restore(kept))),
                         notice::UNDO,
                         cx,
                     );
+                } else if let Some(text) = forgotten_text(&gone) {
+                    this.show_notice(text, None, row_exit::DELETED_STAY, cx);
                 }
                 this.note_failure(failed, cx);
             }),
@@ -153,7 +179,8 @@ impl Workspace {
             self.show_notice(undo_failed_text(GONE), None, notice::NOTICE, cx);
             return;
         };
-        let answer = runs.call("wb_app_action_undo", json!({ "token": token }));
+        let answer = runs.call("wb_app_action_undo", json!({ "threadId": thread_id, "token": token }));
+        let thread_id = thread_id.to_string();
         cx.spawn(async move |this, cx| {
             let failed = match answer.await {
                 Ok(Ok(_)) => None,
@@ -163,6 +190,12 @@ impl Workspace {
             let _ = this.update(cx, |this, cx| {
                 if let Some(error) = failed {
                     this.show_notice(undo_failed_text(&error), None, notice::NOTICE, cx);
+                } else if let View::Code(view) = &mut this.view
+                    && view.id == thread_id
+                {
+                    // The transcript keeps no row for the person's undo: the open session's row reads "Undone" from
+                    // this (`app_action_row.rs`).
+                    view.undone_app_actions.insert(token);
                 }
                 this.refresh_code(cx);
                 cx.notify();
@@ -219,7 +252,9 @@ impl Workspace {
         );
     }
 
-    /// The sessions among `ids` that `wanted` keeps, each with its call's `args`. A read-only one is refused.
+    /// The sessions among `ids` that `wanted` keeps, each with its call's `args`, sent where its menu sends a change
+    /// (`change_session`). A cloud session's row before its machine is read counts as its session; one no machine
+    /// routes yet stays, with the note its menu gives. A read-only one is refused.
     fn leaving(
         &mut self,
         ids: Vec<String>,
@@ -229,16 +264,30 @@ impl Workspace {
     ) -> Vec<Leaving> {
         let mut leaving = Vec::new();
         for id in ids {
-            let Some(session) = self.session_by_id(&id).filter(|session| wanted(session)) else {
+            let Some(title) = self
+                .row_session(&id)
+                .filter(|session| wanted(session))
+                .map(|session| session.title.clone())
+            else {
                 continue;
             };
-            let title = session.title.clone();
-            let Some(runs) = self.runs(&id) else {
-                self.refuse_read_only(cx);
+            let Some((runs, route)) = self.routed(&id) else {
+                if self.cloud_machine_of_session(&id).is_some() {
+                    self.composer
+                        .pass_note(super::cloud_view::STILL_OPENING.to_string(), cx);
+                } else {
+                    self.refuse_read_only(cx);
+                }
                 continue;
             };
-            let args = args(&id);
-            leaving.push(Leaving { id, title, runs, args });
+            let args = args(route.thread());
+            leaving.push(Leaving {
+                id,
+                title,
+                runs,
+                args,
+                forget: false,
+            });
         }
         cx.notify();
         leaving
@@ -265,7 +314,11 @@ impl Workspace {
                 let asked = leaving
                     .into_iter()
                     .map(|row| {
-                        let answer = row.runs.update_session_answer(row.args);
+                        let answer = if row.forget {
+                            row.runs.delete_session_answer(&row.id, false)
+                        } else {
+                            row.runs.update_session_answer(row.args)
+                        };
                         ((row.id, row.title), answer)
                     })
                     .collect();
@@ -335,6 +388,16 @@ impl Workspace {
 
 /// Why an agent's change can't be undone from this window: its session is not one it reaches.
 const GONE: &str = "The session that made the change is gone.";
+
+/// What the notice says once Archive forgot the cloud children `gone` (id, title) whose machines were gone. None: it
+/// forgot none.
+fn forgotten_text(gone: &[(String, String)]) -> Option<String> {
+    match gone {
+        [] => None,
+        [(_, title)] => Some(row_exit::deleted_text(title)),
+        _ => Some(format!("Deleted {} sessions.", gone.len())),
+    }
+}
 
 /// What the notice says when Undo could not put an agent's change back.
 fn undo_failed_text(error: &str) -> String {

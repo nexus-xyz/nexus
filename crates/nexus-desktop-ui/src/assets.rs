@@ -111,125 +111,70 @@ const COLORED_MARKS: &[(&str, MarkFile, MarkFile, bool)] = &[
     ),
 ];
 
-/// Services' marks: the conversation's MCP calls and Settings › Connectors' rows. The first 16 are the exact paths and
-/// colours of Nexus UI's `session-timeline/mcp-marks.tsx` (simple-icons 16.35, CC0). Slack uses the same existing
-/// landing path. Marks remain their owners' trademarks.
-const CONNECTORS: &[(&str, &str, &[u8], Option<u32>)] = &[
-    ("Linear", "linear", held!("connectors/linear.svg"), Some(0x5E6AD2)),
-    ("Slack", "slack", held!("connectors/slack.svg"), Some(0xE3066A)),
-    ("GitHub", "github", held!("connectors/github.svg"), None),
-    ("Notion", "notion", held!("connectors/notion.svg"), None),
-    (
-        "Google Drive",
-        "googleDrive",
-        held!("connectors/googleDrive.svg"),
-        Some(0x4285F4),
-    ),
-    ("Gmail", "gmail", held!("connectors/gmail.svg"), Some(0xEA4335)),
-    (
-        "Google Calendar",
-        "googleCalendar",
-        held!("connectors/googleCalendar.svg"),
-        Some(0x4285F4),
-    ),
-    ("Vercel", "vercel", held!("connectors/vercel.svg"), None),
-    ("Figma", "figma", held!("connectors/figma.svg"), Some(0xF24E1E)),
-    ("Sentry", "sentry", held!("connectors/sentry.svg"), None),
-    ("Stripe", "stripe", held!("connectors/stripe.svg"), Some(0x635BFF)),
-    (
-        "Atlassian",
-        "atlassian",
-        held!("connectors/atlassian.svg"),
-        Some(0x0052CC),
-    ),
-    ("Jira", "jira", held!("connectors/jira.svg"), Some(0x0052CC)),
-    ("Confluence", "confluence", held!("connectors/confluence.svg"), None),
-    ("PostHog", "posthog", held!("connectors/posthog.svg"), None),
-    (
-        "Chrome DevTools",
-        "chrome",
-        held!("connectors/chrome.svg"),
-        Some(0x4285F4),
-    ),
-    // Settings › Connectors' other Gateway connectors: simple-icons 16.35 (CC0), padded to the same 28px box as the
-    // marks above. Salesforce, Microsoft Teams and Outlook have no simple-icons mark and keep a letter tile. Intercom
-    // and Zendesk draw in the text colour: their hex is lost on a light or a dark page. Airtable draws in the text
-    // colour too: its trademark guidelines say the logo is never modified, and the NOTICE calls the drawing unaltered.
-    ("Airtable", "airtable", held!("connectors/airtable.svg"), None),
-    ("Asana", "asana", held!("connectors/asana.svg"), Some(0xF06A6A)),
-    (
-        "Bitbucket",
-        "bitbucket",
-        held!("connectors/bitbucket.svg"),
-        Some(0x0052CC),
-    ),
-    (
-        "Cloudflare",
-        "cloudflare",
-        held!("connectors/cloudflare.svg"),
-        Some(0xF38020),
-    ),
-    ("Datadog", "datadog", held!("connectors/datadog.svg"), Some(0x632CA6)),
-    ("Dropbox", "dropbox", held!("connectors/dropbox.svg"), Some(0x0061FF)),
-    ("GitLab", "gitlab", held!("connectors/gitlab.svg"), Some(0xFC6D26)),
-    (
-        "Google Sheets",
-        "googleSheets",
-        held!("connectors/googleSheets.svg"),
-        Some(0x34A853),
-    ),
-    ("HubSpot", "hubspot", held!("connectors/hubspot.svg"), Some(0xFF7A59)),
-    ("Intercom", "intercom", held!("connectors/intercom.svg"), None),
-    ("Okta", "okta", held!("connectors/okta.svg"), Some(0x007DC1)),
-    (
-        "PagerDuty",
-        "pagerduty",
-        held!("connectors/pagerduty.svg"),
-        Some(0x06AC38),
-    ),
-    ("Postgres", "postgres", held!("connectors/postgres.svg"), Some(0x4169E1)),
-    (
-        "QuickBooks",
-        "quickbooks",
-        held!("connectors/quickbooks.svg"),
-        Some(0x2CA01C),
-    ),
-    ("Shopify", "shopify", held!("connectors/shopify.svg"), Some(0x7AB55C)),
-    (
-        "Snowflake",
-        "snowflake",
-        held!("connectors/snowflake.svg"),
-        Some(0x29B5E8),
-    ),
-    ("Zendesk", "zendesk", held!("connectors/zendesk.svg"), None),
-    ("Zoom", "zoom", held!("connectors/zoom.svg"), Some(0x0B5CFF)),
+// MCP servers are configured locally and can appear before any Gateway request.
+const MCP_MARKS: &[(&str, &[u8], Option<u32>)] = &[
+    ("linear", held!("connectors/linear.svg"), Some(0x5E6AD2)),
+    ("slack", held!("connectors/slack.svg"), Some(0xE3066A)),
+    ("github", held!("connectors/github.svg"), None),
+    ("notion", held!("connectors/notion.svg"), None),
+    ("googleDrive", held!("connectors/googleDrive.svg"), Some(0x4285F4)),
+    ("gmail", held!("connectors/gmail.svg"), Some(0xEA4335)),
+    ("googleCalendar", held!("connectors/googleCalendar.svg"), Some(0x4285F4)),
+    ("vercel", held!("connectors/vercel.svg"), None),
+    ("figma", held!("connectors/figma.svg"), Some(0xF24E1E)),
+    ("sentry", held!("connectors/sentry.svg"), None),
+    ("stripe", held!("connectors/stripe.svg"), Some(0x635BFF)),
+    ("atlassian", held!("connectors/atlassian.svg"), Some(0x0052CC)),
+    ("jira", held!("connectors/jira.svg"), Some(0x0052CC)),
+    ("confluence", held!("connectors/confluence.svg"), None),
+    ("posthog", held!("connectors/posthog.svg"), None),
+    ("chrome", held!("connectors/chrome.svg"), Some(0x4285F4)),
+    ("airtable", held!("connectors/airtable.svg"), None),
+    ("asana", held!("connectors/asana.svg"), Some(0xF06A6A)),
+    ("bitbucket", held!("connectors/bitbucket.svg"), Some(0x0052CC)),
+    ("cloudflare", held!("connectors/cloudflare.svg"), Some(0xF38020)),
+    ("datadog", held!("connectors/datadog.svg"), Some(0x632CA6)),
+    ("dropbox", held!("connectors/dropbox.svg"), Some(0x0061FF)),
+    ("gitlab", held!("connectors/gitlab.svg"), Some(0xFC6D26)),
+    ("googleSheets", held!("connectors/googleSheets.svg"), Some(0x34A853)),
+    ("hubspot", held!("connectors/hubspot.svg"), Some(0xFF7A59)),
+    ("intercom", held!("connectors/intercom.svg"), None),
+    ("okta", held!("connectors/okta.svg"), Some(0x007DC1)),
+    ("pagerduty", held!("connectors/pagerduty.svg"), Some(0x06AC38)),
+    ("postgres", held!("connectors/postgres.svg"), Some(0x4169E1)),
+    ("quickbooks", held!("connectors/quickbooks.svg"), Some(0x2CA01C)),
+    ("shopify", held!("connectors/shopify.svg"), Some(0x7AB55C)),
+    ("snowflake", held!("connectors/snowflake.svg"), Some(0x29B5E8)),
+    ("zendesk", held!("connectors/zendesk.svg"), None),
+    ("zoom", held!("connectors/zoom.svg"), Some(0x0B5CFF)),
+    ("context7", held!("connectors/context7.svg"), Some(0x059669)),
+    ("firecrawl", held!("connectors/firecrawl.svg"), Some(0xFA5D19)),
 ];
 
-pub fn connector(name: &str) -> Option<(SharedString, Option<gpui_kit::Hsla>)> {
-    CONNECTORS
-        .iter()
-        .find(|(app, _, _, _)| *app == name)
-        .map(connector_asset)
-}
-
-/// A service's mark by a name a person typed (an MCP server's `linear`, `GitHub`): its display name or its asset id,
-/// any case. `connector` stays exact, for the names the app itself writes.
-pub fn connector_named(name: &str) -> Option<(SharedString, Option<gpui_kit::Hsla>)> {
-    let name = name.trim();
-    CONNECTORS
-        .iter()
-        .find(|(app, id, _, _)| app.eq_ignore_ascii_case(name) || id.eq_ignore_ascii_case(name))
-        .map(connector_asset)
-}
-
-fn connector_asset((_, id, _, color): &(&str, &str, &[u8], Option<u32>)) -> (SharedString, Option<gpui_kit::Hsla>) {
-    (
+pub fn mcp_mark(name: &str) -> Option<(SharedString, Option<gpui_kit::Hsla>)> {
+    let key = name.trim().replace(' ', "");
+    let key = if key.eq_ignore_ascii_case("ChromeDevTools") {
+        "chrome"
+    } else {
+        &key
+    };
+    let (id, _, color) = MCP_MARKS.iter().find(|(id, _, _)| id.eq_ignore_ascii_case(key))?;
+    Some((
         format!("connectors/{id}.svg").into(),
-        color.map(|color| gpui_kit::rgb(color).into()),
-    )
+        color.map(|rgb| gpui_kit::rgb(rgb).into()),
+    ))
 }
 
-/// The brand colour for a tinted mark. The caller uses theme ink when this returns `None`.
+pub fn connector(name: &str) -> Option<(SharedString, Option<gpui_kit::Hsla>)> {
+    let (path, color) = nexus_assistant::agent_cards::connector_presentation(name)?.icon?;
+    let channels = [(color >> 16) & 0xff, (color >> 8) & 0xff, color & 0xff];
+    let monochrome = channels.iter().all(|&channel| channel < 64) || channels.iter().all(|&channel| channel > 224);
+    let tint = (!monochrome).then(|| gpui_kit::rgb(color).into());
+    Some((format!("connector-path/{path}.svg").into(), tint))
+}
+
+pub use connector as connector_named;
+
 pub fn mark_color(maker: &str) -> Option<gpui_kit::Hsla> {
     let hex = match maker {
         "anthropic" => 0xD97757,
@@ -275,76 +220,78 @@ fn colored_or_stand_in((path, bytes): MarkFile, inset: bool) -> Mark {
     }
 }
 
+/// The makers' marks a model or an agent draws ([`mark`]). The browser app has these too.
+fn mark_file(path: &str) -> Option<&'static [u8]> {
+    if path == MARK_STAND_IN {
+        return Some(MARK_STAND_IN_BYTES);
+    }
+    let colored = COLORED_MARKS.iter().flat_map(|(_, light, dark, _)| [light, dark]);
+    if let Some((_, bytes)) = colored.into_iter().find(|(file, _)| *file == path) {
+        return Some(bytes);
+    }
+    let name = path.strip_prefix("marks/")?.strip_suffix(".svg")?;
+    MARKS.iter().find(|(mark, _)| *mark == name).map(|(_, bytes)| *bytes)
+}
+
+/// The app's own small drawings: its mark, whole and in layers, and the marks its controls and rows draw. The browser
+/// app has these too ([`web_icons::WebAssets`]).
+fn drawing(path: &str) -> Option<&'static [u8]> {
+    Some(match path {
+        APP_MARK => held!("brand/app-mark.svg"),
+        PANEL_GRIP => include_bytes!("../../../apps/desktop/assets/panel/grip.svg"),
+        STOP_ARC => include_bytes!("../../../apps/desktop/assets/composer/stop-arc.svg"),
+        ORBIT_RING => include_bytes!("../../../apps/desktop/assets/sidebar/orbit-ring.svg"),
+        ORBIT_DOT => include_bytes!("../../../apps/desktop/assets/sidebar/orbit-dot.svg"),
+        WAKE_HANDS => include_bytes!("../../../apps/desktop/assets/sidebar/wake-hands.svg"),
+        _ => {
+            let index = path
+                .strip_prefix(MARK_LAYER)?
+                .strip_suffix(".svg")?
+                .parse::<usize>()
+                .ok()?;
+            return mark_layers().get(index).map(Vec::as_slice);
+        }
+    })
+}
+
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        if path == MARK_STAND_IN {
-            return Ok(Some(Cow::Borrowed(MARK_STAND_IN_BYTES)));
+        if let Some(mark) = mark_file(path) {
+            return Ok(Some(Cow::Borrowed(mark)));
         }
         if path == WORDMARK {
             return Ok(Some(Cow::Borrowed(held!("brand/nexus-wordmark.svg"))));
         }
-        if path == APP_MARK {
-            return Ok(Some(Cow::Borrowed(held!("brand/app-mark.svg"))));
-        }
         if path == APP_ICON {
             return Ok(Some(Cow::Borrowed(held!("brand/app-icon.svg"))));
         }
-        if let Some((_, bytes)) = COLORED_MARKS
-            .iter()
-            .flat_map(|(_, light, dark, _)| [light, dark])
-            .find(|(file, _)| *file == path)
-        {
-            return Ok(Some(Cow::Borrowed(bytes)));
+        if let Some(drawing) = drawing(path) {
+            return Ok(Some(Cow::Borrowed(drawing)));
         }
-        if path == PANEL_GRIP {
-            return Ok(Some(Cow::Borrowed(include_bytes!(
-                "../../../apps/desktop/assets/panel/grip.svg"
-            ))));
+        if path.starts_with(MARK_LAYER) {
+            // Past the mark's last layer.
+            return Ok(None);
         }
-        if path == STOP_ARC {
-            return Ok(Some(Cow::Borrowed(include_bytes!(
-                "../../../apps/desktop/assets/composer/stop-arc.svg"
-            ))));
-        }
-        if path == ORBIT_RING {
-            return Ok(Some(Cow::Borrowed(include_bytes!(
-                "../../../apps/desktop/assets/sidebar/orbit-ring.svg"
-            ))));
-        }
-        if path == ORBIT_DOT {
-            return Ok(Some(Cow::Borrowed(include_bytes!(
-                "../../../apps/desktop/assets/sidebar/orbit-dot.svg"
-            ))));
-        }
-        if path == WAKE_HANDS {
-            return Ok(Some(Cow::Borrowed(include_bytes!(
-                "../../../apps/desktop/assets/sidebar/wake-hands.svg"
-            ))));
-        }
-        if let Some(index) = path
-            .strip_prefix(MARK_LAYER)
-            .and_then(|file| file.strip_suffix(".svg"))
-            .and_then(|index| index.parse::<usize>().ok())
-        {
-            return Ok(mark_layers().get(index).map(|layer| Cow::Borrowed(layer.as_slice())));
-        }
+        #[cfg(not(target_family = "wasm"))]
         if path.starts_with("file_icons/") {
             return Ok(crate::file_icons::load(path));
         }
-        if let Some(name) = path.strip_prefix("marks/").and_then(|file| file.strip_suffix(".svg")) {
-            return Ok(MARKS
+        if let Some(id) = path.strip_prefix("connectors/").and_then(|s| s.strip_suffix(".svg")) {
+            return Ok(MCP_MARKS
                 .iter()
-                .find(|(mark, _)| *mark == name)
-                .map(|(_, bytes)| Cow::Borrowed(*bytes)));
+                .find(|(key, _, _)| *key == id)
+                .map(|(_, bytes, _)| Cow::Borrowed(*bytes)));
         }
-        if let Some(name) = path
-            .strip_prefix("connectors/")
-            .and_then(|file| file.strip_suffix(".svg"))
+        if let Some(data) = path
+            .strip_prefix("connector-path/")
+            .and_then(|s| s.strip_suffix(".svg"))
         {
-            return Ok(CONNECTORS
-                .iter()
-                .find(|(_, id, _, _)| *id == name)
-                .map(|(_, _, bytes, _)| Cow::Borrowed(*bytes)));
+            if !nexus_assistant::agent_cards::valid_icon_path(data) {
+                return Ok(None);
+            }
+            let svg =
+                format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="{data}"/></svg>"#);
+            return Ok(Some(Cow::Owned(svg.into_bytes())));
         }
         kit().load(path)
     }
@@ -360,19 +307,25 @@ fn kit() -> &'static gpui_kit::assets::AllAssets {
     &gpui_kit::assets::AllAssets
 }
 
-/// GPUI Kit's icons in the browser: its default component set, built into the bundle ([`web_icons`]). Kit's own web
-/// source would fetch each icon from the page's origin, which does not serve them.
+/// GPUI Kit's icons in the browser, built into the bundle ([`web_icons`]). Kit's own web source would fetch each icon
+/// from the page's origin, which does not serve them.
 #[cfg(target_family = "wasm")]
 fn kit() -> &'static web_icons::WebIcons {
     &web_icons::WebIcons
 }
 
-/// The icons GPUI Kit's components draw by default (its `default-icons.txt`), embedded: about 6 KB of the bundle once
-/// compressed, where the whole catalog would add about 64 KB. The app's own widgets use icons from this set. The web
-/// app registers [`web_icons::WebIcons`] alone: [`Assets`] would also bring the marks and logos, about 1 MB.
+/// The browser app's assets, embedded: the icons GPUI Kit's components draw by default (its `default-icons.txt`), the
+/// ones this crate's widgets and the sidebar draw on top of those, the agents' and models' marks, and the app's own
+/// [`drawing`]s. The whole catalog would add about 64 KB to the compressed bundle, and [`Assets`] also the file icons
+/// and the services' logos, about 1 MB: nothing the browser app draws may name [`Assets`]. An icon that is not here draws nothing: the browser console names it (`WebAssets::load`).
 #[cfg(any(target_family = "wasm", test))]
 pub mod web_icons {
+    use std::borrow::Cow;
+
+    use gpui_kit::{AssetSource, Result, SharedString};
+
     gpui_kit::assets::icon_assets!(pub WebIcons, [
+        // GPUI Kit's default set.
         ALargeSmall, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Asterisk, Ban, BatteryCharging, BatteryFull,
         BatteryLow, BatteryMedium, BatteryWarning, Battery, Bell, BookOpen, Bot, Building2, Calendar, CaseSensitive,
         ChartPie, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, ChevronsUpDown, CircleAlert, CircleCheck,
@@ -384,7 +337,52 @@ pub mod web_icons {
         RefreshCw, Replace, ResizeCorner, RotateCw, Search, Settings2, Settings, SortAscending, SortDescending,
         SquareTerminal, Square, StarFill, StarOff, Star, Sun, ThumbsDown, ThumbsUp, TriangleAlert, Undo2, Undo, User,
         WholeWord, WindowClose, WindowMaximize, WindowMinimize, WindowRestore,
+        // What this crate's widgets and the sidebar draw besides.
+        Archive, ArchiveRestore, Bookmark, CircleQuestionMark, CloudOff, FilePenLine, FilePlus, FolderSearch, Gauge,
+        GripVertical, House, Kanban, KeyRound, Laptop, ListFilter, ListOrdered, ListPlus, ListTodo, Lock, LogOut,
+        MessageCircle, Monitor, Pencil, Pin, PinOff, Plug, RotateCcw, Rows3, Server, ShieldCheck, ShieldOff, SquarePen,
+        Trash, Wallet, Wrench, X,
+        // A Code session's transcript and dock.
+        AppWindow, ArrowUpRight, Circle, CircleDot, CirclePause, Image, ListChecks, SquareCheck,
+        // Its side pane.
+        FileDiff, Files, GitBranch,
+        // A session put aside comes back.
+        AlarmClockOff,
+        // What starts one.
+        Cloud, MessageSquare,
+        // Settings.
+        AlarmClock, Blocks, BotMessageSquare, Brain, ChartColumn, Clock, FolderGit2, Gift, ScrollText, SlidersHorizontal,
+        Smartphone, Sparkles,
+        // Channels.
+        AtSign, Bold, Code, Download, FaceSlightlySmiling, FolderPlus, Hash, Italic, Link, List, MessagesSquare, Reply,
+        SquareArrowOutUpRight, Strikethrough, Users,
+        // What the search finds.
+        Share2, UsersRound,
+        // The mode a session runs in, on its model chip.
+        Shield, ShieldX,
+        // The Inbox.
+        CreditCard, Hand,
     ]);
+
+    /// What the browser app draws with: [`WebIcons`], the makers' marks and the app's own [`super::drawing`]s.
+    pub struct WebAssets;
+
+    impl AssetSource for WebAssets {
+        fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+            if let Some(drawing) = super::drawing(path).or_else(|| super::mark_file(path)) {
+                return Ok(Some(Cow::Borrowed(drawing)));
+            }
+            let icon = WebIcons.load(path)?;
+            if icon.is_none() {
+                log::error!("{path} is not in the browser app's icons (web_icons): it draws nothing");
+            }
+            Ok(icon)
+        }
+
+        fn list(&self, path: &str) -> Result<Vec<SharedString>> {
+            WebIcons.list(path)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -393,19 +391,122 @@ mod tests {
 
     /// The browser build has every icon GPUI Kit's components draw: the default set native builds embed.
     #[test]
-    fn the_browser_icons_are_the_kit_default_set() {
-        let defaults = gpui_kit::assets::Assets.list("icons/").unwrap();
-        let web = web_icons::WebIcons.list("icons/").unwrap();
-        assert_eq!(
-            web.len(),
-            defaults.len(),
-            "the kit's default set changed: update web_icons"
-        );
-        for path in defaults {
+    fn the_browser_has_the_kit_default_icons() {
+        for path in gpui_kit::assets::Assets.list("icons/").unwrap() {
             assert!(
-                web_icons::WebIcons.load(&path).unwrap().is_some(),
+                web_icons::WebAssets.load(&path).unwrap().is_some(),
                 "{path} is not in web_icons"
             );
+        }
+    }
+
+    /// The source files under these folders, as (path, text).
+    fn sources(folders: &[&str]) -> Vec<(String, String)> {
+        let crate_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut folders: Vec<_> = folders.iter().map(|folder| crate_dir.join(folder)).collect();
+        let mut found = Vec::new();
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).expect("the views' source") {
+                let path = entry.expect("a file").path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else {
+                    let text = std::fs::read_to_string(&path).expect("a source file");
+                    found.push((path.display().to_string(), text));
+                }
+            }
+        }
+        found
+    }
+
+    /// The browser build has every icon the browser app, the shared Code session views, Channels, the Inbox and
+    /// Settings name: a missing one draws nothing there.
+    #[test]
+    fn the_browser_has_the_code_session_icons() {
+        let listed = include_str!("assets.rs")
+            .split("icon_assets!(")
+            .nth(1)
+            .expect("the browser's icons");
+        let listed = listed.split("]);").next().expect("the end of the list");
+        // Without the comments: their words are no icons.
+        let listed = listed.lines().filter(|line| !line.trim_start().starts_with("//"));
+        let known: Vec<&str> = listed
+            .flat_map(|line| line.split(|c: char| !c.is_alphanumeric()))
+            .collect();
+        let mut named = 0;
+        for (path, text) in sources(&[
+            "../nexus-desktop-transcript/src",
+            "../nexus-desktop-assistant/src",
+            "../nexus-desktop-channels/src",
+            "../nexus-desktop-inbox/src",
+            "../nexus-desktop-settings/src",
+            "../../apps/web/src",
+        ]) {
+            for part in text.split("Lucide::").skip(1) {
+                let icon = part.split(|c: char| !c.is_alphanumeric()).next().unwrap_or_default();
+                named += 1;
+                assert!(known.contains(&icon), "{path} draws {icon}, which web_icons lacks");
+            }
+        }
+        assert!(named > 20, "the views name their icons as Lucide::Name: {named} found");
+    }
+
+    /// The browser build has the mark of every agent and maker a session names.
+    #[test]
+    fn the_browser_has_the_makers_marks() {
+        for maker in MARKS
+            .iter()
+            .map(|(maker, _)| *maker)
+            .chain(COLORED_MARKS.iter().map(|(maker, ..)| *maker))
+        {
+            for dark in [false, true] {
+                let path = match mark(maker, dark).expect("the maker has a mark") {
+                    Mark::Tinted(path) => path.to_string(),
+                    Mark::Colored { path, .. } => path.to_owned(),
+                };
+                let loaded = web_icons::WebAssets.load(&path).expect("the mark loads");
+                assert!(loaded.is_some(), "{maker} draws {path}, which web_icons lacks");
+            }
+        }
+    }
+
+    /// The views the browser draws name only fonts the app brings: any other name stops the page there.
+    #[test]
+    fn the_browser_has_the_fonts_the_views_name() {
+        let call = concat!(".font_family", "(\"");
+        let mut named = 0;
+        for (path, text) in sources(&[
+            "src",
+            "../nexus-desktop-transcript/src",
+            "../nexus-desktop-assistant/src",
+            "../nexus-desktop-sidebar/src",
+            "../nexus-desktop-rich-text/src",
+            "../../apps/web/src",
+        ]) {
+            for part in text.split(call).skip(1) {
+                let font = part.split('"').next().unwrap_or_default();
+                named += 1;
+                assert!(
+                    ["Geist Mono", "DM Sans", ".SystemUIFont"].contains(&font),
+                    "{path} asks for {font}, which the browser does not have"
+                );
+            }
+        }
+        assert!(named > 10, "the views name their fonts: {named} found");
+    }
+
+    #[test]
+    fn local_server_marks_load_without_the_gateway() {
+        for &(id, bytes, _) in MCP_MARKS {
+            let (path, _) = mcp_mark(id).unwrap();
+            assert_eq!(Assets.load(&path).unwrap().unwrap().as_ref(), bytes);
+        }
+        for name in ["Linear", "Slack"] {
+            nexus_assistant::agent_cards::remember_connector(&serde_json::json!({
+                "name": name.to_ascii_lowercase(), "displayName": name, "icon": null
+            }));
+            assert!(connector(name).is_none());
+            assert!(mcp_mark(name).is_some());
         }
     }
 

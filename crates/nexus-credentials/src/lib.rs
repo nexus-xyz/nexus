@@ -12,6 +12,7 @@ pub mod loopback_grant;
 pub mod machine_key;
 pub mod machine_ssh_key;
 pub mod person_github;
+pub mod plan_login;
 pub mod plan_sign_in;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -27,6 +28,8 @@ pub enum Kind {
     GithubSetup,
     PersonGithub,
     PlanSignIn(Provider),
+    /// A ChatGPT login that Nexus keeps for its person. A machine gets an access token only.
+    PlanLoginOpenai,
     HostSocket,
     AgentLink,
     MachineSshKey,
@@ -35,13 +38,14 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::MachineKey,
         Self::AgentSession,
         Self::AgentTools,
         Self::GithubSetup,
         Self::PersonGithub,
         Self::PlanSignIn(Provider::Anthropic),
+        Self::PlanLoginOpenai,
         Self::HostSocket,
         Self::AgentLink,
         Self::MachineSshKey,
@@ -61,6 +65,7 @@ impl Kind {
             Self::GithubSetup => "github-setup",
             Self::PersonGithub => "person-github",
             Self::PlanSignIn(Provider::Anthropic) => "plan-sign-in-anthropic",
+            Self::PlanLoginOpenai => "plan-login-openai",
             Self::HostSocket => "host-socket",
             Self::AgentLink => "agent-link",
             Self::MachineSshKey => "machine-ssh-key",
@@ -77,6 +82,7 @@ impl Kind {
             Self::GithubSetup => &github_setup::GithubSetup,
             Self::PersonGithub => &person_github::PersonGithub,
             Self::PlanSignIn(Provider::Anthropic) => &plan_sign_in::Anthropic,
+            Self::PlanLoginOpenai => &plan_login::Openai,
             Self::HostSocket => &host_socket::HostSocket,
             Self::AgentLink => &agent_link::AgentLink,
             Self::MachineSshKey => &machine_ssh_key::MachineSshKey,
@@ -158,6 +164,8 @@ pub enum Custody {
     DeviceOnly {
         keychain_account: &'static str,
     },
+    /// Nexus keeps it sealed for its person, who can end it. No device holds a copy.
+    Nexus,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

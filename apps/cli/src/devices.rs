@@ -1,6 +1,4 @@
-//! `nexus devices`: the person's devices, and revoking one. Session sync, phone control and Remote control are off in
-//! this build (`nexus_workbench::session_sync::AVAILABLE`), so only `list` and `revoke` run; their other
-//! commands say they were removed. With them on: this computer as a trusted device for end-to-end encrypted session sync, as Settings ›
+//! `nexus devices`: this computer as a trusted device for end-to-end encrypted session sync, as Settings ›
 //! Devices pairs the desktop app and a browser (the key directory ADR's I2 to I4). When Gateway trusts every device the
 //! person signs in on (`trust: "gateway"`), signing in registers this computer (`this_computer.rs`), and `pair` only
 //! registers it and finishes. Every computer keeps asking for approvals until `trust gateway`, the person's opt-in.
@@ -29,21 +27,53 @@ use crate::style::{Style, ago, col, list, pad_end, rows_of};
 pub const DEVICES_COMMANDS: &[(&str, &str)] = &[
     (
         "list [--json]",
-        "Your devices, oldest first: this computer, each one's state, and when each phone was last seen in the Nexus app",
+        "Your devices for encrypted session sync, oldest first: this computer, each one's state and pairing code, when each last controlled this computer, and when each phone was last seen in the Nexus app",
+    ),
+    (
+        "pair [--name N] [--new] [--no-wait] [--approver-code C] [--json]",
+        "Make this computer a trusted device. When Gateway trusts every device you sign in on, it registers and finishes. Otherwise it shows a code and a QR code, and you approve it from a trusted device (Settings › Devices in Nexus UI or the desktop app). Then confirm the approver's code: sync starts only after that",
     ),
     (
         "revoke <device-id> [--yes]",
-        "Revoke a device with this computer's key. Revoking this computer also deletes its key",
+        "Revoke a device with this computer's key: it gets no key for anything new. Revoking this computer also deletes its key",
+    ),
+    (
+        "org-key [--fingerprint F] [--vault-public-key FILE] [--json]",
+        "Your org's recovery key: compare its fingerprint with the one computed from your vault, then confirm it here. Your synced sessions are also locked for it when your org chooses so",
+    ),
+    (
+        "reset [status|claim --code C [--name N]|cancel] [--json]",
+        "A reset of your devices that an owner or an admin started. On a trusted device, `cancel` stops it. On a new computer, `claim` makes it your trusted device with your admin's one-time code, after a one-hour wait",
+    ),
+    (
+        "recover --code C [--name N] [--json]",
+        "Make this computer trusted with a one-time device reset code after the waiting period",
+    ),
+    (
+        "control [on|off] [--json]",
+        "Phone control for this computer's `nexus claude` and `nexus codex` sessions. It is off until you turn it on. With no setting, says where it stands",
+    ),
+    (
+        "control same-network [on|off] [--json]",
+        "Whether phones on this computer's network connect to it directly, not through the encrypted relay. It is off until you turn it on",
+    ),
+    (
+        "trust [gateway] [--json]",
+        "Whether this computer follows Gateway's device trust. This computer keeps asking for approvals until you run `nexus devices trust gateway`",
+    ),
+    (
+        "serve [--install] [--uninstall] [--json]",
+        "Let your phone start sessions on this computer without the desktop app, in the folders you add. Runs until you stop it, while Phone control is on. `--install` starts it at login on macOS and Linux, and `--uninstall` stops that. It waits while the desktop app answers your phone here",
+    ),
+    (
+        "phone [list|revoke <device-id>] [--json]",
+        "Connect a phone to this computer, as the desktop's Connect phone does: scan the QR code with the phone's Connect a computer screen, compare its code and approve it here. When your org approves new devices, `nexus devices serve` answers only the phones you connected. `list` shows every trusted device that can control this computer: whether you connected it here, when it was last used here and when it was last seen. `revoke` disconnects one you connected",
+    ),
+    (
+        "folders [add|remove] [folder] [--json]",
+        "The folders your phone may start sessions in while `nexus devices serve` runs. `add` takes the current folder when you name none",
     ),
 ];
-
-/// The `nexus devices` commands of session sync, phone control and Remote control. They run only while the build has
-/// them ([`nexus_workbench::session_sync::AVAILABLE`]); otherwise each says it was removed, and help lists none.
-/// Only `serve --uninstall` still works.
-const REMOVED_COMMANDS: &[&str] = &[
-    "pair", "org-key", "reset", "recover", "control", "trust", "serve", "phone", "folders",
-];
-const SYNC: bool = nexus_workbench::session_sync::AVAILABLE;
 
 /// What a pairing QR code starts with, then the device id and its whole fingerprint (`kit/src/pairing.ts`).
 pub const PAIRING_QR_PREFIX: &str = "nexus-pair:v1:";
@@ -60,6 +90,17 @@ pub fn devices_help(style: &Style) -> Vec<String> {
         DEVICES_COMMANDS
             .iter()
             .map(|(name, text)| format!("  {}{text}", style.cyan(&pad_end(name, 46)))),
+    );
+    lines.push(String::new());
+    lines.push(style.dim(&format!(
+        "A trusted computer syncs its `nexus claude` and `nexus codex` sessions, and {}=0 turns that off. Nexus never sees their content.",
+        crate::session_log::SWITCH
+    )));
+    lines.push(style.dim(
+        "When Gateway trusts every device you sign in on, `nexus auth login` makes this computer a trusted device.",
+    ));
+    lines.push(
+        style.dim("Your phone starts sessions on a computer that runs the desktop app or `nexus devices serve`."),
     );
     lines
 }
@@ -118,11 +159,6 @@ pub fn qr_text(device_id: &str, key: &DeviceKey) -> String {
 /// The QR code in half blocks ([`nexus_client::qr::lines`]).
 pub use nexus_client::qr::lines as qr_lines;
 
-/// Whether `nexus devices {action}` was removed from this build ([`REMOVED_COMMANDS`]).
-pub(crate) fn removed(action: &str) -> bool {
-    !SYNC && REMOVED_COMMANDS.contains(&action)
-}
-
 pub fn devices_command(args: &[String], cmd: &Cmd) -> Result<i32> {
     let action = args.first().map(String::as_str).unwrap_or("list");
     match action {
@@ -130,35 +166,23 @@ pub fn devices_command(args: &[String], cmd: &Cmd) -> Result<i32> {
             if cmd.json {
                 return Ok(cmd.print(&json!({
                     "usage": "nexus devices <command>",
-                    "commands": ["list", "revoke"],
+                    "commands": ["list", "pair", "revoke", "org-key", "reset", "recover", "control", "trust", "serve", "phone", "folders"],
                 })));
             }
             cmd.lines(devices_help(cmd.style));
             Ok(0)
         }
         "list" | "ls" => list_devices(cmd),
+        "pair" => pair(cmd),
         "revoke" => revoke(args.get(1).map(String::as_str), cmd),
-        "pair" if SYNC => pair(cmd),
-        "org-key" if SYNC => org_key_command(cmd),
-        "reset" if SYNC => crate::devices_reset::reset_command(args, cmd),
-        "recover" if SYNC => crate::devices_reset::reset_claim(cmd),
-        "control" if SYNC => crate::phone_control::control_command(args, cmd),
-        "trust" if SYNC => trust_command(args, cmd),
-        "serve" if SYNC => crate::devices_serve::serve_command(cmd),
-        "phone" if SYNC => crate::devices_serve::phone_command(args, cmd),
-        "folders" if SYNC => crate::devices_serve::folders_command(args, cmd),
-        // A login item an earlier version installed outlives its command: this still stops and removes it.
-        "serve" if cmd.has("uninstall") || cmd.flag("uninstall").is_some() => {
-            crate::devices_serve::uninstall_command(cmd)
-        }
-        // Removed: one line, and success, so a script or a login item that still runs it goes on.
-        action if removed(action) => {
-            if cmd.json {
-                return Ok(cmd.print(&json!({ "removed": true, "message": nexus_workbench::session_sync::REMOVED })));
-            }
-            cmd.out(nexus_workbench::session_sync::REMOVED);
-            Ok(0)
-        }
+        "org-key" => org_key_command(cmd),
+        "reset" => crate::devices_reset::reset_command(args, cmd),
+        "recover" => crate::devices_reset::reset_claim(cmd),
+        "control" => crate::phone_control::control_command(args, cmd),
+        "trust" => trust_command(args, cmd),
+        "serve" => crate::devices_serve::serve_command(cmd),
+        "phone" => crate::devices_serve::phone_command(args, cmd),
+        "folders" => crate::devices_serve::folders_command(args, cmd),
         other => usage(
             format!("Unknown devices command: {other}."),
             Some("Run `nexus devices help`."),
@@ -264,13 +288,10 @@ fn list_devices(cmd: &Cmd) -> Result<i32> {
         rows_of(rows),
         None,
     ));
-    // Pairing and `nexus devices serve` are off in this build: the list says nothing about them.
-    if SYNC {
-        if mine.is_none() {
-            cmd.out(style.dim("This computer is not paired: nexus devices pair"));
-        }
-        cmd.lines(crate::devices_serve::Status::of(cmd.ctx).lines(style));
+    if mine.is_none() {
+        cmd.out(style.dim("This computer is not paired: nexus devices pair"));
     }
+    cmd.lines(crate::devices_serve::Status::of(cmd.ctx).lines(style));
     Ok(0)
 }
 

@@ -2,6 +2,10 @@
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::path::Path;
+use std::time::{Duration, Instant};
+
+/// How long another process may hold a lock only to look at it.
+const LOOK_WAIT: Duration = Duration::from_millis(500);
 
 /// Held until the app or host exits. The operating system releases it after a crash too.
 pub struct StoreOwner {
@@ -31,6 +35,39 @@ impl StoreOwner {
                     .into(),
             ),
             Err(TryLockError::Error(error)) => Err(format!("Could not lock the Code sessions: {error}")),
+        }
+    }
+
+    /// Claims the data folder `data` of another app: the lock of its window and the one of its background service. A lock
+    /// file that is not there belongs to a part that never ran, and this makes none.
+    pub(crate) fn take_from_another(data: &Path) -> Result<Vec<Self>, String> {
+        let locks = ["workbench.lock", "host.lock"].map(|name| data.join("run").join(name));
+        let mut held = Vec::new();
+        for path in locks {
+            held.extend(Self::take_there(&path)?);
+        }
+        Ok(held)
+    }
+
+    /// Waits a moment for a busy lock: an app that only looks whether it is held holds it for an instant.
+    fn take_there(path: &Path) -> Result<Option<Self>, String> {
+        let file = match OpenOptions::new().read(true).write(true).open(path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(format!("Could not open {}: {error}", path.display())),
+        };
+        let started = Instant::now();
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(Some(Self { file })),
+                Err(TryLockError::WouldBlock) if started.elapsed() < LOOK_WAIT => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Err(TryLockError::WouldBlock) => {
+                    return Err("The other app, or its background service, still runs. Close it first.".into());
+                }
+                Err(TryLockError::Error(error)) => return Err(format!("Could not lock {}: {error}", path.display())),
+            }
         }
     }
 

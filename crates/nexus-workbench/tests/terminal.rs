@@ -1,4 +1,6 @@
 //! Actual PTYs and the public terminal API, driven with isolated fake agent runtimes.
+// Most of these tests run on Unix only: their helpers and imports are unused on Windows.
+#![cfg_attr(not(unix), allow(dead_code, unused_imports))]
 use crate::support;
 use nexus_workbench::Config;
 use nexus_workbench::event::PermissionMode;

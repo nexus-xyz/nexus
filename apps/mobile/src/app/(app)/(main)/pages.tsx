@@ -32,7 +32,7 @@ type Row = { id: string; title: string; meta: string; shared: boolean; kind: Kin
 type Batch = { rows: Row[]; cursor?: string };
 
 const EMPTY: Record<Tab, string> = {
-  mine: "No pages yet. Ask a chat for a page, or run nexus pages publish.",
+  mine: "No pages yet. Ask for a page in a session, or run nexus pages publish.",
   shared_with_me: "Nothing shared with you yet.",
   shared_by_me: "You haven't shared anything yet.",
 };

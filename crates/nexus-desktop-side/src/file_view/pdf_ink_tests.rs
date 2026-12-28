@@ -69,7 +69,8 @@ fn open(host: &Entity<Host>, dir: &TempDir, name: &str, cx: &mut VisualTestConte
     let place = crate::Place::Here(Ok(crate::code::SessionFolder {
         path: dir.0.clone(),
         base: None,
-    }));
+    }
+    .into()));
     let saved = FileViewState {
         path: name.into(),
         ..Default::default()

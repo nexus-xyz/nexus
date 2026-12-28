@@ -33,27 +33,6 @@ export const DISCOVER_IDEAS: readonly DiscoverIdea[] = [
   { id: "what-it-knows", title: "Ask what it knows", line: "What do you remember about me?" },
 ];
 
-/**
- * What connecting each account unlocks, in the board's words: "Unlocks: …". A connector this map does not name reads
- * its catalog line instead.
- */
-export const CONNECTOR_UNLOCKS: Readonly<Record<string, string>> = {
-  asana: "List and track your open tasks",
-  confluence: "Find pages and answer from them",
-  github: "Your pull requests, issues and reviews",
-  gitlab: "Your merge requests and issues",
-  gmail: "Summarize your mail and draft replies",
-  "google-calendar": "Read your day and prep your meetings",
-  "google-drive": "Find docs and answer from them",
-  hubspot: "Read your deals and contacts",
-  jira: "List and track your open issues",
-  linear: "List and track your open issues",
-  notion: "Find pages and answer from them",
-  salesforce: "Read your accounts and opportunities",
-  slack: "Read your channels and threads",
-  zendesk: "List your open tickets",
-};
-
 /** Where a line of "What's new" takes the person: a line sent to Nexus, or another view of the Assistant. */
 export type DiscoverNewsAction = { kind: "ask"; line: string } | { kind: "view"; view: "chat" | "errands" | "memory" | "approvals" };
 
@@ -88,11 +67,6 @@ export function seenNewsOf(stored: string | null | undefined): string[] {
   } catch {
     return [];
   }
-}
-
-/** "Unlocks: …" for a connector: its own line from `CONNECTOR_UNLOCKS`, else `fallback` (its catalog line). */
-export function unlocksOf(connector: string, fallback: string): string {
-  return CONNECTOR_UNLOCKS[connector] ?? fallback;
 }
 
 /** Each kind that can ask first, as the person reads it on the board (A9·a). */
@@ -154,4 +128,26 @@ export function autonomySummary(view?: Pick<AgentApprovalsView, "tiers" | "rules
   if (!view) return "Asks first";
   if (view.tiers === "off") return "Every write asks";
   return view.rules.length ? `${view.rules.length} always allowed` : "Asks first";
+}
+
+// Use these lines when an older catalog omits the connector purpose.
+export const CONNECTOR_UNLOCKS: Readonly<Record<string, string>> = {
+  asana: "List and track your open tasks",
+  confluence: "Find pages and answer from them",
+  github: "Your pull requests, issues and reviews",
+  gitlab: "Your merge requests and issues",
+  gmail: "Summarize your mail and draft replies",
+  "google-calendar": "Read your day and prep your meetings",
+  "google-drive": "Find docs and answer from them",
+  hubspot: "Read your deals and contacts",
+  jira: "List and track your open issues",
+  linear: "List and track your open issues",
+  notion: "Find pages and answer from them",
+  salesforce: "Read your accounts and opportunities",
+  slack: "Read your channels and threads",
+  zendesk: "List your open tickets",
+};
+
+export function unlocksOf(connector: string, fallback: string): string {
+  return Object.hasOwn(CONNECTOR_UNLOCKS, connector) ? CONNECTOR_UNLOCKS[connector] ?? fallback : fallback;
 }

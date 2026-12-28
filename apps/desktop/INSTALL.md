@@ -123,6 +123,7 @@ The AUR's `nexus-cli` and `nexus-cli-bin` are other projects.
   Settings, App shows the version and a "Check for updates" button.
 - **Package managers update their own copies.** The app's updater is off inside the `.deb`, the `.rpm`, the AppImage
   and the AUR package. Use `apt upgrade`, `dnf upgrade` or your AUR helper. For an AppImage, download the new one.
+  Settings, App says so in these copies, with the address of the download page.
 - **Homebrew**: the cask follows the app's own updates. `brew upgrade --cask --greedy nexus-desktop` also updates it.
   Update the CLI with `brew upgrade nexus-cli`.
 - **The CLI**: run `nexus update`. Do not run it on a copy that Homebrew or the AUR installed.

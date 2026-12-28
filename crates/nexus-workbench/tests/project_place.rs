@@ -6,6 +6,8 @@ use crate::support;
 
 use std::time::{Duration, Instant};
 
+use nexus_workbench::event::{StoredEvent, WbEvent};
+use nexus_workbench::project_links::{CloudChange, CloudInstructions};
 use serde_json::Value;
 use support::*;
 
@@ -51,6 +53,66 @@ async fn an_agent_in_a_folder_of_repositories_is_told_what_it_holds() {
     assert!(text.contains("- `api/`: acme/api"), "{text}");
     assert!(text.contains("Do not clone them again"), "{text}");
     let _ = wait_for(&s.workbench, &thread.id, |e| turn_ends(e).len() == 1).await;
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// Links the test's project to `project` of the organization, and answers what its next agent starts with.
+async fn starts_linked(s: &Setup, kept: CloudInstructions) -> (String, Vec<StoredEvent>) {
+    *s.host.cloud_instructions.lock().unwrap_or_else(|p| p.into_inner()) = kept;
+    s.host.extra.lock().unwrap_or_else(|p| p.into_inner()).insert(
+        "FAKE_LAUNCH_RECORD".into(),
+        s.root.join("launch.json").to_string_lossy().into_owned(),
+    );
+    let args = serde_json::from_value(serde_json::json!({"project": s.project, "idempotencyKey": "k"}));
+    let link = CloudChange::Link {
+        scope: "gw|org".into(),
+        person: "user_1".into(),
+        project: "prj_1".into(),
+    };
+    let changed = s.workbench.change_project(args.expect("arguments"), Some(link)).await;
+    assert!(changed.is_ok());
+    let thread = root(s, new_root(&s.project, "hello")).await;
+    let text = launched_instructions(s).await;
+    let events = wait_for(&s.workbench, &thread.id, |e| turn_ends(e).len() == 1).await;
+    (text, events)
+}
+
+#[tokio::test]
+async fn an_agent_in_a_linked_folder_gets_the_projects_instructions() {
+    let s = setup_with("project-cloud", bounded(), false, |config| config);
+    let kept = CloudInstructions {
+        text: Some("Use pnpm, never npm.".into()),
+        notice: Some("Nexus could not be reached.".into()),
+    };
+    let (text, events) = starts_linked(&s, kept).await;
+    assert!(text.contains("Use pnpm, never npm."), "{text}");
+    let told =
+        |e: &StoredEvent| matches!(&e.event, WbEvent::Notice { text, .. } if text == "Nexus could not be reached.");
+    assert!(events.iter().any(told), "{events:#?}");
+    let asks = s
+        .host
+        .cloud_instructions_asks
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
+    assert_eq!(asks, [("gw|org".to_owned(), "prj_1".to_owned())]);
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+#[tokio::test]
+async fn a_folder_in_no_project_asks_for_no_instructions() {
+    let s = setup_with("project-no-cloud", bounded(), false, |config| config);
+    let thread = root(&s, new_root(&s.project, "hello")).await;
+    let _ = wait_for(&s.workbench, &thread.id, |e| turn_ends(e).len() == 1).await;
+    let asks = s
+        .host
+        .cloud_instructions_asks
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
+    assert!(asks.is_empty(), "{asks:?}");
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }

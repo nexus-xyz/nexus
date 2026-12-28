@@ -8,16 +8,21 @@
 //! - The protocol: one JSON line in, one JSON line out, per connection. `{"client", "connect": "read"|"act"}` asks the
 //!   person for access; the app shows a prompt, and the reply is `{"token", "scope"}` once they approve, or an error.
 //!   `{"token", "message"}` carries one MCP JSON-RPC message (`initialize`, `tools/list`, `tools/call`…).
-//! - Grants ([`grants`]): one per client, its scope read or act, listed in Settings with its last use, revocable.
+//! - Grants ([`grants`]): one per approval, its scope read or act, listed in Settings with its last use, revocable.
+//!   A new grant replaces only the grant of the same name from the same kind of caller: a session's process never
+//!   replaces the person's grant, nor the person a session's. A session's grant also says so in its name.
 //!   Nothing runs for a client before the person approves it. A read grant lists and calls only the reading tools.
 //! - The tools ([`tools`], run by the app's [`Host`]): a start goes through the app's own New session path, so it takes the
 //!   project's route, model, worktree choice and permission mode; a mode asked for is used only when it is lower.
 //! - The caller ([`caller`]): the socket names the process that connected. A process that one of the app's sessions
 //!   started may read, and may message a session as its own session. It may not start, stop or message as the person.
+//!   It may pause a schedule, and delete one an agent added, but never run one ([`schedules`]). No caller turns a
+//!   schedule on through outside access: only the person does, in Settings.
 
 pub mod caller;
 pub mod grants;
-pub mod pull_owner;
+pub use nexus_workbench::pull_owner;
+pub mod schedules;
 #[cfg(unix)]
 pub mod socket;
 pub mod tools;
@@ -43,9 +48,24 @@ const MAX_CLIENT: usize = 64;
 #[serde(rename_all = "camelCase")]
 pub struct ConsentRequest {
     pub id: String,
+    /// The name the grant gets. For a caller in one of the app's sessions it ends with [`IN_A_SESSION`].
     pub client: String,
     pub scope: Scope,
     pub at: i64,
+    /// The socket found that a process of one of the app's sessions asks, whatever name it gave.
+    pub from_session: bool,
+}
+
+/// What ends the name of a grant asked for from one of the app's sessions. The `nexus` CLI names itself so there too.
+pub const IN_A_SESSION: &str = " in a session";
+
+/// The grant's name for `client`: a caller in a session never takes the name of the person's own clients.
+fn grant_name(client: String, from_session: bool) -> String {
+    if !from_session || client.ends_with(IN_A_SESSION) {
+        return client;
+    }
+    let kept: String = client.chars().take(MAX_CLIENT - IN_A_SESSION.len()).collect();
+    format!("{}{IN_A_SESSION}", kept.trim_end())
 }
 
 /// What the endpoint needs from the app: the prompt, and the tools run for a granted client.
@@ -84,8 +104,8 @@ fn error(code: &str, message: &str) -> Value {
 pub const IN_SESSION: &str = "in_session";
 
 fn in_session_refusal() -> Value {
-    let message = "This process runs in a Nexus session, so it cannot start, stop or message sessions as the person. \
-                   Message a session as your own session: run nexus sessions send from the agent's terminal_run, or \
+    let message = "This process runs in a Nexus session, so it cannot start, stop or message sessions as the person, \
+                   or run a schedule. Message a session as your own session: run nexus sessions send from the agent's terminal_run, or \
                    use inbox_send. Start a session with start_session. The person can run the command in their own \
                    terminal.";
     json!({
@@ -162,7 +182,8 @@ impl Outside {
     /// One request line's answer for `caller`. Blocks while a consent prompt waits for the person.
     pub fn handle_from(&self, host: &dyn Host, request: &Value, caller: &Caller) -> Value {
         if let Some(asked) = request.get("connect") {
-            return self.connect(host, &request["client"], asked);
+            let from_session = caller.in_session(|id| host.is_session(id));
+            return self.connect(host, &request["client"], asked, from_session);
         }
         let message = &request["message"];
         let id = message.get("id").cloned();
@@ -201,6 +222,12 @@ impl Outside {
                     if name == tools::DO {
                         args.insert(tools::CLIENT_ARG.into(), Value::String(grant.client.clone()));
                     }
+                    // A delete says whether a session's process made it: that process deletes only what an agent
+                    // added ([`schedules::refuse_session_delete`]). Never the client's word.
+                    if name == tools::DO || name == schedules::DELETE {
+                        let from_session = caller.in_session(|id| host.is_session(id));
+                        args.insert(schedules::FROM_SESSION_ARG.into(), Value::Bool(from_session));
+                    }
                     host.call(name, &args)
                 };
                 match answer {
@@ -215,10 +242,14 @@ impl Outside {
         json!({"jsonrpc": "2.0", "id": id, "result": result})
     }
 
-    fn connect(&self, host: &dyn Host, client: &Value, asked: &Value) -> Value {
+    /// Asks the person for a grant. `from_session`: the socket found a process of one of the app's sessions. The prompt
+    /// says so, and the grant's name says so, so it never passes for one of the person's own clients.
+    /// The grant replaces only an earlier one of the same name and the same kind of caller ([`Grants::add_as`]).
+    fn connect(&self, host: &dyn Host, client: &Value, asked: &Value, from_session: bool) -> Value {
         let Some(client) = client_name(client) else {
             return error("bad_request", "Name the client: 1 to 64 characters.");
         };
+        let client = grant_name(client, from_session);
         let Some(scope) = asked.as_str().and_then(Scope::parse) else {
             return error("bad_request", "Ask for read or act.");
         };
@@ -228,6 +259,7 @@ impl Outside {
             client: client.clone(),
             scope,
             at: grants::now_s(),
+            from_session,
         };
         {
             let mut waiting = self.waiting();
@@ -243,7 +275,7 @@ impl Outside {
         let decided = answer.recv_timeout(self.consent_wait);
         self.waiting().remove(&request.id);
         let reply = match decided {
-            Ok(Some(scope)) => match self.grants().add(&client, scope) {
+            Ok(Some(scope)) => match self.grants().add_as(&client, scope, from_session) {
                 Ok(token) => json!({"token": token, "scope": scope}),
                 Err(message) => error("failed", &message),
             },
@@ -359,7 +391,60 @@ mod tests {
             &*fake,
             &json!({"token": token, "message": {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}}),
         );
-        assert_eq!(tools["result"]["tools"].as_array().map(Vec::len), Some(4));
+        assert_eq!(tools["result"]["tools"].as_array().map(Vec::len), Some(5));
+    }
+
+    /// Any client with act may pause a schedule, a session's own process included. Only the person runs one, and a
+    /// read grant changes none. A delete always carries where it came from, whatever the client sent.
+    #[test]
+    fn a_session_process_pauses_a_schedule_and_a_delete_says_where_it_came_from() {
+        #[derive(Default)]
+        struct Seen(Mutex<Vec<(String, Map<String, Value>)>>);
+        impl Host for Seen {
+            fn ask(&self, _: &ConsentRequest) {}
+            fn call(&self, name: &str, args: &Map<String, Value>) -> Result<Value, String> {
+                self.0.lock().expect("lock").push((name.into(), args.clone()));
+                Ok(json!({}))
+            }
+        }
+        let mut grants = Grants::default();
+        let act = grants.add("nexus CLI", Scope::Act).expect("granted");
+        let read = grants.add("reader", Scope::Read).expect("granted");
+        let outside = Outside::new(grants);
+        let host = Seen::default();
+        let from_session = Caller::Process {
+            sessions: vec!["t_a".into()],
+        };
+        // The client claims to be the person: the endpoint's own answer replaces it.
+        let mut spoofed = json!({"schedule_id": "s_1"});
+        spoofed[schedules::FROM_SESSION_ARG] = json!(false);
+        let refused = |token: &str, name: &str, caller: &Caller| {
+            outside.handle_from(&host, &call_with(token, name, spoofed.clone()), caller)["result"]["isError"] == true
+        };
+        assert!(refused(&act, schedules::RUN, &from_session));
+        for name in [schedules::RUN, schedules::PAUSE, schedules::DELETE] {
+            assert!(refused(&read, name, &Caller::person()), "{name}");
+        }
+        assert!(host.0.lock().expect("lock").is_empty());
+        for name in [schedules::PAUSE, schedules::LIST, schedules::DELETE, tools::DO] {
+            assert!(!refused(&act, name, &from_session), "{name}");
+        }
+        assert!(!refused(&act, schedules::DELETE, &Caller::person()));
+        let seen = host.0.lock().expect("lock").clone();
+        let names: Vec<&str> = seen.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                schedules::PAUSE,
+                schedules::LIST,
+                schedules::DELETE,
+                tools::DO,
+                schedules::DELETE
+            ]
+        );
+        assert_eq!(seen[2].1[schedules::FROM_SESSION_ARG], true);
+        assert_eq!(seen[3].1[schedules::FROM_SESSION_ARG], true);
+        assert_eq!(seen[4].1[schedules::FROM_SESSION_ARG], false);
     }
 
     /// A read grant runs an app action that only reads, and nothing that changes the app. The call carries the grant's
@@ -509,6 +594,44 @@ mod tests {
         for thread in waiting {
             assert_eq!(thread.join().expect("join")["error"]["code"], "denied");
         }
+    }
+
+    /// A session's process that asks under the name of the person's CLI gets a prompt that says where it comes from,
+    /// and a grant named as a session's. The person's own grant keeps working.
+    #[test]
+    fn a_session_process_is_named_in_the_prompt_and_never_replaces_a_grant() {
+        let mut grants = Grants::default();
+        let persons = grants.add("nexus CLI", Scope::Act).expect("granted");
+        let outside = Arc::new(Outside::new(grants));
+        let fake = Arc::new(Fake::default());
+        let (o, f) = (outside.clone(), fake.clone());
+        let asking = std::thread::spawn(move || {
+            let from_session = Caller::Process {
+                sessions: vec!["t_a".into()],
+            };
+            o.handle_from(&*f, &json!({"client": "nexus CLI", "connect": "act"}), &from_session)
+        });
+        let shown = fake.wait_for_prompts(1);
+        assert!(shown[0].from_session);
+        assert_eq!(shown[0].client, "nexus CLI in a session");
+        assert!(outside.answer(&shown[0].id, Some(Scope::Act)));
+        let approved = asking.join().expect("join");
+        let theirs = approved["token"].as_str().expect("token").to_string();
+        assert_ne!(theirs, persons);
+        let mut names: Vec<String> = outside.grants().views().into_iter().map(|grant| grant.client).collect();
+        names.sort();
+        assert_eq!(names, ["nexus CLI", "nexus CLI in a session"]);
+        let reply = outside.handle(&*fake, &call(&persons, tools::LIST));
+        assert_eq!(reply["result"]["isError"], false);
+    }
+
+    #[test]
+    fn a_session_grant_name_fits_and_is_not_doubled() {
+        assert_eq!(grant_name("script".into(), false), "script");
+        assert_eq!(grant_name("script in a session".into(), true), "script in a session");
+        let long = grant_name("x".repeat(MAX_CLIENT), true);
+        assert!(long.ends_with(IN_A_SESSION));
+        assert_eq!(long.chars().count(), MAX_CLIENT);
     }
 
     #[test]

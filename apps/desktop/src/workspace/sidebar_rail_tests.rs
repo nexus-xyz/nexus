@@ -108,6 +108,15 @@ fn on_the_rail_draws_and_its_tabs_change_the_list(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_lists_buttons_line_up_with_the_heads(cx: &mut TestAppContext) {
+    crate::paths::set_new_design_in_memory(true);
+    let (_workspace, cx) = fixture(cx, vec![project("app", vec![session("one", "app")])]);
+    let new = cx.debug_bounds("rail-work-new").expect("Work's plus");
+    let forward = cx.debug_bounds("forward").expect("Forward, over it");
+    assert_eq!(new.center().x, forward.center().x);
+}
+
+#[gpui_kit::test]
 fn archived_stays_under_the_work_list(cx: &mut TestAppContext) {
     crate::paths::set_new_design_in_memory(true);
     let sessions = (0..30).map(|n| session(&format!("s{n}"), "app")).collect();
@@ -121,7 +130,7 @@ fn archived_stays_under_the_work_list(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_session_in_a_section_shows_there_with_its_projects_letter_and_not_under_its_project(cx: &mut TestAppContext) {
+fn a_session_in_a_section_shows_there_in_line_and_not_under_its_project(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(Vec::new());
     crate::paths::set_new_design_in_memory(true);
     let (workspace, cx) = fixture(
@@ -153,11 +162,25 @@ fn a_session_in_a_section_shows_there_with_its_projects_letter_and_not_under_its
         top(cx, "code-two-title") > top(cx, "project-app"),
         "two stays in its project"
     );
+    // No project letter pushes a filed row in: its title lines up with every other row's, a cloud session's
+    // included (a cloud session has no project here to take a letter from).
+    let left = |cx: &mut VisualTestContext, selector: &'static str| {
+        f32::from(
+            cx.debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} is drawn"))
+                .origin
+                .x,
+        )
+    };
     assert!(
-        drawn(cx, "project-letter-one"),
-        "the filed session shows its project's letter"
+        !drawn(cx, "project-letter-one"),
+        "a filed row carries no project letter"
     );
-    assert!(!drawn(cx, "project-letter-two"), "a project's own rows need none");
+    assert_eq!(
+        left(cx, "code-one-title"),
+        left(cx, "code-two-title"),
+        "a filed row's title starts where a project's row's does"
+    );
 }
 
 #[gpui_kit::test]
@@ -260,6 +283,19 @@ fn the_chat_tab_lists_the_channels_over_the_chats_with_nexus(cx: &mut TestAppCon
     cx.run_until_parked();
     assert!(drawn(cx, "rail-chat-list"));
     assert!(!drawn(cx, "board-new-group") && !drawn(cx, "rail-chats-head"));
+}
+
+#[gpui_kit::test]
+fn the_sidebar_is_the_same_card_with_and_without_channels(cx: &mut TestAppContext) {
+    let (workspace, cx) = with_channels(cx);
+    let with = cx.debug_bounds("sidebar-card").expect("the card, with channels");
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.org_scope.board = None;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let without = cx.debug_bounds("sidebar-card").expect("the card, without channels");
+    assert_eq!(with, without);
 }
 
 #[gpui_kit::test]

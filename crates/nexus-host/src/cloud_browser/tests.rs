@@ -118,8 +118,8 @@ fn reply(call: &Value, next_target: &mut u32) -> (Vec<Value>, String) {
                     }
                 } else if called.starts_with("purchase(") {
                     let text = if called.contains("buy") { "Buy now" } else { "Search" };
-                    json!({"text": text, "label": "", "title": "", "submits": false, "near": "", "totals": "",
-                           "page": {"url": "https://shop.example.com/", "title": "Shop", "card": false}})
+                    json!({"text": text, "label": "", "title": "", "submits": false, "button": true, "near": "", "totals": "",
+                           "page": {"url": "https://shop.example.com/", "title": "Shop", "lang": "en", "card": false}})
                 } else if called.starts_with("info()") {
                     json!({"logs": ["ready"]})
                 } else {
@@ -141,7 +141,12 @@ struct Fake(u16);
 impl Launch for Fake {
     fn launch(&self, _profile: PathBuf) -> BoxFuture<'static, Result<Launched, String>> {
         let url = format!("ws://127.0.0.1:{}/devtools/browser/fake", self.0);
-        Box::pin(async move { Ok(Launched { url, process: None }) })
+        Box::pin(async move {
+            Ok(Launched {
+                devtools: super::devtools::Devtools::connect(&url).await?,
+                process: None,
+            })
+        })
     }
 }
 
@@ -325,7 +330,7 @@ async fn a_secret_field_or_a_purchase_is_refused_on_the_machine() {
     .await;
     assert_eq!(secret["isError"], true);
     let said = text(&secret)["error"].as_str().unwrap_or_default().to_string();
-    assert!(said.contains("a password") && said.contains("cloud machine"), "{said}");
+    assert!(said.contains("a password") && said.contains("no window"), "{said}");
     let bought = tool(&browsers, "t1", "browser_click", json!({"selector": "#buy"})).await;
     assert_eq!(bought["isError"], true);
     let said = text(&bought)["error"].as_str().unwrap_or_default().to_string();
@@ -510,21 +515,36 @@ fn the_browser_is_found_in_the_image_and_its_port_read() {
     let build = home.join(".nexus/browsers/chromium-1234/chrome-linux64");
     std::fs::create_dir_all(&build).expect("dirs");
     std::fs::write(build.join("chrome"), "").expect("file");
-    assert_eq!(program(None, "".into(), &home), Some(build.join("chrome")));
+    assert_eq!(program(None, "".into(), Vec::new(), &home), Some(build.join("chrome")));
     // Chrome on the path wins over Playwright's.
     let bin = home.join("bin");
     std::fs::create_dir_all(&bin).expect("bin");
     std::fs::write(bin.join("google-chrome"), "").expect("file");
     assert_eq!(
-        program(None, bin.clone().into_os_string(), &home),
+        program(None, bin.clone().into_os_string(), Vec::new(), &home),
         Some(bin.join("google-chrome"))
     );
     // The variable wins over both, when it names a file.
     assert_eq!(
-        program(Some(build.join("chrome")), bin.clone().into_os_string(), &home),
+        program(
+            Some(build.join("chrome")),
+            bin.clone().into_os_string(),
+            Vec::new(),
+            &home
+        ),
         Some(build.join("chrome"))
     );
-    assert_eq!(program(None, "".into(), &home.join("none")), None);
+    assert_eq!(program(None, "".into(), Vec::new(), &home.join("none")), None);
+    // A Mac's or Windows's Chrome is on no `PATH`.
+    assert_eq!(
+        program(
+            None,
+            "".into(),
+            vec![home.join("absent"), build.join("chrome")],
+            &home.join("none")
+        ),
+        Some(build.join("chrome"))
+    );
     let _ = std::fs::remove_dir_all(&home);
 
     assert_eq!(
@@ -544,11 +564,76 @@ fn the_browser_is_found_in_the_image_and_its_port_read() {
     }
     let flags = super::launch::arguments(std::path::Path::new("/tmp/p"));
     assert!(flags.contains(&"--headless=new".to_string()));
-    assert!(flags.contains(&"--remote-debugging-address=127.0.0.1".to_string()));
+    #[cfg(unix)]
+    assert!(
+        !flags.iter().any(|flag| flag.contains("remote-debugging-port")),
+        "no port that another user of the machine can reach"
+    );
     assert!(
         !flags.iter().any(|flag| flag.contains("no-sandbox")),
         "the sandbox stays on"
     );
+}
+
+/// A stand-in for Chromium: it answers each call on the pipes Chromium uses, and stops when they close.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_browser_is_reached_over_its_pipes() {
+    let home = tempfile::tempdir().expect("a folder");
+    let program = home.path().join("chrome");
+    nexus_workbench::process::write_fake_script(
+        &program,
+        r#"#!/usr/bin/env python3
+import json, os
+rest = b""
+while True:
+    part = os.read(3, 65536)
+    if not part:
+        break
+    rest += part
+    while b"\0" in rest:
+        call, rest = rest.split(b"\0", 1)
+        call = json.loads(call)
+        os.write(4, json.dumps({"method": "Seen", "params": call["method"]}).encode() + b"\0")
+        result = {"text": "\u00e9" * 200000}
+        reply = json.dumps({"id": call["id"], "result": result}).encode() + b"\0"
+        while reply:
+            reply = reply[os.write(4, reply):]
+"#,
+    );
+    let mut command = super::launch::command(&program, home.path());
+    let mut process = command.kill_on_drop(true).spawn().expect("a process");
+    let devtools = super::launch::ready(&mut process, home.path()).await.expect("ready");
+    let mut events = devtools.events();
+    let result = devtools.call(None, "Page.enable", json!({})).await.expect("an answer");
+    assert_eq!(result["text"].as_str().map(|text| text.chars().count()), Some(200_000));
+    assert_eq!(events.recv().await.expect("an event")["params"], "Page.enable");
+    drop(devtools);
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(10), process.wait()).await;
+    assert!(ended.is_ok(), "the browser outlives its connection");
+
+    // One that stops before it answers is no browser, and says so at once.
+    nexus_workbench::process::write_fake_script(&program, "#!/bin/sh\nexit 6\n");
+    let mut process = super::launch::command(&program, home.path())
+        .spawn()
+        .expect("a process");
+    let started = std::time::Instant::now();
+    assert!(super::launch::ready(&mut process, home.path()).await.is_none());
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_browser_stopped_by_its_sandbox_says_what_to_do() {
+    use std::os::unix::process::ExitStatusExt as _;
+    let killed = std::process::ExitStatus::from_raw(6);
+    let said = "[1:1:FATAL:zygote_host_impl_linux.cc(128)] No usable sandbox! If you are running on Ubuntu 23.10+ ...";
+    let here = super::launch::Chromium::ThisComputer.stopped(killed, said);
+    assert!(here.contains("sandbox") && here.contains("open Nexus"), "{here}");
+    let cloud = super::launch::Chromium::CloudMachine.stopped(killed, said);
+    assert!(cloud.contains("sandbox") && !cloud.contains("open Nexus"), "{cloud}");
+    let other = super::launch::Chromium::ThisComputer.stopped(killed, "out of memory");
+    assert!(other.contains("signal: 6"), "{other}");
 }
 
 #[test]

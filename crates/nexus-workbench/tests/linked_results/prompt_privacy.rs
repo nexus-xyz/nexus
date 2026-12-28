@@ -158,6 +158,7 @@ async fn cancelling_an_edited_prompt_after_turn_end_releases_the_original_answer
     fixture.append(WbEvent::Rewind {
         before: cancellation,
         cursor: None,
+        files: None,
     });
     assert_eq!(read().expect_err("rewound cancellation").code, OrchCode::BadInput);
     fixture.finish().await;

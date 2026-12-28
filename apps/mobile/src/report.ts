@@ -27,7 +27,7 @@ export const REASONS: { id: AnswerReportReason; label: string }[] = [
 
 /** What the sheet says goes with a report. */
 export const WHAT_IS_SENT =
-  "Nexus's team gets this answer, the model that wrote it, and your name, email and organization. The report stays in Nexus's feedback channel until the team deletes it, also after you delete the chat.";
+  "Nexus's team gets this answer, the model that wrote it, and your name, email and organization. The report stays in Nexus's feedback channel until the team deletes it, also after you delete the session.";
 
 /** A model's finished answer with words: not a question, not one still streaming, not a failure's message. */
 export function reportable(m: Pick<ChatSessionMessage, "id" | "role" | "content" | "status">): boolean {

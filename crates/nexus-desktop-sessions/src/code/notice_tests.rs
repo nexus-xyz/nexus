@@ -1,3 +1,5 @@
+use nexus_workbench::event::TurnStatus;
+
 use super::*;
 
 #[test]

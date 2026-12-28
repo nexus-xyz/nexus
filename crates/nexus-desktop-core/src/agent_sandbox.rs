@@ -31,7 +31,9 @@
 //!   Landlock allows access under selected folders. To close `~/.nexus`, Desktop would need to list every other
 //!   entry in the home folder. New entries would remain closed until the next launch.
 //! - Windows: a restricted token (`nexus_process_tree::restricted`) and access rules for `NT AUTHORITY\RESTRICTED`
-//!   ([`icacls_args`]). The person's own processes never carry that SID.
+//!   ([`icacls_args`]). The person's own processes never carry that SID. A single closed file gets the entry itself,
+//!   and its folder an entry that keeps restricted processes from replacing it. Nexus's own rewrites of the file keep
+//!   the entry ([`crate::atomic_file::write_atomic_closed`]).
 //!
 //! Linux and macOS close the requested-secrets folder ([`secrets_base`], `~/.nexus-secrets`).
 //! Only the launching session's folder stays open.
@@ -41,7 +43,8 @@
 //! The custom ACP profile registry lives in the closed path `~/.nexus/local-acp`.
 //! The registry is closed to processes inside the sandbox.
 //! On Linux, bubblewrap covers the `.nexus` entry with a mount the agent cannot rename.
-//! On macOS, the Seatbelt deny rule covers the entry itself.
+//! On macOS, the Seatbelt deny rule covers the entry itself. Another rule keeps the folders and links above each closed
+//! path in place ([`held_places`]), and no agent can clone a folder that has a closed path in it.
 //! Moving a data folder gives it a new installation ID, so its approvals need review again.
 //!
 //! On Linux and Windows, Claude Code gets file-tool permission rules and shell sandbox settings ([`with_claude_denies`]).
@@ -56,6 +59,7 @@
 //! On Linux and macOS, it also limits access to selected background service files and sockets.
 //! On those systems, it limits reads of secrets requested by other sessions.
 //! Files outside protected paths remain writable under the user's normal permissions.
+//! These include files that other programs run later, such as shell startup files, Git hooks and autostart entries.
 //! Desktop session history, transcripts, and the memory store outside protected paths remain readable and writable.
 //! With `NEXUS_DESKTOP_AGENT_EMPTY_CLI_CONFIG` on, Desktop keeps its Nexus agent config and model
 //! context under `~/.nexus/desktop-agent-state`. The sandbox closes this folder and its parent.
@@ -63,7 +67,8 @@
 //! The legacy files stay in place.
 //! With that setting off, a custom `NEXUS_CONFIG` outside the closed folders remains accessible.
 //! The agent's saved sessions beside that config also remain accessible.
-//! On Windows, the sandbox does not yet protect the parent folder of the agent state.
+//! On Windows, the sandbox does not protect the parent folder of the agent state.
+//! Protection of the parents of the other closed Windows folders is not verified.
 //!
 //! Desktop leaves the sandbox off by default.
 //! With the sandbox on, Nexus's agent uses the protected installation directory and skips CLI candidates on `PATH`.
@@ -71,18 +76,23 @@
 //! With the switch on, Desktop stops a launch that needs this sandbox if the system's sandbox tool cannot run.
 //! Agent checks, sign-in, sign-out and updates follow the same platform and agent exceptions as sessions.
 //! On Linux and macOS, every session's secrets folder stays closed during probes.
+//! Desktop blocks cloud account approval on Windows while the agent sandbox is on.
 //!
 //! On Linux and macOS, agent-written commands and agent-opened shells use the session's Desktop sandbox.
 //! On Windows, sandboxed agents run commands with their own tools inside the sandbox.
 //! Commands the person writes or edits and shells they open run outside it.
 //! Agents in the Desktop sandbox cannot send input to those processes.
 //! Nexus's own agent runs outside the sandbox and is unavailable through orchestration from sandboxed sessions.
+//! The sandbox closes the Desktop service token and outside access grants, and on Linux and macOS its socket.
+//! The window and the service must use the same sandbox setting.
+//! The first sandboxed launch asks clients to approve outside access again. Existing grants stay in place.
+//! Stop a running protected Desktop service before opening an older app.
 //! On Linux and macOS, Desktop outside access uses a separate socket from the background service.
 //! `nexus sessions send` needs a separate client grant and the session's own send token.
 //! Use `inbox_send` to send messages from inside the session.
 //! On Linux, the display server remains accessible.
-//! On Linux, runtime bus, systemd, keyring, and background service paths can stay reachable if they appear later.
-//! The same applies to `~/.dbus`, the service token, and `outside-access.json` if they are absent at launch.
+//! On Linux, runtime bus, systemd, keyring, and `~/.dbus` paths can stay reachable if they appear after launch.
+//! The same applies to legacy service paths and outside access grants in the Desktop data folder.
 //! On Linux, replacing a covered host file can remove its cover in a running sandbox.
 //! Use real paths for closed folders when Desktop refuses a folder with a user-controlled link.
 //! Set `XDG_CONFIG_HOME` to the real configuration parent if its path contains such a link.
@@ -102,9 +112,16 @@
 //! Shared terminals and orchestration for the macOS Codex exception run without the Desktop sandbox.
 //! On macOS, sandboxed sessions can reach exempt agents, which can reach Nexus.
 //! A computer can apply this policy to queued sessions only when it knows the local session that started the tree.
+//! On macOS, agent processes that left their group can outlive a Desktop crash while the background service is off.
 
+pub mod folders;
+
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+
+use nexus_workbench::agent_sandbox::Policy;
+use nexus_workbench::event::{SessionAgent, SessionKind};
 
 /// The switch: `on`, `1` or `true`. Off, which is the default, agents start as before.
 pub const FLAG: &str = "NEXUS_DESKTOP_AGENT_SANDBOX";
@@ -161,8 +178,22 @@ pub struct Plan {
 /// Whether `agent` starts outside the sandbox on `os`. macOS does not start a Seatbelt sandbox inside another, and
 /// Codex runs each shell command under a Seatbelt profile of its own: inside this one, none would start. So Codex on
 /// macOS keeps only its own sandbox.
-pub fn left_out(os: Os, agent: nexus_workbench::event::SessionAgent) -> bool {
-    os == Os::Mac && agent == nexus_workbench::event::SessionAgent::Codex
+pub fn left_out(os: Os, agent: SessionAgent) -> bool {
+    os == Os::Mac && agent == SessionAgent::Codex
+}
+
+/// The policy for `agent` on `os`. Nexus's own agent runs outside the sandbox.
+pub fn sandbox_policy(enabled: bool, os: Os, agent: SessionAgent) -> Policy {
+    if !enabled || agent.kind() == SessionKind::Nexus || left_out(os, agent) {
+        Policy::Exempt
+    } else {
+        Policy::Desktop
+    }
+}
+
+/// The policy for `agent` in this process, on this system.
+pub fn this_policy(agent: SessionAgent) -> Policy {
+    sandbox_policy(enabled(), Os::this(), agent)
 }
 
 /// The folder where the desktop app keeps the secrets a person types into a `request_secret` card, one folder per
@@ -274,8 +305,8 @@ fn seatbelt_string(path: &Path) -> String {
 }
 
 /// The Seatbelt profile for `plan`: all allowed, the closed folders and files denied, the open folders allowed again
-/// (a later rule wins).
-pub fn seatbelt_profile(plan: &Plan) -> String {
+/// (a later rule wins). Seatbelt matches paths, so the last rules keep each path of `held` ([`held_places`]) where it is.
+pub fn seatbelt_profile(plan: &Plan, held: &BTreeSet<PathBuf>) -> String {
     let mut profile = String::from("(version 1)\n(allow default)\n");
     let filters: Vec<String> = plan
         .closed
@@ -288,19 +319,33 @@ pub fn seatbelt_profile(plan: &Plan) -> String {
         )
         .collect();
     if !filters.is_empty() {
-        profile.push_str(&format!("(deny file-read* file-write*\n  {})\n", filters.join("\n  ")));
+        // A second name (a hard link) or a clone would be the same content at a path that no rule here names. Both are
+        // operations of their own.
+        profile.push_str(&format!(
+            "(deny file-read* file-write* file-link file-clone\n  {})\n",
+            filters.join("\n  ")
+        ));
     }
     // Seatbelt checks connections to Unix sockets separately from file access.
-    if !plan.files.is_empty() {
-        let sockets = plan
-            .files
-            .iter()
-            .map(|path| format!("(remote unix-socket (path-literal {}))", seatbelt_string(path)))
-            .collect::<Vec<_>>()
-            .join("\n  ");
-        profile.push_str(&format!("(deny network-outbound\n  {sockets})\n"));
+    let sockets = plan
+        .files
+        .iter()
+        .map(|path| format!("(remote unix-socket (path-literal {}))", seatbelt_string(path)))
+        .chain(
+            plan.closed
+                .iter()
+                .filter(|dir| dir.ends_with(".nexus"))
+                .map(|dir| format!("(remote unix-socket (subpath {}))", seatbelt_string(&dir.join("run")))),
+        )
+        .collect::<Vec<_>>();
+    if !sockets.is_empty() {
+        profile.push_str(&format!("(deny network-outbound\n  {})\n", sockets.join("\n  ")));
     }
-    for (dirs, operations) in [(&plan.open, "file-read* file-write*"), (&plan.read_only, "file-read*")] {
+    // A second name for a read-only file could be written to, so those folders allow only a clone.
+    for (dirs, operations) in [
+        (&plan.open, "file-read* file-write* file-link file-clone"),
+        (&plan.read_only, "file-read* file-clone"),
+    ] {
         if dirs.is_empty() {
             continue;
         }
@@ -310,7 +355,53 @@ pub fn seatbelt_profile(plan: &Plan) -> String {
             .collect();
         profile.push_str(&format!("(allow {operations}\n  {})\n", paths.join("\n  ")));
     }
+    // A clone of a folder copies all that is in it, and the system asks only about the folder itself.
+    let above: BTreeSet<&Path> = plan
+        .closed
+        .iter()
+        .chain(&plan.files)
+        .flat_map(|path| path.ancestors().skip(1))
+        .filter(|folder| folder.parent().is_some())
+        .collect();
+    let held = held.iter().map(PathBuf::as_path).collect();
+    for (operation, paths) in [("file-write-unlink", held), ("file-clone", above)] {
+        if paths.is_empty() {
+            continue;
+        }
+        let paths: Vec<String> = paths
+            .iter()
+            .map(|path| format!("(literal {})", seatbelt_string(path)))
+            .collect();
+        profile.push_str(&format!("(deny {operation}\n  {})\n", paths.join("\n  ")));
+    }
     profile
+}
+
+/// The places on the way to each path of `plan`: its folders, the path itself, and each link with what it leads to.
+/// Each is at its real place, as Seatbelt sees it.
+pub fn held_places(plan: &Plan) -> BTreeSet<PathBuf> {
+    let mut held = BTreeSet::new();
+    let mut ways: Vec<PathBuf> = [&plan.closed, &plan.files, &plan.open, &plan.read_only]
+        .into_iter()
+        .flatten()
+        .cloned()
+        .collect();
+    while let Some(way) = ways.pop() {
+        for place in way.ancestors() {
+            let (Some(folder), Some(name)) = (place.parent(), place.file_name()) else {
+                continue;
+            };
+            let folder = folder.canonicalize().unwrap_or_else(|_| folder.to_path_buf());
+            let place = folder.join(name);
+            let link = std::fs::read_link(&place);
+            if held.insert(place)
+                && let Ok(target) = link
+            {
+                ways.push(folder.join(target));
+            }
+        }
+    }
+    held
 }
 
 /// Bubblewrap's sandbox gets its own IPC and process namespaces. It binds the file system as it is, covers each
@@ -333,7 +424,7 @@ pub fn bwrap_args(plan: &Plan) -> Vec<String> {
     .to_vec();
     let closed = &plan.closed;
     // Mount the parents in this namespace so the sandbox cannot move a closed folder's parent.
-    let parents: std::collections::BTreeSet<_> = closed
+    let parents: BTreeSet<_> = closed
         .iter()
         .flat_map(|dir| dir.ancestors().skip(1))
         .filter(|parent| parent.parent().is_some() && !closed.iter().any(|dir| parent.starts_with(dir)))
@@ -367,39 +458,53 @@ pub enum WindowsAccess {
     ReadExecute,
     DenyChanges,
     Owner,
+    /// One closed file.
+    ClosedFile,
+    /// The folder of a closed file: no new, removed or replaced file directly in it. Its subfolders stay as they are.
+    HeldFolder,
+    /// [`Self::Owner`] for one file or folder, without what is in it.
+    OwnerHere,
 }
 
 impl WindowsAccess {
     // icacls argument, icacls rights, and their Windows access mask in SDDL.
     fn entry(self) -> (&'static str, &'static str, u32) {
         match self {
-            Self::Closed => ("/deny", "F", 0x1f01ff),
+            Self::Closed | Self::ClosedFile => ("/deny", "F", 0x1f01ff),
+            // Without the last two, a restricted process could give itself the first two back.
+            Self::HeldFolder => ("/deny", "WD,DC,WDAC,WO", 0x0c0042),
             Self::Open => ("/grant", "M", 0x1301bf),
             Self::ReadExecute => ("/grant:r", "RX", 0x1200a9),
             // The restricted token also carries the user's SIDs. A reduced grant alone cannot take
             // away their write access. Deny changes without denying rights shared by read and write.
             Self::DenyChanges => ("/deny", "DE,DC,WDAC,WO,WD,AD,WEA,WA", 0x0d0156),
             // An explicit OWNER RIGHTS entry replaces the filesystem's implicit owner grant.
-            Self::Owner => ("/grant:r", "F", 0x1f01ff),
+            Self::Owner | Self::OwnerHere => ("/grant:r", "F", 0x1f01ff),
         }
     }
 
     fn sid(self) -> (&'static str, &'static str) {
         match self {
-            Self::Owner => ("S-1-3-4", "OW"),
+            Self::Owner | Self::OwnerHere => ("S-1-3-4", "OW"),
             _ => ("S-1-5-12", "RC"),
         }
     }
+
+    /// Whether what is in the folder gets the entry too.
+    fn inherited(self) -> bool {
+        !matches!(self, Self::ClosedFile | Self::HeldFolder | Self::OwnerHere)
+    }
 }
 
-/// Apply an inheritable Windows access entry.
+/// Apply a Windows access entry.
 pub fn icacls_args(dir: &Path, access: WindowsAccess) -> Vec<String> {
     let (verb, rights, _) = access.entry();
     let (sid, _) = access.sid();
+    let inherit = if access.inherited() { "(OI)(CI)" } else { "" };
     vec![
         dir.to_string_lossy().into_owned(),
         verb.into(),
-        format!("*{sid}:(OI)(CI)({rights})"),
+        format!("*{sid}:{inherit}({rights})"),
     ]
 }
 
@@ -419,7 +524,11 @@ pub fn icacls_entry_count(dacl: &str, access: WindowsAccess) -> usize {
                 return false;
             };
             *actual == kind
-                && matches!(*flags, "OICI" | "CIOI")
+                && if access.inherited() {
+                    matches!(*flags, "OICI" | "CIOI")
+                } else {
+                    flags.is_empty()
+                }
                 && matches!(*trustee, value if value == sid || value == alias)
                 && sddl_access_mask(rights) == Some(mask)
         })

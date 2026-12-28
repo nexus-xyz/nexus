@@ -199,6 +199,9 @@ pub(super) struct Run {
     pub archived: bool,
     pub running: bool,
     pub accepted: bool,
+    /// The turn in the server's log, when that is what feeds the answer. None: this window asked over the REST API, and
+    /// [`super::State::receive`] feeds it.
+    pub log: Option<super::over_core::InLog>,
     pub queue_key: String,
     pub sent: Option<(u64, Item<Draft>)>,
     pub edit: Option<EditSent>,
@@ -207,6 +210,10 @@ pub(super) struct Run {
     pub draft: Option<DetachedDraft>,
 }
 impl Run {
+    /// Another app or window asked.
+    pub fn began_elsewhere(&self) -> bool {
+        self.log.as_ref().is_some_and(|log| !log.mine)
+    }
     pub fn end(&mut self, stopped: bool) {
         self.running = false;
         if let Some(entry) = self.entries.last_mut() {
@@ -233,6 +240,7 @@ impl Run {
             archived: self.archived,
             running: self.running,
             accepted: self.accepted,
+            log: self.log.clone(),
             queue_key: self.queue_key.clone(),
             sent: self.sent.clone(),
             edit: self.edit.clone(),
