@@ -5,11 +5,15 @@ import { Box, SendButton, Shell, Stash, StopButton, Tools, Tray } from '@/featur
 import { Dictate, useInvite } from '@/features/dictation'
 import { LANE } from '@/features/session'
 import { addToDraft, keepDraft, onDraft, readDraft, restoreStashed, stash, stashed, takeSent } from '@/models/drafts'
+import { navigate } from '@/models/navigation'
+import { notify } from '@/models/notices'
+import { call } from '@/services/platform'
 import { plainError } from '@/lib/errorWords'
 import { cn } from '@/lib/cn'
 import { Collapse, IconButton, StatusMark, TextBox } from '@/ui'
-import { answeredWith, useAdmin } from '../api'
+import { answeredWith, keep, useAdmin } from '../api'
 import { canChange } from '../rules/bots'
+import { asksForJob, isJob } from '../rules/hello'
 import { badMessage, holdLine, live, refuses, sentOf } from '../rules/runs'
 import { canStop, queueOf } from '../rules/turns'
 import { BotModel, BotPays } from './BotChips'
@@ -66,6 +70,11 @@ export function Composer({ bot, chat, runs, queued, steps }: { bot: Bot; chat: s
     setProblem(undefined)
     recalled.current = { at: -1, own: '' }
     try {
+      // The answer to the bot's own question is what it does from now on. It is saved first, so that the first run has it.
+      if (mine && asksForJob(bot) && isJob(text)) {
+        keep(await call('bots.change', { bot: bot.id, change: { job: text.trim() } }))
+        notify('Saved as its instructions', { tone: 'success', description: 'Add a trigger to have it run by itself.', action: { label: 'Add trigger', run: () => navigate('bot', { bot: bot.id, tab: 'overview' }) } })
+      }
       await sendTo(bot.id, chat, text.trim())
       takeSent(draft, readDraft(draft).startsWith(text) ? text : '')
     } catch (error) {

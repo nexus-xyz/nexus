@@ -14,6 +14,19 @@ const newBot = async (on: Page) => {
   await on.getByRole('region', { name: 'Bots' }).getByRole('button', { name: 'New bot' }).click()
   await on.getByRole('dialog', { name: 'New bot' }).waitFor()
 }
+/** A new bot, in its chat. */
+const made = async (on: Page) => {
+  await newBot(on)
+  return named(on)
+}
+/** Names the bot in the open dialog, creates it, and waits for its greeting. */
+const named = async (on: Page) => {
+  await on.getByLabel('Name', { exact: true }).fill('Changelog')
+  await on.getByRole('button', { name: 'Create bot' }).click()
+  await on.getByText("Hey, I'm Changelog. What do you want me to do?").waitFor()
+  await on.getByRole('group', { name: 'Examples' }).waitFor()
+  return on.getByRole('textbox', { name: 'Message Changelog' })
+}
 /** A Claude plan is connected on this computer. */
 const withPlan = async (on: Page) => {
   await on.addInitScript(() => Object.assign(globalThis, { samplePlans: { bots: true, approvals: [{ id: 'c_1', agent: 'claude', account: '', email: 'sam@acme.com', plan: 'Claude Max', kept: 'computer' }] } }))
@@ -154,16 +167,6 @@ export default {
       await on.getByText('Waiting for your computer').waitFor()
       await on.getByRole('button', { name: /^Billed to/ }).click()
       await on.getByText('Connect your Claude plan in Settings first.').waitFor()
-    },
-  },
-  'plan-new': {
-    world: 'bots-plan',
-    path: '/',
-    run: async (on) => {
-      await withPlan(on)
-      await newBot(on)
-      await on.getByRole('button', { name: /^Billed to/ }).click()
-      await on.getByText('Runs start while Nexus is open on your computer.').waitFor()
     },
   },
   menu: {
@@ -430,21 +433,45 @@ export default {
       await on.getByText('You have a bot with this name. Pick another.').waitFor()
     },
   },
-  'new-bot-made': {
+  'new-bot-phone': {
+    world,
+    path: '/settings?section=bots',
+    size: [390, 844],
+    run: async (on) => {
+      await on.getByRole('button', { name: 'New bot', exact: true }).last().click()
+      await on.getByRole('dialog', { name: 'New bot' }).waitFor()
+    },
+  },
+  'new-bot-made-phone': {
+    world,
+    path: '/settings?section=bots',
+    size: [390, 844],
+    run: async (on) => {
+      await on.getByRole('button', { name: 'New bot', exact: true }).last().click()
+      await named(on)
+    },
+  },
+  'new-bot-company': {
+    world,
+    path: '/settings?section=bots',
+    run: async (on) => {
+      await on.getByRole('button', { name: 'New company bot' }).click()
+      await on.getByRole('dialog', { name: /^New bot for/ }).waitFor()
+    },
+  },
+  // It speaks first, with examples for what is connected.
+  'new-bot-made': { world, path: '/', run: async (on) => void (await made(on)) },
+  // The answer is what it does from now on.
+  'new-bot-told': {
     world,
     path: '/',
     run: async (on) => {
-      await newBot(on)
-      await on.getByLabel('Name', { exact: true }).fill('Changelog')
-      await on.getByLabel('Instructions', { exact: true }).fill('Write the changelog each Friday.')
-      await add(on, 'Schedule')
-      await on.getByLabel('Trigger instructions').fill('Write the changelog.')
-      await on.getByRole('button', { name: 'Add trigger' }).click()
-      await on.getByRole('button', { name: 'Remove Weekdays' }).or(on.getByRole('button', { name: /^Remove / })).first().waitFor()
-      await on.getByRole('button', { name: 'Create bot' }).click()
-      await on.getByRole('heading', { name: 'Changelog' }).first().waitFor()
-      await on.getByRole('tab', { name: 'Overview' }).click()
-      await on.getByRole('article').waitFor()
+      const box = await made(on)
+      await box.fill('Write the changelog each Friday, from the pull requests that were merged.')
+      await box.press('Enter')
+      await on.getByText('Saved as its instructions').waitFor()
+      await on.getByRole('article', { name: 'Message and run' }).waitFor()
+      assert.equal(await on.getByText("Hey, I'm Changelog.").count(), 1, 'the greeting left the chat')
     },
   },
 } satisfies Shots

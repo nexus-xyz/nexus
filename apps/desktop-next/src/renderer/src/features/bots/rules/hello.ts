@@ -1,0 +1,30 @@
+import type { Bot } from '@shared/rest/bots'
+import type { Connection } from '@shared/rest/connections'
+
+// How a new bot begins: it speaks first, and the answer is what it does. The server keeps the greeting with the bot, so it
+// is the first line of the chat on every device, and it starts no machine and costs nothing.
+
+export const greetingOf = (name: string) => `Hey, I'm ${name.trim()}. What do you want me to do?`
+
+/** What to ask for, by the service that it needs. The last ones need none. */
+const EXAMPLES: readonly (readonly [line: string, connector?: string])[] = [
+  ['Summarize what happened in Slack today', 'slack'],
+  ['Sort my open Linear issues by what matters most', 'linear'],
+  ['Tell me which pull requests wait for me', 'github'],
+  ['Follow the news about our competitors'],
+  ['Help me write my weekly update'],
+  ['Find good papers about a topic I give you'],
+]
+const SHOWN = 3
+
+/** Only what works with the accounts that are connected. */
+export const examplesFor = (accounts: readonly Pick<Connection, 'connector' | 'status'>[]) =>
+  EXAMPLES.filter(([, needs]) => !needs || accounts.some(({ connector, status }) => connector === needs && status === 'active'))
+    .slice(0, SHOWN)
+    .map(([line]) => line)
+
+/** Whether the bot asked what to do and has no answer yet. */
+export const asksForJob = ({ greeting, job }: Pick<Bot, 'greeting' | 'job'>) => !!greeting && !job.trim()
+
+/** Whether this message says what the bot is for. "Hi there" does not. */
+export const isJob = (text: string) => text.trim().split(/\s+/).length > 2

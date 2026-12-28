@@ -11,10 +11,11 @@ declare module '@/models/navigation/route' {
 }
 declare module '@/models/registry' {
   interface Overlays {
-    'new-bot': object
+    /** `company`: the organization's own bot, which only its owners and admins make. */
+    'new-bot': { company?: boolean }
   }
 }
 defineRoute({ id: 'bot', path: '/bot/:bot', title: 'Bot', component: part(() => import('./page/BotPage').then((m) => m.BotPage)) })
 defineSlot({ slot: 'nexus.below', id: 'bots.nexus', component: part(() => import('./NexusRuns').then((m) => m.NexusRuns)) })
 defineOverlay({ id: 'new-bot', component: part(() => import('./new/NewBot').then((m) => m.NewBotDialog)) })
-defineCommand({ id: 'bot.new', label: 'New bot', icon: Hexagon, group: 'Bots', when: botsOn, run: () => openOverlay('new-bot') })
+defineCommand({ id: 'bot.new', label: 'New bot', icon: Hexagon, group: 'Bots', when: botsOn, run: () => openOverlay('new-bot', {}) })
