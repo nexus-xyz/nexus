@@ -25,7 +25,11 @@ defaults:
 jobs:
   code:
     name: types and lint
-    runs-on: ubuntu-latest
+    # Boat for a push to main or a merge group (reviewed code, as on main), or a pull request whose author and whoever
+    # started the run are both in NEXUS_DEV_LOGINS. The short jobs take RUNNER_OPEN_XS and the others RUNNER_OPEN_M, each
+    # RUNNER_OPEN_L while it is unset. Everything else, and no such variable: ubuntu-latest. This picks a machine; it is
+    # not a security boundary.
+    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && (vars.RUNNER_OPEN_XS || vars.RUNNER_OPEN_L) || 'ubuntu-latest' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -39,7 +43,7 @@ jobs:
   # moves to another commit.
   fake:
     if: ${{ inputs.draft != 'true' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && (vars.RUNNER_OPEN_M || vars.RUNNER_OPEN_L) || 'ubuntu-latest' }}
     timeout-minutes: 40
     outputs:
       commit: ${{ steps.engine.outputs.commit }}
@@ -83,7 +87,7 @@ jobs:
     needs: fake
     if: needs.fake.outputs.built == 'true'
     name: keep the made-up server
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && (vars.RUNNER_OPEN_XS || vars.RUNNER_OPEN_L) || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -115,7 +119,7 @@ jobs:
           - { name: 'nothing flickers, part 2 of 3', run: 'npm run flicker light 2/3' }
           - { name: 'nothing flickers, part 3 of 3', run: 'npm run flicker light 3/3' }
           - { name: smoke, run: 'npm run build && npm run smoke' }
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && (vars.RUNNER_OPEN_M || vars.RUNNER_OPEN_L) || 'ubuntu-latest' }}
     timeout-minutes: 15
     env:
       NEXUS_FAKE_SERVE: ${{ github.workspace }}/apps/desktop-next/.fake/serve
@@ -152,7 +156,7 @@ jobs:
     needs: [fake, keep-fake]
     if: ${{ !cancelled() && needs.fake.result == 'success' && (needs.keep-fake.result == 'success' || needs.keep-fake.result == 'skipped') }}
     name: opens in time
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && (vars.RUNNER_OPEN_M || vars.RUNNER_OPEN_L) || 'ubuntu-latest' }}
     timeout-minutes: 15
     env:
       NEXUS_FAKE_SERVE: ${{ github.workspace }}/apps/desktop-next/.fake/serve
