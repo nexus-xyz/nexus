@@ -233,9 +233,12 @@ export async function relayReserveSleep(relay: CloudRelay): Promise<SleepReserva
   }
 }
 
-/** The desktop's Send: `wb_send` with the text alone. A message to a busy agent waits for its turn (`queued`). */
-export const relaySend = (relay: CloudRelay, threadId: string, text: string, queued = false) =>
-  relay.call("wb_send", { threadId, text, images: [], files: [], queued });
+/**
+ * The desktop's Send: `wb_send` with the text alone. A message to a busy agent waits for its turn (`queued`). A host
+ * tells the agent once per `messageId`, so a sender can repeat a message whose answer was lost. An older host ignores it.
+ */
+export const relaySend = (relay: CloudRelay, threadId: string, text: string, queued = false, messageId?: string) =>
+  relay.call("wb_send", { threadId, text, images: [], files: [], queued, ...(messageId ? { messageId } : {}) });
 
 // Match nexus-workbench/src/attachments.rs. A 4 MiB piece with base64 and JSON fits the relay's 16 MiB frame.
 const MIB = 1024 * 1024;

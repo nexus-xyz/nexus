@@ -1086,7 +1086,7 @@ Object.assign(tests, {
     const next = await open('/?project=pr_docs')
     await tray(next).first().waitFor()
     await box(next).fill('Bake the bread, early')
-    is('the lists', await next.getByText('Your projects are still loading.').count() > 0, true)
+    is('the lists', await box(next).getAttribute('aria-description'), 'Your projects are still loading.')
     await box(next).press('Enter')
     // The tray learns who pays after that Enter, so nobody saw it: that is asked before anything starts.
     known()

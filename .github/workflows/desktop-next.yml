@@ -129,8 +129,9 @@ jobs:
           key: desktop-next-fake-${{ needs.fake.outputs.commit }}
           fail-on-cache-miss: true
       - uses: ./.github/actions/desktop-next-set-up
+      # Without --with-deps: the runner has the libraries, and the fonts that it adds change no check.
       - name: Browser
-        run: npx playwright-core install --with-deps --only-shell chromium
+        run: npx playwright-core install --only-shell chromium
       # Ubuntu lets no program make a sandbox of its own by default, and Electron's is one.
       - name: Let Electron make its sandbox
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0

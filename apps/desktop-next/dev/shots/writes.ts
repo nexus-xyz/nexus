@@ -368,7 +368,10 @@ export default {
     await page.getByRole('option', { name: 'Everyone', exact: true }).click()
     await change()
     // Teams narrow it, and the organization connects its own account.
-    await page.getByLabel('Teams that can use GitHub').fill('core, platform')
+    await page.getByRole('button', { name: /^Teams that can use GitHub/ }).click()
+    await page.getByRole('option', { name: 'Core', exact: true }).click()
+    await page.getByRole('option', { name: 'Platform', exact: true }).click()
+    await page.keyboard.press('Escape')
     await click(page, 'Save the teams of GitHub')
     await change()
     await see(page, /^Only these teams can use it/)
