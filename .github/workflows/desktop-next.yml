@@ -108,7 +108,9 @@ jobs:
           - { name: tests, run: 'npm run check -- tests' }
           # One after the other: on two processors the pages of the second would starve the start that the first counts.
           - { name: draws and size, run: 'npm run check -- "website build" draws && npm run check -- "website asks"' }
-          - { name: nothing flickers, run: 'npm run flicker light' }
+          # Two halves: in one job it was the longest check of a pull request.
+          - { name: 'nothing flickers, part 1 of 2', run: 'npm run flicker light 1/2' }
+          - { name: 'nothing flickers, part 2 of 2', run: 'npm run flicker light 2/2' }
           - { name: smoke, run: 'npm run build && npm run smoke' }
     runs-on: ubuntu-latest
     timeout-minutes: 15
