@@ -509,7 +509,7 @@ try {
   if ((await sessions()).length !== rows.length) throw new Error('A session is gone')
   await wait(2_000)
   picture(`${SHOT}-9-name`)
-  const names = await namesSeen({ pid: app.app.pid, program, shows: () => picture(`${SHOT}-9-about`) })
+  const names = await namesSeen({ pid: app.app.pid, program, version: NEXT, shows: () => picture(`${SHOT}-9-about`) })
   say(`its name: ${JSON.stringify(names)}`)
   const others = Object.entries(names).filter(([, name]) => !/^(.+ · )?Nexus$/.test(name ?? '') || /electron/i.test(name))
   if (others.length) throw new Error(`It is not called Nexus everywhere: ${JSON.stringify(names)}`)
