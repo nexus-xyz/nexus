@@ -458,10 +458,11 @@ fn draw_tile<'a>(
 }
 
 /// hayro's pixmap as a GPUI image in `theme`. Opaque on white, so premultiplied is plain: recolour, red and blue
-/// swapped for BGRA. One page at a time draws its pages this way too (`pdf.rs`).
+/// swapped for BGRA, in the pixmap's own buffer: the page is never copied. One page at a time draws its pages this way
+/// too (`pdf.rs`).
 pub(crate) fn bgra(pixmap: hayro::vello_cpu::Pixmap, theme: Theme) -> Option<Arc<RenderImage>> {
     let (wide, high) = (u32::from(pixmap.width()), u32::from(pixmap.height()));
-    let mut pixels = pixmap.data_as_u8_slice().to_vec();
+    let mut pixels = pixmap.take_rgba8(hayro::vello_cpu::peniko::ImageAlphaType::AlphaPremultiplied);
     theme.recolour(&mut pixels, true);
     let buffer = ::image::RgbaImage::from_raw(wide, high, pixels)?;
     Some(Arc::new(RenderImage::new(vec![::image::Frame::new(buffer)])))
