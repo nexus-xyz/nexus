@@ -1,27 +1,39 @@
 """How long the repositories of a project take to clone, on a machine of cloud-image-check.sh, with nobody signed in:
 standin.py (cloud-image-check-standin.py) plays Nexus, and passes public repositories on to the real GitHub.
 
-    python3 cloud-image-check-clones.py FOLDER SECONDS
+    python3 cloud-image-check-clones.py FOLDER SECONDS [small|one|five]
 
-Once boat changed what is mounted at the home folder (at most SECONDS), the host sets up a project ROUNDS times with the
+With a last word, the host sets up a project at once, as on a person's new machine, where the change of the home folder
+comes in the middle or later: `small` is one small repository in a project with no script of its own, `one` the primary,
+`five` all of REPOS. It says when each step ended and when the folder changed. Then the same setup once more, on the
+folder that came, says what the first one cost by coming early.
+
+Without it, once boat changed what is mounted at the home folder (at most SECONDS), the host sets up a project ROUNDS times with the
 primary alone and ROUNDS times with all of REPOS, in turn, each time as on a new machine. The host's own log lines say
 when each clone began, how long its token and the clone took. A clone by git itself, past the stand-in and through it,
 says what the stand-in costs. Exit 0 when every clone was made and at most four ran at once.
 """
 
 import base64
+import glob
 import json
 import os
 import re
 import statistics
 import subprocess
 import sys
+import threading
+import time
 
 import session
 from session import FOLDER, GRACE, HOME, HOST, SECONDS, App, call, check, failed, home, say, uptime, wait_for
 
 # Public ones, the primary first. The fifth waits for a free place.
 REPOS = ["nexus-xyz/nexus", "rust-lang/cargo", "vitejs/vite", "astral-sh/uv", "withastro/astro"]
+# Small, public, and with no lock file: a setup has nothing to install.
+SMALL = ["octocat/Hello-World"]
+SCRIPT = "#!/bin/sh\ntrue\n"
+FIRST = {"small": (SMALL, None), "one": (REPOS[:1], SCRIPT), "five": (REPOS, SCRIPT)}
 AT_ONCE = 4
 ROUNDS = 3
 # As the host clones on a cloud machine.
@@ -42,8 +54,9 @@ def by_git(name, *config):
     return uptime() - began
 
 
-def round_(name, repos):
-    """One setup of a project with `repos`: what the host logged for each clone."""
+def round_(name, repos, script=SCRIPT, steps=False):
+    """One setup of a project with `repos`: what the host logged for each clone. With `steps`, also says when each state
+    began and what else the host logged, by the clock of the other lines."""
     shell("systemctl", "--user", "stop", "nexus-host.service")
     # What the host knows of the round before. Each round has a folder of its own.
     if os.path.exists(HOST + "/setup.json"):
@@ -51,17 +64,20 @@ def round_(name, repos):
     cloud = {
         "machineId": "cm_check", "gatewayUrl": "http://127.0.0.1:47800", "push": {"grant": "made-up"},
         "setup": {"repo": repos[0], "grant": "made-up", "repos": [{"repo": repo, "grant": "made-up"} for repo in repos]},
-        "project": {"projectId": "prj_check", "version": 1, "script": "#!/bin/sh\ntrue\n", "folder": f"image-check-{name}"},
+        "project": {"projectId": "prj_check", "version": 1, "folder": f"image-check-{name}"},
     }  # fmt: skip
+    if script:
+        cloud["project"]["script"] = script
     with open(HOST + "/cloud.json", "w") as file:
         json.dump(cloud, file)
     _, cursor = shell("journalctl", "--user", "-u", "nexus-host.service", "-n", "0", "--show-cursor", "--no-pager")
     cursor = cursor.rpartition("-- cursor: ")[2].strip()
+    began = uptime()
     good, said = shell("systemctl", "--user", "start", "nexus-host.service")
     check(good, f"the host starts for {name} {said}")
 
     def log():
-        return shell("journalctl", "--user", "-u", "nexus-host.service", "--after-cursor", cursor, "--no-pager", "-o", "cat")[1]
+        return shell("journalctl", "--user", "-u", "nexus-host.service", "--after-cursor", cursor, "--no-pager", "-o", "short-monotonic")[1]
 
     def state():
         try:
@@ -69,7 +85,17 @@ def round_(name, repos):
         except (OSError, KeyError, TypeError, session.Refused):
             return ""
 
-    wait_for(f"the setup of {name}", 240, lambda: state() in ("ready", "failed"))
+    seen, end = [], time.time() + 240
+    while time.time() < end and not (seen and seen[-1][0] in ("ready", "failed")):
+        now = state() or "no answer"
+        if not seen or seen[-1][0] != now:
+            seen.append((now, uptime()))
+        time.sleep(0.1)
+    if steps:
+        say(f"{name}: {seen[-1][0]} {seen[-1][1] - began:.1f} s after the host was started at up {began:.1f} s:", ", ".join(f"{what} at {at:.1f}" for what, at in seen))
+        for line in log().splitlines():
+            if "nexus-workbench: setup:" in line and not LINE.search(line):
+                say("the host said:", line[:400])
     clones = [
         {"number": int(n), "began": int(began), "token": int(token or 0), "clone": int(took), "done": not cut}
         for n, _, began, token, took, cut in LINE.findall(log())
@@ -83,6 +109,58 @@ def round_(name, repos):
     return clones
 
 
+class Change(threading.Thread):
+    """Sees when the home folder becomes another one."""
+
+    def __init__(self):
+        super().__init__(daemon=True)
+        self.first, self.at = home(), None
+
+    def run(self):
+        while home() == self.first:
+            time.sleep(0.1)
+        self.at = uptime()
+
+
+def kept(name, repos):
+    """Whether git finds every repository of the round whole, with nothing changed in it."""
+    folder = f"{HOME}/image-check-{name}"
+    found = [os.path.dirname(at) for at in glob.glob(folder + "/.git") + glob.glob(folder + "/*/.git")]
+    whole = [shell("git", "-C", at, "status", "--porcelain") == (True, "") for at in found]
+    return check(len(whole) == len(repos) and all(whole), f"{name}: git finds {sum(whole)} of {len(repos)} repositories whole")
+
+
+def at_once(kind):
+    """The setup of a new machine: nothing waits for the change of the home folder."""
+    repos, script = FIRST[kind]
+    change = Change()
+    change.start()
+    # Written as the machine was made.
+    made = time.time() - os.stat(HOST + "/cloud.json").st_mtime
+    kind_of = lambda: shell("stat", "-f", "-c", "%T", HOME)[1]
+    say(f"{made:.0f} s after the machine got its files the home folder is on {kind_of()}")
+    use_stand_in()
+    if not check(change.at is None, "the home folder is still the one the machine started with"):
+        return
+    clones = round_(f"{kind}-first", repos, script, steps=True)
+    ended = uptime()
+    kept(f"{kind}-first", repos)
+    if kind == "five":
+        most = most_at_once(clones)
+        check(1 < most <= AT_ONCE, f"at most {AT_ONCE} clones at once ({most})")
+    if not wait_for("the home folder to change", SECONDS, lambda: change.at is not None):
+        return
+    say(f"the home folder changed at up {change.at:.1f} s, {abs(change.at - ended):.1f} s {'before' if change.at < ended else 'after'} the setup ended; it is on {kind_of()} now")
+    kept(f"{kind}-first", repos)
+    round_(f"{kind}-again", repos, script, steps=True)
+    kept(f"{kind}-again", repos)
+
+
+def use_stand_in():
+    shell("git", "config", "--global", "http.proxy", "http://127.0.0.1:47801")
+    shell("git", "config", "--global", "http.sslCAInfo", FOLDER + "/cert.pem")
+
+
 def most_at_once(clones):
     """The most clones that ran at the same time. One that ends as another begins does not count with it."""
     # A clone's start is told once it has its token.
@@ -93,10 +171,13 @@ def most_at_once(clones):
 def main():
     first = home()
     with open(FOLDER + "/public", "w") as file:
-        file.write("\n".join(REPOS))
+        file.write("\n".join(REPOS + SMALL))
     session.stand_in()
     if not check(wait_for("the stand-in", GRACE, lambda: os.path.exists(FOLDER + "/ports")), "the stand-in is up"):
         return 1
+    if len(sys.argv) > 3:
+        at_once(sys.argv[3])
+        return verdict()
     # Before anything runs: this check is about the clones, not about the change.
     changed = wait_for("the home folder to change", SECONDS, lambda: home() != first)
     say("the home folder", "is another one now" if changed else "did not change")
@@ -113,8 +194,7 @@ def main():
         through.append(by_git(f"stand-in-{n + 1}", *proxy))
     say(f"git itself: direct {[f'{s:.1f}' for s in direct]} s, through the stand-in {[f'{s:.1f}' for s in through]} s")
 
-    shell("git", "config", "--global", "http.proxy", "http://127.0.0.1:47801")
-    shell("git", "config", "--global", "http.sslCAInfo", FOLDER + "/cert.pem")
+    use_stand_in()
     alone, together = [], []
     for n in range(ROUNDS):
         alone.append(round_(f"alone-{n + 1}", REPOS[:1]))
@@ -131,6 +211,10 @@ def main():
     whole = middle(together, lambda c: max(one["began"] + one["clone"] for one in c))
     one_by_one = middle(together, lambda c: sum(one["token"] + one["clone"] for one in c))
     say(f"all {len(REPOS)} together: {whole:.1f} s; their times added up: {one_by_one:.1f} s")
+    return verdict()
+
+
+def verdict():
     say("all worked" if not failed else f"{len(failed)} failed: " + "; ".join(failed))
     return 1 if failed else 0
 

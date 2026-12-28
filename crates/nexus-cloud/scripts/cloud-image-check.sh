@@ -22,7 +22,9 @@
 #                          host killed in the middle of that script (cloud-image-check-setup.py). It never sleeps. It
 #                          needs an image whose host may start the agent early
 #   CHECK_CLONES           1: how long a project's repositories take to clone, one alone and several together: public ones
-#                          from the real GitHub, with nobody signed in (cloud-image-check-clones.py). It never sleeps
+#                          from the real GitHub, with nobody signed in (cloud-image-check-clones.py). It never sleeps.
+#                          small, one or five: that many repositories at once, as on a person's new machine, where
+#                          the home folder may change in the middle
 #   CHECK_WAKES            how many times to stop the machine, start it again and watch it once more (default 0)
 #   CHECK_ASLEEP_S         how long it sleeps each time (default 720): boat usually gives the same machine back, with
 #                          its memory, within ten minutes, and that says nothing about a wake after a longer
@@ -56,7 +58,7 @@ case "$setup" in ""|1) ;; *) echo "cloud-image-check: CHECK_SETUP is 1 or nothin
 [ -z "$setup" ] || [ -z "$session$try" ] || { echo "cloud-image-check: CHECK_SETUP goes alone" >&2; exit 1; }
 [ -z "$setup" ] || [ "$wakes" -eq 0 ] || { echo "cloud-image-check: CHECK_SETUP has no wakes" >&2; exit 1; }
 clones="${CHECK_CLONES:-}"
-case "$clones" in ""|1) ;; *) echo "cloud-image-check: CHECK_CLONES is 1 or nothing" >&2; exit 1 ;; esac
+case "$clones" in ""|1|small|one|five) ;; *) echo "cloud-image-check: CHECK_CLONES is 1, small, one, five or nothing" >&2; exit 1 ;; esac
 [ -z "$clones" ] || [ -z "$session$setup$try" ] || { echo "cloud-image-check: CHECK_CLONES goes alone" >&2; exit 1; }
 [ -z "$clones" ] || [ "$wakes" -eq 0 ] || { echo "cloud-image-check: CHECK_CLONES has no wakes" >&2; exit 1; }
 [ -z "$session" ] || [ -z "$try" ] || { echo "cloud-image-check: CHECK_SESSION and CHECK_TRY do not go together" >&2; exit 1; }
@@ -194,9 +196,12 @@ early() {
 
 # together: a project's repositories, cloned from the real GitHub.
 together() {
-  say "a project's repositories, once the home folder changed (up to ${seconds}s)"
+  case "$clones" in
+    1) at_once="" && say "a project's repositories, once the home folder changed (up to ${seconds}s)" ;;
+    *) at_once="$clones" && say "a project's repositories at once ($clones)" ;;
+  esac
   # Beyond the wait for the change: twelve clones of the primary, and the others beside it.
-  beside clones "$seconds" $((seconds + grace * 2 + 1200)) "the clones on a machine from $CHECK_IMAGE failed"
+  beside clones "$seconds $at_once" $((seconds + grace * 2 + 1200)) "the clones on a machine from $CHECK_IMAGE failed"
 }
 if [ -n "$setup" ]; then early; elif [ -n "$clones" ]; then together; elif [ -n "$session" ]; then person new; else watch; fi
 
