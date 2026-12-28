@@ -724,7 +724,8 @@ fn open(
     let place = crate::Place::Here(Ok(crate::code::SessionFolder {
         path: dir.into(),
         base: None,
-    }));
+    }
+    .into()));
     let saved = FileViewState {
         path: path.into(),
         ..Default::default()
