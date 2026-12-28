@@ -119,6 +119,24 @@ stat -c %d:%i -- "$at"
 exec sh -c "$4" sh "$at"
 "#;
 
+/// As root, in a mount namespace of its own (`sh -c SIZED_BELOW sh <home> <an empty folder> <clones, from there>`): what
+/// the clones take in the folder below the home folder, as `du` tells it.
+const SIZED_BELOW: &str = r#"set -eu
+mount --bind -- "$(dirname "$1")" "$2"
+cd -- "$2/$(basename "$1")"
+shift 2
+exec du -sxcB1 -- "$@"
+"#;
+
+/// As root, in a mount namespace of its own (`sh -c COPIED_BELOW sh <home> <clone, from there> <an empty folder> <the
+/// clone's number> <to> <user> <group>`): copies the clone in the folder below the home folder, as the host's user.
+const COPIED_BELOW: &str = r#"set -eu
+mount --bind -- "$(dirname "$1")" "$3"
+at="$3/$(basename "$1")/$2"
+[ "$(stat -c %d:%i -- "$at")" = "$4" ] || { echo "the clone below is another one" >&2; exit 1; }
+exec setpriv --reuid="$6" --regid="$7" --clear-groups -- cp -a --reflink=auto -T -- "$at" "$5"
+"#;
+
 impl Below {
     /// `clone` below `home`, when it is the same there in all that [`LISTED`] tells. `empty`: a folder to mount on.
     /// Err: why not. Also all that is in the clone, but its git folder: a folder that holds something is true.
@@ -171,6 +189,57 @@ impl Below {
             id: String::from_utf8_lossy(id).into_owned(),
         };
         Ok((below, held(&shown)))
+    }
+
+    /// What `du` tells of `clones` in the folder below `home`. They are not checked: ask [`Below::same`] of each before it
+    /// is read. `empty`: a folder to mount on.
+    pub(crate) fn sizes(home: &Path, clones: &[&Path], empty: &Path) -> Result<Vec<u8>, String> {
+        let mut args: Vec<&std::ffi::OsStr> = [
+            "unshare",
+            "--mount",
+            "--propagation",
+            "private",
+            "--",
+            "sh",
+            "-c",
+            SIZED_BELOW,
+            "sh",
+        ]
+        .map(AsRef::as_ref)
+        .to_vec();
+        args.extend([home.as_os_str(), empty.as_os_str()]);
+        for clone in clones {
+            let inside = clone.strip_prefix(home).map_err(|_| "it is not in the home folder")?;
+            args.push(inside.as_os_str());
+        }
+        sudo_output(&args)
+    }
+
+    /// Copies the clone at `clone` from the folder below to `to`, a new folder that the host's user owns. `empty`: a
+    /// folder to mount on. The copy goes on in one place when the home folder changes meanwhile.
+    pub(crate) fn copy(&self, clone: &Path, empty: &Path, to: &Path) -> Result<(), String> {
+        let inside = clone
+            .strip_prefix(&self.home)
+            .map_err(|_| "it is not in the home folder")?;
+        let (user, group) = (nix::unistd::getuid().to_string(), nix::unistd::getgid().to_string());
+        sudo(&[
+            "unshare".as_ref(),
+            "--mount".as_ref(),
+            "--propagation".as_ref(),
+            "private".as_ref(),
+            "--".as_ref(),
+            "sh".as_ref(),
+            "-c".as_ref(),
+            COPIED_BELOW.as_ref(),
+            "sh".as_ref(),
+            self.home.as_os_str(),
+            inside.as_os_str(),
+            empty.as_os_str(),
+            self.id.as_ref(),
+            to.as_os_str(),
+            user.as_ref(),
+            group.as_ref(),
+        ])
     }
 }
 
