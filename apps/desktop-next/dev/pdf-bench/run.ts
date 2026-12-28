@@ -45,6 +45,7 @@ const list = join(dir, 'jobs.json')
 const out = output ? resolve(output) : join(dir, 'out.jsonl')
 await build({
   entryPoints: ['dev/pdf-bench/bench.ts'],
+  tsconfig: 'tsconfig.web.json',
   outfile: bundle,
   bundle: true,
   format: 'esm',

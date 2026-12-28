@@ -13,7 +13,7 @@ import { type Labels, printedLabels } from './read/labels'
 import { inferLabels } from './read/labelsInfer'
 import { type Entry, type Item, readOutline, type Spot } from './read/outline'
 import { fold, glyphsIn, indexPage, type PageIndex } from './read/pageIndex'
-import { marksIn, type OtherMark } from './read/marks'
+import { afterFirstPaint, marksByWindow } from './read/marks'
 import { AROUND, inOrder, type Mark, NO_PAGE, ordered, type Page, runningLines, runsOn, type Span, textAcross } from './read/text'
 import { between, fitted, type Pose, textBlock } from './read/textBlock'
 import { paint, type PageTheme } from './read/theme'
@@ -213,6 +213,8 @@ export class Book {
     // `source`: a page, or the part of one that is drawn sharp at a high zoom.
     bus.on('pagerendered', ({ source: { canvas }, cssTransform }: { source: PageView; cssTransform?: boolean }) => {
       if (cssTransform || !canvas) return
+      this.allowMarks?.(afterFirstPaint(this.openedAt))
+      this.allowMarks = undefined
       paint(canvas, this.state.theme)
       canvas.dataset.themed = ''
       this.look()
@@ -463,10 +465,21 @@ export class Book {
     this.viewer?.update()
   }
 
+  private readonly openedAt = performance.now()
+  private allowMarks?: (ready: Promise<void>) => void
+  private readonly marksReady = new Promise<void>((done) => (this.allowMarks = done))
+
   /** Marks that the file has from other apps. */
-  async marks(): Promise<OtherMark[]> {
-    await this.opened
-    return this.pdf && !this.gone ? marksIn(this.pdf, () => this.gone) : []
+  async *marks() {
+    await this.marksReady
+    if (!this.pdf || this.gone) return
+    const { frames, page } = this.state
+    try {
+      yield* marksByWindow(this.pdf, () => this.gone, frames.length ? frames.map((frame) => frame.page) : [page])
+    } catch (error) {
+      // Closing the document rejects any pending page request.
+      if (!this.gone) throw error
+    }
   }
   private hidden: readonly string[] = []
   /** Those that are notes here now are drawn once. */

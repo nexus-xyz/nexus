@@ -42,7 +42,7 @@ function bookOf(...pages: string[][]): Book {
     readAll: async (each?: () => void) => each?.(),
     clearSelection: () => {},
     jump: vi.fn(),
-    marks: async () => others,
+    async *marks() { yield others },
     hide: vi.fn(),
     words: ({ a, b }: { a: { page: number; glyph: number }; b: { page: number; glyph: number } }) => textAcross(a, { ...b, glyph: b.glyph - 1 }, (page) => texts[page] ?? NO_PAGE),
   } as unknown as Book
@@ -232,4 +232,58 @@ it('puts what is on a page into a copy, and counts the rest', async () => {
   const { marks, left } = await notebook.written()
   expect(marks.map((one) => [one.kind, 'words' in one ? one.words : one.kind === 'card' && one.card.text])).toEqual([['highlight', 'why?'], ['card', 'here']])
   expect(left).toBe(1)
+})
+
+it('adds distant marks once and keeps them available through undo and redo', async () => {
+  const book = bookOf(LINES)
+  const [near, far] = others3()
+  book.marks = async function* () {
+    yield [near!]
+    await new Promise((done) => setTimeout(done, 500))
+    yield [near!, far!]
+  }
+  const notebook = await notebookOn(book)
+  expect(notebook.state.offered).toEqual([near])
+  await notebook.importMarks()
+  await vi.advanceTimersByTimeAsync(500)
+  expect(notebook.state.offered).toEqual([far])
+  notebook.step('undo')
+  expect(notebook.state.offered).toEqual([far, near])
+  notebook.step('redo')
+  expect(notebook.state.offered).toEqual([far])
+})
+
+it('keeps a dismissed import bar closed when distant marks arrive', async () => {
+  const book = bookOf(LINES)
+  book.marks = async function* () {
+    yield others3().slice(0, 1)
+    await new Promise((done) => setTimeout(done, 500))
+    yield others3().slice(1)
+  }
+  const notebook = await notebookOn(book)
+  expect(notebook.state.offered).toHaveLength(1)
+  notebook.putOffImport()
+  await vi.advanceTimersByTimeAsync(500)
+  expect(notebook.state.offered).toBeUndefined()
+})
+
+it('keeps both imports when a distant mark finishes before a nearby comment', async () => {
+  const book = bookOf(LINES)
+  book.marks = async function* () {
+    yield [mark('near', { kind: 'card', icon: true, words: 'here' })]
+    await new Promise((done) => setTimeout(done, 500))
+    yield [mark('far', { kind: 'card', icon: false, words: 'there' })]
+  }
+  const notebook = await notebookOn(book)
+  const text = book.text
+  book.text = async (page) => {
+    await new Promise((done) => setTimeout(done, 1000))
+    return text(page)
+  }
+  const first = notebook.importMarks()
+  await vi.advanceTimersByTimeAsync(500)
+  await notebook.importMarks()
+  await vi.advanceTimersByTimeAsync(500)
+  await first
+  expect(notebook.state.notes.map(({ id }) => id)).toEqual(['far', 'near'])
 })
