@@ -4,6 +4,7 @@
 
 use nexus_workbench::event::{ThreadSummary, TurnStatus, WbEvent};
 use nexus_workbench::harness::harness;
+use nexus_workbench::hidden_chars::show_hidden;
 use serde_json::Value;
 
 /// A session's title when it has no name and no title yet.
@@ -90,7 +91,7 @@ pub fn message(event: &WbEvent, asker: Option<&str>) -> Option<String> {
             input,
             description,
             ..
-        } => ask(tool, input, description.as_deref()),
+        } => show_hidden(&ask(tool, input, description.as_deref())).into_owned(),
         WbEvent::TurnEnd {
             status: TurnStatus::Completed,
             duration_ms,
@@ -121,7 +122,7 @@ pub fn message(event: &WbEvent, asker: Option<&str>) -> Option<String> {
     })
 }
 
-/// What an approval asks for: the command, the file, the question, or the tool.
+/// What an approval asks for, before its hidden characters are written out: the command, the file, the question, or the tool.
 fn ask(tool: &str, input: &Value, description: Option<&str>) -> String {
     let path = || {
         [

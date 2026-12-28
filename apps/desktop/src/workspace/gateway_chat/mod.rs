@@ -12,10 +12,13 @@ use std::{
 };
 mod entries;
 mod first_token;
+mod followed;
 mod lifecycle;
 mod model;
+mod over_core;
 mod projection;
 pub(super) use entries::Projected;
+use followed::{AskedHere, Followed};
 use model::{Message, Run};
 
 pub(super) struct State {
@@ -29,6 +32,10 @@ pub(super) struct State {
     runs: HashMap<u64, Run>,
     queues: Queues<Draft>,
     rewrite: Option<(String, u64, String)>,
+    asked: AskedHere,
+    /// The connection of each chat whose server takes questions over the core protocol (`over_core.rs`).
+    routes: HashMap<String, nexus_protocol_client::Client>,
+    sending: Vec<over_core::Sending>,
 }
 impl State {
     fn current(&mut self) -> bool {
@@ -52,13 +59,27 @@ impl State {
         self.runs.clear();
         self.queues = Queues::default();
         self.rewrite = None;
+        self.asked = AskedHere::default();
+        self.routes.clear();
+        self.sending.clear();
     }
     fn turn(&mut self) -> u64 {
         self.next_turn = self.next_turn.checked_add(1).expect("chat turn counter exhausted");
         self.next_turn
     }
-    fn launch(&mut self, run: &Run, text: String, payload: Draft) {
+    fn entry(&mut self) -> usize {
+        self.next_entry += 1;
+        self.next_entry
+    }
+    fn launch(&mut self, run: &mut Run, text: String, payload: Draft) {
+        if !self.send_over_core(run, &text, &payload) {
+            self.launch_over_rest(run, text, payload);
+        }
+    }
+    fn launch_over_rest(&mut self, run: &mut Run, text: String, payload: Draft) {
+        run.log = None;
         self.launched.insert(run.turn);
+        self.asked.push(run.turn, run.id.clone(), &text);
         self.backend.ask(
             run.turn,
             run.id.clone(),
@@ -81,11 +102,9 @@ impl State {
         run.choices.web_search = web_search;
         // Advance only for an actual dispatch; preference capture and projection keep the prior baseline.
         run.session_web_search = web_search;
-        self.next_entry += 1;
         run.entries
-            .push(Message::user(self.next_entry, item.text.clone(), item.payload.clone()));
-        self.next_entry += 1;
-        run.entries.push(Message::answer(self.next_entry));
+            .push(Message::user(self.entry(), item.text.clone(), item.payload.clone()));
+        run.entries.push(Message::answer(self.entry()));
         self.launch(run, item.text.clone(), item.payload.clone());
         run.sent = Some((run.turn, item));
     }
@@ -162,6 +181,7 @@ impl State {
         }
         match event {
             Event::Created { id, title, .. } => {
+                self.asked.named(turn, &id);
                 if run.id.is_none() {
                     drafts::promote_execution_draft(run.draft.take(), &id, &self.identity_org(), cx);
                     self.queues.rename(&run.queue_key, &id);
@@ -217,6 +237,9 @@ impl State {
                 self.settle(&mut run, Outcome::Complete);
             }
             Event::AnswerFailed { error, .. } => {
+                if !run.accepted {
+                    self.asked.refused(turn);
+                }
                 if let Some(entry) = run.entries.last_mut() {
                     entry.error = Some(error.into());
                     entry.touch();
@@ -241,6 +264,8 @@ impl Drop for State {
 pub(super) struct Owner {
     state: Rc<RefCell<State>>,
     events: Rc<RefCell<futures::channel::mpsc::UnboundedReceiver<Event>>>,
+    /// The chats the core protocol tells of, by id.
+    followed: HashMap<String, Followed>,
     _events: Task<()>,
 }
 impl Owner {
@@ -262,6 +287,9 @@ impl Owner {
             runs: HashMap::new(),
             queues: Queues::default(),
             rewrite: None,
+            asked: AskedHere::default(),
+            routes: HashMap::new(),
+            sending: Vec::new(),
         }));
         let receiver = events.clone();
         let task = cx.spawn(async move |owner, cx| {
@@ -281,11 +309,17 @@ impl Owner {
         Self {
             state,
             events,
+            followed: HashMap::new(),
             _events: task,
         }
     }
     fn receive(&mut self, event: Event, cx: &mut Context<Self>) {
         self.state.borrow_mut().receive(event, cx);
+        // An answer from elsewhere can wait for the end of this window's own.
+        for session in self.followed.keys().cloned().collect::<Vec<_>>() {
+            self.look(&session, cx);
+        }
+        self.send_all(cx);
         cx.notify();
     }
     /// Before a requested draw, apply only enough queued events to reach the visible turn's first text.

@@ -1,5 +1,6 @@
-//! One DevTools Protocol connection to the machine's headless Chromium: a WebSocket on loopback, with each call
-//! matched to its answer by id and every other message passed on as an event. Page sessions are flat
+//! One DevTools Protocol connection to the machine's headless Chromium, with each call matched to its answer by id and
+//! every other message passed on as an event. It runs over a pair of pipes that only the host and its browser hold
+//! ([`Devtools::over_pipes`]); on Windows, over a WebSocket on loopback. Page sessions are flat
 //! (`Target.attachToTarget` with `flatten`): a call names its page by `sessionId` on the same connection.
 
 use std::collections::HashMap;
@@ -7,9 +8,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+#[cfg(any(windows, test))]
 use futures::{SinkExt, StreamExt};
 use serde_json::{Value, json};
+#[cfg(unix)]
+use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _};
 use tokio::sync::{broadcast, mpsc, oneshot};
+#[cfg(any(windows, test))]
 use tokio_tungstenite::tungstenite::Message;
 
 /// How long a call waits for the browser's answer.
@@ -25,7 +30,39 @@ pub(crate) struct Devtools {
     tasks: Vec<tokio::task::JoinHandle<()>>,
 }
 
+/// Where the browser's messages go: the call that waits for one, or the events.
+#[derive(Clone)]
+struct Incoming {
+    waiting: Waiting,
+    events: broadcast::Sender<Value>,
+}
+
+impl Incoming {
+    fn take(&self, message: &[u8]) {
+        let Ok(value) = serde_json::from_slice::<Value>(message) else {
+            return;
+        };
+        match value["id"].as_u64() {
+            Some(id) => {
+                let waiter = lock(&self.waiting).remove(&id);
+                if let Some(waiter) = waiter {
+                    let _ = waiter.send(answer(&value));
+                }
+            }
+            None => {
+                let _ = self.events.send(value);
+            }
+        }
+    }
+
+    /// The browser closed: every call still waiting hears it.
+    fn end(&self) {
+        lock(&self.waiting).clear();
+    }
+}
+
 /// The loopback `host:port` of a DevTools WebSocket address. Nothing else is reached.
+#[cfg(any(windows, test))]
 pub(crate) fn loopback(url: &str) -> Result<String, String> {
     let parsed = url::Url::parse(url).map_err(|_| "The browser's DevTools address is not valid.".to_string())?;
     let host = parsed.host_str().unwrap_or_default();
@@ -37,7 +74,34 @@ pub(crate) fn loopback(url: &str) -> Result<String, String> {
 }
 
 impl Devtools {
+    /// Talks to a browser started with `--remote-debugging-pipe`: it reads calls from `to` and writes to `from`, each
+    /// message ended by a zero byte.
+    #[cfg(unix)]
+    pub(crate) fn over_pipes(mut to: tokio::process::ChildStdin, from: tokio::process::ChildStdout) -> Devtools {
+        Devtools::over(
+            |mut outgoing| async move {
+                while let Some(text) = outgoing.recv().await {
+                    let mut message = text.into_bytes();
+                    message.push(0);
+                    if to.write_all(&message).await.is_err() {
+                        break;
+                    }
+                }
+            },
+            |incoming| async move {
+                let mut from = tokio::io::BufReader::new(from);
+                let mut message = Vec::new();
+                while let Ok(1..) = from.read_until(0, &mut message).await {
+                    incoming.take(message.strip_suffix(&[0]).unwrap_or(&message));
+                    message.clear();
+                }
+                incoming.end();
+            },
+        )
+    }
+
     /// Connects to the browser at `url` (`ws://127.0.0.1:<port>/devtools/browser/<id>`).
+    #[cfg(any(windows, test))]
     pub(crate) async fn connect(url: &str) -> Result<Devtools, String> {
         let address = loopback(url)?;
         let stream = tokio::net::TcpStream::connect(&address)
@@ -47,51 +111,62 @@ impl Devtools {
             .await
             .map_err(|error| format!("The browser refused the DevTools connection: {error}"))?;
         let (mut sink, mut source) = socket.split();
-        let (out, mut outgoing) = mpsc::unbounded_channel::<String>();
-        let (events, _) = broadcast::channel(256);
-        let waiting: Waiting = Arc::default();
-        let writer = nexus_task::spawn(async move {
-            while let Some(text) = outgoing.recv().await {
-                if sink.send(Message::text(text)).await.is_err() {
-                    break;
-                }
-            }
-        });
-        let reader = {
-            let (waiting, events) = (waiting.clone(), events.clone());
-            nexus_task::spawn(async move {
-                while let Some(Ok(message)) = source.next().await {
-                    let Ok(text) = message.to_text() else { continue };
-                    let Ok(value) = serde_json::from_str::<Value>(text) else {
-                        continue;
-                    };
-                    match value["id"].as_u64() {
-                        Some(id) => {
-                            let waiter = lock(&waiting).remove(&id);
-                            if let Some(waiter) = waiter {
-                                let _ = waiter.send(answer(&value));
-                            }
-                        }
-                        None => {
-                            let _ = events.send(value);
-                        }
+        Ok(Devtools::over(
+            |mut outgoing| async move {
+                while let Some(text) = outgoing.recv().await {
+                    if sink.send(Message::text(text)).await.is_err() {
+                        break;
                     }
                 }
-                // The browser closed: every call still waiting hears it.
-                lock(&waiting).clear();
-            })
+            },
+            |incoming| async move {
+                while let Some(Ok(message)) = source.next().await {
+                    if let Ok(text) = message.to_text() {
+                        incoming.take(text.as_bytes());
+                    }
+                }
+                incoming.end();
+            },
+        ))
+    }
+
+    fn over<W, R>(
+        write: impl FnOnce(mpsc::UnboundedReceiver<String>) -> W,
+        read: impl FnOnce(Incoming) -> R,
+    ) -> Devtools
+    where
+        W: Future<Output = ()> + Send + 'static,
+        R: Future<Output = ()> + Send + 'static,
+    {
+        let (out, outgoing) = mpsc::unbounded_channel::<String>();
+        let (events, _) = broadcast::channel(256);
+        let waiting: Waiting = Arc::default();
+        let incoming = Incoming {
+            waiting: waiting.clone(),
+            events: events.clone(),
         };
-        Ok(Devtools {
+        Devtools {
             next: AtomicU64::new(1),
             waiting,
             out,
             events,
-            tasks: vec![writer, reader],
-        })
+            tasks: vec![nexus_task::spawn(write(outgoing)), nexus_task::spawn(read(incoming))],
+        }
     }
 
     /// Calls `method` with `params`, on the page `session` or on the browser, and waits for its result.
     pub(crate) async fn call(&self, session: Option<&str>, method: &str, params: Value) -> Result<Value, String> {
+        self.call_within(CALL_WAIT, session, method, params).await
+    }
+
+    /// [`Devtools::call`], waiting for `wait`.
+    pub(crate) async fn call_within(
+        &self,
+        wait: Duration,
+        session: Option<&str>,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, String> {
         let id = self.next.fetch_add(1, Ordering::SeqCst);
         let mut message = json!({"id": id, "method": method, "params": params});
         if let Some(session) = session {
@@ -103,7 +178,7 @@ impl Devtools {
             lock(&self.waiting).remove(&id);
             return Err(CLOSED.into());
         }
-        match tokio::time::timeout(CALL_WAIT, answered).await {
+        match tokio::time::timeout(wait, answered).await {
             Ok(Ok(result)) => result,
             Ok(Err(_)) => Err(CLOSED.into()),
             Err(_) => {

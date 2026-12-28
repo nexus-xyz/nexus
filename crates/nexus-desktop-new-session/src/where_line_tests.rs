@@ -14,6 +14,7 @@ fn look(plain: bool) -> WhereLook {
         plain,
         project: "nexus".into(),
         short_project: false,
+        project_by_tab: false,
         project_mark: None,
         section: None,
         machine: Some(RunPlace::ThisComputer),

@@ -212,6 +212,7 @@ impl Control {
                 .map(String::from),
             suggestions,
             parent: None,
+            feature: None,
         });
     }
 
@@ -239,6 +240,7 @@ impl Control {
             description: Some(title.to_string()).filter(|title| !title.is_empty()),
             suggestions: vec![],
             parent: None,
+            feature: None,
         });
     }
 

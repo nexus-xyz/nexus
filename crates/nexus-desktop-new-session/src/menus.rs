@@ -73,6 +73,7 @@ pub fn drop_for(side: Side) -> f32 {
 }
 
 /// The model panel by its chip: under a new session's box, or over an open session's, docked at the window's foot.
+#[cfg(feature = "native")]
 pub fn menu_by_chip(menu: AnyElement, below: bool) -> AnyElement {
     if below {
         return menu_under_box(menu, true).into_any_element();
@@ -96,6 +97,7 @@ pub fn menu_by_chip(menu: AnyElement, below: bool) -> AnyElement {
 
 /// A menu opened from a launch chip in the composer's strip, under the box (`composer_strip.rs`): 8px under the chip,
 /// left- or right-aligned to it.
+#[cfg(feature = "native")]
 pub fn menu_under_box(menu: AnyElement, right: bool) -> impl IntoElement {
     let corner = div().absolute().top(px(28.));
     let corner = if right { corner.right_0() } else { corner.left_0() };

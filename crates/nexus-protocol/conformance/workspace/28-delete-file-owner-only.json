@@ -1,0 +1,24 @@
+{
+  "name": "delete-file-owner-only",
+  "about": "Only the owner's Nexus app deletes a file. A person the session is shared with cannot, and a token for another app or for an agent cannot.",
+  "covers": ["workspace", "access"],
+  "needs": ["workspace", "guest", "thirdParty"],
+  "setup": {"sessions": [{"row": {"id": "cs_a", "kind": "code", "title": "Fix the login redirect", "state": "running", "busy": false, "openPrompts": 0, "queued": 0, "where": {"kind": "cloud", "machine": "cm_1"}, "org": "org_1", "project": null, "agent": "claude", "model": null, "parent": null, "archived": false, "createdAt": "2026-12-21T06:30:00Z", "updatedAt": "2026-12-21T06:59:00Z"},
+    "workspace": {"files": {"new/a.txt": {"text": "draft\n"}, "kept.txt": {"text": "draft\n"}, ".git/config": {"text": "[core]\n"}}, "links": {"link.txt": "kept.txt", "abs": "/etc/passwd", "out": "../elsewhere"}}}]},
+  "steps": [
+    {"send": {"hello": {"protocol": 2, "token": "$var:guestToken", "client": {"name": "conformance", "version": "1"}}}},
+    {"expect": {"hello": {"protocol": 2}}},
+    {"send": {"id": 1, "call": "deleteSessionFile", "args": {"session": "cs_a", "path": "kept.txt", "baseSha256": "7eb2ca55b87a4d45d66a63f76db11f9b4aa9106472a62b5865060f9fd8eadaaa", "idempotencyKey": "k-1"}}},
+    {"expect": {"id": 1, "error": {"type": "permission_error", "code": "owner_only"}}},
+    {"reconnect": null},
+    {"send": {"hello": {"protocol": 2, "token": "$var:appToken", "client": {"name": "conformance", "version": "1"}}}},
+    {"expect": {"hello": {"protocol": 2}}},
+    {"send": {"id": 1, "call": "deleteSessionFile", "args": {"session": "cs_a", "path": "kept.txt", "baseSha256": "7eb2ca55b87a4d45d66a63f76db11f9b4aa9106472a62b5865060f9fd8eadaaa", "idempotencyKey": "k-2"}}},
+    {"expect": {"id": 1, "error": {"type": "permission_error", "code": "client_scope"}}},
+    {"reconnect": null},
+    {"send": {"hello": {"protocol": 2, "token": "$var:token", "client": {"name": "conformance", "version": "1"}}}},
+    {"expect": {"hello": {"protocol": 2}}},
+    {"send": {"id": 1, "call": "readSessionFile", "args": {"session": "cs_a", "path": "kept.txt"}}},
+    {"expect": {"id": 1, "ok": {"content": "draft\n"}}}
+  ]
+}

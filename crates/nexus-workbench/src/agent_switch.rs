@@ -101,7 +101,7 @@ impl Workbench {
             let mut record = store
                 .thread(thread_id)?
                 .ok_or("This session was deleted.".to_string())?;
-            if !self.in_scope(&record.scope) || record.scope != before.scope {
+            if !self.in_scope(&record.scope) || record.scope.scope() != before.scope.scope() {
                 return Err("The signed-in organization changed. Choose the model again.".into());
             }
             if record.summary.archived || record.summary.agent != target.expected_agent {
@@ -632,7 +632,8 @@ mod tests {
         assert!(
             with(WbEvent::Rewind {
                 before: 4,
-                cursor: None
+                cursor: None,
+                files: None,
             })
             .is_some()
         );
@@ -641,7 +642,8 @@ mod tests {
         assert_eq!(
             with(WbEvent::Rewind {
                 before: 1,
-                cursor: None
+                cursor: None,
+                files: None,
             }),
             None
         );
@@ -660,7 +662,8 @@ mod tests {
         assert_eq!(
             before_switch(WbEvent::Rewind {
                 before: 1,
-                cursor: None
+                cursor: None,
+                files: None,
             }),
             None
         );

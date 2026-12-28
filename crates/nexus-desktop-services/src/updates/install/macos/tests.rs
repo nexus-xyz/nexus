@@ -22,6 +22,7 @@ fn app(root: &Path, name: &str, version: &str, marker: &str) -> PathBuf {
 <key>CFBundleExecutable</key><string>{BIN}</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>{version}</string>
+<key>LSMinimumSystemVersion</key><string>11.0</string>
 </dict></plist>"#
         ),
     )
@@ -62,7 +63,7 @@ fn a_disk_image_replaces_a_renamed_bundle_and_relaunches_from_its_installed_path
     let exe = current.join("Contents/MacOS").join(BIN);
     assert!(super::super::packaged(&exe));
     let bytes = image(root.path(), &source);
-    let relaunch = install(&exe, &bytes, "9.9.9").unwrap();
+    let relaunch = install(&exe, &bytes, "9.9.9", false).unwrap();
     assert_eq!(
         relaunch,
         Relaunch {
@@ -105,18 +106,71 @@ fn invalid_images_and_wrong_versions_leave_the_current_app_unchanged() {
     let root = tempfile::tempdir().unwrap();
     let current = app(root.path(), APPS[0], "0.1.2", "old");
     let exe = current.join("Contents/MacOS").join(BIN);
-    assert!(install(&exe, b"broken disk image", "9.9.9").is_err());
+    assert!(install(&exe, b"broken disk image", "9.9.9", false).is_err());
     assert_eq!(marker(&current), "old");
     let source = root.path().join("source");
     app(&source, APPS[0], "9.9.8", "new");
     let bytes = image(root.path(), &source);
     assert!(
-        install(&exe, &bytes, "9.9.9")
+        install(&exe, &bytes, "9.9.9", false)
             .unwrap_err()
             .contains("CFBundleShortVersionString")
     );
     assert_eq!(marker(&current), "old");
     validate(&current, "0.1.2").unwrap();
+}
+
+/// Changes a key of the app's Info.plist, and signs the app again.
+fn change(app: &Path, command: &str) {
+    run(
+        Command::new("/usr/libexec/PlistBuddy")
+            .args(["-c", command])
+            .arg(app.join("Contents/Info.plist")),
+        "change the fixture",
+    )
+    .unwrap();
+    run(
+        Command::new("/usr/bin/codesign")
+            .args(["--force", "--sign", "-"])
+            .arg(app),
+        "sign the fixture again",
+    )
+    .unwrap();
+}
+
+/// The app itself says which macOS it needs, whatever the feed said. One that this Mac cannot open, or that does not
+/// say, leaves the current app as it is.
+#[test]
+fn an_app_that_this_mac_cannot_open_leaves_the_current_app_unchanged() {
+    for (command, reason) in [
+        (
+            "Set :LSMinimumSystemVersion 99.0",
+            "The update needs macOS 99.0, and this Mac has ",
+        ),
+        (
+            "Set :LSMinimumSystemVersion soon",
+            "The update needs macOS soon, and this Mac has ",
+        ),
+        (
+            "Delete :LSMinimumSystemVersion",
+            "Couldn't read which macOS the updated app needs",
+        ),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let current = app(root.path(), APPS[0], "0.1.2", "old");
+        let source = root.path().join("source");
+        change(&app(&source, APPS[0], "9.9.9", "new"), command);
+        let exe = current.join("Contents/MacOS").join(BIN);
+        let error = install(&exe, &image(root.path(), &source), "9.9.9", false).unwrap_err();
+        assert!(error.starts_with(reason), "{error}");
+        assert_eq!(marker(&current), "old");
+        validate(&current, "0.1.2").unwrap();
+    }
+    let root = tempfile::tempdir().unwrap();
+    let new = app(root.path(), APPS[0], "9.9.9", "new");
+    opens_on(&new, Some("11.0")).unwrap();
+    assert!(opens_on(&new, Some("10.15.7")).is_err());
+    assert!(opens_on(&new, None).is_err());
 }
 
 #[test]
@@ -134,6 +188,111 @@ fn invalid_signatures_and_other_apps_are_refused_before_replacement() {
     )
     .unwrap();
     assert!(validate(&new, "9.9.9").unwrap_err().contains("CFBundleIdentifier"));
+}
+
+/// An app as packaging/package.sh lays it out for CEF: its framework (whose resource holds `cef`), the framework's list
+/// in `Contents/Resources`, the framework signed, then the app. Without `framework`, the framework is removed after
+/// signing: a thin update's app.
+fn app_with_cef(root: &Path, version: &str, cef: &str, framework: bool) -> PathBuf {
+    let app = root.join(APPS[0]);
+    let contents = app.join("Contents");
+    let fw = app.join(FRAMEWORK);
+    fs::create_dir_all(contents.join("MacOS")).unwrap();
+    fs::create_dir_all(contents.join("Resources")).unwrap();
+    fs::create_dir_all(fw.join("Resources")).unwrap();
+    fs::copy("/usr/bin/true", contents.join("MacOS").join(BIN)).unwrap();
+    fs::copy("/usr/bin/true", fw.join("Chromium Embedded Framework")).unwrap();
+    fs::write(fw.join("Resources/cef.pak"), cef).unwrap();
+    fs::write(
+        fw.join("Resources/Info.plist"),
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>org.cef.framework</string>
+<key>CFBundleExecutable</key><string>Chromium Embedded Framework</string>
+<key>CFBundlePackageType</key><string>FMWK</string>
+</dict></plist>"#,
+    )
+    .unwrap();
+    let paths = [
+        "Chromium Embedded Framework",
+        "Resources/Info.plist",
+        "Resources/cef.pak",
+    ];
+    let list = nexus_desktop_updates::cef::list(&fw, "156.0.15", &paths).unwrap();
+    fs::write(app.join(CEF_LIST).join(nexus_desktop_updates::cef::FILE), list).unwrap();
+    fs::write(
+        contents.join("Info.plist"),
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>xyz.nexus.desktop-gpui</string>
+<key>CFBundleExecutable</key><string>{BIN}</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>{version}</string>
+<key>LSMinimumSystemVersion</key><string>11.0</string>
+</dict></plist>"#
+        ),
+    )
+    .unwrap();
+    for path in [&fw, &app] {
+        run(
+            Command::new("/usr/bin/codesign")
+                .args(["--force", "--sign", "-"])
+                .arg(path),
+            "sign the fixture",
+        )
+        .unwrap();
+    }
+    if !framework {
+        fs::remove_dir_all(&fw).unwrap();
+    }
+    app
+}
+
+#[test]
+fn a_thin_image_gets_this_apps_framework_and_passes_the_signature_check() {
+    let root = tempfile::tempdir().unwrap();
+    let current = app_with_cef(root.path(), "0.1.2", "cef", true);
+    let exe = current.join("Contents/MacOS").join(BIN);
+    assert!(super::super::installed_cef(&exe).is_some_and(|id| id.starts_with("156.0.15+")));
+    let source = root.path().join("source");
+    app_with_cef(&source, "9.9.9", "cef", false);
+    install(&exe, &image(root.path(), &source), "9.9.9", true).unwrap();
+    assert_eq!(
+        fs::read_to_string(current.join(FRAMEWORK).join("Resources/cef.pak")).unwrap(),
+        "cef"
+    );
+    validate(&current, "9.9.9").unwrap();
+}
+
+/// A thin image for another CEF, or over a framework changed on disk, fails before the swap: this app stays.
+#[test]
+fn a_thin_image_that_does_not_fit_leaves_the_current_app_unchanged() {
+    let root = tempfile::tempdir().unwrap();
+    let current = app_with_cef(root.path(), "0.1.2", "cef", true);
+    let exe = current.join("Contents/MacOS").join(BIN);
+    let other = root.path().join("other");
+    app_with_cef(&other, "9.9.9", "another cef", false);
+    let error = install(&exe, &image(root.path(), &other), "9.9.9", true).unwrap_err();
+    assert!(error.starts_with("The update needs CEF "), "{error}");
+    validate(&current, "0.1.2").unwrap();
+    // The list still names the same CEF, but a framework file changed after signing: codesign refuses the graft.
+    fs::write(current.join(FRAMEWORK).join("Resources/cef.pak"), "changed").unwrap();
+    let source = root.path().join("source");
+    app_with_cef(&source, "9.9.9", "cef", false);
+    // `image` writes `release.dmg` in the folder it gets, so the second image needs another folder.
+    let second = root.path().join("second");
+    fs::create_dir_all(&second).unwrap();
+    let error = install(&exe, &image(&second, &source), "9.9.9", true).unwrap_err();
+    assert!(error.contains("verify the updated app"), "{error}");
+    let version = run(
+        Command::new("/usr/libexec/PlistBuddy")
+            .args(["-c", "Print :CFBundleShortVersionString"])
+            .arg(current.join("Contents/Info.plist")),
+        "read the version",
+    )
+    .unwrap();
+    assert_eq!(version, "0.1.2");
 }
 
 #[test]

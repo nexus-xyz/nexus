@@ -83,6 +83,10 @@ mkdir -p "$unit_dir/default.target.wants"
 cat > "$unit_dir/nexus-host.service" <<'UNIT'
 [Unit]
 Description=Nexus host (agent sessions for the Nexus desktop app)
+# By name, and not only through basic.target: when that target is reached before the home folder with these units is
+# there, a later start of the host would not wait for its run folder, and the host ends without it.
+Wants=nexus-host-run.service
+After=nexus-host-run.service
 
 [Service]
 Environment=NEXUS_HOST_DIR=%h/.nexus/host
@@ -105,7 +109,62 @@ if [ "$(loginctl show-user "$me" --property=Linger --value 2>/dev/null || true)"
   sudo -n loginctl enable-linger "$me"
 fi
 log "systemd user unit enabled, linger on"
+host_run
+}
 
+# 2b. The host's sockets and locks (its `run` folder) are outside the home folder. Some time after a start boat changes
+# what is mounted at /home/user (#2327). The files stay the same ones, but their device and inode numbers do not, so a
+# socket opened before the change refuses connections at its path after it. The person's runtime folder is in memory
+# and never replaced. ~/.nexus/host/run is a link to it, so nothing that looks there needs to know.
+#
+# A unit of its own, before basic.target and so before every other user unit: an update of the host can run it from
+# another unit than nexus-host.service. The folder is gone after each stop, so this makes it on each boot.
+host_run() {
+sys="${SYSTEM_ROOT:-}"
+sudo -n mkdir -p "$sys/usr/local/libexec"
+sudo -n tee "$sys/usr/local/libexec/nexus-host-run" >/dev/null <<'RUN'
+#!/bin/sh
+# Written by Nexus (nexus-cloud image). Puts nexus-host's `run` folder in the person's runtime folder, with a link at
+# its old place. Without this link the host makes a real folder there and works in it.
+run="${NEXUS_HOST_DIR:-$HOME/.nexus/host}/run"
+# The host finds its own lock by the name of this last folder: it stays `run`.
+at="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/nexus-host/run"
+umask 077
+# A host that runs in a real folder keeps it until the next boot.
+if [ ! -L "$run" ] && [ -f "$run/host.lock" ] && ! flock -n "$run/host.lock" true; then
+  echo "a host runs in $run: left as it is"
+  exit 0
+fi
+if mkdir -p "$at" "${run%/*}" && chmod 700 "$at"; then
+  [ -L "$run" ] || rm -rf "$run"
+  ln -sfn "$at" "$run"
+else
+  # A link to nothing would keep the host from starting.
+  [ ! -L "$run" ] || rm -f "$run"
+  echo "could not make $at: the host's run folder stays in the home folder" >&2
+  exit 1
+fi
+RUN
+sudo -n chmod 755 "$sys/usr/local/libexec/nexus-host-run"
+cat > "$unit_dir/nexus-host-run.service" <<'UNIT'
+[Unit]
+Description=Nexus: nexus-host's sockets and locks outside the home folder
+DefaultDependencies=no
+Before=basic.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Environment=NEXUS_HOST_DIR=%h/.nexus/host
+WorkingDirectory=/
+ExecStart=/usr/local/libexec/nexus-host-run
+
+[Install]
+WantedBy=basic.target
+UNIT
+mkdir -p "$unit_dir/basic.target.wants"
+ln -sf ../nexus-host-run.service "$unit_dir/basic.target.wants/nexus-host-run.service"
+log "nexus-host's run folder is outside the home folder"
 }
 
 stage_agents() {
@@ -217,12 +276,14 @@ stage_build() {
 # 5b. The system packages a Rust project with a GUI builds with: CI's list in .github/workflows/crates.yml (a test
 # keeps this list a superset of it). Only the image can install them: the project's setup script runs as its own user
 # with no new privileges (nexus-workbench setup_user.rs), so it cannot use sudo, and the agent would spend its first
-# turns on apt. They come from Ubuntu's signed archive.
+# turns on apt. They come from Ubuntu's signed archive. iptables and iproute2 are the host's own: they keep that script
+# to its own local ports while an agent works beside it (setup_user/ports.rs).
 sudo -n apt-get update -qq
 sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
   build-essential clang cmake ninja-build pkg-config \
   libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev \
-  libvulkan1 libasound2-dev libgtk-3-dev libayatana-appindicator3-dev
+  libvulkan1 libasound2-dev libgtk-3-dev libayatana-appindicator3-dev \
+  iptables iproute2
 sudo -n apt-get clean
 log "build packages installed"
 }

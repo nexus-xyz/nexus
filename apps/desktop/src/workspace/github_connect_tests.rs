@@ -206,19 +206,24 @@ fn github_sign_in_ends(cx: &mut TestAppContext) -> [bool; 2] {
     [failed, drawn(cx, "github-sign-in-ended")]
 }
 
-/// Today: both end as `Outcome::Stopped`, which shows nothing; the card reads as it did before Connect. When the open
-/// bug below is fixed this test fails: delete it, and drop the `#[ignore]` of the next one.
-#[gpui_kit::test]
-fn today_a_github_sign_in_that_ends_without_connecting_says_nothing(cx: &mut TestAppContext) {
-    assert_eq!(github_sign_in_ends(cx), [false, false]);
-}
-
 /// Connect spec CN-names-the-connection and CN-deadline-says-so, journey `github-sign-in-ends-without-a-connection`:
 /// a failure says why, and a time-out says it ran out.
 #[gpui_kit::test]
-#[ignore = "open bug: project_menu_github.rs sign_in ends a failure, a decline and the 300 s limit as Outcome::Stopped, which shows nothing"]
 fn a_github_sign_in_that_ends_without_connecting_says_how(cx: &mut TestAppContext) {
     assert_eq!(github_sign_in_ends(cx), [true, true]);
+}
+
+/// The browser that does not open, the failed read and the time-out each say something different.
+#[test]
+fn each_end_of_a_github_sign_in_says_something_else() {
+    use crate::workspace::project_menu_github::Ended;
+    let notes = [
+        Ended::ReadFailed("offline".into()).note(),
+        Ended::BrowserFailed.note(),
+        Ended::TimedOut.note(),
+    ];
+    assert!(notes[0].contains("offline"));
+    assert!(notes[0] != notes[1] && notes[1] != notes[2] && notes[0] != notes[2]);
 }
 
 /// GitHub connects from the project's setup chip (`connect_github`). Answers whether the app then asked Gateway for
@@ -227,6 +232,11 @@ fn a_github_sign_in_that_ends_without_connecting_says_how(cx: &mut TestAppContex
 fn rereads_projects_after_github_connects(cx: &mut TestAppContext) -> bool {
     let backend = BackendFixture::new();
     let (w, cx) = session_with_backend(account(true, false), backend.clone(), cx);
+    // The account read gives the projects their scope, and the first read of them answers.
+    let mut person = identity("acme", "ada");
+    person.person_id = Some("p1".into());
+    w.update(cx, |w, cx| w.projects_account_read(&person, cx));
+    answer(&backend, nexus_client::projects::LIST, json!({"data":[]}), cx);
     connect(&w, cx);
     answer(&backend, CONNECTIONS, json!({"connections":[]}), cx);
     answer(&backend, &oauth("github"), json!({"authorizeUrl":URL}), cx);
@@ -239,18 +249,9 @@ fn rereads_projects_after_github_connects(cx: &mut TestAppContext) -> bool {
         .any(|(_, path)| path.starts_with(nexus_client::projects::LIST))
 }
 
-/// Today: `Outcome::Connected` re-reads the repositories and the cloud account, not the projects' setup, so the chip
-/// stays until an admin's Check again. When the open bug below is fixed this test fails: delete it, and drop the
-/// `#[ignore]` of the next one.
-#[gpui_kit::test]
-fn today_github_connected_leaves_the_setup_chip(cx: &mut TestAppContext) {
-    assert!(!rereads_projects_after_github_connects(cx));
-}
-
 /// Connect spec CN-setup-chip and CN-seen-everywhere, journey `setup-chip-names-github`: the chip clears once GitHub
 /// connects.
 #[gpui_kit::test]
-#[ignore = "open bug: the project's GitHub setup chip stays after GitHub connects (Outcome::Connected does not re-read the setup)"]
 fn github_connected_clears_the_setup_chip(cx: &mut TestAppContext) {
     assert!(rereads_projects_after_github_connects(cx));
 }

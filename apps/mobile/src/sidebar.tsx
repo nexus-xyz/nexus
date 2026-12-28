@@ -7,6 +7,8 @@ import { Alert, AppState, Keyboard, Platform, Pressable, ScrollView, StyleSheet,
 import Reanimated, { FadeIn, FadeOut, useReducedMotion, withTiming } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AssistantNavRow } from "@/assistant-nav-row";
+import { BotsDrawer, botChatHref } from "@/bots-drawer";
+import { useBots } from "@/use-bots";
 import { GlassButton } from "@/glass";
 import { useArtifacts, useAuth, useCore, useStored } from "@/auth";
 import { CONFIRM_HREF } from "@/code-sessions";
@@ -187,6 +189,9 @@ export function Sidebar({ navigation }: { navigation: DrawerContentComponentProp
   const hiddenPlaces = useHiddenMobilePlaces(opened);
   const assistant = assistantPlace(agent);
   const assistantVisibility = mobilePlaceVisibility("assistant", hiddenPlaces, role);
+  // With bots on, Nexus is the first bot: its row and the person's bots take the Assistant's place (`bots-drawer.tsx`).
+  const bots = useBots(opened);
+  const botOnScreen = /^\/bot\/([^/]+)$/.exec(pathname)?.[1];
   // The places, one short strip of tiles under New and Search, so the sessions start right after them: Inbox (with its
   // unread count), then the drawer's places (`drawer-places.ts`). More opens Archived and help.
   const strip: StripPlace[] = [
@@ -219,8 +224,21 @@ export function Sidebar({ navigation }: { navigation: DrawerContentComponentProp
         contentContainerStyle={{ paddingTop: head + HEAD_FADE, paddingBottom: foot + 8 }}
         scrollIndicatorInsets={{ top: head, bottom: foot }}
       >
+        {bots.shown ? (
+          <BotsDrawer
+            nexus={bots.nexus}
+            nexusPlace={assistantVisibility}
+            others={bots.others}
+            runs={bots.runs}
+            now={Date.now()}
+            current={botOnScreen}
+            onOpen={(id) => go(botChatHref(id), true)}
+            onAll={() => go("/bots")}
+            onNew={() => go({ pathname: "/bots", params: { new: "1" } })}
+          />
+        ) : null}
         {/* The Assistant's row with its states (A21·c): unread, thinking, needs you (`assistant-nav-row.tsx`). */}
-        {assistant && agent && assistantVisibility !== "hidden" ? (
+        {!bots.shown && assistant && agent && assistantVisibility !== "hidden" ? (
           <AssistantNavRow
             agent={agent}
             opened={opened}

@@ -1,5 +1,4 @@
 //! Gateway Chat's slash list. Code's reported agent skills stay in slash.rs.
-mod model;
 use super::{View, Workspace};
 use crate::palette::Palette;
 use crate::workspace::glass::FloatingGround;
@@ -7,7 +6,7 @@ use gpui_kit::component::input::Position;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use model::{Skill, Token};
+use nexus_client::skills::{self as model, Skill, Token};
 
 #[derive(Default)]
 pub(super) struct SkillsState {
@@ -159,8 +158,9 @@ impl Workspace {
         true
     }
 
+    /// Esc: the menu stays closed until the text changes. False: no menu shows, and the key keeps its meaning.
     pub(super) fn chat_skill_dismiss(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some((token, _)) = self.chat_skill_rows(cx) else {
+        let Some(SkillMenu { token, .. }) = self.chat_skills_menu(cx) else {
             return false;
         };
         self.chat_skills.dismissed = Some(format!("{}:{}", token.start, token.query));
@@ -191,7 +191,7 @@ impl Workspace {
         let prefix = &text[..caret];
         let position = Position {
             line: prefix.bytes().filter(|b| *b == b'\n').count() as u32,
-            character: prefix.rsplit('\n').next().unwrap_or("").encode_utf16().count() as u32,
+            character: prefix.rsplit('\n').next().unwrap_or("").chars().count() as u32,
         };
         self.composer.text.update(cx, |input, cx| {
             input.set_value(text, window, cx);

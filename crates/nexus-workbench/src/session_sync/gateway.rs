@@ -1275,6 +1275,15 @@ mod tests {
         assert_eq!(refusal(&core(413, "session_store_full")), STORE_FULL);
         let other = refusal(&core(409, "seq_gap"));
         assert_eq!(other, "session sync: Gateway refused the call (409 seq_gap)");
+        // The computer's presence refusals its runner recovers from.
+        assert_eq!(
+            refusal(&core(409, "computer_binding_changed")),
+            crate::computer::BINDING_CHANGED
+        );
+        assert_eq!(
+            refusal(&core(409, "computer_presence_stale")),
+            crate::computer::PRESENCE_STALE
+        );
         assert!(!refusal(&core(400, "Secret Title")).contains("Secret"));
         assert_eq!(
             refusal(&ClientError::Transport(Transport::Unreachable(

@@ -9,21 +9,23 @@ mod observe;
 pub(crate) mod output_wait;
 #[cfg(all(test, unix))]
 pub(crate) mod pager_tests;
+#[cfg(feature = "core-test-support")]
+mod played;
 pub(crate) mod process;
 mod rest;
+pub mod session;
 #[cfg(test)]
 mod tests;
 pub(crate) mod tools;
+#[cfg(all(test, unix))]
+mod update_hold_tests;
 mod waits;
 pub(crate) mod watch;
 mod watch_limit;
 
 pub use watch_limit::WatchNoticeLimit;
 
-/// How the notice of a command a provider ran outside the shared terminal starts (`observe.rs`), followed by its bypass
-/// code and `)`. An agent with its own shell bypasses on every command, so a reader may show only the first notice of
-/// each code.
-pub const BYPASS_NOTICE: &str = "Terminal bypass (";
+pub use nexus_session_types::session_lines::BYPASS_NOTICE;
 
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -34,6 +36,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::event::PermissionMode;
+use crate::lease::{Claim, Work};
+use crate::running_work::TerminalCommand;
 
 pub use crate::event::{WatchEnd, WatchNotice};
 pub use leftover::{LeftoverCommand, LeftoverNotice, leftover_notice};
@@ -53,7 +57,10 @@ pub(crate) const MAX_COMMAND: usize = 32_000;
 /// person's own server over SSH. A host answers it only on a connection that passed the hello's token, and only while
 /// its sessions have the shared terminal. Agents' tools never reach it.
 pub const SERVICE_CALL: &str = "host_terminal";
-const OUTPUT_LIMIT: usize = 512 * 1024;
+/// How many of a command's last bytes a host keeps.
+pub const OUTPUT_LIMIT: usize = 512 * 1024;
+/// The size of a command's terminal before an app says one: columns and rows.
+const SIZE: (u16, u16) = (100, 30);
 /// How many command records the registry keeps in memory: past it, the oldest ended ones go first. A live command is
 /// never dropped and never refused for it, and the store keeps every receipt.
 const MAX_ENTRIES: usize = 256;
@@ -192,6 +199,8 @@ struct State {
     info: Info,
     output: Output,
     reviewed: Output,
+    /// Columns and rows.
+    size: (u16, u16),
     input: Option<mpsc::SyncSender<Vec<u8>>>,
     control: Option<mpsc::Sender<process::Control>>,
     /// When the running process last printed, or started. In memory only: it means nothing after a restart.
@@ -202,6 +211,8 @@ struct State {
     keep_running: bool,
     /// The running process's id: it leads its terminal's session, so its children are known by it. In memory only.
     pid: Option<u32>,
+    /// A program has the terminal of a shell, not the shell itself: its last reading. In memory only.
+    foreground: bool,
     /// The process actually started under the desktop sandbox.
     sandboxed: bool,
     /// A turn-end reminder already named it, so no later one does: an agent that keeps it running on purpose is asked
@@ -219,6 +230,16 @@ impl State {
             return None;
         }
         self.last_output.map(|at| at.elapsed().as_millis() as u64)
+    }
+
+    /// Whether a shell has a program in it. In the sandbox it cannot tell, and says no: the sandbox's own processes
+    /// look like one.
+    fn works(&self) -> bool {
+        let shell = self.info.interactive && matches!(self.info.status.as_str(), "starting" | "running");
+        let Some(pid) = self.pid.filter(|_| shell && !self.sandboxed) else {
+            return false;
+        };
+        self.foreground || crate::shell_pty::runs_program(pid)
     }
 }
 
@@ -246,9 +267,18 @@ pub(crate) struct Execution {
     journal: Option<Arc<Mutex<crate::store::Store>>>,
     changed: Option<Changed>,
     exited: Option<watch::Exited>,
+    /// Moves on with each output and each change, for an app that follows it ([`session::Follow`]).
+    moved: tokio::sync::watch::Sender<u64>,
+    /// It has no process: a test plays it.
+    #[cfg(feature = "core-test-support")]
+    played: bool,
 }
 
 impl Execution {
+    fn moves(&self) {
+        self.moved.send_modify(|count| *count += 1);
+    }
+
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|p| p.into_inner())
     }
@@ -270,6 +300,7 @@ impl Execution {
     }
 
     fn persist(&self, state: &State, kind: &str) -> Result<(), String> {
+        self.moves();
         if let Some(store) = &self.journal {
             store
                 .lock()
@@ -296,6 +327,10 @@ impl Execution {
         } else if state.info.status == "awaitingUser" {
             state.info.status = "cancelled".into();
         }
+        #[cfg(feature = "core-test-support")]
+        if self.played && state.info.status == "running" {
+            self.ends(&mut state, "interrupted", None);
+        }
         state.input = None;
         self.persist_result(&state, "stopRequested");
     }
@@ -319,6 +354,9 @@ struct Registry {
     owed_notices: HashMap<String, Vec<String>>,
     /// Why no exit notice reached a watched command's session, by command id, for its parent's stall report.
     no_notice: HashMap<String, watch::NoNotice>,
+    /// Each new execution gets it ([`Execution::played`]).
+    #[cfg(feature = "core-test-support")]
+    played: bool,
 }
 
 #[derive(Default)]
@@ -385,6 +423,11 @@ impl Terminals {
     /// once its turn ends. An interactive shell waits on the person, so it is not listed. A private command shows by its
     /// agent-facing name only.
     pub(crate) fn running(&self, scope: &str, thread: &str) -> Vec<crate::event::BackgroundWork> {
+        let running = self.running_in(scope, thread).into_iter();
+        running.map(|command| command.work).collect()
+    }
+
+    fn running_in(&self, scope: &str, thread: &str) -> Vec<TerminalCommand> {
         let registry = self.0.lock().unwrap_or_else(|p| p.into_inner());
         let mut running: Vec<Info> = registry
             .entries
@@ -396,11 +439,15 @@ impl Terminals {
         running.sort_by_key(|info| info.started_at.unwrap_or(info.created_at));
         running
             .into_iter()
-            .map(|info| crate::event::BackgroundWork {
-                kind: crate::event::BackgroundKind::Shell,
-                title: title_of(&info),
-                started_at: info.started_at,
-                waits: info.waits,
+            .map(|info| TerminalCommand {
+                thread: thread.to_string(),
+                work: crate::event::BackgroundWork {
+                    kind: crate::event::BackgroundKind::Shell,
+                    title: title_of(&info),
+                    started_at: info.started_at,
+                    waits: info.waits,
+                },
+                id: info.id,
             })
             .collect()
     }
@@ -426,8 +473,8 @@ impl Terminals {
             .collect()
     }
 
-    /// Every command that runs now, in every scope, with its session: [`Terminals::running`] across scopes.
-    pub(crate) fn running_everywhere(&self) -> Vec<(String, crate::event::BackgroundWork)> {
+    /// Every command that runs now, in every scope: [`Terminals::running`] across scopes.
+    pub(crate) fn running_everywhere(&self) -> Vec<TerminalCommand> {
         let mut pairs: Vec<(String, String)> = {
             let registry = self.0.lock().unwrap_or_else(|p| p.into_inner());
             registry
@@ -441,12 +488,29 @@ impl Terminals {
         pairs.dedup();
         pairs
             .into_iter()
-            .flat_map(|(scope, thread)| {
-                self.running(&scope, &thread)
-                    .into_iter()
-                    .map(move |work| (thread.clone(), work))
-            })
+            .flat_map(|(scope, thread)| self.running_in(&scope, &thread))
             .collect()
+    }
+
+    /// What a new host does not take over, in every scope, beside [`Terminals::running_everywhere`]: a command that waits
+    /// for the person's answer, and a shell with a program in it.
+    pub(crate) fn end_with_the_host(&self) -> Vec<Claim> {
+        let entries = self.0.lock().unwrap_or_else(|p| p.into_inner()).entries.clone();
+        let claim = |entry: &Arc<Execution>| {
+            let state = entry.state();
+            let info = state.info.for_agent();
+            let work = match info.status.as_str() {
+                "awaitingUser" => Work::Review,
+                _ if state.works() => Work::Shell,
+                _ => return None,
+            };
+            let title = match info.interactive {
+                true => String::new(),
+                false => title_of(&info),
+            };
+            Some(Claim::titled(&entry.thread, work, &title).in_terminal(&info.id))
+        };
+        entries.iter().filter_map(claim).collect()
     }
 
     /// `changed`: the registry's [`Terminals::on_change`], passed in since a caller may hold the registry.
@@ -470,16 +534,21 @@ impl Terminals {
             journal: self.1.clone(),
             changed,
             exited,
+            moved: tokio::sync::watch::Sender::new(0),
+            #[cfg(feature = "core-test-support")]
+            played: false,
             state: Mutex::new(State {
                 info,
                 output: Output::default(),
                 reviewed: Output::default(),
+                size: SIZE,
                 input: None,
                 control: None,
                 last_output: None,
                 watch: watch::Watch::default(),
                 keep_running: false,
                 pid: None,
+                foreground: false,
                 sandboxed: false,
                 reminded: false,
                 moved: false,
@@ -641,9 +710,12 @@ impl Terminals {
             journal: Some(store.clone()),
             changed: registry.changed.clone(),
             exited: registry.exited.clone(),
+            moved: tokio::sync::watch::Sender::new(0),
+            #[cfg(feature = "core-test-support")]
+            played: registry.played,
             state: Mutex::new(State {
                 info: Info {
-                    id: uuid::Uuid::new_v4().to_string(),
+                    id: new_id(args),
                     name: args
                         .get("name")
                         .and_then(Value::as_str)
@@ -690,12 +762,14 @@ impl Terminals {
                 },
                 output: Output::default(),
                 reviewed: Output::default(),
+                size: size_of(args),
                 input: None,
                 control: None,
                 last_output: None,
                 watch: watch::Watch::default(),
                 keep_running: false,
                 pid: None,
+                foreground: false,
                 sandboxed: false,
                 reminded: false,
                 moved: false,
@@ -722,6 +796,23 @@ impl Terminals {
         registry.entries.push(entry.clone());
         Ok(entry)
     }
+}
+
+fn new_id(_args: &Value) -> String {
+    #[cfg(feature = "core-test-support")]
+    if let Some(id) = _args["playedId"].as_str() {
+        return id.to_owned();
+    }
+    uuid::Uuid::new_v4().to_string()
+}
+
+/// The size the person's app asks for.
+fn size_of(args: &Value) -> (u16, u16) {
+    let asked = |name: &str, or: u16, most: u16| {
+        let size = args[name].as_u64().and_then(|size| u16::try_from(size).ok());
+        size.unwrap_or(or).clamp(2, most)
+    };
+    (asked("cols", SIZE.0, 500), asked("rows", SIZE.1, 300))
 }
 
 fn text(args: &Value, field: &str, max: usize) -> Result<String, String> {

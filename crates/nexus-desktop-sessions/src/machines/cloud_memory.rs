@@ -7,6 +7,7 @@
 //! (`workspace/cloud_memory.rs`): its Memory choice, Shared with no such project, and this repository only when the
 //! choice can't be read. Each connect of a cloud machine sends it a fresh copy too, so notes saved here meanwhile
 //! reach it. Before that copy, this build takes the changes the machine kept while no app was connected (`queued.rs`).
+//! With shared memory off here, a connect does neither: another app of the person's may hold the machine's notes.
 
 mod queued;
 
@@ -111,6 +112,23 @@ pub(super) fn copy(store: &Store, repository: Option<&Repository>, sharing: Shar
         .unwrap_or_default()
 }
 
+/// Whether this app has a say over a cloud machine's notes: shared memory is on here and the store reads. An app with
+/// memory off may run beside one with memory on, so it leaves the machine's copy and its kept changes alone (#2877).
+fn has_say(store: &Store) -> bool {
+    store.enabled().unwrap_or(false)
+}
+
+/// What a cloud machine on `repository` gets from this app at its connect. None: this app has no say ([`has_say`]),
+/// or its notes do not read, and the machine keeps its copy. An empty copy, which removes it, while the project's
+/// Memory is off here or no note goes: the person chose that for the repository.
+pub(super) fn at_connect(store: &Store, repository: Option<&Repository>, sharing: Sharing) -> Option<CloudNotes> {
+    if !has_say(store) {
+        return None;
+    }
+    let copy = store.cloud_notes(repository, sharing).ok()?;
+    Some(copy.filter(|copy| !copy.notes.is_empty()).unwrap_or_default())
+}
+
 /// A tool call's JSON-RPC answer to `message`.
 fn answered(message: &Value, result: Result<Value, String>) -> Value {
     let result = match result {
@@ -169,8 +187,14 @@ impl Machines {
     }
 
     /// Cloud machine `machine` connected and its sessions were read: it gets a fresh copy of the notes, so a note
-    /// saved here since its last copy reaches it.
+    /// saved here since its last copy reaches it. An app with no say ([`has_say`]) takes nothing and sends nothing.
     pub(super) async fn refresh_memory(&self, machine: &str) {
+        let says = nexus_task::spawn_blocking(|| Store::local().is_ok_and(|store| has_say(&store)))
+            .await
+            .unwrap_or(false);
+        if !says {
+            return;
+        }
         self.take_queued_notes(machine).await;
         let Some(data) = self.server_tools.lock().ok().and_then(|held| held.data()) else {
             return;
@@ -186,11 +210,15 @@ impl Machines {
         let fresh = nexus_task::spawn_blocking(move || {
             let sharing = sharing_here(&data, Some(&repository));
             Store::local()
-                .map(|store| copy(&store, Some(&repository), sharing))
-                .unwrap_or_default()
+                .ok()
+                .and_then(|store| at_connect(&store, Some(&repository), sharing))
         })
         .await
-        .unwrap_or_default();
+        .ok()
+        .flatten();
+        let Some(fresh) = fresh else {
+            return;
+        };
         if let Err(error) = self.send_copy(machine, fresh).await {
             eprintln!("nexus-desktop-gpui: {machine} did not take the fresh notes: {error}");
         }

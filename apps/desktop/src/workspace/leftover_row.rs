@@ -16,7 +16,7 @@ use nexus_workbench::terminal::{LeftoverCommand, LeftoverNotice, SilentNotice};
 
 use super::code_folds::INDENT;
 use super::code_view::step_row;
-use super::{View, Workspace, glyph, watched_row};
+use super::{View, Workspace, glyph};
 use crate::palette::Palette;
 use crate::side::shared_terminals::{CommandNow, CommandState, row_button};
 use crate::ui::buttons::focusable;
@@ -178,7 +178,9 @@ pub(super) fn silent(
     v_flex()
         .w_full()
         .child(command_row(workspace, line, palette, window, cx))
-        .when(!notice.delivered, |column| column.child(watched_row::not_told(palette)))
+        .when(!notice.delivered, |column| {
+            column.child(nexus_desktop_transcript::watched_row::not_told(palette))
+        })
         .into_any_element()
 }
 

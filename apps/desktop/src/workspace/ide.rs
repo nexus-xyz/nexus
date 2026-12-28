@@ -58,7 +58,7 @@ impl Workspace {
             return None;
         }
         Some(
-            crate::side::chip("toggle-ide-chat", "Chat", self.chat_column.ide_chat_open, palette)
+            crate::side::chip("toggle-ide-chat", "Session", self.chat_column.ide_chat_open, palette)
                 .flex_none()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .debug_selector(|| "toggle-ide-chat".into())
@@ -100,7 +100,7 @@ impl Workspace {
             .focusable()
             .tab_index(0)
             .focus(|style| style.bg(palette.selected))
-            .aria_label("Resize chat")
+            .aria_label("Resize session")
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
@@ -158,7 +158,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let width = self.ide_chat_width(window, cx);
-        let chat_title = if self.agent_view_open() { "Agent" } else { "Chat" };
+        let chat_title = if self.agent_view_open() { "Agent" } else { "Session" };
         h_flex()
             .id("code-ide")
             .on_action(cx.listener(Self::add_ide_selection))

@@ -1,11 +1,24 @@
 import { describe, expect, it } from "vitest";
+import { AGENT_BRAND_MARKS } from "./agent-marks";
 import { agentMaker, provider, providerOf, providerRank } from "./providers";
 
 describe("providers", () => {
   it("draws a coding agent with its maker's mark, as the desktop does", () => {
-    expect(["claude", "codex", "antigravity", "grok"].map((agent) => providerOf(agentMaker(agent)))).toEqual(["anthropic", "openai", "google", "xai"]);
+    expect(["claude", "codex", "antigravity", "vibe", "muse"].map((agent) => providerOf(agentMaker(agent))))
+      .toEqual(["anthropic", "openai", "google", "mistral", "meta"]);
+    for (const maker of ["anthropic", "openai", "google", "mistral", "meta"]) expect(provider(maker).path, maker).toBeTruthy();
     expect(agentMaker("nexus")).toBe("nexus");
-    expect(agentMaker("opencode")).toBe("opencode");
+  });
+
+  it("draws OpenCode and Grok with their own marks, in light and dark, not a letter or xAI's", () => {
+    for (const agent of ["opencode", "grok"]) {
+      const mark = AGENT_BRAND_MARKS[agentMaker(agent)];
+      expect(mark, agent).toBeDefined();
+      for (const layer of mark!.layers) expect([layer.d, layer.light, layer.dark].every(Boolean), agent).toBe(true);
+    }
+    expect(AGENT_BRAND_MARKS.opencode!.layers.map((layer) => layer.dark)).toEqual(["#4B4B4B", "#EEEEEE"]);
+    expect(AGENT_BRAND_MARKS[agentMaker("grok")]).not.toBe(AGENT_BRAND_MARKS.xai);
+    expect(providerOf("grok-4")).toBe("xai");
   });
 
   it("names the provider of an id or a bare family name, as Nexus UI does", () => {

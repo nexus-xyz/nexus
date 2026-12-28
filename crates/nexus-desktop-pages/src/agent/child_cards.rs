@@ -22,6 +22,8 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_core::agent_children::{self as kids, Child};
+use nexus_desktop_ui::aimed::aimed;
+use nexus_workbench::hidden_chars::show_hidden;
 use serde_json::Value;
 
 use super::{AgentPage, card, meta, open_link};
@@ -316,38 +318,38 @@ impl AgentPage {
             .as_ref()
             .filter(|(open, _, _)| *open == id)
             .map(|(_, reply, input)| (reply.clone(), input.clone()));
-        let prompt = child.prompt.as_ref().map(|prompt| {
-            let question = prompt.kind == kids::PromptKind::Question;
-            // Each button answers the prompt it was drawn for, by its request id.
-            let (allow_id, deny_id) = (id.clone(), id.clone());
-            let (allow_request, deny_request) = (prompt.request_id.clone(), prompt.request_id.clone());
-            let allow = if question {
-                ui::button(("child-answer", ix), "Answer…", palette).on_click(cx.listener(
-                    move |this, _, window, cx| {
-                        this.toggle_box(&allow_id, Reply::Answer(allow_request.clone()), window, cx)
-                    },
-                ))
-            } else {
-                ui::button(("child-approve", ix), "Approve", palette).on_click(
-                    cx.listener(move |this, _, _, cx| _ = this.answer_child(&allow_id, &allow_request, true, "", cx)),
-                )
-            };
-            v_flex()
-                .gap(px(6.))
-                .child(
-                    div()
-                        .text_size(px(13.))
-                        .text_color(palette.foreground)
-                        .child(prompt.line()),
-                )
-                .child(h_flex().gap(px(8.)).child(allow).child(
-                    ui::button(("child-deny", ix), "Deny", palette).on_click(
-                        cx.listener(move |this, _, _, cx| {
+        let prompt =
+            child.prompt.as_ref().map(|prompt| {
+                let question = prompt.kind == kids::PromptKind::Question;
+                // Each button answers the prompt it was drawn for, by its request id.
+                let (allow_id, deny_id) = (id.clone(), id.clone());
+                let (allow_request, deny_request) = (prompt.request_id.clone(), prompt.request_id.clone());
+                let allow = if question {
+                    ui::button(("child-answer", ix), "Answer…", palette)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.toggle_box(&allow_id, Reply::Answer(allow_request.clone()), window, cx)
+                        }))
+                        .into_any_element()
+                } else {
+                    let button = ui::button(("child-approve", ix), "Approve", palette).on_click(cx.listener(
+                        move |this, _, _, cx| _ = this.answer_child(&allow_id, &allow_request, true, "", cx),
+                    ));
+                    aimed("child-approve", &prompt.request_id, button).into_any_element()
+                };
+                v_flex()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .text_color(palette.foreground)
+                            .child(show_hidden(&prompt.line()).into_owned()),
+                    )
+                    .child(h_flex().gap(px(8.)).child(allow).child(
+                        ui::button(("child-deny", ix), "Deny", palette).on_click(cx.listener(move |this, _, _, cx| {
                             _ = this.answer_child(&deny_id, &deny_request, false, "", cx)
-                        }),
-                    ),
-                ))
-        });
+                        })),
+                    ))
+            });
         card(palette)
             .child(
                 div()

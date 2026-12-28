@@ -110,6 +110,19 @@ impl Source for FromSettings {
             notifier.show_as(crate::notify::Moment::Error, machine, thread_id, title, body);
         }
     }
+
+    fn schedule_alert(&self, thread_id: Option<&str>, title: &str, body: &str) {
+        // A run that did not run as expected is an error, under the person's notification settings.
+        if let Some(notifier) = &self.notifier {
+            notifier.show_as(
+                crate::notify::Moment::Error,
+                None,
+                thread_id.unwrap_or_default(),
+                title,
+                body,
+            );
+        }
+    }
 }
 
 /// The runs kept in the store in the data folder `data`, newest first: what Settings shows while the background

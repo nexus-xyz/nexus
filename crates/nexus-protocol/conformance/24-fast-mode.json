@@ -1,0 +1,29 @@
+{
+  "name": "fast-mode",
+  "about": "The row says if fast mode is on. configureSession changes it, and leaves what it does not name. A session that cannot have fast mode has no such field, and refuses to turn it on.",
+  "covers": ["rows"],
+  "needs": ["engine"],
+  "setup": {"sessions": [
+    {"row": {"id": "cs_a", "kind": "code", "title": "Fix the login redirect", "state": "running", "busy": false, "openPrompts": 0, "queued": 0, "where": {"kind": "cloud", "machine": "cm_1"}, "org": "org_1", "project": null, "agent": "claude", "model": "opus", "parent": null, "archived": false, "createdAt": "2026-12-20T06:30:00Z", "updatedAt": "2026-12-20T06:59:00Z", "mode": "default", "fast": false}, "events": []},
+    {"row": {"id": "cs_slow", "kind": "code", "title": "Fix the login redirect", "state": "running", "busy": false, "openPrompts": 0, "queued": 0, "where": {"kind": "cloud", "machine": "cm_1"}, "org": "org_1", "project": null, "agent": "hologram", "model": null, "parent": null, "archived": false, "createdAt": "2026-12-20T06:30:00Z", "updatedAt": "2026-12-20T06:59:00Z"}, "events": []}]},
+  "steps": [
+    {"send": {"hello": {"protocol": 2, "token": "$var:token", "client": {"name": "conformance", "version": "1"}}}},
+    {"expect": {"hello": {"protocol": 2, "now": "$save:now"}}},
+    {"send": {"id": 1, "call": "getSession", "args": {"session": "cs_a"}}},
+    {"expect": {"id": 1, "ok": {"row": {"fast": false}}}},
+    {"send": {"id": 2, "call": "configureSession", "args": {"session": "cs_a", "fast": true, "idempotencyKey": "k-1"}}},
+    {"expect": {"id": 2, "ok": {"row": {"model": "opus", "mode": "default", "fast": true}}}},
+    {"send": {"id": 3, "call": "configureSession", "args": {"session": "cs_a", "mode": "plan", "idempotencyKey": "k-2"}}},
+    {"expect": {"id": 3, "ok": {"row": {"mode": "plan", "fast": true}}}},
+    {"send": {"id": 4, "call": "listSessions", "args": {}}},
+    {"expect": {"id": 4, "ok": {"rows": [{"id": "cs_a", "fast": true}, {"id": "cs_slow", "fast": "$absent"}]}}},
+    {"send": {"id": 5, "call": "configureSession", "args": {"session": "cs_a", "fast": false, "idempotencyKey": "k-3"}}},
+    {"expect": {"id": 5, "ok": {"row": {"fast": false}}}},
+    {"send": {"id": 6, "call": "configureSession", "args": {"session": "cs_slow", "fast": true, "model": "cosmic", "idempotencyKey": "k-4"}}},
+    {"expect": {"id": 6, "error": {"code": "invalid_request", "param": "fast"}}},
+    {"send": {"id": 7, "call": "getSession", "args": {"session": "cs_slow"}}},
+    {"expect": {"id": 7, "ok": {"row": {"fast": "$absent", "model": null}}}},
+    {"send": {"id": 8, "call": "configureSession", "args": {"session": "cs_slow", "fast": false, "idempotencyKey": "k-5"}}},
+    {"expect": {"id": 8, "ok": {"row": {"fast": "$absent"}}}}
+  ]
+}

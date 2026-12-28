@@ -56,9 +56,7 @@ impl Workbench {
             let Some(id) = id else {
                 return refuse(OrchCode::NoParent, "This session has no parent.");
             };
-            if let Some(authority) = authority {
-                provenance.remember(Evidence::Report(id), authority);
-            }
+            provenance.remember(Evidence::Report(id), authority);
         }
         self.child_moved(child_id);
         Ok(())
