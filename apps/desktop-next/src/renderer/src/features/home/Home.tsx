@@ -81,9 +81,9 @@ export function Home({ project: asked }: { project?: string }) {
   // A project that is gone, or that another organization has, does not count.
   // With none picked before: where they worked last, looked up once, so that no session at work changes it meanwhile.
   const [recent, setRecent] = useState<string>()
-  if (recent === undefined && !loading) setRecent(lastWorkedIn(useLists.getState().sessions.values()) ?? '')
   // Before the lists are in: the one that it will be, by what was there in the last run. A send waits for the list (`unsure`).
   const saved = useSaved()
+  if (recent === undefined && !loading) setRecent(lastWorkedIn(useLists.getState().sessions.values(), savedProject(saved, asked, last)?.id) ?? '')
   const before = loading ? savedProject(saved, asked, last) : undefined
   /** That one is still to come, so no other stands in its place meanwhile. */
   const comes = loading && (!!before || !!asked || (last !== NONE && last !== ''))
@@ -122,7 +122,7 @@ export function Home({ project: asked }: { project?: string }) {
   const missing = askCopy && !folders.length
   const project = repo ? like : (split ? target.folder ?? group : picked) ?? (inCloud ? undefined : all.find(({ id }) => id === workspace))
   const intent = choicesFor(useChosen(), picked?.id)
-  const chosen: Intent = split ? { ...intent, where: { kind: target.local ? 'local' : 'cloud' } } : picked?.server === 'local' && place && !away && !notYet && signedIn ? { ...intent, where: intent.where ?? { kind: place } } : intent
+  const chosen: Intent = split && (folders.length || place) ? { ...intent, where: { kind: target.local ? 'local' : 'cloud' } } : picked?.server === 'local' && place && !away && !notYet && signedIn ? { ...intent, where: intent.where ?? { kind: place } } : intent
   const setChosen = (next: Intent) => useChosen.setState({ ...next, of: picked?.id }, true)
   // With no project at all the page opens as if "No project" was picked: its folder is there, so the agent's choices are too.
   const ready = useLocalReady()

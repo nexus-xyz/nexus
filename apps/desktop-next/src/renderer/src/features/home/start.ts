@@ -31,11 +31,12 @@ export function startWithoutProject() {
 }
 
 /** The project of the session that the person last wrote in. An agent at work does not count, nor what is archived. */
-export function lastWorkedIn(sessions: Iterable<{ row: Pick<SessionRow, 'project' | 'archived' | 'actedAt' | 'createdAt'> }>): string | undefined {
+export function lastWorkedIn(sessions: Iterable<{ row: Pick<SessionRow, 'project' | 'archived' | 'actedAt' | 'createdAt'> }>, saved?: string): string | undefined {
   let best: { project: string; at: number } | undefined
   for (const { row } of sessions) {
     const at = Date.parse(row.actedAt ?? row.createdAt)
-    if (row.project && !row.archived && at > (best?.at ?? 0)) best = { project: row.project, at }
+    // Local and cloud can answer in either order. Keep the project already shown on a tie.
+    if (row.project && !row.archived && (at > (best?.at ?? 0) || (at === best?.at && row.project === saved))) best = { project: row.project, at }
   }
   return best?.project
 }

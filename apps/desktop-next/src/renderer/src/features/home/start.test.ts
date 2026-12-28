@@ -20,6 +20,9 @@ it('keeps what was picked for its own project only, until the session starts', (
 
 it('starts in the project the person last wrote in, when they picked none', () => {
   const row = (project: string | null, actedAt: string | null, more = {}) => ({ row: { project, actedAt, archived: false, createdAt: '2026-12-01T00:00:00Z', ...more } })
+  const tied = [row('cloud', null), row('local', null)]
+  expect(lastWorkedIn(tied, 'local')).toBe('local')
+  expect(lastWorkedIn(tied.reverse(), 'local')).toBe('local')
   expect(lastWorkedIn([])).toBeUndefined()
   expect(lastWorkedIn([row('a', '2026-12-02T00:00:00Z'), row('b', '2026-12-04T00:00:00Z'), row(null, '2026-12-05T00:00:00Z'), row('c', '2026-12-06T00:00:00Z', { archived: true })])).toBe('b')
   expect(lastWorkedIn([row('a', null, { createdAt: '2026-12-03T00:00:00Z' }), row('b', '2026-12-02T00:00:00Z')])).toBe('a')
