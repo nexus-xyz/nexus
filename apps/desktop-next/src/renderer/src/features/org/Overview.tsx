@@ -76,7 +76,9 @@ function Figures() {
   )
 }
 
+/** Whether the checklist is put away, on this computer. */
 const useSetup = kept<boolean>('overview-setup')
+
 function Setup() {
   const access = useAccess()
   const away = useSetup((s) => s.hidden)
@@ -130,11 +132,11 @@ function Setup() {
 }
 
 function Calls() {
-  const calls = useQuery({ queryKey: ['overview', 'calls'], queryFn: ({ signal }) => hourCalls((cursor) => call('usage.calls', { cursor }), Date.now(), signal), refetchInterval: AGAIN })
+  const calls = useQuery({ queryKey: ['overview', 'calls'], queryFn: ({ signal }) => hourCalls((cursor) => call('usage.calls', { cursor, limit: 200 }), Date.now(), signal), refetchInterval: AGAIN })
   const runs = useRuns()
   const routes = calls.data && routesOf(calls.data.calls, runs.data?.runs ?? [], calls.data.at)
   return (
-    <Section title={!routes || routes.lastHour || !routes.rows.length ? 'Calls in the last hour' : 'Latest calls'} anchor="last-hour" action={<Button size="sm" onClick={() => replaceRoute('settings', { section: 'usage-calls' })}>All calls</Button>}>
+    <Section title={!routes || (routes.lastHour && calls.data?.whole) || !routes.rows.length ? 'Calls in the last hour' : 'Latest calls'} anchor="last-hour" action={<Button size="sm" onClick={() => replaceRoute('settings', { section: 'usage-calls' })}>All calls</Button>}>
       <Loaded query={calls} what="the calls">
         {() => (
           <Table

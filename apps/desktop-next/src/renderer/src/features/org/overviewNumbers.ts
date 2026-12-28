@@ -76,19 +76,19 @@ export function took(run: AgentRun, now: number): string {
 /** Those that work now first, then the newest. */
 export const newest = (runs: readonly AgentRun[], most = 5) => [...runs].sort((a, b) => Number(b.status === 'running') - Number(a.status === 'running') || b.startedAt.localeCompare(a.startedAt)).slice(0, most)
 
-/** Pages are newest first. A quiet hour still shows the newest page. */
+/** A busy organization makes more calls in an hour than a page that asks again every 30 seconds may read. */
+const PAGES = 5
+
+/** The calls of the last hour. Pages are newest first, and a quiet hour still shows the newest one. `whole` is false when the hour has more than was read. */
 export async function hourCalls(read: (cursor?: string) => Promise<{ calls: Call[]; nextCursor: string }>, at: number, signal: AbortSignal) {
   const calls: Call[] = []
-  const seen = new Set<string>()
   let cursor: string | undefined
-  do {
+  for (let page = 0; page < PAGES; page++) {
     signal.throwIfAborted()
-    const page = await read(cursor)
-    calls.push(...page.calls)
-    cursor = page.nextCursor
-    if (!cursor || !page.calls.length || page.calls.some((one) => Date.parse(one.at) < at - HOUR)) break
-    if (seen.has(cursor)) throw new Error('Could not load all calls.')
-    seen.add(cursor)
-  } while (cursor)
-  return { calls, at }
+    const next = await read(cursor)
+    calls.push(...next.calls)
+    cursor = next.nextCursor
+    if (!cursor || !next.calls.length || next.calls.some((one) => Date.parse(one.at) < at - HOUR)) return { calls, at, whole: true }
+  }
+  return { calls, at, whole: false }
 }

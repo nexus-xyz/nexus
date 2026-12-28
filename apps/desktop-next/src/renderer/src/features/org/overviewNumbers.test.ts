@@ -47,3 +47,9 @@ it('loads the whole hour and stops at older calls', async () => {
   expect(cursors).toEqual([undefined, 'next'])
   expect(routesOf(data.calls, [], now).rows[0]).toMatchObject({ calls: 2, micros: 24690 })
 })
+
+it('stops after some pages of a busy hour, and says that it is not the whole hour', async () => {
+  let asked = 0
+  const data = await hourCalls(async () => ({ calls: [call(1)], nextCursor: `page-${++asked}` }), now, new AbortController().signal)
+  expect([asked, data.calls.length, data.whole]).toEqual([5, 5, false])
+})
