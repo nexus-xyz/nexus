@@ -97,4 +97,28 @@ export default {
   'session-mic-hover': hovers(inSession, session),
   'session-mic-hover-narrow': hovers(inSession, { ...session, size: [700, 800] }),
   'session-mic-hover-phone': hovers(inSession, { ...session, size: [390, 760] }),
+  // One fill slides from row to row. In the hair between two rows, and on a line across the menu, it waits and never blinks.
+  fill: {
+    path: '/session/cs_login',
+    run: async (page) => {
+      await page.getByRole('button', { name: 'Session options' }).click()
+      const rows = await Promise.all([0, 3].map((at) => page.getByRole('menuitem').nth(at).boundingBox()))
+      const [from, to] = rows.map((row) => row!.y + row!.height / 2) as [number, number]
+      const x = rows[0]!.x + 40
+      await page.mouse.move(x, from)
+      await page.waitForTimeout(400)
+      await page.evaluate(`(() => {
+        const fill = document.querySelector('[role=menu] > .highlight')
+        const seen = (window.fillSeen = [])
+        const look = () => { seen.push([Math.round(fill.getBoundingClientRect().top), Number(getComputedStyle(fill).opacity)]); requestAnimationFrame(look) }
+        look()
+      })()`)
+      for (let y = from; y < to; y++) await page.mouse.move(x, y)
+      await page.waitForTimeout(300)
+      const seen = await page.evaluate<[number, number][]>('window.fillSeen')
+      assert.ok(seen.every(([, opacity]) => opacity === 1), 'the fill blinks between two rows')
+      assert.ok(new Set(seen.map(([top]) => top)).size > 4, 'the fill jumps from row to row')
+      assert.ok(Math.abs(seen.at(-1)![0] - rows[1]!.y) <= 1, 'the fill is not under the row of the pointer')
+    },
+  },
 } satisfies Shots

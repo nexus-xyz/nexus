@@ -13,11 +13,10 @@ import { commands, menuEntries, type MenuEntry, settingsSections } from '@/model
 import { sessionOf, useLists, useSidebar, useWantedMessage } from '@/models/sessions'
 import { useLocalReady } from '@/models/connection'
 import { call, platform } from '@/services/platform'
-import { cn } from '@/lib/cn'
 import { failed } from '@/models/notices'
 import { runSaved, useProjectCommands } from '@/models/workbench/commands'
 import type { ProjectCommand } from '@shared/nexus-kit/protocol/types'
-import { Icon, Keys, Modal, ProjectIcon, SearchRow, Spinner, StatusMark } from '@/ui'
+import { Highlight, Icon, Keys, Modal, ProjectIcon, SearchRow, Spinner, StatusMark } from '@/ui'
 import { arrange, type Group, type Item, joined, nextGroup, scoped } from './rows'
 
 type Line = { head: string } | { item: Item; at: number }
@@ -249,13 +248,14 @@ function Lines({ lines, at, onHover, onRun }: { lines: Line[]; at: number; onHov
   useEffect(() => list.scrollToIndex(lines.findIndex((line) => 'item' in line && line.at === at)), [list, lines, at])
   return (
     <div ref={box} id="palette-list" role="listbox" aria-label="Results" className="scroll-y max-h-[min(388px,55vh)]">
-      <div className="relative" style={{ height: list.getTotalSize() }}>
+      <div className="relative isolate" style={{ height: list.getTotalSize() }}>
+        <Highlight of='[aria-selected="true"]' className="highlight-quick" />
         {list.getVirtualItems().map(({ index, start, size }) => {
           const line = lines[index]!
-          const style = { transform: `translateY(${start}px)`, height: size }
+          const style = { top: start, height: size }
           if ('head' in line)
             return (
-              <div key={line.head} className="absolute inset-x-1.5 top-0 flex items-end px-2.5 pb-1.5 text-xs font-medium text-faint" style={style}>
+              <div key={line.head} className="absolute inset-x-1.5 flex items-end px-2.5 pb-1.5 text-xs font-medium text-faint" style={style}>
                 {line.head}
               </div>
             )
@@ -268,7 +268,7 @@ function Lines({ lines, at, onHover, onRun }: { lines: Line[]; at: number; onHov
               aria-selected={line.at === at}
               onPointerMove={() => line.at !== at && onHover(line.at)}
               onClick={() => onRun(item)}
-              className={cn('absolute inset-x-1.5 top-0 flex items-center gap-2.5 rounded-control px-2.5 text-sm text-foreground', line.at === at && 'bg-selected')}
+              className="absolute inset-x-1.5 flex items-center gap-2.5 rounded-control px-2.5 text-sm text-foreground"
               style={style}
             >
               {/* One column for what stands for it, so that all the names line up. */}
