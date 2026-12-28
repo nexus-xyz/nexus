@@ -144,6 +144,11 @@ fn the_switcher_holds_the_sidebar_skeleton_until_the_switch_answers(cx: &mut Tes
         assert!(workspace.sidebar_loading(cx), "the lists wait for org B");
         let picked = workspace.home_load.switch().map(|switch| switch.to.name.clone());
         assert_eq!(picked.as_deref(), Some("B"), "the switcher names org B");
+        assert!(
+            matches!(workspace.view, super::View::NewCode),
+            "the main area shows New session at once, as a launch does, not an empty chat"
+        );
+        assert!(workspace.home_load.mark().is_some(), "its mark turns while org B loads");
     });
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.handle(Event::SwitchFailed("refused".into()), window, cx)

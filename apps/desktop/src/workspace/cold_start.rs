@@ -42,6 +42,8 @@ pub(super) struct HomeLoad {
     /// An organization switch on its way: until the next organization's account is read, its lists wait as a cold
     /// start's do, under the organization picked.
     switch: Option<Switch>,
+    /// How many times the home opened as a launch's (the launch, then each organization switch): its parts' motion ids.
+    round: u64,
 }
 
 /// An organization switch on its way (`switch_org`): the organization picked, and the one left, whose late reads do not
@@ -67,13 +69,32 @@ impl HomeLoad {
             opened: home.then(Instant::now),
             lanes: Lanes::default(),
             switch: None,
+            round: 0,
         }
     }
 
     /// The person picked organization `to`, leaving `from`: the sidebar and the home's recents wait for its lists as a
-    /// cold start's do (a still placeholder, then breathing, then the list rises in), and the switcher names it.
-    pub(super) fn switching(&mut self, to: super::org_menu::Org, from: Option<String>) {
+    /// cold start's do (a still placeholder, then breathing, then the list rises in), and the switcher names it. With
+    /// `home` (a main window, not the panel), the main area opens as a launch's does too: New session ahead of the
+    /// account, its mark spinning in and turning while the organization loads, the heading and composer rising after it.
+    pub(super) fn switching<T: 'static>(
+        &mut self,
+        to: super::org_menu::Org,
+        from: Option<String>,
+        home: bool,
+        cx: &mut Context<T>,
+    ) {
         self.switch = Some(Switch { to, from });
+        if !home {
+            return;
+        }
+        self.early = true;
+        self.busy.set(true);
+        let busy = self.busy.clone();
+        self.mark = Some(cx.new(|cx| LaunchMark::new(MARK, busy, cx)));
+        self.opened = Some(Instant::now());
+        // A home already on screen keeps its parts' finished motion by id: new ids play it again.
+        self.round += 1;
     }
 
     /// The switch on its way, if any.
@@ -207,6 +228,7 @@ impl HomeLoad {
             Rise::Heading => "cold-start-heading",
             Rise::Composer => "cold-start-composer",
         };
+        let id = gpui_kit::ElementId::NamedInteger(id.into(), self.round);
         motion::land(content, id, self.opened, part as usize)
     }
 }
@@ -263,9 +285,9 @@ mod tests {
     #[gpui_kit::test]
     fn a_switch_waits_for_the_next_organizations_account_not_a_late_read_of_the_old(cx: &mut gpui_kit::TestAppContext) {
         let load = cx.update(|cx| cx.new(|cx| HomeLoad::new(false, cx)));
-        load.update(cx, |load, _| {
+        load.update(cx, |load, cx| {
             assert!(load.switch().is_none());
-            load.switching(org("beta"), Some("alpha".into()));
+            load.switching(org("beta"), Some("alpha".into()), false, cx);
             assert_eq!(load.switch().map(|switch| switch.to.name.as_str()), Some("BETA"));
             load.account_read("alpha");
             assert!(
@@ -277,9 +299,25 @@ mod tests {
                 load.switch().is_none(),
                 "the next organization's account ends the switch"
             );
-            load.switching(org("beta"), Some("alpha".into()));
+            load.switching(org("beta"), Some("alpha".into()), false, cx);
             load.switch_ended();
             assert!(load.switch().is_none(), "a failed switch waits no more");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_switch_in_a_main_window_opens_the_home_as_a_launch_does(cx: &mut gpui_kit::TestAppContext) {
+        let load = cx.update(|cx| cx.new(|cx| HomeLoad::new(false, cx)));
+        load.update(cx, |load, cx| {
+            load.switching(org("beta"), None, false, cx);
+            assert!(load.mark().is_none(), "the panel's switch draws no home");
+            assert!(!load.take_early());
+            load.switching(org("beta"), None, true, cx);
+            assert!(load.mark().is_some(), "the mark spins in again");
+            assert!(load.busy.get(), "and turns while the organization loads");
+            assert_eq!(load.round, 1, "the heading and composer rise again");
+            assert!(load.opened.is_some());
+            assert!(load.take_early(), "the next account opens the home for real");
         });
     }
 

@@ -1780,7 +1780,12 @@ impl Workspace {
                 }
                 // A launch drew New session ahead of its account: it lands as an idle window does, so the home opens
                 // for real with this organization's form (`cold_start.rs`).
-                if self.home_load.take_early() && matches!(self.view, View::NewCode) {
+                // The same after an organization switch, once the next organization's account (not a late read of the
+                // one left) arrives.
+                if self.home_load.switch().is_none()
+                    && self.home_load.take_early()
+                    && matches!(self.view, View::NewCode)
+                {
                     self.set_view(View::Chat, cx);
                 }
                 // The panel is Ask Nexus: it stays on its chat and never lands on New session.
