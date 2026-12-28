@@ -63,5 +63,13 @@ To check the account, run `vibe`, then `/whoami`.
 Select Mistral Vibe in Nexus Desktop to run a session on this computer.
 To start a local session from a terminal, run `nexus sessions start "Review this project" --agent vibe`.
 
-{{copilot_plan}}
+## GitHub Copilot
+
+Install the [GitHub Copilot CLI](https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/install-copilot-cli).
+Run `copilot login` in a terminal and sign in to GitHub. Copilot uses your own Copilot plan.
+
+In Nexus Desktop, right-click your project and choose **Trust project** if you trust its files.
+Select GitHub Copilot to start a session on this computer.
+From a terminal, run `nexus sessions start "Review this project" --agent copilot`.
+
 {{muse_plan}}

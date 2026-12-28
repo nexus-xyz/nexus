@@ -41,7 +41,7 @@ pub struct Activity {
     pub at: i64,
 }
 
-/// One open approval an agent holds: enough for a "Needs you" row with Allow and Deny.
+/// One open approval an agent holds.
 #[derive(Debug, Clone, PartialEq)]
 pub struct NeedRef {
     pub request_id: String,
@@ -50,7 +50,18 @@ pub struct NeedRef {
     pub tool: String,
     pub input: Value,
     pub description: Option<String>,
+    pub feature: Option<String>,
     pub at: i64,
+}
+
+impl NeedRef {
+    /// Whether the request needs its own review before it can be answered.
+    pub fn requires_review(&self) -> bool {
+        use crate::tool_rows::{can_allow_request, needs_full_approval};
+
+        let feature = self.feature.as_deref();
+        needs_full_approval(&self.tool, &self.input, feature) || !can_allow_request(&self.tool, &self.input, feature)
+    }
 }
 
 /// One node of the tree, as a snapshot hands it out.
@@ -1687,6 +1698,7 @@ impl FoldState {
                 input,
                 description,
                 parent,
+                feature,
                 ..
             } => self.approval(
                 NeedRef {
@@ -1695,6 +1707,7 @@ impl FoldState {
                     tool: tool.clone(),
                     input: input.clone(),
                     description: description.clone(),
+                    feature: feature.clone(),
                     at,
                 },
                 parent.as_deref(),

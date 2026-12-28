@@ -32,6 +32,8 @@ struct Quiet {
     at_a_notice: Mutex<Option<DuringStarting>>,
     launch_gate: Mutex<Option<CallGate>>,
     ended_gate: Mutex<Option<CallGate>>,
+    /// The price of each model call; `None` leaves calls unpriced.
+    call_price: Option<f64>,
 }
 
 impl Host for Quiet {
@@ -59,7 +61,7 @@ impl Host for Quiet {
     }
 
     fn price(&self, _: &str, _: &Usage) -> Option<f64> {
-        None
+        self.call_price
     }
 
     fn emit(&self, event: Emit) {
@@ -557,6 +559,43 @@ async fn an_acp_tightening_refused_live_is_saved_when_the_agent_exits() {
             .permission_mode,
         Default
     );
+}
+
+#[cfg(feature = "copilot")]
+#[test]
+fn copilot_calls_carry_no_estimated_cost() {
+    use crate::event::SessionAgent;
+
+    let host = Arc::new(Quiet {
+        call_price: Some(0.5),
+        ..Quiet::default()
+    });
+    let (workbench, _) = fixture_with(Store::in_memory().expect("store"), host);
+    let cost_of = |agent: SessionAgent| {
+        let (mut live, _input) = test_live(Quiet::default());
+        Arc::get_mut(&mut live).expect("test owns the live session").agent = agent;
+        workbench
+            .inner
+            .live
+            .lock()
+            .expect("live registry")
+            .insert("t".into(), live.clone());
+        let call = Out::Call {
+            model: "fixture".into(),
+            usage: Usage {
+                input_tokens: 700,
+                output_tokens: 20,
+                ..Usage::default()
+            },
+            parent: None,
+        };
+        workbench.handle("t", &live, call).expect("handle the call");
+        let state = live.state();
+        state.confirmed + state.estimate
+    };
+
+    assert_eq!(cost_of(SessionAgent::Claude), 0.5);
+    assert_eq!(cost_of(SessionAgent::Copilot), 0.0);
 }
 
 #[tokio::test]

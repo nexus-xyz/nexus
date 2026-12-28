@@ -4,6 +4,7 @@ import { useConnection } from '@/models/connection'
 import { openOverlay, useOverlay } from '@/models/overlay'
 import { samePerson, scopedStore } from '@/models/scope'
 import { call, platform } from '@/services/platform'
+import { useRemoteOn } from './on'
 import { nextQuestion, type Question } from './questions'
 
 // Remote control as the engine on this computer has it, and the questions it asks the person. The window reads it every
@@ -27,6 +28,7 @@ export const hold = (key: string) => useRemote.setState(({ held }) => ({ held: n
 /** The newest answer, and what it asks. */
 export function take(view: RemoteView | null) {
   useRemote.setState({ view })
+  useRemoteOn.setState({ on: !!view?.control?.available && !!view.control.enabled })
   askNext()
 }
 

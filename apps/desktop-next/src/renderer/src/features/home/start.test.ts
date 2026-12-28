@@ -43,14 +43,10 @@ it('names the same project from the lists of the last run, or none', () => {
   expect(savedProject({ sessions: [], projects: saved.projects }, undefined, '')).toBeUndefined()
 })
 
-it('opens with no project that cannot start, unless the person asked for it', () => {
+it('opens with the last project, else where they worked, else the first', () => {
   const projects = ['a', 'b', 'c'].map((id) => ({ id }))
-  const opens = (more: Partial<Parameters<typeof opensWith>[1]>) => opensWith(projects, { last: '', skipped: [], ...more })?.id
+  const opens = (more: Partial<Parameters<typeof opensWith>[1]>) => opensWith(projects, { last: '', ...more })?.id
   expect([opens({}), opens({ last: 'b' }), opens({ recent: 'c' }), opens({ last: 'none' })]).toEqual(['a', 'b', 'c', undefined])
-  expect(opens({ last: 'b', recent: 'c', skipped: ['b'] })).toBe('c')
-  expect(opens({ last: 'b', recent: 'b', skipped: ['b'] })).toBe('a')
-  expect(opens({ last: 'a', recent: 'a', skipped: ['a'] })).toBeUndefined()
-  expect(opens({ asked: 'b', skipped: ['b'] })).toBe('b')
   // Nothing stands in for one that the list does not have yet.
   expect(opens({ last: 'gone', comes: true })).toBeUndefined()
 })

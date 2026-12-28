@@ -24,7 +24,8 @@ defaults:
     working-directory: apps/desktop-next
 
 jobs:
-  # A day on which nothing changed is not checked again.
+  # A day on which nothing changed is not checked again. Nor is a pull request of Dependabot: it only moves actions to
+  # newer versions, again and again. After the merge, the next daily run that checks main tries those.
   changed:
     name: did main change?
     runs-on: ubuntu-latest
@@ -35,8 +36,14 @@ jobs:
       - id: look
         env:
           GH_TOKEN: ${{ github.token }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
         working-directory: .
         run: |
+          if [ "$AUTHOR" = 'dependabot[bot]' ]; then
+            echo "go=no" >> "$GITHUB_OUTPUT"
+            echo "A pull request of Dependabot: after the merge, the next daily run that checks main tries it." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           go=yes
           if [ "$GITHUB_EVENT_NAME" = schedule ]; then
             last=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/desktop-next-daily.yml/runs?branch=main&status=completed&per_page=30" \

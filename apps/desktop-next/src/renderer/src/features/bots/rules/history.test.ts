@@ -62,7 +62,7 @@ describe('a row', () => {
     const took = (seconds: number) => tookOf(run({ startedAt: '2026-12-18T09:00:00Z', endedAt: new Date(Date.parse('2026-12-18T09:00:00Z') + seconds * 1000).toISOString() }), 0)
     expect([40, 185, 3600, 3900].map(took)).toEqual(['40 s', '3 min', '1 h', '1 h 5 min'])
     expect(tookOf(run(), 0)).toBe('—')
-    expect([0, 9_000, 90_000].map(costOf)).toEqual(['—', '<$0.01', '$0.09'])
+    expect([0, 2_814, 9_000, 10_000, 90_000].map(costOf)).toEqual(['—', '$0.002814', '$0.009000', '$0.01', '$0.09'])
     expect(metaOf(run({ attempt: 0, spendMicros: 90_000 }))).toMatch(/^Queued \d\d:\d\d:\d\d · Attempt 1 · \$0\.09$/)
   })
   it('names each of its sessions', () => {

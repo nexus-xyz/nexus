@@ -5,7 +5,7 @@ import { Loaded, Note, Row, Section } from '@/features/settings'
 import { call } from '@/services/platform'
 import { Badge, Button, Tooltip } from '@/ui'
 import type { TeamBudget } from '@shared/rest/teams'
-import { usd } from './format'
+import { estimateOf } from './format'
 import { byNeed, type Pace, paceWords, spentWords } from './pace'
 import { SetBudget } from './SetBudget'
 
@@ -77,7 +77,7 @@ function Meter({ name, budget: b, pace }: { name: string; budget: TeamBudget; pa
     <div role="meter" aria-label={`Budget of ${name}`} aria-valuemin={0} aria-valuemax={b.limitUsd} aria-valuenow={b.spentUsd} className="relative h-1.5 rounded-full bg-muted">
       <div className={cn('h-full rounded-full', pace.state === 'at' ? 'bg-destructive' : pace.state !== 'within' ? 'bg-waiting' : 'bg-primary')} style={{ width: `${pace.spent * 100}%` }} />
       {pace.state !== 'at' && (
-        <Tooltip label={`Where ${name} ends at this pace: about ${usd(pace.expected)}`} side="top">
+        <Tooltip label={`Where ${name} ends at this pace: about ${estimateOf(pace.expected)}`} side="top">
           {/* Wider than the line it draws, so that a pointer finds it. */}
           <span className="absolute -top-1 flex h-3.5 w-3 justify-center py-0.5" style={{ left: `calc(${pace.end * 100}% - 7px)` }}>
             <span className="w-0.5 rounded-full bg-foreground" />

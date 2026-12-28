@@ -34,7 +34,11 @@ struct Steps {
 }
 
 impl LaunchSteps for Steps {
-    fn refuse_start(&self, start: &Start) -> Result<(), String> {
+    fn refuse_start<'a>(
+        &self,
+        start: &Start,
+        _project: &dyn Fn() -> crate::claude_trust::Place<'a>,
+    ) -> Result<(), String> {
         check_mode(SessionAgent::Muse, start.mode, None)?;
         native_history_refusal(start).map_or(Ok(()), |error| Err(error.into()))
     }

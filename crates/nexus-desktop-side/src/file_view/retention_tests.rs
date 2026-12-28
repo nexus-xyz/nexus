@@ -2888,3 +2888,42 @@ fn a_pdf_in_a_tab_behind_gives_up_its_pages_when_the_one_read_needs_the_room(cx:
         "the PDF behind gave up its pages: {first_after} of {first_held}"
     );
 }
+
+#[gpui_kit::test]
+fn copy_and_copy_with_citation_give_the_selected_blocks(cx: &mut TestAppContext) {
+    use crate::pdf_blocks::tests::{PARA, at, margin_page};
+    use crate::reader::Mark;
+    init(cx);
+    let dir = TempDir::new();
+    std::fs::write(
+        dir.path().join("passage.pdf"),
+        crate::pdf::tests::pdf_pages(&[&margin_page()]),
+    )
+    .unwrap();
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let saved = FileViewState {
+        path: "passage.pdf".into(),
+        ..Default::default()
+    };
+    let view = open_laid_out(&host, dir.path(), saved, cx);
+    first_page_read(&view, cx);
+    view.update(cx, |view, _| {
+        let canvas = pdf_of(view).canvas.as_mut().unwrap();
+        let g = &canvas.texts[&0].glyphs;
+        canvas.selection = Some((
+            Mark {
+                page: 0,
+                glyph: at(g, "Alpha"),
+            },
+            Mark {
+                page: 0,
+                glyph: at(g, PARA[3]) + PARA[3].len() - 1,
+            },
+        ));
+        for cite in [false, true] {
+            let copied = canvas.copy(cite).unwrap();
+            assert_eq!(copied.text, PARA.join(" "));
+            assert_eq!(copied.cite, cite);
+        }
+    });
+}

@@ -4,6 +4,8 @@
 use super::*;
 
 pub const KEY_FILE: &str = "id_ed25519";
+/// The folder in Desktop's data folder with one folder per machine. The agent sandbox closes it.
+pub const FOLDER: &str = "cloud";
 pub const KEY_PATH: &str = "cloud/<machine-id>/id_ed25519";
 
 pub(super) struct MachineSshKey;
