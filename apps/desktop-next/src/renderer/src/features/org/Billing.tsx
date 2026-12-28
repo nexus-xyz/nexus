@@ -133,7 +133,6 @@ function Sections({ data }: { data: Summary }) {
   return (
     <>
       {data.testMode && <Note>Stripe test mode: no real money moves.</Note>}
-      {returned && <Note tone="warning">{returned}</Note>}
       {data.pastDue && (
         <Note tone="danger">
           The invoice for {data.pastDue.period} is unpaid. {data.pastDue.blockedFrom && `Model calls stop on ${day(data.pastDue.blockedFrom)} unless it is paid. `}
@@ -171,6 +170,7 @@ function Sections({ data }: { data: Summary }) {
           </div>
         </Note>
       ))}
+      {returned && <Note tone="warning">{returned}</Note>}
       <FreePeriod data={data} />
       {meters.length > 0 && (
         <Section title="Included this month" anchor="included" foot={data.allowance?.resetsAt && `Resets ${day(data.allowance.resetsAt)}.`}>
