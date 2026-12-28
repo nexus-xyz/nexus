@@ -505,9 +505,16 @@ impl<'a> Device<'a> for TextRuns {
         }
         if !matches!(mode, DrawMode::Invisible) {
             for (text, (rect, em)) in texts.into_iter().zip(boxes(run, props.transform)) {
-                if let Some(text) = text {
-                    self.glyphs.push(PageGlyph { text, rect, em });
+                let Some(text) = text else { continue };
+                if text.trim().is_empty()
+                    && self
+                        .glyphs
+                        .last()
+                        .is_some_and(|last| crate::pdf_words::swallowed(last, rect))
+                {
+                    continue;
                 }
+                self.glyphs.push(PageGlyph { text, rect, em });
             }
         }
         self.runs.push(text);
@@ -1164,5 +1171,28 @@ pub(crate) mod tests {
             draw(Arc::new(pdf(1)), 2, 300., 1.).err().as_deref(),
             Some("It has no page 2.")
         );
+    }
+
+    mod overprinted_spaces {
+        use super::{pdf_pages, read_pages};
+        use crate::pdf_find::PageIndex;
+        use crate::reader::text_between;
+
+        #[test]
+        fn a_space_written_over_a_ligatures_tail_reads_as_no_space() {
+            let prefix = "BT /F1 10 Tf 100 700 Td (research fi) Tj ET";
+            let end = read_pages(pdf_pages(&[prefix]))[0].0.last().unwrap().rect[2];
+            let page = |space: f32, next: f32| {
+                format!(
+                    "{prefix} BT /F1 10 Tf {space} 700 Td ( ) Tj ET BT /F1 10 Tf {next} 700 Td (ndings are false) Tj ET"
+                )
+            };
+            let pages = read_pages(pdf_pages(&[&page(end - 2., end), &page(end, end + 2.78)]));
+            let glyphs = &pages[0].0;
+            assert_eq!(glyphs.iter().filter(|g| g.text.trim().is_empty()).count(), 3);
+            assert_eq!(PageIndex::of(glyphs).folded(), "research findings are false");
+            assert_eq!(text_between(glyphs, 0, glyphs.len() - 1), "research findings are false");
+            assert_eq!(PageIndex::of(&pages[1].0).folded(), "research fi ndings are false");
+        }
     }
 }
