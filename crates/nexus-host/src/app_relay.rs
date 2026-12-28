@@ -665,7 +665,7 @@ impl AppRelay {
         let wait = call.command.wait();
         let request = window_request(&call)?;
         let (clients, (sender, answer)) = (self.hub.v2.clone(), mpsc::channel());
-        runtime.spawn(async move {
+        runtime.spawn_boxed(async move {
             let _ = sender.send(clients.ask_app(request, wait).await);
         });
         match answer.recv_timeout(wait + Duration::from_secs(5)) {
