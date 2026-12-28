@@ -927,6 +927,7 @@ impl Workspace {
                     SettingsSection::Shortcuts => &["shortcuts"],
                     SettingsSection::Page(crate::pages::PageId::Servers) => &["servers"],
                     SettingsSection::Page(crate::pages::PageId::Cloud) => &["cloud"],
+                    SettingsSection::Page(crate::pages::PageId::CloudKeepAwake) => &["cloud-keep-awake"],
                     SettingsSection::Page(crate::pages::PageId::LocalSessions) => &["history"],
                     SettingsSection::Page(crate::pages::PageId::SharedMemory) => &["shared-memory"],
                     SettingsSection::Page(crate::pages::PageId::Hooks) => &["hooks"],

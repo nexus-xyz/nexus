@@ -41,6 +41,8 @@ pub enum PageId {
     Hooks,
     Servers,
     Cloud,
+    /// When the person's cloud machines sleep, and which work keeps them awake: Settings › Cloud machines › Keep awake.
+    CloudKeepAwake,
     DesktopApp,
     KeepAwake,
     /// Every scheduled session: this computer's, its servers' and cloud machines'.
@@ -63,7 +65,7 @@ pub enum PageId {
 }
 
 impl PageId {
-    pub const ALL: [PageId; 42] = [
+    pub const ALL: [PageId; 43] = [
         PageId::Overview,
         PageId::Usage,
         PageId::Agent,
@@ -90,6 +92,7 @@ impl PageId {
         PageId::Hooks,
         PageId::Servers,
         PageId::Cloud,
+        PageId::CloudKeepAwake,
         PageId::DesktopApp,
         PageId::KeepAwake,
         PageId::Schedules,
@@ -162,6 +165,7 @@ impl PageId {
             PageId::Hooks => "Hooks",
             PageId::Servers => "Remote servers",
             PageId::Cloud => "Cloud",
+            PageId::CloudKeepAwake => "Keep awake",
             PageId::DesktopApp => "Desktop app",
             PageId::KeepAwake => "Keep awake",
             PageId::Schedules => "Schedules",
@@ -216,6 +220,8 @@ impl PageId {
             PageId::Hooks => "settings/hooks",
             PageId::Servers => "settings/servers",
             PageId::Cloud => "settings/cloud",
+            // Desktop only: a tab of Cloud machines in this build.
+            PageId::CloudKeepAwake => "settings/cloud-keep-awake",
             PageId::DesktopApp => "settings/this-computer",
             PageId::KeepAwake => "settings/keep-awake",
             // Desktop only: the schedules run in this app.
