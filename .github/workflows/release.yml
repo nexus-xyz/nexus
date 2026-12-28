@@ -1401,9 +1401,9 @@ jobs:
             echo "\`SHA256SUMS\` lists the build files' checksums; each \`.sig\` is the file's updater signature."
             echo "The \`-thin\` files are for updates only: they lack CEF and do not install by themselves."
           } >> "$notes"
-          # The notes start from the app's previous release, never from a kit-<sha>, mobile or rehearsal tag, which
-          # GitHub would pick as the newest release. With no previous one, GitHub picks. The pick never stops a
-          # release: a tag on a commit older than the script, or a failed lookup, falls back to GitHub's pick.
+          # The list of changes starts from the app's previous release, never from a kit-<sha>, mobile or rehearsal
+          # tag, which GitHub would pick as the newest release. With no previous one, GitHub picks. The pick never
+          # stops a release: a tag on a commit older than the script, or a failed lookup, falls back to GitHub's pick.
           previous=""
           picker=.github/scripts/previous-release-tag.sh
           if [[ ! -x "$picker" ]]; then
@@ -1413,12 +1413,35 @@ jobs:
             previous=""
             echo "::warning::The previous release tag was not found. GitHub picks where the release notes start."
           fi
-          if [[ -n "$previous" ]]; then
-            flags+=(--notes-start-tag "$previous")
-          fi
           echo "- Release notes start from ${previous:-the tag GitHub picks}." >> "$GITHUB_STEP_SUMMARY"
+          # GitHub writes the list of changes, and this step adds it to the notes. A release body holds at most
+          # 125000 characters, and a stable release lists every pull request since the last stable, so the list
+          # can be longer than that (0.15.3 was). The list is then cut at a whole line, and a link to the full
+          # comparison takes the place of the rest. If GitHub does not answer, the release goes out without the list.
+          generate=(-f tag_name="$TAG")
+          [[ -z "$previous" ]] || generate+=(-f previous_tag_name="$previous")
+          changes="$RUNNER_TEMP/changes.md"
+          if gh api -X POST "repos/$GITHUB_REPOSITORY/releases/generate-notes" "${generate[@]}" --jq .body \
+            > "$changes"; then
+            echo >> "$notes"
+            compare="https://github.com/$GITHUB_REPOSITORY/compare/${previous:-$TAG}...$TAG"
+            python3 -I - "$notes" "$changes" "$compare" <<'PY'
+          import sys
+          notes, changes, compare = sys.argv[1:]
+          LIMIT = 125000
+          head = open(notes, encoding="utf-8").read()
+          body = open(changes, encoding="utf-8").read()
+          more = f"\n\n…and more. Every change: {compare}\n"
+          if len(head) + len(body) > LIMIT:
+              room = LIMIT - len(head) - len(more)
+              body = body[: max(room, 0)].rsplit("\n", 1)[0] + more
+          open(notes, "a", encoding="utf-8").write(body)
+          PY
+          else
+            echo "::warning::GitHub did not write the list of changes. The release goes out without it."
+          fi
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag "${flags[@]}" \
-            --title "Nexus $VERSION" --notes-file "$notes" --generate-notes "${assets[@]}"
+            --title "Nexus $VERSION" --notes-file "$notes" "${assets[@]}"
 
       # Over the generation it reads here, so a pointer another run moved meanwhile is never overwritten.
       - name: Move the feed to this version
