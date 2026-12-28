@@ -124,7 +124,9 @@ impl Workbench {
                 ),
             };
             // A conversation that has not started yet (a way back or a fork not taken) is still the one to go back to.
-            let left = if record.native_started {
+            let left = if record.seed.is_some() {
+                None
+            } else if record.native_started {
                 Some(record.native_id.clone())
             } else {
                 record.fork_from.clone()

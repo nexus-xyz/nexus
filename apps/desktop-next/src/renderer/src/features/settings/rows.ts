@@ -1,4 +1,4 @@
-import { AudioLines, Bell, Blocks, BookMarked, Bot, Building2, CalendarClock, ChartColumn, CircleUser, Cloud, Hexagon, Keyboard, Laptop, LayoutDashboard, Lock, type LucideIcon, NotebookPen, Palette, Plug, ScrollText, ShieldCheck, Sparkles, SquareStack, SwatchBook, Users, Wrench } from 'lucide-react'
+import { AudioLines, Bell, Blocks, BookMarked, Bot, Building2, CalendarClock, ChartColumn, CircleUser, Cloud, Hexagon, Keyboard, Laptop, LayoutDashboard, Lock, type LucideIcon, NotebookPen, Palette, Plug, ScrollText, ShieldCheck, Sparkles, SquareStack, SwatchBook, Users, Wrench, Video } from 'lucide-react'
 import { ProjectIcon } from '@/ui/ProjectIcon'
 import type { Access } from '@/models/access'
 
@@ -67,6 +67,7 @@ export const ROWS: readonly NavRow[] = [
   { id: 'usage', label: 'Usage and billing', icon: ChartColumn, scope: 'org' },
 
   { id: 'models', label: 'Models', icon: SquareStack, scope: 'org', group: RULES },
+  { id: 'bot-rules', label: 'Bots and meetings', icon: Video, scope: 'org', group: RULES },
   {
     id: 'connector-rules',
     label: 'Connectors',

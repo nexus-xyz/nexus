@@ -31,6 +31,8 @@ data-url = "=0.3.2"
 # The session states a status mark draws (`status_marks.rs`) and a custom agent's artwork (`profile_mark.rs`):
 # plain data, no I/O.
 nexus-session-types = { workspace = true }
+# The Gateway catalog's connector icons (`assets::connector`): portable, no I/O.
+nexus-assistant.workspace = true
 # The colour theme and layout rules every app shares (`colour_theme`, `theme_layout`).
 nexus-theme-rules = { path = "../nexus-theme-rules" }
 chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }

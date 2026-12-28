@@ -387,8 +387,10 @@ impl Workspace {
             .and_then(|gateway| gateway.session_machine(&session.id))
             .and_then(|machine| self.servers.iter().find(|server| server.id == machine))
             .map(|server| server.name.to_string());
-        // In select mode the row's round check says whether it is picked (`sidebar_select.rs`); its state mark stays.
-        let selecting = kind == RowKind::Listed && self.selecting(sb);
+        // In select mode the row's round check says whether it is picked (`sidebar_select.rs`); its state mark stays. A
+        // cloud session's row before its machine is read is picked as a read one is; a row still starting is not.
+        let pickable = matches!(kind, RowKind::Listed | RowKind::Unread);
+        let selecting = pickable && self.selecting(sb);
         let picked = selecting && sb.filter.picked.has(&session.id);
         // The row ends in one mark, in the state slot: its own, else its machine's (a moon or a dot, which only a cloud
         // machine has), else a cloud at rest. A moon beside the slot, with the empty slot folded, sat at the row's very
@@ -572,9 +574,12 @@ impl Workspace {
             self.render_session_peek(session, mark, now, palette, window, cx)
         })
         .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+            if pickable && this.pick_click(&clicked, event.modifiers(), cx) {
+                return;
+            }
             if kind != RowKind::Listed {
                 this.open_unread(&clicked, kind, window, cx);
-            } else if !this.pick_click(&clicked, event.modifiers(), cx) {
+            } else {
                 this.open_code(&clicked, window, cx);
             }
         }))
@@ -995,9 +1000,10 @@ impl Workspace {
                 //
                 // Select, alone at the top: select mode with this session picked, for the bar's bulk actions
                 // (`sidebar_select.rs`). Only from the sidebar's row: the archived list and the top bar have no checks
-                // to pick more with.
+                // to pick more with. A cloud session's row before its machine is read picks as a read one does.
                 let mut select = Vec::new();
-                if offer.read && !session.archived && !in_title {
+                let pickable = offer.read || self.row_kind(session) == RowKind::Unread;
+                if pickable && !session.archived && !in_title {
                     select.push(
                         item("select", None, tr("Select"))
                             .on_click({
@@ -1995,7 +2001,7 @@ impl Workspace {
                 continue;
             };
             let title = self
-                .session_by_id(&id)
+                .row_session(&id)
                 .map(|session| session.title.clone())
                 .unwrap_or_default();
             done.push(Deleted {

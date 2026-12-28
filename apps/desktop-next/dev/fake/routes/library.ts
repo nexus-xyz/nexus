@@ -27,6 +27,8 @@ const pages = (): FakePage[] => [
 // them what the pages host's own do: a marked passage, and the pins of a board's Comment tool.
 /** The first word of every page of the pages host (its `LOADED_SCRIPT`). */
 const LOADED = `if(parent!==window)parent.postMessage({nexusFrame:1,type:"loaded"},"*")`
+/** What its picture script does in a frame of that name, with the title alone. */
+const PICTURE = `if(name==="nexus-picture")onload=()=>{const c=document.createElement("canvas");c.width=960;c.height=600;const p=c.getContext("2d");p.fillStyle="#fff";p.fillRect(0,0,960,600);p.fillStyle="#111";p.font="600 40px system-ui";p.fillText(document.querySelector("h1")?.textContent||"",48,90);p.fillStyle="#0a66ff";[180,120,260,210,90].forEach((h,i)=>p.fillRect(48+i*175,520-h,150,h));parent.postMessage({nexusFrame:1,type:"picture",src:c.toDataURL("image/webp")},"*")}`
 const SELECT = "document.addEventListener('selectionchange',()=>{const s=getSelection(),q=String(s);if(!q)return parent.postMessage({nexusDesign:1,type:'select'},'*');const r=s.getRangeAt(0),b=r.getBoundingClientRect();parent.postMessage({nexusDesign:1,type:'select',quote:q,prefix:r.startContainer.textContent.slice(0,r.startOffset),suffix:r.endContainer.textContent.slice(r.endOffset),rect:{x:b.x,y:b.y,w:b.width,h:b.height}},'*')})"
 const BOARD = "const b=document.querySelector('[data-board]'),say=m=>parent.postMessage({nexusDesign:1,...m},'*');b.onclick=e=>{const r=b.getBoundingClientRect();if(e.target.dataset.pin)return say({type:'pin-open',id:e.target.dataset.pin});say({type:'pin',pin:{board:'Welcome',x:Math.round(e.clientX-r.x),y:Math.round(e.clientY-r.y),tag:'div',layer:e.target.dataset.layer||'Card'}})};addEventListener('message',e=>{if(e.data.type!=='pins')return;document.querySelectorAll('[data-pin]').forEach(p=>p.remove());for(const p of e.data.pins){const d=document.createElement('button');d.dataset.pin=p.id;d.textContent=p.n;d.style.cssText='position:absolute;left:'+(p.x-11)+'px;top:'+(p.y-11)+'px;width:22px;height:22px;border-radius:11px;border:0;color:#fff;background:'+(p.id===e.data.active?'#0a66ff':'#333');b.append(d)}});document.addEventListener('keydown',e=>e.key==='Escape'&&say({type:'escape'}));document.querySelector('[data-full]').onclick=()=>say({type:'fullscreen'});document.querySelector('[data-ask]').onclick=()=>say({type:'board',ask:'variants',board:'Welcome'});say({type:'ready',artboards:['Welcome','Invite']})"
 // The app puts this in when the person picks a part of the page (src/main/pointing.ts). It cannot reach a data: frame here.
@@ -36,7 +38,7 @@ const bodyOf = (title: string, version: number, format: string) =>
   format === 'board'
     ? `<div data-board style="position:relative;width:300px;height:420px;margin:24px auto;border:1px solid #ddd;border-radius:16px;padding:28px;box-sizing:border-box"><h1 data-layer="Title" style="font-size:22px">Welcome to Acme</h1><p data-layer="Intro">Bring your team in three steps.</p><div data-layer="Start button" style="background:#111;color:#fff;border-radius:8px;padding:12px;text-align:center">Start</div></div><p style="text-align:center"><button data-full>Full view</button> <button data-ask>3 variants</button></p><script>${BOARD}</script>`
     : `<h1 style="font-size:24px;margin:0 0 4px">${title}</h1><p style="color:#666;margin:0 0 20px">November 2026, version ${version}</p>${version > 4 ? '<h2 style="font-size:16px">By team</h2>' : ''}<div style="display:flex;gap:12px;align-items:flex-end;height:160px">${BARS}</div><p id="words">Spend went up by 12% this month, most of it in the last week.</p><button style="font:inherit;padding:6px 14px">Set a budget</button><script>${SELECT}</script><script>${POINTING}</script>`
-const frame = (title: string, version = 1, format = 'html') => ({ title, url: `data:text/html,${encodeURIComponent(`<!doctype html><meta charset="utf-8"><script>${LOADED}</script><body style="font:15px system-ui;margin:32px;background:#fff;color:#111">${bodyOf(title, version, format)}<p style="color:#888;font-size:12px" id="out"></p><script>document.getElementById('out').append('Scripts run; the app is out of reach: ' + (window.origin === 'null'))</script>`)}` })
+const frame = (title: string, version = 1, format = 'html') => ({ title, url: `data:text/html,${encodeURIComponent(`<!doctype html><meta charset="utf-8"><script>${LOADED};${PICTURE}</script><body style="font:15px system-ui;margin:32px;background:#fff;color:#111">${bodyOf(title, version, format)}<p style="color:#888;font-size:12px" id="out"></p><script>document.getElementById('out').append('Scripts run; the app is out of reach: ' + (window.origin === 'null'))</script>`)}` })
 /** What the agent's page tool does: one version more. */
 export function writeVersion(world: World, id: string) {
   const page = pageOf(world, id)
@@ -165,8 +167,7 @@ export default {
   },
   'GET /v1/pages': ({ world, query }) => partOf('pages', part(world, 'pages', pages), query),
   'GET /v1/pages/:id/versions/:version/frame': ({ world, params }) => {
-    const page = part(world, 'pages', pages).find((p) => p.id === params.id)
-    if (!page) throw new Refused(404, 'not_found', 'This page is gone.')
+    const page = insideOf(world, params.id)
     return frame(page.title, params.version === 'latest' ? page.latestVersion : Number(params.version), page.format)
   },
   'GET /v1/artifacts/:id/frame': ({ world, params }) => frame(part(world, 'sharedWithMe', withMe).find((a) => a.id === params.id)?.title ?? 'Page'),

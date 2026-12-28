@@ -1201,6 +1201,8 @@ enum SteerSource {
 struct Turn {
     id: String,
     phase: TurnPhase,
+    /// The turn can read the saved transcript. Native commands and notices leave it pending.
+    seed_prompt: bool,
     started: Instant,
     /// The process stop claimed this turn. A concurrent result is interrupted if the stop wins the state lock.
     /// A result arriving after that still leaves the process stopping.
@@ -1417,6 +1419,7 @@ struct LiveState {
     subscription_usage: Option<subscription_usage::Run>,
     local_run: Option<LocalRun>,
     initialized: bool,
+    seed: Option<rewind::PendingSeed>,
     grok_memory_rules: Option<bool>,
     /// The OpenCode opt-in at launch, when Nexus added the built-in server.
     opencode_mcp_reads: Option<bool>,
@@ -4878,7 +4881,8 @@ impl Workbench {
                 && source.summary.via == Via::Subscription
                 && source.summary.account == plan.account
         });
-        let at_end = same_login && forks_at_end(&all, at, rewind.is_some(), source.native_started);
+        let at_end =
+            source.seed.is_none() && same_login && forks_at_end(&all, at, rewind.is_some(), source.native_started);
 
         let id = format!("t_{}", short_id());
         let title = format!("Fork of {}", source.summary.title);
@@ -6012,6 +6016,18 @@ impl Workbench {
                         turn.restrict_setup(setup_authority.as_ref());
                     }
                 }
+                if seq.is_some()
+                    && let Some(seed) = &mut state.seed
+                {
+                    match &mut input.say {
+                        // A driver can hold a steer and run it after the current prompt ends.
+                        Say::Steer { text, .. } => seed.prepend(text),
+                        Say::User { text, .. } if state.turns.front().is_some_and(|turn| turn.seed_prompt) => {
+                            seed.prepend(text);
+                        }
+                        _ => {}
+                    }
+                }
                 if let (Some(seq), Say::User { text, .. } | Say::Steer { text, .. } | Say::LinkedSteer { text, .. }) =
                     (seq, &mut input.say)
                 {
@@ -6591,10 +6607,6 @@ impl Workbench {
             rewind = None;
         }
         let resumed = record.native_started;
-        // A fresh conversation may need the transcript from an earlier fork, rewind, or failed resume.
-        if !resumed && let (Some(seed), Say::User { text, .. } | Say::Steer { text, .. }) = (&record.seed, &mut first) {
-            *text = format!("{seed}{text}");
-        }
         // A fork's first start goes on from the source's conversation, as a new one.
         let fork = record.fork_from.as_deref().filter(|_| !resumed);
         if let (Some(Rewind::Tell), Say::User { text, .. } | Say::Steer { text, .. }) = (&rewind, &mut first) {
@@ -6713,7 +6725,7 @@ impl Workbench {
                 .iter()
                 .rev()
                 .find_map(|event| match event.event {
-                    WbEvent::Rewind { .. } => Some(true),
+                    WbEvent::Rewind { .. } => Some(matches!(rewind, Some(Rewind::At(_)))),
                     WbEvent::Revert { .. }
                     | WbEvent::Notice {
                         kind: Some(event::NoticeKind::AgentContextReset),
@@ -6792,6 +6804,7 @@ impl Workbench {
                 subscription_usage: None,
                 local_run: None,
                 initialized: false,
+                seed: record.seed.clone().map(rewind::PendingSeed::new),
                 grok_memory_rules: None,
                 opencode_mcp_reads: None,
                 agy_auto_offered,
@@ -6928,7 +6941,8 @@ impl Workbench {
         }
         let prompt_counts = match &first {
             Say::User { text, images } | Say::Steer { text, images, .. } => {
-                Some(nexus_client::auto_route::Counts::of(text, !images.is_empty()))
+                let prompt = rewind::seeded_prompt(record.seed.as_deref(), text);
+                Some(nexus_client::auto_route::Counts::of(&prompt, !images.is_empty()))
             }
             _ => None,
         };
@@ -7971,6 +7985,9 @@ impl Workbench {
         if !matches!(out, Out::Answered { .. } | Out::Observe(_) | Out::ContextUsage { .. }) {
             live.state().last_activity = Instant::now();
         }
+        if rewind::answers_seed(&out) {
+            self.confirm_seed(thread_id, live, None);
+        }
         match out {
             Out::AppToolsUnavailable => live.state().grant = None,
             Out::Title(text) => {
@@ -8225,9 +8242,8 @@ impl Workbench {
                     startup_memory::record_grok_open(self, thread_id, &native_id, live);
                     self.change(thread_id, |record| {
                         record.native_started = true;
-                        // A fork now has a conversation of its own, and its agent has what was said before.
+                        // A fork now has a conversation of its own.
                         record.fork_from = None;
-                        record.seed = None;
                         // The agent may run the conversation under another id than the one asked for (a Claude Code
                         // fork, any Codex thread): the next start resumes the one it reports, or nothing is found.
                         if !native_id.is_empty() {
@@ -8563,6 +8579,9 @@ impl Workbench {
                 } else {
                     TurnStatus::Completed
                 };
+                if status == TurnStatus::Completed {
+                    self.confirm_seed(thread_id, live, Some(&turn));
+                }
                 // No message waits to run next: the agent is about to go idle, so what it left running is its to clean up.
                 let settles = next.is_none() && !moves_login;
                 // The plan refused the turn at its usage limit, and no message waits to run next: it stops there. Taken:

@@ -21,6 +21,13 @@ fn general_with_memory(
     cx: &mut VisualTestContext,
 ) -> Entity<ProjectPage> {
     gateway_with(workspace, backend, "acme", list, cx);
+    // The bots UI on, as `Workspace::new` makes the model with `NEXUS_UI_BOTS=1` (a beta build): the grants name bots.
+    workspace.update(cx, |workspace, cx| {
+        workspace
+            .org_scope
+            .projects_mode
+            .update(cx, |mode, _| mode.set_bots_ui(true));
+    });
     let page = open(workspace, "gw:web", Tab::General, cx);
     page.update(cx, |page, cx| {
         page.memory_on = true;
@@ -117,6 +124,31 @@ fn a_member_sees_no_bot_list_and_reads_no_grants(cx: &mut TestAppContext) {
     assert!(drawn(cx, "project-memory-state"), "the settings show");
     assert!(!drawn(cx, "project-memory-grants"));
     assert!(!waits(&backend, &nexus_client::project_memory::grants("web")));
+}
+
+/// A stable build: the bots UI is off, so even an admin sees the memory settings with no bot list, and neither the
+/// grants nor the organization's bots are read.
+#[gpui_kit::test]
+fn with_the_bots_ui_off_an_admin_sees_no_bot_list_and_reads_no_grants(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    general_with_memory(&workspace, &backend, seeded(), cx);
+    workspace.update(cx, |workspace, cx| {
+        workspace
+            .org_scope
+            .projects_mode
+            .update(cx, |mode, _| mode.set_bots_ui(false));
+    });
+    answer(
+        &backend,
+        &nexus_client::project_memory::memory("web"),
+        memory_state(true),
+        cx,
+    );
+    assert!(drawn(cx, "project-memory-state"), "the settings show");
+    assert!(!drawn(cx, "project-memory-grants"));
+    assert!(!drawn(cx, "project-memory-grants-loading"));
+    assert!(!waits(&backend, &nexus_client::project_memory::grants("web")));
+    assert!(!waits(&backend, nexus_client::bots::BOTS));
 }
 
 /// #2779: in a narrow pane the switch row keeps room for its "On" and quiet line, and its buttons go under them.

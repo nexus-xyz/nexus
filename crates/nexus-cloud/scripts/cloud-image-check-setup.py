@@ -291,8 +291,9 @@ def rows(thread):
 def at_once(change, now, words):
     """The agent beside the script on both sides of the change. Its session, and one more."""
     process = session.host_process()
-    thread = call("wb_thread_create", {**session_of(now), "text": words})["id"]
-    check(wait_for("the agent's push", 90, lambda: arrived("agent-new") == "agent-new"), "the agent commits and pushes while the script runs")
+    with session.Waits("the start", lambda: session.steps("agent-new")):
+        thread = call("wb_thread_create", {**session_of(now), "text": words})["id"]
+        check(wait_for("the agent's push", 90, lambda: arrived("agent-new") == "agent-new"), "the agent commits and pushes while the script runs")
     check(change.at is None, "all of that was before the home folder changed")
     wait_for("the end of its turn", 60, lambda: ends(thread))
     if check(wait_for("the home folder to change", SECONDS, lambda: change.at is not None), "the home folder changed"):

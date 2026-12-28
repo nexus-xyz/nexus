@@ -8,7 +8,8 @@ import { placeOn } from './picture'
 import { type Paper, type Picture, usePicture } from './previews'
 
 // What stands on a card. The server's own picture of a page, or one of its first words, cells and shapes that is made
-// here in the app's theme (picture.ts). No page runs for it. What has neither gets a drawing of its kind.
+// here in the app's theme (picture.ts). A page that the server has no picture of draws its own (selfPicture.ts). What has
+// none of them gets a drawing of its kind.
 
 /** A session is its question, with the answer under it. Its text is not read for this: that counts as a view. */
 const Session = ({ title }: { title: string }) => (

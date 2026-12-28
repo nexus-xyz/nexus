@@ -55,8 +55,7 @@ pub const IDEAS: [Idea; 7] = [
     },
 ];
 
-/// What connecting each account unlocks (the kit's `CONNECTOR_UNLOCKS`); another reads its catalog line.
-pub fn unlocks_of(connector: &str, fallback: &str) -> String {
+fn unlocks_of(connector: &str, fallback: &str) -> String {
     let known = match connector {
         "asana" => "List and track your open tasks",
         "confluence" => "Find pages and answer from them",
@@ -141,11 +140,12 @@ pub const TEACH: [(&str, &str); 4] = [
 /// The most connectors Connect more lists.
 pub const CONNECT_MORE_MAX: usize = 6;
 
-/// A connector the person may connect as themselves: its id and its catalog line.
+/// A connector the person may connect as themselves.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Offer {
     pub connector: String,
-    pub line: String,
+    pub purpose: Option<String>,
+    pub description: String,
 }
 
 /// One row of Connect more.
@@ -180,7 +180,10 @@ pub fn connect_rows(offers: &[Offer], mine: &[String]) -> Vec<ConnectRow> {
         .map(|offer| ConnectRow {
             connector: offer.connector.clone(),
             name: connector_name(&offer.connector),
-            unlocks: unlocks_of(&offer.connector, &offer.line),
+            unlocks: offer
+                .purpose
+                .clone()
+                .unwrap_or_else(|| unlocks_of(&offer.connector, &offer.description)),
             connected: mine.contains(&offer.connector),
         })
         .collect();
@@ -248,15 +251,18 @@ mod tests {
         let offers = [
             Offer {
                 connector: "github".into(),
-                line: "Repos".into(),
+                purpose: None,
+                description: "Repos".into(),
             },
             Offer {
                 connector: "acme-crm".into(),
-                line: "Your accounts".into(),
+                purpose: None,
+                description: "Your accounts".into(),
             },
             Offer {
                 connector: "linear".into(),
-                line: "Issues".into(),
+                purpose: None,
+                description: "Issues".into(),
             },
         ];
         let rows = connect_rows(&offers, &["github".into()]);
@@ -271,6 +277,11 @@ mod tests {
             "Already connected: your pull requests, issues and reviews"
         );
         assert_eq!(rows[2].name, "GitHub");
+
+        let mut offers = offers;
+        offers[0].purpose = Some("Check pull request status".into());
+        let rows = connect_rows(&offers[..1], &[]);
+        assert_eq!(rows[0].line(), "Unlocks: Check pull request status");
     }
 
     #[test]

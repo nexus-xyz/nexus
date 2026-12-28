@@ -165,11 +165,21 @@ pub fn bots_override() -> Option<bool> {
     nexus_client::bots::switch(std::env::var(nexus_client::bots::SWITCH).ok().as_deref())
 }
 
-/// A project's shared memory: off in every build until the person opts in at launch with `NEXUS_UI_PROJECT_MEMORY`
-/// set to `on`, `1` or `true`. Off, the app syncs no project memory, calls no memory route and binds no session to a
-/// project cache.
+/// A project's shared memory: on in a released build, beta (`<x.y.z>-beta.<N>`) or stable (`<x.y.z>`), and off in any
+/// other build (`-dev`, a rehearsal) until the person opts in at launch. `NEXUS_UI_PROJECT_MEMORY` set to `on`, `1` or
+/// `true` turns it on, and `off`, `0` or `false` turns it off, in any build. Off, the app syncs no project memory, calls
+/// no memory route and binds no session to a project cache. On, memory still shows only where Gateway serves its routes:
+/// a 404 or 405 from them reads as "not on here", and the app hides it and keeps its cache.
 pub fn project_memory_enabled() -> bool {
-    nexus_client::bots::switch(std::env::var(UI_PROJECT_MEMORY).ok().as_deref()).unwrap_or(false)
+    project_memory_ui(
+        std::env::var(UI_PROJECT_MEMORY).ok().as_deref(),
+        crate::channel::VERSION,
+    )
+}
+
+/// [`project_memory_enabled`] for a `NEXUS_UI_PROJECT_MEMORY` value and a build version.
+fn project_memory_ui(value: Option<&str>, version: &str) -> bool {
+    nexus_client::bots::switch(value).unwrap_or_else(|| nexus_desktop_updates::Channel::of(version).is_some())
 }
 
 /// The bottom panel holds the terminals only when the person opts in at launch.
@@ -527,7 +537,19 @@ pub fn phone_app_url() -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{NAMES, bots_ui};
+    use super::{NAMES, bots_ui, project_memory_ui};
+
+    #[test]
+    fn project_memory_is_on_in_a_released_build_and_the_switch_wins() {
+        assert!(project_memory_ui(None, "0.16.0-beta.3"));
+        assert!(project_memory_ui(None, "0.16.0"));
+        assert!(!project_memory_ui(None, "0.16.0-dev"));
+        assert!(!project_memory_ui(Some("0"), "0.16.0"));
+        assert!(!project_memory_ui(Some("off"), "0.16.0-beta.3"));
+        assert!(project_memory_ui(Some("1"), "0.16.0-dev"));
+        assert!(project_memory_ui(Some("maybe"), "0.16.0"));
+        assert!(!project_memory_ui(Some("maybe"), "0.16.0-dev"));
+    }
 
     #[test]
     fn bots_ui_is_on_in_a_beta_build_and_the_switch_wins() {

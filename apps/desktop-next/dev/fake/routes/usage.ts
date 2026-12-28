@@ -59,12 +59,16 @@ export default {
     // A range that ended before today is the one the figures compare against: less was spent in it.
     const past = (query.get('to') ?? '9') < new Date().toISOString().slice(0, 10)
     const k = past ? 0.8 : 1
+    // A model's group is keyed by its catalog id, and each day says what each model cost.
+    const modelKey = (label: string) => `${label.startsWith('gpt') ? 'openai' : 'anthropic'}/${label}`
+    const byModel = (query.get('groupBy') ?? 'model') === 'model'
     const report = {
     ...refuseGroup(query.get('groupBy')),
     totals: { spentUsd: 401.8 * k, calls: Math.round(5210 * k), inputTokens: 8_200_000, outputTokens: 1_100_000, callsByStatus: { failed: 12, refused: 3 }, overspendPrevented: { calls: 3, amountUsd: 4.2 * k, amountUsdDecimal: (4.2 * k).toFixed(6) } },
-    groups: (GROUPS[query.get('groupBy') ?? 'model'] ?? []).map((label, i) => ({ key: label === 'No team' ? 'unassigned' : label, label, calls: 3000 - i * 900, spentUsd: (250 - i * 90) * (past && i === 0 ? 0.6 : 1), share: [0.62, 0.28, 0.1][i], inputTokens: 5_000_000 - i * 1_500_000, outputTokens: 700_000 - i * 200_000, callsByStatus: { failed: i === 0 ? 9 : 1 } })),
+    groups: (GROUPS[query.get('groupBy') ?? 'model'] ?? []).map((label, i) => ({ key: label === 'No team' ? 'unassigned' : byModel ? modelKey(label) : label, label, calls: 3000 - i * 900, spentUsd: (250 - i * 90) * (past && i === 0 ? 0.6 : 1), share: [0.62, 0.28, 0.1][i], inputTokens: 5_000_000 - i * 1_500_000, outputTokens: 700_000 - i * 200_000, callsByStatus: { failed: i === 0 ? 9 : 1 } })),
     // One day of each of the two months before, so that they are offered.
-    series: [...['2026-10-12', '2026-11-05'].map((date) => ({ date, spentUsd: 120 })), ...Array.from({ length: 14 }, (_, i) => ({ date: `2026-12-${String(i + 10).padStart(2, '0')}`, spentUsd: 10 + ((i * 7) % 30) }))].filter((d) => d.date >= (query.get('from') ?? '') && d.date <= (query.get('to') ?? '9')),
+    series: [...['2026-10-12', '2026-11-05'].map((date) => ({ date, spentUsd: 120 })), ...Array.from({ length: 14 }, (_, i) => ({ date: `2026-12-${String(i + 10).padStart(2, '0')}`, spentUsd: 10 + ((i * 7) % 30) }))].filter((d) => d.date >= (query.get('from') ?? '') && d.date <= (query.get('to') ?? '9'))
+      .map((d) => ({ ...d, ...(byModel && { groups: Object.fromEntries(GROUPS.model!.map((label, i) => [modelKey(label), d.spentUsd * [0.62, 0.28, 0.1][i]!])) }) })),
     // One team's people, keyed by who they are.
     ...(query.get('team') && { groups: people.map((p, i) => ({ key: p.userId, label: p.name, spentUsd: p.spentUsd, calls: 900 - i * 250, share: [0.53, 0.22, 0.25][i] ?? 0 })) }),
     }
@@ -82,7 +86,7 @@ export default {
   'GET /v1/spend/calls': ({ world, query }) => {
     if (isMember(world)) throw new Refused(403, 'role_required', "only the org's owner or admins can list the organization's spend calls (spend.read_all)")
     const is = (name: string, value: string) => !query.get(name) || query.get(name) === value
-    const all = Array.from({ length: 12 }, (_, i) => call(i)).filter((c) => is('status', c.status) && is('model', c.model) && is('person', c.userId) && is('product', c.product) && is('session', c.agentSessionId) && (!query.get('from') || c.at.slice(0, 10) >= query.get('from')!) && (!query.get('to') || c.at.slice(0, 10) <= query.get('to')!))
+    const all = Array.from({ length: 12 }, (_, i) => call(i)).filter((c) => is('status', c.status) && (!query.get('model') || query.get('model')!.endsWith(c.model)) && is('person', c.userId) && is('product', c.product) && is('session', c.agentSessionId) && (!query.get('from') || c.at.slice(0, 10) >= query.get('from')!) && (!query.get('to') || c.at.slice(0, 10) <= query.get('to')!))
     const next = query.get('cursor') ? undefined : 'next'
     return { calls: query.get('cursor') ? all.slice(6) : all.slice(0, 6), nextCursor: all.length > 6 ? next : undefined }
   },

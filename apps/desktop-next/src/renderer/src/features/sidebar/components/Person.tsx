@@ -1,8 +1,9 @@
+import { useQueryClient } from '@tanstack/react-query'
 import { KeyRound, Monitor, Moon, Palette, Plus, Sun } from 'lucide-react'
 import { EntryItems } from '@/features/menus'
 import { NeedsAccount } from '@/features/needs-account'
 import { useSignedIn, useStanding } from '@/models/account'
-import { OrgMark } from '@/features/org-menu'
+import { OrgMark, PublicPage, publicPage } from '@/features/org-menu'
 import { ONE_ORG, orgName, pickOrg, useOrgs, useStayPinned } from '@/models/orgs'
 import { setTheme, useSettings } from '@/models/settings'
 import { call } from '@/services/platform'
@@ -40,6 +41,7 @@ function SignInHere() {
 function Menued() {
   const account = useSignedIn()
   const theme = useSettings((s) => s.theme)
+  const client = useQueryClient()
   const { data: orgs = [], error, isPending, switching } = useOrgs()
   useStayPinned()
   const open = useAccountMenu((s) => s.open)
@@ -49,11 +51,13 @@ function Menued() {
   const name = account?.userName ?? account?.email ?? (account ? 'You' : 'This computer')
   const logo = useOwnPicture(org?.logo)
   const label = org && !org.personal ? `${name}, ${org.name}` : name
+  // Read on the way to the menu, so that it opens with its content.
+  const ready = () => org && !org.personal && void client.prefetchQuery(publicPage)
   return (
     <Menu open={open} onOpenChange={(open) => useAccountMenu.setState({ open })}>
       <Tooltip label={label} side="right" delay={300}>
         <MenuTrigger asChild>
-          <button type="button" aria-label={label} className="transition-state relative flex size-9 shrink-0 items-center justify-center rounded-control hover:bg-hover data-[state=open]:bg-selected">
+          <button type="button" aria-label={label} onPointerEnter={ready} onFocus={ready} className="transition-state relative flex size-9 shrink-0 items-center justify-center rounded-control hover:bg-hover data-[state=open]:bg-selected">
             <Avatar name={name} src={account?.avatar} size={26} className="bg-pressed!" />
             {org && !org.personal && (
               <span aria-hidden data-initials={logo ? undefined : org.name.slice(0, 1).toUpperCase()} className="absolute -right-0.5 -bottom-0.5 flex size-[13px] items-center justify-center overflow-hidden rounded-xs bg-foreground text-[8px] leading-none font-semibold text-background ring-2 ring-sidebar before:content-[attr(data-initials)]">
@@ -74,6 +78,7 @@ function Menued() {
                 {orgName(one)}
               </MenuCheckItem>
             ))}
+            <PublicPage />
             {switching ? (
               <MenuItem icon={Plus} onSelect={() => openWeb('/app/select-org')}>
                 Add an organization

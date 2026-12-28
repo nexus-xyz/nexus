@@ -1,8 +1,6 @@
-/**
- * A connector's name as a person reads it, for every app and the agents service. Gateway's catalogue names connectors
- * by id (`GET /v1/connectors` has no display name), so the names live here: Nexus UI's Integrations and the agent's
- * Connect card (A6·e) say them alike.
- */
+import type { ConnectorSummary } from "./api";
+
+// Preserve labels and purposes for connectors supported before the catalog supplied them.
 const NAMES: Record<string, string> = {
   asana: "Asana",
   bitbucket: "Bitbucket",
@@ -38,24 +36,6 @@ const NAMES: Record<string, string> = {
   zoom: "Zoom",
 };
 
-/** `github` is GitHub; an id the map lacks is capitalised by word. */
-export function connectorName(id: string): string {
-  return (
-    NAMES[id] ??
-    id
-      .split(/[-_]/)
-      .filter(Boolean)
-      .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
-      .join(" ")
-  );
-}
-
-/**
- * What Nexus can do with a connector, in plain words (A6·e): the Connect card's one line on web, phone and
- * desktop. Each line says what Nexus reads, then that a change asks first, as the board's "It reads your reservations;
- * booking asks first." It is never the operation's own description: that text is for the model. GPUI mirrors this map
- * in `nexus-desktop-core`'s `agent_cards.rs`, and a test in the kit keeps the two alike.
- */
 export const CONNECTOR_PURPOSES: Readonly<Record<string, string>> = {
   asana: "It reads your tasks and projects; each change asks first.",
   bitbucket: "It reads your repositories and pull requests; each change asks first.",
@@ -91,10 +71,29 @@ export const CONNECTOR_PURPOSES: Readonly<Record<string, string>> = {
   zoom: "It reads your meetings; each booking asks first.",
 };
 
-/**
- * The Connect card's line for `id`: its plain words, else Integrations' own line (A6·d), "Nexus can read it, and each
- * write asks you first." `assistant`: the Assistant's name, which the person may change.
- */
+type Presentation = Pick<ConnectorSummary, "name" | "displayName" | "purpose" | "category" | "icon">;
+
+// Chat events carry only an id. Keep presentation data separate from access and account state.
+const catalog = new Map<string, Presentation>();
+
+export function replaceConnectorCatalog(entries: Presentation[]) {
+  catalog.clear();
+  entries.forEach(rememberConnector);
+}
+
+export function rememberConnector({ name, displayName, purpose, category, icon }: Presentation) {
+  catalog.set(name, { name, displayName, purpose, category, icon });
+}
+
+export function connectorPresentation(id: string) {
+  return catalog.get(id);
+}
+
+export function connectorName(id: string): string {
+  return catalog.get(id)?.displayName?.trim() || (Object.hasOwn(NAMES, id) ? NAMES[id] : undefined) || id.split(/[-_]/).filter(Boolean)
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1)).join(" ");
+}
+
 export function connectorPurpose(id: string, assistant = "Nexus"): string {
-  return (Object.hasOwn(CONNECTOR_PURPOSES, id) ? CONNECTOR_PURPOSES[id] : undefined) ?? `${assistant} can read it, and each write asks you first.`;
+  return catalog.get(id)?.purpose?.trim() || (Object.hasOwn(CONNECTOR_PURPOSES, id) ? CONNECTOR_PURPOSES[id] : undefined) || `${assistant} can read it, and each write asks you first.`;
 }
