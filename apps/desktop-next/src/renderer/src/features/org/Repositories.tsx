@@ -3,12 +3,16 @@ import { Loaded, Row, Section, useWeb } from '@/features/settings'
 import { useAccess } from '@/models/access'
 import { call } from '@/services/platform'
 import { Badge, Button } from '@/ui'
+import { useState } from 'react'
+import { ReviewSettings } from './ReviewSettings'
 import { day } from './format'
 
 export function Repositories() {
   const data = useQuery({ queryKey: ['repositories'], queryFn: () => call('org.repositories') })
   const web = useWeb()
   const access = useAccess()
+  const [repoName, setRepoName] = useState('')
+  if (repoName && data.data?.repositories.some((item) => item.fullName === repoName)) return <ReviewSettings repo={repoName} back={() => setRepoName('')} />
   const admin = access.can('repositories.manage')
   return (
     <>
@@ -37,11 +41,7 @@ export function Repositories() {
               {repositories.map((repo) => (
                 <Row key={repo.fullName} label={repo.fullName} hint={[repo.branch, repo.account && `@${repo.account}`, repo.linkedAt && `linked ${day(repo.linkedAt)}`].filter(Boolean).join(' · ')}>
                   <Badge>{repo.private ? 'Private' : 'Public'}</Badge>
-                  {access.can('review.configure') && (
-                    <Button size="sm" onClick={() => web.open(`/repositories/review?repo=${encodeURIComponent(repo.fullName)}`)}>
-                      Set up Review
-                    </Button>
-                  )}
+                  <Button size="sm" onClick={() => setRepoName(repo.fullName)}>Review settings</Button>
                 </Row>
               ))}
               {repositories.length === 0 && <Row label="No repositories linked" hint={admin ? undefined : 'An owner or admin connects them.'} />}

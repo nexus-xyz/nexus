@@ -193,6 +193,7 @@ export function browserPlatform(): Platform {
     },
     'app.info': async () => ({ version: __APP_VERSION__, packaged: !import.meta.env.DEV, system: `web ${(await import('@shared/device')).browserOf(agent)}`, localSaving: true }),
     // The fake has one folder to add, as in a picker.
+    'app.pickProjectFolder': () => (FAKE ? window.prompt('Folder', '~/code/docs') : null),
     'app.pickFolder': () => (FAKE ? window.prompt('Folder', '~/code/website') : null),
     'app.pickSave': ({ name }) => (FAKE ? `/home/ana/Downloads/${name}` : null),
     'app.scanSetup': async ({ project }) => (FAKE ? (await import('./setupSample')).sample(project) : []),

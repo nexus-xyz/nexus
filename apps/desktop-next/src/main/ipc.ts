@@ -1,3 +1,4 @@
+import { matchesFolder } from './matchesFolder'
 import { mkdir } from 'node:fs/promises'
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme, shell, type IpcMainInvokeEvent } from 'electron'
 import { isAbsolute, join } from 'node:path'
@@ -71,6 +72,14 @@ const handlers: Handlers = {
   'app.pdf.imports': async ({ key }) => (await pdfs()).imports(key),
   'app.pdf.keepImports': async ({ key, ...rest }) => (await pdfs()).keepImports(key, rest),
   'app.info': async () => ({ version: app.getVersion(), packaged: app.isPackaged, system: `${process.platform} ${process.getSystemVersion()}`, ...(await policy()) }),
+  'app.pickProjectFolder': async ({ repositories }, { sender }) => {
+    const win = BrowserWindow.fromWebContents(sender)
+    const options = { properties: ['openDirectory'] } satisfies Electron.OpenDialogOptions
+    const { canceled, filePaths } = await holdPanel(() => (win ? dialog.showOpenDialog(win, options) : dialog.showOpenDialog(options)))
+    const folder = filePaths[0]
+    if (canceled || !folder) return null
+    return (await matchesFolder(folder, repositories)) ? folder : ''
+  },
   'app.pickFolder': async (_params, { sender }) => {
     const win = BrowserWindow.fromWebContents(sender)
     const options = { properties: ['openDirectory', 'createDirectory'] } satisfies Electron.OpenDialogOptions

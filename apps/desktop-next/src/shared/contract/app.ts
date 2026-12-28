@@ -45,6 +45,8 @@ export type EarlierLook = Partial<{ theme: 'light' | 'dark'; zoom: number; reduc
 
 export interface AppApi extends DesktopApi, ContactsApi, MicrophoneApi, WebApi {
   'app.info': { params: void; result: AppInfo }
+  /** Null: the person picked nothing. Empty: the folder is not one of these repositories. */
+  'app.pickProjectFolder': { params: { repositories: string[] }; result: string | null }
   /** Null: the person picked nothing. */
   'app.pickFolder': { params: void; result: string | null }
   /** Where the background service writes a Markdown file. The system asks before one is replaced. Null: the person closed the dialog. */

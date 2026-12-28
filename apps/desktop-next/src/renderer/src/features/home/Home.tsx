@@ -43,6 +43,8 @@ import { NO_BRANCH, NO_FILES, SEE_FILES } from './words'
 import { startWords, useRefused } from '@/models/sessions/starting'
 
 const CloudChoiceChips = part(() => import('@/features/no-project').then((m) => m.CloudChoiceChips))
+const MissingCopy = part(() => import('./MissingCopy').then((m) => m.MissingCopy))
+const WorktreeOffer = part(() => import('./ChooseCopy').then((m) => m.WorktreeOffer))
 const ChooseCopy = part(() => import('./ChooseCopy').then((m) => m.ChooseCopy))
 const CloudNeeds = part(() => import('./CloudNeeds').then((m) => m.CloudNeeds))
 const ConnectToStart = part(() => import('./ConnectToStart').then((m) => m.ConnectToStart))
@@ -79,9 +81,9 @@ export function Home({ project: asked }: { project?: string }) {
   // A project that is gone, or that another organization has, does not count.
   // With none picked before: where they worked last, looked up once, so that no session at work changes it meanwhile.
   const [recent, setRecent] = useState<string>()
-  if (recent === undefined && !loading) setRecent(lastWorkedIn(useLists.getState().sessions.values()) ?? '')
   // Before the lists are in: the one that it will be, by what was there in the last run. A send waits for the list (`unsure`).
   const saved = useSaved()
+  if (recent === undefined && !loading) setRecent(lastWorkedIn(useLists.getState().sessions.values(), savedProject(saved, asked, last)?.id) ?? '')
   const before = loading ? savedProject(saved, asked, last) : undefined
   /** That one is still to come, so no other stands in its place meanwhile. */
   const comes = loading && (!!before || !!asked || (last !== NONE && last !== ''))
@@ -113,12 +115,14 @@ export function Home({ project: asked }: { project?: string }) {
   const folders = candidates.get(key) ?? []
   const copy = useCopy((s) => s[key])
   const place = usePlaceChoice((s) => s[key])
-  const split = folders.length > 0
-  const target = localStart(folders, copy, place ?? picked?.server, away || notYet, aliases.get(folders[0]?.id ?? '') === key)
+  const canDownload = local && group?.server === 'cloud' && !!core('local').hello()?.features?.includes('cloudClones')
+  const split = folders.length > 0 || canDownload
+  const target = localStart(folders, copy, place ?? picked?.server, !!folders.length && (away || notYet), aliases.get(folders[0]?.id ?? '') === key)
   const askCopy = split && target.ask
+  const missing = askCopy && !folders.length
   const project = repo ? like : (split ? target.folder ?? group : picked) ?? (inCloud ? undefined : all.find(({ id }) => id === workspace))
   const intent = choicesFor(useChosen(), picked?.id)
-  const chosen: Intent = split ? { ...intent, where: { kind: target.local ? 'local' : 'cloud' } } : picked?.server === 'local' && place && !away && !notYet && signedIn ? { ...intent, where: intent.where ?? { kind: place } } : intent
+  const chosen: Intent = split && (folders.length || place) ? { ...intent, where: { kind: target.local ? 'local' : 'cloud' } } : picked?.server === 'local' && place && !away && !notYet && signedIn ? { ...intent, where: intent.where ?? { kind: place } } : intent
   const setChosen = (next: Intent) => useChosen.setState({ ...next, of: picked?.id }, true)
   // With no project at all the page opens as if "No project" was picked: its folder is there, so the agent's choices are too.
   const ready = useLocalReady()
@@ -145,7 +149,7 @@ export function Home({ project: asked }: { project?: string }) {
   const awaited = none && !inCloud ? before : undefined
   // Nothing says yet which project it is, and "No project" would be wrong.
   const unnamed = none && loading && !awaited && !inCloud && (asked ?? last) !== NONE
-  const start = useStart(cut ? undefined : (askCopy ? folders[0] : project ?? awaited), chosen, !!project)
+  const start = useStart(cut ? undefined : (askCopy && !missing ? folders[0] : project ?? awaited), missing ? {} : chosen, !!project)
   const wrong = listed && listed === picked && listed.id !== asked && listed.id !== byHand && isBare(start.error) ? listed.id : undefined
   useLayoutEffect(() => void (wrong && skip(wrong)))
   const byPlan = !askCopy && !inCloud && (!!repo || project?.server === 'cloud')
@@ -340,10 +344,14 @@ export function Home({ project: asked }: { project?: string }) {
               <SectionChip section={section} onPick={(section) => usePicked.setState({ section })} />
             </>
           }>
-            {inCloud ? !cut && <Suspense><CloudChoiceChips {...cloud.choices} /></Suspense> : !cut && (project ?? awaited) && !(start.error && !start.data) && <><AgentChip start={start.data} onChoose={choose} project={(askCopy ? folders[0] : project ?? awaited)!} pay={pay} named={chosen.account?.id} own={own} />{paying && !own && <Gauge {...paying} />}</>}{unnamed && !cut && <LooksUp />}
+            {inCloud ? !cut && <Suspense><CloudChoiceChips {...cloud.choices} /></Suspense> : !cut && (project ?? awaited) && !(start.error && !start.data) && <><AgentChip start={start.data} onChoose={choose} project={(askCopy && !missing ? folders[0] : project ?? awaited)!} pay={pay} named={chosen.account?.id} own={own} />{paying && !own && <Gauge {...paying} />}</>}{unnamed && !cut && <LooksUp />}
           </Composer>
           </OpensDown>
-          {askCopy && <Suspense><ChooseCopy name={group!.name} project={key} folders={folders} /></Suspense>}
+          {missing && <Suspense><MissingCopy key={key} project={key} cloud={() => choosePlace({ where: { kind: 'cloud' } })} /></Suspense>}
+          {project?.server === 'local' && !askCopy && !none && start.data?.start.where.value.kind === 'local' && !start.data.start.worktree.value && start.data.choices.worktree.includes(true) && (
+            <Suspense><WorktreeOffer folder={project.id} choose={() => choose({ worktree: true })} /></Suspense>
+          )}
+          {askCopy && !missing && <Suspense><ChooseCopy name={group!.name} project={key} folders={folders} /></Suspense>}
           {(reached || cut || (none && wantsCloud)) && <CloudNotYet look="line" />}
           {reached && without && <NeedsAccount what="cloud" look="line" className="mt-2" onClose={() => (setReached(false), focusComposer())} onSignedIn={() => none && usePicked.setState({ cloud: true })} />}
           {project && picked && !askCopy && !inCloud && start.data?.start.where.value.kind === 'local' && (
