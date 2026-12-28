@@ -144,6 +144,13 @@ pub trait LocalAgentT: Sync {
     /// The transcript of its conversation `id`, run in `cwd`, under its profile folder `home`. `None` until it has
     /// written one, or when it keeps no transcript.
     fn transcript(&self, home: &Path, cwd: &Path, id: &str) -> Option<PathBuf>;
+
+    /// The longest a Nexus tool call may wait before it answers, when the agent drops a tool call that runs longer.
+    /// A waiting tool (`terminal_run`, `terminal_read`, `wait_sessions`) then answers by this time with what it has,
+    /// and the agent calls again. `None`: the tools' own limits apply.
+    fn tool_wait_limit(&self) -> Option<Duration> {
+        None
+    }
 }
 
 /// `agent`'s [`LocalAgentT`].
