@@ -79,6 +79,8 @@ export interface Fake {
   world(base: string): Promise<World>
   /** Every path of Gateway that was asked for since the last look, also the core protocol's. */
   asked(): string[]
+  /** What the engines of a world hold open now. */
+  held(base: string): Promise<{ subscriptions: number; clients: number }>
   close(): Promise<void>
 }
 
@@ -231,6 +233,10 @@ export async function startFake({ port = 0, pace, page }: Options = {}): Promise
     origin,
     at: (world, name = Math.random().toString(36).slice(2, 8)) => `${origin}/w/${world}@${name}`,
     agent: async (base) => (await instance(decodeURIComponent(base.split('/w/')[1]!))).core.local.agent,
+    async held(base) {
+      const { hubs } = await instance(decodeURIComponent(base.split('/w/')[1]!))
+      return { subscriptions: hubs.local.held.subscriptions + hubs.cloud.held.subscriptions, clients: hubs.local.held.clients + hubs.cloud.held.clients }
+    },
     switchOn: async (base) => void ((await instance(decodeURIComponent(base.split('/w/')[1]!))).world.coreOff = false),
     world: async (base) => (await instance(decodeURIComponent(base.split('/w/')[1]!))).world,
     asked: () => heard.splice(0),
