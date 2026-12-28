@@ -164,6 +164,22 @@ pub enum Prepared {
     Announced { url: String },
 }
 
+/// This computer's system, for the oldest one that an app after this one opens on (`manifest::Next`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct System {
+    /// `macOS`, `Windows`, or `glibc` on Linux.
+    pub name: &'static str,
+    /// `None` when it could not be read: then nothing fits.
+    pub version: Option<String>,
+}
+
+impl System {
+    /// An entry that names no oldest system fits nowhere.
+    fn fits(&self, minimum: Option<&str>) -> bool {
+        matches!((&self.version, minimum), (Some(version), Some(minimum)) if crate::manifest::opens_on(minimum, version))
+    }
+}
+
 /// Progress for the host's snapshot: the version, bytes received, the total when known, and whether it is verifying.
 pub type Progress = Box<dyn Fn(&str, u64, Option<u64>, bool) + Send + Sync>;
 
@@ -188,6 +204,9 @@ pub struct Feed {
     /// Where a completed download is kept across launches.
     pub cache: Option<Cache>,
     pub progress: Progress,
+    pub system: System,
+    /// Set by a check that found an app after this one that this computer is too old for: what it needs, `macOS 13.0`.
+    pub needs: std::sync::Arc<std::sync::Mutex<Option<String>>>,
 }
 
 impl Feed {
@@ -224,12 +243,58 @@ impl Feed {
 pub struct Candidate {
     pub full: Platform,
     pub thin: Option<Thin>,
+    /// From the feed's `next`: an app after this one.
+    pub next: bool,
 }
 
 impl Feed {
+    /// The app that comes after this one, for an install that has the feed's own version. It must be newer than the
+    /// install and open on this system. On one that is too old the install stays as it is.
+    fn next(&self, manifest: &crate::manifest::Manifest) -> Option<Release<Candidate>> {
+        let next = manifest.next.get(&self.target)?;
+        let version = next.version.trim_start_matches('v');
+        if Version::parse(version).ok()? <= Version::parse(&self.installed).ok()? {
+            return None;
+        }
+        let minimum = next.minimum_system.as_deref();
+        if !self.system.fits(minimum) {
+            eprintln!(
+                "nexus-updates: {version} needs {minimum:?}, and this is {:?}",
+                self.system
+            );
+            if let (Some(_), Some(minimum)) = (&self.system.version, minimum) {
+                *self.needs.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                    Some(format!("{} {minimum}", self.system.name));
+            }
+            return None;
+        }
+        Some(Release {
+            version: version.to_string(),
+            artifact: Candidate {
+                full: Platform {
+                    url: next.url.clone(),
+                    signature: next.signature.clone(),
+                },
+                thin: None,
+                next: true,
+            },
+        })
+    }
+
+    /// Whether the signed words fit the entry the file came from. A file from `next` must be signed as one, for this
+    /// name and this platform, so no other signed file can stand there. A file signed so is taken from nowhere else.
+    fn signed_as(&self, next: bool, bytes: &[u8], version: &str, url: &str, signature: &str) -> Result<(), Failure> {
+        let file = url.rsplit('/').next().unwrap_or_default();
+        if next {
+            crate::verify::verify_next(bytes, signature, &self.pubkey, version, file, &self.target)
+        } else {
+            crate::verify::verify_not_next(signature)
+        }
+    }
+
     /// The verified bytes of one update file: from the cache when it holds this file, else downloaded and checked
     /// against `signature` and `version`, then cached.
-    async fn verified(&self, version: &str, url: &str, signature: &str) -> Result<Vec<u8>, Failure> {
+    async fn verified(&self, next: bool, version: &str, url: &str, signature: &str) -> Result<Vec<u8>, Failure> {
         let artifact = Artifact {
             version: version.to_string(),
             target: self.target.clone(),
@@ -242,6 +307,7 @@ impl Feed {
             .and_then(|cache| cache.load(&artifact, &self.pubkey))
         {
             (self.progress)(version, bytes.len() as u64, Some(bytes.len() as u64), true);
+            self.signed_as(next, &bytes, version, url, signature)?;
             return Ok(bytes);
         }
         (self.progress)(version, 0, None, false);
@@ -251,6 +317,7 @@ impl Feed {
         .await?;
         (self.progress)(version, bytes.len() as u64, Some(bytes.len() as u64), true);
         crate::verify::verify(&bytes, signature, &self.pubkey, version)?;
+        self.signed_as(next, &bytes, version, url, signature)?;
         if let Some(cache) = &self.cache
             && let Err(error) = cache.save(&artifact, &bytes)
         {
@@ -271,6 +338,9 @@ impl crate::Feed for Feed {
             (Ok(remote), Ok(installed)) if remote > installed
         );
         if !newer {
+            if let Some(next) = self.next(&manifest) {
+                return Ok(Some(next));
+            }
             // Once the installed version catches up, the staged artifact is no longer needed.
             if let Some(cache) = &self.cache {
                 let _ = cache.clear();
@@ -284,12 +354,16 @@ impl crate::Feed for Feed {
         let thin = manifest.thin(&self.target, self.cef.as_deref()).cloned();
         Ok(Some(Release {
             version: manifest.version.clone(),
-            artifact: Candidate { full, thin },
+            artifact: Candidate {
+                full,
+                thin,
+                next: false,
+            },
         }))
     }
 
     async fn prepare(&self, release: Release<Candidate>) -> Result<Prepared, Failure> {
-        let Candidate { full, thin } = release.artifact;
+        let Candidate { full, thin, next } = release.artifact;
         if !self.in_folder(&full.url) {
             return Err(Failure::new(
                 "invalid_download_origin",
@@ -303,7 +377,7 @@ impl crate::Feed for Feed {
         // The thin package, when there is one for this CEF. Whatever goes wrong with it, the full package follows.
         if let Some(thin) = thin {
             let bytes = if self.in_folder(&thin.url) {
-                self.verified(&release.version, &thin.url, &thin.signature).await
+                self.verified(false, &release.version, &thin.url, &thin.signature).await
             } else {
                 Err(Failure::new(
                     "invalid_download_origin",
@@ -325,7 +399,9 @@ impl crate::Feed for Feed {
                 ),
             }
         }
-        let bytes = self.verified(&release.version, &full.url, &full.signature).await?;
+        let bytes = self
+            .verified(next, &release.version, &full.url, &full.signature)
+            .await?;
         Ok(Prepared::Verified {
             bytes,
             url: full.url,

@@ -16,7 +16,7 @@ use super::code_view::{CodeView, CodeViewEvent};
 use super::{View, Workspace, glyph};
 use crate::code::Block;
 pub(super) use crate::models::permission_rules::{
-    RunsOn, SuggestionView, ask_title, directory, needs_label, place_line, session_suggestion, tool_request,
+    RunsOn, SuggestionView, ask_title, input_summary, needs_label, place_line, session_suggestion, tool_request,
 };
 use crate::palette::Palette;
 pub(super) use crate::ui::permission_cards::*;
@@ -262,17 +262,21 @@ impl Workspace {
             let Block::Approval {
                 request_id,
                 tool,
-                summary,
                 input,
                 description,
                 suggestions,
+                review,
                 ..
             } = block
             else {
                 unreachable!()
             };
             let busy = queue.is_busy(request_id);
-            let rules = if simple { Vec::new() } else { describe_all(suggestions) };
+            let rules = if simple || !review.allows(true) {
+                Vec::new()
+            } else {
+                describe_all(suggestions)
+            };
             let open = (queue.open.as_ref() == Some(request_id)).then(|| OpenRequest {
                 mark: match agent {
                     Some(agent) => super::model_menu::maker_mark(super::new_code::agent_maker(agent), 14., palette),
@@ -287,19 +291,26 @@ impl Workspace {
                 place: place_line(&self.approval_place(&view.id)),
             });
             let ruling = open.is_some() && !simple && view.dock.menu == Some(Menu::Always);
+            let summary = input_summary(agent, tool, input);
+            let cwd = match nexus_workbench::tool_rows::request_folder(input) {
+                nexus_workbench::tool_rows::RequestFolder::Reported(folder) => Some(folder.to_owned()),
+                nexus_workbench::tool_rows::RequestFolder::Absent => Some(self.agents_folder_label(cx)),
+                nexus_workbench::tool_rows::RequestFolder::Uncertain => None,
+            };
+            let can_allow = review.allows(open.is_some());
             let request = Request {
                 id: request_id,
+                agent,
                 tool,
-                summary,
+                summary: &summary,
                 description: description.as_deref(),
                 input,
-                cwd: directory(input)
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| self.agents_folder_label(cx)),
+                review: *review,
+                cwd,
                 busy,
                 choices: Choices {
-                    allow: true,
-                    session: !simple && session_suggestion(suggestions).is_some(),
+                    allow: can_allow,
+                    session: can_allow && !simple && session_suggestion(suggestions).is_some(),
                     deny: true,
                 },
                 open,
@@ -348,23 +359,27 @@ fn render_rules(
         list = list.child(remember_rule(
             title,
             rule.scope,
-            answer_button(
-                SharedString::from(format!("permission-rule-{request_id}-{}", rule.index)),
-                "Allow and remember",
-                false,
-                !busy,
-                palette,
-            )
-            .rounded_full()
-            .debug_selector({
-                let selector = format!("permission-rule-{request_id}-{}", rule.index);
-                move || selector
-            })
-            .when(!busy, |button| {
-                button.on_click(cx.listener(move |this, _, _, cx| {
-                    this.answer_tool_request(id.clone(), Decision::AllowSession, Some(rule.index), cx)
-                }))
-            }),
+            crate::ui::aimed::aimed(
+                &format!("rule-{}", rule.index),
+                request_id,
+                answer_button(
+                    SharedString::from(format!("permission-rule-{request_id}-{}", rule.index)),
+                    "Allow and remember",
+                    false,
+                    !busy,
+                    palette,
+                )
+                .rounded_full()
+                .debug_selector({
+                    let selector = format!("permission-rule-{request_id}-{}", rule.index);
+                    move || selector
+                })
+                .when(!busy, |button| {
+                    button.on_click(cx.listener(move |this, _, _, cx| {
+                        this.answer_tool_request(id.clone(), Decision::AllowSession, Some(rule.index), cx)
+                    }))
+                }),
+            ),
             palette,
         ));
     }

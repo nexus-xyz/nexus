@@ -28,6 +28,8 @@ interface Repo {
   branch: string;
   branches: string[];
   commits: { view: JsonObject; changed: Change[] }[];
+  /** In a worktree of the session's own: the branch it was made from, and how many of the commits that one has. */
+  own?: { base: string; has: number };
 }
 
 /** Which changes an app asks for: the `against` and `repo` of its call. */
@@ -260,6 +262,20 @@ export class FakeWorkspace {
     return hash(bytes);
   }
 
+  /** Deletes a file when it still has the hash the app read. */
+  delete(path: string, base: Json | undefined): void {
+    const cut = path.lastIndexOf("/");
+    const folder = this.resolve(path.slice(0, Math.max(cut, 0)));
+    const notAFile = () => new Refusal("invalid_request", `${path} is not a file.`, "path");
+    if (this.links.has(join(folder, path.slice(cut + 1)))) throw notAFile();
+    const name = this.resolve(path);
+    if (inGit(name)) throw new Refusal("path_protected", `${path} is inside .git.`, "path");
+    const file = this.files.get(name);
+    if (!file?.now) throw this.isFolder(name) ? notAFile() : missing(path);
+    if (hash(file.now) !== base) throw new Refusal("file_changed", `${path} changed since.`, "baseSha256");
+    this.files.set(name, { ...file, now: undefined });
+  }
+
   /** What an agent's tool does: it writes or deletes a file with no check. */
   agentWrites(path: string, text?: string): void {
     const file = this.files.get(path) ?? { ignored: false };
@@ -330,30 +346,76 @@ export class FakeWorkspace {
       repositories.sort((a, b) => Number(a.clean) - Number(b.clean));
       return { ...none, repositories: repositories.map(({ view }) => view) };
     }
-    const [, { branch, branches, commits }] = found;
+    const [, { branch, branches, commits, own }] = found;
     return {
       repository: true,
       branch,
-      branches,
+      branches: own ? [] : branches,
       ...(branch !== "main" && { baseBranch: "main" }),
+      ...(own && { base: { name: own.base, ahead: commits.length - own.has, behind: 0 } }),
       uncommitted: total(this.changes({ against: HEAD, repo }, false)),
       commits: commits.map(({ view }) => view),
       pullRequests: [],
+      // The fake's git has no remote.
+      ...(!guest && { remotes: [] }),
     };
+  }
+
+  get ownBranch(): Repo["own"] {
+    return this.repos.get("")?.own;
+  }
+
+  /** The session's folder is a worktree from now on, on a branch of its own. */
+  moveToOwnBranch(branch: string): void {
+    const repo = this.repos.get("");
+    if (!repo) {
+      throw new Refusal("invalid_request", "Only a project at the top of a git repository can move a session into a worktree.");
+    }
+    repo.own = { base: repo.branch, has: repo.commits.length };
+    switchTo(repo, branch);
+  }
+
+  /**
+   * `finishSession` `merge` for a session with a branch of its own. The branch it was made from never changes in the
+   * fake, so nothing conflicts.
+   */
+  mergeBack(): JsonObject {
+    const repo = this.repos.get("");
+    if (!repo?.own) {
+      throw new Refusal("invalid_request", "This session has no branch of its own to merge: it works in its project's folder.");
+    }
+    const left = this.compared({ against: HEAD }, false).length;
+    if (left > 0) throw new Refusal("invalid_request", `The session left work it did not commit in ${left} files.`);
+    const { branch, commits, own } = repo;
+    if (own.has === commits.length) return { kind: "upToDate", branch, into: own.base };
+    own.has = commits.length;
+    return { kind: "merged", branch, into: own.base, commit: commits[0]?.view.id ?? null };
   }
 
   runGit(action: JsonObject, name: string | undefined, at: string): void {
     const failed = (output: string) => new Refusal("git_failed", "Git refused the action.", undefined, { output });
     const found = this.repo(name, false);
+    if (action.kind === "init") {
+      if (found) throw failed("The folder is in a git repository already.");
+      // As `git init` makes one.
+      this.repos.set("", { branch: "main", branches: [], commits: [] });
+      return;
+    }
     if (!found) throw failed("fatal: not a git repository (or any of the parent directories): .git");
     const [folder, repo] = found;
     const branch = String(action.name);
     switch (action.kind) {
       case "commit": {
-        const changed = this.compared({ against: HEAD, repo: name }, false);
-        if (changed.length === 0) throw failed("nothing to commit, working tree clean");
+        const all = this.compared({ against: HEAD, repo: name }, false);
+        if (all.length === 0) throw failed("nothing to commit, working tree clean");
+        const files = action.files as string[] | undefined;
+        const same = files?.find((path) => !all.some(({ file }) => file.path === path));
+        if (same !== undefined) throw failed(`No change to commit in ${same}.`);
+        if (files?.length === 0) throw failed("Pick at least one file to commit.");
+        const changed = all.filter(({ file }) => files?.includes(String(file.path)) ?? true);
         for (const [path, file] of [...this.files]) {
-          if (within(path, folder) === undefined) continue;
+          const inside = within(path, folder);
+          if (inside === undefined || !(files?.includes(inside) ?? true)) continue;
           if (!file.now) this.files.delete(path);
           else if (!file.ignored) this.files.set(path, { ...file, was: file.now });
         }

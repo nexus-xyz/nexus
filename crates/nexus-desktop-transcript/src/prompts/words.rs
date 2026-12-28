@@ -1,7 +1,9 @@
 //! The approval card's words: its answers, the line saying where the session runs, which blocks are tool requests, a
 //! request's exact payload and folder, and the tray's title.
 
-use serde_json::Value;
+pub use crate::permission_input::{directory, input_summary, payload};
+
+use nexus_session_types::event::ApprovalReview;
 
 use crate::agent_questions::{PLAN_TOOL, QUESTION_TOOL};
 use crate::code_blocks::Block;
@@ -39,45 +41,36 @@ pub fn ask_title(agent: &str, tool: &str) -> String {
     format!("{agent} wants to {}", ask_verb(tool))
 }
 
-pub fn tool_request(block: &Block) -> Option<&str> {
+/// The pending requests that use a dedicated question or plan card.
+pub fn special_tool(block: &Block) -> Option<&str> {
     match block {
         Block::Approval {
-            request_id,
             tool,
+            review: ApprovalReview::Standard,
             answer: None,
             ..
-        } if tool != QUESTION_TOOL && tool != PLAN_TOOL => Some(request_id),
+        } if matches!(tool.as_str(), QUESTION_TOOL | PLAN_TOOL) => Some(tool),
         _ => None,
     }
 }
 
-/// Exact command text, including compound and multiline commands. Generic tools retain their full input.
-pub fn payload(input: &Value) -> String {
-    for key in ["command", "cmd"] {
-        if let Some(command) = input.get(key).and_then(Value::as_str) {
-            return command.to_string();
-        }
+pub fn tool_request(block: &Block) -> Option<&str> {
+    match block {
+        Block::Approval {
+            request_id,
+            answer: None,
+            ..
+        } if special_tool(block).is_none() => Some(request_id),
+        _ => None,
     }
-    // Codex's `exec_command` is its command alone.
-    if let Some(command) = input.as_str() {
-        return command.to_string();
-    }
-    serde_json::to_string_pretty(input).unwrap_or_else(|_| input.to_string())
-}
-
-pub fn directory(input: &Value) -> Option<&str> {
-    ["cwd", "workdir", "working_directory"]
-        .into_iter()
-        .find_map(|key| input.get(key).and_then(Value::as_str))
 }
 
 /// The tray's title: "1 command needs permission", "3 requests need permission".
 pub fn needs_label(pending: &[&Block]) -> String {
     let count = pending.len();
-    let commands = pending.iter().all(|block| {
-        matches!(block,
-        Block::Approval { input, .. } if input.get("command").is_some() || input.get("cmd").is_some())
-    });
+    let commands = pending
+        .iter()
+        .all(|block| matches!(block, Block::Approval { tool, .. } if matches!(tool.as_str(), "Bash" | "exec_command")));
     match (commands, count) {
         (true, 1) => "1 command needs permission".into(),
         (true, _) => format!("{count} commands need permission"),
@@ -107,10 +100,10 @@ mod tests {
     #[test]
     fn compound_commands_keep_their_full_payload_and_directory() {
         let input = json!({"command":"echo first && echo second\nprintf third","workdir":"/work/other"});
-        assert_eq!(payload(&input), "echo first && echo second\nprintf third");
+        assert_eq!(payload(None, "Bash", &input), "echo first && echo second\nprintf third");
         assert_eq!(directory(&input), Some("/work/other"));
         assert_eq!(
-            payload(&json!({"new_string":"entire text"})),
+            payload(None, "Edit", &json!({"new_string":"entire text"})),
             "{\n  \"new_string\": \"entire text\"\n}"
         );
     }

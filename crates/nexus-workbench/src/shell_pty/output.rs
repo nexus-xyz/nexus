@@ -29,6 +29,25 @@ impl Output {
         }
     }
 
+    /// The newest `max` bytes, from the start of a line when older ones are gone.
+    pub(crate) fn last(&self, max: usize) -> Vec<u8> {
+        let skip = self.bytes.len().saturating_sub(max);
+        let mut bytes: Vec<u8> = self.bytes.range(skip..).copied().collect();
+        let cut = self.start + skip as u64 > 0;
+        if cut && let Some(end) = bytes.iter().position(|byte| *byte == b'\n') {
+            bytes.drain(..=end);
+        }
+        bytes
+    }
+
+    /// Goes on after cursor `end`, with `text` as the last bytes before it.
+    pub(crate) fn after(cap: usize, end: u64, text: &[u8]) -> Output {
+        let mut output = Output::new(cap);
+        output.push(text);
+        output.start = end.saturating_sub(output.bytes.len() as u64);
+        output
+    }
+
     /// Keeps `data`, dropping the oldest bytes past the cap.
     pub(crate) fn push(&mut self, data: &[u8]) {
         if data.len() >= self.cap {
@@ -92,6 +111,18 @@ mod tests {
         assert!(!output.read(5, 100).truncated);
         assert_eq!(output.read(11, 100).bytes, b"");
         assert_eq!(output.read(99, 100).next, 11);
+    }
+
+    #[test]
+    fn the_last_bytes_start_at_a_line_and_the_next_output_goes_on_after_them() {
+        let mut output = Output::new(100);
+        output.push(b"one\ntwo\nthree");
+        assert_eq!(output.last(100), b"one\ntwo\nthree");
+        assert_eq!(output.last(8), b"three");
+        let mut next = Output::after(100, output.end(), b"three");
+        assert_eq!((next.start, next.end()), (8, 13));
+        next.push(b"!");
+        assert_eq!(next.read(13, 100).bytes, b"!");
     }
 
     #[test]

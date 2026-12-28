@@ -19,13 +19,14 @@ use gpui_kit::component::input::{InputState, Textarea, TextareaState};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use nexus_desktop_core::mcp_list::{Change, save, saved_names, shows_saved_fields};
 use nexus_desktop_core::settings::Settings;
 use nexus_workbench::mcp_servers::CustomName;
 
 use super::desktop_app::{off_thread, read_only_note};
 use super::{DeviceCtx, Load, palette, ui};
 use crate::palette::Palette;
-use nexus_desktop_services::mcp::{McpServer, SettingsEligibility, VAULT_ACCOUNT, Values, settings_eligibility};
+use nexus_desktop_services::mcp::{McpServer, SettingsEligibility, Values, settings_eligibility};
 
 /// Whether the settings nav opens this page here (true) or in the browser.
 pub const NATIVE: bool = true;
@@ -118,33 +119,6 @@ impl Row {
                 .join(" "),
         }
     }
-}
-
-fn valid_settings_identity(server: &McpServer) -> bool {
-    matches!(
-        settings_eligibility(server),
-        SettingsEligibility::Active | SettingsEligibility::Off
-    )
-}
-
-/// The editor can show saved fields for disabled servers without enabling them for sessions.
-fn shows_saved_fields(server: &McpServer) -> bool {
-    !server.secrets.is_empty() && valid_settings_identity(server)
-}
-
-fn saved_names(values: &Values, server: &McpServer) -> BTreeSet<String> {
-    if !shows_saved_fields(server) {
-        return BTreeSet::new();
-    }
-    let Some(saved) = values.get(&server.name) else {
-        return BTreeSet::new();
-    };
-    server
-        .secrets
-        .iter()
-        .filter(|name| saved.get(*name).is_some_and(|value| !value.is_empty()))
-        .cloned()
-        .collect()
 }
 
 fn settings_rows(settings: Settings, vault: &nexus_desktop_core::secrets::Vault) -> Vec<Row> {
@@ -261,59 +235,6 @@ fn with_server(servers: &[McpServer], index: Option<usize>, server: McpServer) -
     servers
 }
 
-/// Keep exact legacy rows during unrelated changes. Each persisted row can match only once.
-fn apply(settings: &mut Settings, servers: Vec<McpServer>) -> Result<Vec<McpServer>, String> {
-    let mut conflicts: Vec<_> = settings
-        .mcp_servers
-        .iter()
-        .filter(|s| !valid_settings_identity(s))
-        .collect();
-    let mut valid = Vec::new();
-    for server in &servers {
-        if !valid_settings_identity(server)
-            && let Some(index) = conflicts.iter().position(|old| *old == server)
-        {
-            conflicts.swap_remove(index);
-        } else {
-            valid.push(server.clone());
-        }
-    }
-    nexus_desktop_mcp::mcp::check(&valid)?;
-    for plugin in servers.iter().filter(|row| row.plugin.is_some()) {
-        if let Some(server) = valid.iter().find(|row| row.name.eq_ignore_ascii_case(&plugin.name))
-            && !settings.mcp_servers.contains(server)
-        {
-            return Err(format!(
-                "Remove the invalid plugin entry before using the name {}.",
-                server.name
-            ));
-        }
-    }
-    Ok(std::mem::replace(&mut settings.mcp_servers, servers))
-}
-
-enum Change {
-    Edit {
-        expected: Vec<McpServer>,
-        updated: Vec<McpServer>,
-    },
-    Append(Vec<McpServer>),
-}
-
-impl Change {
-    fn resolve(self, current: &[McpServer]) -> Result<Vec<McpServer>, String> {
-        match self {
-            Self::Edit { expected, updated } if current == expected => Ok(updated),
-            Self::Edit { .. } => Err("MCP servers changed. Reopen Settings before editing them.".into()),
-            Self::Append(added) => {
-                let mut all = current.to_vec();
-                all.extend(added);
-                Ok(all)
-            }
-        }
-    }
-}
-
 fn write(change: Change, given: Values) -> Result<Vec<Row>, String> {
     if !crate::desktop_settings::writable() {
         return Err(crate::desktop_settings::READ_ONLY.into());
@@ -322,80 +243,6 @@ fn write(change: Change, given: Values) -> Result<Vec<Row>, String> {
     let (settings, kept) =
         crate::desktop_settings::update_with_rollback(|settings| save(settings, change, &given, &vault))?;
     Ok(rows(settings.mcp_servers, &kept))
-}
-
-/// Vault ownership uses exact names. New server names must also avoid case variants of unowned entries.
-fn preserve_unowned(
-    previous: &[McpServer],
-    current: &[McpServer],
-    saved: &Values,
-    mut kept: Values,
-) -> Result<Values, String> {
-    use nexus_desktop_mcp::mcp::{check_credential_claim, owns_credentials};
-
-    for server in current {
-        if server.plugin.is_none() && !owns_credentials(previous, &server.name) {
-            check_credential_claim(previous, saved, &server.name)?;
-        }
-    }
-    for (name, values) in saved {
-        if !owns_credentials(previous, name) {
-            kept.insert(name.clone(), values.clone());
-        }
-    }
-    Ok(kept)
-}
-
-fn save<'a>(
-    settings: &mut Settings,
-    change: Change,
-    given: &Values,
-    vault: &'a nexus_desktop_core::secrets::Vault,
-) -> Result<(Values, impl FnOnce() -> Result<(), String> + use<'a>), String> {
-    // The settings lock covers validation, vault access and the file write.
-    let servers = change.resolve(&settings.mcp_servers)?;
-    let mut previous = apply(settings, servers)?;
-    for name in given.keys() {
-        CustomName::parse(name)?;
-        if settings
-            .mcp_servers
-            .iter()
-            .any(|server| server.name == *name && server.plugin.is_some())
-        {
-            return Err("Remove the invalid plugin entry before saving credentials.".into());
-        }
-    }
-    // Plugin entries never own Settings credentials, even under the same name.
-    previous.retain(|old| old.plugin.is_none());
-    let (original, saved) = nexus_desktop_mcp::mcp::read_values_strict(vault)?;
-    // Only previously declared keys at the exact persisted name can supply an editor value.
-    let existing = nexus_desktop_mcp::mcp::merge(&previous, &saved, &Values::new());
-    let kept = nexus_desktop_mcp::mcp::merge(&settings.mcp_servers, &existing, given);
-    let persisted = preserve_unowned(&previous, &settings.mcp_servers, &saved, kept.clone())?;
-    let changed = persisted != saved;
-    if changed {
-        if persisted.is_empty() {
-            vault.delete(VAULT_ACCOUNT)?;
-        } else {
-            vault.set(
-                VAULT_ACCOUNT,
-                &serde_json::to_string(&persisted).map_err(|_| "Could not encode MCP credentials.")?,
-            )?;
-        }
-    }
-    let rollback = move || {
-        if !changed {
-            return Ok(());
-        }
-        match original {
-            Some(text) => vault.set(VAULT_ACCOUNT, &text),
-            None => vault.delete(VAULT_ACCOUNT),
-        }
-        .map_err(|_| {
-            "Could not restore MCP credentials. Check the credential store before starting a session.".to_string()
-        })
-    };
-    Ok((kept, rollback))
 }
 
 /// Append reviewed names under the settings lock. A concurrent name clash fails validation.
@@ -1065,6 +912,7 @@ fn values_note(remote: bool) -> &'static str {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+    use nexus_desktop_core::mcp_list::apply;
     use std::collections::BTreeMap;
 
     fn linear() -> Draft {

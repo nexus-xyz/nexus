@@ -30,6 +30,7 @@ pub(super) use nexus_desktop_composer::user_message::{shown_text, user_prompt};
 pub(super) use nexus_desktop_sessions::now_line::{
     Now, now_doing, now_line, setup_running, start_words, thought_summary, turn_seed,
 };
+use nexus_desktop_transcript::prompts::words::special_tool;
 use nexus_desktop_transcript::turn_footer::{self, TurnFooter};
 
 use gpui_kit::component::input::{InputEvent, TextareaState};
@@ -519,7 +520,7 @@ impl Workspace {
             self.replace_diff_comments(Vec::new(), cx);
             self.start_pending_with_profile(new, profile, submitted.as_ref(), window, cx);
         }
-        self.upload_view();
+        self.upload_view(cx);
         self.composer.edit(cx, |composer, _| composer.note = None);
         self.composer
             .text
@@ -687,10 +688,23 @@ impl Workspace {
                 pushed_at: None,
             });
             // A start in a project goes back to it, as the person had it.
+            // The Gateway projects may not be read yet (just after a restart): the project keeps its id and the start's
+            // repository, so the start sent again still names it (#2820).
             if let Some(project) = start.run.project_id() {
+                let repo = self.cloud_ui.repo.clone();
                 self.cloud_ui.project = self
                     .gateway_view(cx)
-                    .and_then(|view| view.in_project(None, Some(project)));
+                    .and_then(|view| view.in_project(None, Some(project)))
+                    .or_else(|| {
+                        Some(super::cloud_default::InProject {
+                            id: project.to_string(),
+                            name: repo
+                                .as_ref()
+                                .map_or_else(|| project.to_string(), |repo| repo.name.clone()),
+                            keys: repo.iter().filter_map(super::repo_groups::cloud_repo_key).collect(),
+                            repo,
+                        })
+                    });
                 self.cloud_ui.run_picked = true;
             }
         } else {
@@ -1363,6 +1377,22 @@ impl Workspace {
             }
             // A watched command's end reads as its step, not as the sentence the agent got (`watched_row.rs`).
             Some(Block::Watched(watch)) => column.pt(top).child(self.render_watched(ix, watch, palette, cx)),
+            // An app action reads as what it did, with the titles of what it touched (`app_action_row.rs`).
+            Some(Block::AppAction { notice, undone }) => {
+                let at = super::app_action_row::At {
+                    ix,
+                    thread_id: &view.id,
+                    open: view.open_app_actions.contains(&notice.at_ms),
+                };
+                let undone = *undone
+                    || notice
+                        .undo
+                        .as_ref()
+                        .is_some_and(|token| view.undone_app_actions.contains(token));
+                column
+                    .pt(top)
+                    .child(super::app_action_row::app_action(self, at, notice, undone, palette, cx))
+            }
             // The commands the agent left running, and a watched one that went silent: steps too, with their state now
             // (`leftover_row.rs`).
             Some(Block::Notice(text)) if let Some(left) = nexus_workbench::terminal::leftover_notice(text) => {
@@ -1900,6 +1930,7 @@ impl Workspace {
         let Some(runs) = self.runs(&thread) else {
             return;
         };
+        let from = self.session_home(&thread, cx);
         let rewind = runs.call("wb_rewind_message", serde_json::json!({"threadId": thread, "seq": seq}));
         cx.spawn_in(window, async move |this, cx| {
             let rewind = rewind.await.unwrap_or_else(|_| Err("The rewind was cancelled.".into()));
@@ -1909,12 +1940,18 @@ impl Workspace {
                 Err(error) => Err(error),
             };
             let _ = this.update_in(cx, |this, window, cx| {
-                let View::Code(view) = &mut this.view else {
-                    return;
+                let view = match &mut this.view {
+                    View::Code(view) if view.id == thread => view,
+                    // The message is out of the log, and its session is not open: the new words wait for it.
+                    _ => {
+                        if let Err(error) = answer
+                            && rewound
+                        {
+                            this.put_back_elsewhere(&thread, from, text, draft, &error, window, cx);
+                        }
+                        return;
+                    }
                 };
-                if view.id != thread {
-                    return;
-                }
                 match answer {
                     Ok(_) => {
                         view.editing = None;
@@ -2060,7 +2097,7 @@ impl Workspace {
                     && let Some(restoring) = view.restoring.as_mut().filter(|restoring| restoring.ask == ask)
                 {
                     restoring.step = match answer {
-                        Ok(files) => RestoreStep::Ready(files),
+                        Ok(restored) => RestoreStep::Ready(restored),
                         Err(error) => RestoreStep::Failed(error.into()),
                     };
                     cx.notify();
@@ -2104,11 +2141,11 @@ impl Workspace {
             }
             return;
         }
-        let RestoreStep::Ready(files) = restoring.step else {
+        let RestoreStep::Ready(asked) = restoring.step.clone() else {
             return;
         };
         let turn = restoring.turn;
-        restoring.step = RestoreStep::Restoring(files);
+        restoring.step = RestoreStep::Restoring(asked.clone());
         restoring.ask += 1;
         let ask = restoring.ask;
         // The message to put back, read before the revert dims it.
@@ -2135,8 +2172,11 @@ impl Workspace {
                     return;
                 };
                 match answer {
-                    Ok(_) => {
+                    Ok(restored) => {
                         view.restoring = None;
+                        if let Some(news) = restore_news(&asked, &restored) {
+                            this.show_notice(news, None, nexus_desktop_core::notice::NOTICE, cx);
+                        }
                         if let Some(prompt) = &prompt {
                             this.put_back(&prompt.text, window, cx);
                             crate::attachments::append_restored(
@@ -2341,16 +2381,15 @@ impl Workspace {
         let View::Code(view) = &self.view else {
             return;
         };
-        let Some(Block::Approval {
-            request_id,
-            tool,
-            input,
-            ..
-        }) = view.dock.permissions.waiting(&view.blocks)
+        let Some(Block::Approval { request_id, input, .. }) = view
+            .dock
+            .permissions
+            .waiting(&view.blocks)
+            .filter(|block| special_tool(block) == Some(PLAN_TOOL))
         else {
             return;
         };
-        if tool != PLAN_TOOL || plan_of(input).trim().is_empty() {
+        if plan_of(input).trim().is_empty() {
             return;
         }
         let Some(session) = self.code_session() else {
@@ -2707,7 +2746,7 @@ impl Workspace {
     }
 
     /// Under the session: its cloud machine's line while it comes up, then the dock.
-    fn render_code_dock(&self, view: &CodeView, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_code_dock(&self, view: &CodeView, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         // While Codex's code waits, its card stands in for the start line (`cloud_codex.rs`).
         let start = super::cloud_codex::render(view, self.plan_probe.local_reading(), palette, cx)
             .or_else(|| self.render_start_line(view, palette, cx));
@@ -2732,7 +2771,12 @@ impl Workspace {
                 .into_any_element()
         });
         let priority = self.open_secret_request().is_some()
-            || matches!(view.dock.permissions.waiting(&view.blocks), Some(Block::Approval { tool, .. }) if tool == QUESTION_TOOL || tool == PLAN_TOOL);
+            || view
+                .dock
+                .permissions
+                .waiting(&view.blocks)
+                .and_then(special_tool)
+                .is_some();
         let activity = self.side.command_activity(cx);
         let permissions =
             !priority && !view.dock.permissions.reviewing && !view.dock.permissions.pending(&view.blocks).is_empty();
@@ -2751,10 +2795,14 @@ impl Workspace {
             .id("code-primary-dock")
             .debug_selector(|| "code-primary-dock".into())
             .min_h(px(0.));
-        let dock = if view.dock.tray_layout.primary_scrolls(&self.code_pane, groups) {
+        let primary = if priority && self.open_secret_request().is_none() {
+            view.dock.tray_layout.card_limit(&self.code_pane, groups)
+        } else {
+            view.dock.tray_layout.primary_limit(&self.code_pane, groups)
+        };
+        let dock = if view.dock.tray_layout.scrolls_over(primary) {
             let room = 2. * super::composer::HALO_WIDTH;
-            let limit = view.dock.tray_layout.primary_limit(&self.code_pane, groups);
-            super::composer::halo_room(dock.max_h(px(limit + room)).overflow_y_scroll())
+            super::composer::halo_room(dock.max_h(px(primary + room)).overflow_y_scroll())
         } else {
             dock
         };
@@ -2840,11 +2888,11 @@ impl Workspace {
             return self.render_secret_card(view, &request, palette, cx);
         }
         match view.dock.permissions.waiting(&view.blocks) {
-            Some(Block::Approval { tool, input, .. }) if tool == QUESTION_TOOL => {
+            Some(block @ Block::Approval { input, .. }) if special_tool(block) == Some(QUESTION_TOOL) => {
                 self.render_question(view, input, palette, cx)
             }
-            Some(Block::Approval { tool, input, .. }) if tool == PLAN_TOOL => {
-                self.render_plan(view, input, palette, cx)
+            Some(block @ Block::Approval { request_id, input, .. }) if special_tool(block) == Some(PLAN_TOOL) => {
+                self.render_plan(view, request_id, input, palette, cx)
             }
             approval => {
                 if !matches!(approval, Some(Block::Approval { .. }))
@@ -3008,10 +3056,10 @@ mod jump_tests;
 
 #[cfg(test)]
 pub(super) use nexus_desktop_sessions::transcript_reading::{
-    AgentAt, MovedFrom, Receipt, older_blocks, place_in_focus, restore_question,
+    AgentAt, MovedFrom, Receipt, older_blocks, place_in_focus, restore_leaves, restore_question, restore_replaces,
 };
 pub(super) use nexus_desktop_sessions::transcript_reading::{
-    MovedOnCall, missing_session, moved_on, prompt_after, receipt_of, run_offered,
+    MovedOnCall, missing_session, moved_on, prompt_after, receipt_of, restore_news, run_offered,
 };
 
 /// What a sleeping cloud session shows when Gateway holds none of its messages (cloud history off for the

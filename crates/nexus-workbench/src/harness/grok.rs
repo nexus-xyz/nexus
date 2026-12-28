@@ -125,14 +125,17 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     levels: Some(ThinkingLevels {
         listed_only: false,
         option: "reasoning_effort",
+        observed: None,
         value: nexus_local_agents::grok::reasoning_effort,
         unsupported: Cow::Borrowed("Grok thinks at low, medium, high or extra high, as its model lists them."),
     }),
     tool_presentation: None,
     mcp_tool_name: Some(mcp::tool_name),
+    permission_presentation: None,
     mcp_tool_output: Some(|raw, _| mcp::tool_output(raw)),
     tool_session_failure: Some(session_failure::notice),
     wait_for_tool_kind: true,
+    lists_every_change: false,
     mcp_result_wrapper: None,
     own_turn_quiet: Duration::from_secs(30),
 };

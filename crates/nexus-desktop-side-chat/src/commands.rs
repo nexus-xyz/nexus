@@ -141,6 +141,10 @@ impl SideChat {
         // Stacked replies go first, each passage quoted over its reply, then the composer's text (`replies.rs`).
         let text = self.with_replies(self.input.read(cx).value().to_string());
         if text.trim().is_empty() && self.draft.is_empty() {
+            // Enter in an empty box is Resume while messages wait for the person, as in the session's composer.
+            if !queued {
+                self.resume_queue(window, cx);
+            }
             return;
         }
         // A Nexus command runs here, as the session composer's `slash_submit` (`menus.rs`).
@@ -166,6 +170,29 @@ impl SideChat {
         self.outbox.push_back(Outgoing { text, draft, queued });
         self.flush_outbox(window, cx);
         cx.notify();
+    }
+
+    /// The message Resume sends: the first of those that wait for the person, while nothing runs.
+    pub(super) fn resumable(&self) -> Option<i64> {
+        let waiting: Vec<i64> = self
+            .blocks
+            .iter()
+            .filter_map(|block| match block {
+                Block::Queued { seq, .. } => Some(*seq),
+                _ => None,
+            })
+            .collect();
+        let held = waiting.iter().map(|seq| self.queue.is_held(*seq));
+        nexus_view_models::waiting::resume(held, self.summary.status.busy(), self.summary.limited.is_some())
+            .map(|at| waiting[at])
+    }
+
+    /// Resume: the first message that waits goes now, and the others follow it.
+    pub(super) fn resume_queue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(seq) = self.resumable() {
+            let args = json!({"threadId": self.summary.id, "seq": seq});
+            self.command("wb_queue_steer", args, false, None, window, cx);
+        }
     }
 
     /// Send the oldest message in the line when nothing else is in flight.

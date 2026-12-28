@@ -34,6 +34,20 @@ for (const status of [403, 404, 429, 500, 503]) {
 }
 
 Object.assign(cases, {
+  async "a timer that rings early"(t) {
+    t.gateway.core.fail("watchSessions", 503, { times: Infinity });
+    const ctx = await t.context();
+    // A browser may ring a timer just before its time. Here it always does, by more.
+    await ctx.addInitScript(() => {
+      const real = globalThis.setTimeout;
+      globalThis.setTimeout = (run, ms, ...rest) => real(run, ms > 5000 ? ms - 3 : ms, ...rest);
+    });
+    const app = await t.open("/acme", { ctx, ready: false });
+    await app.drawn();
+    const text = await app.until((x) => x.alert !== "", 15_000);
+    t.check(text?.alert.startsWith("Your sessions are taking a while"), `it still says that the sessions take a while, got "${text?.alert}"`);
+  },
+
   async "500 on opening a chat"(t) {
     t.gateway.core.fail("watchSession", 500, { times: 1 });
     const app = await t.open("/acme");
@@ -175,6 +189,15 @@ Object.assign(cases, {
     t.check((whole.messages.at(-1)?.text?.length ?? 0) > 200, "the rest of the answer, which Gateway kept, shows without a reload");
   },
 
+  async "a browser that says it is offline and is not"(t) {
+    const ctx = await t.context();
+    // WebKit says so on some Linux computers with a working network.
+    await ctx.addInitScript(() => Object.defineProperty(Navigator.prototype, "onLine", { get: () => false }));
+    const app = await t.open("/acme/sessions/cs_1", { ctx });
+    const text = await app.until((x) => x.alert === "", 6000); await t.shot("works");
+    t.check(text.alert === "", `the connection works, so nothing is said, got "${text.alert}"`);
+  },
+
   async "slow network"(t) {
     t.gateway.core.fail("watchSession", 0, { times: 1, delayMs: 8000 });
     const app = await t.open("/acme");
@@ -202,7 +225,7 @@ Object.assign(cases, {
   async "an account with no chats"(t) {
     t.gateway.chats = [];
     const app = await t.open("/acme", { ready: false });
-    await app.drawn(); await app.until((x) => x.title === "New chat"); await app.quiet(500); await t.shot("empty");
+    await app.drawn(); await app.until((x) => x.title === "New session"); await app.quiet(500); await t.shot("empty");
     await app.send("my first message");
     const text = await app.until(answered(2), 12_000);
     t.check(text.messages.length === 2 && text.chats.length === 1, "the first message makes the first chat");

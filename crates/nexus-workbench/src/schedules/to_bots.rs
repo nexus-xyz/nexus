@@ -13,7 +13,7 @@
 //! - `catch_up` becomes `catchUp`: `latest`, or `none`.
 //! - `max_runs_per_day` becomes the trigger's `maxRunsPerDay`.
 //! - The agent and model become the bot's. What a local run needs and a bot does not hold (the project, a new
-//!   worktree, the permission mode, the effort and how it is paid) rides in the trigger's `filter`, under `workbench`.
+//!   worktree and its repository, the permission mode, the effort and how it is paid) rides in the trigger's `filter`, under `workbench`.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -45,6 +45,9 @@ pub struct MoveReport {
     pub kept: Vec<(String, String)>,
 }
 
+#[cfg(feature = "muse")]
+pub(crate) const MUSE_BOT_REFUSAL: &str = "Muse Code cannot run bots in this version of Nexus.";
+
 /// The agent id Gateway names `agent` by.
 pub fn agent_id(agent: SessionAgent) -> Option<&'static str> {
     Some(match agent {
@@ -62,7 +65,7 @@ pub fn agent_id(agent: SessionAgent) -> Option<&'static str> {
         #[cfg(feature = "vibe")]
         SessionAgent::Vibe => "vibe",
         #[cfg(feature = "muse")]
-        SessionAgent::Muse => "muse",
+        SessionAgent::Muse => return None,
     })
 }
 
@@ -82,12 +85,21 @@ pub fn bot_body(schedule: &Schedule) -> Option<Value> {
     Some(body)
 }
 
+fn body_to_move(schedule: &Schedule) -> Result<Value, &'static str> {
+    bot_body(schedule).ok_or(match schedule.agent {
+        #[cfg(feature = "muse")]
+        SessionAgent::Muse => MUSE_BOT_REFUSAL,
+        _ => crate::local_acp::LOCAL_ONLY,
+    })
+}
+
 /// The trigger's body, in time zone `timezone` (an IANA name).
 pub fn trigger_body(schedule: &Schedule, timezone: &str) -> Value {
     let workbench = json!({
         "scheduleId": schedule.id,
         "projectId": schedule.project_id,
         "worktree": schedule.worktree,
+        "repo": schedule.repo,
         "permissionMode": schedule.permission_mode,
         "effort": schedule.effort,
         "via": schedule.via,
@@ -153,20 +165,19 @@ impl Workbench {
             }
         };
         let timezone = local_timezone();
-        for listed in schedules {
+        for (_, listed) in schedules {
             // Read it again just before its bot is made: one deleted, turned off or changed since the list was read
             // moves as it is now, or not at all.
-            let Some(schedule) = self
+            let Some((owner, schedule)) = self
                 .store()
                 .schedule(&listed.id)
                 .ok()
                 .flatten()
-                .filter(|(at, _)| *at == scope)
-                .map(|(_, schedule)| schedule)
+                .filter(|(at, _)| at.scope() == scope)
             else {
                 continue;
             };
-            if schedule.moved.is_some() {
+            if schedule.moved.is_some() || self.schedule_waits(&owner, &schedule) {
                 continue;
             }
             if schedule.webhook {
@@ -175,9 +186,12 @@ impl Workbench {
                     .push((schedule.id.clone(), "its webhook listens on this computer only".into()));
                 continue;
             }
-            let Some(body) = bot_body(&schedule) else {
-                report.kept.push((schedule.id, crate::local_acp::LOCAL_ONLY.into()));
-                continue;
+            let body = match body_to_move(&schedule) {
+                Ok(body) => body,
+                Err(reason) => {
+                    report.kept.push((schedule.id, reason.into()));
+                    continue;
+                }
             };
             let bot = match gateway.post(nexus_client::bots::BOTS, body).await {
                 Ok(answer) => id_of(&answer),
@@ -221,7 +235,7 @@ impl Workbench {
                     .schedule(&schedule.id)
                     .ok()
                     .flatten()
-                    .filter(|(at, _)| *at == scope)
+                    .filter(|(at, _)| at.scope() == scope)
                     .map(|(_, current)| current);
                 match still_moves(current.as_ref(), &schedule).map(|()| current) {
                     Err(why) => Err(why),
@@ -274,6 +288,7 @@ mod tests {
             effort: None,
             via: Via::Subscription,
             worktree: true,
+            repo: None,
             when,
             enabled: true,
             max_runs_per_day: 12,
@@ -288,6 +303,12 @@ mod tests {
             webhook: false,
             moved: None,
             turned_on: None,
+            kept_by: None,
+            overlap: Default::default(),
+            timeout_minutes: None,
+            queued: None,
+            active: Vec::new(),
+            alerted_at: None,
             newer: false,
             extra: Default::default(),
         }
@@ -360,5 +381,17 @@ mod tests {
         nexus.model = None;
         assert_eq!(bot_body(&nexus).expect("built-in bot")["pays"], "credits");
         assert!(bot_body(&nexus).expect("built-in bot").get("model").is_none());
+    }
+
+    #[cfg(feature = "muse")]
+    #[test]
+    fn a_muse_schedule_stays_a_schedule() {
+        let mut schedule = schedule(When::Manual);
+        schedule.agent = SessionAgent::Muse;
+        schedule.permission_mode = PermissionMode::Auto;
+        assert_eq!(
+            body_to_move(&schedule),
+            Err("Muse Code cannot run bots in this version of Nexus.")
+        );
     }
 }

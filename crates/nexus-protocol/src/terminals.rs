@@ -65,6 +65,14 @@ pub struct Terminal {
     /// `commandHistory` feature.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub agent_inputs: u32,
+    /// Whether the person's own shell waits at its prompt, with no program running in it. Only for a shell that runs, from
+    /// a server with the `terminalList` feature.
+    ///
+    /// Missing when the server cannot tell, as on Windows. Then never close the shell as an idle one: it can run
+    /// something, so ask the person first. On macOS, `true` can miss a job in the background, and everywhere it can miss
+    /// a loop of the shell's own commands.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle: Option<bool>,
     /// When its process started.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_at: Option<Time>,
@@ -130,6 +138,23 @@ pub struct ListTerminalsAnswer {
     /// The cursor of the next page. Absent on the last page, and from a server without the `commandHistory` feature.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next: Option<String>,
+}
+
+/// `terminalsChanged`: the first push carries `reset` and the first page of `listTerminals`. Later pushes carry the
+/// terminals to add or replace, and `removed` ids. Output alone moves `head` and sends nothing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TerminalsChanged {
+    pub session: String,
+    #[serde(default)]
+    pub reset: bool,
+    /// More pushes of the same change follow at once.
+    #[serde(default)]
+    pub more: bool,
+    #[serde(default)]
+    pub terminals: Vec<Terminal>,
+    /// Closed, or a command that ended and is no longer among the last ones of the first page.
+    #[serde(default)]
+    pub removed: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

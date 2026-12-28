@@ -412,9 +412,9 @@ async fn answer(checked: Checked) -> Response<Body> {
             let (read_hint, mcp_setup, acp_setup) = if let Some(caller) = caller.built_in() {
                 (
                     grant.toolsets.report
-                        && workbench
-                            .live(caller)
-                            .is_some_and(|live| live.state().opencode_mcp_reads == Some(false)),
+                        && workbench.live(caller).is_some_and(|live| {
+                            live.state().opencode_mcp_reads == Some(false) && !live.started_mode.allows_unasked()
+                        }),
                     grant.toolsets.app_actions() && crate::app_actions::mcp::available(&workbench, caller, &grant),
                     crate::app_actions::acp_setup::available(&workbench, caller, Some(&grant)).await,
                 )
@@ -592,10 +592,16 @@ async fn answer(checked: Checked) -> Response<Body> {
                 }
                 return json_response(&rpc_result(&id, result));
             }
-            if grant.toolsets.bot_memory
-                && let Some(result) =
-                    super::bot_memory::call_with(workbench.inner.host.bots_gateway(), name, arguments).await
-            {
+            if grant.toolsets.bot_memory && super::bot_memory::NAMES.contains(&name) {
+                let gateway = workbench.inner.host.bots_gateway();
+                let gateway =
+                    super::bot_turn::client(&workbench, Some(caller.as_str()), name, arguments, gateway).await;
+                let result = match gateway {
+                    Ok(gateway) => super::bot_memory::call_with(gateway, name, arguments)
+                        .await
+                        .unwrap_or_default(),
+                    Err(error) => tools::result(Err(error)),
+                };
                 if !still_granted(&workbench, &caller, &grant) {
                     return refuse(UNAUTHORIZED.0, UNAUTHORIZED.1);
                 }

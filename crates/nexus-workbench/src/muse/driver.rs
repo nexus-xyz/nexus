@@ -1,4 +1,5 @@
 use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, OnceLock};
 
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -18,13 +19,13 @@ use turns::{Prompt, RunningTurn, SentSteer, Steer, Submitted};
 pub(crate) struct Driver {
     cwd: String,
     resume: Option<String>,
-    unsupported_history: bool,
+    history_refusal: Option<&'static str>,
     model: Option<String>,
     mode: PermissionMode,
     session: Option<String>,
     closed: bool,
     setup: session::Setup,
-    project: Option<ProjectCheck>,
+    project: Arc<OnceLock<ProjectCheck>>,
     redactor: Redactor,
     opening: Option<Opening>,
     next_id: i64,
@@ -60,17 +61,17 @@ enum Request {
 }
 
 impl Driver {
-    pub(crate) fn new(start: &Start) -> Self {
+    pub(crate) fn new(start: &Start, project: Arc<OnceLock<ProjectCheck>>) -> Self {
         Self {
             cwd: start.cwd.into(),
             resume: start.resume.then(|| start.native_id.into()),
-            unsupported_history: start.fork || start.rewind.is_some() || start.rewind_required,
+            history_refusal: super::native_history_refusal(start),
             model: start.model.map(str::to_owned),
             mode: start.mode,
             session: None,
             closed: false,
             setup: session::Setup::default(),
-            project: None,
+            project,
             redactor: Redactor::default(),
             opening: None,
             next_id: 0,
@@ -110,7 +111,7 @@ impl Driver {
     }
 
     fn trusted(&self) -> bool {
-        self.project.as_ref().is_some_and(|check| check.trust.is_trusted())
+        self.project.get().is_some_and(|check| check.trust.is_trusted())
     }
 
     fn send_open(&mut self, version: String, moved: bool) -> Result<Out, String> {
@@ -148,9 +149,10 @@ impl Driver {
         if !session["activeTurnId"].is_null() {
             return Err("Muse Code has a running turn. Stop it in Muse Code and try again.".into());
         }
-        if let Some(project) = &self.project {
-            project.check()?;
-        }
+        self.project
+            .get()
+            .ok_or("Nexus could not check this project's settings.")?
+            .check()?;
         self.setup.check_deadline()?;
         self.opening = Some(Opening {
             id: id.into(),
@@ -321,6 +323,7 @@ impl Driver {
             Out::Event(WbEvent::Error {
                 text: error,
                 detail: None,
+                code: None,
             }),
             Out::Close,
         ]);
@@ -331,16 +334,16 @@ impl Driver {
 impl Protocol for Driver {
     fn open(&mut self) -> Vec<Out> {
         if let Err(error) = check_mode(SessionAgent::Muse, self.mode, None) {
-            return self.close(format!("{error} Choose Plan or another offered mode."));
+            return self.close(error);
         }
-        if self.unsupported_history {
-            return self.close("Muse Code sessions cannot fork or rewind. Start a new session.".into());
+        if let Some(error) = self.history_refusal {
+            return self.close(error.into());
         }
         vec![self.request(Request::Initialize, "initialize", initialize::params(&["sessionMcp"]))]
     }
 
-    fn project_trusted(&mut self, check: ProjectCheck) {
-        self.project = Some(check);
+    fn child_ready(&mut self) {
+        self.setup.arm_deadline();
     }
 
     fn session_mcp(&mut self, mcp: crate::mcp_servers::SessionMcp) {

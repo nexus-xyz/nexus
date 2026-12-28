@@ -929,14 +929,14 @@ impl Workspace {
                         .absolute()
                         .top_0()
                         .bottom_0()
-                        .right(px(4.))
+                        .right(px(5.))
                         .w(px(ACTIONS))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
                 )
             })
             // The new design marks a section with a list, beside the projects' folders.
             .when(crate::paths::new_design(), |head| {
-                head.child(super::glyph(Lucide::List, palette.icon))
+                head.child(crate::ui::buttons::icon_slot(super::glyph(Lucide::List, palette.icon)))
             })
             .child(name)
             .when_some(hidden_state, |head, state| {

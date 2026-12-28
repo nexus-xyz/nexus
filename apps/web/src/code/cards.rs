@@ -16,7 +16,7 @@ use nexus_desktop_transcript::prompts::permission::{
 };
 use nexus_desktop_transcript::prompts::plan::{OnPlan, PlanAct, PlanCard, plan_card};
 use nexus_desktop_transcript::prompts::question::{OnQuestion, QuestionAct, QuestionCard, question_card};
-use nexus_desktop_transcript::prompts::words::{RunsOn, ask_title, directory, needs_label, place_line};
+use nexus_desktop_transcript::prompts::words::{RunsOn, ask_title, needs_label, place_line};
 use nexus_desktop_transcript::todo_bar::todo_bar;
 use nexus_desktop_ui::composer_parts::{HALO_WIDTH, halo_room};
 use nexus_desktop_ui::foot_fade;
@@ -25,9 +25,11 @@ use nexus_desktop_ui::message_text::MessageText;
 use nexus_desktop_ui::palette::Palette;
 use nexus_desktop_ui::prose::prose;
 use nexus_desktop_ui::{external_link, frost, motion, tokens};
+use nexus_session_types::tool_rows::{RequestFolder, request_folder};
 use serde_json::Value;
 
 use super::CodeSession;
+use super::log::collapsed_approval_summary;
 use crate::chat::column;
 
 /// Desktop's words while a session's machine comes up (`nexus-desktop-sessions/src/cloud/words.rs`).
@@ -100,6 +102,11 @@ impl CodeSession {
         let permissions = card.is_none() && !queue.reviewing && !queue.pending(&self.asks.blocks).is_empty();
         let groups = usize::from(permissions);
         let limit = self.dock.layout.budget(&self.dock.pane, groups);
+        let primary = if card.is_some() {
+            self.dock.layout.card_limit(&self.dock.pane, groups)
+        } else {
+            self.dock.layout.primary_limit(&self.dock.pane, groups)
+        };
         let main = div()
             .relative()
             .child(self.dock.layout.measure_composer(cx))
@@ -115,9 +122,8 @@ impl CodeSession {
             });
         let place = div().id("code-dock").min_h(px(0.));
         // A scroll box cuts the composer's soft shadow, so the dock is one only while it must scroll.
-        let place = if self.dock.layout.primary_scrolls(&self.dock.pane, groups) {
-            let limit = self.dock.layout.primary_limit(&self.dock.pane, groups) + 2. * HALO_WIDTH;
-            halo_room(place.max_h(px(limit)).overflow_y_scroll())
+        let place = if self.dock.layout.scrolls_over(primary) {
+            halo_room(place.max_h(px(primary + 2. * HALO_WIDTH)).overflow_y_scroll())
         } else {
             place
         };
@@ -189,7 +195,13 @@ impl CodeSession {
         if !self.asks_in_composer() {
             return None;
         }
-        let Some(Block::Approval { tool, input, .. }) = self.dock.permissions.current(&self.asks.blocks) else {
+        let Some(Block::Approval {
+            request_id,
+            tool,
+            input,
+            ..
+        }) = self.dock.permissions.current(&self.asks.blocks)
+        else {
             return None;
         };
         let problem = match &self.dock.problem {
@@ -201,7 +213,7 @@ impl CodeSession {
             None => div().into_any_element(),
         };
         if tool == PLAN_TOOL {
-            return self.render_plan(input, problem, palette, cx);
+            return self.render_plan(request_id, input, problem, palette, cx);
         }
         let questions = questions_of(input);
         let card = QuestionCard {
@@ -213,6 +225,7 @@ impl CodeSession {
             waits: input.get("isBlocking").and_then(Value::as_bool) != Some(false),
             focus: &self.dock.keys.card,
             problem,
+            room: self.dock.layout.card_limit(&self.dock.pane, 0),
         };
         let this = cx.weak_entity();
         let on: OnQuestion = Rc::new(move |act: QuestionAct, window, cx| {
@@ -224,6 +237,7 @@ impl CodeSession {
 
     fn render_plan(
         &self,
+        request: &str,
         input: &Value,
         problem: AnyElement,
         palette: Palette,
@@ -235,6 +249,7 @@ impl CodeSession {
             .as_ref()
             .map(|(_, body)| prose(external_link::text_view(body).selectable(true), palette).into_any_element());
         let card = PlanCard {
+            request,
             name: self.agent.short_label(),
             plan: plan_of(input),
             body,
@@ -243,6 +258,7 @@ impl CodeSession {
             // The browser starts no Code session yet.
             elsewhere: false,
             problem,
+            room: self.dock.layout.card_limit(&self.dock.pane, 0),
         };
         let this = cx.weak_entity();
         let on: OnPlan = Rc::new(move |act: PlanAct, _, cx| {
@@ -291,13 +307,22 @@ impl CodeSession {
                 allow: &self.dock.keys.allow,
                 place: place_line(&RunsOn::Cloud),
             });
+            let agent = Some(self.agent);
+            let summary = collapsed_approval_summary(self.agent, tool, input, summary);
+            let cwd = match request_folder(input) {
+                RequestFolder::Reported(folder) => Some(folder.to_owned()),
+                RequestFolder::Absent => Some(tr(FOLDER).to_string()),
+                RequestFolder::Uncertain => None,
+            };
             let request = Request {
                 id: request_id,
+                agent,
                 tool,
-                summary,
+                summary: &summary,
                 description: description.as_deref(),
                 input,
-                cwd: directory(input).map_or_else(|| tr(FOLDER).to_string(), str::to_owned),
+                review: Default::default(),
+                cwd,
                 busy: queue.is_busy(request_id),
                 choices: self.asks.choices(request_id),
                 open,

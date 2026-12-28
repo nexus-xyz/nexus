@@ -37,9 +37,11 @@ impl Profile {
             levels: None,
             tool_presentation: None,
             mcp_tool_name: None,
+            permission_presentation: None,
             mcp_tool_output: None,
             tool_session_failure: None,
             wait_for_tool_kind: false,
+            lists_every_change: false,
             mcp_result_wrapper: None,
             own_turn_quiet: Duration::ZERO,
         }

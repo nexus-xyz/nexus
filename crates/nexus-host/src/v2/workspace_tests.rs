@@ -1,11 +1,15 @@
 //! A session's folder beyond the shared scenarios: the changes of one turn, and a folder with no repository.
 
+use std::time::Duration;
+
+use futures::{SinkExt, StreamExt};
 use nexus_protocol::conformance::{AsyncTarget, SetupWorkspace};
 use serde_json::{Value, json};
+use tokio_tungstenite::tungstenite::Message;
 
 use super::conformance_tests::{Host, on_a_still_clock};
-use super::played_folder::{make, write};
-use super::watch_tests::{call, frame, host};
+use super::played_folder::{git, make, write};
+use super::watch_tests::{call, frame, host, made};
 
 /// The changed files' paths.
 async fn changed(host: &mut Host, against: Value) -> Vec<Value> {
@@ -135,6 +139,47 @@ fn an_edit_that_keeps_the_line_counts_sends_the_list_again() {
     });
 }
 
+/// The agent and a shell run git themselves, and tell the host nothing.
+#[test]
+fn gits_own_state_sends_the_list_again() {
+    on_a_still_clock(async {
+        let mut host = host(&["a"], json!({})).await;
+        let folder = host.folder().to_path_buf();
+        make(&folder, &SetupWorkspace::default());
+        let checkpoint = |seq: i64| {
+            let name = nexus_workbench::changes_source::checkpoint_prefix("a");
+            nexus_workbench::git::checkpoint(&folder, &format!("{name}{seq:010}")).expect("a checkpoint");
+        };
+        checkpoint(0);
+        write(&folder, "one.txt", "1\n");
+        host.sessions["a"].does(turn_end("tu_1")).expect("stored");
+        checkpoint(3);
+        // What the turn did stays the same, whatever git does.
+        let against = json!({"kind": "turn", "turn": "tu_1"});
+        call(
+            &mut host,
+            "watchSessionChanges",
+            json!({"session": "a", "against": against}),
+        )
+        .await;
+        let first = frame(&mut host).await["payload"].take();
+        assert_eq!(first["files"][0]["path"], "one.txt", "{first}");
+        for args in [
+            ["add", "one.txt"].as_slice(),
+            &["commit", "--quiet", "-m", "One"],
+            &["switch", "--quiet", "-c", "next"],
+        ] {
+            git(&folder, args);
+            host.advance(3_000).await;
+            if args[0] != "add" {
+                assert_eq!(frame(&mut host).await["payload"], first, "git {args:?}");
+            }
+        }
+        host.advance(3_000).await;
+        assert!(call(&mut host, "ping", json!({})).await["ok"].is_object());
+    });
+}
+
 #[test]
 fn a_watch_of_changes_ends_with_its_session() {
     on_a_still_clock(async {
@@ -171,4 +216,67 @@ fn a_name_that_is_too_long_is_refused() {
             assert_eq!(answer["error"]["param"], "path", "{answer}");
         }
     });
+}
+
+/// A hook that says it began, then waits for the test, but not for ever.
+const WAITS: &str = "#!/bin/sh
+touch .git/began
+n=0
+while [ ! -e .git/go ] && [ $n -lt 600 ]; do n=$((n+1)); sleep 0.1; done
+";
+
+/// An app ends a connection that leaves its `ping` without an answer for some seconds. So a slow git, on a runtime with
+/// one thread too, holds back none.
+#[tokio::test]
+async fn a_ping_has_its_answer_while_git_still_works() {
+    let host = made(&["a"], json!({})).await;
+    let folder = host.folder().to_path_buf();
+    make(&folder, &SetupWorkspace::default());
+    host.sessions["a"].does(turn_end("tu_1")).expect("stored");
+    write(&folder, "one.txt", "1\n");
+    write(&folder, ".git/hooks/pre-commit", WAITS);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let runs = std::fs::Permissions::from_mode(0o755);
+        std::fs::set_permissions(folder.join(".git/hooks/pre-commit"), runs).expect("a program");
+    }
+
+    let (near, far) = tokio::io::duplex(1 << 16);
+    let (_running, stop) = tokio::sync::watch::channel(false);
+    nexus_task::spawn(crate::server::connection(far, host.server.clone(), stop));
+    let (mut app, _) = tokio_tungstenite::client_async("ws://localhost/", near)
+        .await
+        .expect("a socket");
+    let commit = json!({"session": "a", "action": {"kind": "commit", "message": "One"}, "idempotencyKey": "k"});
+    for frame in [
+        json!({"hello": {"protocol": 2, "token": "t"}}),
+        json!({"id": 1, "call": "runSessionGit", "args": commit}),
+    ] {
+        app.send(Message::text(frame.to_string())).await.expect("sent");
+    }
+    let mut answers = Vec::new();
+    let works = async {
+        while !folder.join(".git/began").exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        for id in 2..=4 {
+            let ping = json!({"id": id, "call": "ping"});
+            app.send(Message::text(ping.to_string())).await.expect("sent");
+        }
+        while let Some(Ok(message)) = app.next().await {
+            let Message::Text(text) = message else { continue };
+            let answer: Value = serde_json::from_str(&text).expect("JSON");
+            answers.extend(answer["id"].as_u64().map(|id| (id, answer["ok"].is_object())));
+            match answers.len() {
+                3 => write(&folder, ".git/go", ""),
+                4 => break,
+                _ => {}
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(60), works)
+        .await
+        .expect("in time");
+    assert_eq!(answers, [(2, true), (3, true), (4, true), (1, true)]);
 }

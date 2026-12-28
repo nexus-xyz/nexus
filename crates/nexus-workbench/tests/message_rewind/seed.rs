@@ -168,6 +168,30 @@ async fn assert_promoted_message(s: Setup, id: &str) {
     cleanup(s).await;
 }
 
+/// A failed or stopped turn keeps the follow-up until the person goes on (`kept_line`): press Send now on it.
+async fn send_kept_now(s: &Setup, id: &str) {
+    let events = wait_for(&s.workbench, id, |events| {
+        events
+            .iter()
+            .any(|stored| matches!(stored.event, WbEvent::QueueNoticeHold { held: true, .. }))
+    })
+    .await;
+    let queued = events
+        .iter()
+        .find(|stored| matches!(&stored.event, WbEvent::User { text, .. } if text == QUEUED))
+        .expect("the follow-up")
+        .seq;
+    assert!(
+        events
+            .iter()
+            .any(|stored| matches!(stored.event, WbEvent::QueueNoticeHold { seq, held: true } if seq == queued)),
+        "{events:?}"
+    );
+    s.workbench
+        .queue_steer(id, queued)
+        .expect("send the kept follow-up now");
+}
+
 #[tokio::test]
 async fn a_follow_up_sent_before_refusal_carries_the_pending_seed() {
     let (s, id) = edited(None, Some("refuse-held")).await;
@@ -180,6 +204,7 @@ async fn a_follow_up_sent_before_refusal_carries_the_pending_seed() {
         .await
         .expect("send the steer before refusal");
     std::fs::write(s.host.memory.join("release-prompt"), "").expect("release the refusal");
+    send_kept_now(&s, &id).await;
     let events = wait_turn(&s, &id, 4, TurnStatus::Completed).await;
     assert_eq!(turn_ends(&events)[2], TurnStatus::Error);
     assert_promoted_message(s, &id).await;
@@ -197,6 +222,7 @@ async fn a_follow_up_sent_before_an_opening_interrupt_carries_the_pending_seed()
         .await
         .expect("send the steer before interrupt");
     s.workbench.interrupt(&id).expect("interrupt the first prompt");
+    send_kept_now(&s, &id).await;
     wait_for(&s.workbench, &id, |events| {
         let turns = turn_ends(events);
         turns.len() > 2 && turns.last() == Some(&TurnStatus::Completed)

@@ -6,7 +6,7 @@ const START = {
   person: { agent: "claude" },
   choices: { where: [{ kind: "cloud" }], agent: ["claude"] },
 };
-const NOT_IN_CODE = "Code sessions can't take images or files in the browser yet.";
+const NOT_IN_CODE = "This session can't take images or files in the browser yet.";
 const calls = (t, name) => t.gateway.core.calls.filter(({ call }) => call === name).map(({ args }) => args);
 
 /** The starts Gateway got, once there are `n`: a message shows before its call goes out. */
@@ -19,7 +19,7 @@ export async function open(t, options) {
   t.gateway.projects = PROJECTS;
   t.gateway.start ??= START;
   const app = await t.open("/acme", options);
-  await app.until((text) => text.title === "New chat"); await app.quiet();
+  await app.until((text) => text.title === "New session"); await app.quiet();
   return app;
 }
 
@@ -88,6 +88,8 @@ export default {
     t.check((await app.draft()) === "Fix the sign-in page", `the message is back in the composer, got "${await app.draft()}"`);
     await t.shot("back");
     t.gateway.core.faults.length = 0;
+    // The start that failed is in the list too. Only the next one counts.
+    t.gateway.core.calls.length = 0;
     // At once: the page may not know the projects yet.
     await app.page.reload(); await app.drawn(); await app.focusComposer(); await app.page.keyboard.press("Enter");
     const started = await starts(t, app);

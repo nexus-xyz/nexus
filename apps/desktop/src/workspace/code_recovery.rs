@@ -164,6 +164,32 @@ impl Workspace {
         }
     }
 
+    /// Something changed in the store. The engine says a changed session in the list itself a moment later
+    /// (`CodeEvent::SessionList`), so one read answers both. A change of anything else, such as a project, is read when
+    /// the engine says nothing.
+    pub(super) fn refresh_after_engine(&mut self, cx: &mut Context<Self>) {
+        const ENGINE_SAYS_WITHIN: std::time::Duration = std::time::Duration::from_millis(150);
+        let tells = self
+            .runner
+            .as_ref()
+            .is_some_and(|runner| runner.session_logs().tells_sessions());
+        if !tells {
+            self.refresh_code_overview(cx);
+            return;
+        }
+        // The first change sets the time, so a busy session does not put the read off.
+        if self.code_list.waits_for_engine() {
+            return;
+        }
+        let wait = cx.background_executor().timer(ENGINE_SAYS_WITHIN);
+        self.code_list.wait_for_engine(cx.spawn(async move |this, cx| {
+            wait.await;
+            if let Err(error) = this.update(cx, |this, cx| this.refresh_code_overview(cx)) {
+                log::debug!("the window closed before its list was read again: {error}");
+            }
+        }));
+    }
+
     /// All refresh triggers share this worker: open, Stop, agent events, focus and archive navigation.
     pub(super) fn refresh_code_overview(&mut self, cx: &mut Context<Self>) {
         let local_sessions = self.sidebar_session_source();
@@ -189,6 +215,7 @@ impl Workspace {
             None
         };
         let include_local = self.byo_entry() && matches!(self.auth, Auth::SignedIn);
+        let sign_in = self.gateway.signed_in_as();
         let machines = self.machine_source.clone();
         let only_local = self.is_local();
         // Gateway's sessions are read beside the servers' rows, at most once per READ_EVERY and only with an account:
@@ -208,12 +235,14 @@ impl Workspace {
                 }
             });
         let local_sessions = local_sessions.filter(|_| epoch.is_some());
+        let engine = self.runner.as_ref().map(|runner| runner.session_logs());
         let read = cx.background_executor().spawn(async move {
             let mut opening_error = opening_error;
             let mut reopened = None;
             if let Some((scope, data)) = pending_reader {
                 match CodeStore::open_in(&data, scope) {
-                    Ok(Some(mut store)) => {
+                    Ok(Some(store)) => {
+                        let mut store = store.seen_by(sign_in);
                         if include_local {
                             store.include_local();
                         }
@@ -226,7 +255,7 @@ impl Workspace {
             let local = local.or_else(|| reopened.as_ref().map(CodeStore::reader));
             let (projects, archived, archived_projects, children) = match local {
                 Some(reader) => {
-                    let (projects, archived) = reader.sidebar_overview(local_sessions.as_ref()).await;
+                    let (projects, archived) = reader.sidebar_overview(engine.as_ref(), local_sessions.as_ref()).await;
                     (projects, archived, reader.archived_projects(), reader.cloud_children())
                 }
                 None => match opening_error {

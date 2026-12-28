@@ -623,3 +623,49 @@ fn a_launch_card_shows_test_metadata_when_the_body_lacks_it(cx: &mut TestAppCont
     click(cx, "subsession-result-t_tax-copy");
     assert_clipboard(cx, raw);
 }
+
+#[gpui_kit::test]
+fn a_childs_request_takes_only_a_press_that_was_aimed_at_it(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx, start("call-1", "t_tax").into());
+    let calls: Arc<std::sync::Mutex<Vec<serde_json::Value>>> = Arc::default();
+    let seen = calls.clone();
+    let runs = crate::workspace::runs::Runs::deferred_source(
+        crate::workspace::runs::Source::Machine("box".into()),
+        Arc::new(move |name, args| {
+            let (send, receive) = futures::channel::oneshot::channel();
+            let reply = match name {
+                "wb_thread_events" => json!([approval(1, "req", &[])]),
+                "wb_approve" => {
+                    seen.lock().unwrap().push(args);
+                    json!(null)
+                }
+                _ => json!(null),
+            };
+            let _ = send.send(Ok(reply));
+            receive
+        }),
+    );
+    workspace.update(cx, |workspace, cx| {
+        workspace.code_state.run_fixtures.insert("t_tax".into(), runs);
+        workspace.projects[0].sessions[1].status = crate::code::Status::NeedsYou;
+        let View::Code(view) = &mut workspace.view else {
+            panic!("expected Code view")
+        };
+        view.subsessions.toggle("t_tax");
+        // The probe draws the transcript only, so nothing else reads the child.
+        super::poll(workspace, cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    click(cx, "subsession-Allow-t_tax");
+    assert!(calls.lock().unwrap().is_empty(), "the card just came up");
+    cx.executor().advance_clock(std::time::Duration::from_millis(400));
+    cx.run_until_parked();
+    click(cx, "subsession-Allow-t_tax");
+    let calls = calls.lock().unwrap();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        (&calls[0]["requestId"], &calls[0]["decision"]),
+        (&json!("req"), &json!("allow"))
+    );
+}

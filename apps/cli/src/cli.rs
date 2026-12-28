@@ -117,7 +117,6 @@ pub fn run_cli(argv: &[String], ctx: &Context) -> i32 {
         return crate::mcp::serve_memory(&argv[1..], ctx);
     }
     // Hidden: the hook a `nexus claude` run with phone control adds to Claude Code (`claude_remote/hook.rs`).
-    #[cfg(unix)]
     if argv.first().map(String::as_str) == Some("__claude_hook") {
         return crate::claude_remote::hook::serve(&argv[1..]);
     }
@@ -351,6 +350,14 @@ fn dispatch(args: &Args, json: bool, style: &Style, ctx: &Context, saved: &Confi
             return Ok(code);
         }
         return crate::sessions::sessions_command(words, ctx, args, json, style);
+    }
+
+    // Nexus for desktop's scheduled sessions, through the same outside access: no sign-in. Not `nexus routines`,
+    // which are Gateway's.
+    if command == "schedules" || command == "schedule" {
+        let help = ["help".to_string()];
+        let words = if args.has("help") { &help[..] } else { &rest[..] };
+        return crate::schedules::schedules_command(words, ctx, args, json, style);
     }
 
     // The Nexus app's actions (`nexus app find|do`), through the same outside access: no sign-in. Not `nexus apps`,

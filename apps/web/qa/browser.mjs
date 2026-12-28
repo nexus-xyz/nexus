@@ -97,8 +97,10 @@ export class App {
     page.on("pageerror", (error) => this.console.push(`pageerror: ${String(error).slice(0, 300)}`));
   }
 
-  static async open(ctx, gateway, address = "/acme", { ready = true } = {}) {
+  /** `moving`: a mark on this page never stands still, such as the one of a session that waits for an answer. */
+  static async open(ctx, gateway, address = "/acme", { ready = true, moving = false } = {}) {
     const app = new App(await ctx.newPage(), gateway);
+    app.moving = moving;
     await app.page.goto(gateway.origin + address);
     if (ready) await app.ready();
     return app;
@@ -107,7 +109,7 @@ export class App {
   /** The app drew, and the chat list came. */
   async ready() {
     await this.drawn();
-    await this.page.waitForFunction(() => document.querySelector("#nexus-a11y nav[aria-label=Chats] li a"), null, { timeout: 30_000 });
+    await this.page.waitForFunction(() => document.querySelector("#nexus-a11y nav[aria-label=Sessions] li a"), null, { timeout: 30_000 });
     await this.quiet();
   }
 
@@ -115,8 +117,8 @@ export class App {
     await this.page.waitForFunction(() => window.__qa?.first !== undefined, null, { timeout: 60_000 });
   }
 
-  /** No draw for `ms`. A caret that blinks (one draw each half second) is quiet too. */
-  async quiet(ms = 250, timeout = 15_000) {
+  /** No draw for `ms`. A caret that blinks (one draw each half second) is quiet too. A `moving` page is never quiet: it gets the time its changes take. */
+  async quiet(ms = 250, timeout = this.moving ? 1_500 : 15_000) {
     await this.page.waitForFunction((ms) => { const { drawAt } = window.__qa; const now = performance.now(); return now - (drawAt.at(-1) ?? 0) > ms || (now > 1200 && drawAt.filter((at) => now - at < 1200).length <= 3); }, ms, { timeout, polling: 50 }).catch(() => {});
   }
 
@@ -135,7 +137,7 @@ export class App {
       const root = document.querySelector("#nexus-a11y");
       return root && {
         title: root.querySelector("h1")?.textContent ?? "",
-        chats: [...root.querySelectorAll("nav[aria-label=Chats] li a")].map((a) => a.textContent),
+        chats: [...root.querySelectorAll("nav[aria-label=Sessions] li a")].map((a) => a.textContent),
         messages: [...root.querySelectorAll("[role=log] article")].map((a) => ({ who: a.querySelector("h2")?.textContent, text: a.querySelector("p")?.textContent })),
         attached: root.querySelector("main [role=status]")?.textContent ?? "",
         alert: root.querySelector("[role=alert]")?.textContent ?? "",
@@ -203,13 +205,20 @@ export class App {
   get composer() {
     const { width, height } = this.page.viewportSize();
     const left = width < 640 ? 0 : 256;
-    return { x: Math.round((left + width) / 2), y: height - 42 };
+    return { x: Math.round((left + width) / 2), y: height - 82 };
+  }
+
+  /** The model's chip, at the right end of the line under the composer of a chat with messages. */
+  get modelChip() {
+    const { width, height } = this.page.viewportSize();
+    const column = Math.min(720, width < 640 ? width - 32 : width - 256 - 48);
+    return { x: Math.round(this.composer.x + column / 2) - 30, y: height - 41 };
   }
 
   /** A click in the composer: at the window's foot, or in the middle of an empty chat. */
   async focusComposer() {
     const text = await this.text();
-    const empty = text.title === "New chat" && text.messages.length === 0;
+    const empty = text.title === "New session" && text.messages.length === 0;
     const { x, y } = this.composer;
     await this.click(x, empty ? Math.round(this.page.viewportSize().height / 2) + 70 : y);
   }

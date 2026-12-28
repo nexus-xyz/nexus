@@ -36,9 +36,12 @@ use nexus_protocol_client::{CallError, Client, WatchItem};
 use crate::{notice, paste};
 
 /// Tab, Shift+Tab and the copy keys belong to the shell. The page's root would take them first: Tab moves to the next
-/// control, and Ctrl+C copies text that is selected in the conversation instead of stopping the program.
+/// control, Ctrl+C copies text that is selected in the conversation instead of stopping the program, and Ctrl+K opens
+/// the search instead of cutting the line.
 pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys(["tab", "shift-tab", "ctrl-c", "cmd-c"].map(|key| KeyBinding::new(key, NoAction, Some("Terminal"))));
+    cx.bind_keys(
+        ["tab", "shift-tab", "ctrl-c", "cmd-c", "ctrl-k"].map(|key| KeyBinding::new(key, NoAction, Some("Terminal"))),
+    );
 }
 
 /// Desktop's scrollback.
@@ -643,7 +646,7 @@ impl EntityInputHandler for Terminal {
 
 impl Render for Terminal {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = crate::shell::palette(window);
+        let palette = crate::shell::palette(window, cx);
         let colors = TermColors::new(palette);
         let family = component::Theme::global(cx).mono_font_family.clone();
         let (screen, place, this) = (self.screen.clone(), self.place.clone(), cx.entity());

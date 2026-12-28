@@ -17,6 +17,7 @@ use crate::driver::{Out, Protocol, Say, Start, cap};
 use crate::event::{Effort, Image, PermissionMode, PermissionSuggestion, Usage, WbEvent};
 use crate::mcp_servers::SessionMcp;
 
+pub mod admission;
 mod interrupt;
 mod levels;
 mod mode_option;
@@ -31,6 +32,7 @@ use steering::SteerOrigin;
 pub use steering::Steering;
 
 mod app_http;
+mod change_preview;
 pub use app_http::AppHttp;
 pub(crate) use app_http::{
     AppDiscovery, advertises_http, app_http_unavailable, app_http_unchecked, requires_http_advertisement,
@@ -87,12 +89,16 @@ pub struct Profile {
     pub tool_presentation: Option<ToolPresentation>,
     /// Identifies the agent's MCP calls and unwraps their arguments.
     pub mcp_tool_name: Option<McpToolName>,
+    /// Presents a permission request using the raw input and the identity reported by tool updates.
+    pub permission_presentation: Option<PermissionPresentation>,
     /// Reads tool results the agent wraps in a vendor-specific envelope.
     pub mcp_tool_output: Option<McpToolOutput>,
     /// Reports a tool failure that requires stopping the turn.
     pub tool_session_failure: Option<ToolSessionFailure>,
     /// Delay title-only calls until the agent supplies their kind or arguments.
     pub wait_for_tool_kind: bool,
+    /// Use the latest edit content and show every change before approval.
+    pub lists_every_change: bool,
     /// A wrapper whose MCP name comes from its result. Its approval displays the wrapper and raw input.
     pub mcp_result_wrapper: Option<&'static str>,
     /// A quiet period ends a turn the agent started without a prompt request.
@@ -190,9 +196,12 @@ pub struct ToolPresentation {
     pub output: fn(&Value) -> Option<Vec<String>>,
 }
 
+pub(crate) const LIVE_DEFAULT_MODEL_REFUSAL: &str = "This session cannot switch to the default model.";
+
 pub struct ThinkingLevels {
     pub option: &'static str,
     pub listed_only: bool,
+    pub observed: Option<fn(&str) -> Option<Effort>>,
     pub value: fn(Effort) -> Option<&'static str>,
     pub unsupported: Cow<'static, str>,
 }
@@ -218,6 +227,31 @@ pub struct McpTool<'a> {
     pub input: Option<Cow<'a, Value>>,
 }
 
+/// A profile can recover a mounted tool's identity and present its full permission input.
+#[derive(Clone, Copy)]
+pub struct PermissionPresentation {
+    pub identify: Option<fn(&Value, &SessionMcp) -> Option<String>>,
+    /// Return the complete input for review before allowing the request.
+    pub present: fn(ApprovalCall<'_>) -> ApprovalPresentation,
+}
+
+/// The raw arguments and identity available when the agent requests permission.
+pub struct ApprovalCall<'a> {
+    pub frame: &'a Value,
+    pub identified_tool: Option<&'a str>,
+    pub retained_tool: Option<&'a str>,
+    pub kind: &'a str,
+    pub input: &'a Value,
+    pub working_directory: Option<&'a Path>,
+}
+
+/// The input and choices the agent can present for review.
+pub struct ApprovalPresentation {
+    pub name: String,
+    pub input: Value,
+    pub deny_only: bool,
+}
+
 /// Whether a name segment can be used in a qualified MCP tool name.
 pub(crate) fn mcp_name_segment(name: &str) -> bool {
     !name.is_empty()
@@ -241,6 +275,7 @@ pub(crate) const AUTH_REQUIRED: i64 = -32000;
 enum Asked {
     Initialize,
     Authenticate,
+    Admission,
     /// `session/new` or `session/load`.
     Open,
     Prompt,
@@ -314,6 +349,8 @@ struct Call {
     raw_output: Value,
     status: String,
     permission_snapshot: permission::ToolSnapshot,
+    /// A turn ended after this call. Its result can still arrive.
+    approval_expired: bool,
     /// Its `Tool` event went out.
     shown: bool,
     /// Its `ToolResult` went out.
@@ -350,6 +387,7 @@ struct OpeningContext {
 }
 
 pub struct Driver {
+    admission: admission::Admission,
     profile: Profile,
     opening_commands: Option<(String, Vec<String>)>,
     cwd: String,
@@ -392,6 +430,8 @@ pub struct Driver {
     version: Option<String>,
     /// The conversation, once the agent opened it.
     session: Option<String>,
+    /// A new conversation is resumable only after its first prompt passes admission.
+    pending_init: bool,
     /// A load replays the conversation before its answer.
     loading: bool,
     /// The client asked the agent to sign in, after it said it needs a sign-in.
@@ -415,6 +455,7 @@ pub struct Driver {
     own_turn: bool,
     tool_failure: Option<String>,
     agent_temp_dir: PathBuf,
+    approval_directory: Option<PathBuf>,
     /// Tool calls the agent started and has not ended.
     open_calls: HashSet<String>,
     next_rpc: u64,
@@ -459,6 +500,7 @@ impl Driver {
             steering: profile.steering.before_initialize(),
             accepts_images: !profile.is_generic(),
             profile,
+            admission: admission::Admission::default(),
             opening_commands: None,
             cwd: start.cwd.to_string(),
             native_id: start.native_id.to_string(),
@@ -484,6 +526,7 @@ impl Driver {
             last_model_reply: 0,
             version: None,
             session: None,
+            pending_init: false,
             loading: false,
             signed_in: false,
             settling: 0,
@@ -497,6 +540,7 @@ impl Driver {
             own_turn: false,
             tool_failure: None,
             agent_temp_dir: crate::process::child_temp_dir(&HashMap::new(), Path::new(start.cwd)),
+            approval_directory: None,
             open_calls: HashSet::new(),
             next_rpc: 0,
             #[cfg(feature = "grok")]
@@ -540,11 +584,22 @@ impl Driver {
 
     /// The run cannot go on: say why and close the agent's input.
     fn fail(text: String) -> Vec<Out> {
-        vec![Out::Event(WbEvent::Error { text, detail: None }), Out::Close]
+        vec![
+            Out::Event(WbEvent::Error {
+                text,
+                detail: None,
+                code: None,
+            }),
+            Out::Close,
+        ]
     }
 
     /// A load takes the servers again: an ACP agent starts a conversation's servers each time it opens it.
-    fn open_session(&mut self) -> Out {
+    fn open_session(&mut self) -> Vec<Out> {
+        self.admit_project_settings(admission::Next::Open)
+    }
+
+    fn send_open(&mut self) -> Out {
         let open = if self.resume {
             SessionOpen::Load
         } else {
@@ -744,7 +799,7 @@ impl Driver {
         } else {
             DefaultSource::Model
         };
-        self.refresh_levels(result, level_source);
+        let levels = self.refresh_levels(result, level_source);
         let listed_modes = Driver::offered_modes(result);
         self.auto_offered = self.profile.auto.as_ref().and_then(|auto| {
             listed_modes
@@ -786,11 +841,12 @@ impl Driver {
         {
             return self.fail_mode_option(&reason);
         }
-        let mut out = vec![Out::Init {
-            native_id: session,
-            model: self.model.clone(),
-            version: self.version.clone(),
-        }];
+        self.pending_init = !self.resume && self.deferred.is_some() && self.admission.checks_first_prompt();
+        let mut out = Vec::new();
+        if !self.pending_init {
+            out.push(self.init_output(session));
+        }
+        out.extend(levels);
         if let Some(context) = self
             .opening_context
             .take()
@@ -838,13 +894,10 @@ impl Driver {
         self.settling = settings.len();
         out.extend(settings);
         if self.reverted {
-            out.push(Out::Event(WbEvent::Notice {
-                kind: None,
-                text: format!(
-                    "{} keeps the reverted turns in its conversation, so it may still refer to them.",
-                    self.profile.name
-                ),
-            }));
+            out.push(Out::Event(WbEvent::notice(format!(
+                "{} keeps the reverted turns in its conversation, so it may still refer to them.",
+                self.profile.name
+            ))));
         }
         if self.profile.mode_option.is_some() {
             out.extend(self.start_mode_option(None, self.mode));
@@ -887,6 +940,21 @@ impl Driver {
         ))
     }
 
+    fn init_output(&self, native_id: String) -> Out {
+        Out::Init {
+            native_id,
+            model: self.model.clone(),
+            version: self.version.clone(),
+        }
+    }
+
+    fn release_init(&mut self) -> Option<Out> {
+        if !std::mem::take(&mut self.pending_init) {
+            return None;
+        }
+        self.session.clone().map(|session| self.init_output(session))
+    }
+
     fn fail_opening(&mut self, reason: String) -> Vec<Out> {
         self.closed = true;
         self.session = None;
@@ -902,19 +970,31 @@ impl Driver {
     }
 
     /// The turn that waited for the conversation and its settings, once both are there.
+    fn deferred_ready(&self) -> bool {
+        self.deferred.is_some()
+            && self.session.is_some()
+            && self.settling == 0
+            && !self.changing_mode_option()
+            && (!self.confirming_opening_mode()
+                || (self.in_force.1 == self.mode
+                    && !self.asked.values().any(|asked| matches!(asked, Asked::Mode { .. }))))
+    }
+
     fn send_deferred(&mut self) -> Vec<Out> {
-        if self.session.is_none() || self.settling > 0 || self.changing_mode_option() {
+        if !self.deferred_ready() {
             return Vec::new();
         }
-        if self.confirming_opening_mode()
-            && (self.in_force.1 != self.mode || self.asked.values().any(|asked| matches!(asked, Asked::Mode { .. })))
-        {
+        self.admit_prompt()
+    }
+
+    fn send_checked_deferred(&mut self) -> Vec<Out> {
+        if !self.deferred_ready() {
             return Vec::new();
         }
         let Some(mut prompt) = self.deferred.take() else {
             return Vec::new();
         };
-        let mut out = Vec::new();
+        let mut out: Vec<_> = self.release_init().into_iter().collect();
         loop {
             let (text, images) = prompt;
             if images.is_empty() || self.accepts_images {
@@ -983,12 +1063,21 @@ impl Driver {
         self.own_turn && !self.running && self.asking.is_empty() && self.open_calls.is_empty()
     }
 
+    fn expire_call_previews(&mut self) {
+        if self.profile.lists_every_change {
+            for call in self.calls.values_mut() {
+                call.approval_expired = true;
+            }
+        }
+    }
+
     /// The agent's own turn ends: its last text, then its result.
     fn end_own_turn(&mut self, interrupted: bool) -> Vec<Out> {
         self.own_turn = false;
         let error = self.tool_failure.take();
         let interrupted = interrupted && error.is_none();
         self.open_calls.clear();
+        self.expire_call_previews();
         let mut out = self.end_text();
         out.push(Out::Result {
             total_cost_usd: None,
@@ -1118,16 +1207,18 @@ impl Driver {
             )),
             _ => None,
         });
-        let generic = self.profile.is_generic();
+        let validates_approval = self.profile.is_generic() || self.profile.lists_every_change;
         for (request_id, asking) in self.asking.drain() {
-            if generic && !self.closed {
+            if validates_approval && !self.closed {
                 out.push(Self::cancelled_approval(&asking.rpc));
             }
             out.push(Out::Cancelled { request_id });
         }
-        if generic {
+        if self.profile.is_generic() {
             // A peer can reuse a tool ID on its next prompt.
             self.calls.clear();
+        } else {
+            self.expire_call_previews();
         }
         self.running = false;
         out.push(Out::Result {
@@ -1260,9 +1351,12 @@ impl Driver {
                 }
                 Driver::fail(format!("{} did not start its protocol: {error}", self.profile.name))
             }
-            (Asked::Authenticate, None) => vec![self.open_session()],
+            (Asked::Authenticate, None) => self.open_session(),
             (Asked::Authenticate, Some(error)) => Driver::fail(self.sign_in(&error)),
-            (Asked::Open, None) => self.opened(&result),
+            (Asked::Admission, error) => {
+                self.admission_reply(id, (error.is_none() && message["jsonrpc"] == "2.0").then_some(result))
+            }
+            (Asked::Open, None) => self.admit_project_settings(admission::Next::Opened(result)),
             (Asked::Open, Some(error)) if self.profile.is_generic() && self.resume => {
                 let error = if signed_out { self.sign_in(&error) } else { error };
                 self.refuse_resume(&error)
@@ -1326,7 +1420,7 @@ impl Driver {
             ) => {
                 let result = match error {
                     None => {
-                        self.level_taken(model_revision, &result);
+                        permission_updates.extend(self.level_taken(model_revision, &result));
                         Ok(())
                     }
                     Some(error) => {
@@ -1360,7 +1454,7 @@ impl Driver {
                 error,
             ) => {
                 let outcome = if error.is_none() {
-                    self.model_taken(id, model, &result, config_update);
+                    permission_updates.extend(self.model_taken(id, model, &result, config_update));
                     ModelOutcome::Taken
                 } else {
                     ModelOutcome::Refused
@@ -1369,6 +1463,12 @@ impl Driver {
                     (Some(request_id), error) => vec![Out::Ack { request_id, error }],
                     (None, None) => self.settled(),
                     (None, Some(_)) if self.required_launch_model || !self.live_default_model => {
+                        if self.required_launch_model && self.profile.mode_option.is_some() {
+                            return self.fail_opening(format!(
+                                "{} could not select this session's requested model.",
+                                self.profile.name
+                            ));
+                        }
                         self.session = None;
                         self.deferred = None;
                         self.waiting.clear();
@@ -1494,13 +1594,10 @@ impl Driver {
                         }
                     }
                     (Some(request_id), error) => out.push(Out::Ack { request_id, error }),
-                    (None, Some(error)) => out.push(Out::Event(WbEvent::Notice {
-                        kind: None,
-                        text: format!(
-                            "{} did not take this session's permission mode: {error}",
-                            self.profile.name
-                        ),
-                    })),
+                    (None, Some(error)) => out.push(Out::Event(WbEvent::notice(format!(
+                        "{} did not take this session's permission mode: {error}",
+                        self.profile.name
+                    )))),
                 }
                 if opening {
                     out.extend(self.settled());
@@ -1626,11 +1723,36 @@ impl Driver {
         let id = id.to_string();
         out.extend(self.end_text());
         let text = |key: &str| update.get(key).and_then(Value::as_str).map(String::from);
-        let mcp_tool = self
-            .profile
-            .mcp_tool_name
-            .and_then(|normalize| normalize(update, &self.mcp.names()));
         let call = self.calls.entry(id.clone()).or_default();
+        let complete_preview = self.profile.lists_every_change && !generic;
+        if complete_preview
+            && (call.approval_expired || call.ended)
+            && field(update, "sessionUpdate") == Some("tool_call")
+        {
+            *call = Call::default();
+        }
+        let raw_input = update.get("rawInput");
+        let has_tool_details = raw_input.is_some()
+            || ["content", "kind", "name", "title", "locations"]
+                .iter()
+                .any(|key| update.get(key).is_some())
+            || update.pointer("/_meta/tool_name").is_some();
+        if complete_preview && raw_input.is_some() {
+            call.mcp_input = None;
+            if !update["content"].is_array() {
+                call.content.clear();
+            }
+        }
+        let retains_identity = self.profile.permission_presentation.is_some();
+        let mcp_tool = if retains_identity && (asked || call.mcp_name.is_some()) {
+            None
+        } else if let Some(identify) = self.profile.permission_presentation.and_then(|view| view.identify) {
+            identify(update, &self.mcp).map(|name| McpTool { name, input: None })
+        } else {
+            self.profile
+                .mcp_tool_name
+                .and_then(|normalize| normalize(update, &self.mcp.names()))
+        };
         let native_shell = self.profile.app_http.is_some_and(|app| {
             update["title"]
                 .as_str()
@@ -1653,6 +1775,13 @@ impl Driver {
             && (call.name == wrapper || call.title == wrapper)
         {
             call.result_wrapper = Some(wrapper);
+        }
+        if complete_preview
+            && mcp_tool.is_none()
+            && (update.get("name").is_some() || update.pointer("/_meta/tool_name").is_some())
+        {
+            call.mcp_name = None;
+            call.mcp_input = None;
         }
         if self.profile.mcp_result_wrapper.is_some() {
             if update.get("rawOutput").is_some() && !asked {
@@ -1680,16 +1809,16 @@ impl Driver {
                 call.path = None;
             }
         }
-        if let Some(input) = update.get("rawInput") {
+        if let Some(input) = raw_input {
             call.raw_input = input.clone();
         }
         if let Some(output) = update.get("rawOutput") {
             call.raw_output = output.clone();
         }
-        // The first diff is what the person approved; the agent's last one can differ in its trailing line breaks.
         let ended = matches!(call.status.as_str(), "completed" | "failed");
         let take_content = if !generic && call.kind == "edit" {
-            call.content.is_empty()
+            // Older profiles keep the original diff when the final one differs in trailing line breaks.
+            self.profile.lists_every_change || call.content.is_empty()
         } else {
             self.profile.tool_presentation.is_none() || (ended && !asked)
         };
@@ -1697,6 +1826,9 @@ impl Driver {
             && take_content
         {
             call.content = content.clone();
+        }
+        if complete_preview && (asked || has_tool_details || ended) {
+            out.extend(self.cancel_tool_approvals(&id));
         }
         if ended {
             self.open_calls.remove(&id);
@@ -1772,6 +1904,10 @@ impl Driver {
         out
     }
 
+    fn awaiting_open(&self) -> bool {
+        self.admission.opening() || self.asked.values().any(|asked| matches!(asked, Asked::Open))
+    }
+
     fn advertised_commands(&mut self, params: &Value, update: &Value) -> Vec<Out> {
         let Some((id, commands)) = field(params, "sessionId").zip(crate::code_skills::acp_commands(update)) else {
             return Vec::new();
@@ -1780,7 +1916,7 @@ impl Driver {
             return vec![Out::Event(WbEvent::Commands { commands })];
         }
         // Some peers send the update before answering session/new. Publish it only if that answer names this session.
-        if self.session.is_none() && self.asked.values().any(|ask| matches!(ask, Asked::Open)) {
+        if self.session.is_none() && self.awaiting_open() {
             self.opening_commands = Some((id.into(), commands));
         }
         Vec::new()
@@ -1801,7 +1937,7 @@ impl Driver {
             return vec![Out::ContextUsage { used, size }];
         }
         if self.session.is_none()
-            && self.asked.values().any(|asked| matches!(asked, Asked::Open))
+            && self.awaiting_open()
             && let Some(session) = field(params, "sessionId").filter(|id| !id.is_empty())
             && (!self.loading || session == self.native_id)
         {
@@ -1816,9 +1952,34 @@ impl Driver {
         Vec::new()
     }
 
+    fn approval_preview(call: &Call, profile: &Profile) -> Option<(String, Value)> {
+        if profile.lists_every_change && (call.approval_expired || call.ended) {
+            return None;
+        }
+        match call.result_wrapper {
+            Some(wrapper) => Some((wrapper.into(), call.raw_input.clone())),
+            None if profile.lists_every_change && call.mcp_name.is_none() && change_preview::applies_to(&call.kind) => {
+                change_preview::shown_as(call)
+            }
+            None => Some(Self::shown_as(call, profile)),
+        }
+    }
+
     /// The agent asks before a tool runs.
     fn approve(&mut self, rpc: Value, params: &Value, valid_envelope: bool) -> Vec<Out> {
-        let call = &params["toolCall"];
+        let frame = &params["toolCall"];
+        if self.profile.permission_presentation.is_some()
+            && let Some((request_id, _)) = self.asking.iter().find(|(_, asking)| {
+                asking.rpc == rpc
+                    && (!self.profile.lists_every_change || asking.call.as_deref() != field(frame, "toolCallId"))
+            })
+        {
+            let request_id = request_id.clone();
+            if let Some(call) = self.asking.remove(&request_id).and_then(|asking| asking.call) {
+                self.open_calls.remove(&call);
+            }
+            return vec![Out::Cancelled { request_id }, Self::cancelled_approval(&rpc)];
+        }
         let generic = self.profile.is_generic();
         let options = params["options"].as_array().map_or(&[][..], Vec::as_slice);
         let tool_use_id = if generic {
@@ -1827,7 +1988,7 @@ impl Driver {
                 Err(out) => return out,
             }
         } else {
-            let id = field(call, "toolCallId");
+            let id = field(frame, "toolCallId");
             if self.tool_failure.is_some() {
                 if let Some(id) = id {
                     self.open_calls.remove(id);
@@ -1836,26 +1997,99 @@ impl Driver {
             }
             id
         };
+        let previous_title = self.profile.permission_presentation.and_then(|_| {
+            let title = &self.calls.get(tool_use_id?)?.title;
+            (!title.trim().is_empty()).then(|| title.clone())
+        });
+        let repeated_rpc = self.profile.lists_every_change
+            && self
+                .asking
+                .values()
+                .any(|ask| ask.rpc == rpc && ask.call.as_deref() == tool_use_id);
         self.own_output();
         let mut out = self.taken(true);
-        out.extend(self.tool(call, true));
+        out.extend(self.tool(frame, true));
+        if repeated_rpc {
+            return out;
+        }
         let tool_use_id = tool_use_id.map(String::from);
-        let (tool, input) = tool_use_id
-            .as_ref()
-            .and_then(|id| self.calls.get(id))
-            .map(|call| {
-                if generic {
-                    return ("ACP tool".into(), call.permission_snapshot.approval_input());
+        let retained = tool_use_id.as_ref().and_then(|id| self.calls.get(id));
+        let preview = match retained {
+            Some(call) if generic => Some(("ACP tool".into(), call.permission_snapshot.approval_input())),
+            Some(call) => Self::approval_preview(call, &self.profile),
+            None if self.profile.lists_every_change => None,
+            None => Some((self.profile.name.to_string(), Value::Null)),
+        };
+        let Some((preview_tool, preview_input)) = preview else {
+            if let Some(id) = &tool_use_id {
+                self.open_calls.remove(id);
+            }
+            out.push(Self::cancelled_approval(&rpc));
+            out.push(Out::Event(WbEvent::notice(
+                "Nexus cancelled the approval because the agent did not send enough information to show what the tool would do.",
+            )));
+            return out;
+        };
+        let mut description = frame.get("title").and_then(Value::as_str).map(String::from);
+        let (tool, input, feature) = if let Some(view) = self.profile.permission_presentation {
+            use crate::event::{DENY_ONLY_APPROVAL_FEATURE, REVIEW_FULL_APPROVAL_FEATURE};
+
+            let identified_tool = view.identify.and_then(|identify| identify(frame, &self.mcp));
+            let raw_input = frame.get("rawInput").unwrap_or(&Value::Null);
+            let ApprovalPresentation { name, input, deny_only } = (view.present)(ApprovalCall {
+                frame,
+                identified_tool: identified_tool.as_deref(),
+                retained_tool: retained.and_then(|call| call.mcp_name.as_deref()),
+                kind: retained.map_or("", |call| call.kind.as_str()),
+                input: raw_input,
+                working_directory: self.approval_directory.as_deref(),
+            });
+            let (input, deny_only) = if raw_input.is_null() && !deny_only {
+                (json!("The agent did not send what will run."), true)
+            } else {
+                (input, deny_only)
+            };
+            let unmasked = input.clone();
+            let mut event = WbEvent::Tool {
+                id: tool_use_id.clone().unwrap_or_default(),
+                name,
+                input,
+                parent: None,
+            };
+            crate::orchestra::redact_arguments(&mut event);
+            let WbEvent::Tool { id, name, input, .. } = event else {
+                unreachable!("the redactor preserves the event type");
+            };
+            description = previous_title.or(description);
+            if input != unmasked || deny_only {
+                for item in &mut out {
+                    if let Out::Event(WbEvent::Tool {
+                        id: tool_id,
+                        input: args,
+                        ..
+                    }) = item
+                        && *tool_id == id
+                    {
+                        args.clone_from(&input);
+                    }
                 }
-                match call.result_wrapper {
-                    Some(wrapper) => (wrapper.into(), call.raw_input.clone()),
-                    None => Self::shown_as(call, &self.profile),
-                }
-            })
-            .unwrap_or_else(|| (self.profile.name.to_string(), Value::Null));
+            }
+            let feature = if deny_only {
+                DENY_ONLY_APPROVAL_FEATURE
+            } else {
+                REVIEW_FULL_APPROVAL_FEATURE
+            };
+            (name, input, Some(feature.to_owned()))
+        } else {
+            (preview_tool, preview_input, None)
+        };
         let suggestions = options
             .iter()
-            .filter(|option| !generic && field(option, "kind") == Some(permission::ALLOW_ALWAYS))
+            .filter(|option| {
+                !generic
+                    && feature.as_deref() != Some(crate::event::DENY_ONLY_APPROVAL_FEATURE)
+                    && field(option, "kind") == Some(permission::ALLOW_ALWAYS)
+            })
             .map(|option| PermissionSuggestion {
                 kind: permission::ALLOW_ALWAYS.into(),
                 label: option
@@ -1880,10 +2114,10 @@ impl Driver {
             tool_use_id,
             tool,
             input,
-            description: call.get("title").and_then(Value::as_str).map(String::from),
+            description,
             suggestions,
             parent: None,
-            feature: None,
+            feature,
         }));
         out
     }
@@ -2098,8 +2332,9 @@ impl Driver {
                     return permission_updates;
                 }
                 if kind == Some("config_option_update") {
-                    self.config_updated(update);
-                    return permission_updates;
+                    let mut out = permission_updates;
+                    out.extend(self.config_updated(update));
+                    return out;
                 }
                 if !permission_updates.is_empty() {
                     return permission_updates;
@@ -2132,8 +2367,23 @@ impl Protocol for Driver {
         }
     }
 
+    fn limit_project_settings(
+        &mut self,
+        project: PathBuf,
+        spawn: &mut crate::process::Spawn,
+        instructions: Option<&Path>,
+    ) -> Result<Option<tempfile::TempDir>, String> {
+        self.admission.limit(project, spawn, instructions)
+    }
+
     fn agent_temp_dir(&mut self, path: PathBuf) {
         self.agent_temp_dir = path;
+    }
+
+    fn agent_working_directory(&mut self, path: &Path) {
+        if self.profile.permission_presentation.is_some() {
+            self.approval_directory = Some(path.to_path_buf());
+        }
     }
 
     fn session_mcp(&mut self, mcp: SessionMcp) {
@@ -2249,6 +2499,10 @@ impl Protocol for Driver {
             }
             Say::User { text, images } | Say::Steer { text, images, .. } => self.prompt(text, images),
             Say::Interrupt { request } => {
+                if self.admission.interruption_pending() {
+                    return ack(request);
+                }
+                let defer_interruption = self.interrupt_admission() || self.pending_init;
                 let mut out = self.cancel();
                 let has_mode_option = self.profile.mode_option.is_some();
                 let stop_own_turn = self.own_turn
@@ -2266,6 +2520,7 @@ impl Protocol for Driver {
                     self.echo = None;
                     self.running = false;
                     self.started = None;
+                    out.extend(self.release_init());
                     out.push(Out::Result {
                         total_cost_usd: None,
                         duration_ms: 0,
@@ -2273,11 +2528,15 @@ impl Protocol for Driver {
                         interrupted: true,
                         context_window: self.context_window,
                     });
-                    if let Some((text, images)) = self.waiting.pop_front() {
+                    if !defer_interruption && let Some((text, images)) = self.waiting.pop_front() {
                         out.extend(self.prompt(text, images));
                     }
                 }
                 out.extend(ack(request));
+                if defer_interruption {
+                    self.running = true;
+                    return self.admission.defer_interrupt(out);
+                }
                 out
             }
             Say::Mode { request, mode } => {
@@ -2325,10 +2584,12 @@ impl Protocol for Driver {
                 }]
             }
             // Back to the default: the agent's own default, once it named it; a conversation not open yet opens on it.
-            Say::Model { request, model: None } if self.session.is_some() && !self.live_default_model => {
+            Say::Model { request, model: None }
+                if (self.session.is_some() || self.resume) && !self.live_default_model =>
+            {
                 vec![Out::Ack {
                     request_id: request,
-                    error: Some("This session cannot switch to the default model.".into()),
+                    error: Some(LIVE_DEFAULT_MODEL_REFUSAL.into()),
                 }]
             }
             Say::Model { request, model: None } => {
@@ -2401,11 +2662,30 @@ impl Protocol for Driver {
         Some(self.steering.supports_steering())
     }
 
+    /// The person's message waits here for the turn's end, also with an agent that takes a notice in the middle of one.
+    fn person_steering(&self) -> Option<bool> {
+        Some(false)
+    }
+
     fn quiet_after(&self) -> Option<Duration> {
         self.own_turn_settled().then_some(self.profile.own_turn_quiet)
     }
 
+    fn wake_at(&self, last_line: tokio::time::Instant) -> Option<tokio::time::Instant> {
+        self.admission
+            .deadline()
+            .into_iter()
+            .chain(self.quiet_after().map(|delay| last_line + delay))
+            .min()
+    }
+
     fn quiet(&mut self) -> Vec<Out> {
+        if let Some(out) = self.finish_interrupted_admission() {
+            return out;
+        }
+        if let Some(out) = self.admission_timeout() {
+            return out;
+        }
         if !self.own_turn_settled() {
             return Vec::new();
         }

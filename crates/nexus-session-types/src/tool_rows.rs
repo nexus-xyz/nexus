@@ -2,6 +2,22 @@
 //! its output cut to four lines with the whole one click away, an edit as the lines it takes out and puts in, and long
 //! text cut to 400 lines. The same rule for the apps written in Rust, with the TypeScript tests ported. Pure.
 
+use crate::event::{DENY_ONLY_APPROVAL_FEATURE, REVIEW_FULL_APPROVAL_FEATURE};
+
+/// Whether an approval can offer Allow on its complete review.
+pub fn can_allow_request(_tool: &str, input: &serde_json::Value, feature: Option<&str>) -> bool {
+    match feature {
+        Some(DENY_ONLY_APPROVAL_FEATURE) => false,
+        Some(REVIEW_FULL_APPROVAL_FEATURE) => !input.is_null(),
+        _ => true,
+    }
+}
+
+/// Whether an approval needs its complete view before it can offer Allow.
+pub fn needs_full_approval(_tool: &str, _input: &serde_json::Value, feature: Option<&str>) -> bool {
+    feature == Some(REVIEW_FULL_APPROVAL_FEATURE)
+}
+
 /// How many lines an opened call's output shows before "Show all N lines".
 pub const PREVIEW_LINES: usize = 4;
 
@@ -24,6 +40,36 @@ pub fn acp_title_name(title: &str) -> String {
 /// The label for a tool name stored in the transcript.
 pub fn display_name(name: &str) -> &str {
     name.strip_prefix(ACP_TITLE_PREFIX).unwrap_or(name)
+}
+
+/// The fields used by agents to carry shell command text.
+pub const COMMAND_KEYS: [&str; 4] = ["command", "cmd", "Command", "CommandLine"];
+
+/// The folder a request reports. A disagreement must not fall back to the session's folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RequestFolder<'a> {
+    Absent,
+    Reported(&'a str),
+    Uncertain,
+}
+
+pub const FOLDER_KEYS: [&str; 3] = ["cwd", "workdir", "working_directory"];
+
+/// Read the request's folder when its folder fields agree.
+pub fn request_folder(input: &serde_json::Value) -> RequestFolder<'_> {
+    let mut fields = FOLDER_KEYS.iter().filter_map(|key| input.get(key));
+    let Some(first) = fields.next() else {
+        return RequestFolder::Absent;
+    };
+    match first.as_str() {
+        Some(folder) if !folder.is_empty() && fields.all(|field| field == first) => RequestFolder::Reported(folder),
+        _ => RequestFolder::Uncertain,
+    }
+}
+
+/// A quick approval can show a single action line if the visible text is uncut.
+pub fn shows_whole_line(exact: &str, shown: &str) -> bool {
+    exact == shown && !exact.trim().is_empty() && !exact.contains(['\n', '\r'])
 }
 
 /// An opened call's output, cut (`previewOutput`).
@@ -140,6 +186,21 @@ pub fn diff_rows(before: &str, after: &str) -> Vec<(Sign, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn approval_facts_leave_unmarked_requests_alone() {
+        let complete = serde_json::json!({"command":"make check"});
+        let missing = serde_json::Value::Null;
+        for (feature, input, can_allow, needs_full) in [
+            (None, &missing, true, false),
+            (Some(REVIEW_FULL_APPROVAL_FEATURE), &complete, true, true),
+            (Some(REVIEW_FULL_APPROVAL_FEATURE), &missing, false, true),
+            (Some(DENY_ONLY_APPROVAL_FEATURE), &complete, false, false),
+        ] {
+            assert_eq!(can_allow_request("Bash", input, feature), can_allow);
+            assert_eq!(needs_full_approval("Bash", input, feature), needs_full);
+        }
+    }
 
     fn lines(n: usize) -> String {
         (1..=n).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n")

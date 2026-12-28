@@ -12,11 +12,13 @@ use nexus_workbench::event::Decision;
 use nexus_workbench::event::{SessionAgent, StoredEvent, WbEvent};
 use nexus_workbench::interrupt::interrupted_since_message;
 use nexus_workbench::queued_delivery::Queue;
+use nexus_workbench::session_owner::{SessionOwner, Viewer};
 use nexus_workbench::session_scope::SessionScope;
 use nexus_workbench::store::Store;
 
 pub mod cloud_children;
 pub mod cloud_rows;
+mod engine_rows;
 #[cfg(test)]
 mod overview_tests;
 mod source_memo;
@@ -68,15 +70,20 @@ pub struct Transcript {
 impl Transcript {
     /// The transcript of `events`, oldest first, that hold every event from the first one's to the session's end.
     pub fn of(events: Vec<(i64, i64, WbEvent)>) -> Transcript {
-        Self::fold(events, true)
+        Self::for_agent(events, None)
+    }
+
+    /// Fold the transcript with the session's agent for commands before the first recorded switch.
+    pub fn for_agent(events: Vec<(i64, i64, WbEvent)>, agent: Option<SessionAgent>) -> Transcript {
+        Self::fold(events, true, agent)
     }
 
     /// Custom ACP records each prompt only when its runtime takes it from the queue.
     pub(crate) fn of_delivered(events: Vec<(i64, i64, WbEvent)>) -> Transcript {
-        Self::fold(events, false)
+        Self::fold(events, false, Some(SessionAgent::Acp))
     }
 
-    fn fold(events: Vec<(i64, i64, WbEvent)>, track_queue: bool) -> Transcript {
+    fn fold(events: Vec<(i64, i64, WbEvent)>, track_queue: bool, agent: Option<SessionAgent>) -> Transcript {
         let queue = if track_queue {
             Queue::of(&events)
         } else {
@@ -102,9 +109,10 @@ impl Transcript {
         // The agent only names the lead and its controls; the counts read the same for each.
         let crew = fold_crew(&stored, SessionAgent::Claude).counts;
         let interrupted = interrupted_since_message(&stored);
-        let (blocks, starts, turn_cost) = read_blocks(
+        let (blocks, starts, turn_cost) = read_blocks_for_agent(
             stored.into_iter().map(|stored| (stored.seq, stored.at, stored.event)),
             track_queue,
+            agent,
         );
         Transcript {
             queue,
@@ -138,6 +146,8 @@ pub struct CodeStore {
     data: std::path::PathBuf,
     store: Store,
     scope: SessionScope,
+    /// The fingerprint of the sign-in whose sessions it shows ([`CodeStore::seen_by`]).
+    sign_in: Option<String>,
     include_local: bool,
     /// What [`CodeStore::is_local_session`] and [`CodeStore::local_source`] read, until another connection writes the store.
     sources: source_memo::SourceMemo,
@@ -169,8 +179,21 @@ impl CodeStore {
             sources: source_memo::SourceMemo::new(&store),
             store,
             scope: scope.into(),
+            sign_in: None,
             include_local: false,
         }))
+    }
+
+    /// The same store for the person signed in with the credential of this fingerprint. Without one it shows the
+    /// organization's sessions that name nobody.
+    pub fn seen_by(mut self, sign_in: Option<String>) -> CodeStore {
+        self.sign_in = sign_in;
+        self.sources.clear();
+        self
+    }
+
+    fn sees(&self, owner: &SessionOwner) -> bool {
+        self.reader().sees(owner)
     }
 
     /// The desktop may show its own account-free ledger alongside the current organization.
@@ -195,10 +218,10 @@ impl CodeStore {
     pub fn is_local_session(&self, thread: &str) -> bool {
         self.sources.local(&self.store, thread, || {
             self.store
-                .scope_of(thread)
+                .owner_of(thread)
                 .ok()
                 .flatten()
-                .is_some_and(|scope| SessionScope::decode(&scope).is_local())
+                .is_some_and(|owner| SessionScope::decode(owner.scope()).is_local())
         })
     }
 
@@ -209,10 +232,7 @@ impl CodeStore {
             .store
             .thread(thread_id)
             .map_err(|error| error.to_string())?
-            .filter(|record| {
-                record.scope == self.scope.as_str()
-                    || (self.include_local && SessionScope::decode(&record.scope).is_local())
-            })
+            .filter(|record| self.sees(&record.scope))
             .map(|record| live(record.summary)))
     }
 
@@ -259,6 +279,7 @@ impl CodeStore {
         CodeReader {
             reader: self.store.reader(),
             scope: self.scope.clone(),
+            sign_in: self.sign_in.clone(),
             include_local: self.include_local,
         }
     }
@@ -272,19 +293,40 @@ fn live(mut thread: nexus_workbench::event::ThreadSummary) -> nexus_workbench::e
 
 pub struct CodeReader {
     scope: SessionScope,
+    sign_in: Option<String>,
     include_local: bool,
     reader: nexus_workbench::store::Reader,
 }
 
 impl CodeReader {
+    fn viewer(&self) -> Viewer {
+        self.reader.viewer(self.sign_in.as_deref())
+    }
+
+    /// Whether the session of `owner` is one that this list shows.
+    fn sees(&self, owner: &SessionOwner) -> bool {
+        self.in_scope(owner) || (self.include_local && SessionScope::decode(owner).is_local())
+    }
+
+    /// The same, without the sessions that were made with no account.
+    fn in_scope(&self, owner: &SessionOwner) -> bool {
+        owner.scope() == self.scope.as_str() && self.reader.sees(&self.viewer(), owner)
+    }
+
+    /// The person's sessions in `scope`.
+    fn threads_in(&self, scope: &str) -> Result<Vec<nexus_workbench::store::ThreadRecord>, String> {
+        let mut records = self.store().threads(scope)?;
+        let viewer = self.viewer();
+        records.retain(|record| self.reader.sees(&viewer, &record.scope));
+        Ok(records)
+    }
+
     /// Point validation against this concrete scoped reader. No replacement store or runner is resolved.
     pub fn matches_session(&self, session: &str, created: i64, project: &str, folder: &SessionFolder) -> bool {
         let Some(record) = self.reader.thread(session).ok().flatten() else {
             return false;
         };
-        if record.scope != self.scope.as_str()
-            || record.summary.created_at != created
-            || record.summary.project_id != project
+        if !self.in_scope(&record.scope) || record.summary.created_at != created || record.summary.project_id != project
         {
             return false;
         }
@@ -297,7 +339,7 @@ impl CodeReader {
                 .thread(source)
                 .ok()
                 .flatten()
-                .filter(|parent| parent.scope == self.scope.as_str())
+                .filter(|parent| self.in_scope(&parent.scope))
             else {
                 return false;
             };
@@ -326,9 +368,7 @@ impl CodeReader {
     /// The side conversations belonging to one parent, read on the background executor.
     pub fn side_chats(&self, parent: &str) -> Result<Vec<nexus_workbench::event::ThreadSummary>, String> {
         Ok(self
-            .store()
-            .threads(self.scope.as_str())
-            .map_err(|e| e.to_string())?
+            .threads_in(self.scope.as_str())?
             .into_iter()
             .map(|record| record.summary)
             .filter(|summary| summary.side_chat && summary.source_thread_id.as_deref() == Some(parent))
@@ -348,16 +388,16 @@ impl CodeReader {
         let additional_scope = self.include_local.then_some(SessionScope::local_text());
         Ok(self
             .store()
-            .search_scopes(self.scope.as_str(), additional_scope, typed, limit)?
+            .search_scopes(self.scope.as_str(), additional_scope, &self.viewer(), typed, limit)?
             .into_iter()
             .map(|hit| (hit.thread_id, hit.seq, hit.snippet))
             .collect())
     }
 
     fn visible_threads(&self) -> Result<Vec<nexus_workbench::store::ThreadRecord>, String> {
-        let mut records = self.store().threads(self.scope.as_str())?;
+        let mut records = self.threads_in(self.scope.as_str())?;
         if self.include_local {
-            records.extend(self.store().threads(SessionScope::local_text())?);
+            records.extend(self.threads_in(SessionScope::local_text())?);
         }
         Ok(records)
     }
@@ -374,15 +414,17 @@ impl CodeReader {
         self.overview_from(self.sidebar_threads(), HashMap::new())
     }
 
+    /// [`CodeReader::overview`] from what `engine` says of the sessions while it says it, with the custom agents' own.
     pub async fn sidebar_overview(
         &self,
+        engine: Option<&std::sync::Arc<crate::code_run::session_logs::SessionLogs>>,
         local: Option<&crate::code_run::LocalSessions>,
     ) -> (Result<Vec<CodeProject>, String>, Result<Vec<CodeSession>, String>) {
         let epoch = local.and_then(|local| local.sidebar_epoch(self.scope.as_str()));
         let Some((local, epoch)) = local.zip(epoch) else {
-            return self.overview();
+            return self.overview_from(self.told_threads(engine), HashMap::new());
         };
-        let threads = match self.sidebar_threads() {
+        let threads = match self.told_threads(engine) {
             Ok(threads) => threads,
             Err(error) => return (Err(error.clone()), Err(error)),
         };
@@ -402,6 +444,35 @@ impl CodeReader {
             })
             .collect();
         self.overview_from(Ok(threads), profiles)
+    }
+
+    /// Every session, from the engine while it tells the list and from the store else.
+    fn told_threads(
+        &self,
+        engine: Option<&std::sync::Arc<crate::code_run::session_logs::SessionLogs>>,
+    ) -> Result<Vec<nexus_workbench::event::ThreadSummary>, String> {
+        let told = engine
+            .and_then(|engine| engine.sessions(|rows| engine_rows::summaries(rows, &self.scope, self.include_local)));
+        match told {
+            Some(threads) => {
+                let mut threads: Vec<_> = threads.into_iter().map(live).collect();
+                self.file_no_project(&mut threads)?;
+                Ok(threads)
+            }
+            None => self.sidebar_threads(),
+        }
+    }
+
+    /// The protocol names no project for a session that has none. The sidebar lists it under its folder.
+    fn file_no_project(&self, threads: &mut [nexus_workbench::event::ThreadSummary]) -> Result<(), String> {
+        if threads.iter().all(|thread| !thread.project_id.is_empty()) {
+            return Ok(());
+        }
+        let mut projects = self.store().projects_of_threads()?;
+        for thread in threads.iter_mut().filter(|thread| thread.project_id.is_empty()) {
+            thread.project_id = projects.remove(&thread.id).unwrap_or_default();
+        }
+        Ok(())
     }
 
     fn sidebar_threads(&self) -> Result<Vec<nexus_workbench::event::ThreadSummary>, String> {
@@ -487,10 +558,7 @@ impl CodeReader {
         let summary = self
             .reader
             .thread(thread_id)?
-            .filter(|record| {
-                record.scope == self.scope.as_str()
-                    || (self.include_local && SessionScope::decode(&record.scope).is_local())
-            })
+            .filter(|record| self.sees(&record.scope))
             .map(|record| record.summary);
         Ok((summary, page.carried.into_iter().chain(page.events).collect()))
     }
@@ -505,7 +573,7 @@ impl CodeReader {
         if store
             .thread(thread_id)
             .map_err(|error| error.to_string())?
-            .is_none_or(|record| record.scope != self.scope.as_str())
+            .is_none_or(|record| !self.in_scope(&record.scope))
         {
             return Ok(None);
         }
@@ -553,13 +621,12 @@ impl CodeReader {
         String,
     > {
         let events = self.store().events_after(id, after).map_err(|e| e.to_string())?;
-        let scope = self
+        let owner = self
             .store()
-            .scope_of(id)?
-            .filter(|scope| self.include_local && SessionScope::decode(scope).is_local());
+            .owner_of(id)?
+            .filter(|owner| self.include_local && SessionScope::decode(owner.scope()).is_local());
         let summaries = self
-            .store()
-            .threads(scope.as_deref().unwrap_or(self.scope.as_str()))?
+            .threads_in(owner.as_ref().map_or(self.scope.as_str(), |owner| owner.scope()))?
             .into_iter()
             .map(|record| record.summary)
             .collect();
@@ -569,7 +636,20 @@ impl CodeReader {
     /// The session's transcript from event `start` to its end. With no `start`, the latest page; with `older`, the
     /// page before `start` too. A fixed start keeps the blocks above the reader in place as new events arrive.
     pub fn transcript(&self, thread_id: &str, start: Option<i64>, older: bool) -> Result<Transcript, String> {
-        self.events(thread_id, start, older).map(Transcript::of)
+        self.fold_transcript(thread_id, self.events(thread_id, start, older)?)
+    }
+
+    pub(crate) fn fold_transcript(
+        &self,
+        thread_id: &str,
+        events: Vec<(i64, i64, WbEvent)>,
+    ) -> Result<Transcript, String> {
+        let agent = self
+            .reader
+            .thread(thread_id)
+            .map_err(|error| error.to_string())?
+            .map(|record| record.summary.agent);
+        Ok(Transcript::for_agent(events, agent))
     }
 
     /// The events of [`CodeReader::transcript`], with their numbers and times.
@@ -939,7 +1019,7 @@ mod tests {
 
     use super::*;
     use nexus_workbench::event::TurnStatus;
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     fn ordered_thread(
         id: &str,
@@ -1723,6 +1803,7 @@ mod tests {
                 WbEvent::Error {
                     text: reason.into(),
                     detail: Some(printed.into()),
+                    code: None,
                 },
             ),
         ]);
@@ -1751,6 +1832,7 @@ mod tests {
         let error = |detail: Option<&str>| WbEvent::Error {
             text: "Antigravity is not signed in. Run `agy` to sign in.".into(),
             detail: detail.map(Into::into),
+            code: None,
         };
         for detail in [None, Some(" \n ")] {
             assert_eq!(
@@ -1781,6 +1863,7 @@ mod tests {
         let error = || WbEvent::Error {
             text: reason.into(),
             detail: Some("exit 1".into()),
+            code: None,
         };
         let blocks = blocks(vec![
             (1, start()),
@@ -1976,6 +2059,7 @@ mod tests {
                 WbEvent::Rewind {
                     before: 2,
                     cursor: None,
+                    files: None,
                 },
             ),
             (5, user("again")),
@@ -2138,6 +2222,155 @@ mod tests {
         assert!(message_time_exact(now).contains(" at "));
     }
 
+    fn folded_approval_summary(agent: SessionAgent, event: WbEvent) -> String {
+        blocks(vec![
+            (1, event),
+            (
+                2,
+                WbEvent::AgentSwitched {
+                    from: agent,
+                    to: SessionAgent::Claude,
+                    text: String::new(),
+                    left: None,
+                },
+            ),
+        ])
+        .into_iter()
+        .find_map(|block| match block {
+            Block::Approval { summary, .. } => Some(summary),
+            _ => None,
+        })
+        .expect("folded approval")
+    }
+
+    fn approval(tool: &str, input: Value) -> WbEvent {
+        WbEvent::Approval {
+            request_id: "fixture".into(),
+            tool_use_id: None,
+            tool: tool.into(),
+            input,
+            description: Some("Review this request".into()),
+            suggestions: Vec::new(),
+            parent: None,
+            feature: None,
+        }
+    }
+
+    #[test]
+    fn approval_summaries_keep_edit_paths_and_leave_questions_to_their_prompt() {
+        for (agent, tool, arguments, expected) in [
+            (
+                SessionAgent::Claude,
+                "Edit",
+                json!({"file_path":"src/fixture.rs","old_string":"old","new_string":"new"}),
+                "src/fixture.rs",
+            ),
+            (
+                SessionAgent::Claude,
+                "Write",
+                json!({"file_path":"src/fixture.rs","content":"updated"}),
+                "src/fixture.rs",
+            ),
+            (
+                SessionAgent::Claude,
+                "Read",
+                json!({"file_path":"src/fixture.rs","offset":20}),
+                "src/fixture.rs",
+            ),
+            (
+                SessionAgent::Claude,
+                "Bash",
+                json!({"command":"make check","run_in_background":true}),
+                "make check",
+            ),
+            (
+                SessionAgent::Codex,
+                "Edit",
+                json!({"path":"src/fixture.rs","diff":"updated"}),
+                "src/fixture.rs",
+            ),
+        ] {
+            assert_eq!(
+                folded_approval_summary(agent, approval(tool, arguments)),
+                expected,
+                "{agent:?} {tool}"
+            );
+        }
+        let question = approval(
+            "AskUserQuestion",
+            json!({"questions":[{"question":"Choose an option"}]}),
+        );
+        assert_eq!(folded_approval_summary(SessionAgent::Claude, question), "");
+    }
+
+    #[test]
+    fn approval_summaries_keep_the_recorded_codex_command_compact() {
+        use nexus_workbench::driver::{Out, Start};
+        use nexus_workbench::event::PermissionMode;
+        let fixture = include_str!("../../nexus-workbench/tests/fixtures/codex-0.164.0-nested-spawn.jsonl")
+            .lines()
+            .find(|line| line.contains(r#""method":"item/commandExecution/requestApproval""#))
+            .expect("recorded approval");
+        let request: Value = serde_json::from_str(fixture).expect("recorded request");
+        let mut protocol = nexus_workbench::driver::protocol(
+            SessionAgent::Codex,
+            &Start {
+                on_subscription: true,
+                mode: PermissionMode::Default,
+                model: None,
+                effort: None,
+                fast: false,
+                native_id: "fixture",
+                resume: false,
+                fork: false,
+                cwd: "/work/session",
+                rewind: None,
+                rewind_required: false,
+                instructions: None,
+                prompt: None,
+                name: None,
+            },
+        );
+        let approval = protocol
+            .read(fixture)
+            .into_iter()
+            .find_map(|out| match out {
+                Out::Event(event @ WbEvent::Approval { .. }) => Some(event),
+                _ => None,
+            })
+            .expect("Codex approval");
+        let expected = request["params"]["command"].as_str().expect("recorded command");
+        let store = CodeStore {
+            data: std::path::PathBuf::new(),
+            store: Store::in_memory().unwrap(),
+            scope: "gateway|org".into(),
+            sign_in: None,
+            include_local: false,
+            sources: source_memo::SourceMemo::off(),
+        };
+        let mut summary = ordered_thread("thread", "p", 1, None);
+        summary.agent = SessionAgent::Codex;
+        store
+            .store
+            .insert_thread(&nexus_workbench::store::ThreadRecord {
+                summary,
+                native_id: "native".into(),
+                native_started: true,
+                scope: "gateway|org".into(),
+                fork_from: None,
+                seed: None,
+                automatic_title: false,
+                delivered_seq: 0,
+                halt: None,
+            })
+            .unwrap();
+        store.store.append("thread", 1, &approval).unwrap();
+        let transcript = store.reader().transcript("thread", None, false).unwrap();
+        assert!(
+            matches!(&transcript.blocks[..], [Block::Approval { summary, .. }] if summary == expected.lines().next().unwrap())
+        );
+    }
+
     #[test]
     fn model_labels() {
         assert_eq!(model_label("claude-opus-5-5"), "Opus 5.5");
@@ -2170,6 +2403,7 @@ mod tests {
             data: std::path::PathBuf::new(),
             store: Store::in_memory().unwrap(),
             scope: "gateway|org".into(),
+            sign_in: None,
             include_local: false,
             sources: source_memo::SourceMemo::off(),
         };
@@ -2248,6 +2482,7 @@ mod tests {
             data: std::path::PathBuf::new(),
             store: Store::in_memory().unwrap(),
             scope: "gateway|org".into(),
+            sign_in: None,
             include_local: false,
             sources: source_memo::SourceMemo::off(),
         };
@@ -2324,6 +2559,7 @@ mod tests {
             data: std::path::PathBuf::new(),
             store: Store::in_memory().unwrap(),
             scope: "gateway|org".into(),
+            sign_in: None,
             include_local: false,
             sources: source_memo::SourceMemo::off(),
         };
@@ -2360,14 +2596,15 @@ mod tests {
 
     #[test]
     fn a_summary_is_one_row_of_this_scope_only() {
-        let store = CodeStore {
+        let mut store = CodeStore {
             data: std::path::PathBuf::new(),
             store: Store::in_memory().unwrap(),
             scope: "gateway|org".into(),
+            sign_in: None,
             include_local: false,
             sources: source_memo::SourceMemo::off(),
         };
-        let insert = |id: &str, scope: &str| {
+        let insert = |store: &CodeStore, id: &str, scope: SessionOwner| {
             let summary = serde_json::from_value(serde_json::json!({
                 "id": id, "projectId": "p", "title": "Deploy the docs", "agent": "claude", "model": null,
                 "permissionMode": "default", "via": "nexus", "status": "idle", "costUsd": 0.0, "nexusSessions": [],
@@ -2380,7 +2617,7 @@ mod tests {
                     summary,
                     native_id: format!("native-{id}"),
                     native_started: false,
-                    scope: scope.into(),
+                    scope,
                     fork_from: None,
                     seed: None,
                     automatic_title: false,
@@ -2389,14 +2626,24 @@ mod tests {
                 })
                 .unwrap();
         };
-        insert("mine", "gateway|org");
-        insert("theirs", "gateway|other-org");
+        insert(&store, "mine", "gateway|org".into());
+        insert(&store, "theirs", "gateway|other-org".into());
         assert_eq!(
             store.summary("mine").unwrap().map(|summary| summary.title),
             Some("Deploy the docs".into())
         );
         assert_eq!(store.summary("theirs").unwrap(), None);
         assert_eq!(store.summary("gone").unwrap(), None);
+
+        // One that names its person is only in that person's list.
+        let ada = nexus_workbench::session_owner::Maker::SignIn("ada".into());
+        insert(&store, "adas", SessionOwner::new("gateway|org", ada));
+        for (sign_in, sees) in [(Some("ada"), true), (Some("bea"), false), (None, false)] {
+            store = store.seen_by(sign_in.map(str::to_owned));
+            assert_eq!(store.summary("adas").unwrap().is_some(), sees, "{sign_in:?}");
+            let listed = store.reader().visible_threads().unwrap().len();
+            assert_eq!(listed, 1 + usize::from(sees), "{sign_in:?}");
+        }
     }
 
     #[test]
@@ -2405,6 +2652,7 @@ mod tests {
             data: std::path::PathBuf::new(),
             store: Store::in_memory().unwrap(),
             scope: "gateway|org".into(),
+            sign_in: None,
             include_local: false,
             sources: source_memo::SourceMemo::off(),
         };

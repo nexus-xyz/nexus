@@ -17,8 +17,8 @@ use crate::linked::results::{Wait, WaitAnswer, WaitMode};
 use crate::linked::{
     MAX_CLOUD_PROMPT, MAX_PROMPT, OrchCode, OrchError, StartChild, SubsessionAgents, plan_only_labels,
 };
-use crate::schedules::When;
 use crate::schedules::agents::AgentSchedule;
+use crate::schedules::{Overlap, When};
 
 use super::inbox_tools;
 pub use super::inbox_tools::{EDIT as INBOX_EDIT, READ as INBOX_READ, SEND as INBOX_SEND, STATUS as INBOX_STATUS};
@@ -269,7 +269,8 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
                             stays, and you can message it again later. Stop only when the work may resume. When it \
                             was replaced or cancelled by the person, archive it instead. Archive it too when you \
                             read its result, need nothing more from it, and the person won't need it in the \
-                            sidebar.",
+                            sidebar. A cloud subsession is the exception: only stop it, because archiving one deletes \
+                            its conversation.",
             "inputSchema": {
                 "type": "object",
                 "properties": {"session_id": session_id},
@@ -315,10 +316,10 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
                             Archive one whose result you read when you need nothing more from it and the person \
                             won't need it in the sidebar. Archive this session itself only when the person asks, or \
                             a saved memory says to always do so. It leaves the sidebar, and the person can restore \
-                            it. A cloud subsession's machine is deleted, unless it holds commits on no remote: then \
-                            it stays and the refusal names them. Its branch stays. Its worktree stays until the \
-                            person's worktree cleanup removes it, which never drops uncommitted or unpushed work. Tell \
-                            the person. If any of your messages expire, expired_message_ids lists their IDs.",
+                            it. Its branch stays. Its worktree stays until the person's worktree cleanup removes it, \
+                            which never drops uncommitted or unpushed work. Tell the person. A cloud subsession is \
+                            refused: archiving one deletes its conversation, so only the person does it. Stop it with \
+                            stop_session instead. If any of your messages expire, expired_message_ids lists their IDs.",
             "inputSchema": {
                 "type": "object",
                 "properties": {"session_id": {"type": "string",
@@ -405,7 +406,12 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
                         "description": "Never above this session's; default: this session's. An agent that does not offer the mode is refused, with the modes it offers."},
                     "max_runs_per_day": {"type": "integer", "minimum": 1, "maximum": 48, "default": 12},
                     "catch_up": {"type": "boolean", "default": true,
-                        "description": "When Nexus was closed at a run's time: run once when it opens (true), or skip it."}
+                        "description": "When Nexus was closed at a run's time: run once when it opens (true), or skip it."},
+                    "overlap": {"type": "string", "enum": ["skip", "queue", "allow"], "default": "skip",
+                        "description": "When the last run still works at a run's time: skip the run, queue one run for when the last ends, or allow both at once."},
+                    "timeout_minutes": {"type": "integer", "minimum": 1, "maximum": crate::schedules::MAX_TIMEOUT_MINUTES,
+                        "description": "Stop a run still working this many minutes after it started. Default: no limit."},
+                    "repo": {"type": "string", "description": "In a project that is a folder of repositories: the one each run works in, its folder name as list_projects lists it in repos. With repo, each run gets a worktree of that repository. Without it, each run starts in the project folder and works in the repositories its prompt names. An unknown name is refused."}
                 },
                 "required": ["prompt"],
                 "additionalProperties": false
@@ -603,10 +609,9 @@ pub(crate) async fn call(
             Err(error) => Err(error),
         },
         ARCHIVE => match optional(args, "session_id") {
-            Ok(Some(child)) if is_cloud(workbench, caller, &child) => workbench
-                .archive_cloud_child(caller, &child)
-                .await
-                .map(|running| json!({"session_id": child, "status": "archived", "was_running": running})),
+            Ok(Some(child)) if is_cloud(workbench, caller, &child) => {
+                Err(workbench.archive_cloud_child(caller, &child))
+            }
             Ok(target) => workbench.archive_session(caller, target.as_deref()).map(|archived| {
                 let mut result = json!({"session_id": target.as_deref().unwrap_or(caller), "status": "archived",
                                         "was_running": archived.was_running});
@@ -878,6 +883,9 @@ fn schedule_args(args: &Map<String, Value>) -> Result<AgentSchedule, OrchError> 
         )?,
         max_runs_per_day: number("max_runs_per_day")?,
         catch_up,
+        overlap: choice(args, "overlap", Overlap::parse, "skip, queue and allow")?,
+        timeout_minutes: number("timeout_minutes")?,
+        repo: optional(args, "repo")?.filter(|repo| !repo.trim().is_empty()),
     })
 }
 
@@ -1060,6 +1068,8 @@ mod tests {
                 "OpenCode",
                 #[cfg(feature = "grok")]
                 "Grok",
+                #[cfg(feature = "copilot")]
+                "GitHub Copilot",
                 #[cfg(feature = "vibe")]
                 "Mistral Vibe",
                 #[cfg(feature = "muse")]
@@ -1172,6 +1182,7 @@ mod tests {
                     "Stop only when the work may resume.",
                     "archive it instead.",
                     "the person won't need it in the sidebar.",
+                    "A cloud subsession is the exception: only stop it",
                 ][..],
             ),
             (
@@ -1193,6 +1204,7 @@ mod tests {
                     "Archive this session itself only when the person asks",
                     "Its branch stays. Its worktree stays until the person's worktree cleanup removes it, which \
                      never drops uncommitted or unpushed work. Tell the person.",
+                    "A cloud subsession is refused",
                 ][..],
             ),
         ] {

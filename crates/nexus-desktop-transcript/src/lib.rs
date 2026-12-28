@@ -7,6 +7,7 @@
 
 pub mod agent_questions;
 pub mod answer_footer;
+pub mod app_action_row;
 pub mod attached_files;
 pub mod code_blocks;
 pub mod code_folds;
@@ -20,6 +21,8 @@ pub mod message_actions;
 pub mod message_fold;
 pub mod message_versions;
 pub mod now_line;
+pub mod permission_input;
+pub mod prompt_history;
 pub mod prompts;
 pub mod read;
 pub mod reading;
@@ -38,7 +41,7 @@ pub mod transcript_block;
 pub mod transcript_lines;
 pub mod turn_footer;
 pub mod user_message;
-pub mod voice_summary;
+pub use nexus_session_types::voice_summary;
 pub mod watched_row;
 
 pub use nexus_desktop_ui::status_marks;

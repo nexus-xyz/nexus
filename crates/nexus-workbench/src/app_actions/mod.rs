@@ -35,11 +35,12 @@ use crate::Workbench;
 use crate::event::Project;
 use crate::linked::{OrchCode, OrchError};
 use crate::store::ThreadRecord;
+pub(crate) use confirm::NOT_WAITING;
 pub(crate) use confirm::Requests;
 pub use confirm::{ActionRequest, MAX_WAITING, mcp};
 pub use owned::Owned;
 pub(crate) use undo::Undos;
-pub use undo::{Notice, UNDO, UndoGrant, done_text};
+pub use undo::{KEEP, Notice, UNDO, UndoGrant, done_text};
 pub use window::{WindowCall, WindowCommand, WindowRun};
 
 /// The most sessions or projects one call may change.

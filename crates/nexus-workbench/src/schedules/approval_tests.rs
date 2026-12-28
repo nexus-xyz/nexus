@@ -18,10 +18,13 @@ fn input(when: When, enabled: bool) -> ScheduleInput {
         effort: None,
         via: Via::Nexus,
         worktree: true,
+        repo: None,
         when,
         enabled,
         max_runs_per_day: None,
         catch_up: true,
+        overlap: Default::default(),
+        timeout_minutes: None,
     }
 }
 

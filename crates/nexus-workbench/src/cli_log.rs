@@ -9,6 +9,7 @@
 use std::path::Path;
 
 use crate::event::{Decision, PermissionMode, SessionAgent, ThreadStatus, ThreadSummary, Via, WbEvent};
+use crate::session_owner::SessionOwner;
 use crate::store::ThreadRecord;
 use crate::{Result, Workbench, now_ms};
 
@@ -130,7 +131,7 @@ impl Workbench {
             },
             native_id: run.native_id.to_string(),
             native_started: true,
-            scope,
+            scope: SessionOwner::new(scope, self.viewer().maker()),
             fork_from: None,
             seed: None,
             automatic_title: true,

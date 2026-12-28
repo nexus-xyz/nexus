@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use nexus_session_types::event::{PermissionSuggestion, QUESTION_TOOL, WbEvent};
 use serde_json::Value;
 
+use crate::facts;
 use crate::turns::{Decision, OpenPrompt, PromptKind, PromptOption};
 
 /// What an answer calls one of a prompt's questions: its `id`, or its text when it has none.
@@ -140,8 +141,14 @@ impl OpenPrompt {
         };
         let mut prompt = Self::of_approval(request_id, tool, input, description.as_deref(), suggestions);
         if let Some(feature) = feature {
-            prompt.kind = PromptKind::Ui;
             prompt.feature = Some(feature.as_str().into());
+            if feature != nexus_session_types::event::REVIEW_FULL_APPROVAL_FEATURE {
+                prompt.kind = PromptKind::Ui;
+            }
+        }
+        if prompt.kind == PromptKind::Ui
+            || !nexus_session_types::tool_rows::can_allow_request(tool, input, feature.as_deref())
+        {
             prompt.options.retain(|option| option.decision == Decision::Deny);
         }
         Some(prompt)
@@ -177,6 +184,7 @@ impl OpenPrompt {
             summary: summary(tool, input, description),
             options,
             feature: None,
+            questions: if question { facts::questions(input) } else { Vec::new() },
         }
     }
 

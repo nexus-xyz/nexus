@@ -128,6 +128,7 @@ fn groups_offered_tools_by_access_and_keeps_account_management() {
         level: "disabled".into(),
         teams: vec![],
         default: true,
+        version: None,
     }];
     let groups = group_cards(&connectors, &[], Some(&chosen), admin);
     let ids: Vec<Group> = groups.iter().map(|(group, _)| *group).collect();
@@ -275,6 +276,7 @@ fn a_row_says_one_status_or_offers_connect() {
         level: level.into(),
         teams: vec![],
         default: false,
+        version: None,
     };
     let everyone = chosen("enabled_for_all");
     let for_all = card(&jira, &[], Some(&everyone), admin);
@@ -393,6 +395,8 @@ fn every_gateway_connector_has_a_logo_but_three() {
         "stripe",
         "zendesk",
         "zoom",
+        "context7",
+        "firecrawl",
     ];
     for id in ids {
         assert!(
@@ -431,7 +435,7 @@ fn short_lines_names_and_refusals() {
 }
 
 #[test]
-fn a_persons_page_groups_by_what_they_do_next_and_never_shows_the_organizations_accounts() {
+fn a_persons_page_groups_by_what_they_do_next_and_shows_shared_accounts_as_connected() {
     let member = Rights {
         manage: false,
         own: true,
@@ -447,7 +451,7 @@ fn a_persons_page_groups_by_what_they_do_next_and_never_shows_the_organizations_
     let connections = parse_connections(&json!({ "connections": [
         { "connector": "linear", "scope": "user", "account": "mine", "status": "needs_reconnect" },
         { "connector": "jira", "scope": "org", "account": "acme" },
-        { "connector": "old-thing", "scope": "user", "account": "kept" }
+        { "connector": "old-thing", "scope": "org", "account": "kept" }
     ]}));
     let shelves = mine_shelves(&connectors, &connections, member);
     let named: Vec<(Shelf, Vec<&str>)> = shelves
@@ -457,19 +461,28 @@ fn a_persons_page_groups_by_what_they_do_next_and_never_shows_the_organizations_
     assert_eq!(
         named,
         vec![
-            (Shelf::Connected, vec!["Linear"]),
-            (Shelf::Ready, vec!["Jira", "Notion"]),
+            (Shelf::Connected, vec!["Linear", "Jira"]),
+            (Shelf::Ready, vec!["Notion"]),
             (Shelf::Unavailable, vec!["GitHub"]),
             (Shelf::Preview, vec!["Old Thing"]),
         ]
     );
-    // Jira's organization account is the organization's page's, not the person's.
-    let jira = &shelves[1].1[0];
-    assert!(jira.org.is_empty() && jira.mine.is_empty());
-    // A person who may not connect their own sees a usable connector as served by the organization.
+    // Jira's account is the organization's: the tile says so, and the person can still connect their own.
+    let jira = &shelves[0].1[1];
+    assert!(jira.mine.is_empty());
+    assert_eq!(jira.org[0].account, "acme");
+    assert_eq!(owners_label(jira, "Acme"), "Shared by Acme");
+    assert_eq!(owners_label(&shelves[0].1[0], "Acme"), "Only you, in Acme");
+    // A connector that accepts personal accounts does not prove the organization provides an account.
     let reader = Rights::default();
-    let shelves = mine_shelves(&connectors[..1], &[], reader);
-    assert_eq!(shelves[0].0, Shelf::Shared);
+    for connector in &connectors[..2] {
+        let shelves = mine_shelves(std::slice::from_ref(connector), &connections, reader);
+        assert_eq!(shelves[0].0, Shelf::Restricted);
+        assert!(shelves[0].1[0].mine.is_empty() && shelves[0].1[0].org.is_empty());
+        assert!(!quick_connect(&shelves[0].1[0], reader));
+    }
+    let managed = parse_connectors(&json!({"connectors":[{"name":"internal", "usable":true,"connects":[]}]}));
+    assert_eq!(mine_shelves(&managed, &[], reader)[0].0, Shelf::Shared);
     assert!(Shelf::Shared.folds() && Shelf::Unavailable.folds() && !Shelf::Ready.folds());
 }
 
@@ -500,6 +513,7 @@ fn each_answer_says_what_it_means() {
         level: level.into(),
         teams: vec![],
         default,
+        version: None,
     };
     assert_eq!(LEVELS.map(|(_, label)| label), ["Off", "Their own account", "Everyone"]);
     assert_eq!(

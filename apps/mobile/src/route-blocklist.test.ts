@@ -13,8 +13,8 @@ const blocked = (route: string, env: Record<string, string | undefined>) => rout
 
 describe("routes a build leaves out", () => {
   it("leaves out guest mode unless its flag is on, and always keeps cloud sessions", () => {
-    expect(hiddenRoutes({ NODE_ENV: "development" })).toEqual(["guest.tsx"]);
-    const on = { NODE_ENV: "development", EXPO_PUBLIC_NEXUS_GUEST: "on" };
+    expect(hiddenRoutes({ NODE_ENV: "development" })).toContain("guest.tsx");
+    const on = { NODE_ENV: "development", EXPO_PUBLIC_NEXUS_GUEST: "on", EXPO_PUBLIC_NEXUS_BOTS: "on" };
     expect(hiddenRoutes(on)).toEqual([]);
     expect(hiddenRoutes({ NODE_ENV: "production" })).not.toContain("(app)/(main)/cloud-sessions/");
   });
@@ -40,6 +40,16 @@ describe("routes a build leaves out", () => {
     // src/diagnostics.ts and src/guest.ts sit outside src/app.
     expect(routeBlockList(APP, production).some((pattern) => pattern.test(fileURLToPath(new URL("./diagnostics.ts", import.meta.url))))).toBe(false);
     expect(routeBlockList(APP, production).some((pattern) => pattern.test(fileURLToPath(new URL("./guest.ts", import.meta.url))))).toBe(false);
+  });
+
+  it("leaves out the bot screens unless their flag is on", () => {
+    const off = { NODE_ENV: "production" };
+    for (const route of ["(app)/(drawer)/(chat)/bot/[id].tsx", "(app)/(main)/bots.tsx", "(app)/(main)/bot-overview/[id].tsx"]) {
+      expect(blocked(route, off), route).toBe(true);
+      expect(blocked(route, { ...off, EXPO_PUBLIC_NEXUS_BOTS: "on" }), route).toBe(false);
+    }
+    // A sibling whose name only starts like a bot route stays.
+    expect(blocked("(app)/(main)/bots-old.tsx", off)).toBe(false);
   });
 
   it("makes patterns Metro can join with its own: no flags", () => {

@@ -17,8 +17,10 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, Subscription, Task, TaskExt as _, Window, div, px,
 };
 
+use crate::assistant_place::AssistantOpen;
 #[cfg(target_family = "wasm")]
 use crate::browser;
+use crate::channels::ChannelsOpen;
 use crate::chat::{ASK, hold_focus};
 use crate::chats::KeptSidebar;
 use crate::cloud::settings::{Settings, Subject};
@@ -26,14 +28,18 @@ use crate::cloud::{Cloud, Listed, Unsent};
 use crate::code::{Asked, CodeSession, Tab};
 use crate::composer::{Drafts, Kept};
 use crate::conversation::{Conversation, State, Waiting};
+use crate::elsewhere::NOT_AVAILABLE;
 use crate::fonts;
 #[cfg(target_family = "wasm")]
 use crate::gateway;
 use crate::gateway::{Account, Failure, Session};
 use crate::images::Message;
+use crate::inbox::Inbox;
 use crate::lines::{Kind, Line};
 use crate::model_menu::{self, ModelMenu};
 use crate::route::{self, History, Links, PREVIEW_ORG, Route};
+use crate::search;
+use crate::settings::SettingsOpen;
 use crate::skills::Skills;
 use crate::transcript::Transcript;
 use nexus_desktop_ui::floating_dock::DockHeight;
@@ -109,7 +115,7 @@ pub struct NexusWeb {
     phase: Phase,
     session: Option<Session>,
     /// The preview: sample chats, answers written here.
-    preview: bool,
+    pub(crate) preview: bool,
     /// The connection to Nexus, the chat list and the chats.
     pub(crate) cloud: Entity<Cloud>,
     chat: Entity<Conversation>,
@@ -125,14 +131,21 @@ pub struct NexusWeb {
     base: String,
     /// nexus.inc's sign-in, sign-out and session route for this page. Native builds sign in nowhere.
     #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
-    links: Links,
+    pub(crate) links: Links,
     /// The org slug in the address. None until nexus.inc names it.
-    org: Option<String>,
+    pub(crate) org: Option<String>,
+    /// Reads the person's accounts for the switcher (`accounts.rs`). None: nobody signed in here.
+    pub(crate) read_orgs: Option<crate::gateway::ReadOrgs>,
+    /// The switcher's list on its way. A new read drops the one before.
+    pub(crate) reading_orgs: Option<Task<()>>,
+    /// Where the switcher went: a native build has no page to load.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) went_to: Option<String>,
     /// The tab's title as last set.
     shown_title: String,
     /// In a narrow window, whether the chat list fills it (else the open chat does). It starts true on a home
     /// address, so a phone draws the list's empty column from the first frame, the same as the page's loading shell.
-    list_open: bool,
+    pub(crate) list_open: bool,
     /// Where the page is in the tab's history, for the head's Back and Forward.
     pub(crate) history: History,
     /// The window's text for screen readers and the browser's find.
@@ -147,6 +160,8 @@ pub struct NexusWeb {
     pub(crate) model_menu: Entity<ModelMenu>,
     /// The composer's `/` menu (`skills.rs`).
     pub(crate) skills: Skills,
+    /// The search over the page, while it is open (`search.rs`).
+    pub(crate) search: Option<search::Open>,
     /// The person drags files over the page.
     pub(crate) files_over: bool,
     /// How many pastes, drops and picks are being read, and whether the message goes out after them.
@@ -166,7 +181,7 @@ pub struct NexusWeb {
     pub(crate) transcript: Transcript,
     /// The next frame puts the caret in the composer: a chat opened, so typing goes to it with no click first. Not in
     /// a narrow window, where it would raise a phone's keyboard over the chat.
-    wants_caret: bool,
+    pub(crate) wants_caret: bool,
     /// The height of the composer floating over the transcript's foot.
     pub(crate) dock: DockHeight,
     /// The message just copied: its button shows a check until the reset runs.
@@ -174,6 +189,18 @@ pub struct NexusWeb {
     pub(crate) _copied_reset: Option<Task<()>>,
     /// Desktop's frame and sidebar (`shell.rs`).
     pub(crate) shell: crate::shell::Shell,
+    /// The Inbox, over the open chat (`inbox.rs`).
+    pub(crate) inbox: Inbox,
+    /// Channels, over the open chat (`channels.rs`).
+    pub(crate) channels: ChannelsOpen,
+    /// The Assistant, over the open chat (`assistant_place.rs`).
+    pub(crate) assistant: AssistantOpen,
+    /// Settings, over the open chat or channel (`settings.rs`).
+    pub(crate) settings: SettingsOpen,
+    /// The address names a page this app does not have (`elsewhere.rs`).
+    pub(crate) elsewhere: Option<String>,
+    /// The organization's Usage, when that is the page (`usage.rs`).
+    pub(crate) usage: crate::usage::UsageOpen,
     /// What the next new session starts with (`start.rs`).
     pub(crate) start: crate::start::Start,
     /// Takes focus from the composer when a drag starts between messages, so Ctrl or Cmd + C copies what it selects.
@@ -222,7 +249,8 @@ impl NexusWeb {
             .list
             .set_scroll_handler(move |_, window, cx| hold_focus(&focus, window, cx));
         let (base, route, links) = address();
-        let list_open = route.chat.is_none();
+        let page = route.board || route.inbox || route.agent.is_some() || route.elsewhere.is_some();
+        let list_open = route.chat.is_none() && !page;
         let cloud = cx.new(Cloud::new);
         let chat = cloud.update(cx, |cloud, cx| cloud.new_chat(cx));
         let cloud_changes = cx.observe(&cloud, |this, _, cx| this.sync(cx));
@@ -245,6 +273,10 @@ impl NexusWeb {
             base,
             links,
             org: None,
+            read_orgs: None,
+            reading_orgs: None,
+            #[cfg(not(target_family = "wasm"))]
+            went_to: None,
             shown_title: String::new(),
             list_open,
             history: History::new(place()),
@@ -255,6 +287,7 @@ impl NexusWeb {
             composer,
             model_menu,
             skills: Skills::default(),
+            search: None,
             files_over: false,
             attaching: 0,
             send_when_ready: false,
@@ -269,6 +302,12 @@ impl NexusWeb {
             copied: None,
             _copied_reset: None,
             shell,
+            inbox: Inbox::default(),
+            channels: ChannelsOpen::default(),
+            assistant: AssistantOpen::default(),
+            settings: SettingsOpen::new(cx),
+            elsewhere: None,
+            usage: crate::usage::UsageOpen::default(),
             start: crate::start::Start::default(),
             transcript_focus,
             #[cfg(target_family = "wasm")]
@@ -276,6 +315,7 @@ impl NexusWeb {
             _subscriptions: vec![subscription, picks, caret, sidebar_events, cloud_changes, unsent],
         };
         this.follow_history(cx);
+        Self::follow_search_key(window, cx);
         #[cfg(target_family = "wasm")]
         {
             Self::follow_file_pastes(window, cx);
@@ -291,11 +331,26 @@ impl NexusWeb {
         let view = cx.entity().downgrade();
         let cx = cx.to_async();
         crate::a11y::Mirror::new(move |href| {
-            view.update(&mut cx.clone(), |this, cx| match Route::parse(&this.base, &href).chat {
-                Some(id) => this.open_chat(id, cx),
-                None => this.start_chat(cx),
+            view.update(&mut cx.clone(), |this, cx| {
+                // Sign out and nexus.inc's other pages are not this app's.
+                if this
+                    .pages()
+                    .iter()
+                    .any(|page| page.href == href && page.title != "Settings")
+                {
+                    return false;
+                }
+                match Route::parse(&this.base, &href) {
+                    Route { settings: true, .. } => this.open_settings(cx),
+                    Route { board: true, .. } => this.open_channels(cx),
+                    Route { inbox: true, .. } => this.open_inbox(cx),
+                    Route { agent: Some(_), .. } => this.open_assistant(cx),
+                    Route { chat: Some(id), .. } => this.open_chat(id, cx),
+                    _ => this.start_chat(cx),
+                }
+                true
             })
-            .ok();
+            .unwrap_or_default()
         })
     }
 
@@ -309,7 +364,7 @@ impl NexusWeb {
                 this.history.moved(browser::place());
                 cx.notify();
                 let route = Route::parse(&this.base, &browser::path());
-                this.show(route.chat, cx);
+                this.show(route, cx);
             })
             .ok();
         });
@@ -337,13 +392,38 @@ impl NexusWeb {
         cx.notify();
     }
 
-    /// Shows chat `id`, or a new chat, with no change to the address.
+    /// Shows what `route` names, a chat, a new chat, Channels or the Assistant, with no change to the address.
     #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
-    fn show(&mut self, id: Option<String>, cx: &mut Context<Self>) {
-        if self.phase != Phase::Ready || self.open.id == id {
+    pub(crate) fn show(&mut self, route: Route, cx: &mut Context<Self>) {
+        if self.phase != Phase::Ready {
             return;
         }
-        match id {
+        if route.settings {
+            return self.want_settings(cx);
+        }
+        let left_settings = self.leave_settings();
+        if route.board {
+            return self.want_channels(cx);
+        }
+        if route.inbox {
+            return self.show_inbox_page(cx);
+        }
+        if let Some(conversation) = route.agent {
+            return self.want_assistant(conversation, cx);
+        }
+        if let Some(page) = route.elsewhere {
+            return self.want_elsewhere(page, cx);
+        }
+        let left = self.uncover_chat() | left_settings;
+        if self.open.id == route.chat {
+            if left {
+                self.list_open = route.chat.is_none();
+                self.wants_caret = true;
+                cx.notify();
+            }
+            return;
+        }
+        match route.chat {
             Some(id) => self.show_chat(id, cx),
             None => {
                 self.new_chat_draft(cx);
@@ -355,8 +435,16 @@ impl NexusWeb {
 
     /// The address of the open chat.
     #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
-    fn route_path(&self) -> Option<String> {
-        self.path(self.open.id.clone())
+    pub(crate) fn route_path(&self) -> Option<String> {
+        self.route_to(Route {
+            chat: self.open.id.clone(),
+            board: self.channels.active(),
+            inbox: self.inbox.open,
+            agent: self.assistant.place(),
+            settings: self.settings.open,
+            elsewhere: self.elsewhere.clone(),
+            org: None,
+        })
     }
 
     /// The window's text for the accessibility copy (`a11y`).
@@ -376,17 +464,139 @@ impl NexusWeb {
             .or_else(|| self.paste_note.as_ref().map(|note| note.to_string()))
             .or_else(|| self.open.missing.then(|| NOT_FOUND_TEXT.to_string()));
         let whole = self.whole(cx);
+        let channels = self.channels.active().then(|| self.channels.spoken(cx));
+        let settings = self.settings.open;
+        let board = self.channels.offered().then(|| Link {
+            href: self
+                .route_to(Route {
+                    board: true,
+                    ..Route::default()
+                })
+                .unwrap_or_default(),
+            title: "Board".into(),
+            current: channels.is_some(),
+        });
+        let chats = crate::chats::listed(&whole).map(|chat| Link {
+            href: self.chat_path(&chat.id).unwrap_or_default(),
+            title: chat.title.clone(),
+            current: chat.open,
+        });
+        let inbox = self.inbox.offered().then(|| Link {
+            href: self
+                .route_to(Route {
+                    inbox: true,
+                    ..Route::default()
+                })
+                .unwrap_or_default(),
+            title: "Inbox".into(),
+            current: self.inbox.open,
+        });
+        let assistant = self.assistant.offered().then(|| Link {
+            href: self
+                .route_to(Route {
+                    agent: Some(None),
+                    ..Route::default()
+                })
+                .unwrap_or_default(),
+            title: "Nexus".into(),
+            current: self.assistant.active(),
+        });
+        let places = assistant.into_iter().chain(inbox).chain(board);
+        let chats = places.chain(chats).collect();
+        if settings {
+            return Snapshot {
+                title: "Settings".into(),
+                new_chat: self.path(None),
+                pages: self.pages(),
+                chats,
+                chat: Some("settings".into()),
+                ..Snapshot::default()
+            };
+        }
+        if self.inbox.open {
+            return Snapshot {
+                title: "Inbox".into(),
+                new_chat: self.path(None),
+                pages: self.pages(),
+                chats,
+                chat: Some("inbox".into()),
+                messages: self
+                    .inbox
+                    .spoken()
+                    .into_iter()
+                    .map(|(about, text)| Line {
+                        mine: false,
+                        from: Some(about),
+                        text,
+                    })
+                    .collect(),
+                ..Snapshot::default()
+            };
+        }
+        if let Some(page) = self.assistant.page().filter(|_| self.assistant.active()) {
+            let page = page.read(cx);
+            return Snapshot {
+                title: "Nexus".into(),
+                new_chat: self.path(None),
+                pages: self.pages(),
+                chats,
+                chat: Some(format!("agent {}", page.conversation().unwrap_or_default())),
+                messages: page
+                    .spoken()
+                    .into_iter()
+                    .map(|(mine, text)| Line { mine, from: None, text })
+                    .collect(),
+                error: page.trouble(),
+                ..Snapshot::default()
+            };
+        }
+        if let Some(channels) = channels {
+            return Snapshot {
+                title: channels.title,
+                new_chat: self.path(None),
+                pages: self.pages(),
+                chats,
+                chat: Some(format!("board {}", channels.place)),
+                messages: channels
+                    .messages
+                    .into_iter()
+                    .map(|said| Line {
+                        mine: false,
+                        from: Some(said.who),
+                        text: said.text,
+                    })
+                    .collect(),
+                field: Some("Message"),
+                ..Snapshot::default()
+            };
+        }
+        if let Some(usage) = &self.usage.shown {
+            return Snapshot {
+                title: "Usage".into(),
+                new_chat: self.path(None),
+                pages: self.pages(),
+                chats,
+                usage: Some(usage.clone()),
+                error: usage.trouble().map(Into::into),
+                ..Snapshot::default()
+            };
+        }
+        if self.elsewhere.is_some() {
+            return Snapshot {
+                title: NOT_AVAILABLE.into(),
+                new_chat: self.path(None),
+                pages: self.pages(),
+                chats,
+                error: Some(crate::elsewhere::NOT_AVAILABLE_TEXT.into()),
+                ..Snapshot::default()
+            };
+        }
         Snapshot {
             title: self.open.title.clone(),
+            usage: None,
             new_chat: self.path(None),
             pages: self.pages(),
-            chats: crate::chats::listed(&whole)
-                .map(|chat| Link {
-                    href: self.chat_path(&chat.id).unwrap_or_default(),
-                    title: chat.title.clone(),
-                    current: chat.open,
-                })
-                .collect(),
+            chats,
             chat: self.open.id.clone(),
             messages: self
                 .open
@@ -394,9 +604,11 @@ impl NexusWeb {
                 .iter()
                 .map(|message| Line {
                     mine: message.mine(),
+                    from: None,
                     text: message.words(),
                 })
                 .collect(),
+            field: None,
             attached: crate::images::names(self.drafts.images(&self.open.id)).map(|names| names.to_string()),
             error,
         }
@@ -414,14 +626,27 @@ impl NexusWeb {
                 ("Choose an account", self.links.choose_account()),
                 ("Sign out", self.links.sign_out()),
             ],
-            Phase::Ready => vec![("Sign out", self.links.sign_out())],
+            Phase::Ready => vec![
+                ("Settings", self.settings_path().unwrap_or_default()),
+                ("Switch account", self.links.choose_account()),
+                ("Sign out", self.links.sign_out()),
+            ],
         };
         let link = |(title, href): (&str, String)| crate::a11y::Link {
             href,
             title: title.into(),
-            current: false,
+            current: title == "Settings" && self.settings.open,
         };
         pages.into_iter().map(link).collect()
+    }
+
+    /// The organization's part of the address.
+    pub(crate) fn org(&self) -> Option<&str> {
+        self.org.as_deref()
+    }
+
+    pub(crate) fn links(&self) -> &Links {
+        &self.links
     }
 
     /// The address of chat `id`.
@@ -431,18 +656,31 @@ impl NexusWeb {
 
     /// The address of a chat, or of a new one. None while nexus.inc has not named the org.
     fn path(&self, chat: Option<String>) -> Option<String> {
+        self.route_to(Route {
+            chat,
+            ..Route::default()
+        })
+    }
+
+    /// The address of `route` in the person's organization.
+    pub(crate) fn route_to(&self, route: Route) -> Option<String> {
         let org = if self.preview {
             PREVIEW_ORG.to_string()
         } else {
             self.org.clone()?
         };
-        let route = Route { org: Some(org), chat };
-        Some(route.path(&self.base))
+        Some(
+            Route {
+                org: Some(org),
+                ..route
+            }
+            .path(&self.base),
+        )
     }
 
     /// Adds the open chat's address to the tab's history (`push`), or puts it in place of the current one.
     #[cfg_attr(not(target_family = "wasm"), allow(unused_variables))]
-    fn set_address(&mut self, push: bool) {
+    pub(crate) fn set_address(&mut self, push: bool) {
         #[cfg(target_family = "wasm")]
         if let Some(path) = self.route_path()
             && path != browser::path()
@@ -459,16 +697,27 @@ impl NexusWeb {
     fn start(&mut self, route: Route, cx: &mut Context<Self>) {
         if route.org.as_deref() == Some(PREVIEW_ORG) {
             self.start_preview(cx);
-            self.show(route.chat, cx);
+            self.show(route, cx);
+            // The samples took the address of a new chat.
+            self.set_address(false);
             return;
         }
         let org = route.org.clone().or_else(|| gateway::query("org"));
         let (sign_in, mut answers) = gateway::SignIn::new(self.links.session(), org);
         let socket = self.links.core(&browser::origin());
+        if let Some(board) = self.links.board(&browser::origin()) {
+            self.channels = ChannelsOpen::served_by(board, sign_in.ask());
+        }
+        if let Some(base) = self.links.agent() {
+            self.assistant = AssistantOpen::served_by(gateway::assistant(base));
+        }
         let config = nexus_protocol_client::Config::new("web-gpui", env!("CARGO_PKG_VERSION"), sign_in.clone());
         let client = nexus_desktop_protocol::connect(config, &socket, cx);
         self.cloud
             .update(cx, |cloud, cx| cloud.connect(client.clone(), sign_in.make_chat(), cx));
+        self.read_orgs = Some(sign_in.read_orgs());
+        self.inbox = Inbox::served_by(sign_in.caller());
+        self.usage.read = Some(sign_in.read_usage());
         self.look_for_protocol(client, cx);
         self.follow_network(cx);
         self._sign_in = Some(cx.spawn(async move |this, cx| {
@@ -513,6 +762,9 @@ impl NexusWeb {
         browser::on_network(move || {
             view.update(&mut now, |this, cx| {
                 this.cloud.read(cx).connect_now();
+                if !browser::hidden() {
+                    this.refresh_inbox(cx);
+                }
                 this.sync(cx);
             })
             .ok();
@@ -572,6 +824,7 @@ impl NexusWeb {
         let slug = self.session.as_ref().and_then(|session| session.tenant.slug.clone());
         self.org = slug.or_else(|| route.org.clone());
         self.phase = Phase::Ready;
+        self.watch_inbox(cx);
         #[cfg(target_family = "wasm")]
         if let Some(kept) = self.org.as_deref().and_then(browser::drafts) {
             self.start_from(Kept::read(&kept), cx);
@@ -580,7 +833,22 @@ impl NexusWeb {
         let same_org = route.org.is_none() || route.org == self.org;
         match route.chat.clone().filter(|_| same_org) {
             Some(id) => self.show_chat(id, cx),
-            None => self.set_address(false),
+            None => {
+                if same_org {
+                    if route.settings {
+                        self.want_settings(cx);
+                    } else if route.board {
+                        self.want_channels(cx);
+                    } else if route.inbox {
+                        self.show_inbox_page(cx);
+                    } else if let Some(conversation) = route.agent.clone() {
+                        self.want_assistant(conversation, cx);
+                    } else if let Some(page) = route.elsewhere.clone() {
+                        self.want_elsewhere(page, cx);
+                    }
+                }
+                self.set_address(false)
+            }
         }
     }
 
@@ -588,6 +856,11 @@ impl NexusWeb {
     fn leave(&mut self, phase: Phase, cx: &mut Context<Self>) {
         let ended = self.session.take().is_some();
         self.phase = phase;
+        self.channels.sign_out();
+        self.inbox.sign_out();
+        self.assistant.sign_out();
+        self.leave_settings();
+        self.leave_elsewhere();
         self.cloud.update(cx, |cloud, cx| cloud.close(cx));
         self.error = (ended && self.phase == Phase::SignedOut)
             .then(|| crate::notice::explain(&Failure::SignedOut, online()).into());
@@ -648,6 +921,7 @@ impl NexusWeb {
     pub(crate) fn show_conversation(&mut self, chat: Entity<Conversation>, cx: &mut Context<Self>) {
         self._chat_changes = vec![cx.observe(&chat, |this, _, cx| this.sync(cx))];
         self.chat = chat;
+        self.uncover_chat();
         self.code = None;
         self.paste_note = None;
         self.shell.launch = None;
@@ -696,7 +970,7 @@ impl NexusWeb {
         }
         let side = self.shell.side.then(|| self.shell.offered_tab()).flatten();
         code.update(cx, |code, cx| {
-            code.listed_as(row.as_ref(), listed.into_iter());
+            code.listed_as(row.as_ref(), listed.into_iter(), cx);
             code.show_side(side, cx);
         });
     }
@@ -861,7 +1135,7 @@ impl NexusWeb {
             cloud.rows(),
             cloud.projects(cx),
             arrangement,
-            self.open.id.as_deref(),
+            self.open.id.as_deref().filter(|_| !self.covered()),
             now,
         )
     }
@@ -885,7 +1159,17 @@ impl NexusWeb {
         let token = session.token.clone();
         cx.spawn(async move |this, cx| match gateway::account(&token).await {
             Ok(account) => _ = this.update(cx, |this, cx| this.set_account(&token, account, cx)),
-            Err(error) => log::warn!("account: {error}"),
+            Err(error) => {
+                log::warn!("account: {error}");
+                // Channels need to know who the person is. The chats do not.
+                this.update(cx, |this, cx| {
+                    if this.leave_channels() {
+                        this.set_address(false);
+                        cx.notify();
+                    }
+                })
+                .ok();
+            }
         })
         .detach();
         let token = session.token.clone();
@@ -922,6 +1206,10 @@ impl NexusWeb {
     /// Opens chat `id` and adds its address to the tab's history.
     pub(crate) fn open_chat(&mut self, id: String, cx: &mut Context<Self>) {
         if self.open.id.as_deref() == Some(id.as_str()) {
+            if self.uncover_chat() {
+                self.wants_caret = true;
+                self.set_address(true);
+            }
             // In a narrow window the list covers the chat: a press on the open chat goes back to it.
             self.list_open = false;
             // The same row again is what a person tries first when the chat did not open.
@@ -967,6 +1255,8 @@ impl NexusWeb {
         }
         let images = self.drafts.take_images(&self.open.id);
         if text.is_empty() && images.is_empty() {
+            // Enter in an empty box is Resume while messages wait for the person.
+            self.chat.update(cx, |chat, cx| chat.resume_waiting(cx));
             return;
         }
         self.composer
@@ -1064,12 +1354,21 @@ impl Render for NexusWeb {
             if let Some(code) = &self.code {
                 self.wants_caret |= code.update(cx, |code, _| code.take_caret());
             }
-            if std::mem::take(&mut self.wants_caret) && !narrow(window) && !self.open.missing {
+            self.follow_channels(window, cx);
+            self.follow_assistant(window, cx);
+            self.follow_settings(window, cx);
+            if std::mem::take(&mut self.wants_caret) && !narrow(window) && !self.open.missing && !self.covered() {
                 self.composer.update(cx, |composer, cx| composer.focus(window, cx));
             }
         }
         self.transcript.settle(fonts::loaded(), self.open.loading, &self.error);
         let title = match self.phase {
+            Phase::Ready if self.settings.open => route::title(Some("Settings")),
+            Phase::Ready if self.inbox.open => route::title(Some("Inbox")),
+            Phase::Ready if self.channels.active() => route::title(Some("Board")),
+            Phase::Ready if self.assistant.active() => route::title(None),
+            Phase::Ready if self.usage.shown.is_some() => route::title(Some("Usage")),
+            Phase::Ready if self.elsewhere.is_some() => route::title(Some(NOT_AVAILABLE)),
             Phase::Ready => route::title(Some(self.open.title.as_str())),
             _ => route::title(self.no_access_title().as_deref()),
         };
@@ -1084,11 +1383,12 @@ impl Render for NexusWeb {
                 mirror.sync(snapshot);
             }
         }
-        let palette = crate::shell::palette(window);
+        let palette = crate::shell::palette(window, cx);
         // The kit draws Markdown, inputs and scrollbars from its own theme.
-        kit_theme::apply(crate::shell::is_dark(window), window, cx);
+        kit_theme::apply(crate::shell::is_dark(window, cx), window, cx);
         self.sync_placeholder(window, cx);
         let root = div()
+            .relative()
             .size_full()
             .flex()
             .bg(palette.background)
@@ -1115,8 +1415,23 @@ impl Render for NexusWeb {
             Phase::NoAccess => root.items_center().justify_center().child(self.no_access(palette, cx)),
             Phase::Ready => {
                 // A narrow window shows one column: the sidebar, or the open chat.
-                let main = (!narrow(window) || !self.list_open).then(|| self.render_chat(palette, window, cx));
+                let main = (!narrow(window) || !self.list_open).then(|| {
+                    if self.settings.open {
+                        self.render_settings(narrow(window), palette, cx)
+                    } else if self.inbox.open {
+                        self.render_inbox(narrow(window), palette, cx)
+                    } else if self.channels.active() {
+                        self.channels.element()
+                    } else if self.assistant.active() {
+                        self.assistant.element()
+                    } else if self.elsewhere.is_some() {
+                        self.render_elsewhere(narrow(window), palette, cx)
+                    } else {
+                        self.render_chat(palette, window, cx)
+                    }
+                });
                 root.child(self.render_frame(palette, main, window, cx))
+                    .children(self.search.as_ref().map(|open| open.search.clone()))
             }
         }
     }
@@ -1133,12 +1448,12 @@ impl NexusWeb {
             .child(
                 div()
                     .text_color(palette.muted)
-                    .child("Sign in on nexus.inc to open your chats here. This page draws the Nexus desktop app's interface in your browser."),
+                    .child("Sign in on nexus.inc to open your sessions here. This page draws the Nexus desktop app's interface in your browser."),
             )
             .children(self.error.clone().map(|error| div().text_color(palette.destructive).child(error)))
             .child(button("sign-in", "Sign in", true, palette).on_click(cx.listener(|this, _, _, cx| this.sign_in(cx))))
             .child(
-                button("preview", "Look around with sample chats", false, palette)
+                button("preview", "Look around with sample sessions", false, palette)
                     .on_click(cx.listener(|this, _, _, cx| this.start_preview(cx))),
             )
     }
@@ -1188,18 +1503,18 @@ impl NexusWeb {
             .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(NOT_FOUND))
             .child(div().max_w(px(360.)).text_color(palette.muted).child(NOT_FOUND_TEXT))
             .child(
-                button("not-found-new-chat", "New chat", true, palette)
+                button("not-found-new-chat", "New session", true, palette)
                     .on_click(cx.listener(|this, _, window, cx| this.new_chat(window, cx))),
             )
     }
 }
 
 /// A chat without a title, as the sidebar names it.
-const NEW_CHAT: &str = "New chat";
+const NEW_CHAT: &str = "New session";
 
 /// The heading and the sentence for a chat that is not there.
-const NOT_FOUND: &str = "Chat not found";
-const NOT_FOUND_TEXT: &str = "It may have been deleted, or the link is wrong. Your other chats are in the list.";
+const NOT_FOUND: &str = "Session not found";
+const NOT_FOUND_TEXT: &str = "It may have been deleted, or the link is wrong. Your other sessions are in the list.";
 
 /// Where the page is in the tab's history, kept across a reload.
 fn place() -> u32 {
@@ -1243,7 +1558,12 @@ pub(crate) fn narrow(window: &Window) -> bool {
 }
 
 /// Desktop's text buttons (`nexus_desktop_ui::buttons`).
-fn button(id: &'static str, label: &'static str, primary: bool, palette: Palette) -> gpui_kit::Stateful<gpui_kit::Div> {
+pub(crate) fn button(
+    id: &'static str,
+    label: &'static str,
+    primary: bool,
+    palette: Palette,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
     if primary {
         buttons::primary_button(id, label, palette)
     } else {

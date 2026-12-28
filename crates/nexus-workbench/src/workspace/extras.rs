@@ -37,7 +37,7 @@ fn kept(scripts: Vec<ProjectScript>) -> ProjectCommands {
 
 impl Workbench {
     /// Runs `work` off the async threads.
-    async fn off_thread<T: Send + 'static>(
+    pub(super) async fn off_thread<T: Send + 'static>(
         &self,
         work: impl FnOnce(&Workbench) -> Found<T> + Send + 'static,
     ) -> Found<T> {

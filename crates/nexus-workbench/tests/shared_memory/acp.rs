@@ -23,6 +23,28 @@ async fn grok_sends_qualified_memory_on_new_only() {
     check_startup(SessionAgent::Grok, "nexus__").await;
 }
 
+#[cfg(all(feature = "copilot", any(target_os = "linux", target_os = "macos")))]
+#[tokio::test]
+async fn copilot_starts_with_the_shared_terminal_and_cleans_up_its_registry() {
+    let s = setup_with("copilot-launch", Default::default(), true, |config| {
+        nexus_workbench::Config {
+            terminal: true,
+            ..config
+        }
+    });
+    let started = root(&s, request(&s, SessionAgent::Copilot)).await;
+    assert_eq!(started.via, Via::Subscription);
+    let args = last_record(&s, "args");
+    let args = args.as_array().expect("Copilot arguments");
+    assert!(args.contains(&json!("--allow-tool=nexus_app(terminal_read)")));
+    assert_eq!(last_record(&s, "copilot-registry"), json!({}));
+    let registry = last_record(&s, "copilot-registry-path");
+    let registry = std::path::Path::new(registry.as_str().expect("Copilot registry path"));
+    assert!(registry.is_file());
+    cleanup(s).await;
+    assert!(!registry.exists());
+}
+
 #[cfg(feature = "opencode")]
 #[tokio::test]
 async fn opencode_loads_memory_from_a_store_owned_instruction_file() {

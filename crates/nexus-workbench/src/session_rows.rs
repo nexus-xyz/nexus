@@ -4,28 +4,34 @@
 //! note: a session here never ends for good, because its next message starts its agent again. So a row's `state` is
 //! `starting` or `running`, also after the person stopped the agent. `busy` says whether a turn runs.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use nexus_protocol::args::{GetSessionAnswer, ListSessionEventsAnswer, ListSessionsArgs, WatchSessionsArgs};
+use nexus_protocol::facts::LastTurn;
 use nexus_protocol::rows::{
     AgentModels, Background, BackgroundWork, HandoffFrom, Limited, Listing, Model, Place, SessionKind, SessionRow,
     SessionState, Wake,
 };
 use nexus_protocol::session::{EventBody, StoredEvent};
+use nexus_protocol::turn_events::{self, Failure};
 use nexus_protocol::turns::{OpenPrompt, Turn, TurnState};
 use nexus_protocol::wire::Seq;
 
 use crate::api::AgentInfo;
 use crate::event::{self, ThreadStatus, WbEvent};
 use crate::running_work::RunningWork;
+use crate::session_log::{Kept, Log};
 use crate::session_scope::SessionScope;
-use crate::store::{Reader, ThreadRecord};
+use crate::store::ThreadRecord;
 use crate::turn_results::wire_time;
 use crate::{Result, Workbench, driver, open_prompts};
 
+mod details;
 mod facts;
+pub(crate) mod own;
 
 pub use facts::SessionFacts;
+pub use own::{Names, OwnRows};
 
 /// The most rows in one page of `listSessions`, and the page when the app names none.
 const ROWS: (usize, usize) = (200, 100);
@@ -78,11 +84,22 @@ struct Around {
     /// The sessions its agent waits on.
     sessions: Vec<String>,
     wake: Option<event::Wake>,
+    last_turn: Option<LastTurn>,
+}
+
+fn count(count: usize) -> u32 {
+    u32::try_from(count).unwrap_or(u32::MAX)
+}
+
+fn limited(stop: event::LimitStop) -> Limited {
+    Limited {
+        resets_at: stop.resets_at.map(wire_time),
+        scheduled: stop.scheduled,
+    }
 }
 
 /// What the agent left running past its turn. None while a turn runs, and when nothing does.
 fn background(busy: bool, work: RunningWork, sessions: Vec<String>) -> Option<Background> {
-    let count = |count: usize| u32::try_from(count).unwrap_or(u32::MAX);
     let waiting = work.waiting + sessions.len();
     let waits = work.agent_holds || waiting > 0;
     if busy || (!waits && work.total == 0) {
@@ -109,7 +126,8 @@ fn background(busy: bool, work: RunningWork, sessions: Vec<String>) -> Option<Ba
     })
 }
 
-fn row(record: ThreadRecord, around: Around, place: &Place) -> SessionRow {
+/// `no_projects`: the store's projects that mean no project ([`crate::no_project`]).
+fn row(record: ThreadRecord, around: Around, place: &Place, no_projects: &[String]) -> SessionRow {
     let summary = record.summary;
     let busy = summary.status.busy();
     SessionRow {
@@ -121,11 +139,11 @@ fn row(record: ThreadRecord, around: Around, place: &Place) -> SessionRow {
             _ => SessionState::Running,
         },
         busy,
-        open_prompts: u32::try_from(around.open_prompts).unwrap_or(u32::MAX),
-        queued: u32::try_from(around.queued).unwrap_or(u32::MAX),
+        open_prompts: count(around.open_prompts),
+        queued: count(around.queued),
         place: place.clone(),
         org: org(&record.scope),
-        project: (!summary.project_id.is_empty()).then_some(summary.project_id),
+        project: Some(summary.project_id).filter(|id| !id.is_empty() && !no_projects.contains(id)),
         fast: driver::fast_allowed(summary.agent, summary.via).then_some(summary.fast),
         agent: Some(summary.agent.as_str().to_owned()),
         model: summary.model,
@@ -143,10 +161,9 @@ fn row(record: ThreadRecord, around: Around, place: &Place) -> SessionRow {
         effort: summary.effort.map(|effort| effort.as_str().to_owned()),
         mode: Some(summary.permission_mode.as_str().to_owned()),
         name: Some(summary.name.unwrap_or_default()),
-        limited: summary.limited.map(|stop| Limited {
-            resets_at: stop.resets_at.map(wire_time),
-            scheduled: stop.scheduled,
-        }),
+        last_turn: around.last_turn,
+        fork_of: summary.source_thread_id.filter(|_| !summary.side_chat),
+        limited: summary.limited.map(limited),
         background: background(busy, around.work, around.sessions),
         wake: around.wake.map(|wake| Wake {
             at: wire_time(wake.at),
@@ -158,6 +175,8 @@ fn row(record: ThreadRecord, around: Around, place: &Place) -> SessionRow {
             title: from.title,
             agent: from.agent.as_str().to_owned(),
         }),
+        custom_agent: None,
+        details: None,
     }
 }
 
@@ -191,14 +210,25 @@ fn page(
 }
 
 /// The protocol's events of one session, from the store's. `open`: the turn under way before the first of them.
-fn on_the_wire(events: Vec<event::StoredEvent>, mut open: Option<String>, size: PageSize) -> Vec<StoredEvent> {
+/// `failure`: what the events before them say of a turn that failed.
+fn on_the_wire(
+    events: Vec<event::StoredEvent>,
+    mut open: Option<String>,
+    mut failure: Failure,
+    size: PageSize,
+) -> Vec<StoredEvent> {
     let (mut page, mut bytes) = (Vec::new(), 0);
-    for stored in events {
+    for mut stored in events {
         let length = serde_json::to_string(&stored.event).map_or(0, |text| text.len());
         if page.len() == size.events || (!page.is_empty() && bytes + length > size.bytes) {
             break;
         }
         bytes += length;
+        let explains = failure.next(&stored.event);
+        let whom = stored.event.notice_audience();
+        if let WbEvent::Notice { audience, .. } = &mut stored.event {
+            *audience = whom;
+        }
         let turn = match &stored.event {
             WbEvent::TurnStart { turn_id } => {
                 open = Some(turn_id.clone());
@@ -208,7 +238,7 @@ fn on_the_wire(events: Vec<event::StoredEvent>, mut open: Option<String>, size: 
                 open = None;
                 Some(turn_id.clone())
             }
-            _ => open.clone(),
+            _ => explains.or_else(|| open.clone()),
         };
         page.push(StoredEvent {
             seq: Seq(stored.seq.unsigned_abs()),
@@ -228,27 +258,67 @@ fn on_the_wire(events: Vec<event::StoredEvent>, mut open: Option<String>, size: 
     page
 }
 
-/// The events of session `thread_id` after `after`, and its last seq.
+/// The events of `log` after `after`, and its last seq.
 pub(crate) fn read_page(
-    reader: &Reader,
-    thread_id: &str,
+    log: &impl Log,
     after: u64,
     size: PageSize,
 ) -> std::result::Result<ListSessionEventsAnswer, PageError> {
     // Before the events, so the answer never names a head that its own events are past.
-    let head = reader.latest_event_seq(thread_id)?;
+    let head = log.head()?;
     let after = i64::try_from(after).unwrap_or(i64::MAX);
     if after > head {
         return Err(PageError::Ahead(head));
     }
-    let events = reader.events_from(thread_id, after, size.events)?;
-    let open = reader
-        .turn_mark(thread_id, after)?
-        .and_then(|mark| turn_started(&mark.event));
+    // A watch asks this before each piece of streamed text. The turn before an empty page is a search for nothing.
+    if after == head {
+        return Ok(ListSessionEventsAnswer {
+            events: Vec::new(),
+            head: Seq(head.unsigned_abs()),
+        });
+    }
+    let events = log.from(after, size.events)?;
+    let mark = log.turn_mark(after)?;
+    let failure = failure_after(log, mark.as_ref(), after)?;
+    let open = mark.and_then(|mark| turn_started(&mark.event));
     Ok(ListSessionEventsAnswer {
-        events: on_the_wire(events, open, size),
+        events: on_the_wire(events, open, failure, size),
         head: Seq(head.unsigned_abs()),
     })
+}
+
+/// What the events up to `after` say of a turn that failed. `mark`: the last of them that started or ended a turn.
+fn failure_after(log: &impl Log, mark: Option<&event::StoredEvent>, after: i64) -> Result<Failure> {
+    let mut failure = Failure::default();
+    let Some(mark) = mark else {
+        return Ok(failure);
+    };
+    failure.next(&mark.event);
+    if failed(&mark.event) {
+        for stored in log.of_kinds(Failure::KINDS, mark.seq, after.saturating_add(1))? {
+            failure.next(&stored.event);
+        }
+    }
+    Ok(failure)
+}
+
+fn failed(event: &WbEvent) -> bool {
+    matches!(event, WbEvent::TurnEnd { status, .. } if *status == event::TurnStatus::Error)
+}
+
+/// How the latest turn of a session at rest ended. None: it had none.
+fn last_turn(log: &impl Log) -> Result<Option<LastTurn>> {
+    let Some(mark) = log.turn_mark(i64::MAX)? else {
+        return Ok(None);
+    };
+    let after = match failed(&mark.event) {
+        true => log.of_kinds(Failure::KINDS, mark.seq, i64::MAX)?,
+        false => Vec::new(),
+    };
+    Ok(turn_events::last_turn(
+        &mark.event,
+        after.iter().map(|stored| &stored.event),
+    ))
 }
 
 fn turn_started(event: &WbEvent) -> Option<String> {
@@ -258,24 +328,33 @@ fn turn_started(event: &WbEvent) -> Option<String> {
     }
 }
 
-/// The turn under way in session `thread_id`, if any.
-pub(crate) fn current_turn(reader: &Reader, thread_id: &str) -> Result<Option<Turn>> {
-    let Some(mark) = reader.turn_mark(thread_id, i64::MAX)? else {
-        return Ok(None);
-    };
-    Ok(turn_started(&mark.event).map(|id| Turn {
+/// The turn under way in the session of `log`, if any.
+pub(crate) fn current_turn(log: &impl Log) -> Result<Option<Turn>> {
+    let mark = log.turn_mark(i64::MAX)?;
+    Ok(mark.and_then(|mark| turn_of(mark.at, &mark.event)))
+}
+
+/// The turn under way after `mark`, an event of time `at` that started or ended one.
+pub(crate) fn turn_of(at: i64, mark: &WbEvent) -> Option<Turn> {
+    turn_started(mark).map(|id| Turn {
         id,
         state: TurnState::Running,
-        started_at: Some(wire_time(mark.at)),
+        started_at: Some(wire_time(at)),
         ended_at: None,
         result: None,
-    }))
+    })
 }
 
 impl Workbench {
     /// Whether session `thread_id` is here and this host's clients may see it.
     pub fn holds_session(&self, thread_id: &str) -> Result<bool> {
         Ok(self.held_session(thread_id)?.is_some())
+    }
+
+    /// Whether this host's clients may see session `thread_id`, and it is of the person who is signed in or of no account.
+    pub fn is_the_signed_ins(&self, thread_id: &str) -> bool {
+        let held = self.held_session(thread_id).ok().flatten();
+        held.is_some_and(|record| crate::wake::kept::of_nobody_else(self, &record))
     }
 
     /// Whether the store has the session, also one this computer does not show.
@@ -291,20 +370,43 @@ impl Workbench {
     /// The prompts of a session an answer can still reach. With no agent and no turn, none can.
     pub(crate) fn answerable_prompts(&self, record: &ThreadRecord) -> Result<Vec<OpenPrompt>> {
         let id = &record.summary.id;
-        if !record.summary.status.busy() && self.live(id).is_none() {
-            return Ok(Vec::new());
+        if let Some(live) = self.live(id) {
+            let seqs = live.marks().prompts();
+            if seqs.is_empty() {
+                return Ok(Vec::new());
+            }
+            let has_parent = open_prompts::has_parent(self.reader(), id)?;
+            return open_prompts::opened_at(&Kept(self.reader(), id), has_parent, &seqs);
         }
-        open_prompts::read(self.reader(), id)
+        match record.summary.status.busy() {
+            // Another process runs its agent. Only the log says what that one asked.
+            true => open_prompts::of(self.reader(), id),
+            false => Ok(Vec::new()),
+        }
     }
 
-    fn around(&self, thread_id: &str, open_prompts: usize, queued: usize) -> Around {
-        Around {
+    /// The turn under way in a session, if any.
+    pub(crate) fn current_turn(&self, record: &ThreadRecord) -> Result<Option<Turn>> {
+        let id = &record.summary.id;
+        if let Some(turn) = self.live(id).and_then(|live| live.marks().turn()) {
+            return Ok(turn);
+        }
+        current_turn(&Kept(self.reader(), id))
+    }
+
+    fn around(&self, record: &ThreadRecord, open_prompts: usize, queued: usize) -> Result<Around> {
+        let thread_id = &record.summary.id;
+        Ok(Around {
             open_prompts,
             queued,
             work: self.running_work(thread_id),
             sessions: self.waits_on(thread_id),
             wake: self.wake_of(thread_id),
-        }
+            last_turn: match record.summary.status.busy() {
+                true => None,
+                false => last_turn(&Kept(self.reader(), thread_id))?,
+            },
+        })
     }
 
     /// The rows of every session this host shows, with when each last changed. A side chat is part of the session it
@@ -312,9 +414,11 @@ impl Workbench {
     fn rows_by_time(&self, filter: &WatchSessionsArgs, place: &Place) -> Result<Vec<(i64, SessionRow)>> {
         let scope = self.config().scope;
         let mut records = self.reader().threads(&scope)?;
-        if !SessionScope::decode(&scope).is_local() && self.emits_scope(SessionScope::local_text()) {
+        if !SessionScope::decode(&scope).is_local() && self.emits_scope(&SessionScope::local_text().into()) {
             records.extend(self.reader().threads(SessionScope::local_text())?);
         }
+        let viewer = self.viewer();
+        records.retain(|record| self.sees(&viewer, &record.scope));
         self.rows_of(records, filter, place)
     }
 
@@ -325,23 +429,42 @@ impl Workbench {
         place: &Place,
     ) -> Result<Vec<(i64, SessionRow)>> {
         let queued: HashMap<String, usize> = self.reader().owed_counts()?;
+        let no_projects = self.no_project_ids()?;
         let mut rows = Vec::new();
-        for record in records.into_iter().filter(|record| !record.summary.side_chat) {
+        for record in records {
+            // It is part of the session it is beside.
+            if record.summary.side_chat {
+                continue;
+            }
+            let summary = filter.details.then(|| record.summary.clone());
             let prompts = self.answerable_prompts(&record)?.len();
             let waiting = queued.get(&record.summary.id).copied().unwrap_or_default();
             let at = record.summary.updated_at;
-            let around = self.around(&record.summary.id, prompts, waiting);
-            let row = row(record, around, place);
-            if shows(filter, &row) {
-                rows.push((at, row));
+            let around = self.around(&record, prompts, waiting)?;
+            let mut row = row(record, around, place, &no_projects);
+            if !shows(filter, &row) {
+                continue;
             }
+            if let Some(summary) = summary {
+                let sides = self.reader().side_chats(&row.id)?;
+                let sides = sides.into_iter().map(|side| side.summary).filter(|side| !side.archived);
+                row.details = Some(Box::new(self.details_of(summary, sides.collect())));
+            }
+            rows.push((at, row));
         }
         Ok(rows)
     }
 
     /// The whole list a `watchSessions` call covers, the latest change first.
-    pub fn every_session_row(&self, filter: &WatchSessionsArgs, place: &Place) -> Result<Vec<SessionRow>> {
+    /// `own`: the rows of the sessions on the person's own agents.
+    pub fn every_session_row(
+        &self,
+        filter: &WatchSessionsArgs,
+        place: &Place,
+        own: OwnRows,
+    ) -> Result<Vec<SessionRow>> {
         let mut rows = self.rows_by_time(filter, place)?;
+        rows.extend(own);
         rows.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
         Ok(rows.into_iter().map(|(_, row)| row).collect())
     }
@@ -353,22 +476,35 @@ impl Workbench {
         filter: &WatchSessionsArgs,
         place: &Place,
     ) -> Result<Vec<SessionRow>> {
-        let mut records = Vec::new();
+        let mut records: BTreeMap<String, ThreadRecord> = BTreeMap::new();
         for id in ids {
-            records.extend(self.held_session(id)?);
+            let mut record = self.held_session(id)?;
+            // A change of a side chat is a change of the session it is beside.
+            if let Some(side) = record
+                .as_ref()
+                .filter(|record| filter.details && record.summary.side_chat)
+            {
+                record = match &side.summary.source_thread_id {
+                    Some(source) => self.held_session(source)?,
+                    None => None,
+                };
+            }
+            records.extend(record.map(|record| (record.summary.id.clone(), record)));
         }
-        let rows = self.rows_of(records, filter, place)?;
+        let rows = self.rows_of(records.into_values().collect(), filter, place)?;
         Ok(rows.into_iter().map(|(_, row)| row).collect())
     }
 
     /// `listSessions`: a page of rows, the latest change first, and the next page's cursor. None: the cursor is not
-    /// one this gave.
+    /// one this gave. `own`: as in [`Self::every_session_row`].
     pub fn session_rows(
         &self,
         args: &ListSessionsArgs,
         place: &Place,
+        own: OwnRows,
     ) -> Result<Option<(Vec<SessionRow>, Option<String>)>> {
-        let rows = self.rows_by_time(&args.filter, place)?;
+        let mut rows = self.rows_by_time(&args.filter, place)?;
+        rows.extend(own);
         Ok(page(rows, args.cursor.as_deref(), args.limit))
     }
 
@@ -378,11 +514,18 @@ impl Workbench {
             return Ok(None);
         };
         let prompts = self.answerable_prompts(&record)?;
+        let asks = self.session_asks(thread_id);
         let queued = self.reader().owed_counts()?.get(thread_id).copied().unwrap_or_default();
+        let around = self.around(&record, prompts.len(), queued)?;
+        let no_projects = self.no_project_ids()?;
+        let turn = self.current_turn(&record)?;
         Ok(Some(GetSessionAnswer {
-            row: row(record, self.around(thread_id, prompts.len(), queued), place),
+            row: row(record, around, place, &no_projects),
             prompts,
-            turn: current_turn(self.reader(), thread_id)?,
+            turn,
+            requests: Some(asks.requests),
+            actions: Some(asks.actions),
+            first_message: None,
         }))
     }
 
@@ -393,7 +536,7 @@ impl Workbench {
         after: u64,
         size: PageSize,
     ) -> std::result::Result<ListSessionEventsAnswer, PageError> {
-        read_page(self.reader(), thread_id, after, size)
+        read_page(&Kept(self.reader(), thread_id), after, size)
     }
 }
 

@@ -15,6 +15,7 @@ use nexus_session_types::subagent::{self, Nest, Slot};
 use serde_json::Value;
 
 mod account_moves;
+mod app_undos;
 mod inbox_fold;
 #[cfg(test)]
 mod passes_tests;
@@ -23,6 +24,7 @@ pub mod versions;
 
 use crate::code_blocks::tool_images;
 pub use crate::code_blocks::{Block, HandedOff, Todo, TodoStatus, ToolCall, ToolOutput};
+use crate::permission_input::{input_summary, summarize};
 pub use subagents::{
     AgentEnd, AgentRow, Mark, NARROW_BELOW, group_split, group_summary, more_line, policy_of, span_label,
 };
@@ -204,6 +206,14 @@ pub fn blocks_at(events: impl IntoIterator<Item = (i64, i64, WbEvent)>) -> Vec<B
     read_blocks(events, true).0
 }
 
+/// Fold approval summaries with the session's agent for the events before a recorded switch.
+pub fn blocks_at_for_agent(
+    events: impl IntoIterator<Item = (i64, i64, WbEvent)>,
+    agent: Option<SessionAgent>,
+) -> Vec<Block> {
+    read_blocks_for_agent(events, true, agent).0
+}
+
 /// Where an event shows, using its block's first event or the closest earlier event.
 pub fn locate(starts: &[i64], seq: i64) -> Option<usize> {
     starts.iter().position(|&start| start == seq).or_else(|| {
@@ -227,14 +237,25 @@ pub fn read_blocks(
     events: impl IntoIterator<Item = (i64, i64, WbEvent)>,
     track_queue: bool,
 ) -> (Vec<Block>, Vec<i64>, Option<f64>) {
+    read_blocks_for_agent(events, track_queue, None)
+}
+
+pub fn read_blocks_for_agent(
+    events: impl IntoIterator<Item = (i64, i64, WbEvent)>,
+    track_queue: bool,
+    session_agent: Option<SessionAgent>,
+) -> (Vec<Block>, Vec<i64>, Option<f64>) {
     let mut running = false;
     let mut before: Option<i64> = None;
     let events: Vec<(i64, i64, WbEvent)> = events.into_iter().collect();
     // Before the first switch in this page, its source agent ran the turns.
-    let mut agent = events.iter().find_map(|(_, _, event)| match event {
-        WbEvent::AgentSwitched { from, .. } => Some(*from),
-        _ => None,
-    });
+    let mut agent = events
+        .iter()
+        .find_map(|(_, _, event)| match event {
+            WbEvent::AgentSwitched { from, .. } => Some(*from),
+            _ => None,
+        })
+        .or(session_agent);
     // The sub-agents' status, steps and activity, as the Nexus app's agent tree reads them (`crew_fold`).
     let crew = subagents::crew(&events);
     // Other sessions' messages in the agent inbox, by where each sits (`inbox_fold.rs`).
@@ -260,6 +281,7 @@ pub fn read_blocks(
     // The bypass codes whose notice is already shown.
     let mut bypasses: HashSet<String> = HashSet::new();
     let mut turn_notices: HashSet<String> = HashSet::new();
+    let mut app_undos = app_undos::AppUndos::default();
     // The error the last turn ended with, while only notices follow it: an error event with its words joins it.
     let mut turn_error: Option<Slot> = None;
     for (seq, at, event) in events {
@@ -536,7 +558,7 @@ pub fn read_blocks(
             // An agent that failed (`Workbench::finish`: it could not start, or it stopped) says why, with what it
             // printed. A launch that failed ends its turn with the same words first (`Workbench::start`'s `fail`): the
             // error shows once, with the detail under it.
-            WbEvent::Error { text, detail } if !text.trim().is_empty() => {
+            WbEvent::Error { text, detail, .. } if !text.trim().is_empty() => {
                 let detail = detail.filter(|detail| !detail.trim().is_empty());
                 match turn_error
                     .take()
@@ -565,15 +587,18 @@ pub fn read_blocks(
                 input,
                 description,
                 suggestions,
+                feature,
                 ..
             } => {
+                let review = nexus_session_types::event::ApprovalReview::for_request(&tool, &input, feature.as_deref());
                 let approval = Block::Approval {
                     request_id: request_id.clone(),
-                    summary: summarize(&input),
+                    summary: input_summary(agent, &tool, &input),
                     tool,
                     description: description.filter(|text| !text.trim().is_empty()),
                     input,
                     suggestions,
+                    review,
                     answer: None,
                     moved: false,
                     message: None,
@@ -609,13 +634,16 @@ pub fn read_blocks(
                     .is_some_and(|(code, _)| !bypasses.insert(code.to_string())) => {}
             WbEvent::Notice { text, .. } if !text.trim().is_empty() => {
                 turn_notices.insert(text.trim().to_owned());
-                // A watched command's end reads as its step, not as the sentence the agent got.
-                let block = match notice_kind {
-                    Some(NoticeKind::Watch(watch)) => Block::Watched(Box::new(watch)),
-                    _ => Block::Notice(text.clone()),
+                // A watched command's end reads as its step, and an app action as what it did: not as the sentence
+                // the agent got. An undo marks the change it took back instead (`read/app_undos.rs`).
+                let slot = match notice_kind {
+                    Some(NoticeKind::Watch(watch)) => Some(blocks.place((seq, Block::Watched(Box::new(watch))), None)),
+                    Some(NoticeKind::AppAction(notice)) => app_undos.place(seq, notice, &mut blocks),
+                    _ => Some(blocks.place((seq, Block::Notice(text.clone())), None)),
                 };
-                let slot = blocks.place((seq, block), None);
-                account.notice(&text, slot);
+                if let Some(slot) = slot {
+                    account.notice(&text, slot);
+                }
             }
             WbEvent::AgentSwitched { text, .. } if !text.trim().is_empty() => {
                 blocks.place((seq, Block::Notice(text)), None);
@@ -715,37 +743,18 @@ fn edited_file(name: &str, input: &Value) -> Option<String> {
         .map(str::to_string)
 }
 
-fn summarize(input: &Value) -> String {
-    let line = [
-        "command",
-        "file_path",
-        "path",
-        "pattern",
-        "url",
-        "query",
-        "description",
-        "prompt",
-    ]
-    .iter()
-    .find_map(|key| input.get(key).and_then(Value::as_str))
-    .unwrap_or("");
-    let line = line.lines().next().unwrap_or("").trim();
-    let mut short: String = line.chars().take(90).collect();
-    if line.chars().count() > 90 {
-        short.push('…');
-    }
-    short
-}
-
 /// Where the agent's work in progress ends: the last block drawn, past the person's messages. A message sent into the
 /// running turn lands after the call the agent is in, and does not end that call. Nor does another session's message.
 pub fn work_tail(blocks: &[Block]) -> Option<usize> {
-    blocks.iter().rposition(|block| {
-        !matches!(
-            block,
-            Block::Queued { .. } | Block::Plan(_) | Block::User { .. } | Block::Inbox(_)
-        )
-    })
+    blocks.iter().rposition(|block| !beside_work(block))
+}
+
+/// Whether a block is no part of the agent's work: a message sent to it, or the plan over the message box.
+pub fn beside_work(block: &Block) -> bool {
+    matches!(
+        block,
+        Block::Queued { .. } | Block::Plan(_) | Block::User { .. } | Block::Inbox(_)
+    )
 }
 
 /// The question the agent waits on, if any: the latest unanswered one.

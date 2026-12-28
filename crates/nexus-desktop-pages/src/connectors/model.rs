@@ -86,6 +86,8 @@ pub(super) struct Availability {
     pub(super) teams: Vec<String>,
     /// Nobody chose yet.
     pub(super) default: bool,
+    /// Changes with each save. None from an older Gateway.
+    pub(super) version: Option<String>,
 }
 
 pub(super) fn string(value: &Value, key: &str) -> Option<String> {
@@ -219,6 +221,7 @@ fn availability_item(item: wire::Availability) -> Option<Availability> {
         level,
         teams: item.teams,
         default: item.default == Some(true),
+        version: text(item.version),
     })
 }
 

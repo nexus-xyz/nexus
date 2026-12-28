@@ -268,6 +268,70 @@ fn load_applies_mode_model_and_listed_effort_before_prompting() {
 }
 
 #[test]
+fn a_model_change_updates_the_pickers_levels_without_reusing_the_previous_models() {
+    fn reported(out: &[Out]) -> Option<&Value> {
+        out.iter().find_map(|item| match item {
+            Out::Observe(value) => value.get("modelEfforts"),
+            _ => None,
+        })
+    }
+
+    let mut driver = Driver::new(&start(), vibe::profile());
+    let opening = session_request(&mut driver);
+    let mut state = config("ask", "fake", "max", &["off", "max"]);
+    state["sessionId"] = json!(SESSION);
+    let out = reply(&mut driver, &opening, state);
+    assert_eq!(reported(&out), Some(&json!({"model":"fake","levels":["none","max"]})));
+
+    let model = request(
+        &driver.say(Say::Model {
+            request: "pick".into(),
+            model: Some("fake2".into()),
+        }),
+        "session/set_config_option",
+    );
+    let mut next = config("ask", "fake2", "low", &["low", "medium"]);
+    next["sessionUpdate"] = json!("config_option_update");
+    assert!(reported(&update(&mut driver, next.clone())).is_none());
+
+    let out = reply(&mut driver, &model, next);
+    assert_eq!(
+        reported(&out),
+        Some(&json!({"model":"fake2","levels":["low","medium"]}))
+    );
+    let thinking_only = json!({"sessionUpdate": "config_option_update", "configOptions": [{
+        "id": "thinking", "currentValue": "low",
+        "options": [{"group":"Available", "options":[{"value":"low"}]}]
+    }]});
+    assert_eq!(
+        reported(&update(&mut driver, thinking_only)),
+        Some(&json!({"model":"fake2","levels":["low"]}))
+    );
+    let mut stale = config("ask", "fake", "max", &["off", "max"]);
+    stale["sessionUpdate"] = json!("config_option_update");
+    assert!(reported(&update(&mut driver, stale)).is_none());
+}
+
+#[test]
+fn switching_to_default_during_load_keeps_the_requested_model() {
+    let start = Start {
+        resume: true,
+        model: Some("fake2"),
+        ..start()
+    };
+    let mut driver = Driver::new(&start, vibe::profile()).with_local_model_selection();
+    let opening = session_request(&mut driver);
+    let out = driver.say(Say::Model {
+        request: "default".into(),
+        model: None,
+    });
+    assert!(matches!(&out[..], [Out::Ack { error: Some(error), .. }] if error == LIVE_DEFAULT_MODEL_REFUSAL));
+    let out = reply(&mut driver, &opening, config("ask", "fake", "max", &["max"]));
+    let model = request(&out, "session/set_config_option");
+    assert_eq!(model["params"]["value"], "fake2");
+}
+
+#[test]
 fn counts_each_prompt_reply_once_after_load_and_ignores_replay() {
     let mut driver = Driver::new(
         &Start {
@@ -356,3 +420,6 @@ fn a_signed_out_open_explains_how_to_sign_in() {
     );
     assert!(out.contains(&Out::Close));
 }
+
+mod plan;
+mod project;

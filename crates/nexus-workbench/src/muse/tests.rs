@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use serde_json::{Value, json};
@@ -22,21 +23,23 @@ impl Fake {
         crate::process::write_fake_script(
             &program,
             &format!(
-                "#!/bin/sh\n[ \"$#:$1\" = 1:serve ] || exit 2\n[ -z \"${{META_API_KEY+x}}\" ] || exit 3\n[ \"$MUSE_TEST_SETTING\" = kept ] || exit 4\n[ \"$MUSE_NO_AUTO_UPDATE\" = 1 ] || exit 9\n{script}"
+                "#!/bin/sh\n[ \"$#:$1\" = 1:serve ] || exit 2\n[ \"$MUSE_TEST_SETTING\" = kept ] || exit 4\n[ \"$MUSE_NO_AUTO_UPDATE\" = 1 ] || exit 9\n{script}"
             ),
         );
         Self { dir, program }
     }
 
-    fn env() -> HashMap<String, String> {
-        HashMap::from([
-            ("META_API_KEY".into(), "test-key".into()),
-            ("MUSE_TEST_SETTING".into(), "kept".into()),
-        ])
+    fn spawn(&self) -> Spawn {
+        Spawn {
+            program: self.program.clone(),
+            cwd: self.dir.path().into(),
+            args: vec!["serve".into()],
+            env: HashMap::from([("MUSE_TEST_SETTING".into(), "kept".into())]),
+        }
     }
 
     async fn check(&self) -> Account {
-        check_account(&self.program, self.dir.path(), Self::env()).await
+        check_account(&self.spawn()).await
     }
 
     async fn pids(&self) -> (i32, i32) {
@@ -273,14 +276,13 @@ async fn success_reaps_the_leader_and_ends_its_children() {
 async fn deadline_and_drop_end_the_process_tree() {
     let fake = Fake::new(&format!("{TRACK_PROCESSES}\nwait"));
     let deadline = Duration::from_secs(3);
-    let answer = check_within(&fake.program, fake.dir.path(), Fake::env(), deadline).await;
+    let answer = check_within(&fake.spawn(), deadline).await;
     not_checked(answer, "timed out");
     assert_stopped(&fake).await;
 
     let fake = Fake::new(&format!("{TRACK_PROCESSES}\nwait"));
-    let program = fake.program.clone();
-    let dir = fake.dir.path().to_owned();
-    let check = nexus_task::spawn(async move { check_account(&program, &dir, Fake::env()).await });
+    let spawn = fake.spawn();
+    let check = nexus_task::spawn(async move { check_account(&spawn).await });
     fake.pids().await;
     check.abort();
     assert!(check.await.expect_err("probe task was cancelled").is_cancelled());

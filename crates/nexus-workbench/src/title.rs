@@ -232,17 +232,25 @@ impl Protocol for Titled {
         self.inner.app_http_capability(probe);
     }
 
-    #[cfg(feature = "muse")]
-    fn project_trusted(&mut self, check: crate::muse::ProjectCheck) {
-        self.inner.project_trusted(check);
-    }
-
     fn app_http_discovery(&mut self, discovered: std::sync::Arc<std::sync::atomic::AtomicBool>) {
         self.inner.app_http_discovery(discovered);
     }
 
+    fn limit_project_settings(
+        &mut self,
+        project: std::path::PathBuf,
+        spawn: &mut crate::process::Spawn,
+        instructions: Option<&std::path::Path>,
+    ) -> Result<Option<tempfile::TempDir>, String> {
+        self.inner.limit_project_settings(project, spawn, instructions)
+    }
+
     fn agent_temp_dir(&mut self, path: std::path::PathBuf) {
         self.inner.agent_temp_dir(path);
+    }
+
+    fn agent_working_directory(&mut self, path: &std::path::Path) {
+        self.inner.agent_working_directory(path);
     }
 
     fn text_receipt(&mut self, seqs: &[i64]) {
@@ -262,8 +270,16 @@ impl Protocol for Titled {
         self.filter(out)
     }
 
+    fn child_ready(&mut self) {
+        self.inner.child_ready();
+    }
+
     fn can_run_unreserved_steer(&self) -> bool {
         self.inner.can_run_unreserved_steer()
+    }
+
+    fn withdraw_notices(&mut self) -> Vec<Out> {
+        self.inner.withdraw_notices()
     }
 
     fn say_with_seq(&mut self, mut say: Say, seq: Option<i64>) -> Vec<Out> {
@@ -304,6 +320,10 @@ impl Protocol for Titled {
 
     fn live_steering(&self) -> Option<bool> {
         self.inner.live_steering()
+    }
+
+    fn person_steering(&self) -> Option<bool> {
+        self.inner.person_steering()
     }
 
     fn wake_at(&self, last_line: tokio::time::Instant) -> Option<tokio::time::Instant> {

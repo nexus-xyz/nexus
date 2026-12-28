@@ -202,7 +202,7 @@ impl Cloud {
     // The connection.
 
     fn follow(&mut self, status: Status, cx: &mut Context<Self>) {
-        self.health.status(status, self.now(cx));
+        self.health.status(status, crate::app::online(), self.now(cx));
         self._connect_again = self.health.gave_up().then(|| {
             // The client waits to be told. The server refused it for a reason that can pass.
             let timer = cx.background_executor().timer(LONGEST / 4);
@@ -222,7 +222,12 @@ impl Cloud {
             let timer = cx.background_executor().timer(due);
             cx.spawn(async move |this, cx| {
                 timer.await;
-                this.update(cx, |_, cx| cx.notify()).ok();
+                this.update(cx, |this, cx| {
+                    // A browser's timer drops the part of a millisecond, so it can ring just before the time.
+                    this.wait_for_notice(cx);
+                    cx.notify();
+                })
+                .ok();
             })
         });
     }
@@ -538,6 +543,7 @@ impl Cloud {
         let args = CreateSessionArgs {
             intent: in_the_cloud(project, text, settings),
             account: None,
+            notes: None,
             idempotency_key: key,
         };
         let started = conversation::change::<CreateSession>(&client, args);
@@ -566,7 +572,7 @@ impl Cloud {
 /// A start in `project`, on a cloud machine of its own. The server picks what `settings` does not name.
 fn in_the_cloud(project: String, text: String, settings: Settings) -> StartIntent {
     StartIntent {
-        project,
+        project: Some(project),
         text,
         place: Some(Place {
             kind: PlaceKind::Cloud,
@@ -579,6 +585,7 @@ fn in_the_cloud(project: String, text: String, settings: Settings) -> StartInten
         effort: settings.effort,
         mode: settings.mode,
         provider: None,
+        plan_account: None,
         worktree: None,
         base: None,
         branch: None,

@@ -15,9 +15,9 @@ async function open(t, { events = [...FIRST, ...SECOND, ENDED], row, ...options 
 
 // Where things are at 1280 by 800. The message is on its own line of the transcript, and its actions show under it while
 // the pointer is there. The question takes room under the message, so the transcript scrolls up.
-const MESSAGE = [1060, 489];
-const REWIND = [1044, 524];
-const CONFIRM = [1089, 509];
+const MESSAGE = [1060, 457];
+const REWIND = [1044, 492];
+const CONFIRM = [1089, 477];
 
 async function ask(app) {
   await app.page.mouse.move(...MESSAGE, { steps: 3 }); await app.wait(500);

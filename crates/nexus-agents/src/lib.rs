@@ -12,10 +12,12 @@
 mod agents;
 mod effort;
 mod entry;
+mod model;
 
 pub use agents::{Antigravity, Claude, Codex, Copilot, Grok, Muse, Opencode, Vibe};
 pub use effort::Effort;
 pub use entry::{AgentEntry, Billing, GatewayBinding, Identity, Install, Platform, Profile, Session, SignIn};
+pub use model::Model;
 
 use serde::{Deserialize, Serialize};
 
@@ -40,6 +42,11 @@ macro_rules! agents {
             /// [`Agent::from_command`], [`Agent::ids`] and [`Agent::commands`] read this list, so an agent left out of it
             /// is not offered, listed or launched.
             pub const ALL: [Agent; [$($(#[$listed])* stringify!($agent)),+].len()] = [$($(#[$listed])* Agent::$agent),+];
+
+            /// Look up a display name, including agents excluded from this build's catalog.
+            pub fn from_display_name(name: &str) -> Option<Self> {
+                [$(Agent::$agent),+].into_iter().find(|agent| agent.entry().identity.name == name)
+            }
         }
 
         /// The value of a domain's trait for an agent: `of!(agent, dyn GatewayAgent)` is the
@@ -63,7 +70,7 @@ agents! { $
     Codex,
     Antigravity,
     Opencode,
-    // Desktop and the CLI enable the `grok` feature by default.
+    // Desktop and the CLI enable Grok, Muse Code and Mistral Vibe by default.
     #[cfg(feature = "grok")]
     Grok,
     #[cfg(feature = "copilot")]
@@ -379,6 +386,18 @@ mod tests {
         };
         assert_eq!(Agent::commands("|"), expected);
         assert_eq!(Agent::setup_commands("|"), expected);
+    }
+
+    #[test]
+    fn copilot_platform_support_requires_the_session_feature() {
+        let copilot = Agent::Copilot.entry();
+        for platform in [Platform::Linux, Platform::MacOs] {
+            assert_eq!(
+                copilot.platform_refusal(Some(platform)).is_none(),
+                cfg!(feature = "copilot"),
+            );
+        }
+        assert!(copilot.platform_refusal(Some(Platform::Windows)).is_some());
     }
 
     #[test]

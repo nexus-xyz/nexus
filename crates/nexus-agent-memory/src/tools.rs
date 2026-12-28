@@ -266,7 +266,8 @@ pub struct Session {
 }
 
 impl Session {
-    /// Set a deadline for a call on a store pinned to an enable generation. An in-progress filesystem operation can finish.
+    /// Set a deadline for a call on a store pinned to an enable generation. It bounds the reads of the notes and the wait
+    /// for the project's cache. A local note's own write can take longer, and is saved.
     /// A session with local memory off touches no local note, so its store needs no pin: it carries the deadline and
     /// the write guard to the project's notes.
     pub fn call_bounded(
@@ -281,7 +282,7 @@ impl Session {
         }
         let mut scoped = self.clone();
         scoped.store.deadline = Some(
-            std::time::Instant::now()
+            crate::clock()
                 .checked_add(budget)
                 .ok_or("Invalid memory call deadline.")?,
         );
@@ -403,6 +404,12 @@ impl Session {
     }
 
     pub fn call(&self, name: &str, args: &Value) -> Result<Value, String> {
+        // A copy is read as one version for the whole call.
+        if self.copy
+            && let Some(store) = self.store.pinned()
+        {
+            return Self { store, ..self.clone() }.call(name, args);
+        }
         // One cache for the whole call. Memory going off commits the off mark and the lost access together, so a
         // call that found its notes hidden or its write refused finds the mark after it, on the same connection.
         let mut cache = self.project.as_ref().and_then(|project| project.open(&self.store));
@@ -700,7 +707,7 @@ fn between_steps() {
     }
 }
 
-fn matches_query(entry: &Entry, query: &str) -> bool {
+pub(crate) fn matches_query(entry: &Entry, query: &str) -> bool {
     let name = entry
         .name
         .as_deref()

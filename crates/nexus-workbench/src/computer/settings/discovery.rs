@@ -581,12 +581,6 @@ esac
         assert!(offered.contains(&SessionAgent::Antigravity), "{offered:?}");
         #[cfg(feature = "grok")]
         assert!(offered.contains(&SessionAgent::Grok), "{offered:?}");
-        #[cfg(feature = "copilot")]
-        assert!(offered.contains(&SessionAgent::Copilot), "{offered:?}");
-        #[cfg(feature = "vibe")]
-        assert!(offered.contains(&SessionAgent::Vibe), "{offered:?}");
-        #[cfg(feature = "muse")]
-        assert!(offered.contains(&SessionAgent::Muse), "{offered:?}");
         #[cfg(feature = "opencode")]
         assert!(offered.contains(&SessionAgent::Opencode), "{offered:?}");
         let infos = offered

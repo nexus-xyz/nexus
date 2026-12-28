@@ -236,14 +236,23 @@ fn finds_acp_at_each_install_location_and_refuses_vibe_alone() {
     std::os::unix::fs::symlink(vibe, &linked).expect("linked Vibe executable");
     let env = HashMap::from([("PATH".into(), "path".into())]);
     assert!(
-        launch::program(&linked, &env, cwd)
+        nexus_local_agents::agents::vibe_acp_program(&linked, &env, cwd)
             .expect_err("vibe-acp is absent")
             .contains("Update or reinstall")
     );
     let on_path = write("path/vibe-acp");
-    assert_eq!(launch::program(&linked, &env, cwd).expect("Vibe ACP path"), on_path);
+    assert_eq!(
+        nexus_local_agents::agents::vibe_acp_program(&linked, &env, cwd).expect("Vibe ACP path"),
+        on_path
+    );
     let resolved = write("install/vibe-acp");
-    assert_eq!(launch::program(&linked, &env, cwd).expect("Vibe ACP path"), resolved);
+    assert_eq!(
+        nexus_local_agents::agents::vibe_acp_program(&linked, &env, cwd).expect("Vibe ACP path"),
+        resolved
+    );
     let beside = write("vibe-acp");
-    assert_eq!(launch::program(&linked, &env, cwd).expect("Vibe ACP path"), beside);
+    assert_eq!(
+        nexus_local_agents::agents::vibe_acp_program(&linked, &env, cwd).expect("Vibe ACP path"),
+        beside
+    );
 }

@@ -2,7 +2,7 @@ import { type CloudHistoryEvent, CoreError, newIdempotencyKey } from "@nexus/kit
 import { CallError, Client, type Runtime, type Transport, type Watch } from "@nexus/kit/protocol/client";
 import { SessionStore } from "@nexus/kit/protocol/session-store";
 import { DEFAULT_REPLY_STREAMING, Reveal } from "@nexus/kit/protocol/reply-reveal";
-import type { Decision, StoredEvent } from "@nexus/kit/protocol/types";
+import type { Decision, QueueChange, QueuedMessage, StoredEvent } from "@nexus/kit/protocol/types";
 
 /** Tries that end before the server's first hello, before the screen reads the session the older way. */
 export const TRIES = 3;
@@ -19,6 +19,8 @@ export interface CoreSessionEvents {
   events(events: CloudHistoryEvent[], fresh: boolean): void;
   /** The text that streams changed. */
   text(streaming: readonly StreamingText[]): void;
+  /** The messages that wait for their turn changed. */
+  waiting(messages: readonly QueuedMessage[]): void;
   /** It carries the session's events now, or it stopped doing so. */
   live(live: boolean): void;
   /** This Gateway does not serve the session this way. Nothing comes after it. */
@@ -30,6 +32,8 @@ export interface SessionCommands {
   send(text: string, idempotencyKey: string): Promise<boolean>;
   answer(requestId: string, decision: Decision, message: string | null): Promise<boolean>;
   interrupt(): Promise<boolean>;
+  /** Changes a message that waits, by the id of its turn. */
+  changeWaiting(turn: string, change: QueueChange): Promise<boolean>;
 }
 
 /**
@@ -52,6 +56,7 @@ export class CoreSession implements SessionCommands {
   private closed = false;
   private readonly reveals = new Map<string, Reveal>();
   private shown: readonly StreamingText[] = [];
+  private queue: readonly QueuedMessage[] = [];
   private wake: ReturnType<typeof setTimeout> | undefined;
 
   constructor(
@@ -94,6 +99,10 @@ export class CoreSession implements SessionCommands {
     return this.did(this.protocol.call("interruptSession", { session: this.session, idempotencyKey: newIdempotencyKey() }));
   }
 
+  changeWaiting(turn: string, change: QueueChange): Promise<boolean> {
+    return this.did(this.protocol.call("changeQueuedMessage", { session: this.session, message: turn, change, idempotencyKey: newIdempotencyKey() }));
+  }
+
   close(): void {
     if (this.closed) return;
     this.closed = true;
@@ -127,6 +136,8 @@ export class CoreSession implements SessionCommands {
       this.fresh = false;
       this.on.events(next, fresh);
     }
+    const queue = this.store.queue ?? [];
+    if (JSON.stringify(queue) !== JSON.stringify(this.queue)) this.on.waiting(this.queue = queue);
     this.reveal();
     this.tell();
   }

@@ -24,7 +24,7 @@ fn starts(events: &[StoredEvent]) -> usize {
         .count()
 }
 
-/// Starts a slow turn on `id`, and waits until it runs.
+/// Starts a slow turn on `id`, and waits until its agent has the message: a Stop before that keeps the message.
 async fn busy(s: &Setup, id: &str) {
     busy_with(s, id, "slow work").await;
 }
@@ -32,7 +32,14 @@ async fn busy(s: &Setup, id: &str) {
 async fn busy_with(s: &Setup, id: &str, prompt: &str) {
     let before = starts(&s.workbench.events(id, 0).expect("events"));
     s.workbench.send(id, prompt).await.expect("start a long turn");
-    s.wait_for_event(id, |events| starts(events) > before).await;
+    s.wait_for_event(id, |events| {
+        let began = events
+            .iter()
+            .rposition(|e| matches!(e.event, WbEvent::TurnStart { .. }));
+        starts(events) > before
+            && began.is_some_and(|at| events[at..].iter().any(|e| matches!(e.event, WbEvent::Read { .. })))
+    })
+    .await;
 }
 
 /// The seqs of the `User` rows that carry inbox message `id`.

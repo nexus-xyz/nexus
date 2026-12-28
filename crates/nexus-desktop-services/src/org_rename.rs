@@ -156,12 +156,13 @@ pub fn carry(dirs: &Dirs, rename: &Rename) -> Carried {
     let mut shown = false;
     let mut complete = true;
     let store = dirs.data.join(nexus_workbench::reader::STORE_FILE);
-    match nexus_workbench::scope_rename::rename(&store, &format!("{gateway}|{from}"), &format!("{gateway}|{to}")) {
+    match nexus_workbench::scope_rename::rename_org(&store, gateway, from, to) {
         Ok(moved) => {
             log::info!(
-                "org rename {from} -> {to}: {} stored rows moved, {} kept",
+                "org rename {from} -> {to}: {} stored rows moved, {} kept, {} old link rows deleted",
                 moved.rows,
-                moved.kept
+                moved.kept,
+                moved.links
             );
             shown |= moved.rows > 0;
         }

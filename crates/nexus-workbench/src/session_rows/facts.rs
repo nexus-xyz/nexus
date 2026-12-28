@@ -87,7 +87,12 @@ impl Workbench {
                 }
                 records
             }
-            None => self.reader().threads(&self.config().scope)?,
+            None => {
+                let mut records = self.reader().threads(&self.config().scope)?;
+                let viewer = self.viewer();
+                records.retain(|record| self.sees(&viewer, &record.scope));
+                records
+            }
         };
         let records = records.into_iter().filter(|record| !record.summary.side_chat);
         records.map(|record| self.facts_of(record)).collect()

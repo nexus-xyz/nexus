@@ -23,7 +23,7 @@ nexus-desktop-agents = { path = "../nexus-desktop-agents" }
 nexus-desktop-models = { path = "../nexus-desktop-models" }
 nexus-desktop-services = { path = "../nexus-desktop-services" }
 # The "@" menu reads the agent's PATH and session ages (`mention.rs`).
-nexus-desktop-sessions = { path = "../nexus-desktop-sessions" }
+nexus-desktop-sessions = { path = "../nexus-desktop-sessions", default-features = false }
 # A rewind restores the message under the typed text (`message_editor.rs`).
 nexus-desktop-core = { path = "../nexus-desktop-core" }
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }

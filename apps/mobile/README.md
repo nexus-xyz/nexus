@@ -77,6 +77,14 @@ TestFlight ("TestFlight" below).
   turns into a sign-in card. The app holds the chat, and a guest id stays in secure storage. Each round's Turnstile
   token comes from Nexus UI's challenge page in a small web view (`src/guest-challenge.tsx`, `src/guest.ts`). A
   computer's pairing link still opens sign-in.
+- **Bots**: a build with `EXPO_PUBLIC_NEXUS_BOTS=on` shows bots when Gateway's `features.bots` is on.
+  The drawer lists Nexus and up to six bots, with what each is doing, then All bots (`src/bots-drawer.tsx`).
+  In that case the Nexus row opens Nexus as a bot, with its many conversations, in place of the Assistant.
+  A bot's chat sends a message as a run and shows the run's answer (`bot/[id]`, `src/bot-run-card.tsx`).
+  Open shows the run's cloud session.
+  The bot's page shows its state, Pause or Resume, Rename, Delete, its triggers and its runs (`bot-overview/[id]`).
+  New bot makes a cloud bot (`src/new-bot-sheet.tsx`). Bots on a computer or a Claude plan are made on the desktop.
+  The rules follow the desktop's (`src/bot-rules.ts`, `src/bot-run-line.ts`, `src/bot-triggers.ts`).
 - **Sign-in:** Apple, Google and email open the system sign-in sheet and use an authorization code with PKCE.
   On iOS 17.4 and later, the sheet returns directly to Nexus through its verified HTTPS callback on `nexus.inc`.
   iOS uses a private browser session so people can switch accounts after they sign out.
@@ -466,7 +474,7 @@ What the App Store build declares, and what it shows in each storefront:
   The build switches are `EXPO_PUBLIC_NEXUS_*` variables, which Metro writes into the bundle at build time, and the
   app has no `expo-updates`, so no new JavaScript reaches a store build without a new review. Only the route
   blocklist takes a switched-off feature's code out of the bundle: `metro.config.js` leaves out guest mode
-  (`EXPO_PUBLIC_NEXUS_GUEST`), and in a production bundle the `dev/` and `diagnostics/` routes
+  (`EXPO_PUBLIC_NEXUS_GUEST`), the bot screens (`EXPO_PUBLIC_NEXUS_BOTS`), and in a production bundle the `dev/` and `diagnostics/` routes
   (`scripts/route-blocklist.js`). The other switches the store build leaves off (`EXPO_PUBLIC_NEXUS_INTEGRATIONS`,
   `EXPO_PUBLIC_NEXUS_ORG_WAITING`, `EXPO_PUBLIC_NEXUS_THREAD_ANSWER_RATINGS`, `EXPO_PUBLIC_NEXUS_AGENT_VIA_GATEWAY`,
   `EXPO_PUBLIC_NEXUS_COLOUR_THEMES`)

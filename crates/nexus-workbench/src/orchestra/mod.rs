@@ -13,6 +13,7 @@ pub mod handed_subsessions;
 pub mod http;
 pub(crate) use http::{CREW_INSTRUCTIONS, REPORT_INSTRUCTIONS, TERMINAL_INSTRUCTIONS};
 pub mod bot_memory;
+mod bot_turn;
 pub mod bots;
 mod inbox_tools;
 pub mod keep_awake;
@@ -309,7 +310,6 @@ fn inject_tools(spawn: &mut Spawn, agent: SessionAgent, tools: AppTools, grant: 
         }
         // ACP registers the server directly, independently of OpenCode's merged configuration.
         AppTools::AcpHttp(_) => Some(acp_http_server(grant, port)),
-        #[cfg(feature = "muse")]
         AppTools::SessionHttp => {
             let mut server = acp_http_server(grant, port);
             server["toolTimeoutSec"] = json!(timeout.min(86_400));
@@ -466,6 +466,7 @@ impl Workbench {
             crate::dirs::FEATURE.to_string(),
             crate::folder_setup::FEATURE.to_string(),
             crate::diff_source::FEATURE.to_string(),
+            crate::commit_files::FEATURE.to_string(),
             crate::project_files::FEATURE.to_string(),
             crate::output_files::FEATURE.to_string(),
             crate::output_files::PIECES_FEATURE.to_string(),
@@ -514,6 +515,7 @@ impl Workbench {
         live: &Live,
         spawn: &mut Spawn,
         mcp: &mut crate::mcp_servers::SessionMcp,
+        startup_directory: Option<&std::path::Path>,
     ) {
         let summary = &record.summary;
         let tools = harness(summary.agent).app_tools();
@@ -583,7 +585,12 @@ impl Workbench {
         }
         if let AppTools::AcpHttp(profile) = tools {
             let Some(prepare) = profile.prepare else { return };
-            let probe = match prepare(self.inner.host.as_ref(), spawn).await {
+            let probe = match prepare(
+                self.inner.host.as_ref(),
+                &spawn.with_working_directory(startup_directory),
+            )
+            .await
+            {
                 Ok(probe) => probe,
                 Err(text) => {
                     notice(text);

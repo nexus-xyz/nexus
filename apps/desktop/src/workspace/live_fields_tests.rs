@@ -98,7 +98,7 @@ fn a_pushed_background_command_shows_on_the_stored_row_until_an_empty_push() {
 }
 
 #[test]
-fn a_local_session_row_reads_the_running_agents_launch_mode() {
+fn a_local_session_row_reads_what_its_running_agent_can_do() {
     let (data, stored) = store_with_a_session("mode");
     let mut pushed = stored.clone();
     pushed.started_mode = Some(PermissionMode::AcceptEdits);
@@ -113,14 +113,18 @@ fn a_local_session_row_reads_the_running_agents_launch_mode() {
     let (session, _) = row(&data, &stored.id);
     assert_eq!(session.mode, PermissionMode::Default);
     assert_eq!(session.started_mode, Some(PermissionMode::AcceptEdits));
-    assert!(!session.live);
-    assert!(!session.agent_started);
-    assert!(!session.compact);
-    assert!(!session.background);
-    assert!(session.connection.is_none());
+    assert!(session.live);
+    assert!(session.agent_started);
+    assert!(session.compact);
+    assert!(session.background);
+    assert!(session.connection.is_some());
 
+    // The process ended.
     crate::code_run::push_thread_for_test(stored.clone());
-    assert_eq!(row(&data, &stored.id).0.started_mode, None);
+    let (session, _) = row(&data, &stored.id);
+    assert_eq!(session.started_mode, None);
+    assert!(!session.live);
+    assert!(!session.compact);
     let _ = std::fs::remove_dir_all(data);
 }
 

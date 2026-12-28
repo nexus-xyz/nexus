@@ -7,7 +7,8 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_ui::buttons::{focusable, small_icon_button};
 use nexus_desktop_ui::card_buttons::text_button;
-use nexus_desktop_ui::composer_parts::{composer_tray, stop_ring};
+use nexus_desktop_ui::composer_parts::{composer_tray, send_circle, stop_ring, toolbar_slot};
+use nexus_desktop_ui::composer_strip::send_shown;
 use nexus_desktop_ui::dock_pieces::{
     ON_QUEUE_CAP, ON_QUEUE_LINE, QUEUED_CHIP_LINE, held_header, on_queue_row, on_queue_words, queue_actions,
     queue_line, queued_chip_led, queued_header,
@@ -17,28 +18,37 @@ use nexus_desktop_ui::motion;
 use nexus_desktop_ui::palette::Palette;
 use nexus_desktop_ui::tooltip::Tip as _;
 use nexus_protocol::args::QueueChange;
+use nexus_view_models::waiting::resume;
 
 use crate::app::NexusWeb;
 use crate::composer::Stop;
 
 impl NexusWeb {
-    /// What the composer has at its end: Send, or Stop and Queue while an answer comes.
+    /// What the composer has at its end, by Desktop's rule ([`send_shown`]). Send comes once there is something to send.
+    /// While an answer comes, Stop stands there, with Queue in a chat. In a Code session Send itself queues.
     pub(crate) fn composer_buttons(
         &self,
-        send: AnyElement,
-        empty: bool,
+        nothing: bool,
+        ready: bool,
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        if !self.open().stoppable {
-            return vec![send];
-        }
+        let (busy, code) = (self.open().stoppable, self.open().code);
         let stop = stop_ring("stop", palette.working(), cx.reduce_motion(), None, palette)
             .tip_icon(tr("Stop (Esc)"))
             .on_click(cx.listener(|this, _, _, cx| this.stop(cx)));
-        let queue = focusable(queue_button(!empty, palette), palette)
+        let queue =
+            queue_button(!nothing, palette).on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)));
+        let send = send_circle("send", ready, palette)
+            .aria_label(tr("Send"))
             .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)));
-        vec![focusable(stop, palette).into_any_element(), queue.into_any_element()]
+        let sends = send_shown(!nothing, busy, code, ready, false);
+        let mut buttons = vec![toolbar_slot("stop-slot", busy, focusable(stop, palette)).into_any_element()];
+        if !code {
+            buttons.push(toolbar_slot("queue-slot", busy, focusable(queue, palette)).into_any_element());
+        }
+        buttons.push(toolbar_slot("send-slot", sends, send).into_any_element());
+        buttons
     }
 
     /// Escape stops the answer, where nothing else takes the key.
@@ -88,12 +98,13 @@ impl NexusWeb {
             // Nexus knows a message by its turn, which it gives when it takes the message.
             row.when(message.taken, |row| row.child(actions))
         });
-        let held = waiting.iter().any(|message| message.held);
+        let working = self.chat().read(cx).is_stoppable(cx);
+        let held = resume(waiting.iter().map(|message| message.resumes), working, false).is_some();
         let header = if held {
-            let resume = focusable(text_button("resume", tr("Resume"), true, palette), palette)
+            let go_on = focusable(text_button("resume", tr("Resume"), true, palette), palette)
                 .on_click(cx.listener(|this, _, _, cx| this.chat().update(cx, |chat, cx| chat.resume_waiting(cx))));
             let error = waiting.iter().find_map(|message| message.error.clone());
-            held_header(waiting.len(), error, palette).child(resume)
+            held_header(waiting.len(), error, palette).child(go_on)
         } else {
             queued_header(waiting.len(), "sent in order when this answer ends", palette)
         };

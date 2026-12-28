@@ -40,19 +40,6 @@ fn workspace(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestCont
         );
         workspace._code_poll = gpui_kit::Task::ready(());
         workspace.auth = Auth::SignedIn;
-        let mut busy = session(SESSION);
-        busy.project_id = "project".into();
-        workspace.projects = vec![CodeProject {
-            id: "project".into(),
-            name: "project".into(),
-            branch: None,
-            pinned: false,
-            remotes: Vec::new(),
-            sessions: vec![busy],
-            machine: None,
-            added_at: 0,
-            empty_workspace: false,
-        }];
         let runs = Runs::deferred(
             "test-machine",
             Arc::new(move |command, args| {
@@ -71,6 +58,7 @@ fn workspace(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestCont
     });
     workspace.update_in(cx, |_, window, _| window.activate_window());
     cx.run_until_parked();
+    set_project(&workspace, cx);
     (workspace, cx, calls)
 }
 
@@ -102,6 +90,12 @@ fn drawn(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext)
     });
     workspace.update_in(cx, |_, window, _| window.activate_window());
     cx.run_until_parked();
+    set_project(&workspace, cx);
+    (workspace, cx)
+}
+
+// Install the fixture after the initial project list arrives.
+fn set_project(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
     workspace.update(cx, |workspace, _| {
         let mut busy = session(SESSION);
         busy.project_id = "project".into();
@@ -117,7 +111,6 @@ fn drawn(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext)
             empty_workspace: false,
         }];
     });
-    (workspace, cx)
 }
 
 fn fix_ci() -> Sender {
@@ -249,12 +242,12 @@ fn an_agent_message_to_a_busy_session_draws_no_on_queue_row(cx: &mut TestAppCont
 fn send_now_does_not_send_an_agent_message(cx: &mut TestAppContext) {
     let (workspace, cx, calls) = workspace(cx);
     show(&workspace, cx, busy());
-    let force = if cfg!(target_os = "macos") {
-        "ctrl-enter"
-    } else {
-        "ctrl-shift-enter"
-    };
+    let data = tempfile::tempdir().unwrap();
+    let (runner, _events) = crate::code_run::test_runner(data.path().into(), "|");
     workspace.update_in(cx, |workspace, window, cx| {
+        workspace.runner = Some(std::rc::Rc::new(runner));
+        workspace.projects[0].sessions[0].status = crate::code::Status::Running;
+        assert!(workspace.code_running());
         workspace.composer.text.update(cx, |state, cx| {
             state.set_value("", window, cx);
             state.focus(window, cx);
@@ -262,7 +255,7 @@ fn send_now_does_not_send_an_agent_message(cx: &mut TestAppContext) {
         workspace.composer.edit(cx, |composer, _| composer.empty = true);
     });
     cx.update(|window, cx| window.draw(cx).clear(cx));
-    cx.simulate_keystrokes(force);
+    cx.simulate_keystrokes("ctrl-enter");
     for _ in 0..20 {
         cx.run_until_parked();
         std::thread::sleep(Duration::from_millis(10));

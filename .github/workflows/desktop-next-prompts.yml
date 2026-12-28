@@ -1,0 +1,97 @@
+# How often does a Mac ask the person something because of apps/desktop-next, that they did not start themselves? On a
+# real Mac, with a throwaway keychain, a made-up certificate and a made-up server: no secrets and no real account.
+name: desktop-next-prompts
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/desktop-next-prompts.yml
+      - apps/desktop-next/electron-builder*
+      - apps/desktop-next/scripts/packed.mjs
+      - apps/desktop-next/scripts/prompts.mjs
+      - apps/desktop-next/src/host/carry/**
+      - apps/desktop-next/src/host/plans/keychain.ts
+      - apps/desktop-next/src/host/sealed.ts
+      - apps/desktop-next/src/host/tokens.ts
+      - apps/desktop-next/src/main/host.ts
+      - apps/desktop-next/src/main/index.ts
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: desktop-next-prompts-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  engine:
+    uses: ./.github/workflows/desktop-next-engine.yml
+    with:
+      systems: mac-arm64
+
+  count:
+    name: what a Mac asks
+    needs: engine
+    if: ${{ !cancelled() && needs.engine.result == 'success' }}
+    runs-on: macos-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: apps/desktop-next
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: apps/desktop-next/resources/bin
+          key: desktop-next-engine-mac-arm64-${{ needs.engine.outputs.commit }}
+          fail-on-cache-miss: true
+      - uses: ./.github/actions/desktop-next-set-up
+      - run: npm run build
+      - name: A throwaway keychain, and a made-up certificate
+        run: |
+          cd "$RUNNER_TEMP"
+          password=$(uuidgen)
+          security create-keychain -p "$password" trial.keychain-db
+          security set-keychain-settings -lut 7200 trial.keychain-db
+          security unlock-keychain -p "$password" trial.keychain-db
+          /usr/bin/openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj "/CN=Nexus trial" -keyout key.pem -out cert.pem \
+            -addext basicConstraints=critical,CA:false -addext keyUsage=critical,digitalSignature -addext extendedKeyUsage=critical,codeSigning
+          /usr/bin/openssl pkcs12 -export -inkey key.pem -in cert.pem -name "Nexus trial" -passout "pass:$password" -out both.p12
+          security import both.p12 -k trial.keychain-db -P "$password" -T /usr/bin/codesign
+          sudo security add-trusted-cert -d -r trustRoot -p codeSign -k /Library/Keychains/System.keychain cert.pem
+          rm key.pem both.p12
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" trial.keychain-db > /dev/null
+          security list-keychains -d user -s trial.keychain-db login.keychain-db
+          security default-keychain -d user -s trial.keychain-db
+          echo "TRIAL_KEYCHAIN_PASSWORD=$password" >> "$GITHUB_ENV"
+      - name: Two builds with no maker's name, and two releases
+        env:
+          CSC_FOR_PULL_REQUEST: 'true'
+        run: |
+          mkdir made
+          pack() { npx electron-builder --publish never --mac dir --arm64 --config "$@" > pack.log 2>&1 || { cat pack.log; exit 1; }; }
+          for one in A B; do
+            CSC_IDENTITY_AUTO_DISCOVERY=false pack electron-builder.unsigned.cjs -c.extraMetadata.version="0.0.1-$one"
+            mv 'dist/mac-arm64' "made/$one"
+          done
+          # As if its engine were another one too.
+          app='made/B/Nexus (Electron).app'
+          codesign --force --sign - --identifier another "$app/Contents/Resources/bin/nexus-host"
+          codesign --force --sign - --preserve-metadata=entitlements,identifier "$app"
+          export CSC_NAME='Nexus trial' NEXUS_SIGNING=trial NEXUS_FEED=http://127.0.0.1:9
+          for one in C D; do
+            NEXUS_BUILD_VERSION=0.0.1-beta.$([ $one = C ] && echo 1 || echo 2) pack electron-builder.release.cjs
+            mv 'dist/mac-arm64' "made/$one"
+          done
+      - run: node scripts/prompts.mjs made/{A,B,C,D}/'Nexus (Electron).app'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: desktop-next-prompts
+          path: apps/desktop-next/prompts
+          if-no-files-found: ignore
+          retention-days: 3

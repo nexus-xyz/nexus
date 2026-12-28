@@ -280,6 +280,48 @@ fn a_plan_is_not_refused_when_gateway_did_not_say() {
     assert_eq!(provider.value.as_deref(), Some("subscription:claude:own"));
 }
 
+#[cfg(feature = "muse")]
+#[test]
+fn muse_offers_its_subscription_on_this_computer() {
+    let plan = "subscription:muse:own";
+    for signed_out in [false, true] {
+        let facts = facts(&json!({
+            "agents": [{ "agent": "muse", "installed": true, "models": [] }],
+            "plansAllowed": true,
+            "signedOut": signed_out,
+        }));
+        let local = answer(json!({ "agent": "muse" }), &facts);
+        assert_eq!(local.start.provider.value.as_deref(), Some(plan));
+        let [provider] = local.choices.provider.as_slice() else {
+            panic!("Muse must offer only its subscription");
+        };
+        assert_eq!(provider.value, plan);
+
+        for (place, param) in [("cloud", "agent"), ("server", "where")] {
+            let asked = intent(&json!({ "agent": "muse", "where": { "kind": place } }));
+            let refused = resolve(&asked, &facts).expect_err("Muse runs on this computer");
+            assert_eq!(refused.param.as_deref(), Some(param));
+        }
+    }
+}
+
+#[cfg(all(feature = "copilot", any(target_os = "linux", target_os = "macos")))]
+#[test]
+fn an_installed_copilot_starts_locally_on_its_own_subscription() {
+    let facts = facts(&json!({
+        "agents":[{"agent":"copilot","installed":true,"models":[]}],
+        "signedIn":["copilot"],
+        "signedOut":true,
+        "plansAllowed":false,
+        "access":null,
+        "cloud":false,
+    }));
+    let start = answer(json!({"agent":"copilot","where":{"kind":"local"}}), &facts).start;
+    assert_eq!(start.agent.value.as_deref(), Some("copilot"));
+    assert_eq!(start.place.value.kind.as_str(), "local");
+    assert_eq!(start.provider.value.as_deref(), Some("subscription:copilot:own"));
+}
+
 #[test]
 fn a_review_may_name_its_pull_request_by_number() {
     let review = answer(json!({ "review": "7" }), &facts(&Value::Null)).start.review;
@@ -335,4 +377,95 @@ fn a_branch_prefix_git_does_not_take_is_refused() {
         &facts,
     );
     assert_eq!(refused.expect_err("a space").param.as_deref(), Some("branchPrefix"));
+}
+
+fn with_accounts(changes: Value) -> StartFacts {
+    let mut all = json!({ "accounts": [
+        { "agent": "claude", "id": "" }, { "agent": "claude", "id": "a_1", "starts": true },
+        { "agent": "claude", "id": "a_2" }, { "agent": "claude", "id": "a_3", "signedOut": true },
+        { "agent": "codex", "id": "", "starts": true }, { "agent": "codex", "id": "a_4" },
+    ] });
+    for (name, fact) in changes.as_object().into_iter().flatten() {
+        all[name] = fact.clone();
+    }
+    facts(&all)
+}
+
+#[test]
+fn a_named_account_pays_through_its_plan_and_a_preview_names_the_one_of_new_sessions() {
+    let facts = with_accounts(json!({}));
+    let pays = |asks: Value| {
+        let start = answer(asks, &facts).start;
+        let account = start.plan_account.expect("this server names it");
+        let provider = start.provider.value.expect("a payer");
+        (
+            provider,
+            start.provider.from.as_str().to_owned(),
+            account.value,
+            account.from.as_str().to_owned(),
+        )
+    };
+    let plan = "subscription:claude:own";
+    let says = |provider: &str, from: &str, account: Option<&str>, by: &str| {
+        (provider.into(), from.into(), account.map(String::from), by.into())
+    };
+    // The person's default payer is Nexus. The account they name moves the start to its plan.
+    assert_eq!(pays(json!({})), says("nexus", "default", None, "default"));
+    let named = json!({ "agent": "claude", "planAccount": "a_2" });
+    assert_eq!(pays(named), says(plan, "asked", Some("a_2"), "asked"));
+    let own = json!({ "agent": "claude", "planAccount": "", "provider": plan });
+    assert_eq!(pays(own), says(plan, "asked", Some(""), "asked"));
+    let unnamed = json!({ "provider": plan });
+    assert_eq!(pays(unnamed), says(plan, "asked", Some("a_1"), "person"));
+    let cloud = json!({ "provider": plan, "where": { "kind": "cloud" } });
+    assert_eq!(
+        pays(cloud).2,
+        None,
+        "the accounts of this computer are not on that machine"
+    );
+}
+
+#[test]
+fn an_account_that_cannot_pay_is_refused_in_plain_words() {
+    let named = |id: &str, more: Value| {
+        let mut asks = json!({ "agent": "claude", "planAccount": id });
+        for (name, ask) in more.as_object().into_iter().flatten() {
+            asks[name] = ask.clone();
+        }
+        asks
+    };
+    let nothing = json!({});
+    let cases = [
+        (&nothing, named("a_9", json!({})), "is not on this computer"),
+        (&nothing, named("a_3", json!({})), "is signed out"),
+        (&nothing, named("a_4", json!({})), "belongs to Codex"),
+        (&nothing, named("a_2", json!({ "agent": null })), "Name the agent"),
+        (&nothing, named("a_2", json!({ "provider": "nexus" })), "pays only for"),
+        (
+            &nothing,
+            named("a_2", json!({ "where": { "kind": "cloud" } })),
+            "on a cloud machine",
+        ),
+        (
+            &json!({ "plansAllowed": false }),
+            named("a_2", json!({})),
+            "Your organization does not let",
+        ),
+    ];
+    for (changes, asks, why) in cases {
+        let refused = resolve(&intent(&asks), &with_accounts(changes.clone())).expect_err(&asks.to_string());
+        assert_eq!(
+            (refused.code.as_str(), refused.param.as_deref()),
+            ("start_refused", Some("planAccount")),
+            "{asks}"
+        );
+        assert!(refused.message.contains(why), "{asks}: {}", refused.message);
+    }
+    // Gateway did not say if it lets plans pay: the launch asks it again.
+    let unheard = with_accounts(json!({ "plansAllowed": false, "plansUnheard": true }));
+    let start = answer(named("a_2", json!({})), &unheard).start;
+    assert_eq!(
+        start.plan_account.and_then(|account| account.value).as_deref(),
+        Some("a_2")
+    );
 }

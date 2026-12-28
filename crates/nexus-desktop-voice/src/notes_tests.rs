@@ -30,6 +30,30 @@ fn say_more_after_a_cut_brief_says_its_rest_once() {
 }
 
 #[test]
+fn an_aside_beside_a_card_is_never_its_answer() {
+    let mut notes = Notes::default();
+    assert_eq!(
+        notes.beside_card("Postgres."),
+        None,
+        "not an aside: it answers the card"
+    );
+    assert_eq!(notes.beside_card("Status?"), Some(Vec::new()), "nothing to say yet");
+    notes.brief_ended(rest());
+    assert_eq!(notes.beside_card("Say more."), Some(rest()));
+    assert!(!notes.offers_more("Say more."), "taken");
+    notes.read(working("Running the tests.", None));
+    assert_eq!(
+        notes.beside_card("What are you doing?"),
+        Some(vec!["Running the tests.".into()])
+    );
+    assert_eq!(
+        notes.beside_card("Say more."),
+        Some(vec!["Running the tests.".into()]),
+        "no rest left: the step"
+    );
+}
+
+#[test]
 fn say_more_with_no_cut_brief_goes_to_the_agent() {
     let mut notes = Notes::default();
     assert_eq!(notes.asked("Continue.", T0), Reply::Relay);
@@ -72,7 +96,11 @@ fn status_says_the_step_at_once_in_a_place_with_steps() {
         Some("Running the tests.".into())
     );
     assert_eq!(notes.during_work("Use Postgres instead."), None, "not an aside");
-    assert_eq!(notes.during_work("Say more."), None, "only status while it works");
+    assert_eq!(
+        notes.during_work("Say more."),
+        Some("Running the tests.".into()),
+        "no brief is cut while it works: say more is the step, never a steer"
+    );
     notes.read(Reading::default());
     assert_eq!(notes.asked("Status", T0), Reply::Say(vec![IDLE.into()]));
 }

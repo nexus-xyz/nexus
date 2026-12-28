@@ -175,12 +175,12 @@ impl Session<'_> {
     fn origin_is_current(&self, origin: &Origin, state: &crate::LiveState, binding: &Binding) -> bool {
         origin.matches(state)
             && self.store.is_current(&binding.account, &binding.scope)
-            && self.wb.in_scope(&binding.scope)
+            && self.wb.in_org(&binding.scope)
     }
 
     fn context_for(&self, target: Target) -> Result<(Access, Binding), Error> {
         let record = self.record()?;
-        if record.scope != target.scope || target.account != self.store.authority() {
+        if record.scope.scope() != target.scope || target.account != self.store.authority() {
             return Err(Error::Unavailable);
         }
         Ok((
@@ -427,7 +427,7 @@ impl Workbench {
         let current = |state: &crate::LiveState| {
             state.grant.as_ref().is_some_and(|grant| {
                 grant.agent_id == binding.run && grant.choice_identity == self.inner.host.session_choice_identity()
-            }) && self.in_scope(&binding.scope)
+            }) && self.in_org(&binding.scope)
                 && owner.store.is_current(&binding.account, &binding.scope)
         };
         let text = format!("The answer to your app action request {id}: {answer}");

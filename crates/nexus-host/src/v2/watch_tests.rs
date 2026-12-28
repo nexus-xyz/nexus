@@ -3,14 +3,15 @@
 use std::time::Duration;
 
 use nexus_protocol::conformance::{AsyncTarget, Received, Setup};
+use nexus_workbench::core_test::Facts;
 use serde_json::{Value, json};
 
-use super::conformance_tests::{Host, on_a_still_clock};
+use super::conformance_tests::{Host, SCOPE, on_a_still_clock};
 
-/// A running session with a turn under way.
+/// A running session of Claude Code with a turn under way.
 fn session(id: &str) -> Value {
     json!({
-        "row": {"id": id, "title": id, "parent": null, "createdAt": "2026-12-21T06:30:00Z",
+        "row": {"id": id, "title": id, "parent": null, "agent": "claude", "createdAt": "2026-12-21T06:30:00Z",
             "updatedAt": "2026-12-21T06:59:00Z"},
         "events": [{"kind": "user", "text": "Go"}, {"kind": "turnStart", "turnId": "tu_1"}],
     })
@@ -121,7 +122,10 @@ fn text_goes_at_a_pace_and_can_go_away() {
         let pace = Duration::from_millis(50);
         host.sessions["a"].streams("m_1", None, "é").expect("streamed");
         let whole = frame(&mut host).await;
-        assert_eq!(whole["payload"]["delta"], json!({"id": "m_1", "text": "é"}));
+        assert_eq!(
+            whole["payload"]["delta"],
+            json!({"id": "m_1", "text": "é", "kind": "text"})
+        );
         host.sessions["a"].streams("m_1", None, "é b").expect("streamed");
         // Also when the host looks for more right after it sent the first piece.
         quiet(&mut host).await;
@@ -130,13 +134,16 @@ fn text_goes_at_a_pace_and_can_go_away() {
         let rest = frame(&mut host).await;
         assert_eq!(
             rest["payload"]["delta"],
-            json!({"id": "m_1", "text": " b c", "offset": 1})
+            json!({"id": "m_1", "text": " b c", "offset": 1, "kind": "text"})
         );
 
         host.sessions["a"].takes_back("m_1").expect("taken back");
         wait(&mut host, pace).await;
         let gone = frame(&mut host).await;
-        assert_eq!(gone["payload"]["delta"], json!({"id": "m_1", "text": ""}));
+        assert_eq!(
+            gone["payload"]["delta"],
+            json!({"id": "m_1", "text": "", "kind": "text"})
+        );
         quiet(&mut host).await;
     });
 }
@@ -210,5 +217,42 @@ fn the_list_comes_whole_in_pages_and_then_each_changed_row() {
         let change = frame(&mut host).await["payload"].take();
         assert_eq!(change["removed"].as_array().map(Vec::len), Some(201));
         assert_eq!(change["rows"], json!([]));
+    });
+}
+
+/// A side chat has no row, so what happens to it is a change of its session's row, also when it is deleted.
+#[test]
+fn a_list_with_details_follows_a_side_chat() {
+    on_a_still_clock(async {
+        let mut host = host(&["a", "b"], json!({})).await;
+        let Value::Object(summary) = json!({"agent": "claude", "sideChat": true, "sourceThreadId": "a"}) else {
+            unreachable!()
+        };
+        let facts = Facts {
+            id: "side".into(),
+            title: "side".into(),
+            scope: SCOPE.into(),
+            summary,
+            folder: host.folder().to_path_buf(),
+            ..Facts::default()
+        };
+        let workbench = host.server.api.workbench().clone();
+        let side = workbench.play_session(&facts, &[]).expect("a side chat");
+        call(&mut host, "watchSessions", json!({"details": true})).await;
+        let page = frame(&mut host).await["payload"].take();
+        assert_eq!(page["rows"].as_array().map(Vec::len), Some(2), "{page}");
+
+        let turn = json!({"kind": "turnStart", "turnId": "tu_9"});
+        side.does(serde_json::from_value(turn).expect("a turn"))
+            .expect("stored");
+        let change = frame(&mut host).await["payload"].take();
+        assert_eq!(change["rows"][0]["id"], "a", "{change}");
+        assert_eq!(change["rows"][0]["details"]["sideChats"][0]["status"], "running");
+
+        workbench.delete_thread("side").await.expect("deleted");
+        wait(&mut host, Duration::from_secs(1)).await;
+        let change = frame(&mut host).await["payload"].take();
+        assert_eq!(change["rows"][0]["id"], "a", "{change}");
+        assert!(change["rows"][0]["details"].get("sideChats").is_none(), "{change}");
     });
 }

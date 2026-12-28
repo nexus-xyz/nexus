@@ -2,12 +2,18 @@ use super::{OwnerEpoch, Preview, Proposal, ProposalReview, SubmitError, resolve}
 use crate::acp_profile::ProfileConflict;
 use std::{
     collections::BTreeSet,
-    sync::{Mutex, MutexGuard},
+    sync::{Mutex, MutexGuard, TryLockError},
 };
 use uuid::Uuid;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Ticket(Uuid);
+
+impl Ticket {
+    pub fn id(self) -> Uuid {
+        self.0
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SaveError {
@@ -192,7 +198,10 @@ impl<O: Clone> Proposals<O> {
     }
 
     pub fn submit(&self, owner: OwnerEpoch, proposal: Proposal, origin: O) -> Result<Ticket, SubmitError> {
-        let mut state = self.0.try_lock().map_err(|_| SubmitError::Unavailable)?;
+        let mut state = self.0.try_lock().map_err(|error| match error {
+            TryLockError::WouldBlock => SubmitError::Busy,
+            TryLockError::Poisoned(_) => SubmitError::Unavailable,
+        })?;
         if state.owner != Some(owner) {
             return Err(SubmitError::Unavailable);
         }

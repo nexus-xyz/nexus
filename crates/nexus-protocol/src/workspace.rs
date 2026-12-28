@@ -10,6 +10,7 @@ use std::borrow::Cow;
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::git_setup::GitRemote;
 use crate::open_enum;
 use crate::wire::{Bytes, Seq, Time};
 
@@ -325,7 +326,9 @@ pub struct WatchSessionChangesArgs {
 }
 
 /// `sessionChanges`: the whole list, in pages. The first page carries `reset`, and each page but the last `more`.
-/// After a change, the list comes again from a page with `reset`.
+/// After a change, the list comes again from a page with `reset`. It also comes again, maybe with nothing new in it,
+/// when git's state changed: the branch, its commits, how it stands against other branches, or the local branches.
+/// Then read `getSessionGit` again.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SessionChanges {
     pub session: String,
@@ -454,6 +457,10 @@ pub struct SessionGit {
     /// The repositories right inside the folder, when the folder itself has none. The ones with changes come first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub repositories: Vec<Repository>,
+    /// The repository's remotes, `origin` first. Empty: there is nowhere to push. Absent: there is no repository,
+    /// the server has no `gitSetup` feature, or the caller is not the owner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remotes: Option<Vec<GitRemote>>,
     /// The folder's full path on the session's computer. Only the owner gets it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
@@ -524,9 +531,16 @@ pub struct RunSessionGitArgs {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum GitAction {
-    /// Commits every change, new files included.
+    /// Commits every change, new files included. With `files`, only these.
     Commit {
         message: String,
+        /// Paths in the folder that the action runs in, as `getSessionChanges` gives them, at least one. Each goes in
+        /// whole, also a new, deleted or renamed one (either path names it), and what is staged of other files stays
+        /// staged. A path outside the folder or with no change gets `git_failed`, which names it in `nexus.output`.
+        ///
+        /// Only for a server with the `commitFiles` feature. Another one ignores it and commits every change.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        files: Option<Vec<String>>,
     },
     Fetch,
     /// Takes the upstream's new commits. With both sides changed, only a pull with `rebase` works.
@@ -539,6 +553,9 @@ pub enum GitAction {
     /// Pushes the branch, and sets its upstream. To commit and push, send `commit` and then `push`. Only for a server
     /// with the `fullWorkspace` feature.
     Push,
+    /// Makes a repository of a folder that is in none, with no commit yet. Only for a server with the `gitSetup`
+    /// feature.
+    Init,
     /// Creates a branch here and switches to it.
     CreateBranch {
         name: String,
@@ -548,7 +565,7 @@ pub enum GitAction {
     },
 }
 
-/// Commits every change with `title`, pushes the branch, and opens its pull request. One that is open already gets the
+/// Commits every change, or `files`, with `title`, pushes the branch, and opens its pull request. One that is open already gets the
 /// new commits, and keeps its title and text.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -561,6 +578,10 @@ pub struct OpenSessionPullRequestArgs {
     /// A line the person chose to put below every description.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub footer: Option<PullRequestFooter>,
+    /// Commit only these, as in the `commit` action, before the push. An empty list commits nothing: only what is
+    /// committed already goes out. Only for a server with the `commitFiles` feature.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<Vec<String>>,
     pub idempotency_key: String,
 }
 

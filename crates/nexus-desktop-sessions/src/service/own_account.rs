@@ -21,6 +21,10 @@ impl Source for SavedByApp {
         let sign_in = crate::code_run::service_sign_in(&saved.gateway, &saved.token, &org.scope(&saved.gateway));
         serde_json::from_value(sign_in).ok()
     }
+
+    fn may_remember(&self) -> bool {
+        crate::managed::local_cache(crate::managed::policy())
+    }
 }
 
 /// `gateway`'s sign-in in `vault`, without a keychain dialog: nobody may be at the computer to answer one.

@@ -10,9 +10,11 @@
 //!   connection that closes before the command.
 //! - Each command hands the engine this CLI's sign-in, as the app does, so another login moves the engine with it.
 //!   `nexus auth logout` stops the engine.
+//! - Where the organization keeps nothing on this computer (`nexus_host::keeps_nothing`), `start` is refused, because the
+//!   engine saves its sessions on disk. The other commands still reach the sessions already saved.
 //! - The engine stops by itself when nothing runs (`nexus_host::lifetime`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -60,8 +62,12 @@ const START: Duration = Duration::from_secs(120);
 const ANSWER: Duration = Duration::from_secs(30);
 const LIST_LIMIT: u64 = 50;
 
-/// Runs the engine when `argv` asks for it, until it stops. None: an ordinary command.
+/// Runs the engine when `argv` asks for it, until it stops, or an agent of that engine in the Windows sandbox. None: an
+/// ordinary command.
 pub fn serve(argv: &[String]) -> Option<i32> {
+    if let Some(code) = nexus_host::agent_sandbox::launcher() {
+        return Some(code);
+    }
     let (first, flags) = argv.split_first()?;
     (first == SERVE).then(|| nexus_host::local::main(flags))
 }
@@ -334,7 +340,7 @@ fn list(ctx: &Context, config: &Config, args: &Args, json: bool, style: &Style) 
             (link, None, threads)
         }
     };
-    let projects = changed(link.call::<ListProjects>(&ListProjectsArgs { org: None }, ANSWER))?;
+    let projects = changed(link.call::<ListProjects>(&ListProjectsArgs::default(), ANSWER))?;
     let names: HashMap<String, String> = projects
         .into_iter()
         .flat_map(|answer| answer.projects)
@@ -345,7 +351,10 @@ fn list(ctx: &Context, config: &Config, args: &Args, json: bool, style: &Style) 
     let read = if filtered { usize::MAX } else { limit };
     let mut sessions = Cloud::on_engine(link).list(args.has("archived") || key.is_some(), read)?;
     if let Some(project) = &project {
-        sessions.retain(|session| session["project"]["id"] == project.as_str());
+        // The row of a session with no project names none, and the store has its folder as a project.
+        let in_it = threads.iter().filter(|thread| thread.project_id == *project);
+        let in_it: HashSet<&str> = in_it.map(|thread| thread.id.as_str()).collect();
+        sessions.retain(|session| s(session, "id").is_some_and(|id| in_it.contains(id)));
     }
     if let Some(key) = &key {
         let mut rows: HashMap<String, Value> = sessions
@@ -446,6 +455,10 @@ fn start(words: &[String], ctx: &Context, config: &Config, args: &Args, json: bo
     if !std::path::Path::new(&project).is_dir() {
         return usage("Give --project a folder on this computer.", Some(START_USAGE));
     }
+    // The engine refuses it too. Asked here first, so no engine starts, and its folder is not made.
+    if let Some(refusal) = nexus_host::keeps_nothing::refusal() {
+        return Err(CliError::new(refusal).into());
+    }
     let (link, project) = open::<Project>(ctx, config, ("wb_project_add", json!({"path": project})))?;
     let sessions = Cloud::on_engine(link);
     // Before the start: a session with a taken name would run without it.
@@ -463,7 +476,7 @@ fn start(words: &[String], ctx: &Context, config: &Config, args: &Args, json: bo
     };
     let picked = |flag| args.flag_set(flag).map(str::to_owned);
     let intent = StartIntent {
-        project: project.id,
+        project: Some(project.id),
         text,
         place: None,
         agent: picked("agent"),
@@ -471,6 +484,7 @@ fn start(words: &[String], ctx: &Context, config: &Config, args: &Args, json: bo
         effort: None,
         mode: picked("mode"),
         provider: None,
+        plan_account: None,
         worktree: (args.has("worktree") || args.has("folder")).then(|| args.has("worktree")),
         base: None,
         branch: None,
@@ -481,6 +495,7 @@ fn start(words: &[String], ctx: &Context, config: &Config, args: &Args, json: bo
     let start = CreateSessionArgs {
         intent,
         account: None,
+        notes: None,
         idempotency_key: Core::new_key(),
     };
     let Some(started) = changed(link.call::<CreateSession>(&start, START))? else {

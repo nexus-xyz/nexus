@@ -7,11 +7,30 @@ use nexus_agents::Agent;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::claude_trust::Found;
+use crate::claude_trust::{Found, Launch, Limiter, Place, limited};
+use crate::event::StoredEvent;
 use crate::process::Spawn;
 
 const HOOKS: &str = ".muse/hooks.json";
 const ADMISSION_ENV: &str = "MUSE_EXPERIMENTAL_SESSION_MCP_ADMISSION";
+
+pub(crate) const LIMITER: Limiter = Limiter {
+    name: "Muse Code",
+    notice: "This project's own Muse Code config is off",
+    review: "This pull request's own Muse Code config is off",
+    changed: "This worktree's Muse Code config differs from the project's",
+    scan,
+    turned_on,
+};
+
+pub(crate) fn limit_project_settings(place: Place<'_>, events: &[StoredEvent]) -> Launch {
+    let limit = limited(&LIMITER, place, events);
+    Launch {
+        project_settings_limited: Some(limit.is_some()),
+        notice: limit.flatten(),
+        ..Launch::default()
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum ProjectTrust {
@@ -21,6 +40,10 @@ pub(crate) enum ProjectTrust {
 }
 
 impl ProjectTrust {
+    pub(super) fn from_limited(limited: bool) -> Self {
+        if limited { Self::Limited } else { Self::Trusted }
+    }
+
     pub(crate) fn is_trusted(self) -> bool {
         self == Self::Trusted
     }
@@ -75,6 +98,13 @@ impl ProjectCheck {
     pub(crate) fn check(&self) -> Result<(), String> {
         self.trust.check(&self.cwd, self.profile.as_deref())
     }
+
+    pub(crate) async fn check_on_worker(&self) -> Result<(), String> {
+        let project = self.clone();
+        nexus_task::spawn_blocking(move || project.check())
+            .await
+            .unwrap_or_else(|_| Err(hooks_refusal(None)))
+    }
 }
 
 fn folders(cwd: &Path) -> io::Result<Vec<&Path>> {
@@ -89,44 +119,74 @@ fn folders(cwd: &Path) -> io::Result<Vec<&Path>> {
     Ok(vec![cwd])
 }
 
-pub(crate) fn turned_on(folder: &Path) -> Option<BTreeSet<String>> {
+fn inspect_file(
+    folder: &Path,
+    level: usize,
+    file: &str,
+    key: &str,
+    items: &mut BTreeSet<String>,
+    found: &mut Found,
+) -> Option<()> {
+    let path = folder.join(file);
+    if !exists(&path).ok()? {
+        return Some(());
+    }
+    let value: Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+    for (section, entries) in value.as_object()? {
+        if section != key {
+            items.insert(format!("{level} {file} {section:?} {entries}"));
+            if file != HOOKS || section != "schema_version" || entries.as_u64() != Some(1) {
+                found.other = true;
+            }
+            continue;
+        }
+        for (name, entry) in entries.as_object()? {
+            let values = if file == HOOKS {
+                let groups = entry.as_array()?;
+                for group in groups {
+                    if let Some(hooks) = group["hooks"].as_array() {
+                        found.hooks += hooks.len() as u32;
+                    } else {
+                        found.other = true;
+                    }
+                }
+                groups.as_slice()
+            } else {
+                found.mcp_servers += 1;
+                std::slice::from_ref(entry)
+            };
+            items.extend(
+                values
+                    .iter()
+                    .map(|value| format!("{level} {file} {section:?} {name:?} {value}")),
+            );
+        }
+    }
+    Some(())
+}
+
+fn inspect(folder: &Path, found: &mut Found) -> Option<BTreeSet<String>> {
     let mut items = BTreeSet::new();
+    let mut complete = true;
     let folder = folder.canonicalize().ok()?;
     for (level, folder) in folders(&folder).ok()?.into_iter().rev().enumerate() {
         for (file, key) in [(HOOKS, "hooks"), (".mcp.json", "mcpServers")] {
-            let path = folder.join(file);
-            if !exists(&path).ok()? {
-                continue;
-            }
-            let value: Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
-            for (section, entries) in value.as_object()? {
-                if section != key {
-                    items.insert(format!("{level} {file} {section:?} {entries}"));
-                    continue;
-                }
-                for (name, entry) in entries.as_object()? {
-                    let values = if file == HOOKS {
-                        entry.as_array()?.as_slice()
-                    } else {
-                        std::slice::from_ref(entry)
-                    };
-                    items.extend(
-                        values
-                            .iter()
-                            .map(|value| format!("{level} {file} {section:?} {name:?} {value}")),
-                    );
-                }
-            }
+            complete &= inspect_file(folder, level, file, key, &mut items, found).is_some();
         }
     }
-    Some(items)
+    complete.then_some(items)
+}
+
+pub(crate) fn turned_on(folder: &Path) -> Option<BTreeSet<String>> {
+    inspect(folder, &mut Found::default())
 }
 
 pub(crate) fn scan(folder: &Path) -> Found {
-    Found {
-        other: turned_on(folder).is_none_or(|items| !items.is_empty()),
-        ..Found::default()
+    let mut found = Found::default();
+    if inspect(folder, &mut found).is_none() {
+        found.other = true;
     }
+    found
 }
 
 fn exists(path: &Path) -> io::Result<bool> {
@@ -211,9 +271,8 @@ mod tests {
     }
 
     fn decision(place: Place<'_>) -> ProjectTrust {
-        settings_limit(SessionAgent::Muse).expect("Muse trust rule")(place, &[])
-            .muse
-            .expect("project trust")
+        let launch = settings_limit(SessionAgent::Muse).expect("Muse trust rule")(place, &[]);
+        ProjectTrust::from_limited(launch.project_settings_limited.expect("project trust"))
     }
 
     #[test]
@@ -254,7 +313,7 @@ mod tests {
         fs::rename(worktree.join(".mcp.json"), folder.join(".mcp.json")).expect("different level");
         let limit = settings_limit(SessionAgent::Muse).expect("Muse trust rule");
         let launch = limit(at, &[]);
-        assert_eq!(launch.muse, Some(ProjectTrust::Limited));
+        assert_eq!(launch.project_settings_limited, Some(true));
         let text = launch.notice.expect("changed worktree notice");
         let event = crate::event::StoredEvent {
             thread_id: "test".into(),

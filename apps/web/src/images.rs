@@ -31,9 +31,9 @@ use crate::conversation::{Conversation, change};
 const CHUNK: usize = 512 * 1024;
 
 /// Gateway refuses them there (`sendSessionMessage`).
-pub(crate) const NOT_IN_CODE: &str = "Code sessions can't take images or files in the browser yet.";
-const NOT_IN_SAMPLES: &str = "Sample chats can't take images or files.";
-const NOT_THIS: &str = "A chat takes images and data files (CSV, JSON, text and Excel).";
+pub(crate) const NOT_IN_CODE: &str = "This session can't take images or files in the browser yet.";
+const NOT_IN_SAMPLES: &str = "Sample sessions can't take images or files.";
+const NOT_THIS: &str = "A session takes images and data files (CSV, JSON, text and Excel).";
 
 /// An image or a data file, ready to send.
 #[derive(Clone)]
@@ -237,8 +237,11 @@ impl NexusWeb {
 
     #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
     pub(crate) fn on_files(&mut self, files: Files, window: &mut Window, cx: &mut Context<Self>) {
-        let shown =
-            *self.phase() == Phase::Ready && !self.open().missing && !(narrow(window) && self.sidebar_open(window));
+        // A channel over the chat takes files with its own button only, as in Desktop.
+        let shown = *self.phase() == Phase::Ready
+            && !self.open().missing
+            && !self.covered()
+            && !(narrow(window) && self.sidebar_open(window));
         let dragged = shown && self.takes_files(cx) && matches!(files, Files::Dragged(true));
         if self.files_over != dragged {
             self.files_over = dragged;

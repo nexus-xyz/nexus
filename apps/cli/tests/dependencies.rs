@@ -8,6 +8,8 @@ use std::process::Command;
 /// which holds model prices and stays closed.
 const ALLOWED: &[&str] = &[
     "nexus-agents",
+    // The Assistant's rules, which nexus-desktop-core held before and still links: client code, MIT, no I/O.
+    "nexus-assistant",
     "nexus-cli",
     "nexus-client",
     // The transport-free half of nexus-client (URLs, chat calls, SSE, errors), shared with the browser app: client code.
@@ -22,6 +24,9 @@ const ALLOWED: &[&str] = &[
     "nexus-desktop-core",
     "nexus-desktop-updates",
     "nexus-desktop-values",
+    // The OS keychain stores nexus-desktop-core reads (keyring-core with the Secret Service store on zbus 6): client
+    // code with no Nexus dependencies.
+    "nexus-keyring",
     "nexus-pull-requests",
     // The device link's wire (handshake, framing, transports): client code with no Nexus dependencies.
     "nexus-link",

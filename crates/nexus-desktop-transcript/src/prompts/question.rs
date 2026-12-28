@@ -15,6 +15,7 @@ use nexus_desktop_ui::i18n::tr;
 use nexus_desktop_ui::palette::Palette;
 use nexus_desktop_ui::receipt_row::receipt_row;
 
+use super::fitted;
 use crate::agent_questions::{Question, next_step, question_values};
 
 /// How many questions one request carries at most (Claude Code's limit): one answer field each.
@@ -138,6 +139,8 @@ pub struct QuestionCard<'a> {
     pub focus: &'a FocusHandle,
     /// Why the last answer failed.
     pub problem: AnyElement,
+    /// The tallest the card may be. The options scroll in it, and the answers stay in view.
+    pub room: f32,
 }
 
 pub type OnQuestion = Rc<dyn Fn(QuestionAct, &mut Window, &mut App)>;
@@ -152,6 +155,7 @@ pub fn question_card(card_: QuestionCard<'_>, on: &OnQuestion, palette: Palette)
         waits,
         focus,
         problem,
+        room,
     } = card_;
     let click = |act: QuestionAct| {
         let on = on.clone();
@@ -206,9 +210,12 @@ pub fn question_card(card_: QuestionCard<'_>, on: &OnQuestion, palette: Palette)
                                 .font_weight(FontWeight::MEDIUM)
                                 .child(label.clone()),
                         )
-                        .when_some(description.clone(), |column, description| {
-                            column.child(div().text_size(px(12.5)).text_color(palette.muted).child(description))
-                        }),
+                        .when_some(
+                            description.clone().filter(|words| !words.is_empty()),
+                            |column, description| {
+                                column.child(div().text_size(px(12.5)).text_color(palette.muted).child(description))
+                            },
+                        ),
                 )
         });
         let other = h_flex()
@@ -322,7 +329,7 @@ pub fn question_card(card_: QuestionCard<'_>, on: &OnQuestion, palette: Palette)
         v_flex().w_full().gap(px(2.)).children(rows)
     });
     let can_next = field.is_some() && values.get(step).is_some_and(|values| !values.is_empty());
-    card(palette)
+    fitted(card(palette), room)
         .track_focus(focus)
         .child(
             h_flex()
@@ -340,17 +347,22 @@ pub fn question_card(card_: QuestionCard<'_>, on: &OnQuestion, palette: Palette)
         )
         .children(tabs)
         .child(
-            div().id("question-body").max_h(px(380.)).overflow_y_scroll().child(
-                v_flex()
-                    .gap(px(14.))
-                    .children(field)
-                    .children(review)
-                    .when(questions.is_empty(), |body| {
-                        body.child(div().text_size(px(13.)).text_color(palette.faint).child(tr(
-                            "The question could not be displayed. Skip it to ask the agent to try again.",
-                        )))
-                    }),
-            ),
+            div()
+                .id("question-body")
+                .flex_shrink(1.)
+                .max_h(px(380.))
+                .overflow_y_scroll()
+                .child(
+                    v_flex()
+                        .gap(px(14.))
+                        .children(field)
+                        .children(review)
+                        .when(questions.is_empty(), |body| {
+                            body.child(div().text_size(px(13.)).text_color(palette.faint).child(tr(
+                                "The question could not be displayed. Skip it to ask the agent to try again.",
+                            )))
+                        }),
+                ),
         )
         .child(problem)
         .child(
@@ -359,6 +371,7 @@ pub fn question_card(card_: QuestionCard<'_>, on: &OnQuestion, palette: Palette)
                 .child(
                     div()
                         .flex_1()
+                        .min_w(px(0.))
                         .text_size(px(12.5))
                         .text_color(palette.faint)
                         .child(if waits {

@@ -13,57 +13,13 @@ use crate::{
 
 use super::mcp;
 
-pub(crate) fn program(vibe: &Path, env: &HashMap<String, String>, cwd: &Path) -> Result<PathBuf, String> {
-    let vibe = vibe
-        .parent()
-        .filter(|path| !path.as_os_str().is_empty())
-        .map(|_| cwd.join(vibe));
-    let path = env.get("PATH").or_else(|| {
-        cfg!(windows)
-            .then(|| env.iter().find(|(key, _)| key.eq_ignore_ascii_case("PATH")))
-            .flatten()
-            .map(|(_, value)| value)
-    });
-    let name = if cfg!(windows) { "vibe-acp.exe" } else { "vibe-acp" };
-    vibe.as_deref()
-        .and_then(Path::parent)
-        .map(Path::to_path_buf)
-        .into_iter()
-        .chain(
-            std::iter::once_with(|| {
-                vibe.as_ref()?
-                    .canonicalize()
-                    .ok()
-                    .and_then(|path| path.parent().map(Path::to_path_buf))
-            })
-            .flatten(),
-        )
-        .chain(
-            path.into_iter()
-                .flat_map(std::env::split_paths)
-                .filter(|entry| !entry.as_os_str().is_empty()),
-        )
-        .map(|dir| cwd.join(dir).join(name))
-        .find(|candidate| executable(candidate))
-        .ok_or_else(|| "Mistral Vibe's vibe-acp is missing. Update or reinstall Mistral Vibe, then try again.".into())
-}
-
-fn executable(path: &Path) -> bool {
-    let Ok(metadata) = path.metadata() else { return false };
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        if metadata.permissions().mode() & 0o111 == 0 {
-            return false;
-        }
-    }
-    metadata.is_file()
-}
-
 pub(crate) fn project_instructions(place: Place<'_>, _: &[StoredEvent]) -> Launch {
     let folder = if place.review { place.root } else { place.folder };
     Launch {
         instructions: crate::claude_trust::agents_md(folder),
+        limited_project: place
+            .limits_settings(|folder| super::trust::turned_on(place.root, folder))
+            .then(|| place.root.to_path_buf()),
         ..Launch::default()
     }
 }

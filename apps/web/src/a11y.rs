@@ -10,6 +10,8 @@
 pub struct Snapshot {
     /// The open chat's title.
     pub title: String,
+    /// The organization's Usage, where the chat is not on screen.
+    pub usage: Option<crate::usage::Usage>,
     /// The address of an empty chat. None while there is nowhere to write.
     pub new_chat: Option<String>,
     pub chats: Vec<Link>,
@@ -18,6 +20,8 @@ pub struct Snapshot {
     /// The open chat's id. None: a new chat.
     pub chat: Option<String>,
     pub messages: Vec<Line>,
+    /// What the text field is for, when it is not a message to Nexus.
+    pub field: Option<&'static str>,
     /// What goes with the message the person writes.
     pub attached: Option<String>,
     pub error: Option<String>,
@@ -35,6 +39,8 @@ pub struct Link {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Line {
     pub mine: bool,
+    /// Who wrote it, in Channels. None: the person, or Nexus.
+    pub from: Option<String>,
     /// As stored. An answer's Markdown becomes its words ([`plain`]) when the line joins the copy, not on each frame.
     pub text: String,
 }
@@ -113,6 +119,7 @@ mod dom {
     use web_sys::{Document, Element};
 
     use super::{Line, Link, LogChange, Snapshot, log_change, plain};
+    use crate::usage::Usage;
 
     /// The copy in the page.
     pub struct Mirror {
@@ -121,6 +128,7 @@ mod dom {
         chats: Element,
         pages: Element,
         heading: Element,
+        usage: Element,
         log: Element,
         /// Says what is attached.
         attached: Element,
@@ -129,8 +137,8 @@ mod dom {
     }
 
     impl Mirror {
-        /// Calls `open` with the address of a chat link the person follows.
-        pub fn new(open: impl Fn(String) + 'static) -> Option<Mirror> {
+        /// Calls `open` with the address of a link the person follows. False: the page goes there itself.
+        pub fn new(open: impl Fn(String) -> bool + 'static) -> Option<Mirror> {
             let document = web_sys::window()?.document()?;
             let root = element(&document, "div", &[("id", "nexus-a11y")])?;
             // Out of sight, still read and found: the usual visually-hidden pattern.
@@ -145,7 +153,7 @@ mod dom {
             ] {
                 style.set_property(name, value).ok()?;
             }
-            let nav = element(&document, "nav", &[("aria-label", "Chats")])?;
+            let nav = element(&document, "nav", &[("aria-label", "Sessions")])?;
             let chats = element(&document, "ul", &[])?;
             let new_chat = element(&document, "a", &[("hidden", "")])?;
             new_chat.set_text_content(Some("New session"));
@@ -156,6 +164,7 @@ mod dom {
             account.append_child(&pages).ok()?;
             let main = element(&document, "main", &[])?;
             let heading = element(&document, "h1", &[])?;
+            let usage = element(&document, "div", &[])?;
             let log = element(
                 &document,
                 "div",
@@ -163,20 +172,21 @@ mod dom {
             )?;
             let alert = element(&document, "div", &[("role", "alert")])?;
             let attached = element(&document, "div", &[("role", "status")])?;
-            for child in [&heading, &log, &attached, &alert] {
+            for child in [&heading, &usage, &log, &attached, &alert] {
                 main.append_child(child).ok()?;
             }
             root.append_child(&nav).ok()?;
             root.append_child(&main).ok()?;
             root.append_child(&account).ok()?;
             document.body()?.append_child(&root).ok()?;
-            follow_links(&nav, open);
+            follow_links(&root, open);
             Some(Mirror {
                 document,
                 new_chat,
                 chats,
                 pages,
                 heading,
+                usage,
                 log,
                 attached,
                 alert,
@@ -190,6 +200,9 @@ mod dom {
             }
             if next.title != self.last.title {
                 self.heading.set_text_content(Some(&next.title));
+            }
+            if next.usage != self.last.usage {
+                self.totals(next.usage.as_ref());
             }
             if next.chats != self.last.chats {
                 self.list(&self.chats, &next.chats);
@@ -224,8 +237,37 @@ mod dom {
             if next.error != self.last.error {
                 self.alert.set_text_content(next.error.as_deref());
             }
-            self.label_composer();
+            self.label_composer(next.field);
             self.last = next;
+        }
+
+        /// Usage as a list of names and figures. It is marked busy until the figures come.
+        fn totals(&self, usage: Option<&Usage>) -> Option<()> {
+            self.usage.set_text_content(None);
+            let busy = if usage? == &Usage::Loading { "true" } else { "false" };
+            let section = element(
+                &self.document,
+                "section",
+                &[("aria-label", "Usage summary"), ("aria-busy", busy)],
+            )?;
+            self.usage.append_child(&section).ok()?;
+            let Usage::Ready(totals) = usage? else {
+                return None;
+            };
+            let month = element(&self.document, "p", &[("aria-label", "Usage month")])?;
+            month.set_text_content(Some(&totals.month));
+            section.append_child(&month).ok()?;
+            let list = element(&self.document, "dl", &[])?;
+            section.append_child(&list).ok()?;
+            let metrics = totals.metrics.iter().map(|metric| (&*metric.label, &*metric.value));
+            for (label, value) in std::iter::once(("Spent", &*totals.spent)).chain(metrics) {
+                for (tag, text) in [("dt", label), ("dd", value)] {
+                    let node = element(&self.document, tag, &[])?;
+                    node.set_text_content(Some(text));
+                    list.append_child(&node).ok()?;
+                }
+            }
+            Some(())
         }
 
         fn list(&self, list: &Element, links: &[Link]) {
@@ -254,7 +296,8 @@ mod dom {
                 // as right to left.
                 let text = element(&self.document, "p", &[("dir", "auto")]);
                 if let (Some(who), Some(text)) = (who, text) {
-                    who.set_text_content(Some(if line.mine { "You" } else { "Nexus" }));
+                    let name = if line.mine { "You" } else { "Nexus" };
+                    who.set_text_content(Some(line.from.as_deref().unwrap_or(name)));
                     // Answers are Markdown; a person's own text stays as they typed it.
                     if line.mine {
                         text.set_text_content(Some(&line.text));
@@ -269,11 +312,12 @@ mod dom {
         }
 
         /// GPUI types through a hidden text area it creates; name it, so a screen reader says what it is for.
-        fn label_composer(&self) {
+        fn label_composer(&self, name: Option<&str>) {
+            let name = name.unwrap_or("Message Nexus");
             if let Ok(Some(area)) = self.document.query_selector("body > textarea")
-                && !area.has_attribute("aria-label")
+                && area.get_attribute("aria-label").as_deref() != Some(name)
             {
-                area.set_attribute("aria-label", "Message Nexus").ok();
+                area.set_attribute("aria-label", name).ok();
             }
         }
     }
@@ -286,8 +330,8 @@ mod dom {
         Some(element)
     }
 
-    /// A chat link opens the chat in place, as a click on its row does: `open` gets its address.
-    fn follow_links(nav: &Element, open: impl Fn(String) + 'static) {
+    /// A link to a place of the app opens it in place, as a click on its row does: `open` gets its address.
+    fn follow_links(nav: &Element, open: impl Fn(String) -> bool + 'static) {
         let listener = Closure::<dyn FnMut(web_sys::MouseEvent)>::new(move |event: web_sys::MouseEvent| {
             let link = event
                 .target()
@@ -299,8 +343,9 @@ mod dom {
             if event.ctrl_key() || event.meta_key() || event.shift_key() || event.button() != 0 {
                 return;
             }
-            event.prevent_default();
-            open(href);
+            if open(href) {
+                event.prevent_default();
+            }
         });
         if nav
             .add_event_listener_with_callback("click", listener.as_ref().unchecked_ref())
@@ -322,6 +367,7 @@ mod tests {
                 .iter()
                 .map(|text| Line {
                     mine: false,
+                    from: None,
                     text: text.to_string(),
                 })
                 .collect(),

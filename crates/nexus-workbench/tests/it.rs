@@ -8,16 +8,21 @@ mod agent_switch;
 mod antigravity_app_tools;
 mod antigravity_session;
 mod api;
+mod bot_turn_races;
+mod bot_turns;
 #[cfg(unix)]
 mod checkpoint_revert;
 mod claude_session;
+mod claude_timers;
 mod claude_trust;
 mod claude_wake;
 mod code_control;
 mod codex_session;
+mod cut_before_read;
 #[cfg(unix)]
 mod device_link;
 mod dormant_sessions;
+mod gateway_owned;
 #[cfg(feature = "grok")]
 mod grok_session;
 mod linked;
@@ -55,8 +60,11 @@ mod linked_unlimited;
 mod linked_watch_results;
 mod local_bot_runs;
 mod local_children;
+mod message_delivery;
 mod message_rewind;
 mod move_to_worktree;
+#[cfg(unix)]
+mod new_login;
 #[cfg(unix)]
 mod nexus_runtime;
 mod nexus_session;
@@ -70,13 +78,20 @@ mod plan_no_reading;
 mod project_place;
 #[cfg(unix)]
 mod pull_request_link;
+mod schedule_overlap;
+mod schedule_words;
 mod schedules;
+mod schedules_multi_repo;
 mod schedules_newer;
 mod session_id;
 mod session_name;
 mod setup_script;
 mod shared_memory;
+mod signed_ins;
+#[cfg(unix)]
+mod signed_out;
 mod stand_in_words;
+mod start_waits;
 mod support;
 mod terminal;
 #[cfg(unix)]
@@ -92,8 +107,15 @@ mod terminal_watch_gating;
 mod terminal_watch_restart;
 #[cfg(unix)]
 mod terminal_watch_silence;
+mod turn_control;
+mod turn_token;
+mod whose_schedules;
+mod whose_sessions;
+mod work_owner;
 #[cfg(unix)]
 mod worktree_cleanup;
+#[cfg(unix)]
+mod worktree_start_again;
 
 /// `autotests` is off, so cargo never reports a file that has no `mod` line: its tests would just not run.
 #[test]

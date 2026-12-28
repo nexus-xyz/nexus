@@ -1,0 +1,151 @@
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useState } from 'react'
+import { confirm, Loaded, Row, Section, useSave, useWeb } from '@/features/settings'
+import { notify } from '@/models/notices'
+import { call } from '@/services/platform'
+import { Badge, Button, Input, Select } from '@/ui'
+import type { Billing, Plan, PlanAsk, PlanChange } from '@shared/rest/billing'
+import { day, usd } from './format'
+
+/** What the person approves before a change, from Gateway's priced dry run. */
+const preview = (change: PlanChange) =>
+  change.when === 'now'
+    ? `Your card is charged ${change.amountDueUsd ? `${usd(Number(change.amountDueUsd))} ` : ''}today, prorated. The change applies immediately.`
+    : `The change starts on ${day(change.at)}, when the period ends. Nothing is charged now.`
+
+/** After a change that went through, or waits for the bank or for Stripe. */
+function useDone() {
+  const web = useWeb()
+  return (change: PlanChange, said: string) => {
+    if (change.url) {
+      web.openUrl(change.url)
+      notify("Approve the payment on your bank's page in your browser. It shows here once Stripe confirms it.")
+    } else notify(change.pending ? 'Updating your plan. This can take a few minutes.' : said, { tone: 'success' })
+  }
+}
+
+export function Plans({ data }: { data: Billing }) {
+  const plans = useQuery({ queryKey: ['billing', 'plans'], queryFn: () => call('billing.plans') })
+  const [billed, setBilled] = useState<'month' | 'year' | null>(null)
+  const interval = billed ?? data.live?.interval ?? 'month'
+  const save = useSave(['billing'])
+  const web = useWeb()
+  const done = useDone()
+  const live = data.live
+
+  const choose = (plan: Plan) =>
+    void save.save(async () => {
+      const ask: PlanAsk = { plan: plan.key, interval, ...(plan.perSeat && { seats: live?.seats || plan.minSeats }) }
+      if (!live) {
+        const { url } = await call('billing.startPlan', ask)
+        if (!url) throw new Error("Couldn't open Stripe. Try again.")
+        return web.openUrl(url)
+      }
+      const change = await call('billing.changePlan', { ...ask, dryRun: true })
+      confirm({
+        title: `Switch to ${plan.name}, billed ${interval}ly?`,
+        body: preview(change),
+        action: 'Confirm',
+        run: async () => done(await call('billing.changePlan', { ...ask, dryRun: false }), change.when === 'now' ? `You're on ${plan.name} now.` : `You switch to ${plan.name} on ${day(change.at)}.`),
+      })
+    })
+
+  return (
+    <Section
+      title="Plan"
+      anchor="plan"
+      hint={live?.ends ? `Your plan ends on ${day(live.ends)}. Renew it to change it.` : live?.pending ? `A change is scheduled for ${day(live.pending.at)}.` : undefined}
+      action={
+        <div className="flex items-center gap-2">
+          {save.status}
+          <Select label="Billed" value={interval} onValueChange={(v) => setBilled(v as 'month' | 'year')} options={[{ value: 'month', label: 'Monthly' }, { value: 'year', label: 'Yearly' }]} />
+        </div>
+      }
+    >
+      <Loaded query={plans} what="the plans">
+        {(all) => {
+          const sold = all.filter((p) => p.includedHours > 0)
+          if (!sold.length) return <Row label="No plans are available." />
+          return sold.map((plan) => {
+            const price = plan.prices.find((p) => p.interval === interval) ?? plan.prices[0]
+            const current = live?.plan === plan.key && live.interval === interval
+            return (
+              <Row
+                key={plan.key}
+                label={
+                  <span className="flex items-center gap-2">
+                    {plan.name}
+                    {current && <Badge tone="neutral">Current</Badge>}
+                  </span>
+                }
+                hint={price ? `${usd(Number(price.amountUsd))} ${plan.perSeat ? 'per seat ' : ''}per ${price.interval} · ${plan.includedHours} cloud hours and ${usd(Number(price.includedUsd))} of AI ${plan.perSeat ? 'per seat ' : ''}each month` : undefined}
+              >
+                {!current && (
+                  <Button size="sm" disabled={!!live?.ends || save.busy} aria-label={`${live ? 'Switch to' : 'Subscribe to'} ${plan.name}`} onClick={() => choose(plan)}>
+                    {live ? 'Switch' : 'Subscribe'}
+                  </Button>
+                )}
+              </Row>
+            )
+          })
+        }}
+      </Loaded>
+    </Section>
+  )
+}
+
+/** Seats: bought on the plan with a priced preview, then given to members. */
+export function SeatsSection({ data }: { data: Billing }) {
+  const client = useQueryClient()
+  const seats = useQuery({ queryKey: ['billing', 'seats'], queryFn: () => call('billing.seats') })
+  const save = useSave(['billing'])
+  const done = useDone()
+  const [typed, setTyped] = useState<string | null>(null)
+  const s = seats.data
+  if (!s || s.limit === null) return null
+  const next = Number(typed ?? s.limit)
+  const valid = Number.isInteger(next) && next >= 1 && next <= s.max
+  const review = () =>
+    void save.save(async () => {
+      const change = await call('billing.buySeats', { seats: next, dryRun: true })
+      confirm({
+        title: `Change to ${next} seat${next === 1 ? '' : 's'}?`,
+        body: change.when === 'now' ? preview(change) : `Your plan goes down to ${next} on ${day(change.at)}. Nothing is charged now.`,
+        action: 'Confirm',
+        run: async () => {
+          done(await call('billing.buySeats', { seats: next, dryRun: false }), 'Seats saved.')
+          setTyped(null)
+          await client.invalidateQueries({ queryKey: ['billing'] })
+        },
+      })
+    })
+  return (
+    <Section title="Seats" anchor="seats" hint={`${s.assigned} of ${s.limit} in use · ${s.free > 0 ? `${s.free} free` : 'none free'}`} action={save.status}>
+      {s.source === 'stripe' && data.live ? (
+        <Row label="Number of seats" hint="You see the price before you confirm.">
+          <form
+            className="flex items-center gap-2"
+            onSubmit={(e) => {
+              e.preventDefault()
+              if (valid && next !== s.limit) review()
+            }}
+          >
+            <div className="w-20"><Input aria-label="Number of seats" inputMode="numeric" value={typed ?? String(s.limit)} aria-invalid={!valid} onChange={(e) => setTyped(e.target.value)} /></div>
+            <Button size="sm" type="submit" disabled={!valid || next === s.limit} loading={save.busy}>
+              Review
+            </Button>
+          </form>
+        </Row>
+      ) : (
+        <Row label="Nexus sets your number of seats. Ask your Nexus contact to change it." />
+      )}
+      {[...s.members].sort((a, b) => Number(a.holdsSeat) - Number(b.holdsSeat) || a.name.localeCompare(b.name)).map((m) => (
+        <Row key={m.userId} label={m.name} hint={m.holdsSeat ? 'Has a seat' : 'No seat · no plan allowance'}>
+          <Button size="sm" disabled={!m.holdsSeat && s.free === 0} aria-label={`${m.holdsSeat ? 'Remove the seat of' : 'Give a seat to'} ${m.name}`} onClick={() => void save.save(() => call('billing.setSeat', { userId: m.userId, holds: !m.holdsSeat }))}>
+            {m.holdsSeat ? 'Remove seat' : 'Give seat'}
+          </Button>
+        </Row>
+      ))}
+    </Section>
+  )
+}

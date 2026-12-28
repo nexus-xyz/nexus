@@ -13,6 +13,15 @@ fn assert_refused(out: &[Out], message: &str) {
 }
 
 #[test]
+fn the_driver_refuses_to_open_without_a_project_check() {
+    let mut d = configured(PermissionMode::Plan, false, true);
+    d.project = Arc::default();
+    let open = opening(&mut d);
+    let out = reply(&mut d, &open, opened(":read-only"));
+    assert_refused(&out, "Nexus could not check this project's settings.");
+}
+
+#[test]
 fn inventory_gates_both_start_and_resume() {
     for resume in [false, true] {
         for rows in [
@@ -123,7 +132,7 @@ fn project_hooks_added_after_spawn_refuse_both_open_routes() {
             &HashMap::from([("XDG_CONFIG_HOME".into(), config.to_string_lossy().into_owned())]),
         );
         check.check().expect("pre-spawn check");
-        d.project_trusted(check);
+        d.project = Arc::new(OnceLock::from(check));
         let open = opening(&mut d);
         assert!(user(&mut d).is_empty());
         std::fs::write(&hooks, "{}").expect("late hook file");
@@ -133,6 +142,23 @@ fn project_hooks_added_after_spawn_refuse_both_open_routes() {
         assert!(user(&mut d).is_empty());
         std::fs::remove_file(&hooks).expect("reset fixture");
     }
+}
+
+#[test]
+fn start_reports_the_server_reason_and_does_not_send_the_prompt() {
+    let mut d = configured(PermissionMode::Plan, false, false);
+    let open = opening(&mut d);
+    let out = read(
+        &mut d,
+        json!({"jsonrpc":"2.0","id":open["id"],"error":{
+            "code":-32602,"message":"Workspace refused by the server"
+        }}),
+    );
+    assert_refused(
+        &out,
+        "Muse Code could not start the session. Workspace refused by the server",
+    );
+    assert!(user(&mut d).is_empty());
 }
 
 #[test]
@@ -183,12 +209,16 @@ fn setup_sends_required_tools_and_memory_in_the_session_entry() {
 #[test]
 fn optional_servers_can_fail_without_blocking_the_turn() {
     let mut d = configured(PermissionMode::Plan, false, true);
-    let server = local_server();
+    let server = McpServer {
+        tool_timeout_sec: Some(600),
+        ..local_server()
+    };
     let remote = McpServer {
         name: "remote".into(),
         command: None,
         url: Some("https://example.test/mcp".into()),
         secrets: vec!["Authorization".into(), "X-Flag".into()],
+        tool_timeout_sec: None,
         ..server.clone()
     };
     let headers = [
@@ -196,15 +226,24 @@ fn optional_servers_can_fail_without_blocking_the_turn() {
         ("X-Flag".into(), "1".into()),
     ];
     let values = Values::from([("remote".into(), headers.into())]);
-    attach_tools(&mut d, &[server, remote], &values, false);
+    let configured = [server, remote];
+    let acp = mcp_servers::session(SessionAgent::Antigravity, &configured, &values).expect("ACP servers");
+    let delivered = mcp_servers::session_entries("nexus", "127.0.0.1:42", "launcher-token", &acp);
+    let acp_entry = &delivered.servers[0];
+    assert_eq!(acp_entry["name"], "local");
+    assert!(acp_entry.get("toolTimeoutSec").is_none());
+
+    attach_tools(&mut d, &configured, &values, false);
     let open = opening(&mut d);
     let config = &open["params"]["config"];
     assert!(config.get("admitSessionMcpServers").is_none());
     let servers = &config["mcpServers"];
     assert_eq!(servers["local"]["transport"], "stdio");
     assert_eq!(servers["local"]["mode"], "optional");
+    assert_eq!(servers["local"]["toolTimeoutSec"], 600);
     assert_eq!(servers["remote"]["transport"], "streamableHttp");
     assert_eq!(servers["remote"]["mode"], "optional");
+    assert!(servers["remote"].get("toolTimeoutSec").is_none());
     assert_eq!(servers["remote"]["headers"]["Authorization"], "Bearer test-credential");
     let frame = inventory_request(&mut d, &open, ":read-only");
     assert!(user(&mut d).is_empty());
@@ -290,22 +329,13 @@ fn a_run_without_a_nexus_grant_can_open_and_reports_skipped_servers() {
     }
 }
 
-#[test]
-fn stderr_redacts_the_launcher_credential_across_reads() {
-    let mut d = driver(PermissionMode::Plan);
-    attach_tools(&mut d, &[local_server()], &Values::new(), false);
-    let mut pending = Vec::new();
-    let mut read = |bytes: &[u8], eof| d.redactor.stderr(&mut pending, bytes, eof);
-    assert_eq!(read(b"before laun", false), b"before ");
-    assert_eq!(read(b"cher-token after laun", false), b"[redacted] after ");
-    assert_eq!(read(b"", true), b"laun");
-}
-
-#[test]
-fn muse_still_refuses_both_launch_routes() {
-    let harness = crate::harness::harness(SessionAgent::Muse);
-    for via in [crate::event::Via::Nexus, crate::event::Via::Subscription] {
-        assert!(harness.launch_refusal(via, Some("/home/user")).is_err());
-    }
-    assert!(nexus_agents::Agent::Muse.entry().session.platforms.is_empty());
+#[tokio::test(start_paused = true)]
+async fn waiting_for_initialize_has_a_deadline_from_child_start() {
+    let mut d = configured(PermissionMode::Plan, false, false);
+    assert_eq!(wires(&d.open())[0]["method"], "initialize");
+    assert!(d.wake_at(tokio::time::Instant::now()).is_none());
+    d.child_ready();
+    let deadline = d.wake_at(tokio::time::Instant::now()).expect("initialize deadline");
+    tokio::time::sleep_until(deadline).await;
+    assert_refused(&d.quiet(), "within 15 seconds");
 }

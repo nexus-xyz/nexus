@@ -4,11 +4,11 @@ import { ENDED, FAILED, FIRST, FOLDER, PERMISSION, PLAN, PROJECTS, QUESTION, SEC
 const AT = "/acme/sessions/cs_code";
 const running = [...FIRST, ...SECOND];
 
-/** Opens the session with these events, in light or dark. */
-async function open(t, events, { row, scheme = "light", workspace } = {}) {
+/** Opens the session with these events, in light or dark. While its agent waits for an answer, its mark turns (`moving`). */
+async function open(t, events, { row, scheme = "light", workspace, moving = false } = {}) {
   t.gateway.chats.push({ ...codeSession(events, row), workspace });
   t.gateway.projects = PROJECTS;
-  const app = await t.open(AT, { context: { colorScheme: scheme } });
+  const app = await t.open(AT, { context: { colorScheme: scheme }, moving });
   await app.until((text) => text.title === "Keep people signed in" && text.messages.length > 0);
   await app.quiet();
   return app;
@@ -29,7 +29,7 @@ const reads = both(async (t, scheme) => {
   t.check(alert === "", `no error, got ${alert}`);
 });
 const permits = both(async (t, scheme) => {
-  const app = await open(t, [...running, PERMISSION, SECOND_PERMISSION], { scheme });
+  const app = await open(t, [...running, PERMISSION, SECOND_PERMISSION], { scheme, moving: true });
   await t.shot("asks");
   // Its Allow has the keys, once the moment for an Enter meant for something else has passed.
   await app.wait(800);
@@ -40,7 +40,7 @@ const permits = both(async (t, scheme) => {
   await app.quiet(); await t.shot("next");
 });
 const asks = both(async (t, scheme) => {
-  const app = await open(t, [...running, QUESTION], { scheme });
+  const app = await open(t, [...running, QUESTION], { scheme, moving: true });
   await t.shot("first");
   await app.page.keyboard.press("1"); await app.wait(400); await app.quiet(); await t.shot("second");
   await app.page.keyboard.press("1"); await app.page.keyboard.press("3"); await app.page.keyboard.press("Enter");
@@ -125,7 +125,7 @@ export default {
     const app = await open(t, [...running, ENDED]);
     await app.type("Look at "); await app.pasteImage(64, 64, "this");
     const { alert, attached } = await app.until((text) => text.alert !== "", 5000); await app.quiet(); await t.shot("refused");
-    t.check(alert === "Code sessions can't take images or files in the browser yet.", `the app says why not, got "${alert}"`);
+    t.check(alert === "This session can't take images or files in the browser yet.", `the app says why not, got "${alert}"`);
     t.check((await app.text()).alert === alert, "and it stays when the words come");
     t.check(attached === "" && (await app.draft()) === "Look at this", "the words copied with it stay");
   },
@@ -145,7 +145,7 @@ export default {
   "a question in dark": asks.dark,
 
   async "a plan"(t) {
-    const app = await open(t, [...running, PLAN]);
+    const app = await open(t, [...running, PLAN], { moving: true });
     await t.shot("asks");
     t.check(calls(t, "answerSessionPrompt").length === 0, "nothing goes out by itself");
     const { width, height } = app.page.viewportSize();

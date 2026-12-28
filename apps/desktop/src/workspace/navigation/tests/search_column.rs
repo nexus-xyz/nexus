@@ -90,3 +90,28 @@ fn the_sections_column_is_centred_in_a_wide_pane(cx: &mut TestAppContext) {
     let results = cx.debug_bounds("settings-results-column").expect("the results' column");
     assert_eq!(results.left(), column.left(), "the results keep the section's column");
 }
+
+/// Usage opened as a place keeps the side room every other place has, at any window width.
+#[gpui_kit::test]
+fn usage_as_a_place_keeps_the_page_gutter(cx: &mut TestAppContext) {
+    let _settings = crate::paths::IsolatedAppSettings::new();
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let backend = BackendProbe::new();
+    let (workspace, cx) = fixture(cx, &backend);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_native(crate::pages::PageId::Usage, window, cx)
+    });
+    for width in [860., 1280., 1680.] {
+        cx.simulate_resize(gpui_kit::size(px(width), px(900.)));
+        cx.run_until_parked();
+        draw(cx);
+        let pane = cx.debug_bounds("place-page").expect("the place's pane");
+        let column = cx.debug_bounds("usage-column").expect("the Usage column");
+        let (left, right) = (column.left() - pane.left(), pane.right() - column.right());
+        assert!(
+            left >= px(ui::PAGE_GUTTER) && right >= px(ui::PAGE_GUTTER),
+            "{width}: {left:?} on the left, {right:?} on the right"
+        );
+        assert!((left - right).abs() <= px(1.), "{width}: {left:?} and {right:?}");
+    }
+}

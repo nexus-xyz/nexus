@@ -3,6 +3,7 @@
 //! the Nexus sessions with a running agent are still written to a small file of their own (each one's id, its session's
 //! id and its start time; no content), so a crash can end them in Gateway at the next launch.
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -15,6 +16,7 @@ use crate::event::{
 };
 use crate::orchestra::grant::hash_token;
 use crate::schedules::Schedule;
+use crate::session_owner::{SessionOwner, Viewer};
 use crate::source_host::HostOfRepo;
 
 #[path = "session_sync/storage.rs"]
@@ -64,6 +66,7 @@ mod startup_memory;
 mod terminal_history;
 
 pub mod custom;
+mod custom_log;
 #[cfg(test)]
 mod custom_tests;
 mod identity;
@@ -80,6 +83,11 @@ pub(crate) mod deleted_copies;
 pub(crate) mod layout;
 #[path = "store/mcp_commands.rs"]
 mod mcp_commands;
+#[path = "store/person.rs"]
+pub(crate) mod person;
+#[path = "store/schedule_person.rs"]
+pub(crate) mod schedule_person;
+pub use schedule_person::Owned as OwnedSchedule;
 #[path = "store/pushed_branches.rs"]
 mod pushed_branches;
 #[path = "store/reach.rs"]
@@ -89,6 +97,10 @@ mod reach;
 mod command_answers;
 #[path = "store/sent_messages.rs"]
 mod sent_messages;
+
+#[path = "store/bot_turns.rs"]
+mod bot_turns;
+pub(crate) use bot_turns::{Receipt, ReceiptState};
 
 #[path = "store/queued_turns.rs"]
 mod queued_turns;
@@ -113,10 +125,7 @@ pub use crate::page::EventsPage;
 pub type Result<T> = std::result::Result<T, String>;
 
 fn worktree_json(summary: &ThreadSummary) -> Option<String> {
-    summary
-        .worktree
-        .as_ref()
-        .and_then(|worktree| serde_json::to_string(worktree).ok())
+    summary.worktree.as_ref().and_then(crate::event::Worktree::to_store)
 }
 
 /// A folder session's pull requests (`ThreadSummary::pull_requests`), as JSON; null when it has none.
@@ -346,6 +355,7 @@ const APPEND_EVENT: &str = "insert into events (thread_id, seq, at, body)
                  values (?1, coalesce((select max(seq) from events where thread_id = ?1), 0) + 1, ?2, ?3)
                  returning seq";
 const EVENTS_AFTER: &str = "select seq, at, body from events where thread_id = ?1 and seq > ?2 order by seq";
+const LAST_EVENTS: &str = "select seq, at, body from events where thread_id = ?1 order by seq desc limit ?2";
 /// A session's last two turn ends, newest first: a linked session's result is its log up to the last one.
 const LAST_TURN_ENDS: &str = "select seq, at, body from events
                  where thread_id = ?1 and seq <= ?2 and json_extract(body, '$.kind') = 'turnEnd' order by seq desc limit 2";
@@ -392,7 +402,9 @@ with best as (
   select f.rowid as hit, t.updated_at as updated_at,
          row_number() over (partition by f.thread_id order by f.rank) as place
   from events_fts f join known_threads t on t.id = f.thread_id
-  where events_fts match ?2 and t.scope in (?1, ?4)
+  where events_fts match ?2 and t.scope in (?1, ?4) and (?5 or not exists (
+    select 1 from session_person made where made.thread_id = t.id
+      and coalesce(made.person <> ?6, true) and coalesce(made.sign_in <> ?7, true)))
 )
 select f.thread_id, f.seq, snippet(events_fts, 0, char(2), char(3), '…', 48), t.updated_at
 from events_fts f join known_threads t on t.id = f.thread_id
@@ -467,7 +479,8 @@ pub struct ThreadRecord {
     pub native_id: String,
     /// Whether the agent has started this conversation (so the next run resumes it).
     pub native_started: bool,
-    pub scope: String,
+    /// The organization it is scoped to and the person who made it.
+    pub scope: SessionOwner,
     /// A fork whose agent has not started yet: the conversation (the agent's own id) it goes on from, forked at its
     /// first start (Claude Code's `--fork-session`, Codex's `thread/fork`).
     pub fork_from: Option<String>,
@@ -502,6 +515,7 @@ impl Target {
         // A reader never writes. In a shared in-memory database it also takes no table locks, so a write in progress
         // never makes it fail (a file's write-ahead log already lets readers and the writer pass each other).
         identity::install(&db)?;
+        person::install(&db)?;
         db.pragma_update(None, "query_only", true).map_err(sql)?;
         db.pragma_update(None, "read_uncommitted", true).map_err(sql)?;
         Ok(db)
@@ -585,6 +599,27 @@ impl Reader {
         self.with(|db| crate::project_links::read(db, gateway))
     }
 
+    /// The project of each session, by the session's id.
+    pub fn projects_of_threads(&self) -> Result<std::collections::HashMap<String, String>> {
+        self.with(|db| {
+            db.prepare_cached("select id, project_id from threads")
+                .map_err(sql)?
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+                .map_err(sql)?
+                .collect::<std::result::Result<_, _>>()
+                .map_err(sql)
+        })
+    }
+
+    /// The project on folder `path`.
+    pub(crate) fn project_at(&self, path: &Path) -> Result<Option<String>> {
+        self.with(|db| {
+            db.query_row(PROJECT_BY_PATH, [path.to_string_lossy()], |row| row.get(0))
+                .optional()
+                .map_err(sql)
+        })
+    }
+
     /// Indexed project locator, without reading Git metadata or scanning other projects.
     pub fn project_path(&self, id: &str) -> Result<Option<String>> {
         self.with(|db| {
@@ -599,8 +634,8 @@ impl Reader {
         self.with(|db| threads(db, scope))
     }
 
-    pub fn scope_of(&self, thread_id: &str) -> Result<Option<String>> {
-        self.with(|db| scope_of(db, thread_id))
+    pub fn owner_of(&self, thread_id: &str) -> Result<Option<SessionOwner>> {
+        self.with(|db| person::owner_of(db, thread_id))
     }
 
     pub fn thread(&self, id: &str) -> Result<Option<ThreadRecord>> {
@@ -615,9 +650,25 @@ impl Reader {
         self.with(|db| events_after(db, thread_id, after))
     }
 
-    #[cfg(test)]
+    /// The session's last `count` events, in order.
+    pub(crate) fn last_events(&self, thread_id: &str, count: i64) -> Result<Vec<StoredEvent>> {
+        self.with(|db| {
+            let mut statement = db.prepare_cached(LAST_EVENTS).map_err(sql)?;
+            let mut events = read_events(&mut statement, params![thread_id, count], thread_id)?;
+            events.reverse();
+            Ok(events)
+        })
+    }
+
+    /// For a feature that keeps its own query in its module.
     pub(crate) fn with_db<T>(&self, read: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
         self.with(read)
+    }
+
+    /// Every connection that reads now have used, for a test that counts what they do.
+    #[cfg(test)]
+    pub(crate) fn idle_dbs(&self) -> std::sync::MutexGuard<'_, Vec<Connection>> {
+        self.idle.lock().expect("the connections")
     }
 
     /// The side chats of session `session_id`, oldest first (side_chat.rs).
@@ -713,6 +764,29 @@ impl Reader {
         })
     }
 
+    /// Whether the session's agent ever worked in it: it said or did something, ended a turn itself, or was started
+    /// again on its conversation. A process that was only started does not count, nor does a turn that Nexus ended for
+    /// it. A switch to another agent begins anew.
+    pub(crate) fn agent_worked(&self, thread_id: &str) -> Result<bool> {
+        self.with(|db| {
+            db.prepare_cached(
+                "select exists (
+                    select 1 from events where thread_id = ?1
+                    and (json_extract(body, '$.kind') in ('text', 'thinking', 'tool')
+                        or (json_extract(body, '$.kind') = 'turnEnd' and json_extract(body, '$.costUsd') is not null)
+                        or (json_extract(body, '$.kind') = 'session' and json_extract(body, '$.resumed')))
+                    and seq > (
+                        select coalesce(max(seq), 0) from events
+                        where thread_id = ?1 and json_extract(body, '$.kind') = 'agentSwitched'
+                    )
+                )",
+            )
+            .map_err(sql)?
+            .query_row([thread_id], |row| row.get(0))
+            .map_err(sql)
+        })
+    }
+
     /// The session's last two `TurnEnd` events, newest first.
     pub fn last_turn_ends(&self, thread_id: &str) -> Result<Vec<StoredEvent>> {
         self.turn_ends_through(thread_id, i64::MAX)
@@ -780,14 +854,16 @@ impl Reader {
     /// The scope's sessions whose prompts or answers hold every word of `typed` (3+ letters each, shorter ones are
     /// skipped), most recently active first, at most `limit`.
     pub fn search(&self, scope: &str, typed: &str, limit: usize) -> Result<Vec<SearchHit>> {
-        self.search_scopes(scope, None, typed, limit)
+        self.search_scopes(scope, None, &Viewer::Whoever, typed, limit)
     }
 
-    /// Search both visible scopes in recency order, with one shared limit.
+    /// Search what `viewer` sees of both visible scopes in recency order, with one shared limit. The limit is why the
+    /// query itself asks [`Viewer::sees`]'s question.
     pub fn search_scopes(
         &self,
         scope: &str,
         additional_scope: Option<&str>,
+        viewer: &Viewer,
         typed: &str,
         limit: usize,
     ) -> Result<Vec<SearchHit>> {
@@ -798,7 +874,15 @@ impl Reader {
             db.prepare_cached(SEARCH)
                 .map_err(sql)?
                 .query_map(
-                    params![scope, query, i64::try_from(limit).unwrap_or(i64::MAX), additional_scope],
+                    params![
+                        scope,
+                        query,
+                        i64::try_from(limit).unwrap_or(i64::MAX),
+                        additional_scope,
+                        *viewer == Viewer::Whoever,
+                        viewer.person(),
+                        viewer.unnamed(),
+                    ],
                     |row| {
                         Ok(SearchHit {
                             thread_id: row.get(0)?,
@@ -833,9 +917,22 @@ pub struct Store {
     /// Where `open_sessions` lives when it is not in `db`.
     ledger: Option<Connection>,
     persistent: bool,
+    /// Moves when a schedule changed, or the name of a project that can have some.
+    schedule_news: tokio::sync::watch::Sender<()>,
+    /// What a row goes through before it is written ([`crate::Host::row_cleaner`]).
+    cleaner: Option<RowCleaner>,
 }
 
+/// A row's text without what must not be kept. None: it holds nothing of that. An error writes no row.
+pub type RowCleaner = Arc<dyn Fn(&str) -> Result<Option<String>> + Send + Sync>;
+
 impl Store {
+    /// The connection, for a test that counts what a read does.
+    #[cfg(test)]
+    pub(crate) fn db_mut(&mut self) -> &mut Connection {
+        &mut self.db
+    }
+
     /// Continue ACP's usage indices from the previously recorded turns on this thread.
     pub(crate) fn subscription_usage_turns(&self, thread: &str) -> Result<u64> {
         self.db
@@ -865,6 +962,12 @@ impl Store {
         Store::init_to(db, None, true, Target::File(path.to_path_buf()), steps)
     }
 
+    /// This store, which passes each row through `cleaner` before it writes it.
+    pub fn cleaned_by(mut self, cleaner: Option<RowCleaner>) -> Store {
+        self.cleaner = cleaner;
+        self
+    }
+
     /// The store's file for reads only: no schema work and no write, so it never waits for the write lock that a
     /// running session holds. The file must have been made by [`Store::open`].
     pub fn open_reading(path: &Path) -> Result<Store> {
@@ -876,6 +979,8 @@ impl Store {
             target: Arc::new(target),
             ledger: None,
             persistent: true,
+            schedule_news: Default::default(),
+            cleaner: None,
         })
     }
 
@@ -949,6 +1054,7 @@ impl Store {
         local_children::migrate(&db)?;
         db.execute_batch(inbox::SCHEMA).map_err(sql)?;
         db.execute_batch(sent_messages::SCHEMA).map_err(sql)?;
+        db.execute_batch(bot_turns::SCHEMA).map_err(sql)?;
         db.execute_batch(command_answers::SCHEMA).map_err(sql)?;
         db.execute_batch(queued_turns::SCHEMA).map_err(sql)?;
         db.execute_batch(reach::SCHEMA).map_err(sql)?;
@@ -1091,12 +1197,15 @@ impl Store {
         db.execute_batch(SETUP_INDEX).map_err(sql)?;
         db.execute_batch(LEDGER).map_err(sql)?;
         layout::finish(&db, steps)?;
+        person::install(&db)?;
         drop(updating);
         Ok(Store {
             db,
             target: Arc::new(target),
             ledger,
             persistent,
+            schedule_news: Default::default(),
+            cleaner: None,
         })
     }
 
@@ -1118,6 +1227,8 @@ impl Store {
             target: self.target.clone(),
             ledger: None,
             persistent: self.persistent,
+            schedule_news: self.schedule_news.clone(),
+            cleaner: self.cleaner.clone(),
         })
     }
 
@@ -1126,8 +1237,8 @@ impl Store {
     }
 
     /// The scope a session belongs to.
-    pub fn scope_of(&self, thread_id: &str) -> Result<Option<String>> {
-        scope_of(&self.db, thread_id)
+    pub fn owner_of(&self, thread_id: &str) -> Result<Option<SessionOwner>> {
+        person::owner_of(&self.db, thread_id)
     }
 
     /// False when nothing outlives the app.
@@ -1160,6 +1271,16 @@ impl Store {
         crate::project_links::read(&self.db, gateway)
     }
 
+    /// The links to any of `projects` (Gateway project ids) on Gateway `gateway` (its URL), in any organization
+    /// (`project_links::to_projects`).
+    pub fn project_links_to(
+        &self,
+        gateway: &str,
+        projects: &[String],
+    ) -> Result<Vec<crate::project_links::ProjectLink>> {
+        crate::project_links::to_projects(&self.db, gateway, projects)
+    }
+
     /// Replace `gateway`'s automatic links; manual ones stay (`project_links.rs`).
     pub fn set_project_links(
         &self,
@@ -1174,6 +1295,22 @@ impl Store {
     /// the store has a newer pick (`project_links::drop_manual`). Answers whether it applied.
     pub fn drop_manual_link(&self, gateway: &str, local: &str, rev: i64, at: i64) -> Result<bool> {
         crate::project_links::drop_manual(&self.db, gateway, local, rev, at)
+    }
+
+    /// The project of `scope`'s organization that each folder is the person's own copy of
+    /// (`project_links::cloud_projects`).
+    pub fn cloud_projects(&self, scope: &str) -> Result<std::collections::HashMap<String, String>> {
+        crate::project_links::cloud_projects(&self.db, scope)
+    }
+
+    /// Changes which project of an organization local project `local` is the copy of (`project_links::change_cloud`).
+    pub(crate) fn change_cloud(
+        &self,
+        local: &str,
+        repo_key: &str,
+        change: &crate::project_links::CloudChange,
+    ) -> Result<()> {
+        crate::project_links::change_cloud(&self.db, local, repo_key, change, crate::now_ms())
     }
 
     /// Save the person's pick `link` in `gateway`, unless the store has a newer pick or drop for its folder
@@ -1258,9 +1395,8 @@ impl Store {
             .map_err(sql)?;
         self.forget_claude_trust(id)?;
         self.forget_memory_sharing(id)?;
-        self.db
-            .execute("delete from schedules where project_id = ?1", [id])
-            .map_err(sql)?;
+        self.delete_schedules("project_id = ?1", id)?;
+        self.schedules_moved();
         Ok(())
     }
 
@@ -1289,6 +1425,7 @@ impl Store {
         self.db
             .execute("update projects set name = ?2 where id = ?1", params![id, name])
             .map_err(sql)?;
+        self.schedules_moved();
         Ok(())
     }
 
@@ -1502,54 +1639,27 @@ impl Store {
 
     /// Every schedule of the scope ([`crate::schedules`]), oldest first. A row a newer Nexus wrote, which this build
     /// cannot read, is listed too ([`crate::schedules::newer`]): the person always sees each schedule.
-    pub fn listed_schedules(&self, scope: &str) -> Result<Vec<Schedule>> {
-        let mut statement = self
-            .db
-            .prepare_cached("select id, project_id, body from schedules where scope = ?1")
-            .map_err(sql)?;
-        let rows = statement
-            .query_map([scope], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                ))
-            })
-            .map_err(sql)?;
-        let mut schedules: Vec<Schedule> = rows
-            .collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(sql)?
-            .iter()
-            .map(|(id, project, body)| crate::schedules::newer::read(id, project, body))
-            .collect();
-        schedules.sort_by(|a, b| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
+    pub fn listed_schedules(&self, scope: &str) -> Result<Vec<OwnedSchedule>> {
+        let mut schedules = self.read_schedules("s.scope = ?1", scope)?;
+        schedules.sort_by(|(_, a), (_, b)| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
         Ok(schedules)
     }
 
     /// The scope's schedules this build reads whole, the ones it may run, oldest first. A row a newer Nexus wrote is
     /// only in [`Store::listed_schedules`].
-    pub fn schedules(&self, scope: &str) -> Result<Vec<Schedule>> {
+    pub fn schedules(&self, scope: &str) -> Result<Vec<OwnedSchedule>> {
         let mut schedules = self.listed_schedules(scope)?;
-        schedules.retain(|schedule| !schedule.newer);
+        schedules.retain(|(_, schedule)| !schedule.newer);
         Ok(schedules)
     }
 
-    /// Schedule `id` and its scope, also when a newer Nexus wrote it ([`Schedule::newer`]).
-    pub fn listed_schedule(&self, id: &str) -> Result<Option<(String, Schedule)>> {
-        let row: Option<(String, String, String)> = self
-            .db
-            .query_row(
-                "select scope, project_id, body from schedules where id = ?1",
-                [id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )
-            .optional()
-            .map_err(sql)?;
-        Ok(row.map(|(scope, project, body)| (scope, crate::schedules::newer::read(id, &project, &body))))
+    /// Schedule `id` and whose it is, also when a newer Nexus wrote it ([`Schedule::newer`]).
+    pub fn listed_schedule(&self, id: &str) -> Result<Option<OwnedSchedule>> {
+        Ok(self.read_schedules("s.id = ?1", id)?.pop())
     }
 
-    /// Schedule `id` and its scope, when this build reads it whole.
-    pub fn schedule(&self, id: &str) -> Result<Option<(String, Schedule)>> {
+    /// Schedule `id` and whose it is, when this build reads it whole.
+    pub fn schedule(&self, id: &str) -> Result<Option<OwnedSchedule>> {
         Ok(self.listed_schedule(id)?.filter(|(_, schedule)| !schedule.newer))
     }
 
@@ -1563,7 +1673,17 @@ impl Store {
                 [id],
             )
             .map_err(sql)?;
+        self.schedules_moved();
         Ok(())
+    }
+
+    /// Tells whoever follows the schedules ([`Store::schedule_news`]) to read them again.
+    pub(crate) fn schedules_moved(&self) {
+        self.schedule_news.send_replace(());
+    }
+
+    pub(crate) fn schedule_news(&self) -> tokio::sync::watch::Receiver<()> {
+        self.schedule_news.subscribe()
     }
 
     /// The local bot runs this app holds in `scope` ([`crate::schedules::local_bots`]), oldest claim first.
@@ -1621,13 +1741,13 @@ impl Store {
                 params![schedule.id, scope, schedule.project_id, body],
             )
             .map_err(sql)?;
+        self.schedules_moved();
         Ok(())
     }
 
     pub fn delete_schedule(&self, id: &str) -> Result<()> {
-        self.db
-            .execute("delete from schedules where id = ?1", [id])
-            .map_err(sql)?;
+        self.delete_schedules("id = ?1", id)?;
+        self.schedules_moved();
         Ok(())
     }
 
@@ -1671,7 +1791,7 @@ impl Store {
                 params![
                     s.id,
                     s.project_id,
-                    record.scope,
+                    record.scope.scope(),
                     s.title,
                     s.agent.as_str(),
                     s.model,
@@ -1723,7 +1843,7 @@ impl Store {
                 ],
             )
             .map_err(name_clash)?;
-        Ok(())
+        person::keep(&self.db, &s.id, &record.scope)
     }
 
     /// Transfer the checkout, name and child links atomically. A second handoff cannot replace the same owner.
@@ -1948,6 +2068,10 @@ impl Store {
             .map_err(sql)?;
         tx.execute("delete from sent_messages where thread_id = ?1", [id])
             .map_err(sql)?;
+        tx.execute("delete from message_receipts where thread_id = ?1", [id])
+            .map_err(sql)?;
+        tx.execute("delete from thread_owner where thread_id = ?1", [id])
+            .map_err(sql)?;
         tx.execute("delete from queued_turns where thread_id = ?1", [id])
             .map_err(sql)?;
         tx.execute("delete from cloud_children where parent_thread_id = ?1", [id])
@@ -1958,6 +2082,7 @@ impl Store {
         tx.execute("delete from events where thread_id = ?1", [id])
             .map_err(sql)?;
         startup_memory::delete(&tx, id)?;
+        person::forget(&tx, id)?;
         tx.execute("delete from threads where id = ?1", [id]).map_err(sql)?;
         tx.commit().map_err(sql)
     }
@@ -1967,7 +2092,8 @@ impl Store {
         archived, effort, worktree, account, fork_from, seed, automatic_title, parent_thread_id, spawned_by, group_id,
         depth, delivered_seq, orchestration, halt, listed_at, pinned, source_thread_id, limit_stop, snoozed_until,
         settled_at, settled_by, keep_listed, side_chat, name, pull_requests, fast, acted_at, provider, handoff_from,
-        cross_project, merged_head, created_pull_requests";
+        cross_project, merged_head, created_pull_requests, (select person from session_person where thread_id = id),
+        (select sign_in from session_person where thread_id = id)";
 
     fn read_thread(row: &rusqlite::Row) -> rusqlite::Result<ThreadRecord> {
         let sessions: String = row.get(12)?;
@@ -2001,7 +2127,7 @@ impl Store {
                 pinned: row.get(32)?,
                 worktree: row
                     .get::<_, Option<String>>(19)?
-                    .and_then(|json| serde_json::from_str(&json).ok()),
+                    .and_then(|json| crate::event::Worktree::from_store(&json)),
                 pull_requests: row
                     .get::<_, Option<String>>(41)?
                     .and_then(|json| serde_json::from_str(&json).ok())
@@ -2055,7 +2181,7 @@ impl Store {
             },
             native_id: row.get(10)?,
             native_started: row.get(11)?,
-            scope: row.get(2)?,
+            scope: person::read(row.get(2)?, row, 49)?,
             fork_from: row.get(21)?,
             seed: row.get(22)?,
             automatic_title: row.get(23)?,
@@ -2094,7 +2220,7 @@ impl Store {
         let rows = statement.query_map([], |row| row.get::<_, String>(0)).map_err(sql)?;
         Ok(rows
             .filter_map(std::result::Result::ok)
-            .filter_map(|text| serde_json::from_str::<crate::event::Worktree>(&text).ok())
+            .filter_map(|text| crate::event::Worktree::from_store(&text))
             .filter(|worktree| !worktree.removed)
             .map(|worktree| worktree.path)
             .collect())
@@ -2257,7 +2383,40 @@ impl Store {
 
     /// Appends an event under the session's next number.
     pub fn append(&self, thread_id: &str, at: i64, event: &WbEvent) -> Result<StoredEvent> {
-        let body = serde_json::to_string(event).map_err(sql)?;
+        self.append_marked(thread_id, at, event, &serde_json::Map::new())
+    }
+
+    /// [`Store::append`] with `marks` added to the stored body's top level: the input a Gateway-owned session's turn
+    /// carries (crate::bot_turns). Readers that parse a [`WbEvent`] ignore them; the history Gateway reads keeps them.
+    pub(crate) fn append_marked(
+        &self,
+        thread_id: &str,
+        at: i64,
+        event: &WbEvent,
+        marks: &serde_json::Map<String, serde_json::Value>,
+    ) -> Result<StoredEvent> {
+        let body = if marks.is_empty() {
+            serde_json::to_string(event).map_err(sql)?
+        } else {
+            let mut value = serde_json::to_value(event).map_err(sql)?;
+            if let Some(object) = value.as_object_mut() {
+                object.extend(marks.clone());
+            }
+            value.to_string()
+        };
+        let cleaned = match &self.cleaner {
+            Some(clean) => clean(&body)?,
+            None => None,
+        };
+        // The search index and the windows get the event as its row has it.
+        let (body, event) = match cleaned {
+            Some(body) => {
+                let event = serde_json::from_str(&body).map_err(sql)?;
+                (body, Cow::Owned(event))
+            }
+            None => (body, Cow::Borrowed(event)),
+        };
+        let event = event.as_ref();
         let seq: i64 = self
             .db
             .prepare_cached(APPEND_EVENT)
@@ -2412,14 +2571,6 @@ fn read_project(row: &rusqlite::Row) -> rusqlite::Result<Project> {
         pinned: row.get(5)?,
         archived: row.get(6)?,
     })
-}
-
-fn scope_of(db: &Connection, thread_id: &str) -> Result<Option<String>> {
-    db.prepare_cached("select scope from threads where id = ?1")
-        .map_err(sql)?
-        .query_row([thread_id], |row| row.get(0))
-        .optional()
-        .map_err(sql)
 }
 
 fn thread(db: &Connection, id: &str) -> Result<Option<ThreadRecord>> {
@@ -2636,6 +2787,7 @@ mod tests {
         let rewind = WbEvent::Rewind {
             before: 1,
             cursor: None,
+            files: None,
         };
         store.append("parent", 3, &rewind)?;
         assert_eq!(proof.events_after("parent", 0)?[0].event, first);
@@ -2757,6 +2909,8 @@ mod tests {
             branch: "nexus/x".into(),
             base: "origin/main".into(),
             removed: false,
+            borrowed: false,
+            was: None,
             pull_request: Some("https://github.com/o/r/pull/1".into()),
             pull_requests: Vec::new(),
             created_pull_requests: vec!["https://github.com/o/r/pull/1".into()],
@@ -3385,6 +3539,7 @@ mod tests {
         };
         for query in [
             EVENTS_AFTER,
+            LAST_EVENTS,
             APPEND_EVENT,
             PROJECT_BY_ID,
             PROJECT_BY_PATH,
@@ -3568,7 +3723,7 @@ mod tests {
             store.append("a", 2, &user("two"))?;
             assert_eq!(reader.events_after("a", 0)?.len(), 2);
             assert_eq!(reader.events_after("a", 1)?.len(), 1);
-            assert_eq!(reader.scope_of("a")?.as_deref(), Some("org1"));
+            assert_eq!(reader.owner_of("a")?, Some("org1".into()));
             assert_eq!(reader.thread("a")?, store.thread("a")?);
             assert_eq!(reader.threads("org1")?, store.threads("org1")?);
             assert!(reader.threads("another-org")?.is_empty());
@@ -3821,6 +3976,7 @@ mod tests {
         let hits = store.reader().search_scopes(
             "org1",
             Some(crate::session_scope::SessionScope::local_text()),
+            &Viewer::Whoever,
             "gateway",
             2,
         )?;
@@ -3885,6 +4041,8 @@ mod tests {
             target: Arc::new(Target::Memory(String::new())),
             ledger: None,
             persistent: false,
+            schedule_news: Default::default(),
+            cleaner: None,
         };
         old.insert_thread(&record("a", "org1"))?;
         // Written straight to the log, the way a version without the index did.

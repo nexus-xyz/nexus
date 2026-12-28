@@ -72,11 +72,23 @@ impl Notes {
         !self.rest.is_empty() && aside(words) == Some(Aside::More)
     }
 
-    /// Words heard while the agent works on the call's turn: the step, when they ask for it.
+    /// Words heard while the agent works on the call's turn: the step, when they ask for it. "Say more" asks for it
+    /// too: no brief is cut while the agent works, and an aside never steers the agent.
     pub fn during_work(&self, words: &str) -> Option<String> {
         match aside(words) {
-            Some(Aside::Status) if self.reading.is_some() => Some(self.status()),
-            Some(Aside::Status) | Some(Aside::More) | None => None,
+            Some(Aside::Status | Aside::More) if self.reading.is_some() => Some(self.status()),
+            Some(Aside::Status | Aside::More) | None => None,
+        }
+    }
+
+    /// Words heard while a card waits on its spoken answer: an aside is never the card's answer. The rest of a brief
+    /// or the step is said, and the card keeps listening; Some with no lines when there is nothing to say. None for
+    /// words that are not an aside: they answer the card.
+    pub fn beside_card(&mut self, words: &str) -> Option<Vec<String>> {
+        match aside(words)? {
+            Aside::More if !self.rest.is_empty() => Some(std::mem::take(&mut self.rest)),
+            Aside::Status | Aside::More if self.reading.is_some() => Some(vec![self.status()]),
+            Aside::Status | Aside::More => Some(Vec::new()),
         }
     }
 

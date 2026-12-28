@@ -7,11 +7,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use futures::{SinkExt as _, StreamExt as _};
 use nexus_remote::client::Pushed;
 use nexus_remote::local::LocalService;
 use nexus_remote::machine::{Backoff, Remote, Sink, Status};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
+use tokio_tungstenite::tungstenite::Message;
 
 /// Hears the relay's statuses.
 struct Statuses(mpsc::UnboundedSender<Status>);
@@ -79,6 +81,22 @@ async fn connected(statuses: &mut mpsc::UnboundedReceiver<Status>) {
     .unwrap_or_else(|_| panic!("the service never connected"));
 }
 
+/// The service's hello on version 2 of the core protocol.
+async fn hello_v2(local: &LocalService) -> Value {
+    let access = local.start_and_locate().await.expect("the service");
+    let stream = access.connect().await.expect("a connection");
+    let (mut socket, _) = tokio_tungstenite::client_async("ws://localhost/", stream)
+        .await
+        .expect("a WebSocket");
+    let hello = json!({"hello": {"protocol": 2, "token": access.token}});
+    socket.send(Message::text(hello.to_string())).await.expect("sent");
+    loop {
+        if let Message::Text(text) = socket.next().await.expect("a frame").expect("a frame") {
+            return serde_json::from_str(&text).expect("JSON");
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_app_starts_reaches_and_stops_its_service() {
     let root = std::env::temp_dir().join(format!("nexus-host-local-service-{}", std::process::id()));
@@ -99,6 +117,14 @@ async fn the_app_starts_reaches_and_stops_its_service() {
     let status = app.call("host_status", Value::Null).await;
     assert!(status.is_ok(), "{status:?}");
 
+    // Version 2 opens the person's private shells here. An app of version 1 runs its own, so it is told of none.
+    let refused = app
+        .call("wb_shell_open", json!({"projectId": "p", "cols": 80, "rows": 24}))
+        .await;
+    assert!(refused.is_err_and(|error| error.to_string().contains("the app runs its own")));
+    let hello = hello_v2(&local).await;
+    assert!(hello["hello"]["limits"]["terminals"].is_u64(), "{hello}");
+
     // A dropped connection is reached again, the same service.
     app.drop_connection();
     connected(&mut statuses).await;
@@ -111,5 +137,34 @@ async fn the_app_starts_reaches_and_stops_its_service() {
     let store = nexus_workbench::owner::StoreOwner::take(&local.data);
     assert!(store.is_ok(), "the service let go of the store");
     drop(store);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// A killed service leaves its socket or port file. Whoever starts the next one reaches that one, at the first try.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_a_killed_service_left_is_not_taken_for_the_next_one() {
+    let root = std::env::temp_dir().join(format!("nexus-host-local-killed-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let local = service(&root);
+    let _stop = StopService(local.clone());
+    #[cfg(unix)]
+    {
+        std::fs::create_dir_all(root.join("run")).expect("run folder");
+        drop(tokio::net::UnixListener::bind(&local.socket).expect("the killed service's socket"));
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(local.data.join("run")).expect("run folder");
+        let killed = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("the killed service's port");
+        let port = killed.local_addr().expect("address").port();
+        std::fs::write(local.data.join("run").join("host.port"), format!("{port}\n")).expect("port file");
+    }
+    // The token of the killed service stays valid for the next one.
+    std::fs::create_dir_all(&local.data).expect("data folder");
+    std::fs::write(local.data.join("token"), "t".repeat(64)).expect("token");
+
+    let access = local.start_and_locate().await.expect("the next service");
+    assert!(access.connect().await.is_ok(), "it answers");
+    assert_eq!(local.stop().await, Ok(true));
     let _ = std::fs::remove_dir_all(root);
 }

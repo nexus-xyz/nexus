@@ -1,15 +1,19 @@
-//! Settings › Integrations: the organization's rules, for owners and admins. A row opens on who can use it, then the
-//! organization's own account, then what agents can do. No person's own account shows here.
+//! Settings › Integrations: the organization's rules, for owners and admins. A tile opens a drawer: who can use it, then
+//! the organization's own account, then what agents can do. No person's own account shows here.
 
 use super::*;
 
 impl ConnectorsPage {
     pub(super) fn render_org_page(&mut self, palette: Palette, cx: &mut Context<Self>) -> Div {
         let org = self.org_words();
-        let mut page = v_flex().w_full().child(ui::lead(
-            format!("Who in {org} can use each connector, whose account it uses, and what agents may change."),
-            palette,
-        ));
+        let mut page = v_flex()
+            .relative()
+            .w_full()
+            .child(self.measure_column(cx))
+            .child(ui::lead(
+                format!("Who in {org} can use each connector, whose account it uses, and what agents may change."),
+                palette,
+            ));
         let rights = match &self.me {
             Load::Loading => return page.child(ui::skeleton(5, palette).mt(px(16.))),
             Load::Failed(error) => return page.child(ui::failed(error.clone(), palette)),
@@ -18,7 +22,7 @@ impl ConnectorsPage {
         if !rights.manage {
             return page.child(ui::empty(
                 "Only owners and admins change these",
-                "Your own accounts are in Connections.",
+                "Your own accounts are in Integrations › Connectors.",
                 palette,
             ));
         }
@@ -26,7 +30,7 @@ impl ConnectorsPage {
             .child(self.render_scope(
                 Lucide::Building2,
                 format!("Applies to everyone in {org}"),
-                Some(("Your own accounts are in Connections", MINE_ADDRESS)),
+                Some(("Your own accounts are in Integrations › Connectors", MINE_ADDRESS)),
                 palette,
             ))
             .child(self.render_toolbar(palette, cx));
@@ -43,28 +47,17 @@ impl ConnectorsPage {
             );
         }
         page = page.child(self.render_writes(palette, cx));
-        let waiting = matches!(self.connections, Load::Loading) || matches!(self.availability, Some(Load::Loading));
-        let connectors = match &self.catalog {
-            Load::Loading => return page.child(ui::skeleton(5, palette).mt(px(24.))),
+        match &self.catalog {
             Load::Failed(error) => {
                 return page.child(ui::failed(
                     format!("The connectors could not be loaded: {error}"),
                     palette,
                 ));
             }
-            Load::Ready(_) if waiting => return page.child(ui::skeleton(5, palette).mt(px(24.))),
-            Load::Ready(connectors) => connectors,
-        };
-        // The organization's accounts only: a person's own never shows on this page.
-        let connections: Vec<Connection> = match &self.connections {
-            Load::Ready(list) => list.iter().filter(|item| item.scope == "org").cloned().collect(),
-            _ => Vec::new(),
-        };
-        let availability = match &self.availability {
-            Some(Load::Ready(list)) => Some(list.as_slice()),
-            _ => None,
-        };
-        let groups = group_cards(connectors, &connections, availability, rights);
+            _ if self.org_waiting() => return page.child(ui::skeleton(5, palette).mt(px(24.))),
+            _ => {}
+        }
+        let groups = self.org_groups();
         if groups.is_empty() {
             return page.child(ui::empty(
                 "No connectors are offered on this Gateway",
@@ -75,7 +68,10 @@ impl ConnectorsPage {
         let query = self.filter.read(cx).value().to_string();
         let mut shown = 0;
         for (group, cards) in &groups {
-            let cards: Vec<&Card> = cards.iter().filter(|card| matches_filter(card, &query)).collect();
+            let cards: Vec<&Card> = cards
+                .iter()
+                .filter(|card| self.gallery.matches_group(*group, card, &query))
+                .collect();
             if cards.is_empty() {
                 continue;
             }
@@ -88,11 +84,7 @@ impl ConnectorsPage {
             page = self.render_group(page, title, footnote, group.folds(), &cards, rights, palette, cx);
         }
         if shown == 0 {
-            page = page.child(ui::empty(
-                "No connector matches",
-                format!("Nothing here is called \"{}\". Try another name.", query.trim()),
-                palette,
-            ));
+            page = page.child(self.no_matches(palette, cx));
         }
         page
     }
@@ -115,14 +107,18 @@ impl ConnectorsPage {
                     details = details.child(self.render_access(card, availability, palette, cx));
                 }
                 (Some(availability), false) => {
-                    let mut row = h_flex().gap(px(10.)).child(ui::note(
-                        format!(
-                            "In preview: this Gateway does not offer {} yet. Chosen here: {}.",
-                            card.name,
-                            level_label(&availability.level)
-                        ),
-                        palette,
-                    ));
+                    let mut row = h_flex().flex_wrap().gap(px(10.)).child(
+                        ui::note(
+                            format!(
+                                "In preview: this Gateway does not offer {} yet. Chosen here: {}.",
+                                card.name,
+                                level_label(&availability.level)
+                            ),
+                            palette,
+                        )
+                        .max_w_full()
+                        .debug_selector(|| "preview-access".into()),
+                    );
                     if availability.level != "disabled" {
                         let busy = !self.may_review_access();
                         let target = name.clone();
@@ -163,19 +159,24 @@ impl ConnectorsPage {
         }
         if let Some(abilities) = self.render_abilities(
             card,
-            "Changes run only with a write grant, set per module.",
+            "Modules need write grants. Changes from chat need separate permission and confirmation.",
             palette,
             cx,
         ) {
             details = details.child(abilities);
         }
+        details = details.children(self.render_chat_operations(card, palette, cx));
         if connector.offered {
             let open_web = self.ctx.clone();
             let path = format!("settings/connectors?open={}", segment(&name));
             details = details.child(
                 ui::web_link(
                     SharedString::from(format!("writes-{name}")),
-                    "Write grants per module, in the browser",
+                    if self.columns == 1 {
+                        "Module grants in browser"
+                    } else {
+                        "Write grants per module, in the browser"
+                    },
                     palette,
                 )
                 .on_click(move |_, _, cx| open_web.open_web(&path, cx)),
@@ -190,6 +191,7 @@ impl ConnectorsPage {
         let busy = !self.may_review_access();
         let chips = h_flex().child(
             ui::tabs(palette)
+                .max_w_full()
                 .flex_wrap()
                 .bg(ui::thumb(palette).opacity(0.5))
                 .children(LEVELS.iter().enumerate().map(|(ix, (level, label))| {
@@ -263,19 +265,46 @@ impl ConnectorsPage {
             ))),
             Some(Load::Ready(enabled)) => {
                 let enabled = *enabled;
-                let detail = if enabled {
-                    "Agents in chat may change things. Each connector chooses which operations."
+                let detail = if self.chat_editor.saved.is_none() {
+                    "Cannot verify this policy version. Refresh before you edit it."
+                } else if enabled {
+                    "People must confirm each allowed change. Module grants are separate."
                 } else {
-                    "Agents in chat change nothing. Modules still write with their grants."
+                    "Chat cannot make changes. Module grants still apply."
                 };
-                let busy = self.busy.is_some() || !self.refresh_errors.is_empty() || self.access_review.is_some();
-                let switch = ui::switch("chat-writes", enabled, busy, palette);
-                let switch = if busy {
-                    switch
+                let busy =
+                    !self.may_edit_chat() || self.chat_editor.review.is_some() || self.chat_editor.draft.is_some();
+                if let Some(owner) = self
+                    .chat_editor
+                    .draft
+                    .as_ref()
+                    .and_then(|draft| draft.owner(self.chat_editor.saved.as_ref()?))
+                {
+                    let cancel = ui::button("cancel-pending-writes", "Cancel", palette)
+                        .debug_selector(|| "cancel-pending-writes".into())
+                        .on_click(cx.listener(|page, _, _, cx| {
+                            page.chat_editor.draft = None;
+                            page.chat_editor.review = None;
+                            cx.notify();
+                        }));
+                    Some(ui::setting_row(
+                        "Changes from chat",
+                        format!(
+                            "Pending permissions for {}. Open the connector to review.",
+                            connector_name(owner)
+                        ),
+                        cancel,
+                        palette,
+                    ))
                 } else {
-                    switch.on_click(cx.listener(move |this, _, _, cx| this.set_chat(!enabled, cx)))
-                };
-                Some(ui::setting_row("Changes from chat", detail, switch, palette))
+                    let switch = ui::switch("chat-writes", enabled, busy, palette);
+                    let switch = if busy {
+                        switch
+                    } else {
+                        switch.on_click(cx.listener(|this, _, _, cx| this.review_chat(None, cx)))
+                    };
+                    Some(ui::setting_row("Changes from chat", detail, switch, palette))
+                }
             }
         };
         let web = self.ctx.clone();
@@ -295,7 +324,7 @@ impl ConnectorsPage {
             _ => None,
         };
         v_flex()
-            .child(ui::group_head("What agents may change", palette))
+            .child(ui::group_head("Chat and module permissions", palette))
             .child(ui::group(
                 [
                     chat.map(IntoElement::into_any_element),
@@ -303,6 +332,7 @@ impl ConnectorsPage {
                 ],
                 palette,
             ))
+            .children(self.render_chat_review(None, palette, cx))
             .children(notice)
     }
 }

@@ -822,7 +822,7 @@ fn side_chat_reopened_approval_keeps_normal_answers_but_never_secret_fields(cx: 
         });
         let saved = chat.update_in(cx, |chat, window, cx| {
             chat.events = vec![approval("approval-side", 1, "request-one")];
-            chat.blocks = super::own_blocks(&chat.events, 100);
+            chat.blocks = super::own_blocks(&chat.events, 100, chat.summary.agent);
             chat.follow_request(window, cx);
             chat.answers[0].update(cx, |input, cx| input.set_value("normal kept", window, cx));
             chat.answers[1].update(cx, |input, cx| input.set_value("discard masked answer", window, cx));

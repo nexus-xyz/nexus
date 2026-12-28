@@ -1,16 +1,18 @@
 //! What a Code session's stored events and open prompts say, in the blocks Desktop's transcript draws
 //! (`nexus_desktop_transcript::read`).
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 
 use nexus_desktop_transcript::agent_questions::QUESTION_TOOL;
 use nexus_desktop_transcript::code_blocks::Block;
+use nexus_desktop_transcript::permission_input::input_summary;
 use nexus_desktop_transcript::prompts::permission::Choices;
 use nexus_desktop_transcript::read;
 use nexus_protocol::session::StoredEvent;
 use nexus_protocol::turns::{Decision, OpenPrompt, PromptKind};
 use nexus_protocol::wire::Seq;
-use nexus_session_types::event::WbEvent;
+use nexus_session_types::event::{SessionAgent, WbEvent};
 use nexus_view_models::millis;
 use nexus_view_models::session::Row;
 use serde_json::Value;
@@ -37,21 +39,21 @@ impl Log {
             .any(|row| matches!(row, Row::Event(WbEvent::ToolResult { .. } | WbEvent::TurnEnd { .. })))
     }
 
-    pub fn read(events: &[StoredEvent]) -> Log {
+    pub fn read(events: &[StoredEvent], agent: Option<SessionAgent>) -> Log {
         let events: Vec<(i64, i64, WbEvent)> = events
             .iter()
             .map(|stored| {
                 let event = match Row::of(stored) {
                     Row::Event(event) => event.clone(),
                     // A step that cannot show says so in its place.
-                    Row::Note(text) => WbEvent::Notice { text, kind: None },
+                    Row::Note(text) => WbEvent::notice(text),
                 };
                 let seq = i64::try_from(stored.seq.0).unwrap_or(i64::MAX);
                 (seq, millis(&stored.at), event)
             })
             .collect();
         let reads = read::reads(&events);
-        let (blocks, starts, _) = read::read_blocks(events, true);
+        let (blocks, starts, _) = read::read_blocks_for_agent(events, true, agent);
         let queued = blocks
             .iter()
             .filter_map(|block| match block {
@@ -136,8 +138,8 @@ impl Asks {
             asks.choices.insert(
                 prompt.request_id.clone(),
                 Choices {
-                    allow: takes(Decision::Allow),
-                    session: takes(Decision::AllowSession),
+                    allow: told.is_some() && takes(Decision::Allow),
+                    session: told.is_some() && takes(Decision::AllowSession),
                     deny: takes(Decision::Deny),
                 },
             );
@@ -171,6 +173,19 @@ impl Asks {
     }
 }
 
+pub(super) fn collapsed_approval_summary<'a>(
+    agent: SessionAgent,
+    tool: &str,
+    input: &Value,
+    summary: &'a str,
+) -> Cow<'a, str> {
+    if matches!(tool, "Bash" | "exec_command") {
+        Cow::Owned(input_summary(Some(agent), tool, input))
+    } else {
+        Cow::Borrowed(summary)
+    }
+}
+
 /// A prompt whose event is not here, such as one too large to send: only its one line is known.
 fn short(prompt: &OpenPrompt) -> Block {
     Block::Approval {
@@ -180,10 +195,14 @@ fn short(prompt: &OpenPrompt) -> Block {
             _ => "a tool".to_owned(),
         },
         summary: prompt.summary.clone(),
-        description: None,
+        description: (prompt.kind != PromptKind::Question).then(|| {
+            "Nexus has not loaded the full request. If it does not load, open this session in Desktop to review it."
+                .into()
+        }),
         input: Value::String(prompt.summary.clone()),
         suggestions: Vec::new(),
         answer: None,
+        review: Default::default(),
         moved: false,
         message: None,
     }

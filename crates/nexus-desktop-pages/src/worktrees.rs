@@ -30,7 +30,7 @@ use crate::palette::Palette;
 /// Whether the settings nav opens this page here (true) or in the browser.
 pub const NATIVE: bool = true;
 
-/// The Nexus app's defaults (`workbench::worktree_roots`, `worktree-cleanup.ts`).
+/// The Nexus app's defaults (`Settings::worktree_roots`, `worktree-cleanup.ts`).
 const WORKTREES_DEFAULT: &str = "nexus-worktrees";
 const REVIEWS_DEFAULT: &str = "nexus-reviews";
 const IDLE_DAYS_DEFAULT: u32 = 14;
@@ -105,6 +105,12 @@ fn rules_with(rules: &Rules, rule: Rule, on: bool, days: u32) -> Rules {
         Rule::Idle => rules.idle_days = on.then_some(days),
     }
     rules
+}
+
+/// Turns one rule in the settings as they are now: the others keep what another app set.
+fn turn_rule(settings: &mut Settings, rule: Rule, on: bool, days: u32) -> Result<(), String> {
+    let rules = settings.worktree_cleanup.clone().unwrap_or_default();
+    settings.set_cleanup_rules(rules_with(&rules, rule, on, days))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -722,8 +728,7 @@ impl WorktreesPage {
             Rule::Idle => rules.idle_days.is_none(),
         };
         let days = self.typed_days(cx).unwrap_or(IDLE_DAYS_DEFAULT);
-        let next = rules_with(&rules, rule, on, days);
-        self.save(move |settings| settings.set_cleanup_rules(next), cx);
+        self.save(move |settings| turn_rule(settings, rule, on, days), cx);
     }
 
     /// The idle days typed, saved while the idle rule is on.
@@ -732,8 +737,7 @@ impl WorktreesPage {
         let Some(saved) = rules.idle_days else { return };
         match self.typed_days(cx) {
             Ok(days) if days != saved => {
-                let next = rules_with(&rules, Rule::Idle, true, days);
-                self.save(move |settings| settings.set_cleanup_rules(next), cx);
+                self.save(move |settings| turn_rule(settings, Rule::Idle, true, days), cx);
             }
             Ok(_) => {}
             Err(error) => {

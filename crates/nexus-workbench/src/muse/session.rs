@@ -80,7 +80,9 @@ impl Setup {
                 };
                 if self.requires_nexus() && name == SERVER {
                     entry["mode"] = json!("required");
-                    entry["toolTimeoutSec"] = server["toolTimeoutSec"].clone();
+                }
+                if let Some(seconds) = server.get("toolTimeoutSec") {
+                    entry["toolTimeoutSec"] = seconds.clone();
                 }
                 Some((name.to_owned(), entry))
             })

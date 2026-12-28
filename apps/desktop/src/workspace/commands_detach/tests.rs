@@ -58,7 +58,7 @@ impl SourceStore {
                 summary,
                 native_id: format!("native-{id}"),
                 native_started: false,
-                scope: self.scope.clone(),
+                scope: self.scope.clone().into(),
                 fork_from: None,
                 seed: None,
                 automatic_title: false,
@@ -98,7 +98,7 @@ fn auxiliary_runs(source: &SourceStore) -> super::super::runs::Runs {
         Arc::new(move |name, _args| {
             let (send, read) = futures::channel::oneshot::channel();
             let answer = match name {
-                "wb_overview" => Ok(json!({"threads": threads, "projects": []})),
+                "wb_threads" => Ok(json!(threads)),
                 "wb_thread_events" => Ok(json!([])),
                 _ => Err(format!("No auxiliary fixture response for {name}")),
             };

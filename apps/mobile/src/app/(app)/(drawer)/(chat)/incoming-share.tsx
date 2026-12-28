@@ -49,19 +49,19 @@ function AttachToChat() {
       <Page>
         {count ? <>
           <Section footer={`${count} ${count === 1 ? "attachment" : "attachments"} will be added to your draft.`}>
-            <Row label="New chat" icon="compose" chevron onPress={() => toChat("new")} />
+            <Row label="New session" icon="compose" chevron onPress={() => toChat("new")} />
           </Section>
-          <Section title="Recent chats">
-            {state.kind === "loading" ? <ActivityIndicator color={theme.muted} style={styles.loading} accessibilityLabel="Loading chats" /> : null}
-            {state.kind === "error" ? <Row label="Couldn’t load chats. Try again." onPress={() => setRetry((n) => n + 1)} /> : null}
-            {state.kind === "ready" ? state.sessions.map((item) => <Row key={item.id} label={item.title || "Untitled chat"} chevron onPress={() => toChat(item.id)} />) : null}
+          <Section title="Recent sessions">
+            {state.kind === "loading" ? <ActivityIndicator color={theme.muted} style={styles.loading} accessibilityLabel="Loading sessions" /> : null}
+            {state.kind === "error" ? <Row label="Couldn’t load sessions. Try again." onPress={() => setRetry((n) => n + 1)} /> : null}
+            {state.kind === "ready" ? state.sessions.map((item) => <Row key={item.id} label={item.title || "Untitled session"} chevron onPress={() => toChat(item.id)} />) : null}
           </Section>
-          {state.kind === "ready" && !state.sessions.length ? <Footnote>No recent chats yet.</Footnote> : null}
+          {state.kind === "ready" && !state.sessions.length ? <Footnote>No recent sessions yet.</Footnote> : null}
         </> : <Footnote>Share an image or a supported data file from another app.</Footnote>}
       </Page>
       <TopBar
         left={<GlassButton label="Cancel" onPress={close}><Icon name="close" size={18} color={theme.foreground} /></GlassButton>}
-        center={<Text accessibilityRole="header" style={[styles.title, { color: theme.foreground }]}>Attach to a chat</Text>}
+        center={<Text accessibilityRole="header" style={[styles.title, { color: theme.foreground }]}>Attach to a session</Text>}
       />
     </View>
   );

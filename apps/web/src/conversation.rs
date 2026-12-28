@@ -24,7 +24,6 @@ use nexus_protocol::wire::Seq;
 use nexus_protocol_client::{CallError, Client};
 use nexus_session_store::{Phase, SessionStore};
 use nexus_session_types::event::PermissionMode;
-use nexus_session_types::reply_reveal::ReplyStreaming;
 use nexus_view_models::session::{Input, SessionView, Status};
 
 use crate::images::{self, Message};
@@ -417,6 +416,7 @@ impl Conversation {
             turn: None,
             team: None,
             web_search: self.web_search.filter(|_| settings),
+            delivery: None,
             idempotency_key: key.clone(),
         };
         let answer = change::<SendSessionMessage>(client, args);
@@ -529,10 +529,12 @@ impl Conversation {
         .detach();
     }
 
-    /// Lets the held messages go, in order: the first one now, when nothing is being answered.
+    /// The first message that no person holds goes now, and the others follow it.
     pub fn resume_waiting(&mut self, cx: &mut Context<Self>) {
-        for message in self.waiting().iter().filter(|message| message.held) {
-            self.change_waiting(&message.key, QueueChange::Hold { held: false }, cx);
+        let waiting = self.waiting();
+        let resumes = waiting.iter().map(|message| message.resumes);
+        if let Some(at) = nexus_view_models::waiting::resume(resumes, self.is_stoppable(cx), false) {
+            self.change_waiting(&waiting[at].key, QueueChange::SendNow, cx);
         }
     }
 
@@ -562,12 +564,13 @@ impl Conversation {
     /// The store changed: reads what is new in it.
     fn read(&mut self, cx: &mut Context<Self>) {
         let now = self.now(cx.background_executor());
+        let replies = crate::settings::replies(cx);
         let store = match &self.source {
             Source::Unborn => return,
             Source::Live { feed, .. } => feed.read(cx).store(),
             Source::Sample(store) => store,
         };
-        self.view.update(&Input::from(store), ReplyStreaming::default(), now);
+        self.view.update(&Input::from(store), replies, now);
         self.lines.read(store.events());
         self.outbox.settle(store.events());
         self.outbox.queued(store.queue());

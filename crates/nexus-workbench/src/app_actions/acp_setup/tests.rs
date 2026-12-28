@@ -370,7 +370,7 @@ impl Fixture {
             env: Default::default(),
         };
         self.wb
-            .arm(&record, &live, &mut spawn, &mut SessionMcp::default())
+            .arm(&record, &live, &mut spawn, &mut SessionMcp::default(), None)
             .await;
         let grant = live.state().grant.clone().expect("run grant");
         let port = self.wb.orchestra().await.expect("loopback listener");

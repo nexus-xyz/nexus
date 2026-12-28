@@ -10,11 +10,17 @@ const ROWS = 100;
 export interface QueuedMessage {
   id: string;
   text: string;
-  /** It waits until a person lets it go. */
-  held: boolean;
-  /** The end of the turn before it held it, not a person. */
+  /** A person holds this one. */
+  byPerson?: boolean;
+  /** The turn before it was stopped or failed. */
   byEnd?: boolean;
 }
+
+/** Whether a message waits until a person lets it go. */
+export const isHeld = ({ byPerson, byEnd }: QueuedMessage): boolean => !!byPerson || !!byEnd;
+
+/** The queue once a person goes on: what a stopped or failed turn held waits no more. */
+export const goOn = (queue: QueuedMessage[]): QueuedMessage[] => queue.map((queued) => ({ ...queued, byEnd: false }));
 
 /** What a watch on the list needs: its filter, and each row it sent last, as JSON by id. */
 export interface ListWatch {
@@ -70,13 +76,13 @@ export function changeQueue(
       return { queue: [...others.slice(0, position - 1), message, ...others.slice(position - 1)] };
     }
     case "hold":
-      return { queue: queue.map((queued) => (queued === message ? { ...message, held: change.held === true, byEnd: false } : queued)) };
+      return { queue: queue.map((queued) => (queued === message ? { ...message, byPerson: change.held === true } : queued)) };
     case "sendNow":
-      // What a stopped or failed answer held goes on after it.
+      // What a stopped or failed turn held goes on after it.
       return {
         queue: [
-          { ...message, held: false, byEnd: false },
-          ...others.map((queued) => (queued.byEnd ? { ...queued, held: false, byEnd: false } : queued)),
+          { ...message, byPerson: false, byEnd: false },
+          ...goOn(others),
         ],
       };
     case "cancel":

@@ -1982,6 +1982,16 @@ impl Workspace {
         self.launch_panel(cx).rows
     }
 
+    /// The picked agent, when it has listed no model: it is slow to answer, or did not answer in time. An open session's
+    /// agent is installed, so its menu says this with no search too.
+    fn unread_agent(&self, searching: bool, plain: bool) -> Option<&'static str> {
+        if plain || !searching && self.session_pick().is_none() {
+            return None;
+        }
+        let (agent, _) = self.picked_pair();
+        self.agent_catalog(agent).is_empty().then(|| label(agent))
+    }
+
     /// The model panel's list as it draws: its rows, the items that carry them, and what each row's name and check
     /// read. Read once for a frame, so a catalog of hundreds of models costs what the screen shows.
     pub(super) fn launch_list(&self, cx: &App) -> LaunchList {
@@ -2082,6 +2092,7 @@ impl Workspace {
             session,
             searching,
             plain,
+            unread: self.unread_agent(searching, plain),
         }
     }
 
@@ -2504,7 +2515,7 @@ impl Workspace {
     ) -> AnyElement {
         use super::code_picker::PanelItem;
         match item {
-            PanelItem::Empty => render_empty(launch.searching, launch.plain, palette),
+            PanelItem::Empty => render_empty(launch.searching, launch.plain, launch.unread, palette),
             PanelItem::Heading(heading) => render_heading(heading, palette),
             PanelItem::PinnedNote => render_pinned_note(palette),
             PanelItem::AutoAgent => render_auto_any_row(self, palette, cx),
@@ -2688,7 +2699,10 @@ impl Workspace {
             .filter(|via| Some(*via) != form.via_for(row.agent))
             .map(|via| self.forced_line(row, via, cx));
 
-        let efforts = self.row_efforts(row.agent, row.model.as_deref());
+        let efforts = match session {
+            Some(session) if picked => self.session_efforts(session),
+            _ => self.row_efforts(row.agent, row.model.as_deref()),
+        };
         let effort = match (&values, picked) {
             (Some(values), true) => values.effort,
             (Some(values), false) => self.panel_session_effort(row, values.effort),

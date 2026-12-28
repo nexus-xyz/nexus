@@ -43,7 +43,7 @@ pub fn tool_input_with(
         .filter(|path| !path.is_empty())
         .or_else(|| Some(text(input, "notebook_path")).filter(|path| !path.is_empty()));
     let main: Option<AnyElement> = match name {
-        "Bash" => Some(pre(format!("$ {}", text(input, "command")), palette).into_any_element()),
+        "Bash" => Some(pre(shell_input_text(input), palette).into_any_element()),
         "Edit" => diff(0, text(input, "old_string"), text(input, "new_string")),
         "MultiEdit" => {
             let edits = input
@@ -99,6 +99,13 @@ pub fn tool_input_with(
         .when_some(path, |column, path| column.child(pre(path.to_string(), palette)))
         .children(main)
         .into_any_element()
+}
+
+fn shell_input_text(input: &Value) -> String {
+    match input["command"].as_str() {
+        Some(command) => format!("$ {command}"),
+        None => serde_json::to_string_pretty(input).unwrap_or_default(),
+    }
 }
 
 /// Preformatted text in the transcript's code box, as a failed call's error shows.
@@ -163,4 +170,21 @@ pub fn diff_lines(rows: Vec<(Sign, String)>, palette: Palette) -> AnyElement {
                 )
         }))
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+    use serde_json::json;
+
+    #[test]
+    fn an_array_command_shows_its_full_transcript_input() {
+        let input = json!({"command":["make","check"],"cwd":"/work/fixture"});
+        assert_eq!(
+            shell_input_text(&input),
+            serde_json::to_string_pretty(&input).expect("formatted command input")
+        );
+        assert_eq!(shell_input_text(&json!({"command":"make check"})), "$ make check");
+    }
 }

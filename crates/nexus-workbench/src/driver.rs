@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Map, Value};
 
 use crate::event::{
-    AgentCapabilities, Effort, Image, PLAN_TOOL, PermissionMode, QUESTION_TOOL, SessionAgent, Usage, Via, WbEvent,
+    AgentCapabilities, Effort, Image, PLAN_TOOL, PermissionMode, QUESTION_TOOL, SessionAgent, Usage, WbEvent,
 };
 use crate::harness::{Harness, RunFacts, ToolNames, harness};
 
@@ -143,7 +143,7 @@ fn qualify_app_tool_names(text: &str, prefix: &str) -> String {
     qualify_tool_names(spans, &format!("{prefix}{}", crate::orchestra::SERVER))
 }
 
-fn builtin_tool_names() -> impl Iterator<Item = &'static str> {
+pub(crate) fn builtin_tool_names() -> impl Iterator<Item = &'static str> {
     use crate::app_tools::{PULL_WATCH_TOOL_NAMES, SECRET_TOOL_NAME};
     use nexus_client::mcp_catalog::{ASK_TOOL_NAME, DOCS_TOOL_NAMES, tool_names};
 
@@ -423,9 +423,14 @@ pub enum Out {
     LinkedSteer { seq: i64, taken: bool },
     /// The provider injected a notice into the running prompt.
     NoticeInjected { text: String },
+    /// The agent gave a notice back before it read it ([`Protocol::withdraw_notices`]).
+    NoticeWithdrawn { text: String },
     /// The turn about to end failed on a passing fault at the agent's provider (`provider_retry`): it runs again by
     /// itself. Comes right before its `Result`.
     Busy(crate::provider_retry::Busy),
+    /// The turn about to end failed because the agent's sign-in failed, as its structured result or error says (an
+    /// API 401, Claude Code's login-required result, Codex's `unauthorized`). Comes right before its `Result`.
+    AuthFailed,
     /// The agent started a turn on its own.
     OwnTurnStarted,
     /// Settle the automatic turn if Workbench opened a row for it. Never closes a turn the person started.
@@ -475,6 +480,10 @@ pub enum Out {
     TaskReady(String),
     /// The conversation cannot go on in this process: close the agent's input, so it ends.
     Close,
+    /// The reader must recalculate its next protocol wake-up.
+    ProtocolWake,
+    /// End a process that cannot continue this run.
+    Terminate,
     /// Where the agent's own conversation now stands, for a revert to go back to: Claude Code's latest message in the
     /// main conversation (its `uuid`), or the Codex turn under way.
     Cursor(String),
@@ -487,6 +496,8 @@ pub enum Out {
     /// Antigravity: whether agy offers its `auto` mode on this sign-in, as its session's answer or its refusal of
     /// `auto` said. Its next start's arguments depend on it ([`crate::harness::antigravity::args`]).
     AutoOffered(bool),
+    /// The person turned the agent's own sandbox on, and it did not start: the agent runs without it.
+    OwnSandboxOff,
 }
 
 /// A change to the agent's background work, by task id.
@@ -517,20 +528,36 @@ pub trait Protocol: Send {
     fn app_http_capability(&mut self, _probe: crate::acp::AppHttpProbe) {}
     /// Evidence that a run's authenticated MCP server was asked for its tools.
     fn app_http_discovery(&mut self, _discovered: std::sync::Arc<std::sync::atomic::AtomicBool>) {}
-    /// The workbench's current project decision, with review worktrees limited.
-    #[cfg(feature = "muse")]
-    fn project_trusted(&mut self, _check: crate::muse::ProjectCheck) {}
+    /// Restrict project settings for this run.
+    fn limit_project_settings(
+        &mut self,
+        _project: PathBuf,
+        _spawn: &mut crate::process::Spawn,
+        _instructions: Option<&Path>,
+    ) -> Result<Option<tempfile::TempDir>, String> {
+        Ok(None)
+    }
     /// The temporary directory resolved from the child process's launch environment.
     fn agent_temp_dir(&mut self, _path: PathBuf) {}
+
+    /// The working directory of the agent process that will receive this protocol.
+    fn agent_working_directory(&mut self, _path: &Path) {}
     /// The model the host resolved for this run (for example, after Auto routing).
     fn launch_model(&mut self, _model: &str) {}
     /// A saved server's native model reference must be active before the first prompt.
     fn require_launch_model(&mut self, _model: &str) {}
     /// What starts the conversation, before any message.
     fn open(&mut self) -> Vec<Out>;
+    /// The spawned child can now receive the queued input.
+    fn child_ready(&mut self) {}
     /// This protocol can run a steer as a new prompt without reserving its own turn.
     fn can_run_unreserved_steer(&self) -> bool {
         false
+    }
+    /// Asks the agent for Nexus's notices that it has and did not read. The person is about to stop its turn, and it
+    /// would answer them after that. Each one that comes back is an [`Out::NoticeWithdrawn`].
+    fn withdraw_notices(&mut self) -> Vec<Out> {
+        vec![]
     }
 
     /// Send input that has no stored event sequence.
@@ -558,6 +585,10 @@ pub trait Protocol: Send {
     }
     /// The live protocol's steering capability when it negotiates or selects one.
     fn live_steering(&self) -> Option<bool> {
+        None
+    }
+    /// Whether the person's own message can join the turn under way. None: as the agent's features say.
+    fn person_steering(&self) -> Option<bool> {
         None
     }
     fn quiet_after(&self) -> Option<std::time::Duration> {
@@ -682,7 +713,9 @@ pub fn check_mode(agent: SessionAgent, mode: PermissionMode, ceiling: Option<Per
         return Ok(());
     }
     let within = modes_within(agent, ceiling.unwrap_or(PermissionMode::BypassPermissions));
-    Err(auto_mode_refusal(behavior, mode, &within)
+    Err(behavior
+        .mode_refusal(mode, &within)
+        .or_else(|| auto_mode_refusal(behavior, mode, &within))
         .unwrap_or_else(|| format!("{} does not offer this permission mode.", behavior.label())))
 }
 
@@ -691,15 +724,7 @@ pub fn label(agent: SessionAgent) -> &'static str {
     harness(agent).label()
 }
 
-/// Whether a session of `agent` paid `via` may run in fast mode: Claude Code always; Codex only on the person's plan,
-/// because Gateway has no price for its `priority` service tier yet.
-pub fn fast_allowed(agent: SessionAgent, via: Via) -> bool {
-    match agent {
-        SessionAgent::Claude => true,
-        SessionAgent::Codex => via == Via::Subscription,
-        _ => false,
-    }
-}
+pub use nexus_session_types::fast_mode::fast_allowed;
 
 /// Whether the workbench answers an ask about `tool` without the person.
 /// Nexus answers its own agent's permission asks in Auto and Full access.

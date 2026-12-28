@@ -581,9 +581,8 @@ impl SharedTerminals {
                                 cx.emit(SharedTerminalsEvent::Registry);
                             }
                             let before = (this.inline_selected.clone(), this.selected.clone());
-                            // Every command arrives closed: its row's own buttons decide it, take it or stop it. Only
-                            // a shell the person opened with New shell arrives open, to type in. After that, a
-                            // command keeps the state the person left it in when it is accepted, runs or ends.
+                            // Commands arrive closed. New shell opens the shell so the person can type.
+                            // A command keeps the state the person left it in when it is accepted, runs or ends.
                             if changed && !this.read_only {
                                 let known: HashSet<&str> = this.entries.iter().map(|old| old.id.as_str()).collect();
                                 for entry in &entries {

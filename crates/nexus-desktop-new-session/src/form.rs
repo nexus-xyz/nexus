@@ -70,6 +70,8 @@ pub struct LaunchList {
     pub session: Option<(SessionAgent, Option<String>)>,
     pub searching: bool,
     pub plain: bool,
+    /// The agent whose models the empty list waits for: it has not listed them yet, or did not answer in time.
+    pub unread: Option<&'static str>,
 }
 
 impl LaunchList {
