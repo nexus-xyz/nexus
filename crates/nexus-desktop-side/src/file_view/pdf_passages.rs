@@ -167,13 +167,18 @@ pub(crate) fn anchor_of(spans: &[Span], indexes: &HashMap<usize, PageIndex>) -> 
     let (first, last) = (spans.first()?, spans.last()?);
     let pages = indexes.keys().copied().max().unwrap_or(0).max(last.page) + 1;
     let doc = DocText::joined((0..pages).map(|page| leaf(indexes.get(&page))));
-    let start = indexes.get(&first.page)?.folded_start(first.first);
+    let starts = indexes.get(&first.page)?;
     let ends = indexes.get(&last.page)?;
-    let mut end = ends.folded_start(last.last + 1);
-    // Not the space after its last word.
-    while end > 0 && ends.folded().as_bytes().get(end - 1) == Some(&b' ') {
-        end -= 1;
-    }
+    let (start, end) = if first.page == last.page {
+        let range = starts.folded_range(first.first, first.last);
+        (range.start, range.end)
+    } else {
+        let end = ends.folded_end(last.last);
+        (
+            starts.folded_start(first.first),
+            ends.folded()[..end].trim_end_matches(' ').len(),
+        )
+    };
     doc.anchor((first.page + 1, start), (last.page + 1, end))
 }
 
@@ -228,6 +233,10 @@ pub(super) fn find_again(anchor: &TextAnchor, indexes: &[Option<Arc<PageIndex>>]
             }
         }
     };
+    located_spans(indexes, doc, located)
+}
+
+fn located_spans(indexes: &[Option<Arc<PageIndex>>], doc: &DocText, located: pdf_anchor::Located) -> Lookup {
     let spans: Vec<Span> = doc
         .pages_of(&located)
         .into_iter()
@@ -253,13 +262,24 @@ fn look_again(
     pending: Vec<(NoteId, TextAnchor)>,
     indexes: Vec<Option<Arc<PageIndex>>>,
     complete: bool,
-) -> Vec<(NoteId, Lookup)> {
+    bytes: Arc<Vec<u8>>,
+) -> Vec<(NoteId, Lookup, Option<(TextAnchor, TextAnchor)>)> {
+    let mut draw = crate::pdf_find::draw_pages(bytes);
     let whole = complete.then(|| DocText::joined(indexes.iter().map(|index| leaf(index.as_deref()))));
     pending
         .into_iter()
         .map(|(id, anchor)| {
-            let lookup = find_again(&anchor, &indexes, whole.as_ref());
-            (id, lookup)
+            let Some(doc) = whole.as_ref() else {
+                return (id, find_again(&anchor, &indexes, None), None);
+            };
+            match crate::pdf_find::locate_saved(&anchor, doc, &indexes, &mut draw) {
+                Some((hit, replacement)) => (
+                    id,
+                    located_spans(&indexes, doc, hit),
+                    replacement.map(|new| (anchor, new)),
+                ),
+                None => (id, Lookup::Orphan, None),
+            }
         })
         .collect()
 }
@@ -874,9 +894,10 @@ impl FileView {
         passages.looked = Some(indexed);
         let indexes: Vec<Option<Arc<PageIndex>>> = (0..pages).map(|page| find.index(page).cloned()).collect();
         let read = Arc::as_ptr(&pdf.bytes) as usize;
+        let bytes = pdf.bytes.clone();
         let look = cx
             .background_executor()
-            .spawn(async move { look_again(pending, indexes, complete) });
+            .spawn(async move { look_again(pending, indexes, complete, bytes) });
         passages._looking = Some(cx.spawn(async move |this, cx| {
             let found = look.await;
             let _ = this.update(cx, |this, cx| {
@@ -886,9 +907,14 @@ impl FileView {
                 let passages = &mut pdf.notes.passages;
                 passages._looking = None;
                 let mut placed = false;
-                for (id, lookup) in found {
+                for (id, lookup, replacement) in found {
                     match lookup {
                         Lookup::Found(spans) => {
+                            if let Some((old, new)) = replacement
+                                && let Some(notes) = pdf.notes.notes.as_mut()
+                            {
+                                notes.refresh_anchor(&id, &old, new);
+                            }
                             passages.located.insert(id, Some(spans));
                             placed = true;
                         }

@@ -2625,7 +2625,9 @@ fn selectable_page(
             .bg(colour)
     };
     // The find's matches on the page, under the selection.
-    let found = pdf.find.tints_on(pdf.page.saturating_sub(1), &pdf.glyphs, pdf.theme);
+    let found = pdf
+        .find
+        .tints_on(pdf.page.saturating_sub(1), &pdf.glyphs, Some(&pdf.blocks), pdf.theme);
     let found = found.into_iter().map(tint);
     let tints = boxes.into_iter().map(move |line| tint((line, pdf.theme.selection())));
     // The pages' notes, layered as on the canvas (`pdf_marks.rs`).

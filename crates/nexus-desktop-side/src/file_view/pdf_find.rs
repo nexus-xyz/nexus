@@ -132,7 +132,13 @@ impl PdfFind {
 
     /// The tints of the matches on page `page` (from 0), whose glyphs are `glyphs`, for pages in `theme`: a box per
     /// line of each, the one shown in the stronger colour. None while the bar is closed.
-    pub(super) fn tints_on(&self, page: usize, glyphs: &[PageGlyph], theme: Theme) -> Vec<([f32; 4], Hsla)> {
+    pub(super) fn tints_on(
+        &self,
+        page: usize,
+        glyphs: &[PageGlyph],
+        blocks: Option<&crate::pdf_blocks::Blocks>,
+        theme: Theme,
+    ) -> Vec<([f32; 4], Hsla)> {
         let Some(matches) = self.find.matches().filter(|_| self.open) else {
             return Vec::new();
         };
@@ -140,14 +146,14 @@ impl PdfFind {
         let (start, hits) = matches.on_page(page);
         hits.iter()
             .enumerate()
-            .filter(|(_, hit)| hit.last < glyphs.len())
+            .filter(|(_, hit)| hit.first < glyphs.len() && hit.last < glyphs.len())
             .flat_map(|(n, hit)| {
                 let colour = if matches.current() == Some(start + n) {
                     current
                 } else {
                     all
                 };
-                super::super::reader::line_boxes(glyphs, hit.first, hit.last)
+                crate::pdf_find::span_boxes(glyphs, blocks, hit.first, hit.last)
                     .into_iter()
                     .map(move |line| (line, colour))
             })
@@ -357,7 +363,7 @@ impl FileView {
         let moved = match pdf.canvas.as_mut().filter(|_| pdf.mode != ReadMode::OnePage) {
             Some(canvas) => match canvas.texts.get(&hit.page) {
                 Some(text) => {
-                    let lines = super::super::reader::line_boxes(&text.glyphs, hit.first, hit.last);
+                    let lines = crate::pdf_find::span_boxes(&text.glyphs, Some(&text.blocks), hit.first, hit.last);
                     let boxed = lines
                         .into_iter()
                         .reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]);

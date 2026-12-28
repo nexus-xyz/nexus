@@ -5,11 +5,10 @@
 
 use std::collections::HashMap;
 
-use super::super::pdf_anchor::{DocText, locate};
+use super::super::pdf_anchor::DocText;
 use super::super::pdf_engine::{Done, Engine};
 use super::super::pdf_export::{self, CopyError, Saved};
 use super::super::pdf_notes::{Kind, Note, NoteId, to_annotations};
-use super::super::reader;
 use super::*;
 
 #[cfg(test)]
@@ -44,12 +43,13 @@ fn passage_lines(bytes: &Arc<Vec<u8>>, notes: &[Note]) -> Result<HashMap<NoteId,
         }
     }
     let doc = DocText::new(indexes.iter().map(|index| index.as_deref().map(|index| index.folded())));
+    let mut draw = crate::pdf_find::draw_pages(bytes.clone());
     let mut found = Vec::new();
     for note in notes {
         let Kind::Passage(passage) = &note.kind else {
             continue;
         };
-        if let Some(located) = locate(&passage.anchor, &doc) {
+        if let Some((located, _)) = crate::pdf_find::locate_saved(&passage.anchor, &doc, &indexes, &mut draw) {
             found.push((note.id.clone(), doc.pages_of(&located)));
         }
     }
@@ -81,7 +81,7 @@ fn passage_lines(bytes: &Arc<Vec<u8>>, notes: &[Note]) -> Result<HashMap<NoteId,
             };
             if let Some((first, last)) = index.glyphs_in(range) {
                 boxes.extend(
-                    reader::line_boxes(&text.glyphs, first, last)
+                    crate::pdf_find::span_boxes(&text.glyphs, Some(&text.blocks), first, last)
                         .into_iter()
                         .map(|line| (page, line)),
                 );
