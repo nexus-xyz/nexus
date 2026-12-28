@@ -1,6 +1,7 @@
 import { expect, test, vi } from 'vitest'
+import { queryClient } from '@/services/query'
 import { encode } from './bytes'
-import { assemble, readFile, TEXT_LIMIT, filesView, saveDraft, setDraft } from './files'
+import { assemble, prefetchFile, readFile, TEXT_LIMIT, filesView, saveDraft, setDraft } from './files'
 
 const write = vi.hoisted(() => ({ answer: () => {} }))
 const read = vi.hoisted(() => vi.fn<(args: { offset: number; length?: number }) => unknown>())
@@ -174,4 +175,22 @@ test('stops scheduling ranges after a read fails', async () => {
   release()
   await new Promise((resolve) => setTimeout(resolve, 0))
   expect(offsets).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8])
+})
+
+test('reuses a prefetched PDF and drops it after five seconds without an observer', async () => {
+  vi.useFakeTimers()
+  const key = ['workbench', 's', 'files', 'file', 'hover.pdf']
+  try {
+    read.mockClear().mockReturnValue(range(Uint8Array.of(1), 0, 1))
+    const file = await prefetchFile('s', 'hover.pdf')
+    vi.advanceTimersByTime(4_999)
+    expect(await prefetchFile('s', 'hover.pdf')).toBe(file)
+    expect(read).toHaveBeenCalledOnce()
+    expect(queryClient.getQueryData(key)).toBe(file)
+    vi.advanceTimersByTime(1)
+    expect(queryClient.getQueryState(key)).toBeUndefined()
+  } finally {
+    queryClient.removeQueries({ queryKey: key })
+    vi.useRealTimers()
+  }
 })
