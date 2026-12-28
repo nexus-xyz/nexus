@@ -22,8 +22,9 @@ use super::pdf::{PageGlyph, PageLink};
 use super::pdf_find::PageIndex;
 use super::pdf_theme::Theme;
 
-/// A page drawn bigger than this many pixels draws at a smaller bucket, scaled up by the GPU (tiles come later):
-/// GPUI's textures stop at 16384 px, and one Letter page at 400% on a Retina screen would be ~124 MB.
+/// A page drawn bigger than this many pixels draws at a smaller bucket, scaled up by the GPU, and the pages in view of
+/// the continuous column are drawn over it as tiles at the true bucket (`file_view/pdf_tiles.rs`): GPUI's textures stop
+/// at 16384 px, and one Letter page at 400% on a Retina screen would be ~124 MB.
 pub const MAX_PIXELS: f32 = 8_000_000.;
 
 /// A page (from 0) at a scale bucket, in a page theme.
@@ -32,6 +33,37 @@ pub struct Key {
     pub page: usize,
     pub bucket: i32,
     pub theme: Theme,
+}
+
+/// The side of a tile, in pixels (4 MB a tile): a page past `MAX_PIXELS` at its true bucket draws as a grid of these
+/// over its capped drawing (`file_view/pdf_tiles.rs`).
+pub const TILE: u32 = 1024;
+
+/// One tile of a page at a scale bucket, in a page theme: the `TILE` px square at column `col` and row `row` (from 0)
+/// of the page drawn whole at `bucket`.
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub struct TileKey {
+    pub page: usize,
+    pub bucket: i32,
+    pub theme: Theme,
+    pub col: u16,
+    pub row: u16,
+}
+
+/// A page of `size` points drawn whole at `bucket`, in pixels: what its grid of tiles covers.
+pub fn page_pixels(size: (f32, f32), bucket: i32) -> (u32, u32) {
+    let scale = f64::from(bucket_scale(bucket));
+    (
+        (f64::from(size.0) * scale).ceil() as u32,
+        (f64::from(size.1) * scale).ceil() as u32,
+    )
+}
+
+/// The size in pixels of the tile at `col`, `row` of a page that is `page` pixels: `TILE` square, less at the page's
+/// right and bottom edges. None past them.
+pub fn tile_pixels(page: (u32, u32), col: u32, row: u32) -> Option<(u32, u32)> {
+    let (x, y) = (col.checked_mul(TILE)?, row.checked_mul(TILE)?);
+    (x < page.0 && y < page.1).then(|| ((page.0 - x).min(TILE), (page.1 - y).min(TILE)))
 }
 
 /// The bucket at or just above `pixels_per_point`, so a page never draws softer than asked.
@@ -65,6 +97,9 @@ pub struct PageText {
 /// What the engine answers.
 pub enum Done {
     Page(Key, Arc<RenderImage>),
+    /// A tile drawn; None when it was no longer wanted when its turn came (or could not draw): ask again if it is
+    /// wanted later.
+    Tile(TileKey, Option<Arc<RenderImage>>),
     /// Asked for, but no longer wanted when its turn came: ask again if it is wanted later.
     Skipped(Key),
     Text(usize, Arc<PageText>),
@@ -72,8 +107,16 @@ pub enum Done {
     Indexed(usize, Arc<PageIndex>),
 }
 
+/// What the view wants now: the pages and the tiles. Asks it no longer wants are skipped.
+#[derive(Default)]
+struct Wanted {
+    pages: Mutex<HashSet<Key>>,
+    tiles: Mutex<HashSet<TileKey>>,
+}
+
 enum Job {
     Render(Key),
+    Tile(TileKey),
     Text(usize),
     /// Index every page, from this one round to the one before it, whenever no other job waits.
     Index(usize),
@@ -90,8 +133,9 @@ pub struct Opened {
 
 pub struct Engine {
     jobs: mpsc::Sender<Job>,
-    wanted: Arc<Mutex<HashSet<Key>>>,
+    wanted: Arc<Wanted>,
     asked: HashSet<Key>,
+    asked_tiles: HashSet<TileKey>,
     texts: HashSet<usize>,
     /// Whether the pages are being indexed for find, or have been.
     indexing: bool,
@@ -131,7 +175,7 @@ impl Engine {
         .unwrap_or_else(|_| Err("It could not be read.".into()))?;
         let (jobs, inbox) = mpsc::channel::<Job>();
         let (answer, answered) = answers::unbounded();
-        let wanted = Arc::new(Mutex::new(HashSet::new()));
+        let wanted = Arc::new(Wanted::default());
         let still_wanted = wanted.clone();
         std::thread::Builder::new()
             .name("pdf-render".into())
@@ -142,6 +186,7 @@ impl Engine {
                 jobs,
                 wanted,
                 asked: HashSet::new(),
+                asked_tiles: HashSet::new(),
                 texts: HashSet::new(),
                 indexing: false,
                 inline: None,
@@ -154,7 +199,7 @@ impl Engine {
     /// The pages the view wants now, most wanted first: those not asked for yet are asked for, and earlier asks not
     /// in `keys` are skipped when their turn comes.
     pub fn want(&mut self, keys: &[Key]) {
-        if let Ok(mut wanted) = self.wanted.lock() {
+        if let Ok(mut wanted) = self.wanted.pages.lock() {
             wanted.clear();
             wanted.extend(keys.iter().copied());
         }
@@ -163,6 +208,24 @@ impl Engine {
                 self.send(Job::Render(*key));
             }
         }
+    }
+
+    /// The tiles the view wants now, most wanted first: as `want`, for tiles.
+    pub fn want_tiles(&mut self, keys: &[TileKey]) {
+        if let Ok(mut wanted) = self.wanted.tiles.lock() {
+            wanted.clear();
+            wanted.extend(keys.iter().copied());
+        }
+        for key in keys {
+            if self.asked_tiles.insert(*key) {
+                self.send(Job::Tile(*key));
+            }
+        }
+    }
+
+    /// `key` answered, skipped or forgotten: it may be asked for again.
+    pub fn settle_tile(&mut self, key: TileKey) {
+        self.asked_tiles.remove(&key);
     }
 
     fn send(&self, job: Job) {
@@ -233,12 +296,7 @@ fn round(from: usize, pages: usize) -> impl Iterator<Item = usize> {
     (from..pages).chain(0..from)
 }
 
-fn work(
-    bytes: Arc<Vec<u8>>,
-    inbox: mpsc::Receiver<Job>,
-    wanted: Arc<Mutex<HashSet<Key>>>,
-    answer: answers::UnboundedSender<Done>,
-) {
+fn work(bytes: Arc<Vec<u8>>, inbox: mpsc::Receiver<Job>, wanted: Arc<Wanted>, answer: answers::UnboundedSender<Done>) {
     let Ok(pdf) = Pdf::new(bytes) else {
         return;
     };
@@ -273,7 +331,7 @@ fn work(
             indexing = round(from, pages.len()).collect();
             continue;
         }
-        if matches!(job, Job::Render(_)) && age.renew() {
+        if matches!(job, Job::Render(_) | Job::Tile(_)) && age.renew() {
             cache = RenderCache::new();
         }
         if answer.unbounded_send(run(pages, &cache, job, &wanted)).is_err() {
@@ -283,10 +341,19 @@ fn work(
 }
 
 /// Do one job: draw a page still wanted, read a page's text, or index a page.
-fn run<'a>(pages: &'a Pages<'a>, cache: &RenderCache<'a>, job: Job, wanted: &Mutex<HashSet<Key>>) -> Done {
+fn run<'a>(pages: &'a Pages<'a>, cache: &RenderCache<'a>, job: Job, wanted: &Wanted) -> Done {
     match job {
+        Job::Tile(key) => {
+            let still = wanted.tiles.lock().map(|wanted| wanted.contains(&key)).unwrap_or(false);
+            let image = pages.get(key.page).filter(|_| still).and_then(|sheet| {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| draw_tile(sheet, cache, key)))
+                    .ok()
+                    .flatten()
+            });
+            Done::Tile(key, image)
+        }
         Job::Render(key) => {
-            let still = wanted.lock().map(|wanted| wanted.contains(&key)).unwrap_or(false);
+            let still = wanted.pages.lock().map(|wanted| wanted.contains(&key)).unwrap_or(false);
             match pages.get(key.page) {
                 Some(sheet) if still => {
                     let scale = bucket_scale(key.bucket);
@@ -347,6 +414,48 @@ fn run<'a>(pages: &'a Pages<'a>, cache: &RenderCache<'a>, job: Job, wanted: &Mut
     }
 }
 
+/// Draw one tile: the page at its bucket's scale, shifted so the tile's corner is the buffer's, into a buffer of the
+/// tile's size alone, then recoloured for its theme as a page is.
+fn draw_tile<'a>(
+    sheet: &'a hayro::hayro_syntax::page::Page<'a>,
+    cache: &RenderCache<'a>,
+    key: TileKey,
+) -> Option<Arc<RenderImage>> {
+    use hayro::vello_cpu::{Pixmap, RasterizerSettings, RenderContext, Resources, TargetInit};
+    let (wide, high) = tile_pixels(
+        page_pixels(sheet.render_dimensions(), key.bucket),
+        u32::from(key.col),
+        u32::from(key.row),
+    )?;
+    let scale = f64::from(bucket_scale(key.bucket));
+    let corner = (
+        -f64::from(u32::from(key.col) * TILE),
+        -f64::from(u32::from(key.row) * TILE),
+    );
+    let start: Affine = sheet.initial_transform(true).to_kurbo();
+    let transform = Affine::translate(corner) * Affine::scale(scale) * start;
+    let mut ctx = RenderContext::new(wide as u16, high as u16);
+    hayro::render_into(
+        sheet,
+        cache,
+        &InterpreterSettings::default(),
+        &RenderSettings::default(),
+        &mut ctx,
+        transform,
+    );
+    ctx.flush();
+    let mut pixmap = Pixmap::new(wide as u16, high as u16);
+    ctx.render_with(
+        &mut pixmap,
+        &mut Resources::default(),
+        RasterizerSettings {
+            target_init: TargetInit::Clear(WHITE),
+            ..Default::default()
+        },
+    );
+    bgra(pixmap, key.theme)
+}
+
 /// hayro's pixmap as a GPUI image in `theme`. Opaque on white, so premultiplied is plain: recolour, red and blue
 /// swapped for BGRA. One page at a time draws its pages this way too (`pdf.rs`).
 pub(crate) fn bgra(pixmap: hayro::vello_cpu::Pixmap, theme: Theme) -> Option<Arc<RenderImage>> {
@@ -404,6 +513,7 @@ mod tests {
                 Done::Text(page, read) => text = Some((page, read)),
                 Done::Skipped(at) => panic!("skipped {at:?}"),
                 Done::Indexed(..) => panic!("indexed without being asked"),
+                Done::Tile(..) => panic!("a tile without being asked"),
             }
         }
         let (at, image) = drawn.unwrap();
@@ -429,7 +539,7 @@ mod tests {
                     drawn.insert(at, image);
                 }
                 Done::Skipped(at) => panic!("skipped {at:?}"),
-                Done::Text(..) | Done::Indexed(..) => {}
+                Done::Text(..) | Done::Indexed(..) | Done::Tile(..) => {}
             }
         }
         // The page's margin, top left, in BGRA: white as drawn, the dark paper on Dark.
@@ -520,6 +630,156 @@ mod tests {
     }
 
     #[test]
+    fn a_tile_is_the_part_of_the_page_at_its_place_in_the_grid_down_to_the_pixel() {
+        let (mut engine, _, mut answered) = Engine::open(Arc::new(super::super::pdf::tests::pdf(1))).expect("opens");
+        // Bucket 8 is 4 px a point: 2448 by 3168, a grid of 3 by 4 tiles, the last of them 400 by 96.
+        let page = Key {
+            page: 0,
+            bucket: 8,
+            theme: Theme::Dark,
+        };
+        assert_eq!(page_pixels((612., 792.), 8), (2448, 3168));
+        assert_eq!(tile_pixels((2448, 3168), 1, 1), Some((1024, 1024)));
+        assert_eq!(tile_pixels((2448, 3168), 2, 3), Some((400, 96)));
+        assert_eq!(tile_pixels((2448, 3168), 3, 0), None);
+        assert_eq!(tile_pixels((2448, 3168), 0, 4), None);
+        let tile = |col, row| TileKey {
+            page: 0,
+            bucket: 8,
+            theme: Theme::Dark,
+            col,
+            row,
+        };
+        let tiles = [tile(0, 0), tile(1, 1), tile(2, 3)];
+        engine.want(&[page]);
+        engine.want_tiles(&tiles);
+        let (mut whole, mut drawn) = (None, std::collections::HashMap::new());
+        while whole.is_none() || drawn.len() < tiles.len() {
+            match futures::executor::block_on(futures::StreamExt::next(&mut answered)).expect("an answer") {
+                Done::Page(_, image) => whole = Some(image),
+                Done::Tile(key, image) => {
+                    drawn.insert(key, image.expect("the tile draws"));
+                }
+                Done::Skipped(at) => panic!("skipped {at:?}"),
+                Done::Text(..) | Done::Indexed(..) => {}
+            }
+        }
+        let whole = whole.unwrap();
+        let whole_bytes = whole.as_bytes(0).expect("one frame");
+        let whole_wide = whole.size(0).width.0 as usize;
+        for key in tiles {
+            let image = &drawn[&key];
+            let size = image.size(0);
+            let (wide, high) = (size.width.0 as usize, size.height.0 as usize);
+            let expected = tile_pixels((2448, 3168), u32::from(key.col), u32::from(key.row)).unwrap();
+            assert_eq!((wide as u32, high as u32), expected);
+            let bytes = image.as_bytes(0).expect("one frame");
+            let (x0, y0) = (key.col as usize * TILE as usize, key.row as usize * TILE as usize);
+            let mut differ = 0;
+            for y in 0..high {
+                let from = ((y0 + y) * whole_wide + x0) * 4;
+                differ += bytes[y * wide * 4..(y + 1) * wide * 4]
+                    .iter()
+                    .zip(&whole_bytes[from..from + wide * 4])
+                    .filter(|(a, b)| a.abs_diff(**b) > 2)
+                    .count();
+            }
+            assert_eq!(differ, 0, "tile {key:?} differs from the page drawn whole");
+        }
+    }
+
+    /// How long a tile takes on a real PDF at 400% and 800% on a 2x screen (8 and 16 px a point), against the page
+    /// drawn whole at the capped bucket: a tile in the middle of the page and one at its top left, recoloured.
+    /// `PDF_BENCH=book.pdf cargo test --release -p nexus-desktop-side -- pdf_engine::tests::tile_bench --ignored --nocapture`.
+    /// Without `PDF_BENCH` it does nothing.
+    #[test]
+    #[ignore]
+    fn tile_bench() {
+        use std::time::Instant;
+        let Ok(path) = std::env::var("PDF_BENCH") else {
+            return;
+        };
+        let bytes = std::fs::read(&path).expect("the PDF reads");
+        let pdf = Pdf::new(Arc::new(bytes)).expect("opens");
+        let pages = pdf.pages();
+        let ms = |since: Instant| since.elapsed().as_secs_f64() * 1000.;
+        let sample: Vec<usize> = (0..pages.len()).step_by((pages.len() / 40).max(1)).collect();
+        let stats = |mut times: Vec<f64>| {
+            times.sort_by(f64::total_cmp);
+            let mean = times.iter().sum::<f64>() / times.len() as f64;
+            let p95 = times[(times.len() * 95 / 100).min(times.len() - 1)];
+            format!("mean {mean:.1} ms, p95 {p95:.1}, max {:.1}", times[times.len() - 1])
+        };
+        println!("{path}: {} pages, {} sampled", pages.len(), sample.len());
+        for (zoom, asked) in [("400%", 8.), ("800%", 16.)] {
+            let at = bucket(asked);
+            let size = pages[0].render_dimensions();
+            let grid = page_pixels(size, at);
+            println!(
+                "{zoom} on a 2x screen: bucket {at}, a page of {:.0} MP, {} by {} tiles",
+                f64::from(grid.0) * f64::from(grid.1) / 1e6,
+                grid.0.div_ceil(TILE),
+                grid.1.div_ceil(TILE)
+            );
+            for (place, col, row) in [("middle", grid.0 / TILE / 2, grid.1 / TILE / 2), ("top left", 0, 0)] {
+                for theme in [Theme::Light, Theme::Dark] {
+                    // A fresh cache for each page, as the first draw of it is.
+                    let (mut cold, mut warm) = (Vec::new(), Vec::new());
+                    for &page in &sample {
+                        let cache = RenderCache::new();
+                        let key = TileKey {
+                            page,
+                            bucket: at,
+                            theme,
+                            col: col as u16,
+                            row: row as u16,
+                        };
+                        let started = Instant::now();
+                        let first = draw_tile(&pages[page], &cache, key);
+                        cold.push(ms(started));
+                        assert!(first.is_some());
+                        let started = Instant::now();
+                        draw_tile(&pages[page], &cache, key);
+                        warm.push(ms(started));
+                    }
+                    println!(
+                        "  {place} tile, {theme:?}: first draw {}; again {}",
+                        stats(cold),
+                        stats(warm)
+                    );
+                }
+            }
+        }
+        // The page drawn whole at the capped bucket, for scale.
+        let capped = capped_bucket(pages[0].render_dimensions(), 16.);
+        let times: Vec<f64> = sample
+            .iter()
+            .map(|&page| {
+                let cache = RenderCache::new();
+                let scale = bucket_scale(capped);
+                let started = Instant::now();
+                let pixmap = hayro::render(
+                    &pages[page],
+                    &cache,
+                    &InterpreterSettings::default(),
+                    &RenderSettings::default(),
+                    &PixmapSettings {
+                        x_scale: scale,
+                        y_scale: scale,
+                        bg_color: WHITE,
+                    },
+                );
+                bgra(pixmap, Theme::Light);
+                ms(started)
+            })
+            .collect();
+        println!(
+            "the page whole at the capped bucket {capped}: first draw {}",
+            stats(times)
+        );
+    }
+
+    #[test]
     fn an_ask_no_longer_wanted_is_skipped() {
         let (mut engine, _, mut answered) = Engine::open(Arc::new(super::super::pdf::tests::pdf(3))).expect("opens");
         let key = |page| Key {
@@ -536,7 +796,7 @@ mod tests {
             match futures::executor::block_on(futures::StreamExt::next(&mut answered)).expect("an answer") {
                 Done::Page(at, _) => seen.push((at, true)),
                 Done::Skipped(at) => seen.push((at, false)),
-                Done::Text(..) | Done::Indexed(..) => {}
+                Done::Text(..) | Done::Indexed(..) | Done::Tile(..) => {}
             }
         }
         assert!(seen.contains(&(second, false)), "{seen:?}");
@@ -567,6 +827,7 @@ mod tests {
                 Done::Page(at, _) => drawn_after = Some((at, order.len())),
                 Done::Skipped(at) => panic!("skipped {at:?}"),
                 Done::Text(page, _) => panic!("the text of page {page} without being asked"),
+                Done::Tile(..) => panic!("a tile without being asked"),
             }
         }
         let expected: Vec<usize> = (150..200).chain(0..150).collect();

@@ -247,7 +247,7 @@ impl Read {
             match futures::executor::block_on(futures::StreamExt::next(&mut answered)).expect("an answer") {
                 Done::Indexed(page, index) => indexes[page] = Some(index),
                 Done::Text(page, text) => texts[page] = Some(text),
-                Done::Page(..) | Done::Skipped(..) => {}
+                Done::Page(..) | Done::Tile(..) | Done::Skipped(..) => {}
             }
         }
         Self {
