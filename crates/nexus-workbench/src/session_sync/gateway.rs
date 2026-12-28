@@ -16,7 +16,7 @@ use super::keystore::{self, Audience, KeyStore, Recipient, StoredKey};
 use super::org_key;
 use super::trust::{self, Holder, Keys, Listed, Trusted};
 use super::{
-    Backend, Batch, ContentKey, ContentPolicy, DeviceTrust, Event, Identity, KEY_ROTATED, Policy, STORE_FULL,
+    Backend, Batch, ContentKey, ContentPolicy, DeviceTrust, Event, Identity, KEY_ROTATED, Policy, Presence, STORE_FULL,
     THREAD_GONE, Wakes,
 };
 use crate::Result;
@@ -177,6 +177,10 @@ fn hindrance(error: &str, listed_here: bool) -> super::control::Hindrance {
 
 fn not_found(error: &ClientError) -> bool {
     matches!(error, ClientError::Core(core) if core.status == 404)
+}
+
+fn never_there(error: &ClientError) -> bool {
+    matches!(error, ClientError::Core(core) if core.status == 404 && core.code.as_deref() == Some("thread_not_found"))
 }
 
 /// Gateway keeps the thread's deletion (410 `thread_deleted`): the person deleted it on another device.
@@ -1138,13 +1142,14 @@ impl Backend for GatewayBackend {
         })
     }
 
-    fn deleted(&self, thread: &str) -> BoxFuture<'_, Result<bool>> {
+    fn thread_presence(&self, thread: &str) -> BoxFuture<'_, Result<Presence>> {
         let path = thread_path(thread).map(|thread| format!("/v1/threads/{thread}"));
         Box::pin(async move {
             match self.client.get(&path?).await {
-                Ok(_) => Ok(false),
-                Err(error) if deleted_there(&error) => Ok(true),
-                Err(error) if not_found(&error) => Ok(false),
+                Ok(_) => Ok(Presence::Unsaid),
+                Err(error) if deleted_there(&error) => Ok(Presence::Deleted),
+                Err(error) if never_there(&error) => Ok(Presence::Missing),
+                Err(error) if not_found(&error) => Ok(Presence::Unsaid),
                 Err(error) => Err(refusal(&error)),
             }
         })

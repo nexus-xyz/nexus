@@ -41,12 +41,17 @@ mod git;
 mod language;
 mod merge;
 mod pdf_canvas;
+mod pdf_cards;
 mod pdf_contents;
 mod pdf_find;
+mod pdf_flags;
+mod pdf_marks;
 mod pdf_memory;
 mod pdf_toolbar;
 use editor::{Draft, LocalDocument, Resolve};
+pub use pdf_cards::{DeletePdfNote, EditPdfNote, NOTE_EDITOR_CONTEXT, NOTE_KEYS_CONTEXT, NOTE_TOOL_KEYS, PdfNoteTool};
 pub use pdf_contents::CONTENTS_KEYS;
+pub use pdf_flags::{NextNote, PreviousNote};
 pub use pdf_toolbar::FOCUS_READING_KEYS;
 
 // Save the edited file (⌘S / Ctrl+S, `main.rs`): bound only while the open file can be saved, so Stash keeps the keys.
@@ -245,6 +250,10 @@ struct PdfPages {
     find: pdf_find::PdfFind,
     /// Whether the toolbar's View menu is open (`pdf_toolbar.rs`).
     view_menu: bool,
+    /// The notes, and the markup tool in hand (`pdf_marks.rs`).
+    notes: pdf_marks::PdfNotes,
+    /// The flag preview and the note `]` last stepped to (`pdf_flags.rs`).
+    flags: pdf_flags::PdfFlags,
 }
 
 impl PdfPages {
@@ -274,6 +283,8 @@ impl PdfPages {
             contents: Default::default(),
             find: Default::default(),
             view_menu: false,
+            notes: Default::default(),
+            flags: Default::default(),
             mode: ReadMode::Continuous,
             zoom: Default::default(),
             theme: Theme::Light,
@@ -871,6 +882,7 @@ impl FileView {
     }
 
     fn release_document(&mut self, cx: &mut Context<Self>) {
+        self.save_pdf_notes_now(cx);
         self.free_pdf_drawings(cx);
         // A rendered child or an old test/tool handle may still retain the WebView entity.
         // Explicitly dispose a CEF document owner before dropping its presentation state.
@@ -1207,6 +1219,7 @@ impl FileView {
                         State::Ready { preview, body }
                     }
                 };
+                this.load_pdf_notes(cx);
                 this.place_at_line(cx);
                 if std::mem::take(&mut this.focus_on_load) {
                     this.focus_source(window, cx);
@@ -2218,8 +2231,8 @@ impl FileView {
         }
     }
 
-    /// Whether Escape is the PDF's now: from the page, a link preview or a menu to close; from the page or the find
-    /// field, the find bar; from the go-to-page field, the field; from the contents' filter, text to clear or a
+    /// Whether Escape is the PDF's now: from the page, a link preview or a menu to close, or a note's drag, typing,
+    /// menu, tool or selection to end (`pdf_cards.rs`); from the page or the find field, the find bar; from the go-to-page field, the field; from the contents' filter, text to clear or a
     /// sidebar over the pages to close. The window's own Escape (leaving focus reading, putting a maximized Workbench
     /// back) waits for these.
     pub(super) fn pdf_takes_escape(&self, window: &Window, cx: &App) -> bool {
@@ -2238,7 +2251,8 @@ impl FileView {
             .is_some_and(|focus| focus.contains_focused(window, cx));
         let find = has_keys(pdf.find.field.as_ref().map(|(input, _)| input));
         let contents = &pdf.contents;
-        (page && (self.preview_shown() || pdf.view_menu || pdf.menu.is_some()))
+        (page && (self.preview_shown() || self.flag_preview_shown() || pdf.view_menu || pdf.menu.is_some()))
+            || (page && pdf.notes.takes_escape())
             || (pdf.find.open && (page || find))
             || has_keys(pdf.goto.as_ref().map(|(input, _)| input))
             || (has_keys(contents.filter.as_ref().map(|(input, _)| input))
@@ -2484,20 +2498,21 @@ fn selectable_page(
         .selection
         .map(|(a, b)| super::reader::line_boxes(&pdf.glyphs, a, b))
         .unwrap_or_default();
+    let tint = |([left, top, right, bottom], colour): ([f32; 4], Hsla)| {
+        div()
+            .absolute()
+            .left(px(left))
+            .top(px(top))
+            .w(px(right - left))
+            .h(px(bottom - top))
+            .bg(colour)
+    };
     // The find's matches on the page, under the selection.
     let found = pdf.find.tints_on(pdf.page.saturating_sub(1), &pdf.glyphs, pdf.theme);
-    let tints = found
-        .into_iter()
-        .chain(boxes.into_iter().map(|line| (line, pdf.theme.selection())))
-        .map(|([left, top, right, bottom], colour)| {
-            div()
-                .absolute()
-                .left(px(left))
-                .top(px(top))
-                .w(px(right - left))
-                .h(px(bottom - top))
-                .bg(colour)
-        });
+    let found = found.into_iter().map(tint);
+    let tints = boxes.into_iter().map(move |line| tint((line, pdf.theme.selection())));
+    // The pages' notes, layered as on the canvas (`pdf_marks.rs`).
+    let notes = pdf_marks::paint_sheets(pdf, cx);
     // Only the pointer's shape: the page's own listeners select and follow.
     let links = pdf.links.iter().enumerate().map(|(n, link)| {
         let [left, top, right, bottom] = link.rect;
@@ -2515,10 +2530,11 @@ fn selectable_page(
         .id("file-pdf-text")
         .debug_selector(|| "file-pdf-text".into())
         .key_context("PdfPage");
+    let page = pdf_flags::with_note_keys(page, cx);
     let palette = cx.global::<crate::pages::Theme>().0;
     let menu = pdf_menu(pdf, palette, cx);
-    pdf_find::with_find_keys(with_travel_keys(page, cx), cx)
-        .when_some(pdf.focus.as_ref(), |page, focus| page.track_focus(focus))
+    let page = pdf_cards::with_note_keys(pdf_find::with_find_keys(with_travel_keys(page, cx), cx), cx);
+    page.when_some(pdf.focus.as_ref(), |page, focus| page.track_focus(focus))
         .on_action(cx.listener(FileView::copy_selection))
         .on_action(cx.listener(FileView::copy_with_citation))
         .on_mouse_down(
@@ -2528,12 +2544,13 @@ fn selectable_page(
         .children(menu)
         .on_action(cx.listener(|this, _: &PdfPreviousPage, _, cx| this.turn(-1, cx)))
         .on_action(cx.listener(|this, _: &PdfNextPage, _, cx| this.turn(1, cx)))
-        // Escape closes a menu, else the find bar; with neither open it goes on.
+        // Escape ends a note's drag or typing, closes a menu, drops a note's tool or selection, else the find bar; with
+        // none of them it goes on.
         .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
             if event.keystroke.key != "escape" {
                 return;
             }
-            if this.close_pdf_menus(cx) {
+            if this.escape_note_edit(window, cx) || this.close_pdf_menus(cx) || this.escape_note_tools(window, cx) {
                 cx.stop_propagation();
             } else if this.pdf_mut().is_some_and(|pdf| pdf.find.open) {
                 this.close_find(window, cx);
@@ -2547,8 +2564,12 @@ fn selectable_page(
         .cursor(CursorStyle::IBeam)
         .child(picture)
         .children(page_edge(pdf.theme).map(|edge| div().absolute().inset_0().border_1().border_color(edge)))
+        .children(notes.under)
+        .children(found)
+        .children(notes.ink)
         .children(tints)
         .children(links)
+        .children(notes.over)
         .child(
             canvas(move |painted, _, _| bounds.set(Some(painted)), |_, _, _, _| {})
                 .absolute()
@@ -3253,6 +3274,7 @@ mod tests {
             image: blank_page(),
             size: (300., 400.),
             left: 0.,
+            scale: 0.5,
         };
         let mut pdf = PdfPages {
             page: 4,
@@ -3279,6 +3301,7 @@ mod tests {
             image: blank_page(),
             size: (300., 400.),
             left,
+            scale: 0.5,
         };
         let (from, to) = ([sheet(14, 0.), sheet(15, 300.)], [sheet(16, 0.), sheet(17, 300.)]);
         // Forward: the old left page and the old right page narrowing into the spine; then the new left page opening.

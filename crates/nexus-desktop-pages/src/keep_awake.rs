@@ -3,13 +3,13 @@
 //! activities count, and Remote control's own rule. Below them, what holds the computer now, with Let it sleep. The worker applies each saved change
 //! at once (`nexus_desktop_keep_awake::configure`, through `DeviceCtx::settings_saved`).
 //!
-//! Signed in, a second tab holds the person's cloud machines' rules (`keep_awake_cloud.rs`).
+//! This computer only. The cloud machines' rules are a tab of Settings › Cloud machines (`keep_awake_cloud.rs`).
 
 use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
-use gpui_kit::component::{Disableable, Side, h_flex, v_flex};
+use gpui_kit::component::{Disableable, Side, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_core::keep_awake::{KeepAwake, LIMIT_CHOICES, limit_label};
@@ -17,8 +17,7 @@ use nexus_desktop_core::settings::Settings;
 use nexus_workbench::awake::Activity;
 
 use super::desktop_app::{read_only_note, save_settings};
-use super::keep_awake_cloud::CloudKeepAwake;
-use super::{Ctx, DeviceCtx, palette, ui};
+use super::{DeviceCtx, palette, ui};
 use crate::desktop_settings::Changed;
 use crate::palette::Palette;
 #[cfg(test)]
@@ -126,44 +125,9 @@ pub(super) fn summary(settings: &Settings) -> String {
     }
 }
 
-/// The page's tabs: this computer's rules, and the cloud machines' (signed in only).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Tab {
-    Computer,
-    Cloud,
-}
-
-/// A request for the Cloud machines tab, set before Keep awake opens (`show_cloud_tab`).
-#[derive(Default)]
-struct OpenCloud(bool);
-
-impl Global for OpenCloud {}
-
-/// Show Keep awake's Cloud machines tab: an open page switches to it, and the next page opens on it. A cloud session's
-/// slept notice sets it before it opens Settings.
-pub fn show_cloud_tab(cx: &mut App) {
-    cx.set_global(OpenCloud(true));
-}
-
-/// Whether a request for the Cloud machines tab waits; it is answered once.
-fn take_cloud_tab(cx: &mut App) -> bool {
-    let asked = cx.try_global::<OpenCloud>().is_some_and(|open| open.0);
-    if asked {
-        cx.set_global(OpenCloud(false));
-    }
-    asked
-}
-
-pub(super) fn build(device: DeviceCtx, account: Option<Ctx>, window: &mut Window, cx: &mut App) -> Option<AnyView> {
+pub(super) fn build(device: DeviceCtx, window: &mut Window, cx: &mut App) -> Option<AnyView> {
     let view = cx.new(|cx| {
-        let cloud = account.map(|ctx| cx.new(|cx| CloudKeepAwake::new(ctx, cx)));
-        let tab = match take_cloud_tab(cx) && cloud.is_some() {
-            true => Tab::Cloud,
-            false => Tab::Computer,
-        };
         let mut page = KeepAwakePage {
-            tab,
-            cloud,
             device: None,
             settings: Settings::default(),
             status: nexus_desktop_keep_awake::status(),
@@ -179,13 +143,6 @@ pub(super) fn build(device: DeviceCtx, account: Option<Ctx>, window: &mut Window
                 }
             }),
         );
-        page._subscriptions
-            .push(cx.observe_global::<OpenCloud>(|this: &mut KeepAwakePage, cx| {
-                if this.cloud.is_some() && take_cloud_tab(cx) {
-                    this.tab = Tab::Cloud;
-                    cx.notify();
-                }
-            }));
         let read_revision = Changed::revision(cx);
         cx.spawn_in(window, async move |this, cx| {
             let settings = cx
@@ -227,9 +184,6 @@ pub(super) fn build(device: DeviceCtx, account: Option<Ctx>, window: &mut Window
 }
 
 struct KeepAwakePage {
-    tab: Tab,
-    /// The Cloud machines tab, while signed in.
-    cloud: Option<Entity<CloudKeepAwake>>,
     device: Option<DeviceCtx>,
     settings: Settings,
     status: Status,
@@ -407,24 +361,7 @@ impl KeepAwakePage {
 impl Render for KeepAwakePage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = palette(cx);
-        let Some(cloud) = self.cloud.clone() else {
-            return self.computer(palette, cx);
-        };
-        let tabs = h_flex().mb(px(16.)).child(ui::tabs(palette).flex_none().children(
-            [(Tab::Computer, "This computer"), (Tab::Cloud, "Cloud machines")].map(|(tab, label)| {
-                ui::tab(("keep-awake-tab", tab as usize), label, self.tab == tab, palette).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        this.tab = tab;
-                        cx.notify();
-                    },
-                ))
-            }),
-        ));
-        let body = match self.tab {
-            Tab::Computer => self.computer(palette, cx),
-            Tab::Cloud => v_flex().child(cloud),
-        };
-        v_flex().child(tabs).child(body)
+        self.computer(palette, cx)
     }
 }
 
