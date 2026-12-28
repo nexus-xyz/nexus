@@ -222,6 +222,9 @@ struct Passage {
 
 /// A PDF's pages, one drawn at a time (`PdfPreview`).
 struct PdfPages {
+    /// One page's worker, which keeps the document parsed across turns. Tests draw without it (`draw_pdf`).
+    #[cfg_attr(test, allow(dead_code))]
+    onepage: Option<crate::pdf_onepage::OnePageDoc>,
     bytes: Arc<Vec<u8>>,
     /// The file's path, whose name a citation falls back to.
     path: String,
@@ -293,6 +296,7 @@ struct PdfPages {
 impl PdfPages {
     fn new(bytes: Arc<Vec<u8>>) -> Self {
         Self {
+            onepage: None,
             bytes,
             path: String::new(),
             page: 1,
@@ -1923,6 +1927,9 @@ impl FileView {
             }
             return;
         }
+        // The worker thread would wake the test scheduler from another thread, which it refuses: tests draw each
+        // turn on the executor, and `pdf_onepage`'s own test covers the worker.
+        #[cfg(test)]
         let bytes = pdf.bytes.clone();
         #[cfg(test)]
         let draw = match self.pending_pdf.take() {
@@ -1934,9 +1941,13 @@ impl FileView {
                 .spawn(async move { super::pdf::draw_pages(bytes, page, count, width, ratio, theme) }),
         };
         #[cfg(not(test))]
-        let draw = cx
-            .background_executor()
-            .spawn(async move { super::pdf::draw_pages(bytes, page, count, width, ratio, theme) });
+        let draw = {
+            let doc = pdf
+                .onepage
+                .get_or_insert_with(|| crate::pdf_onepage::OnePageDoc::new(pdf.bytes.clone()));
+            cx.background_executor()
+                .spawn(doc.draw(page, count, width, ratio, theme))
+        };
         pdf._draw = Some(cx.spawn(async move |this, cx| {
             let drawn = draw.await;
             let _ = this.update(cx, |this, cx| {
