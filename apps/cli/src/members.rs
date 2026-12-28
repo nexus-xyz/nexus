@@ -134,7 +134,7 @@ pub fn members_command(args: &[String], cmd: &Cmd) -> Result<i32> {
             cmd.out(style.dim(if s(&response, "invitations") == Some("available") {
                 "Invite them: nexus members invite --pending --dry-run, then --yes. Nothing is sent until you do."
             } else {
-                "This Gateway cannot send invitations (CLERK_SECRET_KEY is not set); invite them from Nexus UI → Members."
+                "This Gateway cannot send invitations; invite them from Nexus UI → Members."
             }));
             Ok(0)
         }
@@ -438,8 +438,12 @@ pub fn send_invitations(
 ) -> Result<Value> {
     let check = invitation_call(cmd, with(&request, &[("dryRun", json!(true))]))?;
     let to_send = n(&check, "toSend");
-    if dry_run || to_send == 0.0 {
+    if dry_run {
         return Ok(check);
+    }
+    // Nothing left to send: the check is the answer, but the person did not ask for a dry run.
+    if to_send == 0.0 {
+        return Ok(with(&check, &[("dryRun", json!(false))]));
     }
     if to_send > 1.0 && !yes {
         return usage(
@@ -543,6 +547,29 @@ fn status_text(status: &str) -> String {
     .to_string()
 }
 
+/// Why a run sent nothing, from its `counts`: "1 already invited, 2 already a member".
+fn skipped_summary(counts: &Value) -> String {
+    let parts: Vec<String> = ["already_invited", "already_member", "removed", "not_signed_in"]
+        .iter()
+        .filter_map(|status| {
+            let value = n(counts, status);
+            (value != 0.0).then(|| {
+                let text = match *status {
+                    "already_member" if value != 1.0 => "already members".to_string(),
+                    "removed" => "removed".to_string(),
+                    other => status_text(other),
+                };
+                format!("{} {text}", crate::style::js_number(value))
+            })
+        })
+        .collect();
+    if parts.is_empty() {
+        "nobody to invite".to_string()
+    } else {
+        parts.join(", ")
+    }
+}
+
 pub fn invitation_lines(style: &Style, result: &Value) -> Vec<String> {
     let counts = result.get("counts").cloned().unwrap_or(Value::Null);
     let count = |value: f64, word: &str| {
@@ -555,6 +582,7 @@ pub fn invitation_lines(style: &Style, result: &Value) -> Vec<String> {
     let role = js_string(result.get("role"));
     let to_send = n(result, "toSend");
     let failed = n(&counts, "failed");
+    let sent = n(&counts, "sent");
     let head = if t(result, "dryRun") {
         format!(
             "{} Dry run: nothing was sent. {}",
@@ -569,15 +597,13 @@ pub fn invitation_lines(style: &Style, result: &Value) -> Vec<String> {
         format!(
             "{} Sent {}; {} failed.",
             style.fail,
-            count(n(&counts, "sent"), "invitation"),
+            count(sent, "invitation"),
             js_string(counts.get("failed"))
         )
+    } else if sent == 0.0 {
+        format!("{} Nothing sent: {}.", style.ok, skipped_summary(&counts))
     } else {
-        format!(
-            "{} Sent {} as {role}.",
-            style.ok,
-            count(n(&counts, "sent"), "invitation")
-        )
+        format!("{} Sent {} as {role}.", style.ok, count(sent, "invitation"))
     };
     let mut lines = vec![head];
     let added = invite_seats::seats_added(result);
@@ -611,12 +637,6 @@ pub fn invitation_lines(style: &Style, result: &Value) -> Vec<String> {
             &[col("Email"), col("Result"), col("")],
             rows_of(rows),
             None,
-        ));
-    }
-    if t(result, "dryRun") && !t(result, "checkedClerk") {
-        lines.push(String::new());
-        lines.push(style.dim(
-            "Clerk was not checked (no CLERK_SECRET_KEY on Gateway): people already invited count as would-invite.",
         ));
     }
     if n(&counts, "not_signed_in") != 0.0 {
