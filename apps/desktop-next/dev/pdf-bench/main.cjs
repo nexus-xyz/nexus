@@ -24,6 +24,7 @@ let win
 let d
 const sessions = new Map()
 let at = 0
+const cache = new Map()
 
 function send(res, file) {
   fs.readFile(file, (error, data) => {
@@ -83,9 +84,29 @@ const server = http.createServer((req, res) => {
   const p = url.searchParams.get('p')
   if (url.pathname === '/') {
     res.writeHead(200, { 'content-type': 'text/html' })
-    return res.end(`<!doctype html><meta charset=utf-8><link rel=stylesheet href="pdfjs/web/pdf_viewer.css"><style>html,body{margin:0;background:#888}#pane{position:absolute;left:0;top:0;width:${W}px;height:${H}px;overflow:auto}</style><div id=pane><div class=pdfViewer></div></div><script type=module src="bench.js"></script>`)
+    return res.end(`<!doctype html><meta charset=utf-8><link rel=stylesheet href="${jobs[at - 1].kind === 'book' ? 'bench.css' : 'pdfjs/web/pdf_viewer.css'}"><style>html,body{margin:0;background:#888}#pane{position:absolute;left:0;top:0;width:${W}px;height:${H}px;overflow:auto}</style><div id=pane><div class=pdfViewer></div></div><script type=module src="bench.js"></script>`)
   }
   if (url.pathname === '/bench.js') return send(res, process.env.PDF_BENCH_JS)
+  if (url.pathname === '/bench.css') return send(res, path.join(path.dirname(process.env.PDF_BENCH_JS), 'bench.css'))
+  if (url.pathname === '/key.worker.ts') return send(res, path.join(path.dirname(process.env.PDF_BENCH_JS), 'key.worker.js'))
+  if (url.pathname === '/cache') {
+    const key = url.searchParams.get('k')
+    if (jobs[at - 1].pass === 'warm' && req.method === 'GET') {
+      if (key === null) return res.end(JSON.stringify([...cache.keys()]))
+      if (!cache.has(key)) return res.writeHead(404).end()
+      return res.end(cache.get(key))
+    }
+    if (jobs[at - 1].pass !== 'cold' || req.method !== 'POST' || !key) return res.writeHead(400).end()
+    const current = prefix
+    const chunks = []
+    req.on('data', (chunk) => chunks.push(chunk))
+    req.on('end', () => {
+      if (current !== prefix) return res.writeHead(409).end()
+      cache.set(key, Buffer.concat(chunks))
+      res.end()
+    })
+    return
+  }
   if (url.pathname.startsWith('/pdfjs/')) {
     let file
     try {
@@ -179,7 +200,7 @@ function finish(current, row) {
   const summary = Object.entries(values)
     .filter(([key, value]) => typeof value === 'number' || key === 'failed' && typeof value === 'string')
     .map(([key, value]) => key + '=' + value).join(' ')
-  console.log(job.kind, job.label ?? job.theme ?? '', row.error ?? summary)
+  console.log(job.kind, job.pass ?? job.label ?? job.theme ?? '', row.error ?? summary)
   if (win && !win.isDestroyed()) win.destroy()
   win = undefined
   setTimeout(next, BETWEEN_JOBS_MS)
@@ -192,6 +213,7 @@ async function next() {
     return
   }
   const job = jobs[at++]
+  if (job.pass !== 'warm') cache.clear()
   report = undefined
   sessions.clear()
   // A fresh URL also keeps late requests from a previous renderer out of this job.
@@ -200,6 +222,10 @@ async function next() {
   watchdog = setTimeout(() => finish(current, { error: 'timeout' }), job.timeout ?? DEFAULT_TIMEOUT_MS)
   try {
     await makeWindow(current)
+    if (current !== prefix) return
+    if (job.kind === 'book') {
+      await d.sendCommand('Emulation.setDeviceMetricsOverride', { width: W, height: H, deviceScaleFactor: 2, mobile: false })
+    }
     if (current !== prefix) return
     await win.loadURL(`http://127.0.0.1:${server.address().port}${current}?job=${encodeURIComponent(JSON.stringify(job))}`)
   } catch (error) {
@@ -214,7 +240,7 @@ app.whenReady().then(async () => {
 })
 
 async function makeWindow(current) {
-  win = new BrowserWindow({ width: W + 40, height: H + 40, x: 40, y: 40, show: process.env.VISIBLE === '1', focusable: false, webPreferences: { backgroundThrottling: false, paintWhenInitiallyHidden: true, sandbox: true, contextIsolation: true } })
+  win = new BrowserWindow({ width: W + 40, height: H + 40, x: 40, y: 40, show: jobs[at - 1].kind !== 'book' && process.env.VISIBLE === '1', focusable: false, webPreferences: { backgroundThrottling: false, paintWhenInitiallyHidden: true, sandbox: true, contextIsolation: true } })
   win.webContents.on('console-message', (event) => {
     const message = event.message ?? event
     if (typeof message === 'string' && /error|Error|warn/i.test(message)) console.log('PAGE', message.slice(0, 300))

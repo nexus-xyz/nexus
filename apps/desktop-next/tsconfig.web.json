@@ -23,6 +23,12 @@
   },
   "include": [
     "src/renderer/**/*",
+    "dev/pdf-bench/bench.ts",
+    "dev/pdf-bench/book.ts",
+    "dev/pdf-bench/platform.ts",
+    "dev/pdf-bench/job.ts",
+    "dev/pdf-bench/measure.ts",
+
     "src/shared/**/*",
     "src/preload/api.d.ts"
   ],
