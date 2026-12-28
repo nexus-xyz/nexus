@@ -5,6 +5,9 @@ use hayro::hayro_syntax::Pdf;
 use hayro::hayro_syntax::object::dict::keys::{KIDS, NUMS, P, PAGE_LABELS, S, ST};
 use hayro::hayro_syntax::object::{Array, Dict, Name, String as PdfString};
 
+#[path = "pdf_labels_infer.rs"]
+mod infer;
+
 // Bound optional metadata independently of the render cache. A tiny range can repeat a long prefix on every page.
 const LABEL_BYTES: usize = 4 * 1024 * 1024;
 
@@ -14,10 +17,12 @@ pub(crate) struct PageLabels(Vec<String>);
 impl PageLabels {
     /// Read optional metadata once, off the UI thread. A bad number tree must not prevent opening the PDF.
     pub fn read(pdf: &Pdf) -> Self {
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Self::from_catalog(pdf)))
-            .ok()
-            .flatten()
-            .unwrap_or_default()
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            Self::from_catalog(pdf).or_else(|| infer::infer(pdf).map(Self))
+        }))
+        .ok()
+        .flatten()
+        .unwrap_or_default()
     }
 
     fn from_catalog(pdf: &Pdf) -> Option<Self> {
