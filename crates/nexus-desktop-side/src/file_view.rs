@@ -222,6 +222,7 @@ struct Passage {
 
 /// A PDF's pages, one drawn at a time (`PdfPreview`).
 struct PdfPages {
+    onepage: Option<crate::pdf_onepage::OnePageDoc>,
     bytes: Arc<Vec<u8>>,
     /// The file's path, whose name a citation falls back to.
     path: String,
@@ -293,6 +294,7 @@ struct PdfPages {
 impl PdfPages {
     fn new(bytes: Arc<Vec<u8>>) -> Self {
         Self {
+            onepage: None,
             bytes,
             path: String::new(),
             page: 1,
@@ -1913,20 +1915,22 @@ impl FileView {
             }
             return;
         }
-        let bytes = pdf.bytes.clone();
+        let mut request = || {
+            let doc = pdf
+                .onepage
+                .get_or_insert_with(|| crate::pdf_onepage::OnePageDoc::new(pdf.bytes.clone()));
+            cx.background_executor()
+                .spawn(doc.draw(page, count, width, ratio, theme))
+        };
         #[cfg(test)]
         let draw = match self.pending_pdf.take() {
             Some(read) => cx
                 .background_executor()
                 .spawn(async move { read.await.expect("fixture PDF reply must be completed") }),
-            None => cx
-                .background_executor()
-                .spawn(async move { super::pdf::draw_pages(bytes, page, count, width, ratio, theme) }),
+            None => request(),
         };
         #[cfg(not(test))]
-        let draw = cx
-            .background_executor()
-            .spawn(async move { super::pdf::draw_pages(bytes, page, count, width, ratio, theme) });
+        let draw = request();
         pdf._draw = Some(cx.spawn(async move |this, cx| {
             let drawn = draw.await;
             let _ = this.update(cx, |this, cx| {

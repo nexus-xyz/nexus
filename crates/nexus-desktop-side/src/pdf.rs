@@ -101,23 +101,28 @@ pub fn draw_pages(
     theme: Theme,
 ) -> Result<Drawn, String> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        draw_inner(bytes, first, count, width, ratio, theme)
+        let pdf = parse(bytes)?;
+        draw_with(&pdf, &RenderCache::new(), first, count, width, ratio, theme)
     }))
     .unwrap_or_else(|_| Err("It could not be read.".into()))
 }
 
-fn draw_inner(
-    bytes: Arc<Vec<u8>>,
+pub(crate) fn parse(bytes: Arc<Vec<u8>>) -> Result<Pdf, String> {
+    Pdf::new(bytes).map_err(|error| match error {
+        hayro::hayro_syntax::LoadPdfError::Decryption(_) => "It is encrypted.".to_string(),
+        hayro::hayro_syntax::LoadPdfError::Invalid => "It is not a valid PDF.".to_string(),
+    })
+}
+
+pub(crate) fn draw_with<'a>(
+    pdf: &'a Pdf,
+    cache: &RenderCache<'a>,
     first: usize,
     count: usize,
     width: f32,
     ratio: f32,
     theme: Theme,
 ) -> Result<Drawn, String> {
-    let pdf = Pdf::new(bytes).map_err(|error| match error {
-        hayro::hayro_syntax::LoadPdfError::Decryption(_) => "It is encrypted.".to_string(),
-        hayro::hayro_syntax::LoadPdfError::Invalid => "It is not a valid PDF.".to_string(),
-    })?;
     let pages = pdf.pages();
     let total = pages.len();
     if first == 0 || first > total {
@@ -132,10 +137,9 @@ fn draw_inner(
         let (base_width, base_height) = sheet.render_dimensions();
         let scale = pdf_scale(base_width, base_height, share, ratio);
         let pixels = scale * ratio;
-        let cache = RenderCache::new();
         let pixmap = hayro::render(
             sheet,
-            &cache,
+            cache,
             &InterpreterSettings::default(),
             &RenderSettings::default(),
             &PixmapSettings {

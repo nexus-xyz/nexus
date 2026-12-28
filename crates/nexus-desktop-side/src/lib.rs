@@ -63,6 +63,7 @@ mod pdf_labels;
 pub mod pdf_layout;
 pub mod pdf_notes;
 mod pdf_notes_export;
+mod pdf_onepage;
 mod pdf_outline;
 mod pdf_preview;
 pub mod pdf_reading;
