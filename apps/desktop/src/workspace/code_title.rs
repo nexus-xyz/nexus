@@ -485,18 +485,6 @@ impl Workspace {
         move_menu::move_row_views(self.move_rows(session), pick, palette, cx)
     }
 
-    /// Open session `id`'s menu under its title, on its Move page: the Cloud panel's Move to… opens it.
-    pub(super) fn open_move_page(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.remember_session_anchor(id, true, cx);
-        self.focus_session_anchor(window, cx);
-        self.open_overlay(Overlay::SessionMenu(super::session_menu::SessionMenu {
-            id: id.to_string(),
-            page: super::session_menu::MenuPage::MoveMachine,
-            in_title: true,
-        }));
-        cx.notify();
-    }
-
     /// "New session on …" in session `id`'s Move page: the new session form, with `target` picked as its own "Runs on"
     /// menu picks it (`run_on`, `pick_cloud`). It opens on the session's repository there when that machine has a copy,
     /// and the cloud takes the project's GitHub repository.
