@@ -73,7 +73,6 @@ export const ROWS: readonly NavRow[] = [
     icon: Plug,
     scope: 'org',
     group: RULES,
-    web: [{ id: 'slack', label: 'Slack', path: '/settings/connectors/slack', words: 'chat app workspace channel', listed: false, visible: (a) => !a.personal && a.can('chat_apps.manage') }],
   },
   { id: 'cloud-rules', label: 'Cloud machines', alone: 'Cloud machine policy', icon: Cloud, scope: 'org', group: RULES },
 
