@@ -118,4 +118,12 @@ describe('this computer after a sign-in', () => {
     expect((await reads('pending')).at(-1)).toBeLessThan(minute)
     expect((await reads('trusted', { asks: [{ deviceId: 'new phone', askedAt: 1 }] })).at(-1)).toBeLessThan(minute)
   })
+  it('does not ask again with each look of the page when the devices cannot be read', async () => {
+    const one = world('approvals', [trusted('phone')])
+    let asks = 0
+    Object.assign(one.auth.gateway, { shared: async () => (asks++, Promise.reject(new Error('Away.'))) })
+    const remote = new Remote(one.auth, one.local)
+    for (let look = 0; look < 3; look++) await remote.view()
+    expect(asks).toBe(1)
+  })
 })

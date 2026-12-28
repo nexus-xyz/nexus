@@ -24,6 +24,8 @@ const SIGN_OUT_WAIT_MS = 5_000
 const DEVICES_HELD_MS = 5 * 60_000
 /** The same while the list is known to be behind: this computer waits for a yes, or a device it does not have asks. */
 const DEVICES_BEHIND_MS = 15_000
+/** After a read that failed, the page's next asks do not go out for this long. */
+const DEVICES_FAILED_MS = 30_000
 
 interface Listed {
   id: string
@@ -69,6 +71,8 @@ export class Remote {
   #engineOld = false
   /** One settling at a time: two would make two keys. */
   #settling: Promise<void> = Promise.resolve()
+  /** When the devices could last not be read. */
+  #devicesFailed = 0
 
   constructor(
     private readonly auth: Auth,
@@ -156,7 +160,9 @@ export class Remote {
     const secret = signIn ? await getDeviceSecret(signIn.gateway).catch(() => null) : null
     const keys = secret ? devicePublic(secret) : null
     const read = async (held: number) => {
-      const answer = await this.auth.gateway.shared('/v1/devices', held).catch(() => null)
+      const rests = Date.now() - this.#devicesFailed < DEVICES_FAILED_MS
+      const answer = rests ? null : await this.auth.gateway.shared('/v1/devices', held).catch(() => null)
+      if (!answer && !rests) this.#devicesFailed = Date.now()
       const directory = readDirectory(answer)
       return { directory, listed: keys ? thisDevice(directory.devices, keys) : undefined, failed: !answer }
     }
