@@ -342,7 +342,7 @@ describe('the search', () => {
     queryClient.setQueryData(['ownClouds', 'boat'], null)
     queryClient.setQueryData(['ownClouds', 'daytona'], { connected: false, image: '', region: '' })
     queryClient.setQueryData(['me'], { permissions: ['org.settings'] })
-    expect(daytona()).toBe('cloud-machines:own-cloud')
+    expect(daytona()).toBe('cloud-policy:own-cloud')
     queryClient.setQueryData(['me'], { permissions: [] })
     expect(daytona()).toBeUndefined()
     queryClient.setQueryData(['me'], { permissions: ['org.settings'] })
