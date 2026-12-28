@@ -1,4 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
+import { folded } from '@/lib/folded'
 import { Loaded, Section, Table } from '@/features/settings'
 import { call } from '@/services/platform'
 import { Badge } from '@/ui'
@@ -59,7 +60,16 @@ function Provider({ provider, models }: { provider: Serving; models: Model[] }) 
         rowKey={(m) => m.id}
         empty={provider.state === 'later' ? "Nexus doesn't use this provider yet." : 'No models listed.'}
         columns={[
-          { head: 'Model', grow: true, cell: (m) => <span title={m.id}>{m.name}</span> },
+          {
+            head: 'Model',
+            grow: true,
+            cell: (m) => (
+              <>
+                <span title={m.id}>{m.name}</span>
+                <span className="hidden text-xs text-muted-foreground @max-xl:block">{folded([['Context', tokens(m.context)], ['Longest answer', tokens(m.maxOutput)]])}</span>
+              </>
+            ),
+          },
           { head: 'Context', end: true, wide: true, cell: (m) => tokens(m.context) },
           { head: 'Longest answer', end: true, wide: true, cell: (m) => tokens(m.maxOutput) },
           { head: 'In', end: true, cell: (m) => price(m.inputUsd) },

@@ -1,5 +1,6 @@
 // The team forms' rules (GPUI teams/model.rs).
 
+import { namesOf } from '@/lib/names'
 import { usd } from './format'
 
 export const slugOf = (name: string) =>
@@ -18,6 +19,25 @@ export function subtree(teams: readonly { slug: string; depth: number }[], slug:
   const found = new Set(from < 0 ? [] : [slug])
   for (let i = from + 1; from >= 0 && i < teams.length && teams[i]!.depth > teams[from]!.depth; i++) found.add(teams[i]!.slug)
   return found
+}
+
+const LONG = 40
+const cut = (name: string) => (name.length > LONG ? `${name.slice(0, LONG - 1).trimEnd()}…` : name)
+
+/** "Platform, Core (lead) · Default team: Platform". A team that is gone keeps its short name. Two teams with one name
+ *  carry their short name too. Many teams show the first four, then how many more. */
+export function pendingTeams(entries: readonly { team: string; lead: boolean; home: boolean }[], teams: readonly { slug: string; name: string }[]) {
+  const names = new Map<string, number>()
+  for (const team of teams) names.set(team.name, (names.get(team.name) ?? 0) + 1)
+  const named = (slug: string) => {
+    const team = teams.find((t) => t.slug === slug)
+    if (!team) return cut(slug)
+    const name = cut(team.name)
+    return (names.get(team.name) ?? 0) > 1 ? `${name} (${team.slug})` : name
+  }
+  const list = namesOf(entries.map((e) => `${named(e.team)}${e.lead ? ' (lead)' : ''}`))
+  const home = entries.find((e) => e.home)
+  return [list, home && `Default team: ${named(home.team)}`].filter(Boolean).join(' · ')
 }
 
 export const addedText = (added: { pending: boolean; who: string; isDefault: boolean }, team: string) =>

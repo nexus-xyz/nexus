@@ -88,6 +88,8 @@ pub fn capped_bucket(size: (f32, f32), pixels_per_point: f32) -> i32 {
 /// A page's text, glyph boxes, the boxes of its drawings (paths and images) and links, in points from its top left.
 #[derive(Debug, Default)]
 pub struct PageText {
+    /// The glyphs' blocks in reading order.
+    pub blocks: crate::pdf_blocks::Blocks,
     pub text: String,
     pub glyphs: Vec<PageGlyph>,
     pub ink: Vec<[f32; 4]>,
@@ -153,11 +155,11 @@ impl Engine {
         Ok((engine, opened, inline_answered))
     }
 
-    /// Open the PDF in `bytes` (slow-ish: run it off the UI thread) and start its render thread. The thread ends when
-    /// the engine is dropped.
+    /// Open the PDF in `bytes` (slow-ish: run it off the UI thread) and start its render thread, which draws from the
+    /// document parsed here: the PDF is parsed once. The thread ends when the engine is dropped.
     pub fn open(bytes: Arc<Vec<u8>>) -> Result<(Engine, Opened, answers::UnboundedReceiver<Done>), String> {
-        let opened = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let pdf = Pdf::new(bytes.clone()).map_err(|error| match error {
+        let (pdf, opened) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let pdf = Pdf::new(bytes).map_err(|error| match error {
                 hayro::hayro_syntax::LoadPdfError::Decryption(_) => "It is encrypted.".to_string(),
                 hayro::hayro_syntax::LoadPdfError::Invalid => "It is not a valid PDF.".to_string(),
             })?;
@@ -165,12 +167,13 @@ impl Engine {
             if sizes.is_empty() {
                 return Err("It has no pages.".to_string());
             }
-            Ok(Opened {
+            let opened = Opened {
                 sizes,
                 labels: super::pdf_labels::PageLabels::read(&pdf),
                 info: super::pdf_citation::Info::read(&pdf),
                 outline: super::pdf_outline::Outline::read(&pdf),
-            })
+            };
+            Ok((pdf, opened))
         }))
         .unwrap_or_else(|_| Err("It could not be read.".into()))?;
         let (jobs, inbox) = mpsc::channel::<Job>();
@@ -179,7 +182,7 @@ impl Engine {
         let still_wanted = wanted.clone();
         std::thread::Builder::new()
             .name("pdf-render".into())
-            .spawn(move || work(bytes, inbox, still_wanted, answer))
+            .spawn(move || work(pdf, inbox, still_wanted, answer))
             .map_err(|error| error.to_string())?;
         Ok((
             Engine {
@@ -296,10 +299,7 @@ fn round(from: usize, pages: usize) -> impl Iterator<Item = usize> {
     (from..pages).chain(0..from)
 }
 
-fn work(bytes: Arc<Vec<u8>>, inbox: mpsc::Receiver<Job>, wanted: Arc<Wanted>, answer: answers::UnboundedSender<Done>) {
-    let Ok(pdf) = Pdf::new(bytes) else {
-        return;
-    };
+fn work(pdf: Pdf, inbox: mpsc::Receiver<Job>, wanted: Arc<Wanted>, answer: answers::UnboundedSender<Done>) {
     let pages = pdf.pages();
     let mut cache = RenderCache::new();
     let mut age = CacheAge::default();
@@ -387,6 +387,7 @@ fn run<'a>(pages: &'a Pages<'a>, cache: &RenderCache<'a>, job: Job, wanted: &Wan
                         let (text, glyphs, ink) = super::pdf::content_of(sheet, start);
                         let links = super::pdf::links_of(pages, sheet, start);
                         PageText {
+                            blocks: crate::pdf_blocks::Blocks::of(&glyphs),
                             text,
                             glyphs,
                             ink,
@@ -457,10 +458,11 @@ fn draw_tile<'a>(
 }
 
 /// hayro's pixmap as a GPUI image in `theme`. Opaque on white, so premultiplied is plain: recolour, red and blue
-/// swapped for BGRA. One page at a time draws its pages this way too (`pdf.rs`).
+/// swapped for BGRA, in the pixmap's own buffer: the page is never copied. One page at a time draws its pages this way
+/// too (`pdf.rs`).
 pub(crate) fn bgra(pixmap: hayro::vello_cpu::Pixmap, theme: Theme) -> Option<Arc<RenderImage>> {
     let (wide, high) = (u32::from(pixmap.width()), u32::from(pixmap.height()));
-    let mut pixels = pixmap.data_as_u8_slice().to_vec();
+    let mut pixels = pixmap.take_rgba8(hayro::vello_cpu::peniko::ImageAlphaType::AlphaPremultiplied);
     theme.recolour(&mut pixels, true);
     let buffer = ::image::RgbaImage::from_raw(wide, high, pixels)?;
     Some(Arc::new(RenderImage::new(vec![::image::Frame::new(buffer)])))

@@ -42,7 +42,8 @@ export const remoteSample: Own = {
   },
   'remote.dismiss': async ({ deviceId }) => change({ turnOnAsks: (now().control?.turnOnAsks ?? []).filter((ask) => ask.deviceId !== deviceId) }),
   'remote.requestApproval': async () => (view = { ...now(), device: { ...now().device, state: 'pending' } }),
-  'remote.controlledFrom': async () => null,
+  // On, the phone sent the last command of every session here.
+  'remote.controlledFrom': async () => (now().control?.controllers?.length ? { deviceId: PHONE, name: 'iPhone', at: Date.now() - 2 * 60_000 } : null),
 }
 
 /** What the website answers: it has no engine on this computer. */

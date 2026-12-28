@@ -1,5 +1,5 @@
 import type { TeamBudget } from '@shared/rest/teams'
-import { usd } from './format'
+import { estimateOf, usd } from './format'
 
 // Where a team's budget ends at the pace so far, as today's app works it out (usage_caps.rs).
 
@@ -54,5 +54,5 @@ export function paceWords(b: TeamBudget, { state, expected }: Pace): string {
     if (b.spentUsd < b.limitUsd) return 'Calls in progress hold the rest. New calls are blocked until they end.'
     return `Its calls are blocked until ${short(b.resetsAt)}.`
   }
-  return `About ${usd(expected)} by ${short(b.resetsAt)} at this pace.${state === 'over' ? ` Calls stop at ${usd(b.limitUsd)}.` : ''}`
+  return `About ${estimateOf(expected)} by ${short(b.resetsAt)} at this pace.${state === 'over' ? ` Calls stop at ${usd(b.limitUsd)}.` : ''}`
 }

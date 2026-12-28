@@ -39,6 +39,7 @@ pub struct Drawn {
     pub pages: usize,
     pub text: String,
     pub glyphs: Arc<Vec<PageGlyph>>,
+    pub blocks: Arc<crate::pdf_blocks::Blocks>,
     pub links: Arc<Vec<PageLink>>,
 }
 
@@ -172,6 +173,7 @@ fn draw_inner(
             .filter(|text| !text.is_empty())
             .collect::<Vec<_>>()
             .join(" "),
+        blocks: Arc::new(crate::pdf_blocks::Blocks::of(&glyphs)),
         glyphs: Arc::new(glyphs),
         links: Arc::new(links),
     })
@@ -426,7 +428,8 @@ fn line_band(place: Affine, baseline: f64, em: f64, top: f64, bottom: f64) -> (f
 /// size. Across, a glyph runs from its origin to its ink's right edge, so the gap a word space leaves stays a gap
 /// (TeX writes no space glyphs: it moves the next word along). A glyph without ink (a space) runs to the next glyph's
 /// origin. Up and down, every glyph of the run spans the run's ink, from its highest to its lowest point, cut to
-/// `line_band`, so a line is one even band that an accent does not lift. A run with no outline ink (Type3 glyphs) takes a band of the glyph's unit square.
+/// `line_band`, so a line is one even band that an accent does not lift. A run with no outline ink (Type3 glyphs)
+/// takes a band of the glyph's unit square.
 fn boxes(run: &GlyphRun<'_, '_>, transform: Affine) -> Vec<([f32; 4], f32)> {
     use hayro::hayro_interpret::font::Glyph;
     use hayro::hayro_interpret::kurbo::Shape;
@@ -462,7 +465,10 @@ fn boxes(run: &GlyphRun<'_, '_>, transform: Affine) -> Vec<([f32; 4], f32)> {
             let left = placed[n] * Point::ZERO;
             // Outlines are in units of 1/1000 em (`hayro_font::UNITS_PER_EM`).
             let em = placed[n].determinant().abs().sqrt() * 1000.;
-            let (top, bottom) = line_band(placed[n], left.y, em, top, bottom);
+            // The band is cut by the em upright: for upright text (the only text cut) the vertical scale alone, so
+            // horizontally squeezed text (`Tz`, a condensed matrix) keeps its capitals.
+            let em_up = placed[n].as_coeffs()[3].abs() * 1000.;
+            let (top, bottom) = line_band(placed[n], left.y, em_up, top, bottom);
             let right = match (inks[n], placed.get(n + 1)) {
                 (Some(ink), _) => ink.x1,
                 (None, Some(next)) => (*next * Point::ZERO).x,
@@ -801,7 +807,7 @@ pub(crate) mod tests {
     }
 
     /// Each page of `bytes`: its glyphs, the boxes it draws besides text, and its height.
-    fn read_pages(bytes: Vec<u8>) -> Vec<(Vec<PageGlyph>, Vec<[f32; 4]>, f32)> {
+    pub(crate) fn read_pages(bytes: Vec<u8>) -> Vec<(Vec<PageGlyph>, Vec<[f32; 4]>, f32)> {
         let pdf = Pdf::new(Arc::new(bytes)).expect("the PDF reads");
         pdf.pages()
             .iter()
@@ -822,6 +828,7 @@ pub(crate) mod tests {
         };
         text_across(first, last, |n| {
             read.get(n).map_or(Page::default(), |(glyphs, ink, height)| Page {
+                blocks: None,
                 glyphs,
                 height: *height,
                 ink,
@@ -909,6 +916,7 @@ pub(crate) mod tests {
         let read = read_pages(bytes);
         let leaf = |n: usize| {
             read.get(n).map_or(Page::default(), |(glyphs, ink, height)| Page {
+                blocks: None,
                 glyphs,
                 height: *height,
                 ink,

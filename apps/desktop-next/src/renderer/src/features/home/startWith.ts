@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import type { PlansView } from '@shared/contract'
 import type { AgentAccess } from '@shared/rest/agents'
@@ -7,7 +7,6 @@ import { cloudOf, usePlansView } from '@/models/cloudPlans'
 import type { CoreServerName } from '@/services/core'
 import { scopedStore } from '@/models/scope'
 import { savedStarts } from '@/models/sessions/saved'
-import { noRepository } from '@/models/sessions/starting'
 import { askUsual } from '@/models/sessions/usual'
 import { call } from '@/services/platform'
 import { type Intent, wishOf } from './start'
@@ -87,22 +86,6 @@ export function useStart(project: { id: string; server: CoreServerName } | undef
   }, [id, server, known])
   return asked
 }
-
-/** The projects that had no repository when New session last asked. It does not open with one of them. */
-const useBare = scopedStore<Record<string, true>>(() => ({}))
-const setBare = (id: string, yes: boolean) => useBare.setState(({ [id]: _, ...rest }) => (yes ? { ...rest, [id]: true } : rest), true)
-export const hasRepository = (id: string) => setBare(id, false)
-/** Those that this page skips. It only grows while the page is open, so nobody's words change their project on their own. */
-export function useSkipped(): [readonly string[], (id: string) => void] {
-  const [skipped, set] = useState(() => Object.keys(useBare.getState()))
-  // One that got its repository meanwhile counts again from the next time.
-  useEffect(() => {
-    for (const id of Object.keys(useBare.getState())) void askUsual('cloud', { project: id, text: '' }).then(() => hasRepository(id), () => {})
-  }, [])
-  return [skipped, (id) => (setBare(id, true), set((all) => (all.includes(id) ? all : [...all, id])))]
-}
-/** Whether a start was refused because its project has no repository. */
-export const isBare = (error: Error | null) => !!error && noRepository(error)
 
 /** The plan that a start waits for, asked for under the box of New session. */
 export const usePlanQuestion = scopedStore<{ now?: { agent: string; off?: boolean; plan?: string } }>(() => ({}))

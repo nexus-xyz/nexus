@@ -109,7 +109,7 @@ function ModelCalls() {
                 rowKey={(c) => c.id}
                 empty="No calls match."
                 columns={[
-                  { head: 'Time', wide: true, cell: (c) => when(c.at) },
+                  { head: 'Time', wide: 'very', cell: (c) => when(c.at) },
                   {
                     head: 'Person',
                     grow: true,
@@ -117,7 +117,7 @@ function ModelCalls() {
                       <>
                         {person(c.userId)}
                         {/* A narrow page has no room for more columns: what they say goes under the name. */}
-                        <span className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground lg:hidden">
+                        <span className="hidden flex-wrap items-center gap-x-2 text-xs text-muted-foreground @max-3xl:flex">
                           {when(c.at)} · {source(c)} · {c.model || '–'} <Status call={c} />
                         </span>
                       </>
@@ -125,7 +125,7 @@ function ModelCalls() {
                   },
                   {
                     head: 'From',
-                    wide: true,
+                    wide: 'very',
                     cell: (c) => (
                       <>
                         {source(c)}
@@ -133,7 +133,7 @@ function ModelCalls() {
                       </>
                     ),
                   },
-                  { head: 'Status', wide: true, cell: (c) => <Status call={c} /> },
+                  { head: 'Status', wide: 'very', cell: (c) => <Status call={c} /> },
                   { head: 'Cost', end: true, cell: (c) => (Number(c.costUsd) ? `$${c.costUsd}` : '$0') },
                   {
                     head: '',

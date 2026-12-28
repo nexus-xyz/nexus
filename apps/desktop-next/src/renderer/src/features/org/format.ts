@@ -1,8 +1,8 @@
-/** Spend below a cent keeps the precision of the calls that make it up. */
-// As the website says it: in en-US, and to the nearest cent with a half going up, also when a float holds a hair less.
-const dollars = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' })
-const cents = (n: number) => (Math.sign(n) * Math.round(Math.round(Math.abs(n) * 1_000_000) / 10_000)) / 100
-export const usd = (n: number) => (n > 0 && n < 0.01 ? `$${n.toFixed(6)}` : dollars.format(cents(n)))
+import { dollarsOf, estimateOf } from '@/lib/format'
+
+/** Real spend, with the precision below a cent that the calls that make it up need. */
+export const usd = dollarsOf
+export { estimateOf }
 /** Tokens: exact below a million, short above it. */
 export const tokens = (n: number) => (n < 1_000_000 ? count(n) : new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 }).format(n))
 export const day = (at: string) => (at ? new Date(at).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : '')

@@ -81,6 +81,8 @@ pub struct DiscoverPage {
     memory: Part<MemoryView>,
     approvals: Part<ApprovalsView>,
     catalog: Part<Vec<Offer>>,
+    /// What "Try these" shows: only what needs no connector until the catalog reads.
+    ideas: Vec<words::Idea>,
     mine: Vec<String>,
     rows: Vec<ConnectRow>,
     /// What's new this computer had not shown when Discover opened: its dots stay for this visit.
@@ -161,6 +163,19 @@ fn offers_of(catalog: &Value) -> Vec<Offer> {
         .collect()
 }
 
+/// The connectors offered here and made available to the person, connected or not.
+fn usable_of(catalog: &Value) -> Vec<String> {
+    catalog
+        .get("connectors")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|item| item.get("offered").and_then(Value::as_bool) != Some(false))
+        .filter(|item| item.get("usable").and_then(Value::as_bool) == Some(true))
+        .filter_map(|item| item.get("name")?.as_str().map(String::from))
+        .collect()
+}
+
 /// The connectors the person holds a connection of their own to.
 pub fn mine_of(connections: &Value) -> Vec<String> {
     connections
@@ -221,6 +236,7 @@ pub fn build(ctx: Ctx, moves: Moves, window: &mut Window, cx: &mut App) -> Entit
                 page.catalog = match answer {
                     Ok(answer) => {
                         nexus_desktop_core::agent_cards::remember_catalog(&answer);
+                        page.ideas = words::ideas_for(&usable_of(&answer));
                         Part::Ready(offers_of(&answer))
                     }
                     Err(_) => Part::Failed,
@@ -245,6 +261,7 @@ pub fn build(ctx: Ctx, moves: Moves, window: &mut Window, cx: &mut App) -> Entit
             memory: Part::Loading,
             approvals: Part::Loading,
             catalog: Part::Loading,
+            ideas: words::ideas_for(&[]),
             mine: Vec::new(),
             rows: Vec::new(),
             fresh: fresh_news(),
@@ -270,6 +287,11 @@ impl DiscoverPage {
     pub fn show(&mut self, section: Section, cx: &mut Context<Self>) {
         self.section = section;
         cx.notify();
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn ideas(&self) -> &[words::Idea] {
+        &self.ideas
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -415,7 +437,7 @@ fn list_row(
 impl DiscoverPage {
     fn try_these(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
         grid(
-            words::IDEAS
+            self.ideas
                 .iter()
                 .enumerate()
                 .map(|(at, each)| {

@@ -8,6 +8,7 @@ import { failed, notify } from '@/models/notices'
 import { call } from '@/services/platform'
 import { Button, EmptyState, Icon, Input } from '@/ui'
 import type { Joined, Referrals } from '@shared/rest/referrals'
+import { figureEdges } from './layout'
 import { closed, type Count, countsOf, dollars, linkOf, missionsOf, nameOf, onX, progressOf, rewardOf, termsOf } from './words'
 
 const day = (at: string) => new Date(at).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })
@@ -106,29 +107,42 @@ function Offer({ data, joined, more }: { data: Referrals; joined: number; more: 
       )}
       {/* Alone, the first says no more than the list below. */}
       {counts.length > 1 && (
-        <dl className="-mx-4 grid grid-cols-2 divide-border sm:flex sm:divide-x">
-          {counts.map((one) => (
-            <Number key={one.label} {...one} />
-          ))}
-        </dl>
+        <div className="@container -mx-4">
+          <dl className="grid grid-cols-2 @xl:flex">
+            {counts.map((one, at) => (
+              <Number key={one.label} at={at} {...one} />
+            ))}
+          </dl>
+        </div>
       )}
     </Section>
   )
 }
 
-const Number = ({ label, value, of, share, out }: Count) => (
-  <div className="flex min-w-0 flex-1 flex-col px-4 py-3.5">
-    <dt className="truncate text-hint text-muted-foreground">{label}</dt>
-    <dd className={cn('mt-0.5 text-lg font-semibold tabular-nums', out ? 'text-destructive' : 'text-foreground')}>
-      {value} {of && <span className="text-sm font-normal text-muted-foreground">{of}</span>}
-    </dd>
-    {share !== undefined && (
-      <span aria-hidden className="mt-2 block h-1 overflow-hidden rounded-full bg-well">
-        <span className={cn('block h-full rounded-full', out ? 'bg-destructive' : 'bg-foreground')} style={{ width: `${share * 100}%` }} />
-      </span>
-    )}
-  </div>
-)
+const Number = ({ at, label, value, of, share, out }: Count & { at: number }) => {
+  const edge = figureEdges(at)
+  return (
+    <div
+      className={cn(
+        'flex min-w-0 flex-1 flex-col border-border px-4 py-3.5',
+        edge.left && 'border-l',
+        edge.top && 'border-t',
+        edge.wideLeft && '@xl:border-l',
+        edge.top && '@xl:border-t-0',
+      )}
+    >
+      <dt className="text-hint text-pretty text-muted-foreground">{label}</dt>
+      <dd className={cn('mt-0.5 text-lg font-semibold tabular-nums', out ? 'text-destructive' : 'text-foreground')}>
+        {value} {of && <span className="text-sm font-normal text-muted-foreground">{of}</span>}
+      </dd>
+      {share !== undefined && (
+        <span aria-hidden className="mt-2 block h-1 overflow-hidden rounded-full bg-well">
+          <span className={cn('block h-full rounded-full', out ? 'bg-destructive' : 'bg-foreground')} style={{ width: `${share * 100}%` }} />
+        </span>
+      )}
+    </div>
+  )
+}
 
 function Own({ missions }: { missions: ReturnType<typeof missionsOf> }) {
   if (!missions) return null

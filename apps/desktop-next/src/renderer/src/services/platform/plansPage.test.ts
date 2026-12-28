@@ -37,8 +37,22 @@ it('keeps the pasted token in this browser, sends it to no server, and shows it 
   expect(await plans.kept()).toEqual([{ id: 'c_browser', agent: 'claude', kept: 'computer' }])
   expect([calls, now()]).toEqual([[], undefined])
   expect(seen.join()).not.toContain('sk-ant')
+  // Its machines drop it too. This server knows no such login, which is no error.
   await plans.forget()
   expect(kept.size).toBe(0)
+  expect(calls).toEqual([{ call: 'DELETE /v1/plan-logins/device', body: undefined }])
+})
+
+it('a disconnect that the server did not hear of leaves the plan in the list, to disconnect once more', async () => {
+  let away = true
+  const { plans, kept } = page({ 'DELETE /v1/plan-logins/device': () => (away ? [503, { error: { code: 'not_configured', message: 'no' } }] : [204, null]) })
+  plans.approve({ agent: 'claude', account: '' })
+  await plans.paste(TOKEN)
+  await expect(plans.forget()).rejects.toThrow()
+  expect(await plans.kept()).toHaveLength(1)
+  away = false
+  await plans.forget()
+  expect([await plans.kept(), kept.size]).toEqual([[], 0])
 })
 
 it('keeps nothing for somebody it does not know, and says why', async () => {
