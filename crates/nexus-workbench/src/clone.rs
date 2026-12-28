@@ -1820,7 +1820,7 @@ fn nothing_to_install(repos: &[&Path], home: &Path, path: &str) -> bool {
     true
 }
 
-/// Where a run's layers are kept while the home folder is on FUSE: on the machine's disk from its start.
+/// Where a run's layers and copies are kept while the home folder is on FUSE: on the machine's disk from its start.
 #[cfg(target_os = "linux")]
 const OUTSIDE: &str = "/var/tmp";
 
@@ -1919,9 +1919,20 @@ fn setup_copies(
     } else {
         crate::setup_user::can_mount(&own, false)
     };
-    let how = began.map_or(setup_copy::How::Copy, setup_copy::How::Began);
+    let make = |how| setup_copy::Copies::make(home, run_id, repos, how, path).map_err(|error| error.to_string());
     let made = made
-        .and_then(|()| setup_copy::Copies::make(home, run_id, repos, how, path).map_err(|error| error.to_string()))
+        .and_then(|()| match began {
+            Some(began) => make(setup_copy::How::Began(began)),
+            // The agent waits for these, and each file takes a while through FUSE.
+            None if hide && repos.iter().any(|repo| on_fuse(repo)) => {
+                make(setup_copy::How::CopyBelow(Path::new(OUTSIDE))).or_else(|why| {
+                    let why = without_paths(&why);
+                    eprintln!("nexus-workbench: setup: copies through the home folder: {why}");
+                    make(setup_copy::How::Copy)
+                })
+            }
+            None => make(setup_copy::How::Copy),
+        })
         .and_then(|copies| {
             side_by_side(&copies.repos, |repo| crate::setup_user::hand_over(&repo.copy))
                 .into_iter()
