@@ -11,7 +11,7 @@ import { teamsOf } from '@shared/rest/connectorRules'
 import { groupOf, GROUPS, inOrder } from './connectorWords'
 import { Account, DRAWER, KeyForm, useConnect } from './ConnectorAccounts'
 import { useConnectorFilters } from './ConnectorFilters'
-import { ConnectorRequests } from './ConnectorRequests'
+import { ConnectorRequestsDecided, ConnectorRequestsOpen, showsOpenRequests, useConnectorRequests } from './ConnectorRequests'
 import { RefreshConnectors, useAccounts, useCatalog } from './Connections'
 import { AutomationGrants, WorkspaceInstalls } from './ConnectorInstalls'
 import { WriteChoice } from './WriteChoice'
@@ -44,17 +44,12 @@ export function ConnectorRulesPage() {
   const catalog = useCatalog()
   const accounts = useAccounts()
   const filters = useConnectorFilters(TABS)
+  const requests = useConnectorRequests()
+  const above = showsOpenRequests(requests)
   const [open, setOpen] = useState<string>()
   return (
     <>
-      <ConnectorRequests />
-      {access.can('chat_apps.manage') && (
-        <>
-          <WorkspaceInstalls vendor="slack" anchor="slack" />
-          <WorkspaceInstalls vendor="linear" anchor="linear" />
-        </>
-      )}
-      {access.can('policy.manage') && <AutomationGrants />}
+      <ConnectorRequestsOpen read={requests} />
       <Loaded query={rules} what="the organization's rules">
         {(data) => {
           const lines = inOrder(
@@ -72,10 +67,8 @@ export function ConnectorRulesPage() {
           const shown = lines.find((line) => line.rule.name === open)
           return (
             <>
-              <Changes policy={data.chat} />
-              <section aria-label="Access" data-anchor="rules" className="mt-8">
-                <CardTitle className="mb-2.5">Access</CardTitle>
-                {filters.bar(all, places, first && (() => setOpen(first.rule.name)), <RefreshConnectors busy={rules.isFetching} />)}
+              <section aria-label="Access" data-anchor="rules" className={above ? 'mt-8' : undefined}>
+                {filters.bar(all, places, first && (() => setOpen(first.rule.name)), <RefreshConnectors busy={rules.isFetching} />, <CardTitle className="shrink-0">Access</CardTitle>)}
                 {!groups.length && filters.nothing}
                 {groups.map((group) => (
                   <Section key={group.id} title={group.title} hint={group.note}>
@@ -85,11 +78,20 @@ export function ConnectorRulesPage() {
                   </Section>
                 ))}
               </section>
+              <Changes policy={data.chat} />
               {shown && <Rule key={`${shown.rule.name}:${shown.rule.teams.join()}`} {...shown} policy={data.chat} close={() => setOpen(undefined)} />}
             </>
           )
         }}
       </Loaded>
+      {access.can('chat_apps.manage') && (
+        <>
+          <WorkspaceInstalls vendor="slack" anchor="slack" />
+          <WorkspaceInstalls vendor="linear" anchor="linear" />
+        </>
+      )}
+      {access.can('policy.manage') && <AutomationGrants />}
+      <ConnectorRequestsDecided read={requests} />
     </>
   )
 }

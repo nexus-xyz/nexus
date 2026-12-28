@@ -18,8 +18,10 @@ pub type Hook = Arc<dyn Fn(&str, Option<StartTimes>) + Send + Sync>;
 pub struct StartTimes {
     /// When the thread's creation was asked for.
     pub asked: Instant,
-    /// Until the agent's process ran.
+    /// Until the agent's process ran, without `sign_in`.
     pub prepared: Duration,
+    /// How long that waited for the person to sign the agent in ([`crate::sign_in_wait`]). None: it did not wait.
+    pub sign_in: Option<Duration>,
     /// Until the agent said that it is ready: its tool servers answered, or it gave up on them. None: it never said.
     pub agent_ready: Option<Duration>,
     /// Until its first message or tool call.
@@ -31,6 +33,7 @@ pub struct StartTimes {
 struct Starting {
     asked: Instant,
     spawned: Instant,
+    sign_in: Option<Duration>,
     ready: Option<Instant>,
 }
 
@@ -38,7 +41,8 @@ impl Starting {
     fn acted(self, now: Instant) -> StartTimes {
         StartTimes {
             asked: self.asked,
-            prepared: self.spawned - self.asked,
+            prepared: (self.spawned - self.asked).saturating_sub(self.sign_in.unwrap_or_default()),
+            sign_in: self.sign_in,
             agent_ready: self.ready.map(|ready| ready - self.spawned),
             first_action: now - self.ready.unwrap_or(self.spawned),
         }
@@ -64,12 +68,13 @@ impl FirstAction {
         self.told.insert(thread_id.to_string()).then_some((hook, times))
     }
 
-    /// The agent's process of the start asked for at `asked` runs.
-    fn spawned(&mut self, thread_id: &str, asked: Instant) {
+    /// The agent's process of the start asked for at `asked` runs. It waited `sign_in` for the person.
+    fn spawned(&mut self, thread_id: &str, asked: Instant, sign_in: Option<Duration>) {
         if self.hook.is_some() && !self.told.contains(thread_id) {
             let start = Starting {
                 asked,
                 spawned: Instant::now(),
+                sign_in,
                 ready: None,
             };
             self.starting.insert(thread_id.to_string(), start);
@@ -97,7 +102,8 @@ impl Workbench {
     /// The agent's process of the timed start under way in this task runs. Nothing outside a timed start.
     pub(crate) fn note_agent_spawned(&self, thread_id: &str) {
         if let Some(timing) = crate::start_timing::current() {
-            self.first_actions().spawned(thread_id, timing.started());
+            self.first_actions()
+                .spawned(thread_id, timing.started(), timing.person());
         }
     }
 
@@ -173,7 +179,7 @@ mod tests {
             ..FirstAction::default()
         };
         let asked = Instant::now();
-        state.spawned("t1", asked);
+        state.spawned("t1", asked, None);
         state.ready("t1");
         // A later word of the agent's changes nothing.
         let ready = state.starting["t1"].ready;
@@ -186,7 +192,7 @@ mod tests {
         assert!(state.starting.is_empty());
         // A thread that this process did not start has no times, and a thread that acted is not timed again.
         assert!(matches!(state.due("t2", true, &text()), Some((_, None))));
-        state.spawned("t1", asked);
+        state.spawned("t1", asked, None);
         assert!(state.starting.is_empty());
     }
 
@@ -197,6 +203,7 @@ mod tests {
         let start = Starting {
             asked,
             spawned: at(700),
+            sign_in: None,
             ready: Some(at(30_700)),
         };
         let times = start.acted(at(32_000));
@@ -209,12 +216,22 @@ mod tests {
             (times.agent_ready, times.first_action),
             (None, Duration::from_millis(31_300))
         );
+        // The person's own time is a part of its own.
+        let times = Starting {
+            sign_in: Some(Duration::from_millis(600)),
+            ..start
+        }
+        .acted(at(32_000));
+        assert_eq!(
+            (times.prepared, times.sign_in),
+            (Duration::from_millis(100), Some(Duration::from_millis(600)))
+        );
     }
 
     #[test]
     fn nothing_is_kept_when_nobody_asked() {
         let mut state = FirstAction::default();
-        state.spawned("t1", Instant::now());
+        state.spawned("t1", Instant::now(), None);
         assert!(state.starting.is_empty());
     }
 }

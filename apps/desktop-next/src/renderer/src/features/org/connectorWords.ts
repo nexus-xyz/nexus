@@ -1,5 +1,5 @@
 import { matches } from '@shared/view-models/find'
-import type { Availability, Connection, Connector } from '@shared/rest/connections'
+import type { Availability, Connection, Connector, ConnectorRequest } from '@shared/rest/connections'
 
 // Where a connector sits and how its row reads. The access rules are GPUI's (crates/nexus-desktop-pages/src/connectors/
 // shelves.rs). It has eight shelves; here the row says what sets it apart from the others on its shelf.
@@ -77,4 +77,9 @@ export const isFound = (connector: Connector, query: string, category = '') =>
 export function inOrder<T extends { name: string; accounts: readonly Connection[] }>(all: readonly T[]): T[] {
   const late = (one: T) => (one.accounts.some((a) => a.status === 'needs_reconnect') ? 0 : 1)
   return [...all].sort((a, b) => late(a) - late(b) || a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }))
+}
+
+/** Open requests wait for an answer; the rest show what was decided. */
+export function splitRequests(all: readonly ConnectorRequest[]) {
+  return { open: all.filter((one) => one.state === 'held'), decided: all.filter((one) => one.state !== 'held') }
 }
