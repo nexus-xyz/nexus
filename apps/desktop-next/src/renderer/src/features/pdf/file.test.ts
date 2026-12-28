@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { wordsOf } from './file'
+import { openPdf, wordsOf } from './file'
 
 const disk = vi.hoisted(() => new Map<string, Uint8Array>())
 vi.mock('@/services/platform', () => ({
@@ -23,7 +23,16 @@ const open = vi.hoisted(() => vi.fn(() => ({
 vi.mock('pdfjs-dist', () => ({ getDocument: open, PDFWorker: { create: () => ({ destroy() {} }) } }))
 vi.mock('pdfjs-dist/build/pdf.worker.min.mjs?worker', () => ({ default: class { terminate() {} } }))
 
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {
+  open.mockClear()
+  vi.unstubAllGlobals()
+})
+
+it('requests hardware acceleration when opening a PDF', () => {
+  const file = openPdf(Uint8Array.of(1))
+  expect(open).toHaveBeenCalledWith(expect.objectContaining({ enableHWA: true }))
+  file.close()
+})
 
 it('reuses quote text and printed labels only for identical bytes', async () => {
   vi.stubGlobal('document', { createElement: () => ({ getContext: () => null }) })

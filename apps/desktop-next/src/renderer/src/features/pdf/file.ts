@@ -15,7 +15,7 @@ export function openPdf(bytes: Uint8Array) {
   const port = new PdfWorker()
   const worker = pdfjs.PDFWorker.create({ port })
   // pdf.js takes the buffer for its worker: give it a copy.
-  const task = pdfjs.getDocument({ data: bytes.slice(), worker, BinaryDataFactory: Assets, useWorkerFetch: false, enableXfa: false, isEvalSupported: false } as Parameters<typeof pdfjs.getDocument>[0])
+  const task = pdfjs.getDocument({ data: bytes.slice(), worker, enableHWA: true, BinaryDataFactory: Assets, useWorkerFetch: false, enableXfa: false, isEvalSupported: false } as Parameters<typeof pdfjs.getDocument>[0])
   const close = () =>
     void task.destroy().finally(() => {
       worker.destroy()
