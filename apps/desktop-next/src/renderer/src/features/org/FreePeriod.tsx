@@ -1,12 +1,13 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
-import { confirm, Row, Section, useSave, useWeb } from '@/features/settings'
+import { confirm, Row, Section, useSave } from '@/features/settings'
 import { call } from '@/services/platform'
 import { Badge, Button } from '@/ui'
 import type { Billing, Trial } from '@shared/rest/billing'
 import { day } from './format'
 import { type Choice, choicesOf, chosenWords, leftWords, metersOf, mustChoose, planName, runs, unchosenWords, warning } from './freeUsage'
 import { Meters } from './Meters'
+import { useStripe } from './stripeReturn'
 
 /** The free period of a partner code while it runs: what is included, the card, and the plan after it. */
 export function FreePeriod({ data }: { data: Billing }) {
@@ -15,7 +16,7 @@ export function FreePeriod({ data }: { data: Billing }) {
 }
 
 function Running({ trial, data, now }: { trial: Trial; data: Billing; now: number }) {
-  const web = useWeb()
+  const stripe = useStripe()
   const client = useQueryClient()
   const save = useSave(['billing'])
   const plans = useQuery({ queryKey: ['billing', 'plans'], queryFn: () => call('billing.plans') }).data ?? []
@@ -24,10 +25,10 @@ function Running({ trial, data, now }: { trial: Trial; data: Billing; now: numbe
   const warns = warning(trial, meters)
   const picking = mustChoose(trial, now) || (!!trial.choice && changing)
 
-  const addCard = () => save.save(async () => void web.openUrl((await call('billing.cardPage', {})).url))
+  const addCard = () => save.save(async () => void stripe((await call('billing.cardPage', {})).url))
   const choose = async (key: string) => {
     const { url } = await call('billing.choosePlan', { plan: key })
-    if (url) web.openUrl(url)
+    if (url) stripe(url)
     setChanging(false)
     await client.invalidateQueries({ queryKey: ['billing'] })
   }

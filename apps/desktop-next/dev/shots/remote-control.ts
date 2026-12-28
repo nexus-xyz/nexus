@@ -42,6 +42,14 @@ export default {
       assert.equal(await dialog(page).count(), 0)
     },
   },
+  // A session this computer ran a phone's command in: its bar says so for ten minutes.
+  'controlled-from': {
+    path: '/session/cs_images',
+    search: '&remote=on',
+    run: async (page) => {
+      await page.getByText('Controlled from iPhone · 2 min ago').waitFor()
+    },
+  },
   pending: {
     path,
     search: '&remote=pending',

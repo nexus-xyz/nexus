@@ -14,7 +14,10 @@ const send = async (page: Page) => {
   await page.getByLabel('Why').fill('To answer refund questions from customers.')
   await page.getByRole('button', { name: 'Send request' }).click()
   await page.getByRole('dialog').waitFor({ state: 'hidden' })
-  await page.getByText('An owner or admin decides', { exact: false }).scrollIntoViewIfNeeded()
+  // The tile says that it was asked. The drawer says when, for whom and what comes next.
+  await page.getByText('Asked', { exact: true }).waitFor()
+  await page.getByRole('button', { name: 'Stripe', exact: true }).click()
+  await page.getByRole('dialog', { name: 'Stripe' }).getByText('An owner or admin decides', { exact: false }).waitFor()
 }
 const waiting = (page: Page) => page.getByRole('region', { name: /^Requests/ }).getByText('Stripe · for Core').waitFor()
 
