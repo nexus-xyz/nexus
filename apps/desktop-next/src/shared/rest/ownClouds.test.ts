@@ -1,7 +1,8 @@
 import { expect, it } from 'vitest'
 import { GatewayError } from '../gateway'
 import type { Rest } from './api'
-import ownClouds, { MACHINES_LEFT } from './ownClouds'
+import ownClouds from './ownClouds'
+import { MACHINES_LEFT } from './ownClouds/calls'
 
 const answering = (answer: () => Promise<unknown>) => {
   const sent: unknown[][] = []
