@@ -1676,8 +1676,13 @@ A `window` request runs an app action in the person's window:
 - `command` is the name of the window command, such as `read`, `side_pane` or `propose_interface`.
   `args` are the other fields of the command.
 - An app on version 1 gets the window commands first.
-- The request waits for no running agent. The person's approval or undo can send it after the agent's turn.
+- The request waits for no running agent. The person's undo can send it after the agent's turn.
 - With no app that offers `window`, the action gets `ui_unavailable` at once.
+- To refuse a command, answer with `answer` `{error: {code, message}}`, and no other field.
+  `code` is `unsupported`, `bad_input`, `policy_locked` or `ui_unavailable`. The agent gets that code.
+  Any other `code` reaches the agent as `failed`.
+- `error` text that starts with one of these codes also works, such as `unsupported: No themes here.`.
+  The agent gets the code and the words after it. Other `error` text reaches the agent as `failed`.
 
 The interface commands work on the theme that the window wears:
 

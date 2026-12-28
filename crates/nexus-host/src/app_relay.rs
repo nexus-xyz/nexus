@@ -653,8 +653,8 @@ impl AppRelay {
 
     /// A window command for a version 2 app that offers `window` (docs/protocol, "Requests to an app"): a `uiRequest`
     /// whose `command` is the command's name and `args` its other fields. It waits for no running agent, since the
-    /// person's Approve or Undo may send it after the agent's turn. A command for no session, or no such app, or no
-    /// answer in time: `ui_unavailable`.
+    /// person's Undo may send it after the agent's turn. A command for no session, or no such app, or no answer in
+    /// time: `ui_unavailable`.
     fn window_in_app(&self, call: WindowCall) -> Result<Value, OrchError> {
         let Some((_, runtime)) = self.server.get() else {
             return Err(window::unavailable());
@@ -669,8 +669,9 @@ impl AppRelay {
             let _ = sender.send(clients.ask_app(request, wait).await);
         });
         match answer.recv_timeout(wait + Duration::from_secs(5)) {
-            Ok(Ok(answer)) => Ok(answer),
-            Ok(Err(Unanswered::Failed(why))) => Err(OrchError::from(why)),
+            // A refusal comes as `{"error": {code, message}}`, or as `error` text that starts with its code.
+            Ok(Ok(answer)) => window::app_refusal(&answer).map_or(Ok(answer), Err),
+            Ok(Err(Unanswered::Failed(why))) => Err(window::app_error(why)),
             Ok(Err(Unanswered::Denied)) => Err(OrchError::new(OrchCode::Declined, "The person said no.")),
             Ok(Err(_)) | Err(_) => Err(window::unavailable()),
         }

@@ -284,6 +284,30 @@ async fn a_window_command_goes_to_an_app_that_offers_window() {
         (failed.code, failed.message.as_str()),
         (OrchCode::Failed, "Nothing to take back.")
     );
+
+    // A refusal keeps its code: as `error` text that starts with it, or as `{"error": {code, message}}`.
+    for (id, closing) in [
+        (3, json!({"error": "unsupported: This window has no themes."})),
+        (
+            4,
+            json!({"answer": {"error": {"code": "unsupported", "message": "This window has no themes."}}}),
+        ),
+    ] {
+        let asked = send(WindowCommand::ReadInterface);
+        let request = comes(&mut host).await;
+        assert_eq!(request["payload"]["command"], "read_interface");
+        let mut answer = closing.clone();
+        answer["request"] = request["payload"]["id"].clone();
+        host.send(json!({"id": id, "call": "answerUiRequest", "args": answer}))
+            .await;
+        assert_eq!(comes(&mut host).await["ok"], json!({}));
+        let refused = asked.await.expect("ran").expect_err("refused");
+        assert_eq!(
+            (refused.code, refused.message.as_str()),
+            (OrchCode::Unsupported, "This window has no themes."),
+            "{closing}"
+        );
+    }
 }
 
 fn browser(id: &str) -> Value {

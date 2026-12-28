@@ -161,6 +161,51 @@ pub fn from_reply(reply: Value) -> Result<Value, OrchError> {
     }
 }
 
+/// The codes a version 2 app may refuse a window command with, as the orchestrator's codes.
+fn refusal_code(code: &str) -> Option<OrchCode> {
+    match code {
+        "unsupported" => Some(OrchCode::Unsupported),
+        "bad_input" => Some(OrchCode::BadInput),
+        "policy_locked" => Some(OrchCode::PolicyLocked),
+        "ui_unavailable" => Some(OrchCode::UiUnavailable),
+        _ => None,
+    }
+}
+
+/// A version 2 app's structured refusal of a window command: its answer is `{"error": {code, message}}`. None: the
+/// answer is a result. An unknown code is `failed`.
+pub fn app_refusal(answer: &Value) -> Option<OrchError> {
+    let error = answer
+        .as_object()
+        .filter(|answer| answer.len() == 1)?
+        .get("error")?
+        .as_object()?;
+    let code = error.get("code").and_then(Value::as_str);
+    let message = error
+        .get("message")
+        .and_then(Value::as_str)
+        .filter(|message| !message.trim().is_empty())
+        .unwrap_or("The Nexus window refused the command.");
+    Some(OrchError::new(
+        code.and_then(refusal_code).unwrap_or(OrchCode::Failed),
+        message,
+    ))
+}
+
+/// A version 2 app's `error` text for a window command. Text that starts with a refusal code (`unsupported: …`) gets
+/// that code and the words after it; any other text is `failed`, word for word.
+pub fn app_error(text: String) -> OrchError {
+    let end = text
+        .find(|c: char| !(c.is_ascii_lowercase() || c == '_'))
+        .unwrap_or(text.len());
+    let rest = text[end..].trim_start_matches([':', ' ', '-']).trim();
+    match refusal_code(&text[..end]) {
+        Some(code) if !rest.is_empty() => OrchError::new(code, rest),
+        Some(code) => OrchError::new(code, text.as_str()),
+        None => OrchError::from(text),
+    }
+}
+
 pub(super) fn read_args() -> Value {
     json!({"type": "object", "properties": {}, "additionalProperties": false})
 }
@@ -930,6 +975,52 @@ mod tests {
                 "{shown}"
             );
         }
+    }
+
+    #[test]
+    fn an_apps_refusal_keeps_its_code_in_either_form() {
+        let refused = |code: &str| json!({"error": {"code": code, "message": "Not here."}});
+        for (code, ours) in [
+            ("unsupported", OrchCode::Unsupported),
+            ("bad_input", OrchCode::BadInput),
+            ("policy_locked", OrchCode::PolicyLocked),
+            ("ui_unavailable", OrchCode::UiUnavailable),
+            ("odd", OrchCode::Failed),
+        ] {
+            let error = app_refusal(&refused(code)).expect("a refusal");
+            assert_eq!((error.code, error.message.as_str()), (ours, "Not here."), "{code}");
+            let error = app_error(format!("{code}: Not here."));
+            let message = if ours == OrchCode::Failed {
+                "odd: Not here."
+            } else {
+                "Not here."
+            };
+            assert_eq!((error.code, error.message.as_str()), (ours, message), "{code}");
+        }
+        // A result is no refusal, even one with an error field beside others.
+        for result in [
+            json!({"shown": true, "refusals": []}),
+            json!({"error": "text"}),
+            json!({"error": {"code": "bad_input"}, "shown": false}),
+            json!(null),
+        ] {
+            assert!(app_refusal(&result).is_none(), "{result}");
+        }
+        assert_eq!(
+            app_refusal(&json!({"error": {"code": "unsupported"}})).map(|error| error.code),
+            Some(OrchCode::Unsupported)
+        );
+        // Plain words stay as they are.
+        let error = app_error("Nothing to take back.".into());
+        assert_eq!(
+            (error.code, error.message.as_str()),
+            (OrchCode::Failed, "Nothing to take back.")
+        );
+        let error = app_error("unsupported".into());
+        assert_eq!(
+            (error.code, error.message.as_str()),
+            (OrchCode::Unsupported, "unsupported")
+        );
     }
 
     #[test]
