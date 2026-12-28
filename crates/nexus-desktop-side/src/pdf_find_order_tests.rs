@@ -60,15 +60,17 @@ fn folded_of(lines: &[&str]) -> String {
 }
 
 fn margin(end: &str, note: &[&str]) -> Vec<PageGlyph> {
-    page(
-        &[
-            lines(150, 700, 10, &PARA[..1]),
-            lines(40, 698, 8, note),
-            lines(150, 688, 10, &[PARA[1], PARA[2], end]),
-            lines(150, 640, 10, &NEXT),
-        ]
-        .concat(),
-    )
+    page(&margin_stream(end, note))
+}
+
+fn margin_stream(end: &str, note: &[&str]) -> String {
+    [
+        lines(150, 700, 10, &PARA[..1]),
+        lines(40, 698, 8, note),
+        lines(150, 688, 10, &[PARA[1], PARA[2], end]),
+        lines(150, 640, 10, &NEXT),
+    ]
+    .concat()
 }
 
 pub(crate) fn paragraph() -> Vec<PageGlyph> {
@@ -181,4 +183,81 @@ fn a_page_that_reads_in_draw_order_keeps_no_order() {
         index.bytes(),
         index.text.capacity() + index.folded.capacity() + index.starts.capacity() * size_of::<(u32, u32)>()
     );
+}
+
+mod pdf_find_order_tests {
+    use super::*;
+    use crate::pdf_anchor::{DocText, Found};
+    use crate::pdf_notes::{Hue, Kind, Note, Notes, PagePoint, Passage, key_of};
+
+    #[test]
+    fn an_anchor_saved_in_draw_order_with_a_margin_note_inside_is_still_found() {
+        let bytes = Arc::new(pdf_pages(&[&margin_stream(PARA[3], &NOTE)]));
+        let g = read_pages((*bytes).clone()).remove(0).0;
+        let old = PageIndex::build(&g, None);
+        let (first, last) = (at(&g, "and is"), at(&g, "next") + 3);
+        let range = old.folded_range(first, last);
+        let anchor = DocText::new([Some(old.folded())])
+            .anchor((1, range.start), (1, range.end))
+            .unwrap();
+        assert!(anchor.quote.exact.contains("notebook 5.1 model"));
+        let index = Arc::new(PageIndex::of(&g));
+        let doc = DocText::new([Some(index.folded())]);
+        let indexes = [Some(index.clone())];
+        let mut notes = Notes::new(key_of(&bytes));
+        let note = Note::new(
+            Kind::Passage(Passage {
+                anchor: anchor.clone(),
+                at: PagePoint::new(1, 150., 100.),
+                text: String::new(),
+            }),
+            Hue::Mint,
+            None,
+        );
+        notes.add(note.clone()).unwrap();
+        let revision = notes.revision();
+        let (hit, replacement) = locate_saved(&anchor, &doc, &indexes, &mut draw_pages(bytes)).unwrap();
+        assert_eq!(index.glyphs_in(hit.start.1..hit.end.1), Some((first, last)));
+        let replacement = replacement.unwrap();
+        assert_eq!(replacement.quote.exact, "and is similar to the next");
+        notes.refresh_anchor(&note.id, &anchor, replacement);
+        assert!(notes.revision() > revision);
+        let saved = notes.get(&note.id).unwrap();
+        assert_eq!(saved.edited, note.edited);
+        let Kind::Passage(passage) = &saved.kind else {
+            panic!("lost passage")
+        };
+        let (again, change) =
+            locate_saved(&passage.anchor, &doc, &indexes, &mut |_| panic!("already migrated")).unwrap();
+        assert_eq!(again, hit);
+        assert!(change.is_none());
+    }
+
+    #[test]
+    fn an_anchor_saved_in_reading_order_is_found_without_the_fallback() {
+        let g = paragraph();
+        let index = Arc::new(PageIndex::of(&g));
+        let doc = DocText::new([Some(index.folded())]);
+        let range = index.folded_range(at(&g, "sim-"), at(&g, "ilar") + 3);
+        let anchor = doc.anchor((1, range.start), (1, range.end)).unwrap();
+        assert_eq!(anchor.quote.exact, "similar");
+        let (hit, change) =
+            locate_saved(&anchor, &doc, &[Some(index)], &mut |_| panic!("unexpected fallback")).unwrap();
+        assert_eq!(hit.found, Found::Position);
+        assert_eq!(hit.start, (1, range.start));
+        assert_eq!(hit.end, (1, range.end));
+        assert!(change.is_none());
+    }
+
+    #[test]
+    fn a_missing_anchor_is_still_missing() {
+        let g = paragraph();
+        let index = Arc::new(PageIndex::of(&g));
+        let doc = DocText::new([Some(index.folded())]);
+        let missing = "missing words from another document";
+        let anchor = DocText::new([Some(missing)])
+            .anchor((1, 0), (1, missing.len()))
+            .unwrap();
+        assert!(locate_saved(&anchor, &doc, &[Some(index)], &mut |_| Some(PageIndex::build(&g, None))).is_none());
+    }
 }

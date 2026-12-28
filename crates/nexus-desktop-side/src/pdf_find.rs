@@ -15,8 +15,11 @@ use super::pdf_anchor::Lead;
 use super::pdf_blocks::Blocks;
 use super::reader;
 
+#[path = "pdf_draw_anchor.rs"]
+mod draw_anchor;
 #[path = "pdf_text_order.rs"]
 mod order;
+pub(crate) use draw_anchor::{draw_pages, locate_saved};
 pub(crate) use order::span_boxes;
 
 /// Shorter queries find nothing: one letter matches nearly every line.
@@ -90,6 +93,11 @@ impl PageIndex {
     /// Index the page whose glyphs are `glyphs`, in reading order. Pages are indexed from their text alone,
     /// in any drawing unit, so a passage anchors the same wherever the page was read.
     pub fn of(glyphs: &[PageGlyph]) -> Self {
+        Self::build(glyphs, Some(Blocks::of(glyphs)))
+    }
+
+    // Earlier passage anchors used drawing order and only the spacing between adjacent glyphs.
+    fn build(glyphs: &[PageGlyph], blocks: Option<Blocks>) -> Self {
         let mut index = Self::default();
         index.lead = match reader::resumes(
             reader::Page {
@@ -105,14 +113,16 @@ impl PageIndex {
             reader::Resume::New => Held::New,
             reader::Resume::Nothing => Held::Nothing,
         };
-        let blocks = Blocks::of(glyphs);
-        let order = order::ReadingOrder::of(glyphs.len(), &blocks);
+        let order = blocks
+            .as_ref()
+            .map(|b| order::ReadingOrder::of(glyphs.len(), b))
+            .unwrap_or_default();
         let mut previous = None;
         for n in order.glyphs(glyphs.len()) {
             let glyph = &glyphs[n];
             if let Some(b) = previous {
                 let before = &glyphs[b];
-                let (apart, joinable) = boundary(&blocks, b, n);
+                let (apart, joinable) = blocks.as_ref().map_or((false, true), |blocks| boundary(blocks, b, n));
                 if (apart || reader::new_line(before, glyph))
                     && joinable
                     && index.broken_word()
