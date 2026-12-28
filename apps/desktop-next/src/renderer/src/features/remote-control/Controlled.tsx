@@ -3,6 +3,7 @@ import { Smartphone } from 'lucide-react'
 import { useEffect } from 'react'
 import { knownSession, useSessionRow } from '@/models/sessions/lists'
 import { call, platform } from '@/services/platform'
+import { Icon } from '@/ui'
 import { controlledLine } from './questions'
 
 // "Controlled from iPhone · 2 min ago" in an open session's bar, for ten minutes after a device's command ran in it on
@@ -33,7 +34,7 @@ export function ControlledFrom({ session }: { session: string }) {
   if (!line) return null
   return (
     <span className="flex max-w-64 min-w-0 items-center gap-1 self-center text-xs text-faint">
-      <Smartphone aria-hidden className="size-3 shrink-0" />
+      <Icon icon={Smartphone} size={12} />
       <span className="truncate">{line}</span>
     </span>
   )
