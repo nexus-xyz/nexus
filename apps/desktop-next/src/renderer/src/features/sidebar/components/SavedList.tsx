@@ -21,7 +21,9 @@ export const SavedList = memo(function SavedList() {
 
   const groups = new Map<string, SavedRow[]>()
   for (const row of away) {
-    const name = (row.project !== workspace && projects.find(({ id }) => id === row.project)?.name) || ''
+    const folder = projects.find(({ id }) => id === row.project)
+    const group = folder?.group && projects.find(({ id }) => id === folder.group)
+    const name = row.project === workspace ? '' : (group || folder)?.name ?? ''
     groups.set(name, [...(groups.get(name) ?? []), row])
   }
   return (

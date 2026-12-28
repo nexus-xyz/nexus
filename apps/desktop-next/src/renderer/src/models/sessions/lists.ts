@@ -3,6 +3,7 @@ import { AccountList, SessionList } from '@shared/nexus-kit/protocol/session-sto
 import type { Watch, WatchItem } from '@shared/nexus-kit/protocol/client'
 import { replaceEqualDeep } from '@tanstack/react-query'
 import { core, type CoreServerName } from '@/services/core'
+import { kept } from '../kept'
 import { joinProjects } from './join'
 import { call, platform } from '@/services/platform'
 import { goesWithout } from '../account'
@@ -101,6 +102,8 @@ function publishSoon() {
   }
 }
 
+/** Only the repository names and project ids, scoped like the saved sidebar. A failed refresh changes nothing. */
+export const savedLinks = kept<Parameters<typeof joinProjects>[1]>('list-links', { stays: true })
 let reading: Lists['projects'] | undefined
 let generation = 0
 export function refreshLinks() {
@@ -111,7 +114,10 @@ function readLinks(projects: Lists['projects']) {
   reading = projects
   if (cloudIsOff() || !projects.some((p) => p.server === 'cloud') || !projects.some((p) => p.server === 'local' && p.repositories?.length)) return
   void call('projects.all').then((shared) => {
-    if (request === generation && reading === projects && useLists.getState().projects === projects) useLists.setState({ joined: joinProjects(projects, shared) })
+    if (request !== generation || useLists.getState().projects !== projects) return
+    const links = shared.map(({ id, repos }) => ({ id, repos: repos.map(({ name }) => ({ name })) }))
+    savedLinks.put('cloud', links)
+    useLists.setState({ joined: joinProjects(projects, links) })
   }, () => {})
 }
 
@@ -143,7 +149,7 @@ function publish() {
     unsure: !!sources.get('local')?.unsure,
     sessions: sameItems(was.sessions.values(), sessions.values()) ? was.sessions : sessions,
     projects: list,
-    joined: changed ? joinProjects(list, []) : was.joined,
+    joined: changed ? joinProjects(list, cloudIsOff() ? [] : savedLinks.getState().cloud ?? []) : was.joined,
     loaded: was.loaded.local === loaded.local && was.loaded.cloud === loaded.cloud && was.loaded.nexus === loaded.nexus ? was.loaded : loaded,
     projectsIn: was.projectsIn.local === projectsIn.local && was.projectsIn.cloud === projectsIn.cloud && was.projectsIn.nexus === projectsIn.nexus ? was.projectsIn : projectsIn,
   })

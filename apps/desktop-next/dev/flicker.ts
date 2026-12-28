@@ -80,6 +80,7 @@ const SCENES: Record<string, Scene> = {
   'file link': { page: true, world: 'workbench', path: '/session/cs_names', hover: true, on: button('public/logo.png') },
   'no account': { page: true, world: 'no-account&none', path: '/', on: button('Sign in') },
   permissions: { path: session, on: button(/^Permissions/) },
+  'joined sidebar': { page: true, world: 'joined', path: '/', before: async (page) => { await page.locator('span[role="img"][title]').first().waitFor() }, on: button('More for docs') },
   'sidebar tab': { path: session, on: (page) => page.getByRole('tab', { name: /Inbox/ }), only: true },
 }
 
