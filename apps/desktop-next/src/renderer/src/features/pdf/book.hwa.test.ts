@@ -5,6 +5,9 @@ import { FRESH } from './reading'
 const { viewer, events } = vi.hoisted(() => ({
   viewer: vi.fn(class {
     renderingQueue = { getHighestPriority() {} }
+    setDocument() {}
+    cleanup() {}
+    getPageView() {}
   }),
   events: new Map<string, (event: unknown) => void>(),
 }))
@@ -17,6 +20,7 @@ vi.mock('pdfjs-dist/web/pdf_viewer.mjs', () => ({
   PDFLinkService: class {
     goToDestination() {}
     setViewer() {}
+    setDocument() {}
   },
   RenderingStates: {},
 }))

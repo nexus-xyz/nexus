@@ -19,10 +19,13 @@ vi.mock('pdfjs-dist/web/pdf_viewer.mjs', () => ({
   PDFLinkService: class {
     goToDestination() {}
     setViewer() {}
+    setDocument() {}
   },
   PDFViewer: class {
     renderingQueue = { getHighestPriority() {} }
     getPageView() { return view }
+    setDocument() {}
+    cleanup() {}
   },
 }))
 
@@ -49,6 +52,7 @@ async function open() {
   view.canvas = page()
   vi.stubGlobal('requestIdleCallback', idle)
   vi.stubGlobal('requestAnimationFrame', () => 1)
+  vi.stubGlobal('cancelAnimationFrame', () => {})
   vi.stubGlobal('ResizeObserver', class { disconnect() {} })
   vi.stubGlobal('document', { createElement: (tag: string) => tag === 'canvas' ? preview : { remove() {} }, addEventListener() {} })
   vi.stubGlobal('createImageBitmap', async () => ({ width: 2, height: 2, close() {} }))
