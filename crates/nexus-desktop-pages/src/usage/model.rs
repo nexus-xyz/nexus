@@ -1,4 +1,5 @@
 use super::*;
+pub(super) use nexus_desktop_ui::format::usd_decimal;
 
 /// A row's figures (`UsageFigures`).
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -492,6 +493,11 @@ pub(super) struct Stack {
     pub(super) max: f64,
 }
 
+/// Subtraction can leave a fraction of a microdollar. Reports have six decimal places.
+pub(super) fn report_difference(value: f64) -> f64 {
+    (value * 1_000_000.).round() / 1_000_000.
+}
+
 /// The report as stacked columns: the top three groups in hues, the rest as one grey Other (`stackOf`).
 pub(super) fn stack_of(report: &Report) -> Stack {
     let mut ranked: Vec<&Group> = report.groups.iter().filter(|group| group.figures.spent > 0.).collect();
@@ -515,7 +521,7 @@ pub(super) fn stack_of(report: &Report) -> Stack {
                 .iter()
                 .map(|group| *day.groups.get(&group.key).unwrap_or(&0.))
                 .collect();
-            let other = (day.figures.spent - values.iter().sum::<f64>()).max(0.);
+            let other = report_difference(day.figures.spent - values.iter().sum::<f64>()).max(0.);
             let mut values = values;
             values.push(other);
             Column {
@@ -536,7 +542,7 @@ pub(super) fn stack_of(report: &Report) -> Stack {
             key: "__other".into(),
             label: "Other".into(),
             hue: 0,
-            total: other,
+            total: report_difference(other),
         });
     } else {
         for column in &mut columns {
@@ -604,7 +610,7 @@ pub(super) fn movers(sets: &[(&str, &Report, &Report)]) -> Vec<(String, String, 
             let previous = before.groups.iter().find(|g| &g.key == key);
             let was = previous.map(|g| g.figures.spent).unwrap_or(0.);
             let is = current.map(|g| g.figures.spent).unwrap_or(0.);
-            let change = is - was;
+            let change = report_difference(is - was);
             if change.abs() < 0.01 {
                 continue;
             }
@@ -786,26 +792,6 @@ impl CallPage {
             next_cursor: text_of(value, "nextCursor"),
         })
     }
-}
-
-/// A decimal dollar string as money, from its digits: whole cents keep two places, smaller amounts keep theirs.
-pub(super) fn usd_decimal(value: &str) -> String {
-    let trimmed = value.trim();
-    let (sign, rest) = trimmed.strip_prefix('-').map(|r| ("-", r)).unwrap_or(("", trimmed));
-    let Some((whole, fraction)) = rest.split_once('.') else {
-        return match rest.parse::<u64>() {
-            Ok(n) => format!("{sign}${}.00", ui::count(n)),
-            Err(_) => value.to_string(),
-        };
-    };
-    let fraction = fraction.trim_end_matches('0');
-    let fraction = format!("{fraction:0<2}");
-    let whole = whole
-        .parse::<u64>()
-        .map(ui::count)
-        .unwrap_or_else(|_| whole.to_string());
-    let zero = whole == "0" && fraction.chars().all(|c| c == '0');
-    format!("{}${whole}.{fraction}", if zero { "" } else { sign })
 }
 
 pub(super) fn capitalize(text: &str) -> String {

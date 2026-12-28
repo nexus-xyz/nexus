@@ -86,6 +86,11 @@ async fn fake_gateway(state: Arc<Mutex<State>>) -> u16 {
                         if !machine {
                             return Err(refused(StatusCode::FORBIDDEN, "not_machine_token"));
                         }
+                        // Nexus gives a plan login only to a host that says it knows what such a session needs.
+                        let knows = request.headers().get("x-nexus-host-knows");
+                        if knows.is_none_or(|knows| knows != "plan-login") {
+                            return Err(refused(StatusCode::FORBIDDEN, "old_host"));
+                        }
                         route = Some(Route::Host);
                     } else if let Some(id) = path.strip_prefix(&format!("{base}/host/streams/")) {
                         if !machine {
@@ -507,7 +512,13 @@ async fn a_cloud_machine_keeps_the_notes_copy_and_a_server_refuses_it() {
     let notes = store.entries(None).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(notes.len(), 1);
     assert_eq!(notes[0].text, "Run the tests with just test");
-    assert_eq!(store.copy_mark(), Some(nexus_agent_memory::CopyMark { left_out: 3 }));
+    assert_eq!(
+        store.copy_mark(),
+        Some(nexus_agent_memory::CopyMark {
+            left_out: 3,
+            ..Default::default()
+        })
+    );
 
     let removed = running
         .server

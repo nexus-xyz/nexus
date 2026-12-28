@@ -6,7 +6,7 @@ use std::path::Path;
 
 use uuid::Uuid;
 
-use crate::{Entries, Entry, Scope, Source, Store, parse_entry, read_dir_if_present, remove, valid_text};
+use crate::{Changed, Entries, Entry, NoteChange, Scope, Source, Store, parse_entry, read_dir_if_present, remove};
 
 /// The file that says the person turned shared memory off. No file and no `enabled` file: never turned on.
 const OFF_BY_CHOICE: &str = "off";
@@ -178,16 +178,8 @@ impl Store {
 
     /// Replace a note's text wherever it is kept. For the person's own views; agents use [`Store::edit`].
     pub fn edit_by_id(&self, id: Uuid, text: &str) -> io::Result<bool> {
-        let text = valid_text(text)?;
-        self.require_enabled()?;
-        let _lock = self.lock()?;
-        self.require_enabled()?;
-        let Some(mut entry) = self.find_anywhere(id)? else {
-            return Ok(false);
-        };
-        entry.text = text.to_string();
-        self.write_entry(&entry)?;
-        Ok(true)
+        let changed = self.change_note(id, None, &NoteChange::Edit(text.to_owned()))?;
+        Ok(matches!(changed, Changed::Done(_)))
     }
 
     /// Delete a note wherever it is kept. For the person's own views; agents use [`Store::forget`].

@@ -1,5 +1,7 @@
 //! Wire the active GPUI session and its actual resource registries to navigation.
 use super::*;
+use nexus_desktop_ui::aimed::aimed;
+use nexus_workbench::hidden_chars::show_hidden;
 use std::time::{Duration, Instant};
 mod state;
 mod status;
@@ -379,6 +381,7 @@ impl Workspace {
         let allow = browser.clone();
         let decline = browser;
         let allow_id = request.id.clone();
+        let asked = request.id.clone();
         let decline_id = request.id;
         Some(
             h_flex()
@@ -386,8 +389,10 @@ impl Workspace {
                 .flex_wrap()
                 .text_size(px(12.))
                 .text_color(palette.muted)
-                .child(format!("Agent wants the browser back · {}", request.url))
-                .child(
+                .child(format!("Agent wants the browser back · {}", show_hidden(&request.url)))
+                .child(aimed(
+                    "workbench-browser-allow",
+                    &asked,
                     crate::side::chip("workbench-browser-allow", "Allow", false, palette).on_click(cx.listener(
                         move |_, _, _, cx| {
                             allow.update(cx, |browser, cx| {
@@ -395,7 +400,7 @@ impl Workspace {
                             });
                         },
                     )),
-                )
+                ))
                 .child(
                     crate::side::chip("workbench-browser-decline", "Don't allow", false, palette).on_click(
                         cx.listener(move |_, _, _, cx| {
@@ -471,7 +476,13 @@ fn render_purchase(
     palette: Palette,
     cx: &mut Context<Workspace>,
 ) -> Option<AnyElement> {
-    let line = browser.read(cx).purchase_request()?.purchase.prompt("Agent");
+    let (asked, line) = {
+        let ask = browser.read(cx).purchase_request()?;
+        (
+            ask.id.to_string(),
+            show_hidden(&ask.purchase.prompt("Agent")).into_owned(),
+        )
+    };
     let approve = browser.clone();
     let decline = browser.clone();
     Some(
@@ -481,11 +492,13 @@ fn render_purchase(
             .text_size(px(12.))
             .text_color(palette.muted)
             .child(line)
-            .child(
+            .child(aimed(
+                "workbench-purchase-approve",
+                &asked,
                 crate::side::chip("workbench-purchase-approve", "Approve", false, palette).on_click(
                     cx.listener(move |_, _, _, cx| approve.update(cx, |browser, cx| browser.answer_purchase(true, cx))),
                 ),
-            )
+            ))
             .child(
                 crate::side::chip("workbench-purchase-decline", "Decline", false, palette).on_click(
                     cx.listener(move |_, _, _, cx| {

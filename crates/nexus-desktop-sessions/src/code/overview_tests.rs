@@ -86,6 +86,7 @@ fn one_overview_preserves_scope_archive_side_chat_and_list_order() {
     }
     let reader = CodeReader {
         include_local: false,
+        sign_in: None,
         reader: store.reader(),
         scope: SCOPE.into(),
     };
@@ -123,6 +124,7 @@ fn an_overview_refresh_moves_a_session_between_active_and_archived() {
     store.insert_thread(&session).unwrap();
     let reader = CodeReader {
         include_local: false,
+        sign_in: None,
         reader: store.reader(),
         scope: SCOPE.into(),
     };
@@ -163,6 +165,7 @@ fn an_overview_keeps_live_background_work_for_active_and_archived_sessions() {
     }
     let reader = CodeReader {
         include_local: false,
+        sign_in: None,
         reader: store.reader(),
         scope: SCOPE.into(),
     };
@@ -178,6 +181,7 @@ fn an_unreadable_thread_snapshot_fails_both_overview_parts() {
     let store = Store::open(&path).unwrap();
     let reader = CodeReader {
         include_local: false,
+        sign_in: None,
         reader: store.reader(),
         scope: SCOPE.into(),
     };
@@ -210,6 +214,7 @@ fn benchmark_overview() {
         }
         let reader = CodeReader {
             include_local: false,
+            sign_in: None,
             reader: store.reader(),
             scope: SCOPE.into(),
         };
@@ -254,6 +259,7 @@ fn signed_in_overview_keeps_the_local_ledger_beside_its_organization() {
         reader: store.reader(),
         scope: SCOPE.into(),
         include_local: true,
+        sign_in: None,
     };
     let sessions = reader.overview().0.unwrap().remove(0).sessions;
     assert_eq!(sessions.len(), 2);

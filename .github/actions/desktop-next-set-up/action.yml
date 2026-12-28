@@ -1,0 +1,13 @@
+name: Set up apps/desktop-next
+description: Node and the packages of apps/desktop-next, from a cache when the lockfile did not change.
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      with:
+        node-version: 24
+        cache: npm
+        cache-dependency-path: apps/desktop-next/package-lock.json
+    - run: npm ci --no-audit --no-fund --loglevel=error --prefer-offline
+      shell: bash
+      working-directory: apps/desktop-next

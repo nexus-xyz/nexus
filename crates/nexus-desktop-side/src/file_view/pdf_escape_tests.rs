@@ -83,7 +83,8 @@ fn open<'a>(dir: &TempDir, cx: &'a mut TestAppContext) -> (Entity<FileView>, &'a
     let place = crate::Place::Here(Ok(crate::code::SessionFolder {
         path: dir.0.clone(),
         base: None,
-    }));
+    }
+    .into()));
     let saved = FileViewState {
         path: "paper.pdf".into(),
         ..Default::default()
@@ -198,7 +199,7 @@ fn escape_closes_every_open_thing_of_the_pdf_reader_one_at_a_time_in_the_designs
         line = view.update(cx, |view, _| {
             let pdf = pdf_of(view);
             let glyphs = &pdf.canvas.as_ref()?.texts.get(&0)?.glyphs;
-            let drawn = super::pdf_passages::drawn_on(pdf.notes.notes.as_ref()?, &pdf.notes.passages, 0, glyphs);
+            let drawn = super::pdf_passages::drawn_on(pdf.notes.notes.as_ref()?, &pdf.notes.passages, 0, glyphs, None);
             drawn.first().and_then(|drawn| drawn.lines.first().copied())
         });
         if line.is_some() {

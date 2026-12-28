@@ -753,6 +753,15 @@ impl WebWindowInner {
                 return;
             }
 
+            // Nexus: with a field in focus, the browser's own paste shortcut makes a `paste` event, which carries the text
+            // (`register_paste`). Sent to the app, the key would start a clipboard read instead: the browser asks the
+            // person's permission for that, and the field drops its answer when they type before it comes.
+            if is_paste_shortcut(&key, &modifiers, this.is_mac)
+                && this.state.borrow().input_handler.is_some()
+            {
+                return;
+            }
+
             let keystroke = Keystroke {
                 modifiers: keystroke_modifiers(&key, modifiers),
                 key,
@@ -1375,6 +1384,16 @@ fn is_modifier_only_key(key: &str) -> bool {
         key,
         "control" | "alt" | "shift" | "platform" | "capslock" | "compose" | "process"
     )
+}
+
+/// Ctrl+V, or Cmd+V on a Mac: the browser's own paste. Nexus's.
+fn is_paste_shortcut(key: &str, modifiers: &Modifiers, is_mac: bool) -> bool {
+    let command = if is_mac {
+        modifiers.platform && !modifiers.control
+    } else {
+        modifiers.control && !modifiers.platform
+    };
+    command && !modifiers.alt && !modifiers.shift && key == "v"
 }
 
 /// Whether a keystroke with these modifiers produces text to insert.

@@ -6,7 +6,9 @@
 //! is a comment. The merge request's author's own notes are left out, as GitHub leaves out the signed-in person's: the
 //! watched merge request is usually the person's own, and `glab` does not say who is signed in without one more call.
 //! The head pipeline is the one check. A failed discussions read leaves the reviews out of that read, not the read.
+//! So does a failed read of who wrote them: one more call asks which authors can push ([`Review::writer`]).
 
+use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::path::Path;
 use std::time::Duration;
@@ -40,18 +42,65 @@ pub(crate) async fn read(
     ) {
         (Some("opened"), Some(project), Some(iid)) => {
             let endpoint = format!("projects/{project}/merge_requests/{iid}/discussions?per_page=100");
-            run(program, folder, path, &["api", &endpoint], deadline)
-                .await
-                .ok()
-                .and_then(|out| serde_json::from_slice::<Value>(&out).ok())
+            let read = async |endpoint: String| {
+                let out = run(program, folder, path, &["api", &endpoint], deadline).await.ok()?;
+                serde_json::from_slice::<Value>(&out).ok()
+            };
+            match read(endpoint).await {
+                Some(discussions) => match authors(&discussions).as_slice() {
+                    [] => Some((discussions, HashSet::new())),
+                    ids => read(members(project, ids))
+                        .await
+                        .map(|members| (discussions, writers(&members))),
+                },
+                None => None,
+            }
         }
         _ => None,
     };
-    parse(&request, discussions.as_ref())
+    let (discussions, writers) = discussions.unzip();
+    parse(&request, discussions.as_ref(), &writers.unwrap_or_default())
 }
 
-/// A merge request from `glab mr view --output json`, with its discussions (`GET …/discussions`) when they were read.
-pub fn parse(request: &Value, discussions: Option<&Value>) -> Result<PullRequestStatus, String> {
+/// The ids of those who opened a discussion.
+fn authors(discussions: &Value) -> Vec<u64> {
+    let mut ids: Vec<u64> = discussions
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|discussion| discussion["notes"][0]["author"]["id"].as_u64())
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    // One page of members: past it, an author reads as one who cannot write.
+    ids.truncate(100);
+    ids
+}
+
+/// Asks which of `ids` are members of the project, by its groups too.
+fn members(project: u64, ids: &[u64]) -> String {
+    let ids: String = ids.iter().map(|id| format!("&user_ids%5B%5D={id}")).collect();
+    format!("projects/{project}/members/all?per_page=100{ids}")
+}
+
+/// The members who can push: a Developer (30) or above.
+fn writers(members: &Value) -> HashSet<u64> {
+    members
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|member| member["access_level"].as_u64().is_some_and(|level| level >= 30))
+        .filter_map(|member| member["id"].as_u64())
+        .collect()
+}
+
+/// A merge request from `glab mr view --output json`, with its discussions (`GET …/discussions`) when they were read,
+/// and the ids of those who can push.
+pub fn parse(
+    request: &Value,
+    discussions: Option<&Value>,
+    writers: &HashSet<u64>,
+) -> Result<PullRequestStatus, String> {
     let text = |key: &str| {
         request[key]
             .as_str()
@@ -104,6 +153,7 @@ pub fn parse(request: &Value, discussions: Option<&Value>) -> Result<PullRequest
         if first["system"] == true || (!author.is_empty() && by == author) {
             continue;
         }
+        let writer = first["author"]["id"].as_u64().is_some_and(|id| writers.contains(&id));
         let body = first["body"].as_str().unwrap_or_default().trim().to_string();
         let open_thread = discussion["notes"]
             .as_array()
@@ -117,6 +167,7 @@ pub fn parse(request: &Value, discussions: Option<&Value>) -> Result<PullRequest
             reviews.push(Review {
                 id: format!("discussion:{id}"),
                 author: by.to_string(),
+                writer,
                 state: "CHANGES_REQUESTED".into(),
                 body,
                 submitted_at: first["created_at"].as_str().map(String::from),
@@ -127,6 +178,7 @@ pub fn parse(request: &Value, discussions: Option<&Value>) -> Result<PullRequest
             comments.push(Comment {
                 id: format!("note:{id}"),
                 author: by.to_string(),
+                writer,
                 body,
             });
         }
@@ -182,7 +234,7 @@ mod tests {
         let mut opened = request("opened", Some("failed"), "mergeable", false);
         opened["source_branch"] = json!("fix-login");
         opened["target_branch"] = json!("main");
-        let status = parse(&opened, None).expect("status");
+        let status = parse(&opened, None, &HashSet::new()).expect("status");
         assert_eq!(
             (status.head_branch.as_str(), status.base_branch.as_str()),
             ("fix-login", "main")
@@ -206,36 +258,41 @@ mod tests {
             ("manual", "skipped"),
             ("canceled", "failure"),
         ] {
-            let status = parse(&request("opened", Some(pipeline), "mergeable", false), None).expect("status");
+            let status = parse(
+                &request("opened", Some(pipeline), "mergeable", false),
+                None,
+                &HashSet::new(),
+            )
+            .expect("status");
             assert_eq!(status.checks[0].state, state, "{pipeline}");
         }
         assert!(
-            parse(&request("opened", None, "mergeable", false), None)
+            parse(&request("opened", None, "mergeable", false), None, &HashSet::new())
                 .expect("status")
                 .checks
                 .is_empty()
         );
-        let conflict = parse(&request("opened", None, "conflict", true), None).expect("status");
+        let conflict = parse(&request("opened", None, "conflict", true), None, &HashSet::new()).expect("status");
         assert_eq!(conflict.mergeable, "CONFLICTING");
         assert_eq!(
-            parse(&request("opened", None, "checking", true), None)
+            parse(&request("opened", None, "checking", true), None, &HashSet::new())
                 .expect("status")
                 .mergeable,
             "UNKNOWN"
         );
         assert_eq!(
-            parse(&request("merged", None, "not_open", false), None)
+            parse(&request("merged", None, "not_open", false), None, &HashSet::new())
                 .expect("status")
                 .state,
             "MERGED"
         );
         assert_eq!(
-            parse(&request("closed", None, "not_open", false), None)
+            parse(&request("closed", None, "not_open", false), None, &HashSet::new())
                 .expect("status")
                 .state,
             "CLOSED"
         );
-        assert!(parse(&json!({"title": "no number"}), None).is_err());
+        assert!(parse(&json!({"title": "no number"}), None, &HashSet::new()).is_err());
         let json = serde_json::to_string(&conflict).expect("json");
         assert!(json.contains("\"host\":\"gitlab\""), "{json}");
     }
@@ -259,6 +316,7 @@ mod tests {
         let status = parse(
             &request("opened", None, "discussions_not_resolved", false),
             Some(&discussions),
+            &HashSet::new(),
         )
         .expect("status");
         assert_eq!(status.reviews.len(), 1);
@@ -277,6 +335,7 @@ mod tests {
             [Comment {
                 id: "note:4".into(),
                 author: "cy".into(),
+                writer: false,
                 body: "Nice.".into()
             }]
         );
@@ -321,18 +380,22 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn reads_the_merge_request_then_its_discussions_with_prompts_off() {
+        async fn reads_the_merge_request_its_discussions_and_who_can_push_with_prompts_off() {
             let cli = FakeGlab::new(
                 r#"test "$NO_PROMPT" = true && test "$GIT_TERMINAL_PROMPT" = 0 || exit 2
 case "$*" in
   "mr view 7 --output json") printf '%s' '{"iid":7,"project_id":99,"title":"Fix","state":"opened","web_url":"https://gitlab.com/t/a/-/merge_requests/7","author":{"username":"ada"},"head_pipeline":{"status":"failed","web_url":"https://gitlab.com/t/a/-/pipelines/5"}}' ;;
-  "api projects/99/merge_requests/7/discussions?per_page=100") printf '%s' '[{"id":"d1","notes":[{"id":1,"author":{"username":"bob"},"body":"Why?","resolvable":true,"resolved":false}]}]' ;;
+  "api projects/99/merge_requests/7/discussions?per_page=100") printf '%s' '[{"id":"d1","notes":[{"id":1,"author":{"id":3,"username":"bob"},"body":"Why?","resolvable":true,"resolved":false}]},{"id":"d2","notes":[{"id":2,"author":{"id":4,"username":"cy"},"body":"And?","resolvable":true,"resolved":false}]}]' ;;
+  "api projects/99/members/all?per_page=100&user_ids%5B%5D=3&user_ids%5B%5D=4") printf '%s' '[{"id":3,"access_level":30},{"id":4,"access_level":20}]' ;;
   *) echo "unexpected: $*" >&2; exit 3 ;;
 esac"#,
             );
             let status = cli.read(Some("7")).await.expect("status");
             assert_eq!(status.checks[0].state, "failure");
             assert_eq!(status.reviews[0].id, "discussion:d1");
+            // bob is a Developer, cy a Reporter, who cannot push.
+            let writers: Vec<bool> = status.reviews.iter().map(|review| review.writer).collect();
+            assert_eq!(writers, [true, false]);
         }
 
         #[tokio::test]

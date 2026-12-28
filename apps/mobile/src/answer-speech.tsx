@@ -11,10 +11,14 @@ export function useAnswerSpeech() {
   const focused = useScreenFocused();
   const [reading, setReading] = useState<string | null>(null);
   const generation = useRef(0);
+  // Android starts its speech engine on the first call into expo-speech, `stop` included, and expo-speech 58 can take
+  // the app down while that engine starts (SpeechModule.kt's onInit reads its engine before it is set). Before a read
+  // there is nothing to stop, so this makes no call until the person reads an answer aloud.
+  const spoken = useRef(false);
   const stop = useCallback(async () => {
     generation.current += 1;
     setReading(null);
-    await Speech.stop();
+    if (spoken.current) await Speech.stop();
   }, []);
 
   useEffect(() => {
@@ -31,6 +35,7 @@ export function useAnswerSpeech() {
     if (current !== generation.current) return;
     const chunks = speechChunks(text, Speech.maxSpeechInputLength);
     if (!chunks.length) return;
+    spoken.current = true;
     setReading(id);
     const finish = () => { if (generation.current === current) setReading(null); };
     chunks.forEach((chunk, index) => Speech.speak(chunk, {

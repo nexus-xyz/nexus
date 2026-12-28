@@ -5,7 +5,7 @@ use std::sync::{Arc, atomic::Ordering};
 
 use serde::{Deserialize, Serialize};
 
-use crate::lease::{self, Locked};
+use crate::lease::{self, Locked, Work};
 use crate::{Live, Result, Workbench};
 
 // Hold every state until the restart check finishes, without waiting for one ([`lease::try_lock`]).
@@ -15,6 +15,11 @@ fn try_lock_sessions(lives: &HashMap<String, Arc<Live>>) -> Result<Vec<Locked<'_
         return Err("A session is changing. Wait a moment, then try restarting again.".into());
     }
     Ok(sessions)
+}
+
+/// Whether an update restart stops `work`: a wake-up outlives it.
+fn stops(work: Work) -> bool {
+    work != Work::Wakeup
 }
 
 /// A conversation to offer after the app restarts. No prompts, credentials or native agent identifiers are kept.
@@ -36,7 +41,8 @@ impl Workbench {
         let outside = self.outside();
         let lives = self.inner.live.lock().unwrap_or_else(|p| p.into_inner());
         let sessions = try_lock_sessions(&lives)?;
-        if self.lease_of(&sessions, outside).held() {
+        let lease = self.lease_of(&sessions, outside);
+        if lease.live().any(|claim| claim.work != Work::Wakeup) {
             return Err("Code sessions are still running. Finish or stop them, then choose Restart now again.".into());
         }
         self.inner.update_restart.store(true, Ordering::SeqCst);
@@ -44,7 +50,7 @@ impl Workbench {
     }
 
     /// The running sessions the machine's lease holds ([`lease`]), in every organization: their turns, approvals,
-    /// background work and wake-ups. Idle processes are omitted.
+    /// background work. Idle processes are omitted, and a wake-up comes after the restart ([`crate::wake::kept`]).
     pub fn update_restart_sessions(&self) -> Result<Vec<Session>> {
         let outside = self.outside();
         let lives = self.inner.live.lock().unwrap_or_else(|p| p.into_inner());
@@ -52,7 +58,7 @@ impl Workbench {
         let lease = self.lease_of(&sessions, outside);
         sessions
             .iter()
-            .filter(|session| lease.holds(session.id, |_| true))
+            .filter(|session| lease.holds(session.id, stops))
             .map(|session| self.update_session(session.id, session.live))
             .collect()
     }
@@ -66,18 +72,18 @@ impl Workbench {
             return Err("An update restart is already in progress.".into());
         }
         let lease = self.lease_of(&locked, outside);
-        if lease.holds("", |work| work == crate::lease::Work::Starting) {
+        if lease.holds("", |work| work == Work::Starting) {
             return Err(
                 "A session is starting or receiving a message. Wait a moment, then try restarting again.".into(),
             );
         }
         let mut sessions = Vec::new();
         for Locked { id, live, .. } in &locked {
-            if !lease.holds(id, |_| true) {
+            if !lease.holds(id, stops) {
                 continue;
             }
             if !confirmed.iter().any(|session| {
-                session.id == *id && session.scope == live.scope && session.identity == live.recovery_identity
+                session.id == *id && session.scope == live.scope.scope() && session.identity == live.recovery_identity
             }) {
                 return Err("More agents started working. Review the running agents before restarting.".into());
             }
@@ -90,7 +96,7 @@ impl Workbench {
     fn update_session(&self, id: &str, live: &Live) -> Result<Session> {
         Ok(Session {
             id: id.to_string(),
-            scope: live.scope.clone(),
+            scope: live.scope.scope().to_owned(),
             identity: live.recovery_identity.clone(),
             last_user: self.reader().last_seqs(id, 0)?.user.unwrap_or(0),
             last_turn_end: self.reader().last_seqs(id, 0)?.turn_end.unwrap_or(0),
@@ -102,11 +108,11 @@ impl Workbench {
         if self.inner.host.update_recovery_identity().as_deref() != Some(session.identity.as_str()) {
             return Err("The signed-in account changed. Switch back before continuing this agent.".into());
         }
-        if !self.in_scope(&session.scope) {
+        if !self.in_org(&session.scope) {
             return Err("Switch to this session's organization before continuing it.".into());
         }
         let record = self.record(&session.id)?;
-        if record.scope != session.scope {
+        if record.scope.scope() != session.scope || !self.in_scope(&record.scope) {
             return Err("This session belongs to another organization.".into());
         }
         if record.summary.dormant() {

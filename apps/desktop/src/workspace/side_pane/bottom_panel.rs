@@ -15,7 +15,7 @@ const SAVE_SETTLE: Duration = Duration::from_millis(400);
 
 pub(super) struct Panel {
     /// The shell set this scope is presenting. The Workbench owns its lifetime.
-    shown: Option<(Scope, PathBuf)>,
+    pub(super) shown: Option<(Scope, PathBuf)>,
     pub(super) layouts: Layouts,
     /// The scope whose saved layout was last brought back, so a failed restore is not tried on every frame.
     restored: Option<Scope>,
@@ -73,6 +73,10 @@ impl Workspace {
     pub(in crate::workspace) fn bottom_terminal(&self) -> Option<&Entity<TerminalSet>> {
         let (scope, key) = self.side.bottom.shown.as_ref()?;
         if !self.side.bottom_beta || self.workbench_hidden() || self.side.scope.as_ref() != Some(scope) {
+            return None;
+        }
+        // A cloud session not made yet shares its project's scope, whose shells run on this computer.
+        if super::super::cloud_unmade::open(self) {
             return None;
         }
         self.side.terminals.get(key).map(|(set, _)| set)
@@ -260,7 +264,7 @@ impl Workspace {
         cx.notify();
     }
 
-    fn bottom_shell_set(
+    pub(super) fn bottom_shell_set(
         &mut self,
         scope: &Scope,
         new: bool,
@@ -270,9 +274,12 @@ impl Workspace {
         if self.side.scope.as_ref() != Some(scope) {
             return Err("The session is still opening. Try the terminal again in a moment.".into());
         }
+        if super::super::cloud_unmade::open(self) {
+            return Err(crate::i18n::tr(super::super::cloud_unmade::NO_SHELL).to_string());
+        }
         let remote = self.side.server.is_some();
         if remote && self.open_session_asleep() {
-            return Err(crate::i18n::tr(super::super::cloud_asleep::NO_SHELL).to_string());
+            return Err(super::super::cloud_asleep::no_shell(self).to_string());
         }
         let key = match scope {
             _ if remote => self.side.terminal_key(),

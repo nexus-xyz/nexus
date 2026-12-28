@@ -27,6 +27,10 @@ use serde::{Deserialize, Serialize};
 pub trait Store: Send + Sync {
     /// The secret, or `Ok(None)` when there is no item. Preserve the platform error so callers can tell why a read failed.
     fn read(&self, service: &str, account: &str) -> Result<Option<String>, keyring::Error>;
+    /// [`Store::read`] with no prompt: a store that is locked or not there is an `Err`.
+    fn read_unasked(&self, service: &str, account: &str) -> Result<Option<String>, String> {
+        self.read(service, account).map_err(|error| error.to_string())
+    }
     fn write(&self, service: &str, account: &str, secret: &str) -> Result<(), String>;
     /// [`Store::write`] with the platform error kept, so a caller can tell a store the person left locked from one
     /// that is not there. By default [`Store::write`]'s text, as a platform failure.
@@ -42,6 +46,20 @@ pub trait Store: Send + Sync {
 pub struct OsStore;
 
 impl Store for OsStore {
+    #[cfg(target_os = "linux")]
+    fn read_unasked(&self, service: &str, account: &str) -> Result<Option<String>, String> {
+        crate::provider_keys::read_unasked(service, account)
+            .map_err(|()| "The keyring is locked or not there.".to_string())
+    }
+
+    /// macOS asks the person before a program reads an item that another program made. Not here: the read fails then.
+    #[cfg(target_os = "macos")]
+    fn read_unasked(&self, service: &str, account: &str) -> Result<Option<String>, String> {
+        let _quiet = security_framework::os::macos::keychain::SecKeychain::disable_user_interaction()
+            .map_err(|error| error.to_string())?;
+        self.read(service, account).map_err(|error| error.to_string())
+    }
+
     fn read(&self, service: &str, account: &str) -> Result<Option<String>, keyring::Error> {
         match keyring::Entry::new(service, account).and_then(|entry| entry.get_password()) {
             Ok(secret) => Ok(Some(secret)),
@@ -51,20 +69,15 @@ impl Store for OsStore {
     }
 
     fn write(&self, service: &str, account: &str, secret: &str) -> Result<(), String> {
-        keyring::Entry::new(service, account)
-            .and_then(|entry| entry.set_password(secret))
-            .map_err(|error| error.to_string())
+        crate::os_entries::save(service, account, secret).map_err(|error| crate::os_entries::said(&error))
     }
 
     fn write_kept(&self, service: &str, account: &str, secret: &str) -> Result<(), keyring::Error> {
-        keyring::Entry::new(service, account).and_then(|entry| entry.set_password(secret))
+        crate::os_entries::save(service, account, secret)
     }
 
     fn delete(&self, service: &str, account: &str) -> Result<(), String> {
-        match keyring::Entry::new(service, account).and_then(|entry| entry.delete_credential()) {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(error) => Err(error.to_string()),
-        }
+        crate::os_entries::delete(service, account).map_err(|error| crate::os_entries::said(&error))
     }
 }
 
@@ -185,6 +198,13 @@ impl OwnKeychain {
         let answer = self.first_read(account);
         *slot = Some(answer.clone());
         answer
+    }
+
+    /// What the own service has now, past the held answer: another program can change it while this one runs.
+    pub(crate) fn read_now(&self, account: &str) -> Result<Option<String>, String> {
+        self.store
+            .read(&self.service, account)
+            .map_err(|error| Unread::Failed(error.to_string()).to_string())
     }
 
     /// The held answer only, without waiting and without a read: for a screen that must not block on the keychain.

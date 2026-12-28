@@ -9,6 +9,7 @@ use percent_encoding::percent_decode_str;
 use serde_json::{Map, Value};
 use url::Url;
 
+mod plan_tokens;
 mod redact;
 
 use redact::SecretSet;
@@ -64,6 +65,32 @@ impl HistorySecrets {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .remember(values);
+    }
+
+    /// The token of a plan login that an agent starts on, until [`Self::forget_plan_logins`].
+    pub(crate) fn remember_plan_login(&self, token: &str) {
+        self.0
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remember_plan_login(token);
+    }
+
+    pub(crate) fn forget_plan_logins(&self) {
+        self.0
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .forget_plan_logins();
+    }
+
+    /// A row of a session's log without a plan login's token, before it is written. None: it holds none. The other
+    /// values are taken out when the history is sent, for a message that waits is read from its row again.
+    pub(crate) fn row(&self, body: &str) -> Result<Option<String>, Unavailable> {
+        let plan_logins = self.0.lock().unwrap_or_else(|error| error.into_inner()).plan_logins();
+        match plan_logins.body(body) {
+            Some(Cow::Borrowed(_)) => Ok(None),
+            Some(Cow::Owned(clean)) => Ok(Some(clean)),
+            None => Err(Unavailable),
+        }
     }
 
     /// For the credentials socket, which Windows has none of (`git_push`).

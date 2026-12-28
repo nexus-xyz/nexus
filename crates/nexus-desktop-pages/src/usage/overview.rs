@@ -1,16 +1,11 @@
+use super::format::axis_text;
 use super::*;
 use crate::usage_caps::{self, Cap, Verdict};
 use nexus_desktop_ui::tooltip::Tip as _;
+use nexus_desktop_ui::usage_summary::{self, Metric};
 
 /// The chart's height.
 const CHART_H: f32 = 220.;
-
-/// The budget panel's figures column, beside the budget or under it.
-const FIGURES_W: f32 = 320.;
-
-/// The least width the budget column takes beside the figures. Under both widths together (about 720 px of
-/// content) the figures wrap under the budget.
-const BUDGET_MIN_W: f32 = 400.;
 
 fn ready<T>(load: &Load<T>) -> Option<&T> {
     match load {
@@ -33,9 +28,23 @@ impl UsagePage {
             .child(
                 h_flex()
                     .items_start()
+                    .flex_wrap()
                     .gap(px(24.))
-                    .child(self.render_teams(palette, cx).flex_1().min_w(px(0.)))
-                    .child(self.render_movers(palette).w(px(280.)).flex_none()),
+                    .child(
+                        self.render_teams(palette, cx)
+                            .debug_selector(|| "usage-team-table".into())
+                            // Reserve the team name and all columns before placing Top movers beside them.
+                            .flex_basis(px(if self.can("budgets.manage") { 684. } else { 482. }))
+                            .flex_grow(1000.)
+                            .min_w(px(0.)),
+                    )
+                    .child(
+                        self.render_movers(palette)
+                            .debug_selector(|| "usage-top-movers".into())
+                            .flex_basis(px(280.))
+                            .min_w(px(0.))
+                            .flex_grow(1.),
+                    ),
             )
             .child(self.render_models(palette, cx))
     }
@@ -48,41 +57,13 @@ impl UsagePage {
             Load::Ready(spend) if spend.budget.is_some_and(|b| b > 0.) => self.render_pace(spend, palette),
             _ => self.render_spent(palette, cx),
         };
-        // The two columns wrap: side by side when both fit, the figures under the budget when not. The figures carry a
-        // left and a top divider, and the row sits 1 px up and left inside the clipping card, so only the divider
-        // between the columns shows: the left one beside, the top one stacked.
-        ui::card_frame(palette).child(
-            h_flex()
-                .flex_wrap()
-                .items_stretch()
-                .ml(px(-1.))
-                .mt(px(-1.))
-                .child(
-                    v_flex()
-                        .debug_selector(|| "usage-budget".into())
-                        // Beside the figures it takes all the spare width; on its own line it fills it.
-                        .flex_grow(1000.)
-                        .flex_basis(px(BUDGET_MIN_W))
-                        .min_w(px(0.))
-                        .justify_center()
-                        .px(px(24.))
-                        .py(px(20.))
-                        .child(main),
-                )
-                .child(
-                    v_flex()
-                        .debug_selector(|| "usage-figures".into())
-                        .flex_grow(1.)
-                        .flex_basis(px(FIGURES_W))
-                        .min_w(px(0.))
-                        .justify_center()
-                        .py(px(6.))
-                        .border_l_1()
-                        .border_t_1()
-                        .border_color(palette.border)
-                        .children(self.figures(palette)),
-                ),
-        )
+        let primary = main.debug_selector(|| "usage-budget".into());
+        let metrics = self
+            .metric_rows()
+            .into_iter()
+            .map(|(label, value, note)| Metric { label, value, note })
+            .collect();
+        usage_summary::summary(primary, metrics, palette)
     }
 
     fn render_pace(&self, spend: &Spend, palette: Palette) -> Div {
@@ -96,20 +77,23 @@ impl UsagePage {
                         palette.destructive,
                         format!(
                             "On pace for {} by {resets}, over the {} budget. Calls stop when it runs out.",
-                            cents(*projected),
-                            budget_text(budget)
+                            projected_text(*projected),
+                            overview_limit(budget)
                         ),
                     ),
                     "close" => (
                         palette.warning,
                         format!(
                             "On pace for {} by {resets}, close to the budget. Calls stop when it runs out.",
-                            cents(*projected)
+                            projected_text(*projected)
                         ),
                     ),
                     _ => (
                         palette.muted,
-                        format!("On pace for {} by {resets}, well within the budget.", cents(*projected)),
+                        format!(
+                            "On pace for {} by {resets}, well within the budget.",
+                            projected_text(*projected)
+                        ),
                     ),
                 };
                 (Some((share(*projected, budget).min(1.), color)), Some(line), color)
@@ -132,14 +116,14 @@ impl UsagePage {
                             .line_height(px(38.))
                             .font_weight(FontWeight::LIGHT)
                             .text_color(palette.strong)
-                            .child(cents(spend.spent)),
+                            .child(spend_text(spend.spent)),
                     )
                     .child(
                         div()
                             .debug_selector(|| "usage-budget-of".into())
                             .text_size(px(14.))
                             .text_color(palette.muted)
-                            .child(format!("of {} budget", budget_text(budget))),
+                            .child(format!("of {} budget", overview_limit(budget))),
                     ),
             )
             .child(div().mt(px(14.)).mb(px(8.)).child(parts::bar(
@@ -161,9 +145,9 @@ impl UsagePage {
                     .text_color(palette.faint)
                     .child(caption_label("usage-budget-start").child(short_date(&iso_day(spend.period_start(today())))))
                     .child(caption_label("usage-budget-left").child(if spend.reserved > 0. {
-                        format!("{} held for calls in flight", cents(spend.reserved))
+                        format!("{} held for calls in flight", spend_text(spend.reserved))
                     } else {
-                        format!("{} left", cents(spend.remaining.max(0.)))
+                        format!("{} left", spend_text(spend.remaining.max(0.)))
                     }))
                     .child(caption_label("usage-budget-resets").child(format!("Resets {resets}"))),
             )
@@ -195,7 +179,7 @@ impl UsagePage {
         let change = match (now, before) {
             (Some(now), Some(before)) => {
                 let change = now.totals.spent - before.totals.spent;
-                if change.abs() < 0.005 {
+                if change == 0. {
                     format!("Same as {}", span.versus().trim_start_matches("vs. "))
                 } else {
                     format!("{} {}", cents_signed(change), span.versus())
@@ -217,7 +201,7 @@ impl UsagePage {
                     .line_height(px(38.))
                     .font_weight(FontWeight::LIGHT)
                     .text_color(palette.strong)
-                    .child(now.map(|r| cents(r.totals.spent)).unwrap_or_else(|| "…".into())),
+                    .child(now.map(|r| spend_text(r.totals.spent)).unwrap_or_else(|| "…".into())),
             )
             .child(
                 div()
@@ -230,7 +214,7 @@ impl UsagePage {
             Load::Ready(spend) if spend.budget.is_none() => {
                 let resets = short_date(&spend.resets_at.clone().unwrap_or_else(next_month));
                 column = column.child(ui::note(
-                    format!("{} left for you · resets {resets}", cents(spend.remaining.max(0.))),
+                    format!("{} left for you · resets {resets}", spend_text(spend.remaining.max(0.))),
                     palette,
                 ));
             }
@@ -253,7 +237,7 @@ impl UsagePage {
     }
 
     /// The four figures beside the budget: calls, who is active, who is at a limit, and what the limits stopped.
-    fn figures(&self, palette: Palette) -> Vec<Div> {
+    pub(super) fn metric_rows(&self) -> Vec<(String, String, String)> {
         let wait = || "…".to_string();
         let now = ready(&self.now);
         let before = ready(&self.before);
@@ -297,9 +281,9 @@ impl UsagePage {
                 rows.push((
                     "Your limit".into(),
                     me.and_then(|p| p.limit)
-                        .map(budget_text)
+                        .map(overview_limit)
                         .unwrap_or_else(|| "None".into()),
-                    me.map(|p| format!("{} spent", cents(p.spent))).unwrap_or_default(),
+                    me.map(|p| format!("{} spent", spend_text(p.spent))).unwrap_or_default(),
                 ));
             }
             None => {
@@ -310,7 +294,7 @@ impl UsagePage {
         if let Some(prevented) = now.filter(|r| r.scope == "org").and_then(|r| r.prevented.as_ref()) {
             rows.push((
                 "Stopped by limits".into(),
-                cents(prevented.amount),
+                spend_text(prevented.amount),
                 format!(
                     "{} {}",
                     ui::count(prevented.calls),
@@ -318,10 +302,7 @@ impl UsagePage {
                 ),
             ));
         }
-        rows.into_iter()
-            .enumerate()
-            .map(|(ix, (label, value, note))| parts::figure(label, value, note, ix == 0, palette))
-            .collect()
+        rows
     }
 
     /* -------------------------------------------------------------- the chart */
@@ -373,7 +354,8 @@ impl UsagePage {
         let labeled = labeled_days(&days);
         let gap = px(if days.len() > 45 { 1. } else { 3. });
         let y_axis = v_flex()
-            .w(px(48.))
+            .min_w(px(48.))
+            .whitespace_nowrap()
             .h(px(CHART_H))
             .flex_none()
             .justify_between()
@@ -383,11 +365,7 @@ impl UsagePage {
                     .text_color(palette.faint)
                     .text_right()
                     .pr(px(6.))
-                    .child(if top < 3. {
-                        format!("${tick:.2}")
-                    } else {
-                        budget_text(*tick)
-                    })
+                    .child(axis_text(*tick, top))
             }));
         let grid = ticks.iter().map(|tick| {
             div()
@@ -404,9 +382,9 @@ impl UsagePage {
                 .iter()
                 .zip(column.values.iter())
                 .filter(|(_, value)| **value > 0.)
-                .map(|(series, value)| (hue(series.hue, palette), series.label.clone(), cents(*value)))
+                .map(|(series, value)| (hue(series.hue, palette), series.label.clone(), spend_text(*value)))
                 .collect();
-            let tip_title = format!("{} · {}", long_date(&column.day), cents(column.total));
+            let tip_title = format!("{} · {}", long_date(&column.day), spend_text(column.total));
             let tip_foot = format!("{} calls · click for its calls", ui::count(column.calls));
             let day = column.day.clone();
             let mut bar = v_flex()
@@ -449,7 +427,7 @@ impl UsagePage {
         });
         let estimate_height = (estimate / top) as f32 * CHART_H;
         let estimates = future.iter().map(|day| {
-            let tip = format!("{} · about {} at this pace", long_date(day), cents(estimate));
+            let tip = format!("{} · about {} at this pace", long_date(day), projected_text(estimate));
             div()
                 .id(SharedString::from(format!("usage-estimate-{day}")))
                 .flex_1()
@@ -493,13 +471,20 @@ impl UsagePage {
             .flex_wrap()
             .gap(px(16.))
             .mt(px(10.))
-            .children(stack.series.iter().map(|series| {
+            .children(stack.series.iter().enumerate().map(|(ix, series)| {
                 h_flex()
                     .gap(px(6.))
                     .text_size(px(12.))
                     .child(div().size(px(8.)).rounded(px(2.)).bg(hue(series.hue, palette)))
                     .child(div().text_color(palette.muted).child(series.label.clone()))
-                    .child(div().text_color(palette.faint).child(cents(series.total)))
+                    .child(
+                        div()
+                            .debug_selector(move || format!("usage-legend-spent-{ix}"))
+                            .whitespace_nowrap()
+                            .flex_none()
+                            .text_color(palette.faint)
+                            .child(spend_text(series.total)),
+                    )
             }))
             .when(!future.is_empty(), |legend| {
                 legend.child(div().flex_1()).child(
@@ -511,22 +496,24 @@ impl UsagePage {
             });
         v_flex()
             .child(
-                h_flex().child(y_axis).child(
-                    div().flex_1().h(px(CHART_H)).relative().children(grid).child(
-                        h_flex()
-                            .absolute()
-                            .inset_0()
-                            .items_end()
-                            .gap(gap)
-                            .children(bars)
-                            .children(estimates),
-                    ),
+                // The grid and dates share a column. Longer tick labels move both by the same amount.
+                h_flex().items_start().child(y_axis).child(
+                    v_flex()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .child(
+                            div().h(px(CHART_H)).relative().children(grid).child(
+                                h_flex()
+                                    .absolute()
+                                    .inset_0()
+                                    .items_end()
+                                    .gap(gap)
+                                    .children(bars)
+                                    .children(estimates),
+                            ),
+                        )
+                        .child(x_labels),
                 ),
-            )
-            .child(
-                h_flex()
-                    .child(div().w(px(48.)).flex_none())
-                    .child(div().flex_1().child(x_labels)),
             )
             .child(legend)
             .when(stack.max <= 0., |chart| {
@@ -557,14 +544,35 @@ impl UsagePage {
         rows.truncate(8);
         let mut table = v_flex().child(head).child(
             ui::head_row(palette)
-                .child(div().flex_1().child("Team"))
+                .flex_wrap()
+                .h_auto()
+                .min_h(px(28.))
+                .gap_y(px(4.))
+                .child(
+                    div()
+                        .debug_selector(|| "usage-team-heading".into())
+                        .flex_basis(px(150.))
+                        .flex_grow(1.)
+                        .child("Team"),
+                )
                 .child(cell(120., "Share", palette.faint).text_size(px(11.)))
-                .child(right(70., "Calls", palette.faint).text_size(px(11.)))
-                .child(right(80., "Spent", palette.faint).text_size(px(11.)))
-                .when(caps_shown, |row| {
-                    row.child(cell(190., "Against cap", palette.faint).text_size(px(11.)))
-                })
-                .child(div().w(px(14.))),
+                .child(
+                    team_numbers()
+                        .child(right(70., "Calls", palette.faint).text_size(px(11.)))
+                        .child(
+                            right(80., "Spent", palette.faint)
+                                .text_size(px(11.))
+                                .debug_selector(|| "usage-team-spent-heading".into()),
+                        )
+                        .when(caps_shown, |row| {
+                            row.child(
+                                cell(190., "Against cap", palette.faint)
+                                    .text_size(px(11.))
+                                    .debug_selector(|| "usage-team-cap-heading".into()),
+                            )
+                        })
+                        .child(div().w(px(14.)).flex_none()),
+                ),
         );
         if rows.is_empty() {
             table = table.child(ui::note("No spend in these days.", palette).py(px(12.)));
@@ -583,7 +591,8 @@ impl UsagePage {
                 .and_then(|slug| caps.iter().find(|cap| &cap.slug == slug));
             table = table.child(
                 ui::row(palette)
-                    .min_h(px(44.))
+                    .flex_wrap()
+                    .gap_y(px(4.))
                     .mb(px(0.))
                     .border_b_1()
                     .border_color(palette.border)
@@ -593,9 +602,11 @@ impl UsagePage {
                     .hover(|s| s.bg(palette.hover))
                     .child(
                         h_flex()
-                            .flex_1()
+                            .flex_basis(px(150.))
+                            .flex_grow(1.)
                             .min_w(px(0.))
                             .gap(px(8.))
+                            .debug_selector(move || format!("usage-team-name-{ix}"))
                             .child(div().size(px(8.)).flex_none().rounded(px(2.)).bg(hue(slot, palette)))
                             .child(
                                 div()
@@ -606,10 +617,16 @@ impl UsagePage {
                             ),
                     )
                     .child(share_cell(120., 70., group.share, palette))
-                    .child(right(70., ui::count(group.figures.calls), palette.muted))
-                    .child(right(80., cents(group.figures.spent), palette.strong))
-                    .when(caps_shown, |row| row.child(self.cap_cell(ix, group, cap, palette)))
-                    .child(ui::icon(gpui_kit::assets::IconName::ChevronRight, palette.icon))
+                    .child(
+                        team_numbers()
+                            .child(right(70., ui::count(group.figures.calls), palette.muted))
+                            .child(
+                                right(80., spend_text(group.figures.spent), palette.strong)
+                                    .debug_selector(move || format!("usage-team-spent-{ix}")),
+                            )
+                            .when(caps_shown, |row| row.child(self.cap_cell(ix, group, cap, palette)))
+                            .child(ui::icon(gpui_kit::assets::IconName::ChevronRight, palette.icon)),
+                    )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.tab = Tab::Breakdown;
                         this.set_by(By::Team, slug.clone(), cx);
@@ -649,7 +666,9 @@ impl UsagePage {
                 (Load::Failed(_), true) => "–",
                 _ => "No cap",
             };
-            return cell(190., text, palette.faint).into_any_element();
+            return cell(190., text, palette.faint)
+                .debug_selector(move || format!("usage-team-cap-{ix}"))
+                .into_any_element();
         };
         let pace = &cap.pace;
         let (spent, held, at_end) = pace.shares();
@@ -661,24 +680,32 @@ impl UsagePage {
         let tip = format!("{}. {}", usage_caps::figures(pace), usage_caps::note(pace));
         h_flex()
             .id(("usage-team-cap", ix))
+            .debug_selector(move || format!("usage-team-cap-{ix}"))
             .w(px(190.))
             .flex_none()
             .gap(px(8.))
             .tip_status(tip)
-            .child(div().w(px(70.)).flex_none().child(parts::bar(
-                6.,
-                spent,
-                held,
-                (pace.verdict != Verdict::At).then_some((at_end, palette.foreground)),
-                color,
-                palette,
-            )))
             .child(
                 div()
+                    .debug_selector(move || format!("usage-team-cap-meter-{ix}"))
+                    .w(px(70.))
+                    .flex_none()
+                    .child(parts::bar(
+                        6.,
+                        spent,
+                        held,
+                        (pace.verdict != Verdict::At).then_some((at_end, palette.foreground)),
+                        color,
+                        palette,
+                    )),
+            )
+            .child(
+                div()
+                    .debug_selector(move || format!("usage-team-cap-text-{ix}"))
                     .truncate()
                     .text_size(px(12.))
                     .text_color(palette.muted)
-                    .child(format!("{} · {}", budget_text(pace.limit), pace.verdict.word())),
+                    .child(format!("{} · {}", overview_limit(pace.limit), pace.verdict.word())),
             )
             .into_any_element()
     }
@@ -693,9 +720,10 @@ impl UsagePage {
                 if moved.is_empty() {
                     list = list.child(ui::note("Nothing moved more than a cent.", palette).py(px(12.)));
                 }
-                for (label, kind, change, ratio) in moved.into_iter().take(5) {
+                for (ix, (label, kind, change, ratio)) in moved.into_iter().take(5).enumerate() {
                     list = list.child(
                         h_flex()
+                            .debug_selector(move || format!("usage-mover-{ix}"))
                             .min_h(px(44.))
                             .gap(px(10.))
                             .border_b_1()
@@ -718,18 +746,24 @@ impl UsagePage {
                                         palette.icon,
                                     )),
                             )
-                            .child(ui::two_lines(label, kind, palette).flex_1())
+                            .child(
+                                ui::two_lines(label, kind, palette)
+                                    .debug_selector(move || format!("usage-mover-label-{ix}"))
+                                    .flex_1(),
+                            )
                             .child(
                                 v_flex()
                                     .items_end()
                                     .child(
                                         div()
+                                            .debug_selector(move || format!("usage-mover-delta-{ix}"))
                                             .text_size(px(13.))
                                             .text_color(palette.strong)
                                             .child(cents_signed(change)),
                                     )
                                     .child(
                                         div()
+                                            .debug_selector(move || format!("usage-mover-ratio-{ix}"))
                                             .text_size(px(11.))
                                             .text_color(palette.faint)
                                             .child(ratio_text(ratio)),
@@ -797,7 +831,7 @@ impl UsagePage {
                     .child(share_cell(170., 110., group.share, palette))
                     .child(right(NUM_W, ui::count(group.figures.calls), palette.muted))
                     .child(right(120., average, palette.muted))
-                    .child(right(NUM_W, cents(group.figures.spent), palette.strong))
+                    .child(right(NUM_W, spend_text(group.figures.spent), palette.strong))
                     .child(ui::icon(gpui_kit::assets::IconName::ChevronRight, palette.icon))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let key = key.clone();
@@ -808,6 +842,16 @@ impl UsagePage {
         }
         table
     }
+}
+
+/// Move Calls, Spent and the optional cap together before they crowd the team name.
+fn team_numbers() -> Div {
+    h_flex()
+        .flex_none()
+        .max_w_full()
+        .flex_wrap()
+        .gap_x(px(12.))
+        .gap_y(px(4.))
 }
 
 /// One label of the line under the budget's meter: it keeps its words on one line, and the row wraps instead.

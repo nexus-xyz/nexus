@@ -130,6 +130,7 @@ impl Driver {
                 if !wait.is_zero() {
                     self.shared.set(Status::Waiting {
                         code: end.code,
+                        error: end.error,
                         retry_in: wait,
                     });
                 }
@@ -270,8 +271,8 @@ impl Driver {
                 }
                 Event::App(AppEvent::Command(Some(command))) => self.obey(command),
                 Event::Incoming(Some(Incoming::Text(text))) => {
-                    if self.connection.frame(&text, now).is_err() {
-                        return Served::Ended(End::default());
+                    if let Err(end) = self.connection.frame(&text, now) {
+                        return Served::Ended(end);
                     }
                 }
                 Event::Incoming(Some(Incoming::Activity)) => self.connection.heard(now),

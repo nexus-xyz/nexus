@@ -140,6 +140,17 @@ fn binary(bytes: &[u8]) -> bool {
     bytes[..bytes.len().min(BINARY_PROBE)].contains(&0)
 }
 
+/// Whether a search takes `query`: one line of a sensible length. The error is for the person.
+pub fn check_query(query: &str) -> Result<(), String> {
+    if query.trim().is_empty() {
+        return Err("Type something to search for.".into());
+    }
+    if query.chars().count() > MAX_QUERY || query.contains(['\n', '\r']) {
+        return Err(format!("Search for one line of at most {MAX_QUERY} characters."));
+    }
+    Ok(())
+}
+
 /// The lines of `root`'s files that hold `query` (any case unless `case_sensitive`), at most [`MAX_MATCHES`].
 /// Blocking.
 pub fn search(root: &Path, query: &str, case_sensitive: bool) -> Result<SearchResult, String> {
@@ -180,12 +191,7 @@ fn search_in(
     case_sensitive: bool,
     limits: Limits,
 ) -> Result<SearchResult, String> {
-    if query.trim().is_empty() {
-        return Err("Type something to search for.".into());
-    }
-    if query.chars().count() > MAX_QUERY || query.contains(['\n', '\r']) {
-        return Err(format!("Search for one line of at most {MAX_QUERY} characters."));
-    }
+    check_query(query)?;
     let resolved = std::fs::canonicalize(root).map_err(|_| "This session's folder is gone.".to_string())?;
     let needle = fold(query, case_sensitive).into_owned();
     let started = Instant::now();

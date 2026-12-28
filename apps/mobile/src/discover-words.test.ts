@@ -24,6 +24,11 @@ describe("Connect more", () => {
     expect(rows[2]!.line).toBe("Already connected: list and track your open issues");
   });
 
+  it("prefers a catalog purpose to the built-in line", () => {
+    const [row] = connectRows([connector("github", { purpose: "Check pull request status" })], []);
+    expect(row?.line).toBe("Unlocks: Check pull request status");
+  });
+
   it("lists six at most", () => {
     expect(connectRows(Array.from({ length: 9 }, (_, i) => connector(`c${i}`)), [])).toHaveLength(6);
   });

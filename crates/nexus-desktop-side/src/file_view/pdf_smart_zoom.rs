@@ -22,15 +22,8 @@ const MAX_BLOCK_SCALE: f32 = 4.;
 const SIDE_MARGIN: f32 = 12.;
 /// PROVISIONAL: the glide to a block and back.
 const GLIDE: Duration = crate::motion::PANEL;
-/// PROVISIONAL: glyphs on one line are one run while no more than this many em apart; a column gutter is wider.
-const RUN_GAP_EM: f32 = 1.2;
-/// PROVISIONAL: a run joins the block while the space between is at most this many em of the block's type: a line's
-/// leading, and a paragraph's, but not a heading's.
-const LINE_GAP_EM: f32 = 0.9;
 /// PROVISIONAL: the pointer finds a run this many em away at most (between two lines or paragraphs, beside a column).
 const REACH_EM: f32 = 2.5;
-/// A run joins a block when its type is within this ratio of the block's.
-const SAME_SIZE: f32 = 1.35;
 /// A second double tap goes back only while the scale is still the one the first landed on, within this share.
 const SAME_SCALE: f32 = 0.03;
 
@@ -91,58 +84,11 @@ struct Run {
     em: f32,
 }
 
-impl Run {
-    fn union(self, other: Run) -> Run {
-        let (a, b) = (self.rect, other.rect);
-        Run {
-            rect: [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])],
-            em: self.em.max(other.em),
-        }
-    }
-
-    fn width(&self) -> f32 {
-        self.rect[2] - self.rect[0]
-    }
-}
-
-/// Glyphs on one line, close enough to read as one run.
-fn same_line(a: &Run, b: &Run) -> bool {
-    let (a_box, b_box) = (a.rect, b.rect);
-    let across = a_box[3].min(b_box[3]) - a_box[1].max(b_box[1]);
-    let tall = (a_box[3] - a_box[1]).min(b_box[3] - b_box[1]);
-    let gap = (b_box[0] - a_box[2]).max(a_box[0] - b_box[2]);
-    across >= 0.6 * tall && gap <= RUN_GAP_EM * a.em.min(b.em)
-}
-
-/// The page's glyphs as runs, one per stretch of a line.
 fn runs(glyphs: &[PageGlyph]) -> Vec<Run> {
-    let mut next: Vec<Run> = Vec::new();
-    for glyph in glyphs {
-        let [left, top, right, bottom] = glyph.rect;
-        let sound = [left, top, right, bottom].iter().all(|v| v.is_finite()) && right > left && bottom > top;
-        if glyph.text.trim().is_empty() || !sound {
-            continue;
-        }
-        let em = if glyph.em.is_finite() && glyph.em > 0. {
-            glyph.em
-        } else {
-            bottom - top
-        };
-        let run = Run { rect: glyph.rect, em };
-        match next.last_mut() {
-            Some(last) if same_line(last, &run) => *last = last.union(run),
-            _ => next.push(run),
-        }
-    }
-    // A page that draws its text out of order leaves one line in pieces: join those.
-    let mut runs: Vec<Run> = Vec::new();
-    for run in next {
-        match runs.iter_mut().find(|other| same_line(other, &run)) {
-            Some(other) => *other = other.union(run),
-            None => runs.push(run),
-        }
-    }
-    runs
+    crate::pdf_blocks::line_runs(glyphs)
+        .into_iter()
+        .map(|r| Run { rect: r.rect, em: r.em })
+        .collect()
 }
 
 /// How far the point `(x, y)` is from `rect`: 0 inside it.
@@ -155,16 +101,7 @@ fn away(rect: [f32; 4], x: f32, y: f32) -> f32 {
 /// Whether `run` joins the block `block` of type size `em`: the same size of type, in the same column (it overlaps at
 /// least half of the narrower), and no more than a line or paragraph gap away.
 fn joins(block: [f32; 4], em: f32, run: &Run) -> bool {
-    let size = run.em / em;
-    if !(1. / SAME_SIZE..=SAME_SIZE).contains(&size) {
-        return false;
-    }
-    let overlap = block[2].min(run.rect[2]) - block[0].max(run.rect[0]);
-    if overlap < 0.5 * (block[2] - block[0]).min(run.width()) {
-        return false;
-    }
-    let gap = (run.rect[1] - block[3]).max(block[1] - run.rect[3]);
-    gap <= LINE_GAP_EM * em
+    crate::pdf_blocks::joins(block, em, run.rect, run.em)
 }
 
 /// The box `[left, top, right, bottom]` (points) of the block of text at `(x, y)` on a page: the paragraph or column

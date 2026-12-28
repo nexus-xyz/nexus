@@ -16,6 +16,53 @@ pub fn write_atomic_private(file: &Path, bytes: &[u8]) -> io::Result<()> {
     write_with(file, bytes, Some(0o600), |_| Ok(()))
 }
 
+/// [`write_atomic_private`] for a file that the agent sandbox closes by itself, such as the engine's token. On Windows
+/// the access entry sits on the file, so the new file gets the old one's entries before its first byte, and with the
+/// sandbox on the entry that closes it. Elsewhere the sandbox closes the path.
+pub fn write_atomic_closed(file: &Path, bytes: &[u8]) -> io::Result<()> {
+    #[cfg(windows)]
+    return write_closed(file, bytes, crate::agent_sandbox::enabled());
+    #[cfg(not(windows))]
+    write_atomic_private(file, bytes)
+}
+
+#[cfg(windows)]
+fn write_closed(file: &Path, bytes: &[u8], close: bool) -> io::Result<()> {
+    use nexus_process_tree::restricted;
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let old = match std::fs::OpenOptions::new().access_mode(0x0002_0000).open(file) {
+        Ok(old) => Some(old),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    let temporary = temporary_beside(file)?;
+    let result = (|| {
+        let mut output = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .access_mode(restricted::CLOSE_FILE_ACCESS)
+            // No other process opens it before its entries are in place.
+            .share_mode(0)
+            .open(&temporary)?;
+        match &old {
+            _ if close => restricted::close_file(&output, old.as_ref())?,
+            Some(old) => restricted::keep_file_access(&output, old)?,
+            None => {}
+        }
+        output.write_all(bytes)?;
+        output.sync_all()?;
+        drop(output);
+        // Windows replaces a file only when nobody has it open.
+        drop(old);
+        std::fs::rename(&temporary, file)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    result
+}
+
 /// The write, with `before_rename` run on the synced temporary file just before it replaces `file`: tests stop there.
 fn write_with(
     file: &Path,

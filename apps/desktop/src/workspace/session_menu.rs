@@ -30,6 +30,7 @@ use crate::motion;
 use crate::palette::Palette;
 use crate::snooze;
 use crate::ui::tooltip::Tip as _;
+use nexus_desktop_sidebar::rows::handoff_caption;
 
 /// One retained handle keeps the original More button focusable after its dialog closes.
 pub(super) struct SessionAnchor {
@@ -144,7 +145,10 @@ impl Workspace {
             return None;
         }
         let machine = self.cloud_machine_of_session(id)?;
-        super::session_menu_offer::cloud_stand_in(id, machine, &super::sidebar_machines::cloud_title(machine))
+        let title = super::sidebar_machines::cloud_title(machine);
+        let row = machine.info.session_id.as_deref();
+        let row = row.and_then(|session| self.machine_source.session_row(session));
+        super::session_menu_offer::cloud_stand_in(id, machine, &title, row.as_ref())
     }
 
     pub(super) fn remember_session_anchor(&mut self, id: &str, in_title: bool, cx: &mut Context<Self>) {
@@ -383,8 +387,10 @@ impl Workspace {
             .and_then(|gateway| gateway.session_machine(&session.id))
             .and_then(|machine| self.servers.iter().find(|server| server.id == machine))
             .map(|server| server.name.to_string());
-        // In select mode the row's round check says whether it is picked (`sidebar_select.rs`); its state mark stays.
-        let selecting = kind == RowKind::Listed && self.selecting(sb);
+        // In select mode the row's round check says whether it is picked (`sidebar_select.rs`); its state mark stays. A
+        // cloud session's row before its machine is read is picked as a read one is; a row still starting is not.
+        let pickable = matches!(kind, RowKind::Listed | RowKind::Unread);
+        let selecting = pickable && self.selecting(sb);
         let picked = selecting && sb.filter.picked.has(&session.id);
         // The row ends in one mark, in the state slot: its own, else its machine's (a moon or a dot, which only a cloud
         // machine has), else a cloud at rest. A moon beside the slot, with the empty slot folded, sat at the row's very
@@ -568,9 +574,12 @@ impl Workspace {
             self.render_session_peek(session, mark, now, palette, window, cx)
         })
         .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+            if pickable && this.pick_click(&clicked, event.modifiers(), cx) {
+                return;
+            }
             if kind != RowKind::Listed {
                 this.open_unread(&clicked, kind, window, cx);
-            } else if !this.pick_click(&clicked, event.modifiers(), cx) {
+            } else {
                 this.open_code(&clicked, window, cx);
             }
         }))
@@ -607,15 +616,7 @@ impl Workspace {
         let row: AnyElement = match super::session_tree::handoff_line(session) {
             Some(line) => v_flex()
                 .child(row)
-                .child(
-                    div()
-                        .pl(px(indent + 24.))
-                        .h(px(super::session_tree::HANDOFF_CAPTION_HEIGHT))
-                        .line_height(px(super::session_tree::HANDOFF_CAPTION_HEIGHT))
-                        .text_size(px(11.))
-                        .text_color(palette.faint)
-                        .child(line),
-                )
+                .child(handoff_caption(line, indent, palette))
                 .into_any_element(),
             None => row.into_any_element(),
         };
@@ -673,7 +674,10 @@ impl Workspace {
         let groups = [Aside::Snoozed, Aside::Settled].map(|group| (group, self.aside_members(group, now)));
         let mut drawn: Vec<AnyElement> = groups
             .into_iter()
-            .map(|(group, sessions)| self.render_aside_slot(sb, group, sessions, palette, window, cx))
+            .map(|(group, sessions)| {
+                let sessions = sessions.iter().map(|session| &**session).collect();
+                self.render_aside_slot(sb, group, sessions, palette, window, cx)
+            })
             .collect();
         // During a drag that rests over "Snoozed", its presets open under it (`session_snooze_drops.rs`).
         drawn.insert(1, self.render_snooze_drops(sb, palette, cx));
@@ -935,12 +939,10 @@ impl Workspace {
         let update = |args: UpdateArgs| {
             cx.listener(move |this: &mut Workspace, _: &ClickEvent, window, cx| {
                 cx.stop_propagation();
-                // A cloud session archives by deleting its machine (`archive.ts`): no Undo.
-                if args.archived == Some(true)
-                    && let Some(machine) = this.cloud_machine_for(&args.thread_id)
-                {
+                // A cloud session archives by deleting its machine and its conversation, with no Undo: it asks first.
+                if args.archived == Some(true) && this.cloud_machine_for(&args.thread_id).is_some() {
                     this.overlay.close_session_menu();
-                    this.end_cloud(&args.thread_id, &machine, End::Archive, false, window, cx);
+                    this.archive_sessions(vec![args.thread_id.clone()], window, cx);
                     return;
                 }
                 this.change_session(args.clone(), cx);
@@ -998,9 +1000,10 @@ impl Workspace {
                 //
                 // Select, alone at the top: select mode with this session picked, for the bar's bulk actions
                 // (`sidebar_select.rs`). Only from the sidebar's row: the archived list and the top bar have no checks
-                // to pick more with.
+                // to pick more with. A cloud session's row before its machine is read picks as a read one does.
                 let mut select = Vec::new();
-                if offer.read && !session.archived && !in_title {
+                let pickable = offer.read || self.row_kind(session) == RowKind::Unread;
+                if pickable && !session.archived && !in_title {
                     select.push(
                         item("select", None, tr("Select"))
                             .on_click({
@@ -1601,39 +1604,12 @@ impl Workspace {
                 }
             }
             MenuPage::RestartOrchestration => {
-                body = body
-                    .child(
-                        div()
-                            .px(px(8.))
-                            .py(px(6.))
-                            .child("Restart the agent to add the subsession tools?"),
-                    )
-                    .child(
-                        div()
-                            .px(px(8.))
-                            .pb(px(6.))
-                            .text_size(px(12.))
-                            .text_color(palette.muted)
-                            .child("Your next message resumes the conversation in the new process."),
-                    )
-                    .child(
-                        item("restart-later", None, "Later".into()).on_click(cx.listener(|this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.overlay.close_session_menu();
-                            cx.notify();
-                        })),
-                    )
-                    .child(item("restart-agent", None, "Restart agent".into()).on_click({
-                        let id = id.clone();
-                        cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.overlay.close_session_menu();
-                            if let Some(runs) = this.runs(&id) {
-                                runs.stop(id.clone());
-                            }
-                            cx.notify();
-                        })
-                    }));
+                body = body.children(super::session_menu_restart::rows(
+                    session,
+                    |key, label| item(key, None, label),
+                    palette,
+                    cx,
+                ));
             }
             MenuPage::MoveWorktree => {
                 let project = self
@@ -2025,7 +2001,7 @@ impl Workspace {
                 continue;
             };
             let title = self
-                .session_by_id(&id)
+                .row_session(&id)
                 .map(|session| session.title.clone())
                 .unwrap_or_default();
             done.push(Deleted {

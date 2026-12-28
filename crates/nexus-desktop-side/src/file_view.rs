@@ -259,6 +259,8 @@ struct PdfPages {
     painted: Vec<Arc<RenderImage>>,
     /// The shown page's glyphs and their boxes, for selecting text (PDF reader, `reader.rs`).
     glyphs: Arc<Vec<super::pdf::PageGlyph>>,
+    /// The shown glyphs' blocks in reading order.
+    blocks: Arc<crate::pdf_blocks::Blocks>,
     /// The selection on the shown page, from the glyph pressed on to the glyph under the pointer, and whether the
     /// button is still down.
     selection: Option<(usize, usize)>,
@@ -304,6 +306,7 @@ impl PdfPages {
             asked: None,
             _draw: None,
             glyphs: Arc::default(),
+            blocks: Arc::default(),
             selection: None,
             selecting: false,
             image_bounds: Rc::default(),
@@ -453,6 +456,7 @@ impl PdfPages {
         self._flip = None;
         self.text = SharedString::default();
         self.glyphs = Arc::default();
+        self.blocks = Arc::default();
         self.links = Arc::default();
         self.pressed_link = None;
         self.selection = None;
@@ -477,7 +481,13 @@ impl PdfPages {
             return self.canvas.as_ref()?.selected_text()?.ok().map(|(text, _)| text);
         }
         let (a, b) = self.selection.filter(|_| !self.selecting)?;
-        (a != b).then(|| super::reader::text_between(&self.glyphs, a, b))
+        (a != b).then(|| {
+            crate::pdf_blocks::runs_text(
+                &self.glyphs,
+                &self.blocks.runs(Some(a), Some(b), self.glyphs.len()),
+                &[],
+            )
+        })
     }
 
     /// Whether a selection of two glyphs or more is made and the button is up.
@@ -1224,7 +1234,7 @@ impl FileView {
         self._read = Some(cx.spawn_in(window, async move |this, cx| {
             let read = read.await;
             let kept = match &read {
-                Ok((preview, _)) if stored && preview.media_type == "application/pdf" => {
+                Ok((preview, ..)) if stored && preview.media_type == "application/pdf" => {
                     let key = preview.path.clone();
                     cx.background_executor()
                         .spawn(async move { super::pdf_reading::load(&key) })
@@ -1238,9 +1248,9 @@ impl FileView {
                 }
                 this.state = match read {
                     Err(error) => State::Failed(error.into()),
-                    Ok((mut preview, previews)) => {
+                    Ok((mut preview, previews, bytes)) => {
                         this.previews = previews;
-                        let mut body = body_of(&mut preview, window, cx);
+                        let mut body = body_of(&mut preview, bytes, window, cx);
                         if let Body::Pdf(pdf) = &mut body {
                             pdf.page = 1;
                             this.pdf_resume = this.pdf_resume.or(kept);
@@ -1289,22 +1299,25 @@ impl FileView {
         path: String,
         valid: Guard,
         cx: &mut Context<Self>,
-    ) -> Task<Result<(Preview, bool), String>> {
+    ) -> Task<Result<(Preview, bool, Option<Vec<u8>>), String>> {
         #[cfg(any(test, feature = "test-support"))]
         if let Some(read) = self.pending_preview.take() {
-            return cx
-                .background_executor()
-                .spawn(async move { read.await.expect("fixture preview reply must be completed") });
+            return cx.background_executor().spawn(async move {
+                read.await
+                    .expect("fixture preview reply must be completed")
+                    .map(|(preview, previews)| (preview, previews, None))
+            });
         }
         match &self.place {
             Place::Here(Err(error)) => Task::ready(Err(error.clone())),
             Place::Here(Ok(folder)) => {
-                let dir = folder.path.clone();
+                let folder = folder.clone();
                 cx.background_executor().spawn(async move {
                     if !valid() {
                         return Err("This file view is no longer active.".into());
                     }
-                    output_files::read(&dir, &path).map(|preview| (preview, true))
+                    // An image's or PDF's bytes as read, not through base64 and back.
+                    folder.preview_bytes(&path).await.map(|(preview, bytes)| (preview, true, bytes))
                 })
             }
             Place::Server(server) => {
@@ -1313,7 +1326,10 @@ impl FileView {
                     if !valid() {
                         return Err("This file view is no longer active.".into());
                     }
-                    server.preview(&path).await
+                    server
+                        .preview(&path)
+                        .await
+                        .map(|(preview, previews)| (preview, previews, None))
                 })
             }
         }
@@ -1458,13 +1474,14 @@ impl FileView {
     }
 }
 
-/// The view of a preview just read. An image's bytes move into the image; the preview keeps none.
-fn body_of(preview: &mut Preview, window: &mut Window, cx: &mut Context<FileView>) -> Body {
+/// The view of a preview just read, with its media `bytes` when they came as they are (a file on this computer), else
+/// decoded from the preview's base64. An image's bytes move into the image; the preview keeps none.
+fn body_of(preview: &mut Preview, bytes: Option<Vec<u8>>, window: &mut Window, cx: &mut Context<FileView>) -> Body {
     if preview.status != Status::Ready {
         return Body::Nothing;
     }
     if preview.media_type == "application/pdf" {
-        let Some(bytes) = preview.bytes() else {
+        let Some(bytes) = bytes.or_else(|| preview.bytes()) else {
             return Body::Nothing;
         };
         preview.data = None;
@@ -1475,7 +1492,7 @@ fn body_of(preview: &mut Preview, window: &mut Window, cx: &mut Context<FileView
         }));
     }
     if preview.media_type.starts_with("image/") {
-        let bytes = preview.bytes();
+        let bytes = bytes.or_else(|| preview.bytes());
         preview.data = None;
         return Body::Image(bytes.and_then(|bytes| image_of(&preview.media_type, bytes)));
     }
@@ -1945,6 +1962,7 @@ impl FileView {
                             pdf.drawn = Some((drawn.sheets, drawn.size));
                             pdf.text = drawn.text.into();
                             pdf.glyphs = drawn.glyphs;
+                            pdf.blocks = drawn.blocks;
                             pdf.links = drawn.links;
                             pdf.error = None;
                             // The pages left behind turn over onto these.
@@ -2179,7 +2197,14 @@ impl FileView {
         let link = point
             .and_then(|(x, y)| super::reader::link_at(&pdf.links, x, y))
             .map(|link| link.target.clone());
-        let at = point.and_then(|(x, y)| super::reader::glyph_at(&pdf.glyphs, x, y));
+        let at = point.and_then(|(x, y)| {
+            if start {
+                super::reader::glyph_at(&pdf.glyphs, x, y)
+            } else {
+                pdf.blocks
+                    .focus_at(&pdf.glyphs, pdf.selection.map(|(from, _)| from), x, y)
+            }
+        });
         if start {
             if let Some(focus) = &pdf.focus {
                 window.focus(focus, cx);
@@ -2585,7 +2610,7 @@ fn selectable_page(
 ) -> AnyElement {
     let boxes = pdf
         .selection
-        .map(|(a, b)| super::reader::line_boxes(&pdf.glyphs, a, b))
+        .map(|(a, b)| crate::pdf_blocks::boxes(&pdf.glyphs, pdf.blocks.runs(Some(a), Some(b), pdf.glyphs.len())))
         .unwrap_or_default();
     let tint = |([left, top, right, bottom], colour): ([f32; 4], Hsla)| {
         div()
@@ -3401,6 +3426,21 @@ mod tests {
         // One page back: the old page stays under the earlier one unfolding.
         assert_eq!(turned_over(&from[..1], &to[..1], false, 0.5).len(), 2);
         assert_eq!(turned_over(&from[..1], &to[..1], true, 0.5).len(), 1);
+    }
+
+    #[test]
+    fn a_one_page_selection_leaves_out_the_margin_note() {
+        use crate::pdf::tests::{pdf_pages, read_pages};
+        use crate::pdf_blocks::tests::{PARA, at, margin_page};
+        let (g, _, _) = read_pages(pdf_pages(&[&margin_page()])).pop().unwrap();
+        let pdf = PdfPages {
+            selection: Some((at(&g, "Alpha"), at(&g, PARA[3]) + PARA[3].len() - 1)),
+            blocks: Arc::new(crate::pdf_blocks::Blocks::of(&g)),
+            glyphs: Arc::new(g),
+            mode: ReadMode::OnePage,
+            ..PdfPages::new(Arc::new(Vec::new()))
+        };
+        assert_eq!(pdf.selected_text(), Some(PARA.join(" ")));
     }
 
     #[test]

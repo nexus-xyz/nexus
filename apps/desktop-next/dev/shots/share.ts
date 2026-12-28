@@ -1,0 +1,131 @@
+import type { Page } from 'playwright-core'
+import type { Shots } from './shots'
+
+// Session menu › Share…, for a session of the cloud with no project. Every press is against the fake, which has
+// Gateway's own rules.
+
+const box = (page: Page) => page.getByRole('dialog', { name: 'Share session' })
+const press = (page: Page, name: string | RegExp) => box(page).getByRole('button', { name, exact: typeof name === 'string' }).click()
+const pick = (page: Page, name: string | RegExp) => box(page).getByRole('radio', { name }).click()
+const open = async (page: Page) => {
+  await page.getByRole('main').getByRole('button', { name: 'Share', exact: true }).click()
+  await box(page).waitFor()
+}
+const gone = async (page: Page, words: string | RegExp) => {
+  if (await box(page).getByText(words).count()) throw new Error(`It says ${String(words)}`)
+}
+const at = (session: string, run: (page: Page) => Promise<unknown>, more: object = {}) => ({ world: 'share', path: `/session/${session}`, run: async (page: Page) => (await open(page), await run(page)), ...more })
+const NARROW = { size: [390, 780] as [number, number] }
+
+const form = async (page: Page) => {
+  await box(page).getByRole('radiogroup').waitFor()
+  // Nobody is chosen for the person, and nothing is sent until they press Share.
+  if (await box(page).getByRole('radio', { checked: true }).count()) throw new Error('Somebody is chosen already')
+  if (await box(page).getByRole('button', { name: 'Share', exact: true }).isEnabled()) throw new Error('Share works with nobody chosen')
+}
+const link = async (page: Page) => {
+  await box(page).getByText('Anyone with the link can open it').waitFor()
+  await box(page).getByText(/Opened 14 times · Reported once/).waitFor()
+  await box(page).getByText('An earlier version is shared too.').waitFor()
+  await box(page).getByText('2 newer messages are private.').waitFor()
+}
+
+export default {
+  form: at('ch_trip', form),
+  'form-narrow': at('ch_trip', form, NARROW),
+  // Chosen, shared, copied, and stopped again.
+  org: at('ch_trip', async (page) => {
+    await pick(page, /^Anyone at Acme/)
+    await box(page).getByText('Anyone at Acme will be able to open it.').waitFor()
+    await press(page, 'Share')
+    await box(page).getByText('Anyone at Acme can open it').waitFor()
+    await gone(page, /newer message/)
+  }),
+  stopped: at('ch_link', async (page) => {
+    await link(page)
+    await press(page, 'Stop sharing')
+    await box(page).getByText('The link stops working.').waitFor()
+    await press(page, 'Stop sharing')
+    await form(page)
+    await press(page, 'Versions')
+    await box(page).getByText(/^Turned off/).nth(1).waitFor()
+  }),
+  teams: at('ch_trip', async (page) => {
+    await pick(page, /^Teams/)
+    await box(page).getByText('Choose at least one team.').waitFor()
+    await box(page).getByRole('checkbox', { name: 'Core' }).click()
+    await box(page).getByText('Core will be able to open it.').waitFor()
+  }),
+  people: at('ch_trip', async (page) => {
+    await pick(page, /^People at Acme/)
+    await box(page).getByRole('checkbox', { name: 'Ana Lima' }).click()
+    await press(page, 'Share')
+    await box(page).getByText('Ana Lima can open it').waitFor()
+  }),
+  public: at('ch_trip', async (page) => {
+    await pick(page, /^Anyone with the link/)
+    await box(page).getByRole('combobox', { name: 'Link expires' }).waitFor()
+  }),
+  link: at('ch_link', link),
+  'link-narrow': at('ch_link', link, NARROW),
+  // The newer messages go out, to the same people. What was shared before stays.
+  latest: at('ch_link', async (page) => {
+    await press(page, 'Share latest')
+    await box(page).getByText(/^Version 3/).first().waitFor()
+    await gone(page, /newer message/)
+    await box(page).getByText('2 earlier versions are shared too.').waitFor()
+    await press(page, 'Versions')
+    await press(page, 'Turn off version 1')
+    await box(page).getByRole('button', { name: 'Turn off', exact: true }).click()
+    await box(page).getByText(/^Turned off/).waitFor()
+  }),
+  mail: at('ch_mail', async (page) => {
+    await box(page).getByText('“Kim sent me here.”').waitFor()
+  }),
+  'mail-answered': at('ch_mail', async (page) => {
+    await press(page, 'Approve jo@partner.example')
+    await press(page, 'Remove jo@partner.example')
+    await box(page).getByText('jo@partner.example').waitFor({ state: 'detached' })
+  }),
+  change: at('ch_mail', async (page) => {
+    await press(page, 'Change access')
+    await box(page).getByRole('textbox', { name: 'Email addresses' }).fill('kim@partner.example, nope')
+    await box(page).getByText('Not an email address: nope').waitFor()
+  }),
+  // What the organization does not allow stays in sight, with the reason.
+  rules: at('ch_trip', async (page) => {
+    await box(page).getByText('Your organization has turned off public links. You can share with specific people.').waitFor()
+    if (await box(page).getByRole('radio', { name: /^Anyone with the link/ }).isEnabled()) throw new Error('A public link can be chosen')
+    await pick(page, /^People outside Acme/)
+    await box(page).getByText('Allowed: partner.example').waitFor()
+    if (await box(page).getByRole('switch', { name: 'Readers can continue in a copy' }).isEnabled()) throw new Error('Readers outside can continue')
+  }, { world: 'share-rules' }),
+  // Refused: it says so, and still shows what is true.
+  refused: at('ch_trip', async (page) => {
+    await pick(page, /^People outside Acme/)
+    await box(page).getByRole('textbox', { name: 'Email addresses' }).fill('kim@other.example')
+    await press(page, 'Share')
+    await box(page).getByRole('alert').getByText(/Couldn't share the session\. Your organization does not allow sharing with kim@other\.example/).waitFor()
+    await gone(page, 'can open it')
+  }, { world: 'share-rules', refused: '403' }),
+  // Nobody can say who can open it: no form to press in, and no "only you".
+  down: at('ch_trip', async () => {}, {
+    refused: '500',
+    run: async (page: Page) => {
+      await page.route(/\/v1\/chat\/sessions\/ch_trip$/, (route) => route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: { code: 'unavailable', message: 'Try again in a minute.' } }) }))
+      await open(page)
+      await box(page).getByRole('alert').waitFor()
+    },
+  }),
+  // A coding session has no Share, here or in the cloud.
+  none: {
+    world: 'share',
+    path: '/session/cs_talk',
+    run: async (page) => {
+      await page.getByRole('button', { name: 'Session options' }).click()
+      await page.getByRole('menuitem', { name: 'Rename' }).waitFor()
+      if (await page.getByRole('menuitem', { name: /^Share/ }).count()) throw new Error('A coding session has Share')
+      if (await page.getByRole('main').getByRole('button', { name: 'Share', exact: true }).count()) throw new Error('A coding session has a Share button')
+    },
+  },
+} satisfies Shots

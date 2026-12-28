@@ -1,0 +1,247 @@
+import type { Page } from 'playwright-core'
+import type { Shots } from './shots'
+
+const at = (tab: string) => `/project/pr_docs?tab=${tab}`
+const open = async (page: Page) => {
+  await page.getByRole('button', { name: 'New', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'New project…' }).click()
+  await page.getByRole('dialog', { name: 'New project' }).waitFor()
+}
+const row = (page: Page, name: string) => page.getByRole('option', { name, exact: true })
+/** What GitHub lists, in the fake's place. */
+const repositories = (page: Page, names: readonly string[], status = 200) =>
+  page.route('**/v1/github/repositories', (route) =>
+    route.fulfill({ status, json: status === 200 ? { repositories: names.map((fullName, at) => ({ id: `77:${9500 + at}`, fullName, defaultBranch: 'main', private: true, account: 'acme', url: '' })) } : { error: { code: 'unavailable', message: 'GitHub is not answering.' } } }),
+  )
+const many = ['acme-research-and-development/a-very-long-repository-name-that-goes-on-and-on-forever', ...Array.from({ length: 299 }, (_, at) => `acme/service-${String(at + 1).padStart(3, '0')}`)]
+const SKY = ['acme/website', 'acme/docs', 'acme/api', 'acme/billing', 'acme/mobile-app', 'acme/design-system', 'acme/infra', 'acme/data-pipeline']
+const listed = (names: readonly string[], then: (page: Page) => Promise<unknown>) => async (page: Page) => {
+  await repositories(page, names)
+  await open(page)
+  await then(page)
+}
+
+export default {
+  general: {
+    path: at('general'),
+    run: async (page) => {
+      const name = page.getByLabel('Project name')
+      await name.fill('handbook')
+      await name.press('Enter')
+      await page.getByRole('heading', { name: 'handbook' }).waitFor()
+      // Escape keeps what was there.
+      await name.fill('oops')
+      await name.press('Escape')
+      if ((await name.inputValue()) !== 'handbook') throw new Error('Escape did not put the name back')
+      await page.getByRole('combobox', { name: 'Add a repository' }).click()
+      await page.getByRole('option', { name: 'acme/api' }).click()
+      await page.getByLabel('Branch of acme/api').waitFor()
+    },
+  },
+  'general-narrow': { path: at('general'), size: [900, 700], run: (page) => page.getByLabel('Branch of acme/docs').waitFor() },
+  members: {
+    path: at('members'),
+    run: async (page) => {
+      await page.getByText('Kim Park').waitFor()
+      await page.getByText('Platform').click()
+      await page.getByRole('button', { name: 'Add 1' }).click()
+      await page.getByText('4 members').waitFor()
+    },
+  },
+  // A member reads it all, changes nothing, and still has this computer's own settings.
+  'not-admin': {
+    world: 'member',
+    path: at('general'),
+    run: async (page) => {
+      await page.getByText('Only a project admin can change these.').waitFor()
+      if (!(await page.getByLabel('Project name').isDisabled())) throw new Error('A member can type a new name')
+      await page.getByRole('tab', { name: 'Setup' }).click()
+      await page.getByText('Only a project admin can change these.').waitFor()
+    },
+  },
+  setup: {
+    path: at('setup'),
+    run: async (page) => {
+      await page.getByText('Version 3 failed at “npm run db:migrate”.').waitFor()
+      await page.getByRole('button', { name: 'Edit', exact: true }).click()
+      await page.getByRole('textbox', { name: 'Setup script' }).fill('npm ci')
+      await page.getByRole('button', { name: 'Save version 4' }).click()
+      await page.getByRole('region', { name: 'Check', exact: true }).getByText('Checking', { exact: true }).waitFor()
+      await page.getByText(/Version 4 passed on a clean cloud machine/).waitFor()
+    },
+  },
+  secrets: { path: at('secrets'), run: (page) => page.getByText('Changed by Ana Lima').waitFor() },
+  // The value is nowhere once it is sent: not in the page, its fields, its address or its storage.
+  'secret-saved': {
+    path: at('secrets'),
+    run: async (page) => {
+      const said: string[] = []
+      page.on('console', (message) => said.push(message.text()))
+      await page.getByRole('button', { name: 'Add a secret' }).click()
+      await page.getByLabel('Name', { exact: true }).fill('stripe key')
+      const value = page.getByLabel('Value')
+      if ((await value.getAttribute('type')) !== 'password') throw new Error('the value can be read as it is typed')
+      await value.fill('sk-not-a-real-one')
+      await page.getByRole('button', { name: 'Save', exact: true }).click()
+      await page.getByText('STRIPE_KEY').waitFor()
+      const left = await page.evaluate(() => [document.documentElement.outerHTML, location.href, JSON.stringify(localStorage), JSON.stringify(sessionStorage), ...Array.from(document.querySelectorAll('input'), (one) => one.value)].join('\n'))
+      if ((left + said.join('\n')).includes('sk-not-a-real-one')) throw new Error('the value is still in the page')
+    },
+  },
+  // From the project as Gateway keeps it to a folder here: the clone goes on in the dialog, then the row is a copy.
+  here: {
+    world: 'clones',
+    path: at('here'),
+    run: async (page) => {
+      await page.getByText('Not on this computer').waitFor()
+      await page.getByRole('button', { name: 'Clone acme/docs' }).click()
+      await page.getByRole('button', { name: 'Clone', exact: true }).click()
+      await page.getByRole('button', { name: 'New session in docs', exact: true }).last().waitFor()
+      await page.getByRole('dialog').waitFor({ state: 'detached' })
+      await page.getByRole('button', { name: 'More for docs' }).last().click()
+    },
+  },
+  'here-narrow': { world: 'clones', path: at('here'), size: [560, 700], run: (page) => page.getByText('Not on this computer').waitFor() },
+  cloning: {
+    world: 'clones',
+    path: at('here'),
+    run: async (page) => {
+      await page.getByRole('button', { name: 'Clone acme/docs' }).click()
+      await page.getByRole('button', { name: 'Clone', exact: true }).click()
+      await page.getByText('Receiving objects').waitFor()
+    },
+  },
+  // Hidden while it runs, it says by itself how it ended.
+  'clone-hidden': {
+    world: 'clones',
+    path: at('here'),
+    run: async (page) => {
+      await page.getByRole('button', { name: 'Clone acme/docs' }).click()
+      await page.getByRole('button', { name: 'Clone', exact: true }).click()
+      await page.getByRole('button', { name: 'Hide' }).click()
+      await page.getByText('docs is cloned', { exact: true }).waitFor()
+    },
+  },
+  'clone-failed': {
+    world: 'clones',
+    run: async (page) => {
+      await page.getByRole('button', { name: 'New', exact: true }).click()
+      await page.getByRole('menuitem', { name: 'Clone a repository…' }).click()
+      await page.getByRole('textbox', { name: 'Repository' }).fill('acme/private')
+      await page.getByRole('textbox', { name: 'Repository' }).press('Enter')
+      await page.getByRole('alert').getByText('Git could not read').waitFor()
+      await page.getByRole('button', { name: 'Try again' }).waitFor()
+    },
+  },
+  add: {
+    world: 'clones',
+    path: '/settings?section=projects',
+    run: async (page) => {
+      await page.getByRole('button', { name: 'Add projects to the organization…' }).click()
+      await page.getByText('New project with acme/website').waitFor()
+      await page.getByText('ana/api-old isn\'t linked', { exact: false }).waitFor()
+    },
+  },
+  'add-done': {
+    world: 'clones',
+    path: '/settings?section=projects',
+    size: [560, 700],
+    run: async (page) => {
+      await page.getByRole('button', { name: 'Add projects to the organization…' }).click()
+      await page.getByRole('button', { name: 'Add 1 project' }).click()
+      await page.getByText('Added, with acme/website').waitFor()
+      await page.getByRole('button', { name: 'Done' }).waitFor()
+    },
+  },
+  'setup-session': {
+    path: at('setup'),
+    run: async (page) => {
+      await page.getByText('Version 2', { exact: true }).waitFor()
+      await page.getByRole('button', { name: 'Fix it in a session' }).click()
+      await page.getByRole('textbox').filter({ hasText: 'npm run db:migrate' }).waitFor()
+    },
+  },
+  instructions: { path: at('instructions'), run: (page) => page.getByText('Write in short sentences.').waitFor() },
+  new: {
+    run: async (page) => {
+      await open(page)
+      await row(page, 'acme/website').click()
+      const name = page.getByLabel('Name', { exact: true })
+      if ((await name.inputValue()) !== 'website') throw new Error('The name is not taken from the repository')
+      await name.fill('Checkout')
+      await row(page, 'acme/api').click()
+      if ((await name.inputValue()) !== 'Checkout') throw new Error('A typed name was replaced')
+      await page.getByRole('button', { name: 'Add people and teams' }).click()
+      await page.getByRole('option', { name: /Kim Park/ }).click()
+      await page.keyboard.press('Escape')
+      await page.getByRole('button', { name: 'People and teams: Kim Park' }).waitFor()
+    },
+  },
+  'new-open': { run: open },
+  'new-people': {
+    run: async (page) => {
+      await open(page)
+      await row(page, 'acme/website').click()
+      await page.getByRole('button', { name: 'Add people and teams' }).click()
+      await page.getByRole('option', { name: /Kim Park/ }).click()
+    },
+  },
+  // With keys only: search, choose, create, and type the first message.
+  'new-keys': {
+    run: async (page) => {
+      await open(page)
+      await row(page, 'acme/api').waitFor()
+      await page.keyboard.type('api')
+      await page.keyboard.press('Enter')
+      await page.keyboard.press('Escape')
+      if (!(await page.getByRole('dialog').isVisible())) throw new Error('Escape in a search closed the window')
+      await page.keyboard.press('Control+Enter')
+      await page.getByRole('dialog').waitFor({ state: 'detached' })
+      await page.locator('textarea[data-composer]:focus').waitFor()
+    },
+  },
+  'new-none': { run: listed([], (page) => page.getByRole('button', { name: 'Connect GitHub' }).click({ trial: true })) },
+  'new-none-member': { world: 'member', run: listed([], (page) => page.getByText(/can connect repositories/).waitFor()) },
+  'new-one': { run: listed(['acme/website'], (page) => row(page, 'acme/website').click()) },
+  'new-eight': { run: listed(SKY, (page) => row(page, 'acme/billing').click()) },
+  'new-many': {
+    run: listed(many, async (page) => {
+      for (const name of [many[0]!, many[1]!, many[2]!, many[3]!, many[4]!]) await row(page, name).click()
+    }),
+  },
+  'new-loading': {
+    run: async (page) => {
+      await page.route('**/v1/github/repositories', () => {})
+      await open(page)
+      await page.getByRole('status', { name: 'Loading repositories' }).waitFor()
+    },
+  },
+  'new-failed': {
+    refused: '503',
+    run: async (page) => {
+      await repositories(page, [], 503)
+      await open(page)
+      await page.getByRole('button', { name: 'Try again' }).waitFor()
+    },
+  },
+  'new-phone': {
+    size: [390, 760],
+    run: async (page) => {
+      await page.getByRole('button', { name: 'Show sidebar' }).click()
+      await open(page)
+      await row(page, 'acme/website').click()
+    },
+  },
+  // One part is refused: the project stays, and only that part is tried again.
+  'new-half': {
+    refused: '404',
+    run: async (page) => {
+      await open(page)
+      await row(page, 'acme/unlinked').click()
+      await page.getByLabel('Name', { exact: true }).fill('Checkout')
+      await page.getByRole('button', { name: 'Create project' }).click()
+      await page.getByRole('dialog', { name: 'Checkout was created' }).waitFor()
+      await page.getByRole('button', { name: 'Try again' }).waitFor()
+    },
+  },
+} satisfies Shots

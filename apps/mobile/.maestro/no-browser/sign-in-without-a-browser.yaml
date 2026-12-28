@@ -1,0 +1,20 @@
+# Android with no browser: CI turns Chrome off before this folder runs (apps/mobile/scripts/e2e.sh). The sheet cannot
+# open, and the screen says so; the buttons work again. An iPhone always has its sign-in sheet: auth.test.ts covers it.
+appId: ${APP_ID}
+---
+# action: app.launch-signed-out
+- launchApp:
+    clearState: true
+- extendedWaitUntil:
+    visible: "Sign in to Nexus"
+    timeout: 300000
+
+# action: auth.no-browser
+- tapOn: "I agree to the Customer Terms.*"
+- tapOn: "Continue with Google"
+- extendedWaitUntil:
+    visible: "Couldn't open sign-in. Try again."
+    timeout: 30000
+- assertVisible:
+    text: "Continue with Google"
+    enabled: true

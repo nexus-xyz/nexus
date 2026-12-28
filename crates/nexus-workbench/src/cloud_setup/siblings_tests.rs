@@ -1,9 +1,23 @@
 use std::sync::{Arc, Condvar};
-use std::time::Duration;
 
 use super::*;
+use crate::clone::GithubAuth;
 use crate::cloud_setup::tests::{NoToken, dir, sibling};
 use crate::cloud_setup::{Checkout, Start};
+
+/// The siblings alone, beside a primary that is there already.
+pub(in crate::cloud_setup) fn clone_siblings(
+    setup: &Setup,
+    siblings: &[SiblingAuth],
+    parent: &str,
+    home: &Path,
+    path: &str,
+    fetch: Fetch,
+) {
+    let place = Place { parent, home, path };
+    let stop = AtomicBool::new(false);
+    clone_together(setup, siblings, "web", place, fetch, &stop, |_, _| Ok(())).unwrap_or_else(|e| panic!("{e}"));
+}
 
 /// A setup that clones now, so that its progress shows.
 fn cloning(home: &Path) -> Setup {
@@ -24,14 +38,14 @@ fn auth() -> GithubAuth {
 /// Counts the clones that run at the same time. Each waits until `wanted` run, so clones one after another never
 /// reach it. The wait has a limit only so that a defect fails the test instead of hanging it: a correct run never
 /// waits for it.
-struct Overlap {
+pub(super) struct Overlap {
     state: Mutex<(usize, usize)>,
     changed: Condvar,
     wanted: usize,
 }
 
 impl Overlap {
-    fn new(wanted: usize) -> Self {
+    pub(super) fn new(wanted: usize) -> Self {
         Overlap {
             state: Mutex::new((0, 0)),
             changed: Condvar::new(),
@@ -39,7 +53,7 @@ impl Overlap {
         }
     }
 
-    fn run(&self, dest: &Path) {
+    pub(super) fn run(&self, dest: &Path) {
         let mut state = lock(&self.state);
         state.0 += 1;
         state.1 = state.1.max(state.0);
@@ -53,7 +67,7 @@ impl Overlap {
         std::fs::create_dir_all(dest.join(".git")).unwrap_or_else(|e| panic!("{e}"));
     }
 
-    fn most(&self) -> usize {
+    pub(super) fn most(&self) -> usize {
         lock(&self.state).1
     }
 }

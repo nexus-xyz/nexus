@@ -19,6 +19,15 @@ use crate::{CallError, Duplex, relay};
 /// How long the upgrade and the hello may take.
 const HELLO_TIMEOUT: Duration = Duration::from_secs(20);
 
+/// This app's own id, which each hello carries (`app`): a cloud session's note writes go to the app that holds the
+/// session (nexus-host's `session_apps`). Unset: the hello names no app.
+static APP: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Names this app in each hello from now on ([`APP`]). The first id set stays.
+pub fn name_app(id: String) {
+    let _ = APP.set(id);
+}
+
 /// An event the host pushed: `{ "event": "wb:event", "payload": {…} }`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Pushed {
@@ -114,6 +123,9 @@ where
         let mut hello = json!({ "hello": { "token": token, "protocol": PROTOCOL,"clientFeatures":[nexus_workbench::secret_files::ACTIVE_FEATURE] } });
         if let Some(sign_in) = sign_in {
             hello["hello"]["signIn"] = sign_in.clone();
+        }
+        if let Some(app) = APP.get() {
+            hello["hello"]["app"] = json!(app);
         }
         ws.send(Message::text(hello.to_string()))
             .await

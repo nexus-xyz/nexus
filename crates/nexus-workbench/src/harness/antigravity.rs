@@ -13,9 +13,9 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::{
-    AccountFolders, AppTools, EVERY_MODE, Harness, Instructions, LEGACY_COMPACTION_INSTRUCTIONS_REFUSAL,
-    LEGACY_TASK_CONTROL_HINTS, LinkedPolicy, McpDelivery, McpStatus, ModeSettings, PlanDepth, PlanFuture, PlanProbe,
-    PlanSeen, RevertCursor, RunFacts, SessionFeatures, TaskControlHints, effort_under,
+    AccountFolders, AppTools, EVERY_MODE, Harness, Instructions, LEGACY_COMPACTION_INSTRUCTIONS_REFUSAL, LinkedPolicy,
+    McpDelivery, McpStatus, ModeSettings, PlanDepth, PlanFuture, PlanProbe, PlanSeen, RevertCursor, RunFacts,
+    SessionFeatures, effort_under,
 };
 use crate::acp::{
     AppHttp, AutoMode, Driver, McpTool, ModeMapping, Profile, ProfileKind, ThinkingLevels, mcp_name_segment,
@@ -241,6 +241,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
         observed: |id| Some(mode_of(id)),
         accepts_unreported_opening: false,
         confirm_opening: false,
+        listed_only: false,
         requested: |mode, auto| Some(acp_mode_id(mode, auto)),
         at_start: |_, _| false,
         opening_notice: |_| None,
@@ -251,9 +252,14 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
         policy_notice: Cow::Borrowed(ACCOUNT_POLICY_NOTICE),
         notice_for: full_access_follows_account_policy,
     }),
+    mode_option: None,
+    usage: crate::acp::UsageCounts::PER_TURN,
+    context_from_usage_update: false,
     reports_auto_offered: true,
     levels: Some(ThinkingLevels {
+        listed_only: false,
         option: "thought_level",
+        observed: None,
         value: thought_level,
         unsupported: Cow::Borrowed("Antigravity thinks at low, medium, high or extra high."),
     }),
@@ -261,9 +267,11 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     own_turn_quiet: OWN_TURN_QUIET,
     tool_presentation: None,
     mcp_tool_name: Some(mcp_tool_name),
+    permission_presentation: None,
     mcp_tool_output: None,
     tool_session_failure: None,
     wait_for_tool_kind: false,
+    lists_every_change: false,
 };
 
 /// Whether Auto runs as agy's own `auto` mode, whose classifier decides what runs: only once agy said it offers it
@@ -413,10 +421,6 @@ impl Harness for Antigravity {
             deny_reason_as_message: true,
             steers_mid_turn: ACP_PROFILE.steering.supports_steering(),
         }
-    }
-
-    fn task_control_hints(&self) -> TaskControlHints {
-        LEGACY_TASK_CONTROL_HINTS
     }
 
     fn linked_policy(&self) -> LinkedPolicy {

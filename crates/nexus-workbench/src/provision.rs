@@ -28,6 +28,15 @@ use crate::event::SessionAgent;
 /// The host call's name.
 pub const CALL: &str = "host_provision";
 
+/// `host_plan_key`: `{ "machine", "key", "wanted" }`, on a cloud machine whose session runs on the Claude plan that the
+/// person's own app keeps. The app seals the login to `key` and gives it with [`PLAN_LOGIN_CALL`]. `wanted`: the host
+/// has none, as after each start of it. Any other machine refuses.
+pub const PLAN_KEY_CALL: &str = "host_plan_key";
+
+/// `host_plan_login`: `{ "sealed" }`, the login sealed to the key of [`PLAN_KEY_CALL`], in base64url. The host keeps it
+/// in memory only.
+pub const PLAN_LOGIN_CALL: &str = "host_plan_login";
+
 /// `host_memory`: a new cloud session's read-only copy of the person's notes (`nexus_agent_memory::CloudNotes`,
 /// `{ "notes", "leftOut" }`). The app sends it once the machine is connected, before the session takes its first
 /// message. While shared memory or the project's Memory is off the copy is empty. The host keeps it in its folder; an

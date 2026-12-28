@@ -5,7 +5,8 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::project_groups::{Groups, Section};
-use nexus_desktop_sessions::code::{CodeProject, CodeSession};
+use nexus_session_types::code_sessions::{CodeProject, CodeSession};
+use nexus_view_models::sections::section_of;
 
 /// Each session's parent, by id, as the sidebar nests it (`session_tree::listed_parent`). Give it every session the
 /// window knows, the ones not listed too (archived, put aside), so a family keeps its section when its top leaves.
@@ -75,12 +76,13 @@ fn split_filed<'a>(
         .filter_map(|session| Some((session.id.as_str(), crate::session_tree::listed_parent(session)?)))
         .filter(|(_, parent)| ids.contains(parent))
         .collect();
+    let filed_in = |id: &str| groups.section_of(id).map(|section| section.id.as_str());
     let rest = listed
         .into_iter()
         .map(|(project, sessions)| {
             let (into, stay): (Vec<_>, Vec<_>) = sessions
                 .into_iter()
-                .map(|session| (section_of(groups, &parents, known, &session.id), session))
+                .map(|session| (section_of(filed_in, &parents, known, &session.id), session))
                 .partition(|(section, _)| section.is_some());
             for (section, session) in into {
                 if let Some(at) = section.and_then(|id| filed.iter().position(|filed| filed.section.id == id)) {
@@ -91,41 +93,6 @@ fn split_filed<'a>(
         })
         .collect();
     (filed, rest)
-}
-
-/// The section `id`'s row is drawn in: its family's. `parents` holds only listed parents, `known` every known one.
-/// The family's listed top decides, unless a session above it that is not listed (archived, put aside) is in a
-/// section: then the highest such one does, so a family stays where it was when its parent is archived alone.
-fn section_of<'a, 'b>(
-    groups: &'a Groups,
-    parents: &HashMap<&'b str, &'b str>,
-    known: &HashMap<&str, &str>,
-    id: &'b str,
-) -> Option<&'a str> {
-    let top = family_top(parents, id);
-    let mut above = None;
-    let mut at: &str = top;
-    // A family is a few levels deep; the bound stops a loop in a broken list.
-    for _ in 0..=known.len() {
-        let Some(parent) = known.get(at) else { break };
-        at = parent;
-        above = groups.section_of(at).or(above);
-    }
-    above
-        .or_else(|| groups.section_of(top))
-        .map(|section| section.id.as_str())
-}
-
-/// The highest listed session above `id` through listed parents (`id` itself when its parent is not listed).
-fn family_top<'a>(parents: &HashMap<&'a str, &'a str>, id: &'a str) -> &'a str {
-    let mut at = id;
-    for _ in 0..=parents.len() {
-        match parents.get(at) {
-            Some(parent) => at = parent,
-            None => break,
-        }
-    }
-    at
 }
 
 #[cfg(test)]

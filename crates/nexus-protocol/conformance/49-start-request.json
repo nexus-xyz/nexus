@@ -1,0 +1,20 @@
+{
+  "name": "start-request",
+  "about": "An agent asks to start another session. The request says what would start, where and who pays. An answer for another kind of request does not fit it, and one answer closes it.",
+  "covers": ["errors", "resume"],
+  "needs": ["engine"],
+  "setup": {"sessions": [{"row": {"id": "cs_a", "kind": "code", "title": "Fix the login", "state": "stopped", "busy": false, "openPrompts": 0, "queued": 0, "where": {"kind": "cloud", "machine": "cm_1"}, "org": "org_1", "project": null, "agent": "claude", "model": "opus", "parent": null, "archived": false, "createdAt": "2026-12-22T06:30:00Z", "updatedAt": "2026-12-22T06:59:00Z"}, "events": []}]},
+  "steps": [
+    {"send": {"hello": {"protocol": 2, "token": "$var:token", "client": {"name": "conformance", "version": "1"}}}},
+    {"expect": {"hello": {"protocol": 2}}},
+    {"emit": {"session": "cs_a", "request": {"id": "r-1", "kind": "startSession", "start": {"title": "Fix the tests", "prompt": "Fix the tests in the login folder.", "agent": "claude", "model": null, "mode": "default", "provider": "nexus", "project": "shop", "place": "computer", "canRemember": true}}}},
+    {"send": {"id": 1, "call": "watchSession", "args": {"session": "cs_a", "after": 0}}},
+    {"expect": {"id": 1, "ok": {"sub": "$save:sub", "head": 0}}},
+    {"expect": {"event": "sessionLive", "sub": "$var:sub", "payload": {"requests": [{"id": "r-1", "kind": "startSession", "start": {"title": "Fix the tests", "prompt": "Fix the tests in the login folder.", "agent": "claude", "model": null, "mode": "default", "provider": "nexus", "project": "shop", "place": "computer", "canRemember": true}}], "actions": []}}},
+    {"send": {"id": 2, "call": "answerSessionRequest", "args": {"session": "cs_a", "request": "r-1", "answer": {"kind": "approve"}, "idempotencyKey": "k-2"}}},
+    {"expect": {"id": 2, "error": {"code": "prompt_not_open", "param": "request"}}},
+    {"send": {"id": 3, "call": "answerSessionRequest", "args": {"session": "cs_a", "request": "r-1", "answer": {"kind": "here"}, "idempotencyKey": "k-3"}}},
+    {"expect": {"id": 3, "ok": {}}},
+    {"expect": {"event": "sessionRequests", "sub": "$var:sub", "payload": {"session": "cs_a", "requests": [], "actions": []}}}
+  ]
+}
