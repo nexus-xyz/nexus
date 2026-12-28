@@ -77,7 +77,7 @@ TestFlight ("TestFlight" below).
   turns into a sign-in card. The app holds the chat, and a guest id stays in secure storage. Each round's Turnstile
   token comes from Nexus UI's challenge page in a small web view (`src/guest-challenge.tsx`, `src/guest.ts`). A
   computer's pairing link still opens sign-in.
-- **Bots**: a build with `EXPO_PUBLIC_NEXUS_BOTS=on` shows bots when Gateway's `features.bots` is on.
+- **Bots**: every build has the bot screens. They show when Gateway's `features.bots` is on for the sign-in.
   The drawer lists Nexus and up to six bots, with what each is doing, then All bots (`src/bots-drawer.tsx`).
   In that case the Nexus row opens Nexus as a bot, with its many conversations, in place of the Assistant.
   A bot's chat sends a message as a run and shows the run's answer (`bot/[id]`, `src/bot-run-card.tsx`).
@@ -479,8 +479,10 @@ What the App Store build declares, and what it shows in each storefront:
   The build switches are `EXPO_PUBLIC_NEXUS_*` variables, which Metro writes into the bundle at build time, and the
   app has no `expo-updates`, so no new JavaScript reaches a store build without a new review. Only the route
   blocklist takes a switched-off feature's code out of the bundle: `metro.config.js` leaves out guest mode
-  (`EXPO_PUBLIC_NEXUS_GUEST`), the bot screens (`EXPO_PUBLIC_NEXUS_BOTS`), and in a production bundle the `dev/` and `diagnostics/` routes
-  (`scripts/route-blocklist.js`). The other switches the store build leaves off (`EXPO_PUBLIC_NEXUS_INTEGRATIONS`,
+  (`EXPO_PUBLIC_NEXUS_GUEST`), and in a production bundle the `dev/` and `diagnostics/` routes
+  (`scripts/route-blocklist.js`).
+  The bot screens have no build switch: they ship in every build, and Gateway's `features.bots` shows them.
+  Say so in the App Review notes, because Gateway can turn them on after approval. The other switches the store build leaves off (`EXPO_PUBLIC_NEXUS_INTEGRATIONS`,
   `EXPO_PUBLIC_NEXUS_ORG_WAITING`, `EXPO_PUBLIC_NEXUS_THREAD_ANSWER_RATINGS`, `EXPO_PUBLIC_NEXUS_AGENT_VIA_GATEWAY`,
   `EXPO_PUBLIC_NEXUS_COLOUR_THEMES`)
   leave their code in the bundle, behind a constant that is false. The release workflow sets only
