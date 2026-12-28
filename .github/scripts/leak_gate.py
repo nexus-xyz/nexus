@@ -21,6 +21,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -32,6 +33,8 @@ OWN_FILES = {f".github/oss-leak-gate/{name}" for name in
               "permissive.rs", "permissive.ts")}
 # Blocklist rules that only warn when they match commit metadata or text (see the module docstring).
 WARN_RULES = {"staff-email", "personal-email"}
+# The rules of permissive.yml, which the summary lists apart from the secrets.
+PERMISSIVE = set(re.findall(r"^\s*- id: (\S+)", (CONFIG / "permissive.yml").read_text(encoding="utf-8"), re.M))
 
 
 def need(*tools: str) -> None:
@@ -71,9 +74,11 @@ def gitleaks(source: Path, config: Path, report: Path) -> list[dict]:
             for f in json.loads(report.read_text() or "[]")]
 
 
-def semgrep(source: Path, rules: str = "semgrep.yml") -> list[dict]:
-    out = run(["semgrep", "scan", "--config", str(CONFIG / rules), "--json", "--quiet", "--metrics=off",
-               "--disable-version-check", "--no-git-ignore", str(source)], ok=(0, 1))
+def semgrep(source: Path) -> list[dict]:
+    """Both rule files in one run: most of the time goes into parsing the tree, which each run does again."""
+    out = run(["semgrep", "scan", "--config", str(CONFIG / "semgrep.yml"), "--config", str(CONFIG / "permissive.yml"),
+               "--json", "--quiet", "--metrics=off", "--disable-version-check", "--no-git-ignore", str(source)],
+              ok=(0, 1))
     data = json.loads(out or "{}")
     # An error-level problem (a rule that does not load, a config semgrep refuses) means the scan did not happen: fail.
     # Warnings (a file it parsed in part, a rule that timed out on one file) are reported and do not fail.
@@ -119,11 +124,17 @@ def tree(summary: str | None) -> int:
     with tempfile.TemporaryDirectory() as tmp:
         source = Path(tmp) / "tree"
         snapshot(source)
-        leaks = relative(gitleaks(source, CONFIG / "gitleaks.toml", Path(tmp) / "g.json"), source)
-        leaks += relative(semgrep(source), source)
-        leaks += relative(trufflehog(source), source)
-        refs = relative(gitleaks(source, CONFIG / "blocklist.toml", Path(tmp) / "b.json"), source)
-        permissive = relative(semgrep(source, "permissive.yml"), source)
+        # Side by side. `result()` raises what a scanner raised, so one that fails still ends the gate with exit 2.
+        with ThreadPoolExecutor() as pool:
+            secrets = pool.submit(gitleaks, source, CONFIG / "gitleaks.toml", Path(tmp) / "g.json")
+            blocked = pool.submit(gitleaks, source, CONFIG / "blocklist.toml", Path(tmp) / "b.json")
+            rules = pool.submit(semgrep, source)
+            verified = pool.submit(trufflehog, source)
+            coded = rules.result()
+            leaks = secrets.result() + [f for f in coded if f["rule"] not in PERMISSIVE] + verified.result()
+            refs = blocked.result()
+        leaks, refs = relative(leaks, source), relative(refs, source)
+        permissive = relative([f for f in coded if f["rule"] in PERMISSIVE], source)
     return report(leaks, refs, summary, permissive)
 
 
