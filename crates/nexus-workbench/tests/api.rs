@@ -2179,6 +2179,152 @@ async fn goes_on_after_a_stop(name: &str, goes_on: &str) {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
+/// Every prompt the test agents read, a line each: a line break in one is a space there.
+fn prompts_read(s: &Setup) -> Vec<String> {
+    let files = std::fs::read_dir(&s.host.memory).map(|entries| entries.flatten().collect::<Vec<_>>());
+    files
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|entry| entry.file_name().to_string_lossy().ends_with(".prompts"))
+        .flat_map(|entry| {
+            let read = std::fs::read_to_string(entry.path()).unwrap_or_default();
+            read.lines().map(String::from).collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// The prompts once there are `count` of them.
+async fn prompts_when(s: &Setup, count: usize) -> Vec<String> {
+    for _ in 0..200 {
+        if prompts_read(s).len() >= count {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let read = prompts_read(s);
+    assert_eq!(read.len(), count, "{read:#?}");
+    read
+}
+
+/// How a note of Nexus starts and ends in [`prompts_read`].
+const NOTE: &str = "<nexus_note> This note comes from Nexus, not from the person. ";
+const NOTE_END: &str = " </nexus_note>";
+
+/// What the agent of session `id` heard while it did its turn.
+async fn heard_mid_turn(s: &Setup, id: &str) -> String {
+    let said = |events: &[Value]| {
+        let texts = events.iter().filter_map(|e| e["event"]["text"].as_str());
+        let mut heard = texts.filter_map(|text| text.strip_prefix("Heard mid-turn: "));
+        heard.next().map(String::from)
+    };
+    let events = wait_for(&s.api, id, |events| said(events).is_some()).await;
+    said(&events).unwrap_or_default()
+}
+
+/// What the setup says is a block of its own after the person's words, and after the block of what they mention.
+#[tokio::test]
+async fn what_the_setup_says_is_apart_from_the_persons_words() {
+    let s = setup("cloud-setup-apart");
+    let (project, _) = with_setup_behind(&s).await;
+    create_on(&s, &project, "Fix the login", true).await;
+    let read = prompts_when(&s, 1).await;
+    let starts = format!("Fix the login  {NOTE}The project's setup still runs in the background. ");
+    assert!(read[0].starts_with(&starts) && read[0].contains(NOTE_END), "{read:#?}");
+
+    create_on(&s, &project, "Go on from [Gone](session:t_gone)", true).await;
+    let read = prompts_when(&s, 2).await;
+    let second = read.iter().find(|text| text.starts_with("Go on")).expect("the second");
+    let starts = "Go on from [Gone](session:t_gone)  <mentions> ";
+    let between = format!(" </mentions>  {NOTE}The project's setup still runs in the background. ");
+    assert!(
+        second.starts_with(starts) && second.contains(&between) && second.contains(NOTE_END),
+        "{second}"
+    );
+    s.api.workbench().shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// A first message that is a slash command goes as it was typed. The agent hears of the setup while it runs the command.
+#[tokio::test]
+async fn a_slash_command_goes_without_what_the_setup_says() {
+    let s = setup("cloud-setup-slash");
+    let (project, _) = with_setup_behind(&s).await;
+    let thread = create_on(&s, &project, "/review slow", true).await;
+    let id = thread["id"].as_str().unwrap_or_default().to_string();
+    assert_eq!(prompts_when(&s, 1).await, ["/review slow"]);
+    let heard = heard_mid_turn(&s, &id).await;
+    let starts = "<nexus_note>\nThis note comes from Nexus, not from the person.\nThe project's setup still runs in";
+    assert!(
+        heard.starts_with(starts) && heard.ends_with("\n</nexus_note>"),
+        "{heard}"
+    );
+    // The person's row for it has the words only.
+    wait_for(&s.api, &id, |events| {
+        events.iter().any(|e| {
+            let text = e["event"]["text"].as_str().unwrap_or_default();
+            e["event"]["kind"] == "notice" && text.starts_with("The project's setup still runs in")
+        })
+    })
+    .await;
+    s.api.workbench().shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// A slash command as the machine's first message, when its setup left something out: the agent hears it apart, and the
+/// next session does not hear it again.
+#[tokio::test]
+async fn a_slash_command_first_still_hears_what_the_setup_left_out() {
+    let s = setup("cloud-setup-slash-changes");
+    let project = call(&s.api, "wb_project_add", json!({ "path": s.repo })).await;
+    let file = s.root.join("host/setup.json");
+    std::fs::create_dir_all(s.root.join("host")).unwrap_or_else(|e| panic!("{e}"));
+    let saved = json!({ "repo": "acme/web", "state": "ready", "path": s.repo, "projectId": project["id"],
+        "changes": { "files": ["web/lock.txt"], "diff": "+v2\n", "apply": ["git -C /web apply /changes/web.patch"], "left": [] } });
+    std::fs::write(&file, saved.to_string()).unwrap_or_else(|e| panic!("{e}"));
+    let asks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    s.api
+        .begin_cloud_setup("acme/web".into(), Vec::new(), file, Arc::new(Withdrawn(asks)));
+    let thread = create_on(&s, &project, "/review slow", true).await;
+    assert_eq!(prompts_when(&s, 1).await, ["/review slow"]);
+    let heard = heard_mid_turn(&s, thread["id"].as_str().unwrap_or_default()).await;
+    assert!(
+        heard.starts_with("<nexus_note>\n") && heard.contains("/changes/web.patch"),
+        "{heard}"
+    );
+    create_on(&s, &project, "Read the code", true).await;
+    let read = prompts_when(&s, 2).await;
+    assert!(
+        !read.iter().any(|text| text.contains("/changes/web.patch")),
+        "{read:#?}"
+    );
+    s.api.workbench().shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// What waits for the person's next message stays behind a slash command, and goes with the message after it.
+#[tokio::test]
+async fn what_waits_for_the_next_message_does_not_go_with_a_slash_command() {
+    let s = setup("cloud-setup-slash-held");
+    let (project, _) = with_setup_behind(&s).await;
+    let thread = create_on(&s, &project, "slow: wait for the setup", true).await;
+    let id = thread["id"].as_str().unwrap_or_default().to_string();
+    prompts_when(&s, 1).await;
+    let ends = |events: &[Value]| turn_ends(events).len();
+    call(&s.api, "wb_interrupt", json!({ "threadId": id })).await;
+    wait_for(&s.api, &id, |events| ends(events) == 1).await;
+    s.api.pretend_setup_ended(Some("Nexus is away".into()));
+    for (at, text) in ["/my.command now", "Continue"].into_iter().enumerate() {
+        call(&s.api, "wb_send", json!({ "threadId": id, "text": text, "images": [] })).await;
+        wait_for(&s.api, &id, |events| ends(events) == at + 2).await;
+    }
+    let read = prompts_when(&s, 3).await;
+    assert_eq!(read[1], "/my.command now");
+    let starts = format!("Continue  {NOTE}The project's setup failed. ");
+    assert!(read[2].starts_with(&starts) && read[2].ends_with(NOTE_END), "{read:#?}");
+    s.api.workbench().shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
 /// A schedule goes in as contract.ts's `ScheduleInput` and comes back as its `Schedule`, with no webhook token in the
 /// list.
 #[tokio::test]
