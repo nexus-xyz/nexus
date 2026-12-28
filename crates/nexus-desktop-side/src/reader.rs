@@ -71,11 +71,9 @@ pub(crate) fn new_line(glyph: &PageGlyph, next: &PageGlyph) -> bool {
     next.rect[1] > glyph.rect[1] + height(glyph) * 0.5 || next.rect[3] < glyph.rect[1]
 }
 
-/// Whether a space parts `glyph` from `next`: a new line, or a word gap. Words part where the gap from one glyph's ink
-/// to the next glyph is over 0.15 em: a word space is about a third of an em (TeX's shrinks to 0.22), the bearings
-/// between two letters of a word under a tenth.
+/// A new line or a gap wider than a tenth of an em separates words.
 pub(crate) fn parted(glyph: &PageGlyph, next: &PageGlyph) -> bool {
-    new_line(glyph, next) || next.rect[0] - glyph.rect[2] > glyph.em.max(1.) * 0.15
+    new_line(glyph, next) || crate::pdf_words::spaced(glyph, next)
 }
 
 /// The text from glyph `a` to glyph `b` (either order), with a space where words or lines part (`parted`), whitespace
