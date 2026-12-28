@@ -2,8 +2,10 @@ import { useQuery } from '@tanstack/react-query'
 import type { Bot } from '@shared/rest/bots'
 import { useAccess } from '@/models/access'
 import { writeDraft } from '@/models/drafts'
+import { navigate } from '@/models/navigation'
 import { call } from '@/services/platform'
 import { showHidden } from '@shared/links'
+import { Button } from '@/ui'
 import { BotMark } from '../Facet'
 import { examplesFor } from '../rules/hello'
 
@@ -31,6 +33,18 @@ function Examples({ draft }: { draft: string }) {
           {line}
         </button>
       ))}
+    </div>
+  )
+}
+
+/** Under the answer to its question: what the bot can't do by itself, whatever its reply says. It goes with the first trigger. */
+export function NoTrigger({ bot }: { bot: Bot }) {
+  return (
+    <div role="note" aria-label={`${bot.name} has no trigger`} className="flex animate-fade flex-col items-start gap-2.5 pt-3.5">
+      <p className="text-base text-pretty text-foreground">I saved that as my instructions. I can&apos;t set a schedule by myself yet, so I work when you message me or press Run now. To have me start on my own, add a trigger.</p>
+      <Button size="sm" onClick={() => navigate('bot', { bot: bot.id, tab: 'overview' })}>
+        Add trigger
+      </Button>
     </div>
   )
 }

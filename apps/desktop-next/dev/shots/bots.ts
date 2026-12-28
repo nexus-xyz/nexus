@@ -490,9 +490,22 @@ export default {
       const box = await made(on)
       await box.fill('Write the changelog each Friday, from the pull requests that were merged.')
       await box.press('Enter')
-      await on.getByText('Saved as its instructions').waitFor()
-      await on.getByRole('article', { name: 'Message and run' }).waitFor()
+      // It ran, and it says that Fridays need a trigger, whatever its answer was.
+      await on.getByRole('article', { name: 'Message and run' }).getByText('All five checks pass').waitFor()
+      await on.getByRole('note').getByRole('button', { name: 'Add trigger' }).waitFor()
       assert.equal(await on.getByText("Hey, I'm Changelog.").count(), 1, 'the greeting left the chat')
+    },
+  },
+  'new-bot-told-phone': {
+    world,
+    path: '/settings?section=bots',
+    size: [390, 844],
+    run: async (on) => {
+      await on.getByRole('button', { name: 'New bot', exact: true }).last().click()
+      const box = await named(on)
+      await box.fill('Write the changelog each Friday.')
+      await box.press('Enter')
+      await on.getByRole('note').getByRole('button', { name: 'Add trigger' }).waitFor()
     },
   },
 } satisfies Shots
