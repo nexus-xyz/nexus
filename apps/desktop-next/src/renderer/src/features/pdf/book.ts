@@ -6,6 +6,7 @@ import { createStore } from 'zustand'
 import { DocText, type Leaf } from './read/anchor'
 import { type Info, oneLine } from './read/citation'
 import { countWords, findOn, type Matches, MOST, noMatches, query, stepped, withPages } from './read/find'
+import { Blocks } from './read/blocks'
 import { glyphAtOffset, type PageText, pageText } from './read/glyphs'
 import { jumped, NO_TRAIL, type Trail, travelled } from './read/history'
 import { type Labels, printedLabels } from './read/labels'
@@ -442,6 +443,14 @@ export class Book {
   }
 
   // Its words.
+
+  private readonly blocked = new WeakMap<PageText, Blocks>()
+  /** A page's blocks in reading order, made once for its letters. */
+  blocksOf(text: PageText): Blocks {
+    let blocks = this.blocked.get(text)
+    if (!blocks) this.blocked.set(text, (blocks = Blocks.of(text.glyphs)))
+    return blocks
+  }
 
   /** A page's letters. Asked twice, read once. */
   text(page: number): Promise<PageText> {
