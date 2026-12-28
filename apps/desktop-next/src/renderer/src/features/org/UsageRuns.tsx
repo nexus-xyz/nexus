@@ -9,6 +9,7 @@ import { Badge, Button, IconButton, Menu, MenuContent, MenuItem, MenuTrigger, Se
 import type { AgentRun, AgentRuns } from '@shared/rest/analytics'
 import { count, tokens, usd, when } from './format'
 import { payer, resumeCommand, runAgent } from './runWords'
+import { runFold } from './tableFolds'
 import { daysOf, RangeSelect, useView } from './usageDays'
 import { Export } from './UsageExport'
 import { spell } from './usageWords'
@@ -92,15 +93,15 @@ export function UsageRuns() {
                       {r.person || '–'}
                       {r.cwd && <span className="block text-xs text-muted-foreground">{r.cwd}</span>}
                       {/* A narrow page has no room for more columns: what they say goes under the name. */}
-                      <span className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground lg:hidden">
-                        {when(r.startedAt)} · {runAgent(r.agent)} · {used(r)} <Status run={r} />
+                      <span className="hidden flex-wrap items-center gap-x-2 text-xs text-muted-foreground @max-3xl:flex">
+                        {runFold(r, lasted(r), used(r))} <Status run={r} />
                       </span>
                     </>
                   ),
                 },
                 {
                   head: 'Agent',
-                  wide: true,
+                  wide: 'very',
                   cell: (r) => (
                     <>
                       {runAgent(r.agent)}
@@ -112,7 +113,7 @@ export function UsageRuns() {
                 },
                 {
                   head: 'Started',
-                  wide: true,
+                  wide: 'very',
                   cell: (r) => (
                     <>
                       {when(r.startedAt)}
@@ -122,7 +123,7 @@ export function UsageRuns() {
                 },
                 {
                   head: 'Status',
-                  wide: true,
+                  wide: 'very',
                   cell: (r) => (
                     <>
                       <Status run={r} />

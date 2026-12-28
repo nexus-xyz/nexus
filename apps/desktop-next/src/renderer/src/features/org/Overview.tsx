@@ -1,6 +1,7 @@
 import { type UseQueryResult, useQuery } from '@tanstack/react-query'
 import { Circle, CircleCheck } from 'lucide-react'
 import { cn } from '@/lib/cn'
+import { folded } from '@/lib/folded'
 import { agentName, modelName } from '@/lib/format'
 import { AskAdmin, Loaded, Row, Section, Table } from '@/features/settings'
 import { useAccess } from '@/models/access'
@@ -147,7 +148,18 @@ function Calls() {
             rowKey={(one) => one.key}
             empty="No calls yet. Those of your agents show here as they happen."
             columns={[
-              { head: 'From', grow: true, cell: (one) => one.from },
+              {
+                head: 'From',
+                grow: true,
+                cell: (one) => (
+                  <>
+                    {one.from}
+                    <span className="hidden text-xs text-muted-foreground @max-xl:block">
+                      {folded([['People', one.people ? count(one.people) : '–'], ['Blocked', count(one.blocked)]])}
+                    </span>
+                  </>
+                ),
+              },
               { head: 'Model', cell: (one) => one.model },
               { head: 'People', wide: true, end: true, cell: (one) => (one.people ? count(one.people) : '–') },
               { head: 'Blocked', wide: true, end: true, cell: (one) => count(one.blocked) },
@@ -163,9 +175,23 @@ function Calls() {
 
 const PAID: Record<string, string> = { subscription: 'Their own plan', byok: "The organization's key", nexus: 'Nexus credits' }
 const STATUS: Record<string, string> = { running: 'Working', succeeded: 'Done', failed: 'Failed', interrupted: 'Stopped', lost: 'Lost' }
+const NARROW = 'hidden flex-wrap items-center gap-x-2 text-xs text-muted-foreground @max-3xl:flex'
 
 function Runs({ all }: { all: boolean }) {
   const runs = useRuns()
+  const agentOf = (one: AgentRun) => (
+    <span className="flex items-center gap-2">
+      <AgentMark of={one.agent} size={14} />
+      {agentName(one.agent) === 'The agent' ? one.agent || '–' : agentName(one.agent)}
+    </span>
+  )
+  const details = (one: AgentRun) => (
+    <>
+      <span>· {one.model ? modelName(one.model) : '–'}</span>
+      <span>· {PAID[one.access] ?? '–'}</span>
+      <span>· {took(one, runs.dataUpdatedAt)}</span>
+    </>
+  )
   return (
     <Section title={all ? 'Newest agent sessions' : 'Your newest agent sessions'} anchor="agent-sessions" action={<Button size="sm" onClick={() => replaceRoute('settings', { section: 'usage-agents' })}>All in Usage</Button>}>
       <Loaded query={runs} what="the sessions">
@@ -176,13 +202,38 @@ function Runs({ all }: { all: boolean }) {
             rowKey={(one) => one.id}
             empty="No agent sessions yet. One shows here while its agent works."
             columns={[
-              ...(all ? [{ head: 'Person', grow: true, cell: (one: AgentRun) => one.person }] : []),
-              { head: 'Agent', grow: !all, cell: (one) => <span className="flex items-center gap-2"><AgentMark of={one.agent} size={14} />{agentName(one.agent) === 'The agent' ? one.agent || '–' : agentName(one.agent)}</span> },
-              { head: 'Model', wide: true, cell: (one) => (one.model ? modelName(one.model) : '–') },
-              { head: 'Paid by', wide: true, cell: (one) => PAID[one.access] ?? '–' },
+              ...(all
+                ? [
+                    {
+                      head: 'Person',
+                      grow: true,
+                      cell: (one: AgentRun) => (
+                        <>
+                          {one.person}
+                          <span className={NARROW}>
+                            {agentOf(one)} {details(one)}
+                          </span>
+                        </>
+                      ),
+                    },
+                  ]
+                : []),
+              {
+                head: 'Agent',
+                grow: !all,
+                wide: all && 'very',
+                cell: (one) => (
+                  <>
+                    {agentOf(one)}
+                    {!all && <span className={NARROW}>{details(one)}</span>}
+                  </>
+                ),
+              },
+              { head: 'Model', wide: 'very', cell: (one) => (one.model ? modelName(one.model) : '–') },
+              { head: 'Paid by', wide: 'very', cell: (one) => PAID[one.access] ?? '–' },
               { head: 'Status', cell: (one) => <Badge tone={one.status === 'failed' ? 'danger' : one.status === 'running' ? 'success' : 'neutral'}>{STATUS[one.status] ?? one.status}</Badge> },
               ...(all ? [{ head: 'Cost', end: true, cell: (one: AgentRun) => <SessionCost run={one} /> }] : []),
-              { head: 'Time', wide: true, end: true, cell: (one) => took(one, runs.dataUpdatedAt) },
+              { head: 'Time', wide: 'very', end: true, cell: (one) => took(one, runs.dataUpdatedAt) },
             ]}
           />
         )}
