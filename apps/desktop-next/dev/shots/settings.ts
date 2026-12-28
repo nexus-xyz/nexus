@@ -469,7 +469,7 @@ export default {
   cloud: at('cloud-machines', 'Your machines'),
   instructions: at('instructions', /Cloud sessions read these/),
   narrow: at('api-keys', 'CI deploy bot', { size: [900, 640] }),
-  'identity-phone': at('general', 'Choose logo', { size: [390, 844] }),
+  'identity-phone': at('general', 'Organization name', { size: [390, 844] }),
   'managers-phone': { path: '/settings?section=members', size: [390, 844], run: async (page) => page.getByText('Who can manage billing').scrollIntoViewIfNeeded() },
   managers: { path: '/settings?section=members', run: async (page) => page.getByText('Who can manage billing').scrollIntoViewIfNeeded() },
   general: at('general', 'Session retention'),

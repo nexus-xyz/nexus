@@ -1,5 +1,5 @@
-import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
+import { useRef, useState } from 'react'
 import { Note, Row, Section, useSave } from '@/features/settings'
 import { useAccess } from '@/models/access'
 import { useOrgs } from '@/models/orgs'
@@ -13,9 +13,11 @@ export function Identity() {
   const current = orgs.data?.find((org) => org.id === access.org)
   const [saved, setSaved] = useState<{ name: string; logo: string }>()
   const [draft, setDraft] = useState<string>()
+  const file = useRef<HTMLInputElement>(null)
   const { busy, save, status } = useSave(['me'], ['orgs'])
   const name = saved?.name ?? access.orgName
   const logo = saved?.logo ?? current?.logo
+  const typed = draft?.trim()
   if (access.personal || !access.can('org.settings')) return <Row label={access.personal ? 'Personal' : name} lead={<Avatar name={name} src={logo} size={28} />} />
   const update = (change: { name: string } | { imageUrl: null } | File) => save(async () => {
     try {
@@ -30,18 +32,16 @@ export function Identity() {
   return (
     <>
       <Row label="Organization name">
-        <Input aria-label="Organization name" maxLength={80} disabled={busy} value={draft ?? name} onChange={(e) => setDraft(e.target.value)} />
-        <Button size="sm" disabled={busy || !draft?.trim() || draft.trim() === name} onClick={() => void update({ name: draft!.trim() })}>Save</Button>
+        <Input className="w-48" aria-label="Organization name" maxLength={80} disabled={busy} value={draft ?? name} onChange={(e) => setDraft(e.target.value)} />
+        {typed && typed !== name && <Button size="sm" disabled={busy} onClick={() => void update({ name: typed })}>Save</Button>}
       </Row>
       <Row label="Logo" lead={<Avatar name={name} src={logo} size={28} />} hint="PNG, JPEG or WebP up to 1 MB">
-        <label className="cursor-pointer rounded-md px-2 py-1 text-sm ring-1 ring-ring-panel focus-within:ring-2">
-          Choose logo
-          <input type="file" className="sr-only" disabled={busy} accept="image/png,image/jpeg,image/webp" onChange={(e) => {
-            const file = e.target.files?.[0]
-            e.target.value = ''
-            if (file) void update(file)
-          }} />
-        </label>
+        <input ref={file} type="file" className="hidden" accept="image/png,image/jpeg,image/webp" aria-label="Logo file" onChange={(e) => {
+          const chosen = e.target.files?.[0]
+          e.target.value = ''
+          if (chosen) void update(chosen)
+        }} />
+        <Button size="sm" disabled={busy} onClick={() => file.current?.click()}>Upload</Button>
         {logo && <Button size="sm" disabled={busy} onClick={() => void update({ imageUrl: null })}>Remove</Button>}
       </Row>
       {status}
