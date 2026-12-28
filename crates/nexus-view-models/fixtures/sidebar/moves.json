@@ -1,0 +1,92 @@
+[
+  {
+    "name": "each value moves once, then this device forgets it",
+    "sessions": [
+      {"id": "a", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:01:00Z", "listing": {"pinned": false, "settled": false}},
+      {"id": "b", "createdAt": "2026-12-01T00:02:00Z", "updatedAt": "2026-12-01T00:02:00Z", "listing": {"pinned": false, "settled": false}},
+      {"id": "c", "createdAt": "2026-12-01T00:03:00Z", "updatedAt": "2026-12-01T00:03:00Z", "listing": {"pinned": false, "settled": false}},
+      {"id": "d", "createdAt": "2026-12-01T00:04:00Z", "updatedAt": "2026-12-01T00:04:00Z", "listing": {"pinned": false, "settled": false}}
+    ],
+    "arrangement": {"pinnedSessions": ["a", "b"], "aside": {"b": {"settled": true}, "c": {"snoozedUntil": 1796086200000}}},
+    "now": 1796085000000,
+    "moves": [{"session": "a", "pinned": true}, {"session": "b", "pinned": true, "settled": true}, {"session": "c", "snoozedUntil": "2026-12-01T00:50:00Z"}],
+    "after": [
+      {"id": "a", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:01:00Z", "listing": {"pinned": true, "settled": false}},
+      {"id": "b", "createdAt": "2026-12-01T00:02:00Z", "updatedAt": "2026-12-01T00:02:00Z", "listing": {"pinned": true, "settled": true}},
+      {"id": "c", "createdAt": "2026-12-01T00:03:00Z", "updatedAt": "2026-12-01T00:03:00Z", "listing": {"pinned": false, "settled": false, "snoozedUntil": "2026-12-01T00:50:00Z"}}
+    ],
+    "left": {}
+  },
+  {
+    "name": "nothing moves to an older server, and this device keeps it",
+    "sessions": [
+      {"id": "a", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:01:00Z"},
+      {"id": "b", "createdAt": "2026-12-01T00:02:00Z", "updatedAt": "2026-12-01T00:02:00Z"},
+      {"id": "c", "createdAt": "2026-12-01T00:03:00Z", "updatedAt": "2026-12-01T00:03:00Z"}
+    ],
+    "arrangement": {"pinnedSessions": ["a", "b"], "aside": {"b": {"settled": true}, "c": {"snoozedUntil": 1796086200000}}},
+    "now": 1796085000000,
+    "moves": [],
+    "after": [
+      {"id": "a", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:01:00Z"},
+      {"id": "b", "createdAt": "2026-12-01T00:02:00Z", "updatedAt": "2026-12-01T00:02:00Z"},
+      {"id": "c", "createdAt": "2026-12-01T00:03:00Z", "updatedAt": "2026-12-01T00:03:00Z"}
+    ],
+    "left": {"pinnedSessions": ["a", "b"], "aside": {"b": {"settled": true}, "c": {"snoozedUntil": 1796086200000}}}
+  },
+  {
+    "name": "a call that failed leaves the value here, for the next time",
+    "sessions": [
+      {"id": "a", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:01:00Z", "listing": {"pinned": false, "settled": false}}
+    ],
+    "arrangement": {"pinnedSessions": ["a"]},
+    "now": 0,
+    "moves": [{"session": "a", "pinned": true}],
+    "after": [
+      {"id": "a", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:01:00Z", "listing": {"pinned": false, "settled": false}}
+    ],
+    "left": {"pinnedSessions": ["a"]}
+  },
+  {
+    "name": "what the session already says wins, and this device's goes",
+    "sessions": [
+      {"id": "a", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:01:00Z", "listing": {"pinned": true, "settled": true}},
+      {"id": "b", "createdAt": "2026-12-01T00:02:00Z", "updatedAt": "2026-12-01T00:02:00Z", "listing": {"pinned": false, "settled": false, "snoozedUntil": "2026-12-01T00:40:00Z"}}
+    ],
+    "arrangement": {"pinnedSessions": ["a"], "aside": {"a": {"snoozedUntil": 1796086200000}, "b": {"settled": true}}},
+    "now": 1796085000000,
+    "moves": [],
+    "after": [
+      {"id": "a", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:01:00Z", "listing": {"pinned": true, "settled": true}},
+      {"id": "b", "createdAt": "2026-12-01T00:02:00Z", "updatedAt": "2026-12-01T00:02:00Z", "listing": {"pinned": false, "settled": false, "snoozedUntil": "2026-12-01T00:40:00Z"}}
+    ],
+    "left": {}
+  },
+  {
+    "name": "a pin moves on its own when the session already has a snooze",
+    "sessions": [
+      {"id": "a", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:01:00Z", "listing": {"pinned": false, "settled": false, "snoozedUntil": "2026-12-01T00:40:00Z"}}
+    ],
+    "arrangement": {"pinnedSessions": ["a"], "aside": {"a": {"settled": true}}},
+    "now": 1796085000000,
+    "moves": [{"session": "a", "pinned": true}],
+    "after": [
+      {"id": "a", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:01:00Z", "listing": {"pinned": true, "settled": false, "snoozedUntil": "2026-12-01T00:40:00Z"}}
+    ],
+    "left": {}
+  },
+  {
+    "name": "a snooze that passed and a settle that a turn ended do not move",
+    "sessions": [
+      {"id": "a", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:01:00Z", "listing": {"pinned": false, "settled": false}},
+      {"id": "b", "createdAt": "2026-12-01T00:02:00Z", "updatedAt": "2026-12-01T00:02:00Z", "busy": true, "listing": {"pinned": false, "settled": false}}
+    ],
+    "arrangement": {"aside": {"a": {"snoozedUntil": 1796083800000}, "b": {"settled": true}}},
+    "now": 1796085000000,
+    "moves": [],
+    "after": [
+      {"id": "b", "createdAt": "2026-12-01T00:02:00Z", "updatedAt": "2026-12-01T00:02:00Z", "busy": true, "listing": {"pinned": false, "settled": false}}
+    ],
+    "left": {"aside": {"a": {"snoozedUntil": 1796083800000}}}
+  }
+]

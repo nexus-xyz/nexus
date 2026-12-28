@@ -69,6 +69,14 @@ impl Error {
         matches!(self, Error::Core(error) if error.status == 412)
     }
 
+    /// Nexus gave no answer the caller can use: the request never got one, or Gateway failed (5xx).
+    pub fn is_unreachable(&self) -> bool {
+        match self {
+            Error::Transport(_) => true,
+            Error::Core(error) => error.status >= 500,
+        }
+    }
+
     /// This Gateway does not offer the route ([`not_offered`]).
     pub fn is_not_offered(&self) -> bool {
         matches!(self, Error::Core(error) if not_offered(error.status, error.code.as_deref()))

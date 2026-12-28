@@ -24,6 +24,16 @@ const LIST_WAITS: [Duration; 4] = [
     Duration::from_secs(2),
 ];
 
+/// OpenCode 1 has no `api` command. Each call prints its help and fails, which takes seconds and looks like a server
+/// that is still starting, so it is not asked.
+pub(crate) fn lists_none(version: &str) -> bool {
+    let version = crate::read_version(version);
+    let major = version
+        .as_deref()
+        .and_then(|version| version.split('.').next()?.parse::<u32>().ok());
+    major.is_some_and(|major| major < 2)
+}
+
 /// None when OpenCode is too old to have `api`, its server does not answer in time, or it prints no model list.
 pub(crate) async fn discover(
     program: &Path,
@@ -224,6 +234,15 @@ mod tests {
             ]
         );
         assert!(models[0].efforts.is_empty());
+    }
+
+    #[test]
+    fn only_an_opencode_known_to_be_old_is_not_asked() {
+        assert!(lists_none("1.18.34"));
+        assert!(lists_none("opencode 1.0.142"));
+        assert!(!lists_none("2.0.0"));
+        assert!(!lists_none("2.4.0-beta.1"));
+        assert!(!lists_none("local"));
     }
 
     #[test]

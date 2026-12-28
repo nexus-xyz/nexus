@@ -19,7 +19,6 @@ import { findLinkComputer } from "./link-owner";
 import { latestTitle, mergeEvents, readerState, waitsOnYou, type ReaderState, type TitleState } from "./code-sessions";
 import { createDeviceKey, forgetDeviceKey, loadDeviceKey } from "./device-key";
 import { ensureGatewayDevice, needsGatewayRegistration, type PhoneDevice } from "./gateway-device";
-import { COMPUTER_SESSIONS_ON_PHONE } from "./phone-sessions";
 import { connectionSignal } from "./reconnect";
 import { cachedDevicesClient, forgetDevices, keepDevices } from "./remote-cache";
 import { phoneTrustMode } from "./trust-pin";
@@ -57,12 +56,11 @@ export function ensurePhoneDevice(core: Pick<CoreClient, "e2eDevices" | "registe
 
 /**
  * Registers this phone right after sign-in, and after an organization switch, when the list's `trust` is `gateway`
- * . Nothing shows: a failure waits for a screen that needs the device, which tries again. Nothing to register while
- * the phone shows no computer sessions (`phone-sessions.ts`): only their keys and controls need the device.
+ * . Nothing shows: a failure waits for a screen that needs the device, which tries again.
  */
 export function useGatewayDevice(core: Pick<CoreClient, "e2eDevices" | "registerE2eDevice"> | null | undefined): void {
   useEffect(() => {
-    if (core && COMPUTER_SESSIONS_ON_PHONE) ensurePhoneDevice(core).catch(() => undefined);
+    if (core) ensurePhoneDevice(core).catch(() => undefined);
   }, [core]);
 }
 

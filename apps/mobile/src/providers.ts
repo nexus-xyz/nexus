@@ -12,9 +12,12 @@ export function providerOf(model: string): string {
   return FAMILY.find(([family]) => family.test(id))?.[1] ?? id;
 }
 
-const AGENT_MAKERS: Record<string, string> = { claude: "anthropic", codex: "openai", antigravity: "google", grok: "xai" };
+const AGENT_MAKERS: Record<string, string> = { claude: "anthropic", codex: "openai", antigravity: "google", vibe: "mistral", muse: "meta" };
 
-/** The maker whose mark stands for a coding agent (the desktop's `agent_maker`); other agents keep their own id. */
+/**
+ * The maker whose mark stands for a coding agent (the desktop's `SessionAgent::maker`); other agents keep their own id,
+ * which `ProviderMark` draws with the agent's own mark (`agent-marks.ts`: OpenCode, Grok) or an initial.
+ */
 export const agentMaker = (agent: string) => AGENT_MAKERS[agent] ?? agent;
 
 /** How a provider is drawn: its mark and colour (no `hex`: the foreground's), or (no `path`) a neutral initial chip; `nexus` for Auto. */

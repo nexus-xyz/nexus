@@ -187,6 +187,7 @@ mod tests {
         Review {
             id: author.into(),
             author: author.into(),
+            writer: true,
             state: state.into(),
             body: body.into(),
             submitted_at: None,

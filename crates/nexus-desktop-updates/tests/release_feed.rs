@@ -42,6 +42,26 @@ fn the_app_reads_the_manifest_the_release_writes() {
     );
 }
 
+/// Each package has its thin package under the same key, in the same folder, for the CEF the release names. The full
+/// package stays in `platforms`, which builds before thin updates read.
+#[test]
+fn the_app_reads_each_thin_package_the_release_writes() {
+    let manifest = Manifest::parse(SAMPLE).expect("the sample manifest parses");
+    assert_eq!(manifest.thin.len(), PACKAGES.len(), "a thin key no build asks for");
+    for key in PACKAGES {
+        let cef = &manifest.thin[key].cef;
+        let thin = manifest
+            .thin(key, Some(cef))
+            .unwrap_or_else(|| panic!("no thin {key} for its own CEF"));
+        let full = manifest.platform(key).expect("full package");
+        let (folder, _) = full.url.rsplit_once('/').expect("a file in a folder");
+        assert!(thin.url.starts_with(&format!("{folder}/")), "{}", thin.url);
+        assert!(thin.url.contains("-thin."), "{}", thin.url);
+        assert!(!thin.signature.is_empty() && thin.size.is_some());
+        assert!(manifest.thin(key, Some("157.0.1+ab")).is_none());
+    }
+}
+
 #[test]
 fn the_manifest_lists_a_signed_host_for_each_linux_arch() {
     // The app reads these entries as plain JSON (nexus-remote's install.rs): `sha256` and `signature` are required
@@ -62,4 +82,13 @@ fn the_manifest_lists_a_signed_host_for_each_linux_arch() {
                 .is_some_and(|signature| !signature.is_empty())
         );
     }
+}
+
+/// The switch adds `next` only to the feed of a version that reads it, and `feed.py` says so with `readsNext`. A release
+/// itself offers no app after it.
+#[test]
+fn a_release_says_that_it_reads_the_app_after_it_and_names_none() {
+    let raw: serde_json::Value = serde_json::from_str(SAMPLE).expect("json");
+    assert_eq!(raw["readsNext"], true);
+    assert!(Manifest::parse(SAMPLE).expect("parses").next.is_empty());
 }

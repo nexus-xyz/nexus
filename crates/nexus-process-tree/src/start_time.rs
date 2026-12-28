@@ -7,6 +7,18 @@ pub fn start_time(pid: u32) -> Option<u64> {
     start_time_of(pid)
 }
 
+/// The pid namespace of this process, by its number (`/proc/self/ns/pid`): a pid names a process only in its own. None
+/// on a platform without them.
+pub fn pid_namespace() -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    {
+        let link = std::fs::read_link("/proc/self/ns/pid").ok()?;
+        link.to_str()?.strip_prefix("pid:[")?.strip_suffix(']')?.parse().ok()
+    }
+    #[cfg(not(target_os = "linux"))]
+    None
+}
+
 #[cfg(target_os = "linux")]
 fn start_time_of(pid: u32) -> Option<u64> {
     parse_stat(&std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)

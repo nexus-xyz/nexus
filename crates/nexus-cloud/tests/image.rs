@@ -71,6 +71,10 @@ esac"#
         &bin.join("curl"),
         "case \"$*\" in *astral.sh*) echo 'mkdir -p \"$UV_UNMANAGED_INSTALL\"; printf \"#!/bin/sh\\necho uv 0.13.7\\n\" > \"$UV_UNMANAGED_INSTALL/uv\"; chmod 755 \"$UV_UNMANAGED_INSTALL/uv\"' ;; *) exec /usr/bin/curl \"$@\" ;; esac",
     );
+    // Never this computer's own units or journal.
+    script(&bin.join("systemctl"), "echo 42; echo 0");
+    script(&bin.join("journalctl"), "echo 'watching the home'");
+    host_answers(&home);
     let fake = FakeBoat::start(Config {
         ready_after: Duration::from_millis(100),
         stop_after: Duration::from_millis(100),
@@ -86,6 +90,22 @@ esac"#
     .await
     .unwrap_or_else(|e| panic!("{e}"));
     (fake, home)
+}
+
+/// A stand-in for the running host on a machine started from the image: the socket a push asks, open in `home`.
+fn host_answers(home: &Path) {
+    let run = home.join(".nexus/host/run");
+    std::fs::create_dir_all(&run).unwrap_or_else(|e| panic!("{e}"));
+    let _ = std::fs::remove_file(run.join("git.sock"));
+    let listener = std::os::unix::net::UnixListener::bind(run.join("git.sock")).unwrap_or_else(|e| panic!("{e}"));
+    std::thread::spawn(move || {
+        use std::io::{Read as _, Write as _};
+        while let Ok((mut push, _)) = listener.accept() {
+            // As the host: it takes the token whole, then says that it knows it.
+            let _ = push.read_to_end(&mut Vec::new());
+            let _ = push.write_all(&[1]);
+        }
+    });
 }
 
 /// The nexus-host the build installs: a script that says its version, gzipped as the release file is.
@@ -131,8 +151,12 @@ async fn build_with(fake: &FakeBoat, host: &Path, version: &str, more: &[(&str, 
         .env("IMAGE_HOST_VERSION", version)
         .env("CLOUD_IMAGE_POLL_S", "0.2")
         .env("CLOUD_IMAGE_TIMEOUT_S", "60")
+        .env("CHECK_SECONDS", "3")
+        .env("CHECK_EVERY_S", "0.1")
+        .env("CHECK_GRACE_S", "2")
         .env("NEXUS_CLI_URL", format!("file://{}", cli.display()))
         .env("NEXUS_CLI_SHA256", sha)
+        .env("KEEP_NAMES", "nexus-cloud")
         .envs(more.iter().copied())
         .output()
         .await
@@ -317,6 +341,15 @@ async fn builds_the_image_saves_it_twice_keeps_three_versions_and_deletes_every_
 
     // What boat was asked.
     let calls = fake.calls();
+    // Checks that start in the same second must each get a machine of their own.
+    let mut checked: Vec<String> = calls
+        .iter()
+        .filter(|c| c.method == "POST" && c.path == "/sandboxes" && !c.body["from"].is_null())
+        .map(|c| c.body["name"].to_string())
+        .collect();
+    checked.sort();
+    checked.dedup();
+    assert_eq!(checked.len(), 4, "a name of its own per check: {checked:?}");
     let create = calls.iter().find(|c| c.method == "POST" && c.path == "/sandboxes");
     assert_eq!(create.map(|c| c.body["noEnv"].clone()), Some(json!(true)));
     assert_eq!(create.map(|c| c.body["type"].clone()), Some(json!("small")));
@@ -331,7 +364,7 @@ async fn builds_the_image_saves_it_twice_keeps_three_versions_and_deletes_every_
         );
     }
     let ids = builders(&fake);
-    assert_eq!(ids.len(), 4, "one builder per run, each deleted");
+    assert_eq!(ids.len(), 8, "a builder and a checked machine per run, each deleted");
     assert!(ids.iter().all(|id| fake.state(id).is_none()));
 
     // A new machine can start from the alias; an unknown image is boat's 404.
@@ -386,6 +419,476 @@ async fn a_secret_on_the_builder_stops_the_build_saves_nothing_and_still_deletes
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_image_whose_host_does_not_answer_never_becomes_the_one_new_machines_start_from() {
+    let dir = Scratch::new("image-check");
+    let (fake, home) = boat(dir.path()).await;
+    let host = host_file(dir.path());
+    let good = build(&fake, &host, "0.1.0-internal.1").await;
+    assert!(good.status.success(), "{}", text(&good));
+    assert!(text(&good).contains("socket=yes"), "{}", text(&good));
+    let alias = |calls: &[nexus_cloud::fake::Call]| {
+        calls
+            .iter()
+            .filter(|c| c.path == "/saved-snapshots" && c.body["name"] == json!("nexus-cloud"))
+            .count()
+    };
+    assert_eq!(alias(&fake.calls()), 1);
+
+    // As after boat replaced the home folder under a running host: the socket is gone from its path.
+    std::fs::remove_file(home.join(".nexus/host/run/git.sock")).unwrap_or_else(|e| panic!("{e}"));
+    let bad = build(&fake, &host, "0.2.0").await;
+    let said = text(&bad);
+    assert!(!bad.status.success(), "{said}");
+    assert!(said.contains("socket=no"), "{said}");
+    assert!(said.contains("nexus-cloud was not changed"), "{said}");
+    assert_eq!(alias(&fake.calls()), 1, "the name still means the good image");
+    let ids = builders(&fake);
+    assert_eq!(ids.len(), 4, "every machine is deleted, also after a failed check");
+    assert!(ids.iter().all(|id| fake.state(id).is_none()));
+    assert!(!said.contains("boat_fake"), "the key is in the log");
+}
+
+/// The versioned snapshots of a boat, without the alias.
+async fn versions(fake: &FakeBoat) -> Vec<String> {
+    let mut all = names(fake).await;
+    all.retain(|name| name != "nexus-cloud");
+    all
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_snapshot_an_environment_names_or_named_before_is_never_deleted() {
+    let dir = Scratch::new("image-keep");
+    let (fake, _home) = boat(dir.path()).await;
+    let host = host_file(dir.path());
+    let first = build_with(&fake, &host, "0.1.0", &[("KEEP", "1")]).await;
+    assert!(first.status.success(), "{}", text(&first));
+    let before = versions(&fake).await[0].clone();
+    let second = build_with(&fake, &host, "0.2.0", &[("KEEP", "1"), ("KEEP_NAMES", &before)]).await;
+    assert!(second.status.success(), "{}", text(&second));
+    let now = versions(&fake).await[1].clone();
+
+    // Both are older than the one snapshot KEEP leaves; the list holds them, one per line as well as by spaces.
+    let named = format!("nexus-cloud {now}\n{before}");
+    for version in ["0.3.0", "0.4.0"] {
+        let built = build_with(&fake, &host, version, &[("KEEP", "1"), ("KEEP_NAMES", &named)]).await;
+        assert!(built.status.success(), "{}", text(&built));
+        assert!(text(&built).contains(&format!("keeping {now}")), "{}", text(&built));
+    }
+    let left = versions(&fake).await;
+    assert_eq!(left.len(), 3, "0.3.0 is on no list and old, so it is gone: {left:?}");
+    assert!(left.contains(&before) && left.contains(&now), "{left:?}");
+    assert!(left[2].starts_with("nexus-cloud-0-4-0-"), "{left:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_the_list_of_names_no_old_snapshot_is_deleted() {
+    let dir = Scratch::new("image-no-list");
+    let (fake, _home) = boat(dir.path()).await;
+    let host = host_file(dir.path());
+    for version in ["0.1.0", "0.2.0"] {
+        let built = build_with(&fake, &host, version, &[("KEEP", "1"), ("KEEP_NAMES", "")]).await;
+        assert!(built.status.success(), "{}", text(&built));
+        assert!(text(&built).contains("no old snapshot is deleted"), "{}", text(&built));
+    }
+    assert_eq!(versions(&fake).await.len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_build_deletes_the_snapshot_it_saved_and_no_other() {
+    let dir = Scratch::new("image-own");
+    let (fake, home) = boat(dir.path()).await;
+    let host = host_file(dir.path());
+    for version in ["0.1.0", "0.2.0"] {
+        let good = build(&fake, &host, version).await;
+        assert!(good.status.success(), "{}", text(&good));
+    }
+    let before = names(&fake).await;
+
+    std::fs::remove_file(home.join(".nexus/host/run/git.sock")).unwrap_or_else(|e| panic!("{e}"));
+    let bad = build_with(&fake, &host, "0.3.0", &[("KEEP", "1")]).await;
+    assert!(!bad.status.success(), "{}", text(&bad));
+    assert_eq!(names(&fake).await, before, "{}", text(&bad));
+    let deleted: Vec<String> = fake
+        .calls()
+        .iter()
+        .filter(|c| c.method == "DELETE" && c.path.starts_with("/saved-snapshots/"))
+        .map(|c| c.path.clone())
+        .collect();
+    assert_eq!(deleted.len(), 1, "{deleted:?}");
+    assert!(deleted[0].contains("/nexus-cloud-0-3-0-"), "{deleted:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_build_of_the_same_inputs_leaves_the_first_ones_snapshot_as_it_was() {
+    let dir = Scratch::new("image-twice");
+    let (fake, home) = boat(dir.path()).await;
+    let host = host_file(dir.path());
+    let first = build(&fake, &host, "0.1.0").await;
+    assert!(first.status.success(), "{}", text(&first));
+    let name = versions(&fake).await[0].clone();
+    let saves = |fake: &FakeBoat| {
+        fake.calls()
+            .iter()
+            .filter(|c| c.method == "POST" && c.path == "/saved-snapshots" && c.body["name"] == json!(name))
+            .count()
+    };
+
+    let again = build_with(&fake, &host, "0.1.0", &[("FORCE", "1")]).await;
+    assert!(again.status.success(), "{}", text(&again));
+    let two = versions(&fake).await;
+    assert_eq!(two.len(), 2, "{two:?}");
+    let hash = name.rsplit('-').next().unwrap_or("");
+    assert!(two.contains(&format!("nexus-cloud-0-1-0-2-{hash}")), "{two:?}");
+
+    // One that fails takes only its own away.
+    std::fs::remove_file(home.join(".nexus/host/run/git.sock")).unwrap_or_else(|e| panic!("{e}"));
+    let bad = build_with(&fake, &host, "0.1.0", &[("FORCE", "1")]).await;
+    assert!(!bad.status.success(), "{}", text(&bad));
+    assert_eq!(versions(&fake).await, two);
+    assert_eq!(saves(&fake), 1, "the first snapshot was saved once");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_check_can_put_the_machine_to_sleep_and_watch_it_wake_and_still_deletes_it() {
+    let dir = Scratch::new("image-sleep");
+    let (fake, _home) = boat(dir.path()).await;
+    let host = host_file(dir.path());
+    let built = build(&fake, &host, "0.1.0-internal.1").await;
+    assert!(built.status.success(), "{}", text(&built));
+    let output = nexus_workbench::process::async_command("sh")
+        .arg(script_path().with_file_name("cloud-image-check.sh"))
+        .env("BOAT_API_KEY", "boat_fake")
+        .env("BOAT_API_BASE", fake.url())
+        .env("CHECK_IMAGE", "nexus-cloud")
+        .env("CHECK_WAKES", "1")
+        .env("CHECK_ASLEEP_S", "1")
+        .env("CHECK_SECONDS", "3")
+        .env("CHECK_EVERY_S", "0.1")
+        .env("CHECK_GRACE_S", "2")
+        .env("CLOUD_IMAGE_POLL_S", "0.2")
+        .output()
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    let said = text(&output);
+    assert!(output.status.success(), "{said}");
+    for step in ["before sleep 1", "right after wake 1", "kept through the sleep"] {
+        assert!(said.contains(step), "{step}: {said}");
+    }
+    // One per watch: what was open before, and what a new process sees of it.
+    for (line, times) in [
+        ("saw the stop file after", 2),
+        ("sees the other side's new rows: yes", 2),
+        ("the other side's lock kept it out", 2),
+        ("typed: git 0", 2),
+        ("times answers", 2),
+        ("opened again, both.sqlite3: ok", 2),
+        ("LOCKS NOT SHARED", 0),
+        ("FAILED", 0),
+    ] {
+        assert_eq!(said.matches(line).count(), times, "{line}: {said}");
+    }
+    let calls = fake.calls();
+    let stops = calls.iter().filter(|c| c.path.ends_with("/stop")).count();
+    let wakes = calls.iter().filter(|c| c.path.ends_with("/resume")).count();
+    assert_eq!(
+        (stops, wakes),
+        (2, 1),
+        "the builder's stop, then the machine's stop and wake"
+    );
+    let ids = builders(&fake);
+    assert_eq!(ids.len(), 3, "the builder, the build's check and this machine");
+    assert!(ids.iter().all(|id| fake.state(id).is_none()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_check_with_a_session_that_cannot_run_fails_and_still_deletes_its_machine() {
+    let dir = Scratch::new("image-session");
+    let (fake, home) = boat(dir.path()).await;
+    let host = host_file(dir.path());
+    let built = build(&fake, &host, "0.1.0-internal.1").await;
+    assert!(built.status.success(), "{}", text(&built));
+    // Here no systemd starts the stand-in, so the session has nothing to talk to.
+    let output = nexus_workbench::process::async_command("sh")
+        .arg(script_path().with_file_name("cloud-image-check.sh"))
+        .env("BOAT_API_KEY", "boat_fake")
+        .env("BOAT_API_BASE", fake.url())
+        .env("CHECK_IMAGE", "nexus-cloud")
+        .env("CHECK_SESSION", "1")
+        .env("CHECK_SECONDS", "1")
+        .env("CHECK_GRACE_S", "1")
+        .env("CLOUD_IMAGE_POLL_S", "0.2")
+        .output()
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    let said = text(&output);
+    assert!(!output.status.success(), "{said}");
+    for line in [
+        "FAILED: the stand-in is up",
+        "a person's session on a machine from nexus-cloud failed: new",
+    ] {
+        assert!(said.contains(line), "{line}: {said}");
+    }
+    assert!(home.join(".nexus-image-check/session.py").is_file());
+    let creates = fake.calls();
+    let machine = creates
+        .iter()
+        .rfind(|c| c.method == "POST" && c.path.ends_with("/sandboxes"))
+        .unwrap_or_else(|| panic!("no machine"));
+    // The machine's sign-in is made up and names nothing outside the machine.
+    let asked = machine.body.to_string();
+    assert!(
+        asked.contains("http://127.0.0.1:47800") && !asked.contains("nexus.inc"),
+        "{asked}"
+    );
+    assert!(builders(&fake).iter().all(|id| fake.state(id).is_none()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_check_beside_a_setup_script_that_cannot_run_fails_and_still_deletes_its_machine() {
+    let dir = Scratch::new("image-setup");
+    let (fake, home) = boat(dir.path()).await;
+    let host = host_file(dir.path());
+    let built = build(&fake, &host, "0.1.0-internal.1").await;
+    assert!(built.status.success(), "{}", text(&built));
+    // Once the home folder changed, and at once.
+    for way in ["1", "at-once"] {
+        // Here no systemd starts the stand-in, so the session has nothing to talk to.
+        let output = nexus_workbench::process::async_command("sh")
+            .arg(script_path().with_file_name("cloud-image-check.sh"))
+            .env("BOAT_API_KEY", "boat_fake")
+            .env("BOAT_API_BASE", fake.url())
+            .env("CHECK_IMAGE", "nexus-cloud")
+            .env("CHECK_SETUP", way)
+            .env("CHECK_SECONDS", "1")
+            .env("CHECK_GRACE_S", "1")
+            .env("CLOUD_IMAGE_POLL_S", "0.2")
+            .output()
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
+        let said = text(&output);
+        assert!(!output.status.success(), "{said}");
+        for line in [
+            "FAILED: the stand-in is up",
+            "a session beside its setup script on a machine from nexus-cloud failed",
+        ] {
+            assert!(said.contains(line), "{line}: {said}");
+        }
+        // The app's own program for a sign-in goes along.
+        let sign_in = std::fs::read_to_string(home.join(".nexus-image-check/sign-in")).unwrap_or_default();
+        assert!(
+            sign_in.starts_with("set -u\n") && sign_in.trim_end().ends_with("fi"),
+            "{sign_in}"
+        );
+        let creates = fake.calls();
+        let machine = creates
+            .iter()
+            .rfind(|c| c.method == "POST" && c.path.ends_with("/sandboxes"))
+            .unwrap_or_else(|| panic!("no machine"));
+        // The machine's sign-in is made up and names nothing outside the machine.
+        let asked = machine.body.to_string();
+        assert!(
+            asked.contains("http://127.0.0.1:47800") && !asked.contains("nexus.inc"),
+            "{asked}"
+        );
+        assert!(builders(&fake).iter().all(|id| fake.state(id).is_none()));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_check_of_the_clones_that_cannot_run_fails_and_still_deletes_its_machine() {
+    let dir = Scratch::new("image-clones");
+    let (fake, home) = boat(dir.path()).await;
+    let host = host_file(dir.path());
+    let built = build(&fake, &host, "0.1.0-internal.1").await;
+    assert!(built.status.success(), "{}", text(&built));
+    for (clones, wanted) in [
+        ("1", "once the home folder changed"),
+        ("five", "at once: five"),
+        ("place", "at once: place"),
+        ("2", "CHECK_CLONES is 1, small, one, five, place, home or nothing"),
+    ] {
+        // Here no systemd starts the stand-in, so nothing is asked of GitHub.
+        let output = nexus_workbench::process::async_command("sh")
+            .arg(script_path().with_file_name("cloud-image-check.sh"))
+            .env("BOAT_API_KEY", "boat_fake")
+            .env("BOAT_API_BASE", fake.url())
+            .env("CHECK_IMAGE", "nexus-cloud")
+            .env("CHECK_CLONES", clones)
+            .env("CHECK_SECONDS", "1")
+            .env("CHECK_GRACE_S", "1")
+            .env("CLOUD_IMAGE_POLL_S", "0.2")
+            .output()
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
+        let said = text(&output);
+        assert!(!output.status.success(), "{said}");
+        assert!(said.contains(wanted), "{said}");
+        assert_eq!(
+            said.contains("the clones on a machine from nexus-cloud failed"),
+            clones != "2",
+            "{said}"
+        );
+        assert!(builders(&fake).iter().all(|id| fake.state(id).is_none()));
+    }
+    assert!(home.join(".nexus-image-check/clones.py").is_file());
+    assert!(!home.join(".nexus-image-check/sign-in").exists());
+}
+
+/// The log line of a clone, as the host writes it: what a check of the clones reads must stay what the host says.
+#[test]
+fn the_check_of_the_clones_reads_the_hosts_log_line() {
+    let dir = Scratch::new("image-clone-line");
+    for (from, to) in [
+        ("cloud-image-check-session.py", "session.py"),
+        ("cloud-image-check-clones.py", "clones.py"),
+    ] {
+        std::fs::copy(script_path().with_file_name(from), dir.path().join(to)).unwrap_or_else(|e| panic!("{e}"));
+    }
+    let ask = r#"
+import sys
+sys.argv = ["clones.py", ".", "1"]
+sys.stderr = sys.stdout
+import clones
+print(clones.LINE.findall("[   12.345678] * nexus-host[812]: nexus-workbench: setup: clone 1 of 2: began at 0 ms, clone 900 ms"))
+print(clones.LINE.findall("nexus-workbench: setup: clone 2 of 2: began at 3 ms, token 40 ms, clone 700 ms, not done"))
+at = lambda began, took: {"began": began, "token": 0, "clone": took}
+print(clones.most_at_once([at(0, 10), at(1, 4), at(5, 4), at(2, 9)]))
+"#;
+    let output = nexus_workbench::process::command("python3")
+        .args(["-c", ask])
+        .current_dir(dir.path())
+        .output()
+        .unwrap_or_else(|e| panic!("{e}"));
+    let said = text(&output);
+    for line in [
+        "[('1', '2', '0', '', '900', '')]",
+        "[('2', '2', '3', '40', '700', ', not done')]",
+        "\n3\n",
+    ] {
+        assert!(said.contains(line), "{line}: {said}");
+    }
+}
+
+/// What the setup script gets from the desktop counts only when the desktop answers the person's user.
+#[test]
+fn the_check_beside_a_setup_script_needs_a_desktop_that_answers() {
+    let dir = Scratch::new("image-desktop");
+    for (from, to) in [
+        ("cloud-image-check-session.py", "session.py"),
+        ("cloud-image-check-setup.py", "setup.py"),
+    ] {
+        std::fs::copy(script_path().with_file_name(from), dir.path().join(to)).unwrap_or_else(|e| panic!("{e}"));
+    }
+    let ask = r#"
+import socket, sys, threading
+sys.argv = ["setup.py", ".", "1", "sign-in"]
+import setup
+setup.DISPLAY = "./x0"
+print("alone", setup.desktop(), flush=True)
+listener = socket.socket(socket.AF_UNIX)
+listener.bind("./x0")
+listener.listen()
+def answer():
+    while True:
+        one = listener.accept()[0]
+        if one.recv(12) == b"l\0\x0b\0\0\0\0\0\0\0\0\0":
+            one.sendall(b"\0")
+threading.Thread(target=answer, daemon=True).start()
+print("there", setup.desktop(), flush=True)
+"#;
+    let output = nexus_workbench::process::command("python3")
+        .args(["-c", ask])
+        .env("CHECK_GRACE_S", "1")
+        .current_dir(dir.path())
+        .output()
+        .unwrap_or_else(|e| panic!("{e}"));
+    let said = text(&output);
+    for line in [
+        "FAILED: the desktop answers the person's user (not answered)",
+        "alone False",
+        "there True",
+    ] {
+        assert!(said.contains(line), "{line}: {said}");
+    }
+}
+
+/// The stand-in GitHub of the session check gives and takes nothing without the credential the host gets for a push.
+#[test]
+fn the_stand_in_github_refuses_a_push_without_the_credential() {
+    let dir = Scratch::new("image-standin");
+    let folder = dir.path().join("standin");
+    let mut standin = nexus_workbench::process::command("python3")
+        .arg(script_path().with_file_name("cloud-image-check-standin.py"))
+        .arg(&folder)
+        .arg("any")
+        .spawn()
+        .unwrap_or_else(|e| panic!("{e}"));
+    // It listens before it writes its ports, so the file means that this program answers there and no other.
+    let end = std::time::Instant::now() + Duration::from_secs(20);
+    let ports = loop {
+        if let Ok(ports) = std::fs::read_to_string(folder.join("ports")) {
+            break ports;
+        }
+        if std::time::Instant::now() >= end {
+            let _ = standin.kill();
+            let _ = standin.wait();
+            panic!("the stand-in did not start");
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let proxy = format!(
+        "http.proxy=http://127.0.0.1:{}",
+        ports.split_whitespace().nth(1).unwrap_or("")
+    );
+    let project = dir.path().join("project");
+    std::fs::create_dir_all(&project).unwrap_or_else(|e| panic!("{e}"));
+    git(&project, &["init", "-q", "-b", "main"]);
+    git(&project, &["commit", "-q", "--allow-empty", "-m", "first"]);
+    let push_to = |to: &str, helper: &str| {
+        let output = nexus_workbench::process::command("git")
+            .arg("-C")
+            .arg(&project)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .args(["-c", &proxy, "-c"])
+            .arg(format!("http.sslCAInfo={}", folder.join("cert.pem").display()))
+            .arg("-c")
+            .arg(format!("credential.helper={helper}"))
+            .args(["push", to, "main"])
+            .output()
+            .unwrap_or_else(|e| panic!("{e}"));
+        (output.status.success(), text(&output))
+    };
+    let push = |helper: &str| push_to("https://github.com/check/project.git", helper);
+    let without = push("");
+    let wrong = push("!printf 'username=x-access-token\\npassword=another\\n'; :");
+    let with = push(&format!(
+        "!printf 'username=x-access-token\\npassword=%s\\n' \"$(cat '{}')\"; :",
+        folder.join("credential").display()
+    ));
+    // A public repository can be read through it, so a clone can be timed. Nothing reaches it with a push.
+    std::fs::write(folder.join("public"), "check/public\n").unwrap_or_else(|e| panic!("{e}"));
+    let public = push_to(
+        "https://github.com/check/public.git",
+        &format!(
+            "!printf 'username=x-access-token\\npassword=%s\\n' \"$(cat '{}')\"; :",
+            folder.join("credential").display()
+        ),
+    );
+    let _ = standin.kill();
+    let _ = standin.wait();
+    assert!(
+        !without.0 && without.1.contains("could not read Username"),
+        "{}",
+        without.1
+    );
+    assert!(!wrong.0 && wrong.1.contains("Authentication failed"), "{}", wrong.1);
+    assert!(with.0, "{}", with.1);
+    assert!(!public.0 && public.1.contains("not found"), "{}", public.1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_binary_that_names_the_token_prefix_is_not_a_secret() {
     // nexus-host and the Nexus CLI hold the text `sk-ant-oat` in their own strings (a hint and a schema pattern). The
     // check reads text files only, so the image still saves (the 2026-11-30 nightly failed here).
@@ -418,7 +921,7 @@ async fn a_new_internal_build_of_the_same_release_does_not_rebuild_the_image() {
     let creates = fake
         .calls()
         .iter()
-        .filter(|c| c.method == "POST" && c.path == "/sandboxes")
+        .filter(|c| c.method == "POST" && c.path == "/sandboxes" && c.body["from"].is_null())
         .count();
     assert_eq!(creates, 1, "no second builder");
 }
@@ -441,7 +944,7 @@ fn logging_curl(dir: &Path) -> (String, PathBuf) {
 fn sandbox_creates(fake: &FakeBoat) -> usize {
     fake.calls()
         .iter()
-        .filter(|c| c.method == "POST" && c.path == "/sandboxes")
+        .filter(|c| c.method == "POST" && c.path == "/sandboxes" && c.body["from"].is_null())
         .count()
 }
 
@@ -459,6 +962,48 @@ async fn the_api_key_and_the_upload_url_never_reach_curls_command_line() {
     assert!(
         !argv.contains("/upload/"),
         "the pre-signed URL is on a command line: {argv}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn curl_waits_longer_than_the_command_it_asked_for() {
+    let dir = Scratch::new("image-limit");
+    let (fake, _home) = boat(dir.path()).await;
+    let host = host_file(dir.path());
+    let (path, log) = logging_curl(dir.path());
+    let output = build_with(&fake, &host, "0.1.0-internal.1", &[("PATH", &path)]).await;
+    assert!(output.status.success(), "{}", text(&output));
+    let argv = std::fs::read_to_string(&log).unwrap_or_default();
+    let mut stages = 0;
+    for call in argv
+        .split("-sS -m ")
+        .filter(|c| c.contains("/commands") && c.contains("timeoutSeconds"))
+    {
+        let limit: u64 = call
+            .split(' ')
+            .next()
+            .and_then(|n| n.parse().ok())
+            .unwrap_or_else(|| panic!("no limit: {call}"));
+        let asked: u64 = call
+            .split("\"timeoutSeconds\": ")
+            .nth(1)
+            .and_then(|rest| rest.split(|c: char| !c.is_ascii_digit()).next())
+            .and_then(|n| n.parse().ok())
+            .unwrap_or_else(|| panic!("no timeoutSeconds: {call}"));
+        assert!(limit > asked, "curl gives up after {limit}s on a command of {asked}s");
+        stages += usize::from(asked == 600);
+    }
+    assert_eq!(stages, 5, "every install stage may take ten minutes: {argv}");
+
+    // Near the whole build's limit a stage gets only what is left, so the script outlives it and deletes the builder.
+    let more = [("PATH", path.as_str()), ("CLOUD_IMAGE_DEADLINE_S", "500")];
+    let output = build_with(&fake, &host, "0.1.0-internal.2", &more).await;
+    assert!(output.status.success(), "{}", text(&output));
+    let argv = std::fs::read_to_string(&log).unwrap_or_default();
+    assert_eq!(
+        argv.matches("\"timeoutSeconds\": 600").count(),
+        5,
+        "only the first build's"
     );
 }
 
@@ -852,7 +1397,7 @@ async fn nothing_is_built_when_no_input_changed_unless_forced() {
     let creates = |fake: &FakeBoat| {
         fake.calls()
             .iter()
-            .filter(|c| c.method == "POST" && c.path == "/sandboxes")
+            .filter(|c| c.method == "POST" && c.path == "/sandboxes" && c.body["from"].is_null())
             .count()
     };
     let first = build(&fake, &host, "0.1.0-internal.1").await;

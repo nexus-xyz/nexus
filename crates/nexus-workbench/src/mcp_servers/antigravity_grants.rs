@@ -10,32 +10,44 @@ pub const ANTIGRAVITY_GRANT_SERVERS: [&str; 3] = [BUILTIN, orchestra::SERVER, BR
 /// Grant only read-only tools. Terminal tools are excluded on purpose.
 /// Confirm a tool has no side effects before adding its name to the expected set.
 pub fn antigravity_allow_rules() -> Vec<String> {
-    let mut rules: Vec<_> = nexus_tools_safe_without_approval()
+    let mut rules: Vec<_> = nexus_read_only_tools(false)
         .into_iter()
-        .map(|name| format!("mcp({BUILTIN}/{name})"))
+        .map(|(server, name)| format!("mcp({server}/{name})"))
         .collect();
-    // `find_app_action` only reads the action catalog; `do_app_action` stays under agy's own check.
-    let app_tools = orchestra::tools::list(SubsessionAgents::all())
-        .into_iter()
-        .chain(orchestra::actions::definitions())
-        .filter(is_read_only);
-    rules.extend(tool_rules(orchestra::SERVER, app_tools));
-    let browser_tools = browser_routing::tool_definitions().into_iter().filter(is_read_only);
-    rules.extend(tool_rules(BROWSER, browser_tools));
     rules.sort_unstable();
     rules.dedup();
     rules
 }
 
-fn is_read_only(tool: &Value) -> bool {
-    tool["annotations"]["readOnlyHint"] == true
+pub(crate) fn nexus_read_only_tools(terminal: bool) -> Vec<(&'static str, String)> {
+    let built_in = nexus_tools_safe_without_approval()
+        .into_iter()
+        .map(|name| (BUILTIN, name));
+    let app = orchestra::tools::list(SubsessionAgents::all())
+        .into_iter()
+        .chain(orchestra::actions::definitions())
+        .chain(
+            terminal
+                .then(|| crate::terminal::definitions(false))
+                .into_iter()
+                .flatten(),
+        );
+    built_in
+        .chain(read_only_tools(orchestra::SERVER, app))
+        .chain(read_only_tools(
+            BROWSER,
+            browser_routing::tool_definitions().into_iter(),
+        ))
+        .collect()
 }
 
-fn tool_rules(server: &str, tools: impl Iterator<Item = Value>) -> impl Iterator<Item = String> {
-    tools.map(move |tool| {
-        let name = tool["name"].as_str().expect("built-in tool name");
-        format!("mcp({server}/{name})")
-    })
+fn read_only_tools(
+    server: &'static str,
+    tools: impl Iterator<Item = Value>,
+) -> impl Iterator<Item = (&'static str, String)> {
+    tools
+        .filter(|tool| tool["annotations"]["readOnlyHint"] == true)
+        .map(move |tool| (server, tool["name"].as_str().expect("built-in tool name").to_owned()))
 }
 
 #[cfg(test)]

@@ -1,0 +1,207 @@
+import { type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { sendingOf, useMachine } from '@/features/cloud-machines'
+import type { Decision } from '@shared/nexus-kit/protocol/types'
+import { type Answer, answerPrompt } from '@/models/sessions/answers'
+import type { Prompt } from '@/models/sessions'
+import { AgentMark, Button, Input } from '@/ui'
+import { mayAllow, mayClick, type Shown, show, typing } from '../approval'
+
+export interface CardProps {
+  session: string
+  prompt: Prompt
+  /** How many other prompts wait behind this one. */
+  more: number
+  agent?: string | null
+}
+
+interface Props {
+  title: string
+  /** Whose mark stands before the title. */
+  agent?: string | null
+  /** Where it would happen, at the end of the title's line. */
+  place?: string
+  note?: ReactNode
+  error?: string
+  more?: number
+  children: ReactNode
+  footer: ReactNode
+  element?: RefObject<HTMLElement | null>
+  onKeyDown?(event: KeyboardEvent): void
+}
+
+/** A question over the composer. Its middle scrolls, so the answers stay in view however long it is. */
+export function Card({ title, agent, place, note, error, more = 0, children, footer, element, onKeyDown }: Props) {
+  return (
+    <section ref={element} role="group" tabIndex={-1} aria-label={title} onKeyDown={onKeyDown} className="animate-arrive outline-none flex max-h-[55vh] min-h-0 flex-col gap-3 rounded-lg bg-card p-3.5 shadow-asks">
+      <header className="flex items-center gap-2">
+        {agent ? <AgentMark of={agent} size={14} /> : <span className="size-2 shrink-0 rounded-full bg-waiting" />}
+        <h2 className="min-w-0 flex-1 truncate font-medium text-foreground">{title}</h2>
+        {more > 0 && <span className="text-xs text-faint">{more} more after this</span>}
+        {place && <span className="shrink-0 text-xs text-muted-foreground">{place}</span>}
+      </header>
+      {children}
+      {error && (
+        <p role="alert" className="text-sm text-destructive">
+          {error}
+        </p>
+      )}
+      <footer className="flex flex-wrap items-center justify-end gap-2">
+        {note && <span className="mr-auto min-w-0 truncate text-xs text-muted-foreground">{note}</span>}
+        {footer}
+      </footer>
+    </section>
+  )
+}
+
+/** The words of an answer on its way: no time limit ends it, as a cloud machine that sleeps wakes for it first. */
+export const useSending = (session: string) => sendingOf(useMachine(session))
+
+/** One answer goes out, whatever is pressed next. A failed one says why, and can be tried again. */
+export function useAnswer(session: string, request: string) {
+  const [sent, setSent] = useState(false)
+  const [error, setError] = useState<string>()
+  const busy = useRef(false)
+  const sending = useSending(session)
+  const run = async (send: () => Promise<string | undefined>) => {
+    if (busy.current) return
+    busy.current = true
+    setSent(true)
+    setError(undefined)
+    const failed = await send()
+    // Still here: it failed. The card of an answered prompt goes away when the server says so.
+    if (failed) setError(failed)
+    busy.current = false
+    setSent(false)
+  }
+  const answer = (decision: Decision, more?: Answer) => run(() => answerPrompt(session, request, decision, more))
+  return { sent, error, answer, run, sending }
+}
+
+/**
+ * A new card takes the focus only when nothing has it. Never from the message box, not even an empty one: the next key
+ * is meant for what the person was in.
+ */
+export function useArrive(element: RefObject<HTMLElement | null>, first: () => HTMLElement | null | undefined) {
+  useEffect(() => {
+    // After the composer, which takes the focus when a session opens.
+    const timer = setTimeout(() => {
+      const focus = document.activeElement
+      const free = !focus || focus === document.body
+      if (free && !typing()) first()?.focus({ preventScroll: true })
+    })
+    return () => clearTimeout(timer)
+    // Once, as it comes up.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+}
+
+/**
+ * The guard of a card that allows something. `whole`: all of its text was in view. No button of it ever gets the focus by
+ * itself, so Enter or Space alone allows only for somebody who went to the button. Mod+Enter is the key for it.
+ */
+export function useGuard({ session, request, kind, whole, allow }: { session: string; request: string; kind: Shown['kind']; whole: boolean; allow(): void }) {
+  const element = useRef<HTMLElement>(null)
+  const button = useRef<HTMLButtonElement>(null)
+  const card = useRef<Shown>(null)
+  /** The rest came into view after the card did, so Allow came up under the pointer. */
+  const late = useRef(false)
+
+  useLayoutEffect(() => {
+    const here = element.current!
+    const shown: Shown = { session, request, kind, since: performance.now(), whole, element: here, allow }
+    card.current = shown
+    const hide = show(shown)
+    return hide
+    // One card for one request: what changes later is written below.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session, request, kind])
+
+  useLayoutEffect(() => {
+    const shown = card.current!
+    if (whole && !shown.whole) {
+      const now = performance.now()
+      // Short text is whole at once, a render after the card: Allow is there from the start then.
+      late.current = now - shown.since > 100
+      shown.since = now
+    }
+    shown.whole = whole
+    shown.allow = allow
+  })
+
+  useArrive(element, () => element.current?.querySelector<HTMLElement>('[data-request]'))
+
+  return {
+    element,
+    /** For the button that allows. */
+    allowing: {
+      ref: button,
+      onKeyDown: (event: KeyboardEvent) => {
+        if ((event.key === 'Enter' || event.key === ' ') && !mayAllow(card.current!, undefined, event.repeat)) event.preventDefault()
+      },
+      onClick: (event: MouseEvent) => {
+        // 0: a key. 2: the second click of a pair, whose first was for something else.
+        if (!mayClick(card.current!.since) || ((event.detail !== 1 || late.current) && !mayAllow(card.current!))) return
+        allow()
+      },
+    },
+    /** Whether a key may answer now, for Enter in a reason. */
+    armed: () => mayAllow({ since: card.current!.since, whole: true }),
+    aimed: () => mayClick(card.current!.since),
+  }
+}
+
+/** Says when all of a scrolling part was in view. It stays true for the same `content`. */
+export function useWhole(region: RefObject<HTMLElement | null>, content: string): boolean {
+  const [seen, setSeen] = useState<string>()
+  useLayoutEffect(() => {
+    const part = region.current
+    if (!part) return
+    const look = () => {
+      if (part.clientHeight >= 16 && part.scrollTop + part.clientHeight >= part.scrollHeight - 2) setSeen(content)
+    }
+    look()
+    const watch = new ResizeObserver(look)
+    watch.observe(part)
+    part.addEventListener('scroll', look, { passive: true })
+    return () => {
+      watch.disconnect()
+      part.removeEventListener('scroll', look)
+    }
+  }, [region, content])
+  return seen === content
+}
+
+/** "No", with words for the agent. Enter says it. Escape leaves the field, and closes it when it is empty. */
+export function Reason({ label, placeholder, disabled, armed, onSend, onClose, always }: { label: string; placeholder: string; disabled: boolean; armed(): boolean; onSend(words: string): void; onClose?(): void; /** The button shows from the start: it says what the field is for. */ always?: boolean }) {
+  const [words, setWords] = useState('')
+  const field = useRef<HTMLInputElement>(null)
+  useEffect(() => {
+    if (onClose) field.current?.focus()
+    // Only when it opens.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+  const press = (event: KeyboardEvent) => {
+    if (event.nativeEvent.isComposing) return
+    // With words, the press goes on to the one rule for fields (app/typing.ts): they stay.
+    if (event.key === 'Escape' && !words && onClose) {
+      event.preventDefault()
+      event.stopPropagation()
+      onClose()
+    }
+    if (event.key === 'Enter') {
+      event.preventDefault()
+      event.stopPropagation()
+      if (!event.shiftKey && !event.repeat && armed() && words.trim()) onSend(words.trim())
+    }
+  }
+  return (
+    <div className="flex gap-2">
+      <Input ref={field} aria-label={label} placeholder={placeholder} value={words} disabled={disabled} onChange={(e) => setWords(e.target.value)} onKeyDown={press} className="min-w-0 flex-1" />
+      {(onClose || always || words.trim()) && (
+        <Button disabled={disabled || (always && !words.trim())} onClick={() => onSend(words.trim())}>
+          {label}
+        </Button>
+      )}
+    </div>
+  )
+}

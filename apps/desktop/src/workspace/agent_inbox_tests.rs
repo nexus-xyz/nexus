@@ -5,8 +5,8 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use gpui_kit::{Entity, TestAppContext, VisualTestContext, WindowAppearance};
-use nexus_workbench::event::{InboxRelation, InboxStatus, Sender, WbEvent};
+use gpui_kit::{Entity, Global, TestAppContext, VisualTestContext, WindowAppearance, px, size};
+use nexus_workbench::event::{InboxRelation, InboxStatus, Sender, SessionAgent, WbEvent};
 use serde_json::Value;
 
 use crate::code::{Block, CodeProject, Transcript};
@@ -40,19 +40,6 @@ fn workspace(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestCont
         );
         workspace._code_poll = gpui_kit::Task::ready(());
         workspace.auth = Auth::SignedIn;
-        let mut busy = session(SESSION);
-        busy.project_id = "project".into();
-        workspace.projects = vec![CodeProject {
-            id: "project".into(),
-            name: "project".into(),
-            branch: None,
-            pinned: false,
-            remotes: Vec::new(),
-            sessions: vec![busy],
-            machine: None,
-            added_at: 0,
-            empty_workspace: false,
-        }];
         let runs = Runs::deferred(
             "test-machine",
             Arc::new(move |command, args| {
@@ -71,6 +58,7 @@ fn workspace(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestCont
     });
     workspace.update_in(cx, |_, window, _| window.activate_window());
     cx.run_until_parked();
+    set_project(&workspace, cx);
     (workspace, cx, calls)
 }
 
@@ -102,6 +90,12 @@ fn drawn(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext)
     });
     workspace.update_in(cx, |_, window, _| window.activate_window());
     cx.run_until_parked();
+    set_project(&workspace, cx);
+    (workspace, cx)
+}
+
+// Install the fixture after the initial project list arrives.
+fn set_project(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
     workspace.update(cx, |workspace, _| {
         let mut busy = session(SESSION);
         busy.project_id = "project".into();
@@ -117,7 +111,6 @@ fn drawn(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext)
             empty_workspace: false,
         }];
     });
-    (workspace, cx)
 }
 
 fn fix_ci() -> Sender {
@@ -249,12 +242,12 @@ fn an_agent_message_to_a_busy_session_draws_no_on_queue_row(cx: &mut TestAppCont
 fn send_now_does_not_send_an_agent_message(cx: &mut TestAppContext) {
     let (workspace, cx, calls) = workspace(cx);
     show(&workspace, cx, busy());
-    let force = if cfg!(target_os = "macos") {
-        "ctrl-enter"
-    } else {
-        "ctrl-shift-enter"
-    };
+    let data = tempfile::tempdir().unwrap();
+    let (runner, _events) = crate::code_run::test_runner(data.path().into(), "|");
     workspace.update_in(cx, |workspace, window, cx| {
+        workspace.runner = Some(std::rc::Rc::new(runner));
+        workspace.projects[0].sessions[0].status = crate::code::Status::Running;
+        assert!(workspace.code_running());
         workspace.composer.text.update(cx, |state, cx| {
             state.set_value("", window, cx);
             state.focus(window, cx);
@@ -262,7 +255,7 @@ fn send_now_does_not_send_an_agent_message(cx: &mut TestAppContext) {
         workspace.composer.edit(cx, |composer, _| composer.empty = true);
     });
     cx.update(|window, cx| window.draw(cx).clear(cx));
-    cx.simulate_keystrokes(force);
+    cx.simulate_keystrokes("ctrl-enter");
     for _ in 0..20 {
         cx.run_until_parked();
         std::thread::sleep(Duration::from_millis(10));
@@ -408,4 +401,163 @@ fn check_inbox_pop(cx: &mut TestAppContext, grouped: bool) {
     assert!(before.size.height > gpui_kit::px(22.));
     paint_at(cx, 1);
     assert_eq!(cx.debug_bounds(body), Some(before));
+}
+
+fn notice_events(count: i64) -> Vec<(i64, i64, WbEvent)> {
+    let mut events = busy();
+    events.pop();
+    events.extend((1..=count).map(|id| {
+        (
+            id + 3,
+            id + 3,
+            WbEvent::InboxSent {
+                inbox_id: id,
+                from: Sender::Session {
+                    thread_id: format!("t_review_{id}"),
+                    title: format!("Review {id}"),
+                },
+                relation: InboxRelation::Notice,
+                text: format!("Your message i_{id} to \"Review {id}\" expired: that session was archived."),
+                at: 4,
+                agent: Some(SessionAgent::Antigravity),
+            },
+        )
+    }));
+    events
+}
+
+pub(super) struct InboxAgentLogos(pub bool);
+
+impl Global for InboxAgentLogos {}
+
+fn mixed_events() -> Vec<(i64, i64, WbEvent)> {
+    let mut mixed = notice_events(1);
+    let WbEvent::InboxSent { from, text, .. } = busy().pop().unwrap().2 else {
+        panic!("expected the peer message");
+    };
+    mixed.push((
+        5,
+        5,
+        WbEvent::InboxSent {
+            inbox_id: 2,
+            from,
+            relation: InboxRelation::Peer,
+            text,
+            at: 5,
+            agent: Some(SessionAgent::Antigravity),
+        },
+    ));
+    mixed
+}
+
+fn open_waiting_group(cx: &mut VisualTestContext) {
+    let group = cx.debug_bounds("inbox-group-9223372036854775806").unwrap();
+    cx.simulate_click(group.center(), gpui_kit::Modifiers::none());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+}
+
+#[gpui_kit::test]
+fn a_notice_shows_its_label_alone_and_in_a_mixed_group(cx: &mut TestAppContext) {
+    let (workspace, cx) = drawn(cx);
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    let notice = "inbox-row-1-label-Nexus notice about";
+    show(&workspace, cx, notice_events(1));
+    assert!(cx.debug_bounds(notice).is_some());
+    assert!(cx.debug_bounds("inbox-row-1-relation").is_none());
+
+    show(&workspace, cx, mixed_events());
+    open_waiting_group(cx);
+    assert!(cx.debug_bounds(notice).is_some());
+    assert!(cx.debug_bounds("inbox-row-2-relation").is_some());
+    assert!(cx.debug_bounds("inbox-row-2-label-Message from").is_none());
+}
+
+#[gpui_kit::test]
+fn rows_in_a_notice_only_group_omit_the_notice_label(cx: &mut TestAppContext) {
+    let (workspace, cx) = drawn(cx);
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    workspace.update(cx, |workspace, _| workspace.sidebar.open = false);
+    show(&workspace, cx, notice_events(3));
+    open_waiting_group(cx);
+
+    for width in [740., 345.] {
+        resize(cx, width);
+        assert!(cx.debug_bounds("inbox-row-1").is_some());
+        for selector in ["inbox-row-1-label-Nexus notice about", "inbox-row-1-label-Nexus notice"] {
+            assert!(
+                cx.debug_bounds(selector).is_none(),
+                "row repeats the group label at window width {width}"
+            );
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn a_standalone_peer_still_shows_message_from(cx: &mut TestAppContext) {
+    let (workspace, cx) = drawn(cx);
+    show(&workspace, cx, busy());
+    assert!(cx.debug_bounds("inbox-row-1-label-Message from").is_some());
+}
+
+fn resize(cx: &mut VisualTestContext, width: f32) {
+    cx.simulate_resize(size(px(width), px(640.)));
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+}
+
+fn check_notice_width(cx: &mut VisualTestContext, width: f32, label: &'static str) {
+    let row = cx.debug_bounds("inbox-row-1").unwrap();
+    let label = cx.debug_bounds(label).unwrap();
+    let state = cx.debug_bounds("inbox-state-1").unwrap();
+    assert!(
+        label.right() <= state.left() && state.right() <= row.right(),
+        "window width {width}: {label:?}, {state:?}, {row:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn a_notice_keeps_its_state_mark_inside_the_row_at_every_width_step(cx: &mut TestAppContext) {
+    let (workspace, cx) = drawn(cx);
+    cx.update(|_, cx| {
+        cx.set_reduce_motion(true);
+        cx.set_global(InboxAgentLogos(true));
+    });
+    workspace.update(cx, |workspace, _| workspace.sidebar.open = false);
+    show(&workspace, cx, mixed_events());
+    open_waiting_group(cx);
+
+    for (width, label) in [
+        (740., "inbox-row-1-label-Nexus notice about"),
+        (600., "inbox-row-1-label-Nexus notice about"),
+        (500., "inbox-row-1-label-Nexus notice about"),
+        (345., "inbox-row-1-label-Nexus notice"),
+    ] {
+        resize(cx, width);
+        check_notice_width(cx, width, label);
+    }
+}
+
+#[gpui_kit::test]
+fn a_notice_with_agent_logos_off_keeps_its_state_mark_inside_the_row(cx: &mut TestAppContext) {
+    let (workspace, cx) = drawn(cx);
+    cx.update(|_, cx| {
+        cx.set_reduce_motion(true);
+        cx.set_global(InboxAgentLogos(false));
+    });
+    workspace.update(cx, |workspace, _| workspace.sidebar.open = false);
+
+    for (events, mixed) in [(notice_events(1), false), (mixed_events(), true)] {
+        show(&workspace, cx, events);
+        if mixed {
+            open_waiting_group(cx);
+        }
+        for (width, label) in [
+            (413., "inbox-row-1-label-Nexus notice about"),
+            (348., "inbox-row-1-label-Nexus notice"),
+        ] {
+            resize(cx, width);
+            assert!(cx.debug_bounds("inbox-agent-name-1").is_some());
+            check_notice_width(cx, width, label);
+        }
+    }
 }

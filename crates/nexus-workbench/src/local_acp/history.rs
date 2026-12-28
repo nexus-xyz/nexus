@@ -1,6 +1,7 @@
 use super::{LaunchRequest, SELECTION_OWNER_CHANGED, SessionIdentity, Start, approved};
 use crate::acp_profile::{LocalScope, ProfileId, Profiles};
 use crate::event::{ThreadStatus, WbEvent};
+use crate::session_feed::Moved;
 use crate::store::custom::{CustomEvent, CustomThread, HistoryScope, RunEnd};
 use crate::{Inner, Result, Store, Workbench};
 use std::collections::{HashMap, HashSet};
@@ -40,7 +41,7 @@ impl Recovery {
 }
 
 /// Access to custom sessions through the active Desktop account.
-pub struct History<'a>(&'a Workbench);
+pub struct History<'a>(pub(crate) &'a Workbench);
 
 /// A handle for a saved run. Event delivery checks its owner against the current account.
 pub struct Run {
@@ -92,10 +93,12 @@ impl Workbench {
         self.inner.custom_history_revision.subscribe()
     }
 
-    fn local_acp_history_changed(&self) {
+    /// Something of session `id` changed: its row, its log, or that it is there.
+    fn local_acp_history_changed(&self, id: &str) {
         self.inner
             .custom_history_revision
             .send_modify(|revision| *revision = revision.wrapping_add(1));
+        self.inner.host.moved(Moved::Session(id.to_owned()));
     }
 
     /// Check caller identity across accounts without exposing a session's history.
@@ -220,7 +223,10 @@ impl From<std::io::Error> for AccessError {
 }
 
 impl History<'_> {
-    fn with_owner<T>(&self, operation: impl FnOnce(&Store, LocalScope, HistoryScope) -> Result<T>) -> Result<T> {
+    pub(crate) fn with_owner<T>(
+        &self,
+        operation: impl FnOnce(&Store, LocalScope, HistoryScope) -> Result<T>,
+    ) -> Result<T> {
         self.with_owner_matching(None, operation)
     }
 
@@ -311,7 +317,7 @@ impl History<'_> {
             let seq = wb
                 .store()
                 .append_custom(&scope, &id, token, crate::now_ms(), &event, status)?;
-            wb.local_acp_history_changed();
+            wb.local_acp_history_changed(&id);
             Ok((seq, event))
         })
         .await
@@ -368,7 +374,7 @@ impl History<'_> {
             }
             let token = Uuid::new_v4();
             let id = store.insert_custom(start, project_id, title, token)?;
-            self.0.local_acp_history_changed();
+            self.0.local_acp_history_changed(&id);
             Ok(Run::new(self.0, id, scope, token))
         })
     }
@@ -381,7 +387,7 @@ impl History<'_> {
     pub(super) fn bind_live(&self, run: &Run, native_id: &str) -> std::result::Result<(), AccessError> {
         self.with_run(run, |store, scope| {
             store.bind_custom_native(scope, run.id(), run.token, native_id)?;
-            self.0.local_acp_history_changed();
+            self.0.local_acp_history_changed(run.id());
             Ok(())
         })
     }
@@ -397,7 +403,7 @@ impl History<'_> {
         event: &WbEvent,
         status: ThreadStatus,
     ) -> std::result::Result<i64, AccessError> {
-        self.append_live_then(run, at, event, status, || {})
+        self.append_live_then(run, at, event, status, |_| {})
     }
 
     pub(super) fn append_live_then(
@@ -406,13 +412,13 @@ impl History<'_> {
         at: i64,
         event: &WbEvent,
         status: ThreadStatus,
-        committed: impl FnOnce(),
+        committed: impl FnOnce(i64),
     ) -> std::result::Result<i64, AccessError> {
         self.with_run(run, |store, scope| {
             let seq = store.append_custom(scope, run.id(), run.token, at, event, status)?;
             // History readers share this store lock. Finish admission before they can read the row.
-            committed();
-            self.0.local_acp_history_changed();
+            committed(seq);
+            self.0.local_acp_history_changed(run.id());
             Ok(seq)
         })
     }
@@ -447,7 +453,7 @@ impl History<'_> {
     ) -> Result<CustomThread> {
         self.with_owner(|store, _, scope| {
             let thread = store.update_custom_details(&scope, id, archived, pinned, name, title)?;
-            self.0.local_acp_history_changed();
+            self.0.local_acp_history_changed(id);
             Ok(thread)
         })
     }
@@ -467,7 +473,7 @@ impl History<'_> {
     pub fn record_send(&self, id: &str, at: i64) -> Result<()> {
         self.with_owner(|store, _, scope| {
             store.custom_send_recorded(&scope, id, at)?;
-            self.0.local_acp_history_changed();
+            self.0.local_acp_history_changed(id);
             Ok(())
         })
     }
@@ -487,7 +493,7 @@ impl History<'_> {
     pub fn delete(&self, id: &str) -> Result<()> {
         self.with_owner(|store, _, scope| {
             store.delete_custom(&scope, id)?;
-            self.0.local_acp_history_changed();
+            self.0.local_acp_history_changed(id);
             Ok(())
         })
     }
@@ -529,7 +535,7 @@ impl History<'_> {
             }
             .resolve(scope.clone(), owner, profiles, Some(native_id))
         })?;
-        wb.local_acp_history_changed();
+        wb.local_acp_history_changed(id);
         Ok((start, Run::new(wb, id.into(), scope, token)))
     }
 
@@ -557,7 +563,7 @@ impl History<'_> {
                         let start = selection.resolve(scope.clone(), owner, profiles, None)?;
                         let token = Uuid::new_v4();
                         let id = store.insert_custom(&start, project_id, title, token)?;
-                        self.0.local_acp_history_changed();
+                        self.0.local_acp_history_changed(&id);
                         (start, Run::new(self.0, id, scope, token))
                     }
                     super::StartLocal::Resume { id } => Self::resume_claim(self.0, store, owner, scope, id, profiles)?,
@@ -591,6 +597,7 @@ impl History<'_> {
         bound: bool,
         reaped: bool,
         exit: crate::store::custom::CustomExitEvents<'_>,
+        ended: impl FnOnce(),
     ) -> Result<Vec<i64>> {
         run.check_workbench(self.0)?;
         let end = if bound {
@@ -598,10 +605,13 @@ impl History<'_> {
         } else {
             RunEnd::FailedStart
         };
-        let result =
-            self.0
-                .store()
-                .finish_custom_with_events(&run.scope, run.id(), run.token, end, crate::now_ms(), exit);
+        let result = {
+            let store = self.0.store();
+            let finished = store.finish_custom_with_events(&run.scope, run.id(), run.token, end, crate::now_ms(), exit);
+            // With the store still held, as every event of the run was shown.
+            ended();
+            finished
+        };
         // A failed transaction cannot reconstruct its missing events. Retire the exact claim
         // only after the peer has exited, and keep the original storage error visible.
         if result.is_err()
@@ -616,7 +626,7 @@ impl History<'_> {
                 .push((run.id.clone(), run.token));
         }
         if result.is_ok() {
-            self.0.local_acp_history_changed();
+            self.0.local_acp_history_changed(run.id());
         }
         result
     }
@@ -625,7 +635,7 @@ impl History<'_> {
         // An exit callback holds the original claim. It can only release that run's token.
         run.check_workbench(self.0)?;
         self.0.store().end_custom_run(&run.scope, run.id(), run.token, end)?;
-        self.0.local_acp_history_changed();
+        self.0.local_acp_history_changed(run.id());
         Ok(())
     }
 }

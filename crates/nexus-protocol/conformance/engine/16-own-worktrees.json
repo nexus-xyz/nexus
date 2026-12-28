@@ -1,0 +1,19 @@
+{
+  "name": "own-worktrees",
+  "about": "After an update replaced an older app, the new one makes the older app's folders the sessions' own. A session that owns its folder already is no error, so a call can come again. A session that the engine does not have is in `left`, and the others go on. A folder that is not there is refused, because nobody could say whether the older app runs.",
+  "covers": ["idempotency", "errors"],
+  "needs": ["ownComputer"],
+  "setup": {"sessions": [{"row": {"id": "cs_a", "kind": "code", "title": "Fix the login redirect", "state": "stopped", "busy": false, "openPrompts": 0, "queued": 0, "where": {"kind": "local"}, "org": null, "project": null, "agent": "claude", "model": "opus", "parent": null, "archived": false, "createdAt": "2026-12-21T06:30:00Z", "updatedAt": "2026-12-21T06:59:00Z"}, "events": []}]},
+  "steps": [
+    {"send": {"hello": {"protocol": 2, "token": "$var:token", "client": {"name": "conformance", "version": "1"}}}},
+    {"expect": {"hello": {"protocol": 2}}},
+    {"send": {"id": 1, "call": "ownSessionWorktrees", "args": {"otherData": "$var:folder", "sessions": [{"session": "cs_a"}, {"session": "cs_none", "was": "t_0a1b2c3d4e5f"}], "idempotencyKey": "k-1"}}},
+    {"expect": {"id": 1, "ok": {"owned": ["cs_a"], "left": [{"session": "cs_none", "what": "folder", "reason": "$string"}]}}},
+    {"send": {"id": 2, "call": "ownSessionWorktrees", "args": {"otherData": "$var:folder", "sessions": [{"session": "cs_a"}], "idempotencyKey": "k-2"}}},
+    {"expect": {"id": 2, "ok": {"owned": ["cs_a"], "left": []}}},
+    {"send": {"id": 3, "call": "ownSessionWorktrees", "args": {"otherData": "not/a/whole/path", "sessions": [{"session": "cs_a"}], "idempotencyKey": "k-3"}}},
+    {"expect": {"id": 3, "error": {"type": "invalid_request_error", "code": "invalid_request", "param": "otherData"}}},
+    {"send": {"id": 4, "call": "ownSessionWorktrees", "args": {"otherData": "$var:folder", "sessions": [{"session": "cs_a"}]}}},
+    {"expect": {"id": 4, "error": {"type": "invalid_request_error", "code": "idempotency_key_required", "param": "idempotencyKey"}}}
+  ]
+}

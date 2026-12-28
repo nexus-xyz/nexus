@@ -4,7 +4,8 @@
 //! `nexus_workbench::changes_source`'s and `diff_source`'s, shared with the Nexus app. The diff is read from git
 //! directly, so it shows while the Nexus app runs the session too. A server's session reads it from the server's
 //! workbench (`server.rs`). The views of the folder as it is now reload shortly after the agent writes a file. Committing
-//! needs this build to run the sessions, or the session to be on a server.
+//! needs this build to run the sessions, or the session to be on a server. A commit takes the files of the view, and
+//! the other changed files only when the person includes them (`commit_pick.rs`).
 //!
 //! A folder that is not a repository but holds some (a project of several repositories, each checked out inside its
 //! folder) shows one of them at a time, picked from a chip before the views, as the git panel picks one. A commit and
@@ -36,11 +37,12 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::changes_source::{self, ChangesSource as Source};
 use nexus_workbench::diff_comment::{self, DiffComment, DiffLine};
-use nexus_workbench::diff_source::{self, COMMIT_LIMIT, DiffTargets};
+use nexus_workbench::diff_source::DiffTargets;
 use nexus_workbench::find::{ChangesMatch, changes_matches};
 use nexus_workbench::{GitState, Repo, git};
 
 use super::changes_filter::{FilterState, PathFilter};
+use super::commit_pick::{Pick, can_leave_out};
 use super::diff_pane::DiffPane;
 use super::git_identity::IdentityForm;
 use super::{INSET, Place, empty_state, error_note, field_fill};
@@ -55,14 +57,17 @@ const EDIT_DEBOUNCE: Duration = Duration::from_millis(600);
 
 /// The Changes tab asks the workspace to commit, draft a message, or put a diff comment in the composer.
 pub enum ChangesEvent {
-    /// Commit everything uncommitted as `message`: in the session's folder, or (`repo`) the repository picked inside it.
+    /// Commit `files` as `message`, or with None everything uncommitted: in the session's folder, or (`repo`) the
+    /// repository picked inside it.
     Commit {
         message: String,
         repo: Option<String>,
+        files: Option<Vec<String>>,
     },
-    /// Draft the commit message from the session's folder, or (`repo`) the repository picked inside it.
+    /// Draft the commit message for `files`, as in [`ChangesEvent::Commit`].
     WriteIt {
         repo: Option<String>,
+        files: Option<Vec<String>>,
     },
     Comment(DiffComment),
     /// The person scrolled, clicked or typed in the diff, or picked a view: following the agent's edits pauses
@@ -129,6 +134,8 @@ fn position_of(line: &DiffLine) -> Option<(DiffSide, usize)> {
 struct Read {
     diff: Result<(String, bool), String>,
     uncommitted: Option<git::Stat>,
+    /// The uncommitted changes, when a commit from this view can leave some out.
+    left: Option<(String, bool)>,
     turns: Vec<i64>,
     targets: Option<DiffTargets>,
     /// In a folder that is not a repository: the repositories directly inside it, and the one read ([`Repos`]).
@@ -185,6 +192,12 @@ pub struct Changes {
     read_once: bool,
     /// What a commit would take: files, lines added and removed.
     uncommitted: Option<git::Stat>,
+    /// Whether the session's computer commits only the files that it is given.
+    picks_files: bool,
+    /// What the view takes of the uncommitted files. None: all of them.
+    pick: Option<Pick>,
+    /// The read that says what the view takes is not back yet, so there is no commit.
+    pick_waits: bool,
     message: Entity<InputState>,
     /// Whether this build runs the sessions, so it can commit.
     can_commit: bool,
@@ -260,6 +273,9 @@ impl Changes {
             repos: Repos::default(),
             read_once: false,
             uncommitted: None,
+            picks_files: false,
+            pick: None,
+            pick_waits: false,
             message: cx.new(|cx| InputState::new(window, cx).placeholder("Commit message")),
             can_commit,
             write_refused: None,
@@ -289,6 +305,14 @@ impl Changes {
         if self.can_commit != can_commit {
             self.can_commit = can_commit;
             cx.notify();
+        }
+    }
+
+    pub fn set_picks_files(&mut self, picks_files: bool, cx: &mut Context<Self>) {
+        if self.picks_files != picks_files {
+            self.picks_files = picks_files;
+            self.forget_pick();
+            self.refresh(cx);
         }
     }
 
@@ -332,6 +356,7 @@ impl Changes {
         self.follow = Some(path);
         if !self.source.follows_edits() && self.thread_id.is_some() {
             self.source = Source::Session;
+            self.forget_pick();
             self.comment = None;
             self.refresh(cx);
         }
@@ -410,6 +435,7 @@ impl Changes {
         self.picking = false;
         if self.source != source {
             self.source = source;
+            self.forget_pick();
             self.comment = None;
             self.diff.update(cx, |state, cx| state.set_selected_lines(None, cx));
             self.refresh(cx);
@@ -422,6 +448,7 @@ impl Changes {
     pub fn focus(&mut self, source: Source, path: Option<String>, cx: &mut Context<Self>) {
         self.picking = false;
         self.source = source;
+        self.forget_pick();
         self.follow = None;
         // In a folder of repositories, the file's own repository shows, and the diff names the file from there.
         let repo = path
@@ -456,6 +483,7 @@ impl Changes {
             self.source = Source::Uncommitted;
         }
         self.targets = None;
+        self.forget_pick();
         self.comment = None;
         self.commit_note = None;
         self.diff.update(cx, |state, cx| state.set_selected_lines(None, cx));
@@ -535,6 +563,7 @@ impl Changes {
     /// Read the diff again, off the UI thread, with the turns and the picker's base branch and commits.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         let (thread_id, source) = (self.thread_id.clone(), self.source.clone());
+        let picks_files = self.picks_files;
         let read: Task<Option<Read>> = match &self.place {
             Place::Here(Err(error)) => {
                 self.error = Some(error.clone().into());
@@ -555,20 +584,22 @@ impl Changes {
                             path: folder.path.join(&name),
                             base: None,
                         };
-                        (inside, None, repo_source(source), Some((list, name)))
+                        (inside.into(), None, repo_source(source), Some((list, name)))
                     };
-                    let dir = &folder.path;
+                    let thread = thread_id.as_deref();
+                    let uncommitted = async {
+                        let reads = picks_files && can_leave_out(&source);
+                        let read = reads.then(|| folder.diff(thread, &Source::Uncommitted));
+                        futures::future::OptionFuture::from(read).await?.ok()
+                    };
+                    let (diff, facts, left) =
+                        futures::join!(folder.diff(thread, &source), folder.git_facts(thread), uncommitted);
                     Some(Read {
-                        diff: read_diff(thread_id.as_deref(), &folder, &source),
-                        uncommitted: git::uncommitted(dir).ok(),
-                        turns: thread_id
-                            .as_deref()
-                            .map(|thread| changes_source::changed_turns(dir, thread))
-                            .unwrap_or_default(),
-                        targets: Some(DiffTargets {
-                            base: diff_source::base_branch(dir, folder.base.as_deref()),
-                            commits: diff_source::commits(dir, COMMIT_LIMIT).unwrap_or_default(),
-                        }),
+                        diff,
+                        uncommitted: facts.uncommitted,
+                        left,
+                        turns: facts.turns,
+                        targets: Some(facts.targets),
                         repos,
                         source,
                     })
@@ -577,8 +608,14 @@ impl Changes {
             Place::Server(server) => {
                 let server = server.clone();
                 cx.background_executor().spawn(async move {
-                    let (diff, uncommitted, turns, targets) = futures::join!(
+                    let left = async {
+                        let reads = picks_files && can_leave_out(&source);
+                        let read = reads.then(|| server.diff(&Source::Uncommitted));
+                        futures::future::OptionFuture::from(read).await?.ok()
+                    };
+                    let (diff, left, uncommitted, turns, targets) = futures::join!(
                         server.diff(&source),
+                        left,
                         server.uncommitted(),
                         server.turns(),
                         server.targets()
@@ -586,6 +623,7 @@ impl Changes {
                     Some(Read {
                         diff,
                         uncommitted,
+                        left,
                         turns,
                         targets,
                         repos: None,
@@ -600,10 +638,12 @@ impl Changes {
             let read = read.await;
             let _ = this.update(cx, |this, cx| {
                 this.loading = false;
+                this.pick_waits = false;
                 this.read_once = true;
                 this.not_repo = read.is_none();
                 let Some(read) = read else {
                     this.uncommitted = None;
+                    this.pick = None;
                     this.repos = Repos::default();
                     this.show_read(Vec::new(), Vec::new(), this.truncated, cx);
                     return;
@@ -632,6 +672,7 @@ impl Changes {
                     })
                 }) {
                     Ok((files, lines, truncated)) => {
+                        this.split_uncommitted(&files, truncated, read.left);
                         this.show_read(files, lines, truncated, cx);
                         this.reveal_followed(cx);
                         if let Some(path) = this.focus.take() {
@@ -644,6 +685,7 @@ impl Changes {
                     }
                     Err(error) => {
                         this.not_repo = error.contains("not a git repository");
+                        this.pick = None;
                         this.show_read(Vec::new(), Vec::new(), this.truncated, cx);
                         this.error = Some(error.into());
                     }
@@ -651,6 +693,59 @@ impl Changes {
                 cx.notify();
             });
         }));
+    }
+
+    /// What a commit takes when the view shows `files` and `left` is not committed. A list that was cut does not say
+    /// which files are the view's, so a commit takes every change, as the footer then says.
+    fn split_uncommitted(&mut self, files: &[DiffFile], cut: bool, left: Option<(String, bool)>) {
+        let whole = left.filter(|(_, left_cut)| !cut && !left_cut);
+        let left = whole.and_then(|(patch, _)| parse_patch(&patch, false).ok());
+        let all = self.pick.as_ref().is_some_and(|pick| pick.all);
+        self.pick = left.and_then(|left| Pick::new(files, &left));
+        if let Some(pick) = &mut self.pick {
+            pick.all = all;
+        }
+    }
+
+    /// Another view shows, or a commit went through: the next read says what a commit takes.
+    fn forget_pick(&mut self) {
+        self.pick = None;
+        self.pick_waits = self.picks_files && can_leave_out(&self.source);
+    }
+
+    /// The files that a commit takes. None: every change.
+    fn picked_files(&self) -> Option<Vec<String>> {
+        self.pick.as_ref().and_then(Pick::files)
+    }
+
+    /// What a commit takes, when that is something.
+    fn to_commit(&self) -> Option<&git::Stat> {
+        if self.pick_waits {
+            return None;
+        }
+        let own = self.pick.as_ref().and_then(Pick::stat);
+        own.or(self.uncommitted.as_ref()).filter(|stat| stat.files > 0)
+    }
+
+    /// "2 other changed files stay out", with the press that includes them.
+    fn render_others(&self, palette: Palette, cx: &mut Context<Self>) -> Option<Div> {
+        let (line, press) = self.pick.as_ref().filter(|_| self.can_commit)?.line();
+        let busy = self.committing || self.drafting;
+        let button = crate::pages::ui::button("commit-others", press, palette)
+            .flex_none()
+            .debug_selector(|| "commit-others".into());
+        let row = h_flex().gap(px(8.)).text_size(px(12.)).text_color(palette.muted);
+        Some(row.child(div().flex_1().min_w(px(0.)).child(line)).child(match busy {
+            true => button.opacity(0.4),
+            false => button.on_click(cx.listener(|this, _, _, cx| this.toggle_others(cx))),
+        }))
+    }
+
+    fn toggle_others(&mut self, cx: &mut Context<Self>) {
+        if let Some(pick) = &mut self.pick {
+            pick.all = !pick.all;
+            cx.notify();
+        }
     }
 
     fn on_find(&mut self, _: &FindInChanges, window: &mut Window, cx: &mut Context<Self>) {
@@ -940,7 +1035,8 @@ impl Changes {
         self.commit_note = None;
         self.needs_identity = false;
         let repo = self.repos.picked.clone();
-        cx.emit(ChangesEvent::Commit { message, repo });
+        let files = self.picked_files();
+        cx.emit(ChangesEvent::Commit { message, repo, files });
         cx.notify();
     }
 
@@ -951,7 +1047,8 @@ impl Changes {
         self.drafting = true;
         self.commit_note = None;
         let repo = self.repos.picked.clone();
-        cx.emit(ChangesEvent::WriteIt { repo });
+        let files = self.picked_files();
+        cx.emit(ChangesEvent::WriteIt { repo, files });
         cx.notify();
     }
 
@@ -1006,6 +1103,7 @@ impl Changes {
                             None => "Committed.".into(),
                         });
                         this.message.update(cx, |input, cx| input.set_value("", window, cx));
+                        this.forget_pick();
                     }
                     Err(error) => {
                         this.needs_identity = error == git::NO_IDENTITY;
@@ -1418,22 +1516,6 @@ fn in_repo_path<'a>(path: &'a str, repo: &str) -> Option<&'a str> {
     path.strip_prefix(repo)?.strip_prefix(['/', '\\'])
 }
 
-/// The patch for `source` in the session's folder, and whether it was cut.
-fn read_diff(thread_id: Option<&str>, folder: &SessionFolder, source: &Source) -> Result<(String, bool), String> {
-    let (dir, base) = (&folder.path, folder.base.as_deref());
-    match (source, thread_id) {
-        (Source::Session, Some(thread)) => changes_source::session_diff(dir, thread, base, None),
-        (Source::Turn(seq), Some(thread)) => changes_source::session_diff(dir, thread, base, Some(*seq)),
-        (Source::Session | Source::Turn(_), None) => {
-            diff_source::diff(dir, &diff_source::DiffSource::Uncommitted, None)
-        }
-        (other, _) => match other.diff_source() {
-            Some(read) => diff_source::diff(dir, &read, base),
-            None => Err("Nothing to compare.".into()),
-        },
-    }
-}
-
 impl Render for Changes {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = cx.global::<crate::pages::Theme>().0;
@@ -1546,7 +1628,7 @@ impl Render for Changes {
                         .child(count)
                 }))
         });
-        let stat = self.uncommitted.as_ref().filter(|stat| stat.files > 0);
+        let stat = self.to_commit();
         let footer = v_flex()
             .flex_none()
             .gap(px(8.))
@@ -1565,6 +1647,8 @@ impl Render for Changes {
                             stat.files,
                             if stat.files == 1 { "file" } else { "files" }
                         ),
+                        None if self.pick_waits => "Reading…".to_string(),
+                        None if self.pick.is_some() => "Nothing here to commit".to_string(),
                         None => "Nothing to commit".to_string(),
                     })
                     .when_some(stat, |row, stat| {
@@ -1580,6 +1664,7 @@ impl Render for Changes {
                         )
                     }),
             )
+            .children(self.render_others(palette, cx))
             .when(self.can_commit, |footer| {
                 footer.child(
                     h_flex()
@@ -1598,7 +1683,8 @@ impl Render for Changes {
                                 .child(Input::new(&self.message).appearance(false)),
                         )
                         .child({
-                            let write = self.write_refused.is_none() && !self.drafting && !self.committing;
+                            let some = stat.is_some() || (self.pick.is_none() && !self.pick_waits);
+                            let write = some && self.write_refused.is_none() && !self.drafting && !self.committing;
                             crate::ui::buttons::write_button(
                                 "changes-write",
                                 self.drafting,
@@ -1804,6 +1890,100 @@ mod tests {
             (FilterState::Empty, ""),
             "another repository clears the filter"
         );
+    }
+
+    fn read_patch(patch: &str) -> (Vec<super::DiffFile>, Vec<(super::SharedString, Vec<super::DiffLine>)>) {
+        let files = super::parse_patch(patch, false).unwrap_or_else(|e| panic!("{e}"));
+        let lines = super::file_lines(&files, patch);
+        (files, lines)
+    }
+
+    /// The agent changed `agent.rs`; `mine.rs` is the person's own edit. A commit from the session's view took both.
+    #[gpui_kit::test]
+    fn a_commit_takes_the_files_of_the_view_until_the_person_includes_the_others(cx: &mut gpui_kit::TestAppContext) {
+        use super::ChangesEvent;
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(crate::pages::Theme(crate::palette::Palette::for_choice(
+                crate::palette::ThemeChoice::Light,
+                gpui_kit::WindowAppearance::Light,
+            )));
+        });
+        let edit = |path: &str| {
+            format!(
+                "diff --git a/{path} b/{path}\nindex 1111111..2222222 100644\n--- a/{path}\n+++ b/{path}\n\
+                 @@ -1,1 +1,1 @@\n-old\n+new\n"
+            )
+        };
+        let (changes, cx) = cx.add_window_view(|window, cx| {
+            let place = super::Place::Here(Err("test".into()));
+            let mut changes = super::Changes::new(Some("t".into()), place, true, window, cx);
+            changes.picks_files = true;
+            changes.forget_pick();
+            changes.uncommitted = Some(nexus_workbench::git::Stat {
+                files: 2,
+                insertions: 2,
+                deletions: 2,
+            });
+            changes
+                .message
+                .update(cx, |input, cx| input.set_value("Add it", window, cx));
+            changes
+        });
+        let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = sent.clone();
+        let _events = cx.update(|_, cx| {
+            cx.subscribe(&changes, move |_, event: &ChangesEvent, _| {
+                if let ChangesEvent::Commit { files, .. } | ChangesEvent::WriteIt { files, .. } = event {
+                    seen.borrow_mut().push(files.clone());
+                }
+            })
+        });
+        changes.read_with(cx, |changes, _| {
+            assert!(
+                changes.to_commit().is_none(),
+                "no commit before the read says what it takes"
+            );
+        });
+        changes.update(cx, |changes, cx| {
+            let (files, lines) = read_patch(&edit("agent.rs"));
+            let left = [edit("agent.rs"), edit("mine.rs")].concat();
+            changes.pick_waits = false;
+            changes.split_uncommitted(&files, false, Some((left, false)));
+            changes.show_read(files, lines, false, cx);
+            changes.read_once = true;
+            assert_eq!(changes.to_commit().map(|stat| stat.files), Some(1));
+            changes.write_it(cx);
+            changes.drafting = false;
+            changes.commit(cx);
+            changes.committing = false;
+        });
+        cx.run_until_parked();
+        let one = Some(vec!["agent.rs".to_owned()]);
+        assert_eq!(
+            *sent.borrow(),
+            [one.clone(), one],
+            "the message is about the same files"
+        );
+
+        let press = cx.debug_bounds("commit-others").expect("the footer has the press");
+        cx.simulate_click(press.center(), gpui_kit::Modifiers::default());
+        changes.update(cx, |changes, cx| {
+            assert_eq!(changes.to_commit().map(|stat| stat.files), Some(2));
+            // The agent's next edit reads again, and the person's choice stays.
+            let (files, _) = read_patch(&edit("agent.rs"));
+            let left = [edit("agent.rs"), edit("mine.rs")].concat();
+            changes.split_uncommitted(&files, false, Some((left.clone(), false)));
+            changes.commit(cx);
+            changes.committing = false;
+            // A list that was cut does not say which files are the view's.
+            changes.forget_pick();
+            changes.pick_waits = false;
+            changes.split_uncommitted(&files, true, Some((left, false)));
+            assert_eq!(changes.to_commit().map(|stat| stat.files), Some(2));
+        });
+        cx.run_until_parked();
+        assert_eq!(sent.borrow().last(), Some(&None), "every change");
     }
 
     fn repo(name: &str, files: u32, branch: Option<&str>) -> nexus_workbench::Repo {

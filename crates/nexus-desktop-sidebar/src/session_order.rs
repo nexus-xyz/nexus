@@ -3,49 +3,16 @@
 //! the order does not name yet (a new one, or one back from Settled) shows on top, as it would with no order. Pinned
 //! sessions stay above the others: a drag moves a session only among the ones pinned as it is.
 
-use nexus_desktop_sessions::code::CodeSession;
+use nexus_session_types::code_sessions::CodeSession;
+
+pub use nexus_view_models::lists::{keep_missing, moved_all};
 
 /// `sessions`, in the store's order, arranged by `order`: pinned first; in each part, the ones `order` does not name
 /// first, as they came, then the named ones in `order`'s order. Pinned lead even with no order: a section gathers its
 /// sessions project by project, so the store's pinned-first order holds only inside each project's run of them.
 pub fn arrange<'a>(mut sessions: Vec<&'a CodeSession>, order: &[String]) -> Vec<&'a CodeSession> {
-    let rank = |session: &CodeSession| order.iter().position(|id| *id == session.id).map_or(0, |at| at + 1);
-    // Stable: what `order` does not name keeps the store's order.
-    sessions.sort_by_key(|session| (!session.pinned, rank(session)));
+    nexus_view_models::lists::arrange(&mut sessions, order, |session| session.pinned, |session| &session.id);
     sessions
-}
-
-/// The project's order after the `dragged` sessions were dropped on `target`, before it or `after` it. Several land
-/// together at the spot, in `dragged`'s order. `listed` is the order on screen; a session not in it (one
-/// back from a group put aside, or from the archive) joins it there. None when nothing moves: a target not listed, a
-/// drop on one of them, or one where they already are.
-pub fn moved_all(listed: &[&str], dragged: &[&str], target: &str, after: bool) -> Option<Vec<String>> {
-    if dragged.is_empty() || dragged.contains(&target) || !listed.contains(&target) {
-        return None;
-    }
-    let mut order: Vec<&str> = listed.to_vec();
-    order.retain(|id| !dragged.contains(id));
-    let to = order.iter().position(|id| *id == target)? + usize::from(after);
-    order.splice(to..to, dragged.iter().copied());
-    (order != listed).then(|| order.into_iter().map(str::to_string).collect())
-}
-
-/// `order`, a list's new order, with each session `before` named and `order` does not put back after the one it
-/// followed in `before` (or on top). `moved_all` orders only the rows on screen; this keeps the place of a session the
-/// project lent to a section (or put aside), so it comes back there.
-pub fn keep_missing(before: &[String], mut order: Vec<String>) -> Vec<String> {
-    for (at, id) in before.iter().enumerate() {
-        if order.contains(id) {
-            continue;
-        }
-        let to = before[..at]
-            .iter()
-            .rev()
-            .find_map(|prev| order.iter().position(|one| one == prev))
-            .map_or(0, |found| found + 1);
-        order.insert(to, id.clone());
-    }
-    order
 }
 
 #[cfg(test)]

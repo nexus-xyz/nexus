@@ -1,0 +1,9 @@
+#!/bin/sh
+# Starts Nexus. The menu entry, the login item and the updater of the app before this one all know this name, so the
+# program keeps it. What runs is Nexus.AppImage beside it, which replaces itself with each update.
+here="$(dirname "$(readlink -f "$0")")"
+# An AppImage opens as a disk. A computer that lets no person mount one gets it unpacked at each start instead.
+if [ ! -r /dev/fuse ] || { ! command -v fusermount3 > /dev/null 2>&1 && ! command -v fusermount > /dev/null 2>&1; }; then
+  export APPIMAGE_EXTRACT_AND_RUN=1
+fi
+exec "$here/Nexus.AppImage" "$@"

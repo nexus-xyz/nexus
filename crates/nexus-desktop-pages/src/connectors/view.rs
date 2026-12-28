@@ -32,13 +32,24 @@ impl ConnectorsPage {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> Div {
-        let head = ui::group_head(title.to_string(), palette).child(
-            div()
-                .text_size(px(12.))
-                .text_color(palette.faint)
-                .child(count.to_string()),
-        );
-        if !folds || !self.filter.read(cx).value().trim().is_empty() {
+        let head = h_flex()
+            .mt(px(30.))
+            .mb(px(13.))
+            .gap(px(8.))
+            .child(
+                div()
+                    .text_size(px(16.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(palette.strong)
+                    .child(title),
+            )
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(palette.faint)
+                    .child(count.to_string()),
+            );
+        if !folds || self.gallery.filtered() || !self.filter.read(cx).value().trim().is_empty() {
             return head;
         }
         let toggle = ui::focusable(
@@ -69,10 +80,10 @@ impl ConnectorsPage {
             }
             cx.notify();
         }));
-        head.child(toggle)
+        head.child(div().flex_1()).child(toggle)
     }
 
-    /// One group of rows: its heading, then its card and footnote unless it is folded.
+    /// One group: its heading, then its tiles and footnote unless it is folded.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn render_group(
         &mut self,
@@ -85,7 +96,7 @@ impl ConnectorsPage {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> Div {
-        let filtering = !self.filter.read(cx).value().trim().is_empty();
+        let filtering = self.gallery.filtered() || !self.filter.read(cx).value().trim().is_empty();
         // A filter opens every group: a match is never hidden behind Show. So does a setup fix that opens on one of its
         // rows (`row_anchor`).
         let pending = self.ctx.settings_fields.pending();
@@ -97,117 +108,13 @@ impl ConnectorsPage {
         if folded {
             return page;
         }
-        let rows: Vec<Option<AnyElement>> = cards
-            .iter()
-            .enumerate()
-            .map(|(ix, card)| {
-                let edge = ui::CardEdge::of(ix, cards.len());
-                Some(self.render_card(card, rights, edge, palette, cx).into_any_element())
-            })
-            .collect();
-        let page = page.child(ui::group(rows, palette));
-        if footnote.is_empty() {
-            page
-        } else {
-            page.child(ui::footnote(footnote, palette))
-        }
+        page.child(self.render_grid(cards, rights, palette, cx))
+            .when(!footnote.is_empty(), |page| page.child(ui::footnote(footnote, palette)))
     }
 
-    /// One connector inside its group's card, at `edge` of it: the row, and under it the open row's well. Open, the
-    /// row and its well share one fill.
-    fn render_card(
-        &self,
-        card: &Card,
-        rights: Rights,
-        edge: ui::CardEdge,
-        palette: Palette,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let name = card.connector.name.clone();
-        let open = self.open.as_deref() == Some(name.as_str());
-        let toggle_card = card.clone();
-        let dim = !card.connector.offered
-            || match self.side {
-                Side::Mine => card.connector.usable != Access::Usable,
-                Side::Org => matches!(card.group(), Group::Unavailable | Group::Off),
-            };
-        let end: AnyElement = if self.side == Side::Mine && quick_connect(card, rights) {
-            let busy = self.busy.is_some() || !self.refresh_errors.is_empty();
-            let in_flight = self.busy.as_deref() == Some(format!("{name}|user|connect").as_str());
-            let id = SharedString::from(format!("connector-quick-{name}"));
-            let label = if in_flight { "Connecting…" } else { "Connect" };
-            if busy {
-                ui::disabled_button(id, label, palette).into_any_element()
-            } else {
-                let target = name.clone();
-                let connect_card = card.clone();
-                ui::button(id, label, palette)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        // The row's own press would toggle it: this one connects, and opens the row so its line
-                        // ("Approve it at … in your browser") shows.
-                        cx.stop_propagation();
-                        if this.open.as_deref() != Some(target.as_str()) {
-                            this.toggle(&connect_card, window, cx);
-                        }
-                        this.start_oauth(target.clone(), "user", cx);
-                    }))
-                    .into_any_element()
-            }
-        } else {
-            let state = match self.side {
-                Side::Mine => row_status(card, rights),
-                Side::Org => org_status(card),
-            };
-            match state {
-                Some(state) => ui::status(state.label, tone_color(state.tone, palette), palette).into_any_element(),
-                None => div().into_any_element(),
-            }
-        };
-        let head = ui::focusable(
-            ui::card_edge(ui::card_row(), edge.above(open)).id(SharedString::from(format!("connector-{name}"))),
-            palette,
-        )
-        .cursor_pointer()
-        .when(!open, |row| row.hover(|style| style.bg(palette.hover)))
-        .active(|style| style.opacity(0.8))
-        .on_click(cx.listener(move |this, _, window, cx| this.toggle(&toggle_card, window, cx)))
-        .child(service_tile(&card.name, palette))
-        .child(
-            ui::two_lines(card.name.clone(), card.line.clone(), palette)
-                .flex_1()
-                .min_w_0()
-                .when(dim, |lines| lines.opacity(0.6)),
-        )
-        .child(end)
-        .child(ui::icon(
-            if open {
-                Lucide::ChevronDown
-            } else {
-                Lucide::ChevronRight
-            },
-            palette.icon,
-        ));
-        let mut block = ui::card_edge(v_flex(), edge)
-            .when(open, |block| block.bg(ui::inset(palette)))
-            .child(head);
-        if open {
-            let details = match self.side {
-                Side::Mine => self.render_mine_details(card, rights, palette, cx),
-                Side::Org => self.render_org_details(card, rights, palette, cx),
-            };
-            block = block.child(details);
-        }
-        // A setup line opens Settings on this row (`Fix::open_at`).
-        match super::row_anchor(&name) {
-            Some(anchor) => self.ctx.settings_fields.card_field(anchor, block, None, edge, cx),
-            None => block,
-        }
-    }
-
-    /// An open row's well, lined up with the row's text: the card's 16px inset, the 28px tile and the row's 16px gap.
-    /// Its fill is the open row's (`render_card`).
+    /// The top of a connector's details: the last action's result.
     pub(super) fn well(&self, card: &Card, palette: Palette) -> Div {
-        let mut details = v_flex().pl(px(60.)).pr(px(16.)).pt(px(2.)).pb(px(16.)).gap(px(16.));
+        let mut details = v_flex().gap(px(20.));
         if let Some((key, result)) = &self.notice
             && *key == card.connector.name
         {
@@ -251,7 +158,14 @@ impl ConnectorsPage {
                 let mut body = v_flex().gap(px(8.)).child(
                     h_flex()
                         .gap(px(8.))
-                        .child(div().flex_1().min_w_0().child(ui::note(summary, palette)))
+                        .flex_wrap()
+                        .child(
+                            div()
+                                .flex_1()
+                                .flex_basis(px(200.))
+                                .min_w_0()
+                                .child(ui::note(summary, palette)),
+                        )
                         .child(toggle),
                 );
                 if open {
@@ -286,8 +200,9 @@ impl ConnectorsPage {
         cx: &mut Context<Self>,
     ) -> Div {
         let connector = &card.connector;
-        let busy = self.busy.is_some() || !self.refresh_errors.is_empty();
-        let mut holder = v_flex().gap(px(8.));
+        let busy = self.account_action_busy();
+        let mut holder = v_flex().gap(px(12.));
+        let mut rows = ui::card_frame(palette);
         for (ix, item) in accounts.iter().enumerate() {
             let mut sub: Vec<String> = Vec::new();
             sub.extend(item.identity.clone());
@@ -304,77 +219,143 @@ impl ConnectorsPage {
             };
             let asking = can_change
                 && self.confirm.as_ref() == Some(&(item.connector.clone(), item.account.clone(), item.scope.clone()));
-            // An asked Disconnect turns the row into its question: what happens, then Cancel and the red action, so
-            // the button keeps its width and the consequence sits beside it.
-            let lines = if asking {
-                v_flex()
-                    .min_w_0()
-                    .gap(px(2.))
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .text_color(palette.strong)
-                            .truncate()
-                            .child(format!("Disconnect {}?", item.name)),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(palette.destructive)
-                            .child("Calls stop using it at once."),
-                    )
-            } else {
-                ui::two_lines(item.name.clone(), sub.join(" · "), palette)
-            };
+            // Keep status and actions inside the account row, even at the narrowest drawer width.
+            let lines =
+                if asking {
+                    v_flex()
+                        .min_w_0()
+                        .gap(px(2.))
+                        .child(div().text_size(px(13.)).text_color(palette.strong).truncate().child(
+                            if scope == "org" {
+                                format!(
+                                    "Disconnect {}'s shared {} account {}?",
+                                    self.org_words(),
+                                    card.name,
+                                    item.name
+                                )
+                            } else {
+                                format!("Disconnect your {} account {}?", card.name, item.name)
+                            },
+                        ))
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(palette.destructive)
+                                .child(if scope == "org" {
+                                    "Everyone who relies on it loses it at once."
+                                } else {
+                                    "Nexus stops using it at once."
+                                }),
+                        )
+                } else {
+                    v_flex()
+                        .min_w_0()
+                        .gap(px(2.))
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(14.))
+                                .text_color(palette.strong)
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(item.name.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(if state.tone == Tone::Warn {
+                                    tone_color(state.tone, palette)
+                                } else {
+                                    palette.muted
+                                })
+                                .child(state.label),
+                        )
+                        .when(!sub.is_empty(), |lines| {
+                            lines.child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(palette.muted)
+                                    .child(sub.join(" · ")),
+                            )
+                        })
+                };
             let mut row = h_flex()
-                .min_h(px(48.))
-                .gap(px(10.))
-                .px(px(12.))
-                .py(px(8.))
-                .rounded(px(10.))
-                .bg(palette.raised)
-                .when(asking, |row| row.border_1().border_color(palette.destructive))
-                .child(lines.flex_1())
+                .min_h(px(65.))
+                .gap(px(7.))
+                .px(px(10.))
+                .py(px(9.))
+                .when(ix != 0, |row| row.border_t_1().border_color(palette.border))
+                .flex_wrap()
+                .when(asking, |row| row.bg(palette.destructive.opacity(0.06)))
                 .when(!asking, |row| {
-                    row.child(ui::status(
-                        state.label.clone(),
-                        tone_color(state.tone, palette),
-                        palette,
-                    ))
-                });
+                    row.child(
+                        h_flex()
+                            .flex_none()
+                            .size(px(32.))
+                            .rounded_full()
+                            .justify_center()
+                            .bg(palette.hover)
+                            .child(ui::icon(Lucide::User, palette.icon)),
+                    )
+                })
+                .child(lines.flex_1().flex_basis(px(if asking { 180. } else { 118. })));
+            let mut actions = h_flex().flex_none().gap(px(5.));
             if can_change {
                 if !asking && can_connect && item.needs_reconnect && connector.oauth {
                     let target = connector.name.clone();
-                    row = row.child(if busy {
+                    let reconnect = if busy {
                         ui::disabled_button(("reconnect", ix), "Reconnect", palette)
                     } else {
-                        ui::primary_button(("reconnect", ix), "Reconnect", palette)
-                            .on_click(cx.listener(move |this, _, _, cx| this.start_oauth(target.clone(), scope, cx)))
-                    });
+                        let account = item.account.clone();
+                        ui::button(("reconnect", ix), "Reconnect", palette).on_click(cx.listener(
+                            move |this, _, _, cx| this.begin_oauth(target.clone(), scope, Some(account.clone()), cx),
+                        ))
+                    };
+                    actions = actions.child(reconnect.h(px(40.)).px(px(8.)).border_1().border_color(palette.border));
                 }
                 if asking {
-                    row = row.child(
-                        ui::ghost_button(SharedString::from(format!("keep-{scope}-{ix}")), "Cancel", palette).on_click(
-                            cx.listener(|this, _, _, cx| {
+                    actions = actions.child(
+                        ui::ghost_button(SharedString::from(format!("keep-{scope}-{ix}")), "Cancel", palette)
+                            .debug_selector(|| "keep-account".into())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.drawer.restore_modal_focus(window, cx);
                                 this.confirm = None;
                                 cx.notify();
-                            }),
-                        ),
+                            })),
                     );
                 }
                 let id = SharedString::from(format!("disconnect-{scope}-{ix}"));
                 let target = item.clone();
-                row = row.child(if busy {
-                    ui::disabled_button(id, "Disconnect", palette)
-                } else if asking {
-                    ui::danger_button(id, "Disconnect", palette)
-                        .on_click(cx.listener(move |this, _, _, cx| this.disconnect(&target, cx)))
+                let disconnect = if asking {
+                    if busy {
+                        ui::disabled_button(id, "Disconnect", palette)
+                    } else {
+                        ui::danger_button(id, "Disconnect", palette)
+                    }
+                } else if busy {
+                    h_flex()
+                        .id(id)
+                        .flex_none()
+                        .size(px(32.))
+                        .justify_center()
+                        .child(ui::icon(Lucide::X, palette.faint))
                 } else {
-                    ui::ghost_button(id, "Disconnect", palette)
-                        .on_click(cx.listener(move |this, _, _, cx| this.disconnect(&target, cx)))
-                });
+                    crate::row::icon_button(id, Lucide::X, "Disconnect account", palette)
+                        .size(px(32.))
+                        .debug_selector(|| "disconnect-account".into())
+                        .aria_label(format!("Disconnect {}", item.name))
+                };
+                actions = actions.child(disconnect.when(!busy, |button| {
+                    button.on_click(cx.listener(move |this, _, window, cx| {
+                        this.drawer.restore_modal_focus(window, cx);
+                        this.disconnect(&target, cx)
+                    }))
+                }));
+                row = row.child(actions);
             }
-            holder = holder.child(row);
+            rows = rows.child(row);
+        }
+        if !accounts.is_empty() {
+            holder = holder.child(rows);
         }
         if can_connect {
             holder = holder.child(self.render_connect(card, scope, accounts, palette, cx));
@@ -394,6 +375,7 @@ impl ConnectorsPage {
         let another = !accounts.is_empty();
         let label = match (scope, another) {
             ("org", true) => "Add another organization account".to_string(),
+            ("org", false) if self.columns == 1 => "Connect organization account".to_owned(),
             ("org", false) => format!("Connect the organization's {} account", card.name),
             (_, true) => "Add another account".to_string(),
             (_, false) => format!("Connect {}", card.name),
@@ -401,10 +383,7 @@ impl ConnectorsPage {
         let mut form = v_flex().gap(px(8.)).pt(px(4.));
         if another {
             form = form.child(ui::note(
-                format!(
-                    "With a second {} account, agents ask which one to use each time.",
-                    card.name
-                ),
+                "If you have multiple accounts, agents ask which one to use.",
                 palette,
             ));
         }
@@ -417,7 +396,7 @@ impl ConnectorsPage {
                 palette,
             ));
         }
-        let busy = self.busy.is_some() || !self.refresh_errors.is_empty();
+        let busy = self.account_action_busy();
         let id = SharedString::from(format!("connect-{scope}"));
         let in_flight = self.busy.as_deref() == Some(format!("{}|{scope}|connect", connector.name).as_str());
         let text = if in_flight { "Connecting…".to_string() } else { label };
@@ -438,10 +417,14 @@ impl ConnectorsPage {
                 button(id, text)
                     .on_click(cx.listener(move |this, _, _, cx| this.start_oauth(target.clone(), scope, cx)))
             };
-            form = form.child(h_flex().gap(px(10.)).child(button).child(ui::note(
-                format!("You approve it at {} in your browser.", card.name),
-                palette,
-            )));
+            let footer = matches!(self.me, Load::Ready(rights) if self.footer_connect(card, rights));
+            form = form.child(
+                h_flex()
+                    .flex_wrap()
+                    .gap(px(10.))
+                    .when(!footer, |row| row.child(button))
+                    .child(ui::note(format!("You approve it at {} in your browser.", card.name), palette).max_w_full()),
+            );
             if connector.keyed {
                 let target = connector.name.clone();
                 form = form.child(
@@ -473,7 +456,7 @@ impl ConnectorsPage {
                 v_flex()
                     .gap(px(4.))
                     .child(ui::label(title, palette))
-                    .child(field_box(input, Some(360.), busy, palette))
+                    .child(field_box(input, Some(360.), busy, palette).max_w_full())
                     .children(field.description.clone().map(|text| ui::note(text, palette))),
             );
         }
@@ -494,6 +477,7 @@ impl ConnectorsPage {
         palette: Palette,
     ) -> Div {
         let mut row = h_flex()
+            .flex_wrap()
             .gap(px(12.))
             .mb(px(14.))
             .child(ui::scope_tag(icon, whose, palette));
@@ -519,14 +503,39 @@ impl ConnectorsPage {
 
     /// The filter and Refresh, over the cards, so Refresh shows without scrolling.
     pub(super) fn render_toolbar(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
-        let refresh =
-            ui::ghost_button("connectors-refresh", "Refresh", palette).on_click(cx.listener(|this, _, _, cx| {
-                this.notice = None;
-                this.confirm = None;
-                this.abilities.clear();
-                this.load(cx)
-            }));
-        toolbar(&self.filter, refresh, false, palette)
+        let refresh = if self.columns == 1 {
+            ui::focusable(h_flex().id("connectors-refresh"), palette)
+                .aria_label("Refresh connectors")
+                .cursor_pointer()
+                .justify_center()
+                .size(px(36.))
+                .rounded(px(9.))
+                .hover(|style| style.bg(palette.hover))
+                .child(ui::icon(Lucide::RefreshCw, palette.icon))
+        } else {
+            ui::ghost_button("connectors-refresh", "Refresh", palette)
+        }
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.notice = None;
+            this.confirm = None;
+            this.abilities.clear();
+            this.load(cx)
+        }));
+        let search = toolbar(&self.filter, refresh, false, palette);
+        let nothing = match self.side {
+            Side::Mine => self.gallery.shelves.is_empty(),
+            Side::Org => !matches!(&self.catalog, Load::Ready(items) if !items.is_empty()),
+        };
+        if nothing {
+            return search;
+        }
+        h_flex()
+            .w_full()
+            .flex_wrap()
+            .gap(px(12.))
+            .justify_between()
+            .child(search.flex_1().flex_basis(px(325.)).min_w(px(0.)).max_w(px(520.)))
+            .child(self.render_filters(palette, cx))
     }
 }
 
@@ -546,11 +555,13 @@ fn toolbar(input: &Entity<InputState>, refresh: Stateful<Div>, locked: bool, pal
             h_flex()
                 .flex_1()
                 .min_w(px(0.))
-                .h(px(ui::CONTROL_HEIGHT))
+                .h(px(42.))
                 .gap(px(8.))
-                .px(px(10.))
-                .rounded(px(crate::tokens::radius::CONTROL))
-                .bg(palette.hover)
+                .px(px(14.))
+                .rounded(px(crate::tokens::radius::CARD))
+                .border_1()
+                .border_color(palette.border)
+                .bg(palette.raised)
                 .text_size(px(13.))
                 .child(ui::icon(Lucide::Search, palette.icon))
                 .child(
@@ -565,18 +576,21 @@ fn toolbar(input: &Entity<InputState>, refresh: Stateful<Div>, locked: bool, pal
 
 /// A connector's logo on its tile, the marks the conversation's connector calls use (`assets::connector`), or its first
 /// letter where the app has no mark.
-fn service_tile(name: &str, palette: Palette) -> Div {
-    match crate::assets::connector(name) {
-        Some((path, color)) => ui::mark_tile(path, color, palette),
-        None => ui::letter_tile(name, palette),
-    }
+pub(super) fn service_mark(id: &str) -> Option<(SharedString, Option<Hsla>)> {
+    crate::assets::connector_named(id).or_else(|| crate::assets::connector(&connector_name(id)))
 }
 
 /// A block of an open row: its title, an optional note, then its body.
 pub(super) fn block(title: &str, note: Option<&str>, body: impl IntoElement, palette: Palette) -> Div {
     v_flex()
-        .gap(px(6.))
-        .child(ui::label(title.to_string(), palette))
+        .gap(px(12.))
+        .child(
+            div()
+                .text_size(px(15.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(palette.strong)
+                .child(title.to_string()),
+        )
         .children(note.map(|text| ui::note(text.to_string(), palette)))
         .child(body)
 }
@@ -598,6 +612,8 @@ pub(super) fn field_box(input: &Entity<InputState>, width: Option<f32>, disabled
         .h(px(ui::CONTROL_HEIGHT))
         .px(px(10.))
         .rounded(px(8.))
+        .border_1()
+        .border_color(palette.control_ring(true))
         .bg(palette.raised)
         .text_size(px(13.))
         .text_color(palette.foreground)
@@ -614,11 +630,27 @@ pub(super) fn field_box(input: &Entity<InputState>, width: Option<f32>, disabled
 }
 
 impl Render for ConnectorsPage {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = palette(cx);
         match self.side {
-            Side::Mine => self.render_mine_page(palette, cx),
-            Side::Org => self.render_org_page(palette, cx),
+            Side::Mine => self
+                .render_mine_page(palette, cx)
+                .children(self.render_drawer(palette, window, cx)),
+            Side::Org => {
+                if let (Some(name), Some(Load::Ready(rules))) = (&self.open, &self.availability)
+                    && let Some(rule) = rules.iter().find(|rule| &rule.name == name)
+                {
+                    self.inputs.entry(format!("{name}|teams")).or_insert_with(|| {
+                        cx.new(|cx| {
+                            InputState::new(window, cx)
+                                .placeholder("Team slugs, separated by commas")
+                                .default_value(rule.teams.join(", "))
+                        })
+                    });
+                }
+                self.render_org_page(palette, cx)
+                    .children(self.render_drawer(palette, window, cx))
+            }
         }
     }
 }

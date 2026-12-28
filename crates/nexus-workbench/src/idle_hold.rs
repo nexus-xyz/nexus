@@ -23,6 +23,8 @@ pub struct Facts {
     pub crew: bool,
     /// A watched terminal command still runs.
     pub watched: bool,
+    /// Its login changed since it started: with nothing to do, it stops now ([`crate::new_login`]).
+    pub new_login: bool,
     /// Nothing was heard from it for this long.
     pub quiet: Duration,
 }
@@ -88,7 +90,7 @@ pub fn hold(facts: Facts, idle_after: Duration) -> Hold {
         }
     } else {
         Hold::Idle {
-            stops_in_ms: left(idle_after),
+            stops_in_ms: if facts.new_login { 0 } else { left(idle_after) },
         }
     }
 }
@@ -118,6 +120,7 @@ impl Workbench {
                 waking: lease.holds(id, |work| work == Work::Wakeup),
                 background: state.background.len(),
                 quiet: state.last_activity.elapsed(),
+                new_login: crate::new_login::keeps_old(&state) && state.owed == 0,
                 ..Facts::default()
             }
         };

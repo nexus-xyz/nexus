@@ -107,7 +107,8 @@ export function SearchPanel({ initialQuery = "", recentSessions, recentTitles, r
     onNavigate({ pathname: "/session/[id]", params: { id: item.result.id } });
   };
 
-  const empty = busy ? null : query.trim() ? `No sessions match “${query.trim()}”.` : "Search your sessions.";
+  const term = query.trim();
+  const empty = !term ? "Search your sessions." : busy || groups === null ? null : `No sessions match “${term}”.`;
   return (
     <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : "height"} style={[styles.screen, { paddingTop: insets.top + 8 }]}>
       <View style={styles.head}>

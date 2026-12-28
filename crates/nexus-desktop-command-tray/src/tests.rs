@@ -15,15 +15,24 @@ fn the_dock_scrolls_only_a_composer_taller_than_its_limit() {
     pane.set(700.);
     let layout = Layout::default();
     assert!(
-        !layout.primary_scrolls(&pane, 0),
+        !layout.scrolls_over(layout.primary_limit(&pane, 0)),
         "an unmeasured composer does not scroll"
     );
     layout.set_composer(130.);
-    assert!(!layout.primary_scrolls(&pane, 0), "a resting composer fits");
+    assert!(
+        !layout.scrolls_over(layout.primary_limit(&pane, 0)),
+        "a resting composer fits"
+    );
     layout.set_composer(350.);
-    assert!(!layout.primary_scrolls(&pane, 0), "a composer at its limit fits");
+    assert!(
+        !layout.scrolls_over(layout.primary_limit(&pane, 0)),
+        "a composer at its limit fits"
+    );
     layout.set_composer(351.);
-    assert!(layout.primary_scrolls(&pane, 0), "a taller composer scrolls");
+    assert!(
+        layout.scrolls_over(layout.primary_limit(&pane, 0)),
+        "a taller composer scrolls"
+    );
 }
 struct Tray {
     limit: f32,

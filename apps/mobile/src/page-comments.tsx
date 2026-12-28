@@ -1,5 +1,5 @@
-import type { MemberSummary, PageComment, PagePin } from "@nexus/kit";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import type { MemberSummary, PageComment, PageComments, PagePin } from "@nexus/kit";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Keyboard, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import { ago, spokenAgo } from "@/ago";
 import { useArtifacts, useCore } from "@/auth";
@@ -17,30 +17,58 @@ import { hiddenAuthors, useHiddenAuthors } from "@/use-hidden-authors";
 import { font, text, useTheme, type Theme } from "@/theme";
 import { ACCESSIBILITY_FONT_SCALE, CHROME_FONT_SCALE, isAccessibilitySize } from "@/text-size";
 
+type ReadStatus = "loading" | "ready" | { error: string; retry: () => Promise<void> };
+
+type CommentsState = {
+  pageId: string;
+  client: ReturnType<typeof useArtifacts>;
+  data?: PageComments;
+  status: ReadStatus;
+  reload: () => Promise<void>;
+};
+
 /** A page's comments, read when the page opens and again after a change: the bar counts the open threads. */
 export function usePageComments(pageId: string | undefined) {
   const artifacts = useArtifacts();
-  const [comments, setComments] = useState<PageComment[]>([]);
-  const [owner, setOwner] = useState(false);
-  const [loadedPageId, setLoadedPageId] = useState<string>();
-  const reload = useCallback(() => {
-    if (!pageId) return Promise.resolve();
-    return artifacts.pageComments(pageId).then(
-      (r) => {
-        setComments(r.comments);
-        setOwner(r.owner);
-        setLoadedPageId(pageId);
-      },
-      () => undefined,
-    );
-  }, [artifacts, pageId]);
+  const [state, setState] = useState<CommentsState>();
   useEffect(() => {
-    void reload();
-  }, [reload]);
+    if (!pageId) {
+      setState(undefined);
+      return;
+    }
+    let live = true;
+    let latest = 0;
+    let data: PageComments | undefined;
+    // A write can finish while an earlier read is pending. Only the newest read can update this page.
+    const read = async (afterWrite: boolean) => {
+      if (!live) return;
+      const request = ++latest;
+      const update = (status: ReadStatus) => setState({ pageId, client: artifacts, data, status, reload: () => read(true) });
+      update("loading");
+      try {
+        const result = await artifacts.pageComments(pageId);
+        if (!live || request !== latest) return;
+        data = result;
+        update("ready");
+      } catch {
+        // A failed refresh must not turn a successful write into a send error.
+        if (!live || request !== latest) return;
+        const error = afterWrite ? "Couldn’t refresh comments." : "Couldn’t load comments.";
+        update({ error, retry: () => read(afterWrite) });
+      }
+    };
+    void read(false);
+    return () => { live = false; };
+  }, [artifacts, pageId]);
   // Comments from people the reader hid go at once, everywhere the page shows them (`hidden-authors.ts`).
   const { hidden } = useHiddenAuthors();
-  const shown = useMemo(() => visibleComments(comments, hidden), [comments, hidden]);
-  return { comments: shown, owner, available: Boolean(pageId && loadedPageId === pageId), open: openThreads(shown), reload };
+  const current = state && state.pageId === pageId && state.client === artifacts ? state : undefined;
+  const data = current?.data;
+  const shown = useMemo(() => visibleComments(data?.comments ?? [], hidden), [data, hidden]);
+  return {
+    comments: shown, owner: data?.owner ?? false, available: !!data, open: openThreads(shown),
+    status: current?.status ?? "loading", reload: current?.reload ?? (async () => undefined),
+  };
 }
 
 /** The keyboard's height while it is up, else 0. */
@@ -78,6 +106,7 @@ export function PageCommentsSheet({
   comments,
   owner,
   writable = true,
+  readStatus = "ready",
   onChanged,
   onClose,
 }: {
@@ -93,6 +122,7 @@ export function PageCommentsSheet({
   comments: PageComment[];
   owner: boolean;
   writable?: boolean;
+  readStatus?: ReadStatus;
   onChanged: () => Promise<void>;
   onClose: () => void;
 }) {
@@ -159,16 +189,45 @@ export function PageCommentsSheet({
     if (quote) onLocate?.({ quote, prefix, suffix });
   };
 
-  /** One change, then the comments again; what went wrong stays in the sheet. */
-  const run = (work: () => Promise<unknown>) => {
-    if (busy) return;
+  // A write on a previous page must not clear this page's draft or show its error here.
+  const write = useRef<{ clearOnSave: boolean } | null>(null);
+  useEffect(() => () => { write.current = null; }, []);
+  const clearDraft = () => {
+    setDraft("");
+    setReplyTo(null);
+  };
+  useEffect(() => {
+    // Do not offer a submitted draft for sending on another page.
+    if (write.current?.clearOnSave) clearDraft();
+    write.current = null;
+    setBusy(false);
+    setProblem(null);
+  }, [artifacts, pageId]);
+  const run = async (work: () => Promise<unknown>, clearOnSave = false) => {
+    if (write.current) return;
+    const request = { clearOnSave };
+    write.current = request;
     setBusy(true);
     setProblem(null);
-    work()
-      .then(onChanged)
-      .then(() => haptic("success"))
-      .catch((e: Error) => { haptic("error"); setProblem(e.message); })
-      .finally(() => setBusy(false));
+    try {
+      await work();
+      if (request !== write.current) return;
+      if (request.clearOnSave) {
+        request.clearOnSave = false;
+        clearDraft();
+      }
+      haptic("success");
+      await onChanged();
+    } catch (error) {
+      if (request !== write.current) return;
+      haptic("error");
+      setProblem(error instanceof Error ? error.message : "Couldn’t save the change.");
+    } finally {
+      if (request === write.current) {
+        write.current = null;
+        setBusy(false);
+      }
+    }
   };
   const canReply = !replyTo || (replyTo.root.pageId === pageId && threads.some(({ root }) =>
     root.pageId === pageId && root.id === replyTo.root.id && !root.resolvedAt));
@@ -181,11 +240,8 @@ export function PageCommentsSheet({
   const send = () => {
     if (!canSend) return;
     haptic("tap");
-    run(async () => {
-      await artifacts.createPageComment(pageId, { body, ...(replyTo ? { threadId: replyTo.root.id } : { version, ...anchor, pin: pinnedPoint }) });
-      setDraft("");
-      setReplyTo(null);
-    });
+    const target = replyTo ? { threadId: replyTo.root.id } : { version, ...anchor, pin: pinnedPoint };
+    void run(() => artifacts.createPageComment(pageId, { body, ...target }), true);
   };
   const resolve = (thread: Thread, resolved: boolean) => run(() => artifacts.resolvePageComment(pageId, thread.root.id, resolved));
 
@@ -256,7 +312,7 @@ export function PageCommentsSheet({
         </Pressable>
       </View>}
       <ScrollView style={{ maxHeight: threadsHeight }} contentContainerStyle={styles.threads} keyboardShouldPersistTaps="handled">
-        {!shown.length && <Text style={[styles.note, { color: theme.muted }]}>No comments in this view.</Text>}
+        {readStatus === "ready" && !shown.length && <Text style={[styles.note, { color: theme.muted }]}>No comments in this view.</Text>}
         {(position < 0 ? shown : [shown[position]!]).map((thread) => (
           <ThreadView
             key={thread.root.id}
@@ -276,13 +332,26 @@ export function PageCommentsSheet({
       </ScrollView>
       {pinnedPoint && !replyTo && <Text style={[styles.note, { color: theme.muted }]}>Pin on v{version}</Text>}
       {anchor && !replyTo && <Text style={[styles.quote, { color: theme.muted, borderLeftColor: theme.mark }]} numberOfLines={2}>{anchor.quote}</Text>}
+      {typeof readStatus === "object" && (
+        <View style={styles.readError}>
+          <Text accessibilityLiveRegion="polite" style={[styles.action, styles.grow, { color: theme.danger }]}>
+            {readStatus.error}
+          </Text>
+          <Pressable accessibilityRole="button" onPress={readStatus.retry} style={styles.threadAction}>
+            <Text style={[styles.action, { color: theme.primary }]}>Try again</Text>
+          </Pressable>
+        </View>
+      )}
       {problem ? <Text style={[styles.note, { color: theme.danger }]}>{problem}</Text> : null}
       {writable && (
         <View style={[styles.field, { backgroundColor: theme.fill }]}>
           <TextInput
             style={[styles.input, { color: theme.foreground }]}
             value={draft}
-            onChangeText={setDraft}
+            onChangeText={(value) => {
+              if (write.current) write.current.clearOnSave = false;
+              setDraft(value);
+            }}
             placeholder={replyTo ? `Reply to ${replyTo.root.author ?? "the thread"}` : "Add a comment"}
             placeholderTextColor={theme.muted}
             multiline
@@ -414,6 +483,7 @@ const styles = StyleSheet.create({
   quote: { ...text.secondary, fontFamily: font.regular, lineHeight: 22, paddingLeft: 12, borderLeftWidth: 2 },
   comment: { gap: 6 },
   commentRow: { flexDirection: "row", alignItems: "flex-start" },
+  readError: { flexDirection: "row", alignItems: "center", paddingHorizontal: 20 },
   grow: { flex: 1 },
   more: { width: 44, height: 44, marginTop: -11, marginRight: -12, alignItems: "center", justifyContent: "center" },
   acting: { marginHorizontal: 20, marginBottom: 8 },

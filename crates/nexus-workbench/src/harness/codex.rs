@@ -9,8 +9,9 @@ use serde_json::{Value, json};
 use super::{
     AccountFolders, AppTools, EVERY_MODE, Harness, Instructions, LEGACY_COMPACTION_INSTRUCTIONS_REFUSAL, LinkedPolicy,
     McpDelivery, McpStatus, ModeSettings, PlanDepth, PlanFuture, PlanProbe, PlanSeen, RevertCursor, RunFacts,
-    SessionFeatures, TaskControlHints, effort_under,
+    SessionFeatures, effort_under,
 };
+use crate::agent_login::{Mode, Way};
 use crate::driver::{Protocol, Start, semver};
 use crate::event::{AgentCapabilities, Effort, PermissionMode, Via};
 use crate::mcp_servers::{self, McpServer, Values};
@@ -105,13 +106,6 @@ impl Harness for Codex {
             local_only: false,
             deny_reason_as_message: false,
             steers_mid_turn: true,
-        }
-    }
-
-    fn task_control_hints(&self) -> TaskControlHints {
-        TaskControlHints {
-            update_to_stop: "Update Codex to 0.164.0 or later to stop one sub-agent.",
-            cannot_background: "Codex sub-agents always run beside the session.",
         }
     }
 
@@ -351,6 +345,18 @@ impl Harness for Codex {
             own_login: "Codex's own login",
             auto_rotate_by_default: false,
             moves_running_session: false,
+            sign_in: Way {
+                args: |_, mode| match mode {
+                    Mode::Browser => vec!["login".into()],
+                    Mode::DeviceCode => vec!["login".into(), "--device-auth".into()],
+                },
+                sign_out: &["logout"],
+                device_code: true,
+                pastes_code: false,
+                // Codex reads a ChatGPT login with no plan tier as signed in.
+                needs_tier: true,
+                banks_resets: true,
+            },
         })
     }
 

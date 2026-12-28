@@ -32,35 +32,44 @@ def signature(file: str, version: str = VERSION) -> str:
     return base64.b64encode(text.encode()).decode()
 
 
-def release(folder: Path) -> None:
-    files = [feed.package_file(VERSION, suffix) for _, _, suffix in feed.PACKAGES]
-    files += [feed.host_file(VERSION, arch) for arch in feed.HOST_ARCHES]
+CEF = "156.0.15+" + "ab" * 32
+
+
+def release(folder: Path, ids: Path, version: str = VERSION) -> None:
+    """A release's files in `folder`, and its thin packages' CEF ids in `ids`."""
+    files = [feed.package_file(version, suffix) for _, _, suffix in feed.PACKAGES]
+    thin = [feed.package_file(version, feed.thin_suffix(suffix)) for _, _, suffix in feed.PACKAGES]
+    files += thin + [feed.host_file(version, arch) for arch in feed.HOST_ARCHES]
     for file in files:
         (folder / file).write_text(f"stand-in for {file}\n")
-        (folder / f"{file}.sig").write_text(signature(file) + "\n")
-
-
-def build(folder: Path):
-    return feed.build(folder, VERSION, "beta", BASE + "/", "0123abc", "2026-01-02T03:04:05Z")
+        (folder / f"{file}.sig").write_text(signature(file, version) + "\n")
+    for file in thin:
+        (ids / f"{file}.cef").write_text(CEF + "\n")
 
 
 class FeedTest(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
-        self.folder = Path(self.temp.name)
-        release(self.folder)
+        self.folder = Path(self.temp.name) / "out"
+        self.ids = Path(self.temp.name) / "cef"
+        self.folder.mkdir()
+        self.ids.mkdir()
+        release(self.folder, self.ids)
 
     def tearDown(self):
         self.temp.cleanup()
 
+    def build(self, version=VERSION, channel="beta", base=BASE + "/"):
+        return feed.build(self.folder, self.ids, version, channel, base, "0123abc", "2026-01-02T03:04:05Z")
+
     def test_the_manifest_is_the_golden_file(self):
-        manifest, sums = build(self.folder)
+        manifest, sums = self.build()
         self.assertEqual(manifest, json.loads(GOLDEN.read_text()))
-        self.assertEqual(len(sums.splitlines()), 6)
+        self.assertEqual(len(sums.splitlines()), 10)
         self.assertTrue(all(line.split("  ")[1] in {f.name for f in self.folder.iterdir()} for line in sums.splitlines()))
 
     def test_the_app_keys_and_the_host_entries(self):
-        manifest, _ = build(self.folder)
+        manifest, _ = self.build()
         self.assertEqual(
             sorted(manifest["platforms"]),
             ["darwin-aarch64-dmg", "darwin-x86_64-dmg", "linux-x86_64-tarball", "windows-x86_64-exe"],
@@ -73,7 +82,7 @@ class FeedTest(unittest.TestCase):
 
     def test_each_mac_arch_has_its_own_dmg(self):
         # An Intel Mac asks for darwin-x86_64-dmg, an Apple silicon Mac for darwin-aarch64-dmg. The arm64 names stay.
-        manifest, _ = build(self.folder)
+        manifest, _ = self.build()
         for key, kind, suffix in (
             ("darwin-aarch64-dmg", "macos-arm64-dmg", "macos-arm64.dmg"),
             ("darwin-x86_64-dmg", "macos-x86_64-dmg", "macos-x86_64.dmg"),
@@ -85,57 +94,57 @@ class FeedTest(unittest.TestCase):
     def test_a_release_without_the_intel_dmg_stops_the_feed(self):
         (self.folder / feed.package_file(VERSION, "macos-x86_64.dmg")).unlink()
         with self.assertRaisesRegex(feed.FeedError, "macos-x86_64.dmg is missing"):
-            build(self.folder)
+            self.build()
 
     def test_a_missing_package_or_signature_stops_the_feed(self):
         dmg = feed.package_file(VERSION, "macos-arm64.dmg")
         (self.folder / f"{dmg}.sig").unlink()
         with self.assertRaisesRegex(feed.FeedError, "has no signature"):
-            build(self.folder)
+            self.build()
         (self.folder / dmg).unlink()
         with self.assertRaisesRegex(feed.FeedError, "is missing"):
-            build(self.folder)
+            self.build()
 
     def test_a_signature_for_another_file_or_version_stops_the_feed(self):
         dmg = feed.package_file(VERSION, "macos-arm64.dmg")
         (self.folder / f"{dmg}.sig").write_text(signature("another.dmg"))
         with self.assertRaisesRegex(feed.FeedError, "signed for the file"):
-            build(self.folder)
+            self.build()
         (self.folder / f"{dmg}.sig").write_text(signature(dmg, "1.2.3-beta.3"))
         with self.assertRaisesRegex(feed.FeedError, "signed for version"):
-            build(self.folder)
+            self.build()
         (self.folder / f"{dmg}.sig").write_text("not base64")
         with self.assertRaisesRegex(feed.FeedError, "not the base64"):
-            build(self.folder)
+            self.build()
 
     def test_a_file_that_is_not_part_of_the_release_stops_the_feed(self):
         (self.folder / "notes.txt").write_text("x")
         with self.assertRaisesRegex(feed.FeedError, "not part of the release: notes.txt"):
-            build(self.folder)
+            self.build()
 
     def test_debug_symbols_are_summed_and_stay_out_of_the_feed(self):
-        bare, _ = build(self.folder)
+        bare, _ = self.build()
         for suffix in feed.DEBUG_FILES:
             file = feed.package_file(VERSION, suffix)
             (self.folder / file).write_text(f"stand-in for {file}\n")
             (self.folder / f"{file}.sig").write_text(signature(file) + "\n")
-        manifest, sums = build(self.folder)
+        manifest, sums = self.build()
         self.assertEqual(manifest, bare)
-        self.assertEqual(len(sums.splitlines()), 6 + len(feed.DEBUG_FILES))
+        self.assertEqual(len(sums.splitlines()), 10 + len(feed.DEBUG_FILES))
         self.assertIn(f"  nexus-desktop-{VERSION}-linux-x86_64.debug.tar.xz\n", sums)
         self.assertNotIn(".debug", json.dumps(manifest))
 
     def test_a_debug_file_without_its_signature_stops_the_feed(self):
         (self.folder / feed.package_file(VERSION, "windows-x86_64.pdb.zip")).write_text("x")
         with self.assertRaisesRegex(feed.FeedError, "pdb.zip has no signature"):
-            build(self.folder)
+            self.build()
 
     def test_a_bad_version_stops_the_feed(self):
         with self.assertRaisesRegex(feed.FeedError, "is not a version"):
-            feed.build(self.folder, "v1.2", "beta", BASE, "0123abc", "2026-01-02T03:04:05Z")
+            self.build("v1.2", base=BASE)
 
     def test_the_text_keeps_each_download_on_one_line(self):
-        manifest, _ = build(self.folder)
+        manifest, _ = self.build()
         text = feed.render(manifest)
         self.assertEqual(text, GOLDEN.read_text())
         self.assertEqual(json.loads(text), manifest)
@@ -144,16 +153,45 @@ class FeedTest(unittest.TestCase):
             self.assertIn(f'    "{kind}": {json.dumps(entry, separators=(",", ":"))}', downloads)
 
     def test_a_version_or_folder_of_another_channel_stops_the_feed(self):
-        date = "2026-01-02T03:04:05Z"
         with self.assertRaisesRegex(feed.FeedError, "is not a stable version"):
-            feed.build(self.folder, VERSION, "stable", BASE, "0123abc", date)
+            self.build(channel="stable", base=BASE)
         with self.assertRaisesRegex(feed.FeedError, "is not a channel"):
-            feed.build(self.folder, VERSION, "nightly", BASE, "0123abc", date)
+            self.build(channel="nightly", base=BASE)
         with self.assertRaisesRegex(feed.FeedError, "is not a channel"):
-            feed.build(self.folder, VERSION, "internal", BASE, "0123abc", date)
+            self.build(channel="internal", base=BASE)
         stable_base = f"https://downloads.example/desktop/stable/{VERSION}"
         with self.assertRaisesRegex(feed.FeedError, "is not the beta folder"):
-            feed.build(self.folder, VERSION, "beta", stable_base, "0123abc", date)
+            self.build(base=stable_base)
+
+    def test_each_platform_has_its_thin_package_beside_the_full_one(self):
+        # `platforms` stays the full package, which builds before thin updates read. `thin` has the same keys.
+        manifest, _ = self.build()
+        self.assertEqual(manifest["thin"].keys(), manifest["platforms"].keys())
+        for kind, key, suffix in feed.PACKAGES:
+            thin = manifest["thin"][key]
+            file = f"nexus-desktop-{VERSION}-{feed.thin_suffix(suffix)}"
+            self.assertEqual(thin["url"], f"{BASE}/{file}")
+            self.assertEqual(thin["cef"], CEF)
+            self.assertEqual(thin["size"], (self.folder / file).stat().st_size)
+            self.assertEqual(feed.trusted_fields(thin["signature"], file)["file"], file)
+            self.assertEqual(manifest["platforms"][key]["url"], manifest["downloads"][kind]["url"])
+        self.assertNotIn("-thin.", json.dumps(manifest["downloads"]))
+        self.assertEqual(feed.thin_suffix("linux-x86_64.tar.xz"), "linux-x86_64-thin.tar.xz")
+
+    def test_a_thin_package_without_its_file_signature_or_cef_id_stops_the_feed(self):
+        exe = feed.package_file(VERSION, "windows-x86_64-thin.exe")
+        (self.ids / f"{exe}.cef").write_text("156.0.15\n")
+        with self.assertRaisesRegex(feed.FeedError, "is not a CEF id"):
+            self.build()
+        (self.ids / f"{exe}.cef").unlink()
+        with self.assertRaisesRegex(feed.FeedError, "has no CEF id"):
+            self.build()
+        (self.folder / f"{exe}.sig").unlink()
+        with self.assertRaisesRegex(feed.FeedError, "-thin.exe has no signature"):
+            self.build()
+        (self.folder / exe).unlink()
+        with self.assertRaisesRegex(feed.FeedError, "-thin.exe is missing"):
+            self.build()
 
 
 class StableFeedTest(unittest.TestCase):
@@ -169,15 +207,13 @@ class StableFeedTest(unittest.TestCase):
         base = f"https://downloads.nexus.inc/desktop/stable/{version}"
         date = "2026-01-02T03:04:05Z"
         with tempfile.TemporaryDirectory() as temp:
-            folder = Path(temp)
-            files = [feed.package_file(version, suffix) for _, _, suffix in feed.PACKAGES]
-            files += [feed.host_file(version, arch) for arch in feed.HOST_ARCHES]
-            for file in files:
-                (folder / file).write_text(f"stand-in for {file}\n")
-                (folder / f"{file}.sig").write_text(signature(file, version) + "\n")
-            manifest, _ = feed.build(folder, version, "stable", base, "0123abc", date)
+            folder, ids = Path(temp) / "out", Path(temp) / "cef"
+            folder.mkdir()
+            ids.mkdir()
+            release(folder, ids, version)
+            manifest, _ = feed.build(folder, ids, version, "stable", base, "0123abc", date)
             with self.assertRaisesRegex(feed.FeedError, "is not a beta version"):
-                feed.build(folder, version, "beta", base, "0123abc", date)
+                feed.build(folder, ids, version, "beta", base, "0123abc", date)
         self.assertEqual(manifest["channel"], "stable")
         self.assertEqual(manifest["notes"], f"Nexus {version} (stable)")
         self.assertEqual(

@@ -117,6 +117,26 @@ it.each([["android", "36"], ["ios", "17.3.1"]])("keeps the app-scheme return on 
   );
 });
 
+// A phone with no browser to show the sheet in (an Android with Chrome off): the sheet never opens.
+it.each([["android", "36"], ["ios", "27.0"]])("says it couldn't open sign-in when %s %s has no browser for the sheet", async (os, version) => {
+  Object.assign(native.platform, { OS: os, Version: version });
+  native.open.mockRejectedValue(new Error("No matching browser activity found"));
+  await expect(auth.signIn("google")).rejects.toThrow("Couldn't open sign-in. Try again.");
+  expect(wire).not.toHaveBeenCalled();
+  expect(native.save).not.toHaveBeenCalled();
+});
+
+it("says Nexus didn't answer, and saves nothing, when Gateway never answers the code exchange", async () => {
+  vi.useFakeTimers();
+  native.open.mockImplementation(async (url: string, redirect: string) =>
+    ({ type: "success", url: `${redirect}?code=nxa_returned&state=${new URL(url).searchParams.get("state")}` }));
+  wire.mockImplementation(() => new Promise<Response>(() => {}));
+  const said = auth.signIn("google").then(() => "", (error: Error) => error.message);
+  await vi.advanceTimersByTimeAsync(15_000);
+  expect(await said).toBe("Nexus didn't answer. Check your connection and sign in again.");
+  expect(native.save).not.toHaveBeenCalled();
+});
+
 it("opens one sheet when the person taps two methods before the first sheet opens", async () => {
   native.open.mockResolvedValue({ type: "cancel" });
   await Promise.all([auth.signIn("google"), auth.signIn("email")]);
