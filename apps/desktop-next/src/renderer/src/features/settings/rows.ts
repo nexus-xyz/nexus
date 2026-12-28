@@ -59,7 +59,7 @@ export const ROWS: readonly NavRow[] = [
   { id: 'cloud', label: 'Cloud machines', icon: Cloud, scope: 'you', group: WORK },
 
   { id: 'privacy', label: 'Privacy', icon: Lock, scope: 'you', group: '', web: [{ id: 'devices', label: 'Trusted devices', path: '/settings/devices', words: 'devices computers phones sync approve reset', listed: false }] },
-  { id: 'advanced', label: 'Advanced', icon: Wrench, scope: 'you', group: '', web: [{ id: 'developer', label: 'Developer apps', path: '/settings/developer', words: 'developer client id fork oauth', listed: false }] },
+  { id: 'advanced', label: 'Advanced', icon: Wrench, scope: 'you', group: '' },
 
   { id: 'overview', label: 'Overview', icon: LayoutDashboard, scope: 'org' },
   { id: 'general', label: 'General', icon: Building2, scope: 'org' },

@@ -97,7 +97,7 @@ describe("the settings' list", () => {
       ['Environments: This computer'],
       ['Environments: Cloud machines', '> Sleep'],
       ['Privacy'],
-      ['Advanced', '> Hooks', '> Nexus server', '> Servers', '> History', '> API keys'],
+      ['Advanced', '> Hooks', '> Nexus server', '> Servers', '> History', '> API keys', '> Developer apps'],
     ])
     expect(list(access(), 'org')).toEqual([
       ['Overview'],
@@ -152,7 +152,7 @@ describe("the settings' list", () => {
       App: 'This computer',
       'Keep awake': 'Keep this computer awake',
       Integrations: 'Connectors',
-      Developer: 'API keys',
+      Developer: 'Developer apps',
       'Model access': 'Models',
       Policy: 'Models',
       'Cloud policy': 'Cloud machines',

@@ -24,7 +24,6 @@ export const ALSO: Record<string, string> = {
   integrations: 'connections',
   nexus: 'assistant',
   approvals: 'assistant',
-  developer: 'api-keys',
   people: 'members',
   design: 'design-systems',
   slack: 'connector-rules',
