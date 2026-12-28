@@ -1,3 +1,4 @@
+import type { Blocks } from './blocks'
 import type { Box, Glyph } from './glyphs'
 
 // What a selection covers and how it reads: on a page and across pages, without the running headers and footers in
@@ -12,6 +13,9 @@ export type Span = readonly [first: number, last: number]
 export interface Page {
   glyphs: readonly Glyph[]
   height: number
+  /** Its blocks in reading order, when they are known: a selection then reads them in that order and leaves out the
+   * notes and captions that hold neither of its ends. */
+  blocks?: Blocks
 }
 export const NO_PAGE: Page = { glyphs: [], height: 0 }
 
@@ -100,27 +104,97 @@ const BAND = 0.15
 /** A book's left and right pages carry different ones, so two pages either side are looked at. */
 export const AROUND = 2
 
-function banded(page: Page) {
+/** A gap wider than this many ems parts two pieces of one line (a word space is a third of one). */
+const PIECE_GAP_EM = 1.5
+/** A glyph this many ems left of the one before starts a piece of its own (drawn out of order). */
+const BACK_EM = 0.5
+/** A line with this many letters is distinctive enough to match a twin anywhere along the same edge. */
+const LONG_LETTERS = 12
+
+interface Piece {
+  span: Span
+  text: string
+  middle: number
+  tall: number
+  left: number
+  right: number
+  bottom: boolean
+}
+
+function piece(glyphs: readonly Glyph[], span: Span, bottom: boolean): Piece | undefined {
+  const boxes = lineBoxes(glyphs, ...span)
+  if (!boxes.length) return
+  const left = Math.min(...boxes.map((box) => box[0]))
+  const top = Math.min(...boxes.map((box) => box[1]))
+  const right = Math.max(...boxes.map((box) => box[2]))
+  const base = Math.max(...boxes.map((box) => box[3]))
+  // Heads that differ only in their numbers read the same.
+  const text = textBetween(glyphs, ...span).replace(/\d+/g, '#')
+  return text ? { span, text, middle: (top + base) / 2, tall: Math.max(base - top, 1), left, right, bottom } : undefined
+}
+
+const parts = (glyph: Glyph, next: Glyph) => {
+  const em = Math.max(glyph.em, 1)
+  return next.box[0] - glyph.box[2] > PIECE_GAP_EM * em || next.box[0] < glyph.box[0] - BACK_EM * em
+}
+
+function pieces(glyphs: readonly Glyph[], [first, last]: Span, bottom: boolean): Piece[] {
+  const out: Piece[] = []
+  let start = first
+  for (let n = first + 1; n <= last + 1; n++)
+    if (n > last || parts(glyphs[n - 1]!, glyphs[n]!)) {
+      const one = piece(glyphs, [start, n - 1], bottom)
+      if (one) out.push(one)
+      start = n
+    }
+  return out
+}
+
+function banded(page: Page): { whole: Piece; pieces: Piece[] }[] {
   if (page.height <= 0) return []
   return lines(page.glyphs).flatMap((span) => {
-    const boxes = lineBoxes(page.glyphs, ...span)
-    if (!boxes.length) return []
-    const top = Math.min(...boxes.map((box) => box[1]))
-    const bottom = Math.max(...boxes.map((box) => box[3]))
-    const middle = (top + bottom) / 2
-    if (middle > page.height * BAND && middle < page.height * (1 - BAND)) return []
-    // Heads that differ only in their numbers read the same.
-    const text = textBetween(page.glyphs, ...span).replace(/\d+/g, '#')
-    return text ? [{ span, text, middle, tall: Math.max(bottom - top, 1) }] : []
+    const whole = piece(page.glyphs, span, false)
+    if (!whole || (whole.middle > page.height * BAND && whole.middle < page.height * (1 - BAND))) return []
+    const bottom = whole.middle > page.height / 2
+    return [{ whole: { ...whole, bottom }, pieces: pieces(page.glyphs, span, bottom) }]
   })
 }
 
-/** The running headers and footers of page `at`: a line near its edge that a page around has too, numbers aside. */
+const sameLine = (a: Piece, b: Piece) => a.text === b.text && Math.abs(a.middle - b.middle) <= Math.max(a.tall, b.tall)
+/** A trailing id such as a table's `.t#` or a figure's `.g#` reads the same. */
+const stem = (text: string) => text.replace(/([./_-])[A-Za-z]{1,3}#$/, '$1*#')
+const long = ({ text }: Piece) => (text.match(/\p{L}/gu) ?? []).length >= LONG_LETTERS
+/** A float's stamp follows its figure or table, so its height changes from page to page. */
+const alike = (a: Piece, b: Piece) => sameLine(a, b) || (a.bottom === b.bottom && long(a) && long(b) && stem(a.text) === stem(b.text))
+const samePiece = (a: Piece, b: Piece) => alike(a, b) && a.left < b.right && b.left < a.right
+
+/** Merge adjacent matches so `resumes` can skip a whole header. */
+function coalesced(spans: readonly Span[]): Span[] {
+  const out: [number, number][] = []
+  for (const [first, last] of [...spans].sort((a, b) => a[0] - b[0])) {
+    const end = out.at(-1)
+    if (end && first <= end[1] + 1) end[1] = Math.max(end[1], last)
+    else out.push([first, last])
+  }
+  return out
+}
+
+/** Match whole lines near a page edge first. Individual pieces must also overlap horizontally. */
 export function runningLines(at: number, page: (page: number) => Page): Span[] {
   const own = banded(page(at))
   if (!own.length) return []
   const around = [-2, -1, 1, 2].flatMap((by) => (at + by < 0 ? [] : banded(page(at + by))))
-  return own.filter((line) => around.some((other) => other.text === line.text && Math.abs(other.middle - line.middle) <= Math.max(line.tall, other.tall))).map((line) => line.span)
+  const spans: Span[] = []
+  for (const line of own) {
+    if (around.some((other) => alike(line.whole, other.whole))) {
+      spans.push(line.whole.span)
+      continue
+    }
+    for (const part of line.pieces) {
+      if (around.some((other) => other.pieces.some((theirs) => samePiece(part, theirs)))) spans.push(part.span)
+    }
+  }
+  return coalesced(spans)
 }
 
 /** What a page says of a word that the page before broke with a hyphen. */
@@ -162,38 +236,64 @@ export function resumes(glyphs: readonly Glyph[], running: readonly Span[] = [])
 /** The text ends on a word that a hyphen broke. */
 export const broken = (text: string) => HYPHEN.test(text) && isLetter([...text.slice(-3)].at(-2))
 
-function textWithout(glyphs: readonly Glyph[], [first, last]: Span, dropped: readonly Span[]): string {
-  const parts: string[] = []
+function without([first, last]: Span, dropped: readonly Span[]): Span[] {
+  const parts: Span[] = []
   let start = first
   for (const [from, to] of dropped) {
     if (to < start || from > last) continue
-    if (from > start) parts.push(textBetween(glyphs, start, from - 1))
+    if (from > start) parts.push([start, from - 1])
     start = to + 1
   }
-  if (start <= last) parts.push(textBetween(glyphs, start, last))
-  return parts.filter(Boolean).join(' ')
+  if (start <= last) parts.push([start, last])
+  return parts
+}
+
+/** The ends of a selection in reading order: by page, and on one page by its blocks' order when it has blocks. */
+export function ordered(a: Mark, b: Mark, page: (page: number) => Page): [Mark, Mark] {
+  const blocks = a.page === b.page ? page(a.page).blocks : undefined
+  const [x, y] = [blocks?.rank(a.glyph), blocks?.rank(b.glyph)]
+  if (x !== undefined && y !== undefined) return x <= y ? [a, b] : [b, a]
+  return inOrder(a, b)
+}
+
+/** What a selection from `from` to `to` (in order) covers on page `at`: its glyphs' spans in reading order. Through the
+ * blocks when the page has them (notes and captions that hold neither end left out), else all between the two ends. */
+export function runsOn(from: Mark, to: Mark, at: number, { glyphs, blocks }: Page, running: readonly Span[] = []): Span[] {
+  if (at < from.page || at > to.page) return []
+  if (blocks && !blocks.empty) return blocks.runs(at === from.page ? from.glyph : undefined, at === to.page ? to.glyph : undefined, glyphs.length, running)
+  const span = spanOn(from, to, at, glyphs.length)
+  if (!span) return []
+  const holds = (mark: Mark, [first, last]: Span) => from.page === to.page && mark.glyph >= first && mark.glyph <= last
+  return without(span, running.filter((line) => !holds(from, line) && !holds(to, line)))
 }
 
 /** The selection's text in reading order. Pages join with a space; a word broken between them joins whole. */
 export function textAcross(a: Mark, b: Mark, page: (page: number) => Page): string {
-  const [from, to] = inOrder(a, b)
+  const [from, to] = ordered(a, b, page)
   let out = ''
   /** Where in `out` a broken word's hyphen is, while the pages after it have nothing to go on at. */
   let open: number | undefined
+  const read = (glyphs: readonly Glyph[], runs: readonly Span[], dropped: readonly Span[] = []) =>
+    runs
+      .flatMap((run) => without(run, dropped))
+      .map((run) => textBetween(glyphs, ...run))
+      .filter(Boolean)
+      .join(' ')
   for (let at = from.page; at <= to.page; at++) {
-    const { glyphs } = page(at)
-    const span = spanOn(from, to, at, glyphs.length)
-    if (!span) continue
-    const dropped = from.page === to.page ? [] : runningLines(at, page)
+    const leaf = page(at)
+    const { glyphs } = leaf
+    const running = runningLines(at, page)
+    const runs = runsOn(from, to, at, leaf, running)
+    if (!runs.length) continue
     const hyphen = open ?? (broken(out) ? out.length - 1 : undefined)
     open = undefined
-    const resume = hyphen === undefined ? undefined : resumes(glyphs, dropped)
-    if (hyphen !== undefined && resume?.kind === 'word' && resume.span[0] >= span[0] && resume.span[1] <= span[1]) {
-      const rest = textWithout(glyphs, span, [...dropped, resume.span].sort((x, y) => x[0] - y[0]))
+    const resume = hyphen === undefined ? undefined : resumes(glyphs, running)
+    if (hyphen !== undefined && resume?.kind === 'word' && runs.some(([first, last]) => resume.span[0] >= first && resume.span[1] <= last)) {
+      const rest = read(glyphs, runs, [resume.span])
       out = out.slice(0, hyphen) + textBetween(glyphs, ...resume.span) + out.slice(hyphen + 1) + (rest && ` ${rest}`)
       continue
     }
-    const text = textWithout(glyphs, span, dropped)
+    const text = read(glyphs, runs)
     if (!text) {
       open = hyphen
       continue

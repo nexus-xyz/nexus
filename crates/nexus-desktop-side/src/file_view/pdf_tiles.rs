@@ -9,7 +9,7 @@
 //! never let go for it and those around it the farthest first (`pdf_memory.rs`). Tiles are asked for only while they
 //! fit under the cap with the pages, nearest the view first.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -25,7 +25,7 @@ const ASK: f32 = 400.;
 
 /// How far past the view's edge a drawn tile is kept, in logical pixels: scrolling back and forth over the edge of what
 /// is asked for does not draw the same tiles again.
-const KEEP: f32 = 1200.;
+pub(super) const KEEP: f32 = 1200.;
 
 /// A tile the view may want: its key, bytes once drawn, where it lies in the document (`[left, top, right, bottom]`,
 /// logical pixels) and how far that is from the view (0 when they meet).
@@ -73,6 +73,8 @@ pub(super) struct Tiles {
     wanted: Vec<(TileKey, usize)>,
     /// Whether the render thread was told to want some: it is told again once there are none.
     asking: bool,
+    /// Tiles that came back undrawn though wanted: not asked for again until they leave the plan.
+    failed: HashSet<TileKey>,
     pub shown: Vec<Placed>,
 }
 
@@ -202,11 +204,12 @@ impl Tiles {
             })
             .map(|candidate| (candidate.key, candidate.bytes))
             .collect();
+        self.failed.retain(|key| keep.contains(key));
         let missing: Vec<TileKey> = self
             .wanted
             .iter()
             .map(|(key, _)| *key)
-            .filter(|key| !self.drawn.contains_key(key))
+            .filter(|key| !self.drawn.contains_key(key) && !self.failed.contains(key))
             .collect();
         if !missing.is_empty() || self.asking {
             engine.want_tiles(&missing);
@@ -233,8 +236,16 @@ impl Tiles {
         image: Option<Arc<RenderImage>>,
     ) -> Option<Arc<RenderImage>> {
         engine.settle_tile(key);
-        let image = image?;
-        if !self.wanted.iter().any(|(wanted, _)| *wanted == key) {
+        let wanted = self.wanted.iter().any(|(wanted, _)| *wanted == key);
+        let Some(image) = image else {
+            // Wanted and still not drawn: it failed (the render thread skips only tiles no longer wanted). Not asked
+            // for again while it stays in the plan, or the render thread would draw it again every frame.
+            if wanted {
+                self.failed.insert(key);
+            }
+            return None;
+        };
+        if !wanted {
             return Some(image);
         }
         let distance = 0.;
@@ -256,9 +267,11 @@ impl Tiles {
         self.drawn
             .iter()
             .map(|(key, drawn)| {
+                // In view and still asked for: a tile the room no longer fits may go for the cap like any around it.
+                let wanted = self.wanted.iter().any(|(wanted, _)| wanted == key);
                 let (rank, order) = if off {
                     (Rank::Off, 0)
-                } else if drawn.distance <= 0. {
+                } else if drawn.distance <= 0. && wanted {
                     (Rank::Visible, 0)
                 } else {
                     // The farthest goes first: the lower order.
@@ -286,16 +299,24 @@ impl Tiles {
     /// Let go of every tile not drawn in `theme`: the page theme changed.
     pub(super) fn retheme(&mut self, theme: Theme) -> Vec<Arc<RenderImage>> {
         self.shown.clear();
+        // Tiles of the other theme still on the render thread are not kept when they come back.
+        self.wanted.retain(|(key, _)| key.theme == theme);
+        self.failed.clear();
         let old: Vec<TileKey> = self.drawn.keys().filter(|key| key.theme != theme).copied().collect();
         old.into_iter()
             .filter_map(|key| self.drawn.remove(&key).map(|drawn| drawn.image))
             .collect()
     }
 
-    /// Let go of every tile, to be freed.
-    pub(super) fn take_images(&mut self) -> Vec<Arc<RenderImage>> {
+    /// Let go of every tile, to be freed; the render thread stops drawing those asked for.
+    pub(super) fn take_images(&mut self, engine: &mut Engine) -> Vec<Arc<RenderImage>> {
+        if !self.wanted.is_empty() || self.asking {
+            engine.want_tiles(&[]);
+        }
+        self.asking = false;
         self.shown.clear();
         self.wanted.clear();
+        self.failed.clear();
         self.drawn.drain().map(|(_, drawn)| drawn.image).collect()
     }
 

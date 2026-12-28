@@ -26,6 +26,8 @@ const DEVICES_HELD_MS = 5 * 60_000
 const DEVICES_BEHIND_MS = 15_000
 /** After a read that failed, the page's next asks do not go out for this long. */
 const DEVICES_FAILED_MS = 30_000
+/** How often the host reads whether Remote control is on, also with no window open, as the GPUI app does. */
+const ON_READ_MS = 15_000
 
 interface Listed {
   id: string
@@ -73,6 +75,9 @@ export class Remote {
   #settling: Promise<void> = Promise.resolve()
   /** When the devices could last not be read. */
   #devicesFailed = 0
+  /** Remote control is on, as last read, and who hears when that changes. */
+  #on = false
+  #tellOn?: (on: boolean) => void
 
   constructor(
     private readonly auth: Auth,
@@ -185,8 +190,27 @@ export class Remote {
     const blocked = !this.auth.engineSignIn() ? 'signed-out' : this.local.view.state !== 'ready' ? 'engine' : this.#engineOld ? 'update' : undefined
     const control = blocked ? null : await this.local.v1<RemoteControlState>('wb_code_control', {}).catch(() => null)
     const { device, names } = blocked === 'signed-out' ? { device: { state: 'unknown' as const, code: null, trust: 'approvals' as const }, names: {} } : await this.#device(control)
+    this.#noteOn(control)
     const at = this.#signedInAt()
     return { ...(blocked && { blocked }), device, control, freshSignIn: !!at && Date.now() - at < FRESH_SIGN_IN_MS, names }
+  }
+
+  /** `tell` hears whether Remote control is on whenever that changes: while it is on, main may keep the computer awake. */
+  watchOn(tell: (on: boolean) => void) {
+    this.#tellOn = tell
+    const read = async () => {
+      const ready = !!this.auth.engineSignIn() && this.local.view.state === 'ready'
+      this.#noteOn(ready ? await this.local.v1<RemoteControlState>('wb_code_control', {}).catch(() => null) : null)
+    }
+    setInterval(() => void read(), ON_READ_MS).unref()
+    void read()
+  }
+
+  #noteOn(control: RemoteControlState | null) {
+    const on = !!control?.available && !!control.enabled
+    if (on === this.#on) return
+    this.#on = on
+    this.#tellOn?.(on)
   }
 
   /** One call of the engine's, then how things stand. */

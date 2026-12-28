@@ -10,8 +10,9 @@ import type { Box } from './read/glyphs'
 import { idOf, keyOf } from './read/key'
 import { inPageOrder, pointOf } from './read/notesList'
 import { glyphsUnder, type OtherMark, sameNote } from './read/marks'
-import { glyphsIn } from './read/pageIndex'
-import { lineBoxes, type Mark } from './read/text'
+import { foldedRange, foldedStart, glyphsIn } from './read/pageIndex'
+import { spanBoxes } from './read/blocks'
+import type { Mark } from './read/text'
 
 // The notes of an open PDF: highlights, cards on the pages and off them, drawings. A passage is kept by its words, and
 // found again when the file opens; one that is found nowhere keeps its words in the list. The rules are the GPUI app's
@@ -153,7 +154,7 @@ export class Notebook {
   linesOn(id: string, page: number): Box[] {
     const part = this.state.places.get(id)?.find((one) => one.page === page)
     const text = part && this.book.held(page)
-    return text ? lineBoxes(text.glyphs, part.first, part.last) : []
+    return text ? spanBoxes(text.glyphs, this.book.blocksOf(text), part.first, part.last) : []
   }
   /** Where it is now: a passage may have moved since it was marked. */
   placeOf(note: Note): { page: number; x: number; y: number } | undefined {
@@ -283,7 +284,9 @@ export class Notebook {
     for (let page = Math.max(from.page, 1); page <= Math.min(to.page + 2, book.state.pages); page++) if (!book.leaf(page)) await book.text(page)
     const last = await book.text(to.page + 1)
     const [start, end] = [book.index[from.page]!, book.index[to.page]!]
-    let [a, b] = [start.starts[from.glyph] ?? start.folded.length, end.starts[Math.min(to.glyph, last.glyphs.length - 1) + 1] ?? end.folded.length]
+    // In reading order: from where the first letter starts to where the last ends (the two may be drawn the other way round).
+    let [a, b] = from.page === to.page ? foldedRange(start, from.glyph, to.glyph) : [foldedStart(start, from.glyph), foldedRange(end, to.glyph, to.glyph)[1]]
+    if (to.glyph >= last.glyphs.length) b = end.folded.length
     while (start.folded[a] === ' ') a++
     while (b > 0 && end.folded[b - 1] === ' ') b--
     const text = new DocText(Array.from({ length: to.page - from.page + 3 }, (_, n) => book.leaf(from.page + n)), from.page)
@@ -292,7 +295,7 @@ export class Notebook {
     const parts = located && this.parts(text, located)
     const page = parts?.[0] && (await book.text(parts[0].page))
     if (!anchor || !page || !parts?.[0]) return
-    const lines = lineBoxes(page.glyphs, parts[0].first, parts[0].last)
+    const lines = spanBoxes(page.glyphs, book.blocksOf(page), parts[0].first, parts[0].last)
     const first = lines[0]!
     return { anchor, at: { page: parts[0].page, x: first[0], y: first[1] }, text: words, parts }
   }
@@ -485,7 +488,7 @@ export class Notebook {
         if (!found) continue
         const { parts, ...passage } = found
         places.set(mark.id, parts)
-        const lines = lineBoxes(page.glyphs, ...span)
+        const lines = spanBoxes(page.glyphs, this.book.blocksOf(page), ...span)
         made.push({ ...about, kind: { kind: 'passage', ...passage }, card: mark.words ? { ...words, offset: [0, lines.at(-1)![3] - lines[0]![1] + 6] } : null })
       }
     }

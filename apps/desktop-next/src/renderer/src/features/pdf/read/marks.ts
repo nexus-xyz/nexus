@@ -2,6 +2,7 @@ import type { PDFDocumentProxy, PageViewport } from 'pdfjs-dist'
 import { type Hue, type Note, type Pair, PEN_WIDTH, snap } from '@shared/pdfNotes'
 import type { Box, Glyph } from './glyphs'
 import { shortHash } from './key'
+import { parted } from './text'
 
 // Highlights and notes that another app left in the file, to be made notes of this one. The file itself never changes
 // (nexus #2971, pdf_import.rs).
@@ -103,14 +104,28 @@ export async function marksIn(pdf: PDFDocumentProxy, stop = () => false): Promis
   return [...found.values()]
 }
 
-/** The letters whose middle a highlight covers. */
-export function glyphsUnder(glyphs: readonly Glyph[], boxes: readonly Box[]): [first: number, last: number] | undefined {
-  const under = ({ text, box: [l, t, r, b] }: Glyph) => {
-    const [x, y] = [(l + r) / 2, (t + b) / 2]
-    return !!text.trim() && boxes.some(([left, top, right, bottom]) => x >= left && x <= right && y >= top && y <= bottom)
+/** The largest fraction of a letter's width covered by one box through its vertical middle. */
+function covered({ text, box: [l, t, r, b] }: Glyph, boxes: readonly Box[]): number {
+  if (!text.trim()) return 0
+  const y = (t + b) / 2
+  let overlap = 0
+  for (const [left, top, right, bottom] of boxes) {
+    if (y >= top && y <= bottom) overlap = Math.max(overlap, Math.min(r, right) - Math.max(l, left))
   }
-  const first = glyphs.findIndex(under)
-  return first < 0 ? undefined : [first, glyphs.findLastIndex(under)]
+  return overlap / Math.max(r - l, 0.01)
+}
+
+/** A substitute font can put a letter's centre outside a highlight drawn over the original ink.
+ * Start with letters at least half covered, then include touched letters up to the next word break. */
+export function glyphsUnder(glyphs: readonly Glyph[], boxes: readonly Box[]): [first: number, last: number] | undefined {
+  const halfCovered = (glyph: Glyph) => covered(glyph, boxes) >= 0.5
+  let first = glyphs.findIndex(halfCovered)
+  if (first < 0) return
+  let last = glyphs.findLastIndex(halfCovered)
+  const touched = (glyph: Glyph) => covered(glyph, boxes) > 0
+  while (first > 0 && touched(glyphs[first - 1]!) && !parted(glyphs[first - 1]!, glyphs[first]!)) first--
+  while (last + 1 < glyphs.length && touched(glyphs[last + 1]!) && !parted(glyphs[last]!, glyphs[last + 1]!)) last++
+  return [first, last]
 }
 
 const near = (a: number, b: number) => Math.abs(a - b) < 2

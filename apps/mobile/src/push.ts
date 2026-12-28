@@ -25,9 +25,13 @@ export interface PushData {
   computerId?: string;
   /** The session's id on that computer. */
   sessionId?: string;
+  /** `bot` for a push about one of the person's bots. */
+  source?: string;
+  /** The bot a bot push is about. */
+  botId?: string;
 }
 
-const KEYS = ["kind", "eventId", "path", "machineId", "threadId", "computerId", "sessionId"] as const;
+const KEYS = ["kind", "eventId", "path", "machineId", "threadId", "computerId", "sessionId", "source", "botId"] as const;
 
 /**
  * The push's data, from wherever the platform put it: Android's data message, or iOS's payload, whose custom keys sit
@@ -63,6 +67,8 @@ const DEVICE_PUSHES = new Set(["devices.reset"]);
 
 export function pushLanding(data: PushData): PushLanding {
   if (data.kind && DEVICE_PUSHES.has(data.kind)) return { kind: "devices" };
+  // A bot push (a spend cap, a used quota, a stopped loop) opens the bot's page, with its state and History.
+  if (data.source === "bot" && data.botId) return { kind: "screen", target: { pathname: "/bot-overview/[id]", params: { id: data.botId } } };
   const ask = data.kind === "sessions.needs_you";
   const askParam: Record<string, string> = ask ? { ask: "1" } : {};
   // A computer's session opens where the phone reads it. Its requests show above its composer, so it needs no `ask`.

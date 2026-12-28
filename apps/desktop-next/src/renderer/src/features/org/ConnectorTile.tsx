@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react'
+import { CardTitle } from '@/features/settings'
 import { cn } from '@/lib/cn'
 import { Badge, type BadgeTone } from '@/ui'
 import { ServiceMark } from '@/ui/ServiceMark'
@@ -33,6 +34,7 @@ export function ConnectorTile({ id, name, drawn, purpose, detail, status, action
         <button
           type="button"
           dir="auto"
+          data-tile={id}
           onClick={open}
           className="block w-full text-left break-words outline-none after:absolute after:inset-0 after:rounded-md focus-visible:after:ring-2 focus-visible:after:ring-focus focus-visible:after:ring-inset"
         >
@@ -43,14 +45,35 @@ export function ConnectorTile({ id, name, drawn, purpose, detail, status, action
       {(detail || action) && (
         <div className="mt-auto flex min-w-0 flex-wrap items-end justify-between gap-2 pt-4">
           {detail && (
-            <p className="min-w-0 flex-1 truncate text-xs text-faint" title={detail}>
+            <p className="min-w-0 flex-[1_1_6rem] truncate text-xs text-faint" title={detail}>
               {detail}
             </p>
           )}
-          {action && <div className="relative flex shrink-0 items-center gap-2">{action}</div>}
+          {action && <div className="relative ml-auto flex shrink-0 items-center gap-2">{action}</div>}
         </div>
       )}
     </article>
+  )
+}
+
+/** After the drawer of a tile closed: the keyboard goes back to that tile. The drawer has no button of its own to go back to. */
+export const backToTile = (id: string) =>
+  void setTimeout(() => {
+    const now = document.activeElement
+    // Who went to another field meanwhile stays there.
+    if (!now || now === document.body || now.closest('[role=dialog]')) document.querySelector<HTMLElement>(`[data-tile="${CSS.escape(id)}"]`)?.focus({ preventScroll: true })
+  })
+
+/** One group of tiles under its name. The tiles are cards already, so nothing stands around them. */
+export function ConnectorShelf({ title, hint, anchor, children }: { title: string; hint?: string; anchor?: string; children: ReactNode }) {
+  return (
+    <section aria-label={title} data-anchor={anchor} className="mb-5 not-first:mt-8">
+      <div className="mb-2.5">
+        <CardTitle>{title}</CardTitle>
+        {hint && <p className="mt-0.5 text-hint text-faint">{hint}</p>}
+      </div>
+      <ConnectorGrid>{children}</ConnectorGrid>
+    </section>
   )
 }
 
