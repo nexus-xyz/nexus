@@ -11,6 +11,13 @@ export function motion(name: Motion, at: Element = document.documentElement): { 
   return { duration: Number(time ?? 0) * (unit === 's' ? 1000 : 1), easing: easing?.trim() ?? 'linear' }
 }
 
+/** A ring that comes and goes around what has to be looked at. Nothing moves, so it holds with reduced motion too. */
+export function draw(element: Element) {
+  if (!element.childElementCount) return
+  const none = { outline: '2px solid transparent', outlineOffset: '2px' }
+  element.animate([none, { ...none, outlineColor: 'var(--color-primary)', offset: 0.2 }, { ...none, outlineColor: 'var(--color-primary)', offset: 0.7 }, none], { duration: 900 })
+}
+
 /** Whether things travel, or only fade. */
 export const travels = () => motion('move').duration > 0
 
