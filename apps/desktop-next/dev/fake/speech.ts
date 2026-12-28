@@ -105,6 +105,8 @@ export interface Speech {
   said: string[]
   /** This Gateway has no speech service. */
   none?: boolean
+  /** The allowance is spent for now. */
+  spent?: boolean
   /** No voice service either: the app has to use the system's own. */
   mute?: boolean
   /** Breaks each connection after so many seconds of sound. */

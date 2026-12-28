@@ -32,6 +32,11 @@ struct Server {
 }
 struct FakeBackend {
     identity: Identity,
+    /// Each thread [`Backend::thread_presence`] was asked about.
+    asked: Mutex<Vec<String>>,
+    /// Gateway does not list this computer.
+    unlisted: AtomicBool,
+    queue_reads: AtomicUsize,
     allowed: AtomicBool,
     controls: AtomicBool,
     policy: Mutex<ContentPolicy>,
@@ -113,6 +118,9 @@ impl FakeBackend {
             approver_unconfirmed: AtomicBool::new(false),
             epoch: AtomicU64::new(0),
             delay_ms: AtomicU64::new(0),
+            asked: Mutex::new(Vec::new()),
+            unlisted: AtomicBool::new(false),
+            queue_reads: AtomicUsize::new(0),
             calls: AtomicUsize::new(0),
             key_calls: AtomicUsize::new(0),
             launches: AtomicUsize::new(0),
@@ -363,15 +371,17 @@ impl Backend for FakeBackend {
         let failed = self.fail_served_deletes.load(Ordering::SeqCst);
         Box::pin(async move { if failed { Err("503".to_string()) } else { Ok(()) } })
     }
-    fn deleted(&self, thread: &str) -> BoxFuture<'_, Result<bool>> {
-        let deleted = self
-            .server
-            .lock()
-            .expect("server")
-            .deleted
-            .iter()
-            .any(|gone| gone == thread);
-        Box::pin(async move { Ok(deleted) })
+    fn thread_presence(&self, thread: &str) -> BoxFuture<'_, Result<Presence>> {
+        self.asked.lock().expect("asked").push(thread.to_string());
+        let server = self.server.lock().expect("server");
+        let answer = if server.deleted.iter().any(|gone| gone == thread) {
+            Presence::Deleted
+        } else if server.logs.contains_key(thread) {
+            Presence::Unsaid
+        } else {
+            Presence::Missing
+        };
+        Box::pin(async move { Ok(answer) })
     }
     fn delete(&self, thread: &str) -> BoxFuture<'_, Result<()>> {
         self.calls.fetch_add(1, Ordering::SeqCst);
@@ -504,6 +514,41 @@ mod shared_inbox;
 
 struct TestHost(Mutex<Option<Arc<FakeBackend>>>);
 
+/// The local-children queue of a computer Gateway does not list.
+struct Unlisted(Arc<FakeBackend>);
+impl crate::linked::local_child::LocalChildren for Unlisted {
+    fn queue(
+        &self,
+        _: String,
+    ) -> BoxFuture<'static, std::result::Result<Vec<crate::linked::local_child::Queued>, CloudRefusal>> {
+        self.0.queue_reads.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async {
+            Err(CloudRefusal {
+                status: 404,
+                code: Some("computer_not_found".into()),
+                message: "no such computer".into(),
+            })
+        })
+    }
+    fn take(&self, session: String, computer: String) -> BoxFuture<'static, std::result::Result<i64, CloudRefusal>> {
+        QUEUE_READS.take(session, computer)
+    }
+    fn delivered(
+        &self,
+        session: String,
+        delivered: crate::linked::local_child::Delivered,
+    ) -> BoxFuture<'static, std::result::Result<(), CloudRefusal>> {
+        QUEUE_READS.delivered(session, delivered)
+    }
+    fn turn(
+        &self,
+        session: String,
+        turn: crate::linked::local_child::Turn,
+    ) -> BoxFuture<'static, std::result::Result<(), CloudRefusal>> {
+        QUEUE_READS.turn(session, turn)
+    }
+}
+
 /// The local-children queue as every fixture's host gives it: empty, counting its reads.
 #[derive(Default)]
 struct QueueReads(AtomicUsize);
@@ -540,7 +585,10 @@ impl Host for TestHost {
         self.0.lock().expect("backend").clone().map(|b| b as Arc<dyn Backend>)
     }
     fn local_children(&self) -> Option<Arc<dyn crate::linked::local_child::LocalChildren>> {
-        Some(QUEUE_READS.clone())
+        match self.0.lock().expect("backend").as_ref() {
+            Some(backend) if backend.unlisted.load(Ordering::SeqCst) => Some(Arc::new(Unlisted(backend.clone()))),
+            _ => Some(QUEUE_READS.clone()),
+        }
     }
     fn launch(&self, _: LaunchRequest) -> BoxFuture<'static, Result<Launch>> {
         if let Some(backend) = self.0.lock().expect("backend").as_ref() {
@@ -2076,4 +2124,51 @@ async fn unknown_identity_blocks_restart_send_fork_and_sync() {
     assert_eq!(f.backend.credentials.load(Ordering::SeqCst), 0);
     assert_eq!(f.backend.calls.load(Ordering::SeqCst), 0);
     assert_eq!(f.backend.key_calls.load(Ordering::SeqCst), 0);
+}
+
+/// A computer Gateway does not list is read every 5 minutes, and turning phone access on reads it within seconds.
+#[tokio::test(start_paused = true)]
+async fn an_unlisted_computer_is_read_seldom_until_phone_access_opens_the_live_stream() {
+    let f = Fixture::new();
+    f.backend.controls.store(true, Ordering::SeqCst);
+    f.backend.unlisted.store(true, Ordering::SeqCst);
+    f.wb.set_code_control(false).expect("phone control off");
+    let wb = f.wb.clone();
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let worker = nexus_task::spawn(async move { wb.run_session_sync(stopped).await });
+    let reads = || f.backend.queue_reads.load(Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_secs(250)).await;
+    assert_eq!(reads(), 1, "not every 20 seconds");
+    f.wb.set_code_control(true).expect("phone control on");
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert_eq!(reads(), 2, "read as the stream opened, not at the next poll");
+    stop.send(true).expect("stop");
+    worker.await.expect("worker stopped");
+}
+
+#[tokio::test]
+async fn a_thread_gone_from_gateway_waits_an_hour_and_keeps_its_newer_events() {
+    let f = Fixture::new();
+    f.thread("a");
+    f.event("a", "stored");
+    assert_eq!(f.wb.sync_sessions_once().await.confirmed_events, 1);
+    let id = f.target("a").sync_id;
+    f.backend.server.lock().expect("server").logs.remove(&id);
+    f.event("a", "newer");
+    let attempts = f.backend.attempts().len();
+    assert_eq!(f.wb.sync_sessions_once().await.failures[0].1, FailureKind::GoneOnServer);
+    let (_, due) = f.wb.inner.session_sync.try_lock().expect("coordinator").retry[&id];
+    assert!(due.duration_since(Instant::now()) > Duration::from_secs(59 * 60));
+
+    f.event("a", "newest");
+    let calls = f.backend.calls.load(Ordering::SeqCst);
+    assert!(f.wb.sync_sessions_once().await.failures.is_empty());
+    assert_eq!(
+        f.backend.calls.load(Ordering::SeqCst),
+        calls,
+        "a new event asks nothing"
+    );
+    assert_eq!(f.backend.attempts().len(), attempts, "nothing is uploaded again");
+    assert!(f.backend.server.lock().expect("server").deleted.is_empty());
+    assert_eq!(f.target("a").confirmed, 1);
 }

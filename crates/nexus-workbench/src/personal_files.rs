@@ -13,7 +13,8 @@
 //!   there before and no longer sends is removed; a skill the machine had of its own stays.
 //!
 //! What is read is bounded: [`MAX_FILE`] per file, [`MAX_TOTAL`] and [`MAX_FILES`] in all. A hidden file, a file whose
-//! name says it holds a key, a file that is not UTF-8 text, and a file with a key or token in it stay here.
+//! name says it holds a key, a file that is not UTF-8 text, and a file with a key or token in it stay here. This is
+//! true for skill files and imported files alike; an import in a hidden folder (`@~/.ssh/config`) stays here too.
 
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
@@ -134,7 +135,8 @@ pub fn gather(home: &Path, var: impl Fn(&str) -> Option<OsString>) -> PersonalFi
         let instructions = match read_text(&md, &mut budget) {
             Read::Text(text) if !text.trim().is_empty() => {
                 let base = md.parent().unwrap_or(&folder).to_path_buf();
-                Some(inline_imports(&text, &base, home, 0, &mut budget, &mut left_out))
+                let roots = [folder.as_path(), home];
+                Some(inline_imports(&text, &base, roots, 0, &mut budget, &mut left_out))
             }
             Read::Text(_) | Read::Missing => None,
             Read::Refused => {
@@ -196,16 +198,18 @@ fn read_text(path: &Path, budget: &mut Budget) -> Read {
 const MAX_IMPORT_DEPTH: usize = 3;
 
 /// `text` with each line that is only an import (`@~/notes/AGENTS.md`, `@rules.md`) replaced by that file's text,
-/// since the path does not exist on the machine. A path is under `home` (`~/`), absolute, or relative to `base`. An
-/// import that cannot be read stays as it is.
+/// since the path does not exist on the machine. A path is under the home folder (`~/`), absolute, or relative to
+/// `base`. `roots` are the agent's folder, then the home folder. An import that cannot be read, or that
+/// [`import_allowed`] refuses, stays as it is.
 fn inline_imports(
     text: &str,
     base: &Path,
-    home: &Path,
+    roots: [&Path; 2],
     depth: usize,
     budget: &mut Budget,
     left_out: &mut Vec<String>,
 ) -> String {
+    let [_, home] = roots;
     let mut out = String::with_capacity(text.len());
     for line in text.split_inclusive('\n') {
         let import = line
@@ -220,10 +224,16 @@ fn inline_imports(
             Some(rest) => home.join(rest),
             None => base.join(import),
         };
+        let path = lexical(&path);
+        if !import_allowed(&path, roots) {
+            left_out.push(path.display().to_string());
+            out.push_str(line);
+            continue;
+        }
         match read_text(&path, budget) {
             Read::Text(inner) => {
                 let parent = path.parent().unwrap_or(base).to_path_buf();
-                out.push_str(&inline_imports(&inner, &parent, home, depth + 1, budget, left_out));
+                out.push_str(&inline_imports(&inner, &parent, roots, depth + 1, budget, left_out));
                 if !out.ends_with('\n') {
                     out.push('\n');
                 }
@@ -236,6 +246,42 @@ fn inline_imports(
         }
     }
     out
+}
+
+/// `path` with each `.` dropped and each `..` applied, without reading the disk.
+fn lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// Whether an import may be sent: the same filters as a skill file. No folder or file in it is hidden, and the file
+/// name does not say it holds a key. Only the part under the first of `roots` that holds `path` is checked, so
+/// `~/.claude/rules.md` is sent and `~/.ssh/config` is not.
+fn import_allowed(path: &Path, roots: [&Path; 2]) -> bool {
+    let rest = roots
+        .iter()
+        .find_map(|root| path.strip_prefix(root).ok())
+        .unwrap_or(path);
+    let names: Option<Vec<&str>> = rest
+        .components()
+        .filter_map(|part| match part {
+            Component::Normal(name) => Some(name.to_str()),
+            _ => None,
+        })
+        .collect();
+    let Some(names) = names else {
+        return false;
+    };
+    names.last().is_some_and(|file| !secret_name(file)) && !names.iter().any(|name| hidden(name))
 }
 
 /// Each skill (a folder with a `SKILL.md`) under `root`, followed through symlinks, in name order.

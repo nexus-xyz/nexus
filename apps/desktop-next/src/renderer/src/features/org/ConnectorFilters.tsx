@@ -19,7 +19,7 @@ export function useConnectorFilters(tabs: readonly Tab[]) {
     field.current?.querySelector('input')?.focus()
   }
   /** `places`: the filter that each shown connector is under. `first` opens with Enter. */
-  const bar = (shown: readonly Connector[], places: ReadonlySet<Tab>, first: (() => void) | undefined, trailing?: ReactNode) => {
+  const bar = (shown: readonly Connector[], places: ReadonlySet<Tab>, first: (() => void) | undefined, trailing?: ReactNode, lead?: ReactNode) => {
     const categories = categoriesOf(shown)
     // Preview is there only when something is in it.
     const offered = tabs.filter((one) => one !== 'preview' || places.has(one))
@@ -27,6 +27,7 @@ export function useConnectorFilters(tabs: readonly Tab[]) {
       <div ref={field}>
         <PageSearch
           label="Search connectors"
+          lead={lead}
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={(e) => {

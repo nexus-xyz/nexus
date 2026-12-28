@@ -61,6 +61,18 @@ pub struct Policy {
     pub content: ContentPolicy,
 }
 
+/// [`Backend::thread_presence`]'s answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Presence {
+    /// Gateway keeps its deletion (410 `thread_deleted`): the person deleted it elsewhere.
+    Deleted,
+    /// Gateway has no such thread for this person here (404 `thread_not_found`). Not a deletion: its first upload may
+    /// not have landed yet.
+    Missing,
+    /// Gateway has it, or did not say.
+    Unsaid,
+}
+
 /// Immutable credentials and a trusted crypto provider for exactly `identity()`. Every request must use that
 /// account's credential, even if the host switches accounts during an await. Errors must contain no content.
 /// Implement this with the final transport and the reviewed crypto, once their contracts land.
@@ -109,10 +121,9 @@ pub trait Backend: Send + Sync {
     fn set_private(&self, _thread: &str) -> BoxFuture<'_, Result<()>> {
         Box::pin(async { Err("session sync: this backend cannot keep a thread private".to_string()) })
     }
-    /// Whether the person deleted this synced thread elsewhere: true only when Gateway keeps its deletion (410
-    /// `thread_deleted`). A thread Gateway never had (404) is not deleted: its first upload may not have landed yet.
-    fn deleted(&self, _thread: &str) -> BoxFuture<'_, Result<bool>> {
-        Box::pin(async { Ok(false) })
+    /// What Gateway says of one synced thread.
+    fn thread_presence(&self, _thread: &str) -> BoxFuture<'_, Result<Presence>> {
+        Box::pin(async { Ok(Presence::Unsaid) })
     }
     /// The trust Gateway's device list named at its last read. [`DeviceTrust::Approvals`] until a read says otherwise.
     fn device_trust(&self) -> DeviceTrust {

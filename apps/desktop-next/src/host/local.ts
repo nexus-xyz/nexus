@@ -205,6 +205,8 @@ export class LocalService {
   #allowed: boolean | undefined
   /** What comes before each start of an engine, while none works with the store. */
   before: () => Promise<void> = async () => {}
+  /** After each sign-in of the engine, once it is ready: a new account forgets what it was handed before (./remote.ts). */
+  signedIn: () => Promise<void> = async () => {}
   /** The engine was started for another Gateway and made way. Once: a second refusal is an error. */
   #moved = false
   /** The person signed out, and the engine could not remove what it kept. */
@@ -890,7 +892,9 @@ export class LocalService {
       if (error instanceof CallError && error.kind !== 'refused') return
       return this.#set('refused', (error as Error).message)
     }
-    if (this.#client === client) this.#set('ready', null, undefined, this.#waits)
+    if (this.#client !== client) return
+    this.#set('ready', null, undefined, this.#waits)
+    if (signIn) void this.signedIn().catch((error: Error) => log('warn', `after the service's sign-in: ${error.message}`))
   }
 
   stop() {

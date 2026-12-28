@@ -4,7 +4,8 @@
 //!
 //! One delete on every device too. Gateway leaves a deleted session out of its list, and keeps its deletion (410
 //! `thread_deleted`). A session it does not list is asked about, a few each comparison, and deleted here when Gateway
-//! kept its deletion. A session it never had (404) stays: its first upload may not have landed yet. Work only its
+//! kept its deletion. A session it never had (404) stays, and is asked about again only after an hour, or once it has
+//! been listed: its first upload may not have landed yet. Work only its
 //! worktree holds does not stop the delete, and is not lost either: its uncommitted changes are first committed to its
 //! branch, which the delete keeps. Gateway, not a trusted device, says the session was deleted, so nothing it says
 //! removes work. A change the commit cannot take keeps the session until the next comparison.
@@ -19,6 +20,9 @@ pub(super) const ARCHIVE_INTERVAL: Duration = Duration::from_secs(60);
 
 /// How many unlisted sessions one comparison asks Gateway about, one request each. The rest wait for the next one.
 pub(super) const DELETION_PROBES: usize = 8;
+
+/// How long after a 404 an unlisted session is asked about again.
+pub(super) const MISSING_RECHECK: Duration = Duration::from_secs(60 * 60);
 
 /// Why a delete refused that a delete from another device overrides: work only this computer's worktree holds.
 fn kept_work(reason: &str) -> bool {
@@ -126,7 +130,7 @@ impl Workbench {
             let _ = self.store().sync_archive_agreed(&row.local, value);
             changed += usize::from(done);
         }
-        changed + self.pull_deletions(backend.as_ref(), unlisted).await
+        changed + self.pull_deletions(backend.as_ref(), unlisted, &there).await
     }
 
     /// Makes private, once per process, each side chat Gateway lists: one uploaded before side chats turned private
@@ -153,13 +157,42 @@ impl Workbench {
         }
     }
 
-    /// Deletes here the unlisted sessions that Gateway says the person deleted elsewhere. A running session waits until
-    /// it stops, as an archive does. Returns how many changed here.
-    async fn pull_deletions(&self, backend: &dyn super::Backend, unlisted: Vec<Row>) -> usize {
+    /// Deletes here the unlisted sessions that Gateway says the person deleted elsewhere, those that just left its list
+    /// first. A running session waits until it stops, as an archive does. Returns how many changed here.
+    async fn pull_deletions(
+        &self,
+        backend: &dyn super::Backend,
+        mut unlisted: Vec<Row>,
+        there: &std::collections::HashMap<String, bool>,
+    ) -> usize {
         let mut changed = 0;
-        let unlisted = unlisted.into_iter().filter(|row| !self.is_live(&row.local));
-        for row in unlisted.take(DELETION_PROBES) {
-            if !matches!(backend.deleted(&row.sync_id).await, Ok(true)) {
+        unlisted.retain(|row| !self.is_live(&row.local));
+        {
+            let mut coordinator = self.inner.session_sync.lock().await;
+            coordinator.listed.extend(there.keys().cloned());
+            coordinator.missing.retain(|sync_id, _| !there.contains_key(sync_id));
+            unlisted.retain(|row| {
+                coordinator
+                    .missing
+                    .get(&row.sync_id)
+                    .is_none_or(|asked| asked.elapsed() >= MISSING_RECHECK)
+            });
+            unlisted.sort_by_key(|row| !coordinator.listed.contains(&row.sync_id));
+        }
+        for row in unlisted.into_iter().take(DELETION_PROBES) {
+            let Ok(answer) = backend.thread_presence(&row.sync_id).await else {
+                continue;
+            };
+            {
+                let mut coordinator = self.inner.session_sync.lock().await;
+                coordinator.listed.remove(&row.sync_id);
+                if answer == super::Presence::Missing {
+                    coordinator
+                        .missing
+                        .insert(row.sync_id.clone(), std::time::Instant::now());
+                }
+            }
+            if answer != super::Presence::Deleted {
                 continue;
             }
             let deleted = match self.delete_thread(&row.local).await {

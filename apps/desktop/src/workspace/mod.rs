@@ -327,6 +327,7 @@ mod pull_stack;
 mod pull_view;
 mod read_only;
 mod resources_host;
+mod trust_carry;
 mod trust_notice_row;
 use nexus_desktop_sessions::repo_groups;
 mod review_pick;
@@ -1764,6 +1765,8 @@ impl Workspace {
                     account.update_workspace_services(false);
                 }
                 self.open_code_store(&account.org.clone(), window, cx);
+                // The switch's wait ends here: the organization's own reads hold the skeleton from now on.
+                self.home_load.account_read(&account.org);
                 // A handle rename leaves the organization's sessions and sidebar under the old handle: move them.
                 self.follow_org_rename(&account, window, cx);
                 let before = self.org_scope.account(cx).map(|account| account.org.clone());
@@ -1781,7 +1784,12 @@ impl Workspace {
                 }
                 // A launch drew New session ahead of its account: it lands as an idle window does, so the home opens
                 // for real with this organization's form (`cold_start.rs`).
-                if self.home_load.take_early() && matches!(self.view, View::NewCode) {
+                // The same after an organization switch, once the next organization's account (not a late read of the
+                // one left) arrives.
+                if self.home_load.switch().is_none()
+                    && self.home_load.take_early()
+                    && matches!(self.view, View::NewCode)
+                {
                     self.set_view(View::Chat, cx);
                 }
                 // The panel is Ask Nexus: it stays on its chat and never lands on New session.
@@ -1990,6 +1998,7 @@ impl Workspace {
             Event::SwitchFailed(error) => {
                 self.notice = Some(format!("Couldn't switch: {error}").into());
                 self.switch_failed();
+                self.home_load.switch_ended();
                 if let Some(account) = self.account_gateway() {
                     account.load_account();
                     account.list_sessions();
@@ -2267,6 +2276,7 @@ impl Workspace {
         self.clear_navigation();
         self.settings.shell.positions.clear();
         self.leave_org(cx);
+        self.home_load.switch_ended();
         // The mode and the Gateway's projects (`models/projects_mode.rs`).
         self.org_scope.projects_mode.update(cx, |mode, _| mode.forget());
         self.code_state.diff_comments.clear();
@@ -2688,6 +2698,15 @@ impl Workspace {
         // Esc during a session or project drag cancels it, before anything else takes the key (`session_drag.rs`,
         // `project_drag.rs`).
         if keystroke.key == "escape" && (self.cancel_session_drag(window, cx) || self.cancel_project_drag(window, cx)) {
+            cx.stop_propagation();
+            return;
+        }
+        let outside = self.runner.as_ref().map(|runner| runner.outside());
+        if self
+            .prompts
+            .outside_prompt
+            .update(cx, |prompt, cx| prompt.key(keystroke, outside.as_deref(), cx))
+        {
             cx.stop_propagation();
             return;
         }

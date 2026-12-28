@@ -5,7 +5,7 @@
 //! person sees. So the service asks [`crate::server::Hub::app_here`] at each call.
 //!
 //! The headless browser starts with an empty profile, which goes with it. It holds none of the person's cookies, and
-//! it types no password and completes no purchase, as on a cloud machine.
+//! it types no password, as on a cloud machine.
 
 use std::sync::Arc;
 use std::time::Duration;

@@ -23,7 +23,7 @@ const Line = ({ label, children }: { label: string; children: ReactNode }) => (
   </div>
 )
 
-/** A project of the organization or the person's own: its repositories and its people. */
+/** A project of the organization or the person's own: its name, its repositories and its people. */
 export function NewProject({ close }: OverlayProps<'new-project'>) {
   const access = useAccess()
   const [typed, setTyped] = useState<string>()
@@ -118,6 +118,14 @@ export function NewProject({ close }: OverlayProps<'new-project'>) {
         )}
         {!made && (
           <>
+            <Line label="Name">
+              <Input autoFocus aria-label="Name" value={name} maxLength={80} placeholder="Project name" onChange={(event) => setTyped(event.target.value)} />
+            </Line>
+            {/* None is as good a choice as any: a session then starts in an empty folder. */}
+            <div className="mt-1 flex items-baseline gap-2">
+              <span className="text-sm font-medium">Repositories</span>
+              <span className="text-xs text-muted-foreground">Optional</span>
+            </div>
             {linked.isError ? (
               <div className={`${REPO_BOX} items-center justify-center gap-3 px-6 text-center`}>
                 <p role="alert" className="text-sm text-muted-foreground">
@@ -130,20 +138,14 @@ export function NewProject({ close }: OverlayProps<'new-project'>) {
             ) : (
               <RepoPick repos={listed} loading={loading} picked={repos} onToggle={toggleRepo} />
             )}
-            <div className="mt-1 flex shrink-0 flex-col gap-2">
-              <Line label="Name">
-                {/* With no repository to choose, the name is where to start. */}
-                <Input key={none ? 'first' : ''} autoFocus={none} aria-label="Name" value={name} maxLength={80} placeholder="Project name" onChange={(event) => setTyped(event.target.value)} />
-              </Line>
-              {!access.personal && (
-                <>
-                  <Line label="Owner">
-                    <Segmented label="Owner" value={personal ? 'me' : 'org'} options={[{ value: 'org', label: access.orgName || 'Organization' }, { value: 'me', label: 'Only me' }]} onValueChange={(value) => setPersonal(value === 'me')} />
-                  </Line>
-                  <Line label="People">{personal ? <span className="px-2.5 text-sm text-muted-foreground">Only you</span> : <PeoplePick query={candidates} picked={people} onToggle={toggleOne} />}</Line>
-                </>
-              )}
-            </div>
+            {!access.personal && (
+              <div className="mt-1 flex shrink-0 flex-col gap-2">
+                <Line label="Owner">
+                  <Segmented label="Owner" value={personal ? 'me' : 'org'} options={[{ value: 'org', label: access.orgName || 'Organization' }, { value: 'me', label: 'Only me' }]} onValueChange={(value) => setPersonal(value === 'me')} />
+                </Line>
+                <Line label="People">{personal ? <span className="px-2.5 text-sm text-muted-foreground">Only you</span> : <PeoplePick query={candidates} picked={people} onToggle={toggleOne} />}</Line>
+              </div>
+            )}
           </>
         )}
         <button type="submit" hidden />

@@ -14,7 +14,7 @@ import { cn } from '@/lib/cn'
 import { agentName } from '@/lib/format'
 import { useTick } from '@/lib/useTick'
 import { now as serverNow } from '@/services/core'
-import { AgentMark, Button, Icon, IconButton, Keys, PickerList, PickerRow, SearchRow, Segmented, Skeleton, Switch, Tooltip } from '@/ui'
+import { AgentMark, Button, Icon, IconButton, Keys, markOfModel, PickerList, PickerRow, SearchRow, Segmented, Skeleton, Switch, Tooltip } from '@/ui'
 import { type Account, NEXUS, type Offer, staysOn } from './accounts'
 import { leftOf, modelSpent } from './goesOn'
 import { Connect } from './Connect'
@@ -181,7 +181,7 @@ export function Panel({ at, agent, model, effort, fast, provider, account, sessi
                         id={rowId(row.key)}
                         data-row={row.key}
                         // The rows of one plan have one agent: its logo is over them, beside the account.
-                        mark={marked ? <AgentMark of={row.agent} /> : <span />}
+                        mark={marked ? <AgentMark of={markOfModel(row.model, row.agent)} /> : <span />}
                         label={
                           <span className="flex min-w-0 items-baseline gap-2">
                             <CutName>{row.name}</CutName>

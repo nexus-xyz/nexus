@@ -94,7 +94,7 @@ describe("the settings' list", () => {
       ['Tools: Skills', '> Browse', '> Import settings', '> Installed'],
       ['Environments: Projects'],
       ['Environments: Schedules'],
-      ['Environments: This computer'],
+      ['Environments: This computer', 'This computer', 'Remote control'],
       ['Environments: Cloud machines', '> Sleep'],
       ['Privacy'],
       ['Advanced', '> Hooks', '> Nexus server', '> Servers', '> History', '> API keys', '> Developer apps'],
@@ -297,6 +297,20 @@ describe('the search', () => {
       return keys[0] === to ? [] : [`${query}: ${to}, not ${keys.slice(0, 4).join(' | ')}`]
     })
     expect(wrong).toEqual([])
+  })
+  it('finds the own cloud only for who may change it, on a Gateway that offers one', () => {
+    const daytona = () => first('daytona').map(({ key }) => key.split(':').slice(0, 2).join(':'))[0]
+    queryClient.setQueryData(['ownClouds', 'boat'], null)
+    queryClient.setQueryData(['ownClouds', 'daytona'], { connected: false, image: '', region: '' })
+    queryClient.setQueryData(['me'], { permissions: ['org.settings'] })
+    expect(daytona()).toBe('cloud-machines:own-cloud')
+    queryClient.setQueryData(['me'], { permissions: [] })
+    expect(daytona()).toBeUndefined()
+    queryClient.setQueryData(['me'], { permissions: ['org.settings'] })
+    queryClient.setQueryData(['ownClouds', 'daytona'], null)
+    expect(daytona()).toBeUndefined()
+    queryClient.removeQueries({ queryKey: ['ownClouds'] })
+    queryClient.removeQueries({ queryKey: ['me'] })
   })
   it('narrows by the page, and says nothing for nonsense', () => {
     expect(first('claude billing')[0]?.where).toBe('You › Agents and plans')

@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import type { AppEventName, AppEvents, OpenRequest } from '@shared/contract'
 import { canBlur } from '@shared/blur'
 import { MAX_WAITING } from '@shared/links'
+import { barHeight, lightsAt } from '@shared/titleBar'
 import { contextMenu } from './context-menu'
 import { log } from './log'
 import { recoverPage } from './recover'
@@ -129,14 +130,20 @@ export function newWindow({ address, hidden = false }: { address?: string; hidde
       minHeight: SMALLEST.height,
       titleBarStyle: mac ? 'hiddenInset' : 'hidden',
       // In the middle of the page's title bar of 36 px (app/Shell.tsx).
-      trafficLightPosition: mac ? { x: 16, y: 11 } : undefined,
-      titleBarOverlay: mac ? undefined : { color: '#00000000', symbolColor: symbols(), height: 36 },
+      trafficLightPosition: mac ? lightsAt(1) : undefined,
+      titleBarOverlay: mac ? undefined : { color: '#00000000', symbolColor: symbols(), height: barHeight(1) },
       backgroundColor: background(),
       ...(mac && glass ? MATERIAL : {}),
       ...(!mac && glass ? { backgroundMaterial: 'acrylic' as const } : {}),
     },
     address ? `#${address}` : '',
   )
+  // The page's bar grows and shrinks with its zoom, and the system's buttons stay in the middle of it.
+  win.webContents.ipc.on('zoom', (_event, zoom: unknown) => {
+    if (win.isDestroyed() || typeof zoom !== 'number' || !(zoom >= 0.5 && zoom <= 2)) return
+    if (mac) win.setWindowButtonPosition(lightsAt(zoom))
+    else win.setTitleBarOverlay({ color: '#00000000', symbolColor: symbols(), height: barHeight(zoom) })
+  })
   const entry: Entry = { win, ready: false, waiting: [], session: null, unsaved: 0, kept: true, leaving: false }
   order = [entry, ...order]
   if (maximized && !front && !hidden) win.maximize()

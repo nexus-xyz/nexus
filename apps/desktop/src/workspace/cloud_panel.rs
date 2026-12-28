@@ -7,13 +7,6 @@
 //! Preview shows the forwarded address in the session's Browser tab, or in the system browser when the session is no
 //! longer on screen. Watch desktop opens in the system browser: the stream is the provider's address. The calls are
 //! `nexus_cloud::desktop`'s (`Cloud::ports`, `preview`, `share` and `desktop`).
-//!
-//! Under them, the session's files ([`cloud_files`]): what its agents saved in `~/outputs`, kept by Nexus, with
-//! Download. They show whether the machine runs or not. Last, Move to…: the session menu's Move page, as the title's
-//! menu has it, since the bar has no machine chip.
-
-#[path = "cloud_files.rs"]
-mod cloud_files;
 
 use crate::workspace::MenuTrigger;
 use crate::workspace::menu_item_hover;
@@ -54,16 +47,10 @@ pub(in crate::workspace) struct CloudPanel {
     copied: bool,
     copies: u64,
     problem: Option<SharedString>,
-    /// The session's id at Gateway, for its files.
-    session: Option<String>,
-    /// The session's files, once asked.
-    files: Option<cloud_files::FilesRead>,
-    /// The file whose download link is being asked for.
-    downloading: Option<String>,
 }
 
 impl CloudPanel {
-    fn new(id: &str, machine: &str, session: Option<String>) -> CloudPanel {
+    fn new(id: &str, machine: &str) -> CloudPanel {
         CloudPanel {
             id: id.to_string(),
             machine: machine.to_string(),
@@ -73,9 +60,6 @@ impl CloudPanel {
             copied: false,
             copies: 0,
             problem: None,
-            session,
-            files: None,
-            downloading: None,
         }
     }
 }
@@ -144,17 +128,11 @@ impl Workspace {
             cx.notify();
             return;
         }
-        let Some((machine, session)) = self
-            .cloud_machine_of(id)
-            .map(|machine| (machine.id.clone(), machine.info.session_id.clone()))
-        else {
+        let Some(machine) = self.cloud_machine_of(id).map(|machine| machine.id.clone()) else {
             return;
         };
-        self.open_overlay(Overlay::CodeTop(TopPanel::Cloud(CloudPanel::new(
-            id, &machine, session,
-        ))));
+        self.open_overlay(Overlay::CodeTop(TopPanel::Cloud(CloudPanel::new(id, &machine))));
         self.cloud_panel_follow(cx);
-        self.check_cloud_files(id, cx);
         cx.notify();
     }
 
@@ -438,30 +416,6 @@ impl Workspace {
                     ),
             );
         }
-        if let Some(files) = self.render_cloud_files(panel, palette, cx) {
-            card = card.child(files);
-        }
-        // Where it runs, and Move: the bar has no machine chip, so the panel offers the session menu's Move page.
-        let move_id = id.clone();
-        card = card.child(
-            h_flex()
-                .id("cloud-move")
-                .debug_selector(|| "cloud-move".into())
-                .mx(px(-8.))
-                .h(px(32.))
-                .px(px(8.))
-                .gap(px(8.))
-                .rounded(px(8.))
-                .cursor_pointer()
-                .hover(|style| menu_item_hover(style, palette))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    cx.stop_propagation();
-                    this.open_move_page(&move_id, window, cx);
-                }))
-                .child(glyph(Lucide::ArrowRightLeft, palette.icon).size(px(14.)))
-                .child(div().flex_1().child(crate::i18n::tr("Move to…")))
-                .child(glyph(Lucide::ChevronRight, palette.faint).size(px(14.))),
-        );
         if let Some(problem) = &panel.problem {
             card = card.child(
                 div()

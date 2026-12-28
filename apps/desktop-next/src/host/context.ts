@@ -4,6 +4,7 @@ import type { Documents } from './code/documents'
 import type { Engine } from './code/place'
 import type { LocalService } from './local'
 import type { Plans } from './plans'
+import type { Remote } from './remote'
 
 /** What every host handler can reach. Built once in index.ts when main sends the config. */
 export interface HostContext {
@@ -11,6 +12,8 @@ export interface HostContext {
   local: LocalService
   /** The person's plans on cloud machines. */
   plans: Plans
+  /** Remote control of this computer from the person's other devices. */
+  remote: Remote
   /** The folders of this computer, and the files that language servers have open. */
   code: { engine: Engine; documents: Documents }
   /** `checking` until the stored sign-in has been read. */

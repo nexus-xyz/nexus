@@ -56,8 +56,15 @@ export default {
     run: async (page) => {
       await page.locator('main').getByRole('button', { name: 'website', exact: true }).waitFor()
       await page.getByRole('alert').waitFor()
-      await page.getByRole('textbox').fill('Fix the login')
-      await page.getByText('Finish the step under the message box to send.').waitFor()
+      const box = page.getByRole('textbox')
+      await box.fill('Fix the login')
+      await box.press('Enter')
+      // The box says nothing of its own: the card under it does, and Send carries its words.
+      assert.ok(await box.getAttribute('aria-description'))
+      assert.equal(await page.locator('main [data-box] [role=status]:not(.sr-only)').count(), 0)
+      assert.equal(await box.inputValue(), 'Fix the login')
+      await page.getByRole('button', { name: 'Send', exact: true }).hover({ force: true })
+      await page.getByRole('tooltip').waitFor()
     },
   },
   // A project of the server with no repository takes no cloud session: both ways on are there, and asking again is not.

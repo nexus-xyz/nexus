@@ -95,28 +95,42 @@ async function osDelete(service: string, account: string) {
 export const useFile = (env = process.env) => env.NEXUS_DESKTOP_KEYCHAIN === 'file' || (process.platform === 'linux' && env.NEXUS_DESKTOP_KEYCHAIN !== 'os')
 const useSealed = () => process.platform === 'darwin' || (process.platform === 'win32' && sandboxOn())
 
-export async function getToken(gateway: string): Promise<string | null> {
-  if (process.env.NEXUS_API_KEY) return process.env.NEXUS_API_KEY
-  if (memory.has(gateway)) return memory.get(gateway) ?? null
-  const token = useFile() ? (readVault()[gateway] ?? null) : useSealed() ? await getSealed(gateway) : await osGet(SERVICE, gateway)
-  memory.set(gateway, token)
-  return token
+async function read(account: string): Promise<string | null> {
+  if (memory.has(account)) return memory.get(account) ?? null
+  const text = useFile() ? (readVault()[account] ?? null) : useSealed() ? await getSealed(account) : await osGet(SERVICE, account)
+  memory.set(account, text)
+  return text
 }
 
-export async function setToken(gateway: string, token: string) {
-  if (useFile()) writeVault({ ...readVault(), [gateway]: token })
+async function write(account: string, text: string) {
+  if (useFile()) writeVault({ ...readVault(), [account]: text })
   else if (useSealed()) {
-    await sealed.set(gateway, token).catch(async (error: unknown) => {
+    await sealed.set(account, text).catch(async (error: unknown) => {
       if (!(error instanceof SealOff) || process.platform !== 'darwin') throw error
       // They said no to the keychain, and signed in all the same: for this run. The next one must not bring an older
       // sign-in back in its place.
       log('warn', 'the keychain is closed to the app, so the sign-in ends with this run')
       await sealed.drop()
     })
-    if (process.platform === 'win32') await osDelete(SERVICE, gateway)
-  } else await osSet(SERVICE, gateway, token)
-  memory.set(gateway, token)
+    if (process.platform === 'win32') await osDelete(SERVICE, account)
+  } else await osSet(SERVICE, account, text)
+  memory.set(account, text)
 }
+
+export async function getToken(gateway: string): Promise<string | null> {
+  if (process.env.NEXUS_API_KEY) return process.env.NEXUS_API_KEY
+  return read(gateway)
+}
+
+export const setToken = (gateway: string, token: string) => write(gateway, token)
+
+/**
+ * This computer's device key for `gateway` (./deviceKey.ts), beside its sign-in and under the GPUI app's name for it.
+ * A sign-out keeps it: the computer stays the same device for Gateway, and needs no new approval.
+ */
+const deviceAccount = (gateway: string) => `${gateway}#e2e-device`
+export const getDeviceSecret = (gateway: string) => read(deviceAccount(gateway))
+export const setDeviceSecret = (gateway: string, secret: string) => write(deviceAccount(gateway), secret)
 
 export async function deleteToken(gateway: string) {
   memory.set(gateway, null)

@@ -137,7 +137,6 @@ pub use cloud::{CloudAccountSaved, CloudRevision, CloudSetupChanged, GITHUB_ANCH
 pub use connectors::{authorize_url, connector_details_key, oauth_request, row_anchor, usable_accounts};
 #[cfg_attr(test, allow(unused_imports))] // The workspace calls it outside tests.
 pub use devices::register_this_computer;
-pub use keep_awake::show_cloud_tab;
 /// A schedule's times in words, for a schedule's approval card too.
 pub use schedules::describe_when;
 
@@ -373,7 +372,7 @@ impl PageExt for PageId {
             PageId::Servers => servers::NATIVE,
             PageId::Cloud => cloud::NATIVE,
             PageId::DesktopApp => desktop_app::NATIVE,
-            PageId::KeepAwake | PageId::Schedules => true,
+            PageId::KeepAwake | PageId::CloudKeepAwake | PageId::Schedules => true,
             PageId::LocalSessions => local_sessions::NATIVE,
             PageId::SharedMemory => true,
             PageId::Privacy => privacy::NATIVE,
@@ -476,7 +475,8 @@ impl PageExt for PageId {
                 |_, _, cx| Some(cloud::build_locked(cx)),
             ),
             Self::DesktopApp => Device(|_, ctx, window, cx| desktop_app::build(ctx, window, cx)),
-            Self::KeepAwake => Mixed(|_, device, account, window, cx| keep_awake::build(device, account, window, cx)),
+            Self::KeepAwake => Device(|_, ctx, window, cx| keep_awake::build(ctx, window, cx)),
+            Self::CloudKeepAwake => Builder::account(|_, ctx, _, cx| keep_awake_cloud::build(ctx, cx)),
             Self::Schedules => Mixed(|_, device, account, window, cx| schedules::build(device, account, window, cx)),
             Self::LocalSessions => Device(|_, ctx, window, cx| local_sessions::build(ctx, window, cx)),
             Self::SharedMemory => Device(|_, ctx, _, cx| shared_memory::build(ctx, cx)),
