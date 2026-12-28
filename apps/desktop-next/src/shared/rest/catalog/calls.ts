@@ -99,7 +99,7 @@ const hinted = (error: unknown) => new Error(`${(error as Error).message}${HINTS
 const published = async (rest: Rest) =>
   list(await rest.get('/v1/profile/items'), 'items')
     .filter((o) => o.kind === 'setup' && str(o.slug))
-    .map((o) => ({ slug: str(o.slug), handle: str(o.handle) }))
+    .map((o) => ({ slug: str(o.slug), handle: str(o.handle), unlisted: o.visibility === 'unlisted' }))
 
 /** Gateway takes one line of 1 to 200 characters (catalog/check.rs), so a longer description is cut. */
 const summaryOf = (description: string, name: string) => [...description.replace(/\s+/g, ' ').trim()].slice(0, 200).join('').trim() || name
@@ -175,8 +175,15 @@ export default defineRest<'catalog'>({
     if (action === 'approve' || action === 'refuse') await rest.post(`${path}/decision`, { decision: action === 'approve' ? 'approved' : 'refused', ...(why && { reason: why }) })
     else await rest.post(`${path}/withdraw`, { ...(action === 'withdrawAll' && { allVersions: true }), ...(why && { reason: why }) })
   },
-  'catalog.publish': async ({ id, name, description, version }, rest) =>
-    publish(rest, { slug: name, title: name, summary: summaryOf(description, name), manifest: { skills: [{ id, version }] } }),
+  'catalog.publish': async ({ id, name, description, version, details }, rest) => {
+    const manifest = { skills: [{ id, version }] }
+    if (!details) return publish(rest, { slug: name, title: name, summary: summaryOf(description, name), manifest })
+    const { slug, title, summary, visibility, update } = details
+    const body = { title, summary, visibility, manifest }
+    const result = obj(update ? await rest.patch(`/v1/profile/items/${seg(slug)}`, body) : await rest.post('/v1/profile/items', { kind: 'setup', slug, ...body }))
+    if (str(result.slug) !== slug) throw new Error('Refresh to check what was published.')
+    return { handle: str(result.handle), slug }
+  },
   'catalog.publishSetup': async ({ skills, servers }, rest) => {
     const mcpServers = servers.map((one) => {
       // The page left these out already. Nothing goes out on its word alone.
