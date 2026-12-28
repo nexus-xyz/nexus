@@ -15,6 +15,7 @@ use super::pdf_anchor::Lead;
 use super::pdf_blocks::Blocks;
 use super::reader;
 
+mod codec;
 #[path = "pdf_draw_anchor.rs"]
 mod draw_anchor;
 #[path = "pdf_text_order.rs"]
