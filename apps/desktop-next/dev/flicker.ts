@@ -67,10 +67,7 @@ const SCENES: Record<string, Scene> = {
   // Its rows come from the system.
   microphones: { path: session, on: button('Choose a microphone') },
   'model picker': { path: session, on: button(/Opus/) },
-  usage: { page: true, world: 'crew', path: '/session/cs_lead', on: button(/^Billed to your Claude plan/) },
-  // It is asked for the budget only once it is open: with a bar for the owner, and without one for a member.
-  'usage, slow': { page: true, world: 'crew', path: '/session/cs_lead', slow: '**/v1/spend', on: button(/^Billed to your Claude plan/) },
-  'usage of a member, slow': { page: true, world: 'crew-member', path: '/session/cs_lead', slow: '**/v1/spend', on: button(/^Billed to your Claude plan/) },
+  usage: { page: true, world: 'accounts-four', path: '/session/cs_codex', on: button(/^Your ChatGPT plan/) },
   'pull request': { page: true, world: 'workbench', path: '/session/cs_bench', on: button(/^Pull request #12/) },
   'cloud machine': { path: '/session/cs_docs', on: button('Cloud') },
   background: { path: '/', on: button('Background') },

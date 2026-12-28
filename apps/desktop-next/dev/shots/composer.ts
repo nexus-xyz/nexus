@@ -63,14 +63,15 @@ export default {
       await composer(page).fill('Look at the login test once more. It fails about one time in twenty on the slow runner, and I would like to know whether that is the clock, the network or the test itself before we change anything.')
     },
   },
-  // Who pays for an open session is a fact, and nothing claims to know how much of a plan is used.
+  // Who pays is picked with the model and nowhere else, and nothing claims to know how much of a plan is used.
   gauge: {
     world: 'crew',
     path: '/session/cs_lead',
     run: async (page) => {
-      await page.getByRole('button', { name: /^Billed to your Claude plan/ }).click()
-      await page.getByText('Set when the session started').waitFor()
-      if (await page.locator('[data-gauge]:not([inert] *)').getByText('%').count()) throw new Error('It shows a share that nothing told it')
+      const model = page.getByRole('button', { name: /^Model: / }).last()
+      await model.hover()
+      await page.getByText('On your Claude plan').waitFor()
+      if (await page.locator('[data-gauge]:not([inert] *)').count()) throw new Error('It shows a ring that nothing told it of')
     },
   },
   slash: {

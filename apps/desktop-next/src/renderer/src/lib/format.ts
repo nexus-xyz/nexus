@@ -82,3 +82,6 @@ export function modelName(id: string): string {
 }
 const capital = (word: string) => word[0]!.toUpperCase() + word.slice(1)
 const AGENTS: Record<string, string> = { claude: 'Claude Code', codex: 'Codex', nexus: 'Nexus', grok: 'Grok', opencode: 'OpenCode', antigravity: 'Antigravity', copilot: 'GitHub Copilot', muse: 'Muse Code', vibe: 'Mistral Vibe', acp: 'Your agent' }
+
+/** "Claude" of Claude Code: the plan's name. */
+export const planOf = (agent: string | null | undefined) => (agent === 'claude' ? 'Claude' : agent === 'codex' ? 'ChatGPT' : agentName(agent))

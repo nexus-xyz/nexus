@@ -217,8 +217,9 @@ def ends(thread):
 
 def machine_has():
     """Says what this machine has that a container of its image may not have: what is mounted under /run and /dev, the
-    folders outside the home folder that every user may write in, and the services that run. Long numbers are cut out,
-    so no name says which machine this is."""
+    folders outside the home folder that every user may write in, the services that run, and the kinds of file system of
+    the home folder and of the folders for temporary files. Long numbers are cut out, so no name says which machine this
+    is."""
 
     def told(what, *args):
         done = subprocess.run(args, capture_output=True, text=True, check=False)
@@ -229,6 +230,8 @@ def machine_has():
     told("folders that all may write in", "sh", "-c",
         "sudo -n find / \\( -path /proc -o -path /sys -o -path /home -o -path /var/lib/docker -o -path /var/lib/containerd "
         "\\) -prune -o -type d -perm -0002 -printf '%p %m %F\\n' 2>/dev/null")  # fmt: skip
+    # As a setup that runs beside an agent asks it.
+    told("file systems", "sh", "-c", "for at in ~ /tmp /var/tmp; do echo \"$at $(stat -f -c %T $at)\"; done")
     told("services", "sh", "-c", "systemctl list-units --type=service,socket --state=active --plain --no-legend | cut -d' ' -f1")
 
 
@@ -395,6 +398,7 @@ def main():
         check(bool(parts["before"] and parts["during"] and parts["after"]), "there were pushes before, during and after the change")
     check(host_process() == process, "it is one host process from start to end")
     app_calls(thread, project)
+    machine_has()
     # Left at work, for what a sleep does to it.
     asleep = f"agent-asleep-{int(time.time())}"
     call("wb_send", {"threadId": thread, "text": work(asleep), "images": []})

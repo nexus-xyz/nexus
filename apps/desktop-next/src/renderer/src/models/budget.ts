@@ -1,5 +1,8 @@
+import { useQuery } from '@tanstack/react-query'
 import { dollarsOf } from '@/lib/format'
+import { call } from '@/services/platform'
 import type { PersonBudget, Spend } from '@shared/rest/usage'
+import { useAccess } from './access'
 
 // The person's own Nexus budget in words, as GPUI's `nexus_budget.rs` says it: never the organization's, which owners
 // and admins read in Usage.
@@ -40,4 +43,14 @@ export function budgetOf(spend: Spend | undefined, own: PersonBudget | undefined
     caption: `Your budget · ${resets}`,
     resets: next,
   }
+}
+
+/** The person's own Nexus budget. Undefined: it is still read, or nobody says it. */
+export function useBudget(enabled = true): Budget | undefined {
+  const { signedIn, userId: me } = useAccess()
+  const month = useQuery({ queryKey: ['usage', 'spend'], queryFn: () => call('usage.spend'), enabled: signedIn && enabled, staleTime: 60_000, retry: false })
+  const spend = month.data
+  // Only who has the organization's budget needs their own month beside it.
+  const people = useQuery({ queryKey: ['usage', 'budgets'], queryFn: () => call('usage.budgets'), enabled: !!spend && spend.budgetUsd !== null, staleTime: 60_000, retry: false })
+  return budgetOf(spend, people.data?.people.find(({ userId }) => userId === me))
 }

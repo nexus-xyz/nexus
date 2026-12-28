@@ -182,7 +182,7 @@ const WANTED: [string, string][] = [
   ['codex login', 'agents:plan-codex'],
   ['openai plan', 'agents:plan-codex'],
   ['subscription', 'agents:plan-claude'],
-  ['who pays', 'agents:who-pays'],
+  ['who pays', 'agents:plans'],
   ['dark mode', 'appearance:theme'],
   ['how do i turn on dark mode', 'appearance:theme'],
   ['theme', 'appearance:theme'],
