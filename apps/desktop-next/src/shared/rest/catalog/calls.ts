@@ -204,6 +204,20 @@ export default defineRest<'catalog'>({
       throw browsing(error)
     }
   },
+  'catalog.installed': async (_, rest) => {
+    const data = obj(await rest.get('/v1/profile/installs').catch(() => null))
+    if (!Array.isArray(data.items)) return null
+    return list(data.items).flatMap((one) => {
+      const handle = str(one.handle)
+      const slug = str(one.slug)
+      const version = num(one.version)
+      const latest = num(one.latestVersion)
+      if (![handle, slug].every((part) => /^[a-z0-9][a-z0-9-]*$/.test(part)) || !version) return []
+      const update = one.updateAvailable === true && latest !== undefined && latest > version
+      return [{ handle, slug, title: str(one.title) || slug, version, latest, update }]
+    }).sort((a, b) => Number(b.update) - Number(a.update))
+  },
+  'catalog.uninstall': async ({ handle, slug }, rest) => { await rest.delete(itemPath(handle, slug)) },
   'catalog.preview': async ({ handle, slug }, rest) => {
     const answer = await rest.get(itemPath(handle, slug)).catch((error) => {
       throw installing(error)

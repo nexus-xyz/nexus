@@ -91,7 +91,7 @@ describe("the settings' list", () => {
       ['Agents: Approvals and memory', 'Permissions', 'Memory', 'Personality', 'Shared memory'],
       ['Tools: Connectors'],
       ['Tools: MCP servers'],
-      ['Tools: Skills', '> Browse', '> Import settings', '↗ Installed'],
+      ['Tools: Skills', '> Browse', '> Import settings', '> Installed'],
       ['Environments: Projects'],
       ['Environments: Schedules'],
       ['Environments: This computer'],

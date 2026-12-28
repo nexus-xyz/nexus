@@ -30,7 +30,6 @@ export const ALSO: Record<string, string> = {
   slack: 'connector-rules',
   'org-integrations': 'connector-rules',
   'model-access': 'model-policy',
-  installed: 'skills',
   'settings/connectors': 'connections',
   'settings/provider-keys': 'providers',
   'provider-keys': 'providers',

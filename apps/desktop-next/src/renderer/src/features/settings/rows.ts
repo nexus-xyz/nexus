@@ -51,7 +51,7 @@ export const ROWS: readonly NavRow[] = [
 
   { id: 'connectors', label: 'Connectors', icon: Plug, scope: 'you', group: USE },
   { id: 'mcp', label: 'MCP servers', icon: Blocks, scope: 'you', group: USE },
-  { id: 'skills', label: 'Skills', icon: Sparkles, scope: 'you', group: USE, web: [{ id: 'installed', label: 'Installed', path: '/settings/installed', hint: 'What you added from the catalog', words: 'setups plugins themes added catalog' }] },
+  { id: 'skills', label: 'Skills', icon: Sparkles, scope: 'you', group: USE },
 
   { id: 'projects', label: 'Projects', icon: ProjectIcon, scope: 'you', group: WORK },
   { id: 'schedules', label: 'Schedules', icon: CalendarClock, scope: 'you', group: WORK },
