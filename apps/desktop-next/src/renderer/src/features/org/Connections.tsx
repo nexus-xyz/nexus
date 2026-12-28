@@ -6,13 +6,13 @@ import { Loaded, Note, Row, Section, useSave } from '@/features/settings'
 import { useAccess } from '@/models/access'
 import { call } from '@/services/platform'
 import { Badge, Button, EmptyState, IconButton, Sheet, Switch } from '@/ui'
-import { ServiceMark } from '@/ui/ServiceMark'
 import type { Connection, Connector } from '@shared/rest/connections'
 import { works } from '@shared/rest/connectorConsent'
 import { inOrder, shelfOf, SHELVES, statusOf, tabOf } from './connectorWords'
 import { Account, DRAWER, KeyForm, useConnect } from './ConnectorAccounts'
 import { asked, ConnectorAsk, useRequests } from './ConnectorAsk'
 import { useConnectorFilters } from './ConnectorFilters'
+import { backToTile, ConnectorShelf, ConnectorTile } from './ConnectorTile'
 import { CustomMcp } from './CustomMcp'
 
 const TABS = ['all', 'connected', 'discover', 'preview'] as const
@@ -52,19 +52,14 @@ export function Connections() {
               const shown = open && all.find((c) => c.id === open.id)
               return [
                 <div key="filters">{filters.bar(seen, places, first && (() => setOpen({ id: first.id })), <RefreshConnectors busy={accounts.isFetching} />)}</div>,
-                shown && <Details key="details" typing={open.form} connector={shown} accounts={mine(shown.id)} shared={shared(shown.id)} own={own} close={() => setOpen(null)} />,
+                shown && <Details key="details" typing={open.form} connector={shown} accounts={mine(shown.id)} shared={shared(shown.id)} own={own} close={() => (setOpen(null), backToTile(shown.id))} />,
                 !shelves.length && <div key="nothing">{filters.nothing}</div>,
                 ...shelves.map((shelf) => (
-                  <Section
-                    key={shelf.id}
-                    title={shelf.title}
-                    hint={shelf.note}
-                    anchor={shelf.id}
-                  >
+                  <ConnectorShelf key={shelf.id} title={shelf.title} hint={shelf.note} anchor={shelf.id}>
                     {shelf.list.map((connector) => (
                       <One key={connector.id} connector={connector} accounts={mine(connector.id)} shared={shared(connector.id)} own={own} open={setOpen} />
                     ))}
-                  </Section>
+                  </ConnectorShelf>
                 )),
                 <CustomMcp key="custom-mcp" />,
               ]
@@ -86,32 +81,30 @@ function One({ connector, accounts, shared, own, open }: { connector: Connector;
   const status = statusOf(connector, accounts, own)
   const connect = useConnect(connector, 'user', () => open({ id: connector.id, form: true }))
   const asks = connector.offered && connector.usable === 'no' && !access.can('policy.manage')
-  const requests = useRequests()
-  const held = asks ? requests.data?.find((one) => one.connector === connector.id && one.state === 'held') : undefined
   const who = accounts.map((a) => a.label).join(', ') || (shared.length ? `${shared.map((a) => a.label).join(', ')}, shared by ${access.orgName}` : '')
   return (
-    <div data-anchor={connector.id}>
-      <Row
-        label={connector.name}
-        lead={<ServiceMark id={connector.id} name={connector.name} drawn={connector.drawn} />}
-        hint={
-          <>
-            {connector.purpose}
-            {who && <span className="block">{who}</span>}
-            {held && <span className="block">{asked(held, access.orgName, access.teams)}</span>}
-          </>
-        }
+    <div data-anchor={connector.id} className="min-w-0 rounded-md">
+      <ConnectorTile
+        id={connector.id}
+        name={connector.name}
+        drawn={connector.drawn}
+        purpose={connector.purpose}
+        detail={who || undefined}
+        status={status}
         open={() => open({ id: connector.id })}
-      >
-        {connect.status}
-        {status && <Badge tone={status.tone}>{status.text}</Badge>}
-        {asks && <ConnectorAsk connector={connector} />}
-        {personalFor(connector, own) && accounts.length === 0 && (
-          <Button size="sm" disabled={connect.busy} onClick={() => connect.press()}>
-            {shared.length ? 'Connect your own' : 'Connect'}
-          </Button>
-        )}
-      </Row>
+        action={
+          asks ? (
+            <ConnectorAsk connector={connector} />
+          ) : personalFor(connector, own) && accounts.length === 0 ? (
+            <>
+              {connect.status}
+              <Button size="sm" disabled={connect.busy} onClick={() => connect.press()}>
+                {shared.length ? 'Connect your own' : 'Connect'}
+              </Button>
+            </>
+          ) : undefined
+        }
+      />
     </div>
   )
 }
@@ -120,11 +113,15 @@ function One({ connector, accounts, shared, own, open }: { connector: Connector;
 function Details({ typing = false, connector, accounts, shared, own, close }: { typing?: boolean; connector: Connector; accounts: Connection[]; shared: Connection[]; own: boolean; close(): void }) {
   const access = useAccess()
   const personal = personalFor(connector, own)
+  const requests = useRequests()
+  const asks = connector.offered && connector.usable === 'no' && !access.can('policy.manage')
+  const held = asks ? requests.data?.find((one) => one.connector === connector.id && one.state === 'held') : undefined
   const [form, setForm] = useState(typing)
   const connect = useConnect(connector, 'user', () => setForm(!form))
   return (
     <Sheet open onOpenChange={(open) => !open && close()} title={connector.name} description={connector.purpose || undefined} className={DRAWER}>
       {!connector.offered && <Note>{connector.name} is in preview and not available here yet. Your accounts are saved but not used.</Note>}
+      {held && <Note>{asked(held, access.orgName, access.teams)}</Note>}
       {((own && accounts.length > 0) || shared.length > 0 || personal) && (
         <Section title="Accounts" action={connect.status}>
           {own && accounts.map((account) => <Account key={account.account} connector={connector} account={account} shares={shared.length > 0} reconnect={personal ? connect.press : undefined} />)}

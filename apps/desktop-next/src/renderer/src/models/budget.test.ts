@@ -18,3 +18,11 @@ test('an owner sees their own month, never the organization’s', () => {
 test('a member sees what is left for them', () => {
   expect(budgetOf({ ...spend, budgetUsd: null, remainingUsd: 1.25, resetsAt: '2026-12-01T00:00:00Z' }, undefined, now)).toEqual({ figure: '$1.25', rest: 'left for you', caption: 'Your budget · resets Dec 1', resets: 'Dec 1' })
 })
+
+test('spend under a cent is exact, and a limit stays short', () => {
+  expect(budgetOf({ ...spend, budgetUsd: null, remainingUsd: null, spentUsd: 0.002814 }, undefined, now)).toEqual({ figure: '$0.002814', rest: 'spent this month', caption: 'No personal limit' })
+  expect(budgetOf({ ...spend, budgetUsd: null, remainingUsd: null, spentUsd: 0.3114 - 0.308586 }, undefined, now)?.figure).toBe('$0.002814')
+  expect(budgetOf(spend, { ...own, limitUsd: null, spentUsd: 0.01 }, now)).toEqual({ figure: '$0.01', rest: 'spent this month', caption: 'No personal limit · resets Jan 1' })
+  expect(budgetOf(spend, { ...own, limitUsd: 50, spentUsd: 0, reservedUsd: 0 }, now)).toMatchObject({ figure: '$50', rest: 'left of your $50' })
+  expect(budgetOf(spend, { ...own, limitUsd: 10, spentUsd: 9.997186, reservedUsd: 0 }, now)?.figure).toBe('$0.002814')
+})

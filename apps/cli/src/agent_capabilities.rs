@@ -106,6 +106,19 @@ fn exports_to_session(agent: Agent) -> bool {
     in_env || in_args
 }
 
+/// Agents in the default CLI build, in catalog order.
+#[cfg(test)]
+pub(crate) const SHIPPED_AGENTS: &[Agent] = &[
+    Agent::Claude,
+    Agent::Codex,
+    Agent::Antigravity,
+    Agent::Opencode,
+    Agent::Grok,
+    Agent::Copilot,
+    Agent::Vibe,
+    Agent::Muse,
+];
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -126,12 +139,13 @@ mod tests {
     fn row(agent: Agent, access: Value) -> Value {
         let entry = agent.entry();
         let capabilities = capabilities(agent);
-        // kit keeps the arguments before the id (`--resume`); the entry writes the id's place (`--resume {id}`).
+        // Kit keeps the arguments before the id. The entry also writes the id's place.
         let resume = entry
             .session
             .resume
-            .strip_suffix(" {id}")
-            .expect("the entry's resume arguments end with the id");
+            .strip_suffix("{id}")
+            .expect("the entry's resume arguments end with the id")
+            .trim_end();
         json!({
             "access": access,
             "executable": entry.identity.executable,
@@ -154,8 +168,7 @@ mod tests {
         let agents: Vec<Value> = Agent::ALL
             .into_iter()
             .zip(access)
-            // The kit fixture describes the agents in the shipped CLI.
-            .filter(|(agent, _)| *agent != Agent::Copilot)
+            .filter(|(agent, _)| SHIPPED_AGENTS.contains(agent))
             .map(|(agent, access)| row(agent, access))
             .collect();
         let fixture = json!({
@@ -179,19 +192,15 @@ mod tests {
     fn kit_fixture_matches_the_computed_capabilities() {
         let path = fixture_path();
         let computed = fixture();
-        let shipped = [Agent::Grok, Agent::Muse, Agent::Vibe];
-        let has = |agent| Agent::ALL.contains(&agent);
+        let ships_all = SHIPPED_AGENTS.iter().all(|agent| Agent::ALL.contains(agent));
         if std::env::var(BLESS).is_ok_and(|value| value == "1") {
-            assert!(
-                shipped.into_iter().all(has),
-                "bless the fixture with the default CLI features"
-            );
+            assert!(ships_all, "bless the fixture with the default CLI features");
             std::fs::write(&path, &computed).expect("write the fixture");
             return;
         }
         // A missing file fails here by name, not as a stale one: CI's sparse checkout must list it.
         let stored = std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-        let stored = if shipped.into_iter().all(has) {
+        let stored = if ships_all {
             stored
         } else {
             let mut fixture: Value = serde_json::from_str(&stored).expect("the fixture is JSON");
@@ -199,9 +208,9 @@ mod tests {
                 .as_array_mut()
                 .expect("the fixture's agents")
                 .retain(|row| {
-                    !shipped
-                        .into_iter()
-                        .any(|agent| row["executable"] == agent.command() && !has(agent))
+                    !SHIPPED_AGENTS
+                        .iter()
+                        .any(|agent| row["access"]["agent"] == agent.as_str() && !Agent::ALL.contains(agent))
                 });
             serde_json::to_string_pretty(&fixture).expect("JSON") + "\n"
         };

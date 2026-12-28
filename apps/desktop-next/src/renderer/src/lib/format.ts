@@ -28,8 +28,32 @@ export function compact(count: number): string {
   return count < 1_000_000 ? short(count / 1000, count < 10_000 ? 1 : 0, 'k') : short(count / 1_000_000, 1, 'M')
 }
 
-/** "$0.18". Less than a cent is said as such. */
-export const dollarsOf = (usd: number): string => (usd > 0 && usd < 0.005 ? '<$0.01' : `$${usd.toFixed(2)}`)
+/** Spend below a cent keeps the precision of the calls that make it up. */
+// As the website says it: in en-US, and to the nearest cent with a half going up, also when a float holds a hair less.
+const dollars = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' })
+// Six places for microdollars, eight for the finest spend the API reports: enough to keep a cent's fractions exact,
+// and short enough that the noise of a float calculation (0.002813999999999983) rounds back to 0.002814.
+const small = new Intl.NumberFormat('en-US', { minimumFractionDigits: 6, maximumFractionDigits: 8 })
+const cents = (n: number) => {
+  const rounded = Math.round(Math.round(Math.abs(n) * 1_000_000) / 10_000) / 100
+  return n < 0 && rounded !== 0 ? -rounded : rounded
+}
+const finite = (n: number | null | undefined) => (typeof n === 'number' && Number.isFinite(n) ? n : 0)
+/** Real spend: "$0.18", "$50.00", and "$0.002814" below a cent. */
+export const dollarsOf = (usd: number | null | undefined): string => {
+  const n = finite(usd)
+  const abs = Math.abs(n)
+  // Round at the eighth place before choosing the branch: 0.009999999 is a cent, not $0.010000.
+  const fine = Math.round(abs * 1e8) / 1e8
+  if (fine >= 1e-8 && fine < 0.01) return `${n < 0 ? '-' : ''}$${small.format(fine)}`
+  return dollars.format(cents(n))
+}
+
+/** An estimate at API prices: "$0.18". Less than a cent is said as such. */
+export const estimateOf = (usd: number | null | undefined): string => {
+  const n = finite(usd)
+  return n > 0 && n < 0.005 ? '<$0.01' : dollars.format(cents(n))
+}
 
 /**
  * `Intl` formats, made once: `toLocaleString` makes a new one for each call, and each row of a transcript has a time.

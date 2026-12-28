@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { RemoteControlState, RemoteView } from '@shared/contract'
-import { keyOf, nextQuestion, titleOf } from './questions'
+import { controlledLine, keyOf, nextQuestion, titleOf } from './questions'
 
 const view = (control: Partial<RemoteControlState> | null, rest: Partial<RemoteView> = {}): RemoteView => ({
   device: { state: 'trusted', code: 'S6324WBKGOCM3TNW', trust: 'approvals' },
@@ -50,5 +50,15 @@ describe('what Remote control asks', () => {
     expect(question).toEqual({ kind: 'turn-on', ask: phone })
     expect(titleOf(question!)).toBe('iPhone wants to use this computer')
     expect(titleOf({ kind: 'turn-on', ask: { deviceId: 'd', askedAt: 1 } })).toBe('Your phone wants to use this computer')
+  })
+})
+
+describe('the session that a device controlled', () => {
+  it('says which one and when, for ten minutes', () => {
+    const at = 1_000_000_000
+    expect(controlledLine({ deviceId: 'dev_phone', name: 'iPhone', at }, at + 2 * 60_000)).toBe('Controlled from iPhone · 2 min ago')
+    expect(controlledLine({ deviceId: 'dev_phone', at }, at)).toBe('Controlled from another device · just now')
+    expect(controlledLine({ deviceId: 'dev_phone', name: 'iPhone', at }, at + 10 * 60_000)).toBeNull()
+    expect(controlledLine(null)).toBeNull()
   })
 })

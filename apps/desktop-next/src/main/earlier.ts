@@ -45,6 +45,7 @@ export function prefsFrom(shared: Obj, own: Obj, version: string, usual: Desktop
     startHidden: flag(shared.menuBarOnly, usual.startHidden),
     keepAwake: flag(shared.keepAwake, usual.keepAwake),
     keepDisplayOn: flag(awake.display, usual.keepDisplayOn),
+    keepAwakeRemote: flag(shared.keepAwakeRemoteControl, usual.keepAwakeRemote),
     keepAgents: flag(shared.keepAgentsRunning, usual.keepAgents),
     notify: {
       ...usual.notify,

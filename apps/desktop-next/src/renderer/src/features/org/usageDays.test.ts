@@ -28,7 +28,10 @@ it('rounds a half cent up, as the website does', () => {
   expect(usd(12.245)).toBe('$12.25')
   expect(usd(1234.5)).toBe('$1,234.50')
   expect(usd(-0.015)).toBe('-$0.02')
+  expect(usd(-0.0042)).toBe('-$0.004200')
   expect(usd(0.0042)).toBe('$0.004200')
+  expect(usd(0.00999999)).toBe('$0.00999999')
+  expect(usd(50)).toBe('$50.00')
 })
 
 it('a day without a call is a day of nothing', () => {

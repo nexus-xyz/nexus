@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DISCOVER_IDEAS, DISCOVER_NEWS, seenNewsOf, unseenNews } from "./agent-discover";
+import { DISCOVER_IDEAS, DISCOVER_NEWS, ideasFor, seenNewsOf, unseenNews } from "./agent-discover";
 
 // Discover's static words (A15): the ideas, what each connector unlocks, and the dot on What's new.
 
@@ -18,6 +18,22 @@ describe("Discover's static lists", () => {
 
   it("keeps each What's new id unique", () => {
     expect(new Set(DISCOVER_NEWS.map((item) => item.id)).size).toBe(DISCOVER_NEWS.length);
+  });
+});
+
+describe("the ideas Nexus can answer here", () => {
+  const ids = (catalog?: Parameters<typeof ideasFor>[0]) => ideasFor(catalog).map((idea) => idea.id);
+  const free = ["draft-reply", "my-spend", "what-it-knows"];
+
+  it("keeps an idea only where its connector is offered and available to the person", () => {
+    expect(ids([{ name: "linear", offered: true, usable: true }, { name: "google-calendar", offered: false, usable: false }])).toEqual(["draft-reply", "my-issues", "my-spend", "what-it-knows"]);
+    expect(ids([{ name: "gmail", offered: true, usable: false }, { name: "notion", offered: true, usable: null }])).toEqual(free);
+    expect(ids([{ name: "google-calendar", offered: false, usable: true }])).toEqual(free);
+  });
+
+  it("keeps only the ideas that need no connector without a catalog", () => {
+    expect(ids(undefined)).toEqual(free);
+    expect(ids([])).toEqual(free);
   });
 });
 

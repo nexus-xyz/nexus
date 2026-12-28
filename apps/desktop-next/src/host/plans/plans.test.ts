@@ -26,7 +26,7 @@ const SECRET = ['sk-ant', 'oat01', 'test'.repeat(12)].join('-')
 const token = () => PlanToken.of(SECRET)!
 const ana = { gateway: 'https://a.test', user: 'u_ana' } as never
 const bo = { gateway: 'https://a.test', user: 'u_bo' } as never
-const someone = (account: unknown = ana) => ({ account, gateway: { get: () => Promise.reject(new Error('offline')) } }) as { account: never; gateway: never }
+const someone = (account: unknown = ana) => ({ account, gateway: { get: () => Promise.reject(new Error('offline')), delete: async () => {} } }) as { account: never; gateway: never }
 
 let views: PlansView[]
 beforeEach(() => {

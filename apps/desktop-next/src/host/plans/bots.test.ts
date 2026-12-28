@@ -56,6 +56,7 @@ async function app({ connected = true, agents = [] as AgentStatus[], keys = memo
       throw new GatewayError('no', 404, null, null)
     },
     shared: (path: string): Promise<unknown> => gateway.get(path),
+    delete: () => Promise.reject(new GatewayError('no such login', 404, 'not_found', null)),
     post: async (path: string, body: Record<string, unknown>, headers: Record<string, string>) => {
       expect(path).toBe('/v1/bots/plan/claim')
       asked.push({ body, key: headers['Idempotency-Key']! })
