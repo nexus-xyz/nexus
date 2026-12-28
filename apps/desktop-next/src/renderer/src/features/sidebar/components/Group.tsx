@@ -101,7 +101,9 @@ function Whole({ group, letters }: Props) {
       if (drag.kind === 'group') return drag.id !== key ? (after ? 'after' : 'before') : undefined
       // A session is filed in a section, or goes back to its own project.
       if (drag.kind !== 'session' || drag.from === key) return
-      return kind === 'section' || useLists.getState().sessions.get(drag.id!)?.row.project === id ? 'into' : undefined
+      const { sessions, joined } = useLists.getState()
+      const project = sessions.get(drag.id!)?.row.project
+      return kind === 'section' || (project && (joined.aliases.get(project) ?? project) === id) ? 'into' : undefined
     },
     (drag, after) => {
       if (drag.kind === 'group') {

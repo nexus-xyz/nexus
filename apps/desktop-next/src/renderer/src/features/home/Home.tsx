@@ -64,6 +64,7 @@ const PLACEHOLDER = 'Build anything, / for skills, @ for context'
 /** A new session: what to build, in which project, where, and with which agent. */
 export function Home({ project: asked }: { project?: string }) {
   const all = useLists((s) => s.projects)
+  const { visible, aliases } = useLists((s) => s.joined)
   // A computer whose service cannot come up has no list to wait for: the line under the box says what is wrong.
   const coming = useConnection((s) => s.state === 'starting' || s.state === 'ready')
   // Without Nexus's cloud its list never comes: nothing waits for it, and this computer goes on.
@@ -313,7 +314,7 @@ export function Home({ project: asked }: { project?: string }) {
           <OpensDown>
           <Composer draft="home" cloud={toCloud && !cannot} blocked={cut || nowhere || unsure || waits || dead || !!start.error || !!cannot} why={why} onBlocked={() => unsure && !dead && !cut && setEarly({ project: (picked ?? awaited)?.id, words: readDraft('home'), saw: tray })} note={toStart ? 'Your message waits here.' : looks ? `Your message wasn't sent yet: your projects have loaded, and this session would now start in ${picked?.name ?? 'no project'}.` : undefined} placeholder={PLACEHOLDER} onSend={send} where={
             <>
-              <ProjectChip project={picked ?? awaited} unnamed={unnamed} projects={projects} onPick={pick} onRepo={pickRepo} goes={repoGoes(signedIn, notYet, local)} repo={repo} />
+              <ProjectChip project={visible.find(({ id }) => id === aliases.get(picked?.id ?? '')) ?? picked ?? awaited} unnamed={unnamed} projects={visible.filter(({ id }) => id !== workspace)} onPick={pick} onRepo={pickRepo} goes={repoGoes(signedIn, notYet, local)} repo={repo} />
               {none && !awaited && !unnamed && (local || notAllowed) && (signedIn || without) && <NoProjectPlace place={inCloud || notAllowed ? 'cloud' : 'here'} without={without} onPick={(place) => (setRefused(undefined), setReached((without || notYet) && place === 'cloud'), !without && !(notYet && place === 'cloud') && usePicked.setState({ cloud: place === 'cloud' }))} />}
               {repo && !like && !cut && <Chip icon={Cloud}>Cloud</Chip>}
               {!cut && (!none || awaited || unnamed) && !own && !(repo && !like) && !(start.error && !start.data) && <PlaceChip start={start.data} onChoose={(change) => (setReached(false), choose(change))} onCloud={without || notYet ? () => setReached(true) : undefined} review={chosen.review ?? undefined} />}

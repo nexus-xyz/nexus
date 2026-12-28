@@ -6,6 +6,7 @@ import { confirm, DangerRow, Row, Section, useSave } from '@/features/settings'
 import { useAccess } from '@/models/access'
 import { navigate } from '@/models/navigation'
 import { notify } from '@/models/notices'
+import { refreshLinks } from '@/models/sessions/lists'
 import { readCloudProjects } from '@/models/sessions'
 import { call } from '@/services/platform'
 import { IconButton, Input, Select } from '@/ui'
@@ -64,7 +65,7 @@ export function General({ project }: { project: GatewayProject }) {
                 icon={X}
                 size="sm"
                 label={`Remove ${repo.name}`}
-                onClick={() => confirm({ title: `Remove ${repo.name} from ${name}?`, body: "New sessions won't have it. Copies that are already cloned aren't deleted. Nexus checks the project's setup again.", action: 'Remove', danger: true, run: () => call('projects.removeRepo', { project: id, repo: repo.key }) })}
+                onClick={() => confirm({ title: `Remove ${repo.name} from ${name}?`, body: "New sessions won't have it. Copies that are already cloned aren't deleted. Nexus checks the project's setup again.", action: 'Remove', danger: true, run: () => call('projects.removeRepo', { project: id, repo: repo.key }).then(refreshLinks) })}
               />
             )}
             </span>
@@ -73,7 +74,7 @@ export function General({ project }: { project: GatewayProject }) {
         {repos.length === 0 && <Row label="No repositories yet" hint="Sessions start in an empty folder." />}
         {admin && (
           <Row label="Add a repository" hint={linked.isError ? `Couldn't load the linked repositories. ${linked.error.message}` : linked.data && more.length === 0 ? `This project already has every repository linked to ${org}.` : undefined}>
-            {more.length > 0 && <Select key={repos.length} label="Add a repository" value={undefined} placeholder="Pick one…" disabled={listing.busy} options={more.map((repo) => ({ value: repo.key, label: repo.name }))} onValueChange={(repo) => void listing.save(() => call('projects.setRepo', { project: id, repo }))} />}
+            {more.length > 0 && <Select key={repos.length} label="Add a repository" value={undefined} placeholder="Pick one…" disabled={listing.busy} options={more.map((repo) => ({ value: repo.key, label: repo.name }))} onValueChange={(repo) => void listing.save(() => call('projects.setRepo', { project: id, repo }).then(refreshLinks))} />}
           </Row>
         )}
       </Section>
