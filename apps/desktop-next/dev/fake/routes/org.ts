@@ -1,11 +1,16 @@
 import { part, Refused, type Routes } from '../routes'
 import { accounts, browser } from './connections'
 
+const company = () => ({ public: false, shown: false, title: 'Tools for the team', links: [], showMembers: true, showActivity: true, membersCap: 'any' })
+
 const settings = () => ({
   chatRetentionDays: 90,
   defaults: { chatRetentionDays: 365, cloudIdleMinutes: 5 },
   agentSubscriptions: true,
   multiplayerSessions: true,
+  sessionContent: 'user',
+  webSessionViewer: true,
+  cloudHistory: true,
   cloudIdleMinutes: 5 as number | null,
   cloudEgress: null as unknown,
   requireDeviceApprovals: false,
@@ -54,6 +59,10 @@ const SETTINGS: Record<string, (value: unknown) => boolean> = {
   'artifacts.pages': flag,
   'artifacts.pages.public': flag,
   'artifacts.pages.queries': flag,
+  sessionContent: oneOf('never', 'user', 'user_and_org'),
+  multiplayerSessions: flag,
+  webSessionViewer: flag,
+  cloudHistory: flag,
 }
 const placement = () => ({ placement: 'nexus_and_own', defaultProvider: 'nexus', personalRunners: false })
 const providers = () => [{ id: 'rpv_acme', name: 'Acme GCP', features: [], createdAt: '2026-11-03T09:00:00Z' }]
@@ -66,6 +75,8 @@ const systems = () => [
 ]
 
 export default {
+  'GET /v1/orgs/page': ({ world }) => part(world, 'company', company),
+  'PATCH /v1/orgs/page': ({ world, body }) => Object.assign(part(world, 'company', company), body),
   'GET /v1/orgs/settings': ({ world }) => part(world, 'orgSettings', settings),
   'PUT /v1/orgs/settings': ({ world, body }) => {
     const input = body as Record<string, unknown>
