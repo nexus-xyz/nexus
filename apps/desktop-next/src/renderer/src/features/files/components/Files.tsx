@@ -38,7 +38,7 @@ function Folder({ session }: { session: string }) {
   const strip = tabs.length > 0 && <Tabs session={session} />
 
   return (
-    <div ref={box} className="flex h-full min-h-0 flex-col">
+    <div ref={box} data-files-pane className="flex h-full min-h-0 flex-col">
       {!wide && strip}
       <div className="flex min-h-0 flex-1">
         {(wide || !path) && (
@@ -47,7 +47,7 @@ function Folder({ session }: { session: string }) {
           </div>
         )}
         {(wide || path) && (
-          <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+          <div data-file-view className="flex min-h-0 min-w-0 flex-1 flex-col">
             {wide && strip}
             <div className="min-h-0 flex-1">
               {path ? <Viewer key={path} session={session} path={path} onBack={wide ? undefined : () => setFilesView(session, () => ({ path: undefined }))} outside={outside} /> : <EmptyState className="h-full" title="Open a file" description="Pick one from the list." />}

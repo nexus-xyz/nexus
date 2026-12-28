@@ -1,7 +1,13 @@
 import { lazy } from 'react'
 import { part } from '@/models/registry'
+import { prepare as preparePage } from './prepare'
 
-/** A PDF to read. pdf.js and all of it load when one opens. */
+/** Load the reader alongside the page so its chunk does not delay a press. */
+export function prepare(...args: Parameters<typeof preparePage>) {
+  void import('./components/Reader').catch(() => {})
+  preparePage(...args)
+}
+
 export const PdfReader = lazy(() => import('./components/Reader').then((m) => ({ default: m.Reader })))
 /** An answer that quotes a PDF. */
 export const CitedAnswer = part<{ session: string; at: string; text: string }>(() => import('./components/CitedAnswer').then((m) => m.CitedAnswer))
