@@ -1,6 +1,6 @@
 import type { PlanDelivery } from './contract'
 import { type Gateway, GatewayError } from './gateway'
-import { CONFIRM_DEVICE, refusalOf, SESSION_STOPPED } from './planLogins'
+import { CONFIRM_DEVICE, ON_DEVICE, refusalOf, SESSION_STOPPED } from './planLogins'
 import { sealFor } from './planSeal'
 import type { PlanToken } from './planToken'
 import { list, obj, seg, str } from './rest/read'
@@ -9,8 +9,6 @@ import { list, obj, seg, str } from './rest/read'
 // machine of each of their own sessions, sealed for that machine (./planSeal.ts). Nexus's servers carry it, keep nothing of
 // it and cannot read it. The host of the desktop app and the website's page both use this.
 
-/** What a start names in place of a login of the server's: the person's own app has it. */
-export const ON_DEVICE = 'device'
 /** A machine that takes longer to come up than this has another problem, which its own line says. */
 export const UP_MS = 6 * 60_000
 

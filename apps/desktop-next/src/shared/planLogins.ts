@@ -73,3 +73,13 @@ const REFUSED: Record<string, (plan: string) => string> = {
 export const refusalOf = (error: unknown, agent: string) => (error instanceof GatewayError ? REFUSED[error.code ?? '']?.(planOf(agent)) : undefined)
 const planOf = (agent: string) => (agent === 'codex' ? 'ChatGPT' : 'Claude')
 export const removeLogin = (gateway: Gateway, id: string) => gateway.delete<unknown>(`${PLAN_LOGINS}/${seg(id)}`)
+/** What a start and a session name in place of a login of the server's: the person's own app has it. */
+export const ON_DEVICE = 'device'
+/**
+ * The person disconnected the Claude plan that their device keeps: the server ends the agents that run on it, and their
+ * machines drop it. A server from before that knows no such login.
+ */
+export const endOnMachines = (gateway: Gateway) =>
+  removeLogin(gateway, ON_DEVICE).catch((error: unknown) => {
+    if (!(error instanceof GatewayError && error.status === 404)) throw error
+  })
