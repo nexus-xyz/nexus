@@ -90,7 +90,7 @@ export function SignIn() {
           </Button>
         ) : (
           <>
-            <Button icon={Mail} className="h-11 w-full" onClick={() => void start('email')}>
+            <Button icon={Mail} className="h-10 w-full" onClick={() => void start('email')}>
               Continue with email
             </Button>
             <div className="mt-2 flex justify-center gap-1">

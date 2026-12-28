@@ -78,11 +78,11 @@ export function Plans() {
               </ul>
             )
           )}
-          {allowed && under && !connects.agent && <p className="-mt-1 px-1 text-sm text-pretty text-muted-foreground">{under}</p>}
+          {allowed && under && !connects.agent && <p className="-mt-2 text-sm text-pretty text-muted-foreground">{under}</p>}
         </>
       }
     >
-      {signedIn && !ownCloud && makers?.every(({ onlyHere }) => !onlyHere) ? 'Use the plans you already pay for, on this computer and in the cloud.' : 'Use the plans you already pay for, on this computer.'}
+      {signedIn && !ownCloud && makers?.every(({ onlyHere }) => !onlyHere) ? 'Use the plans you already pay for, here and in the cloud.' : 'Use the plans you already pay for, on this computer.'}
     </StepFrame>
   )
 }

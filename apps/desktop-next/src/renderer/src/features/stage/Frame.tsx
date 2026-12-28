@@ -60,7 +60,8 @@ export function Frame({ waits, title, children, body, back, skip, next, under, e
     event.preventDefault()
     if (next && !next.busy && !next.disabled) next.run()
   }
-  const alone = !back && !skip
+  // A door has one way on, as wide as its card. In the steps it keeps its place at the right.
+  const alone = !back && !skip && !steps
   return (
     <>
     <form
@@ -72,26 +73,26 @@ export function Frame({ waits, title, children, body, back, skip, next, under, e
       onKeyDown={(event: KeyboardEvent) => event.key === 'Enter' && event.repeat && event.preventDefault()}
       className="floats w-full shrink-0 overflow-clip rounded-lg bg-menu shadow-pop ring-1 ring-ring-menu [interpolate-size:allow-keywords]"
     >
-      <div ref={inside} className="flex flex-col gap-4 p-5 pt-17 [@media(max-height:600px)]:gap-3 [@media(max-height:600px)]:pt-11">
-        <div className="px-4 text-center">
-          <h1 id={`${id}t`} className="text-xl font-semibold text-balance text-strong">
+      <div ref={inside} className="flex flex-col gap-5 p-6 pt-12 [@media(max-height:600px)]:gap-3 [@media(max-height:600px)]:pt-9">
+        <div>
+          <h1 id={`${id}t`} className="text-lg font-medium text-balance text-strong">
             {title}
           </h1>
           {children && (
-            <p id={`${id}l`} className="mt-1 text-base text-balance text-muted-foreground">
+            <p id={`${id}l`} className="mt-0.5 text-sm text-pretty text-muted-foreground">
               {children}
             </p>
           )}
         </div>
         {body}
         {error && (
-          <p role="alert" className="animate-arrive text-center text-sm text-balance text-destructive">
+          <p role="alert" className="animate-arrive text-sm text-pretty text-destructive">
             {error}
           </p>
         )}
         {(back || skip || next || under) && (
           // Always in reach: in a small window the answers scroll behind it.
-          <div className="sticky bottom-0 -mx-5 -mb-5 flex flex-col gap-1.5 bg-menu px-5 pt-1 pb-5 [@media(max-height:600px)]:pb-3">
+          <div className="sticky bottom-0 -mx-6 -mb-6 flex flex-col gap-1.5 bg-menu px-6 pb-6 [@media(max-height:600px)]:pb-3">
             <div className="relative flex items-center justify-between gap-2">
               {back && (
                 <Button variant="ghost" icon={ArrowLeft} className="-ml-2 text-muted-foreground" onClick={back.run}>
@@ -105,7 +106,7 @@ export function Frame({ waits, title, children, body, back, skip, next, under, e
                   </Button>
                 )}
                 {next && (
-                  <Button type="submit" variant="primary" className={alone ? 'h-11 w-full' : 'h-9 pr-2'} loading={next.busy} disabled={next.disabled}>
+                  <Button type="submit" variant="primary" className={alone ? 'h-10 w-full' : 'h-8 pr-1.5'} loading={next.busy} disabled={next.disabled}>
                     {!next.busy && next.mark}
                     <span className="fade-end max-w-60">{next.label}</span>
                     {!next.busy && !next.mark && (
