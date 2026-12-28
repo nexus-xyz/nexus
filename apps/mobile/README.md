@@ -85,7 +85,7 @@ TestFlight ("TestFlight" below).
   All bots opens a bot's page (`bot-overview/[id]`). Its first rows open the chat, History and Memory.
   The page also shows the bot's state, Pause or Resume, Rename, Delete and its triggers.
   History lists the runs as the desktop's History tab does (`bot-history/[id]`, `src/bot-history.ts`).
-  A run that started opens its cloud session.
+  A run that started opens its cloud session. A run that waits to start can be taken back.
   Memory shows the bot's log lines and summaries, with a search (`bot-memory/[id]`).
   A person who can change the bot forgets a line with a long press.
   New bot makes a cloud bot (`src/new-bot-sheet.tsx`). Bots on a computer or a Claude plan are made on the desktop.

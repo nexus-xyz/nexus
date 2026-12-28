@@ -1,6 +1,7 @@
 import { runSessionOf, type Bot, type BotTrigger, type RunCard } from "@nexus/kit";
 import { Stack, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { useCallback, useState } from "react";
+import { Alert } from "react-native";
 import { HISTORY_STATUS, historyDetail, outcome } from "@/bot-history";
 import { Empty, Footnote, Loading, Page, Row, Section } from "@/list";
 import { AdminHead } from "@/people-controls";
@@ -14,7 +15,8 @@ const message = (error: unknown) => (error instanceof Error ? error.message : St
 
 /**
  * One bot's runs, newest first, as the desktop's History tab: how each ended, when, what woke it, how long it took and
- * what it cost. A run that started opens its session, with every step.
+ * what it cost. A run that started opens its session, with every step. A run that waits to start can be taken back,
+ * as the chat's Take back does.
  */
 export default function BotHistory() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -44,6 +46,20 @@ export default function BotHistory() {
     }, (e: unknown) => toast({ text: message(e) }));
   };
 
+  const takeBack = (run: RunCard) =>
+    Alert.alert("Take back this run?", "It does not start, and it stays in the history as cancelled.", [
+      { text: "Keep", style: "cancel" },
+      {
+        text: "Take back",
+        style: "destructive",
+        onPress: () =>
+          bots.cancelRun(id, run.id).then(
+            () => setRuns((now) => now?.map((one) => (one.id === run.id ? { ...one, status: "cancelled" } : one))),
+            (e: unknown) => toast({ text: message(e) }),
+          ),
+      },
+    ]);
+
   const name = bot?.name ?? "This bot";
   const now = Date.now();
 
@@ -54,7 +70,7 @@ export default function BotHistory() {
       {error && !runs ? <Footnote tone="danger">{`The runs did not load: ${error}`}</Footnote> : null}
       {!runs && !error ? <Loading rows={4} /> : null}
       {runs ? (
-        <Section>
+        <Section footer={runs.some((run) => run.status === "queued") ? "Tap a run that waits to take it back." : undefined}>
           {runs.length === 0 ? <Empty>{`No runs yet. ${name} wakes when a trigger fires or a message comes.`}</Empty> : null}
           {runs.map((run) => {
             const session = run.status === "queued" ? undefined : runSessionOf(run);
@@ -67,7 +83,8 @@ export default function BotHistory() {
                 value={status}
                 valueTone={run.status === "failed" ? "danger" : undefined}
                 href={session ? { pathname: "/cloud-sessions/[id]", params: { id: session } } : undefined}
-                accessibilityHint={session ? "Shows every step of this run" : undefined}
+                onPress={run.status === "queued" ? () => takeBack(run) : undefined}
+                accessibilityHint={session ? "Shows every step of this run" : run.status === "queued" ? "Takes back this run before it starts" : undefined}
               />
             );
           })}
