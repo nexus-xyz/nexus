@@ -120,6 +120,11 @@ type Json = Record<string, unknown>;
 const isObject = (value: unknown): value is Json => typeof value === "object" && value !== null && !Array.isArray(value);
 const isString = (value: unknown): value is string => typeof value === "string";
 const isGroup = (value: unknown): value is NotificationGroup => NOTIFICATION_GROUPS.includes(value as NotificationGroup);
+/**
+ * An entry of a group this client does not know yet, such as one a newer Gateway adds. Its list leaves it out, so the
+ * rest of the answer still reads. An entry with no group, or a group that is not text, is still malformed.
+ */
+const newerGroup = (value: unknown): boolean => isObject(value) && isString(value.group) && !isGroup(value.group);
 const SUBJECTS: readonly string[] = ["organization", "team", "user", "artifact"];
 
 function source(value: unknown): NotificationSource | undefined {
@@ -187,12 +192,12 @@ export function parseNotificationItem(value: unknown): NotificationItem {
 
 export function parseNotificationPage(value: unknown): NotificationPage {
   if (!isObject(value) || !Array.isArray(value.items)) throw new MalformedNotification("the page has no items");
-  return { items: value.items.map(parseNotificationItem), ...(isString(value.nextCursor) ? { nextCursor: value.nextCursor } : {}) };
+  return { items: value.items.filter((item) => !newerGroup(item)).map(parseNotificationItem), ...(isString(value.nextCursor) ? { nextCursor: value.nextCursor } : {}) };
 }
 
 export function parseNotificationKinds(value: unknown): NotificationKind[] {
   if (!isObject(value) || !Array.isArray(value.kinds)) throw new MalformedNotification("the catalogue has no kinds");
-  return value.kinds.map((entry) => {
+  return value.kinds.filter((entry) => !newerGroup(entry)).map((entry) => {
     if (!isObject(entry) || !isString(entry.name) || !isGroup(entry.group) || !isString(entry.subjectText) || typeof entry.required !== "boolean") {
       throw new MalformedNotification("a kind lacks its name, group, text or required flag");
     }
@@ -232,7 +237,7 @@ const isChannel = (value: unknown): value is NotificationChannel => value === "i
 /** `GET` and `PUT /v1/notifications/settings`; throws `MalformedNotification` on a row it cannot read. */
 export function parseNotificationSettings(value: unknown): NotificationSetting[] {
   if (!isObject(value) || !Array.isArray(value.settings)) throw new MalformedNotification("the settings have no rows");
-  return value.settings.map((row) => {
+  return value.settings.filter((row) => !newerGroup(row)).map((row) => {
     if (!isObject(row) || !isGroup(row.group) || !isChannel(row.channel) || !isOnOff(row.setting) || !isOnOff(row.default) || typeof row.locked !== "boolean" || typeof row.required !== "boolean") {
       throw new MalformedNotification("a setting lacks its group, channel, setting, default or flags");
     }

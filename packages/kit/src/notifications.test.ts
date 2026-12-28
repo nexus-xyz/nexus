@@ -166,8 +166,12 @@ describe("the notification inbox's answers", () => {
     expect(() => parseAskOwners({ status: "maybe" })).toThrow(MalformedNotification);
   });
 
+  it("leaves out an item of a group it does not know yet, and keeps the rest of the page", () => {
+    expect(parseNotificationPage({ items: [{ ...ITEM, id: "ntf_new", group: "bots" }, ITEM] }).items.map((item) => item.id)).toEqual([ITEM.id]);
+  });
+
   it("refuses an item without its group, subject or a positive count", () => {
-    expect(() => parseNotificationPage({ items: [{ ...ITEM, group: "news" }] })).toThrow(MalformedNotification);
+    expect(() => parseNotificationPage({ items: [{ ...ITEM, group: undefined }] })).toThrow(MalformedNotification);
     expect(() => parseNotificationPage({ items: [{ ...ITEM, subject: undefined }] })).toThrow(MalformedNotification);
     expect(() => parseNotificationPage({ items: [{ ...ITEM, count: 0 }] })).toThrow(MalformedNotification);
     expect(() => parseNotificationPage({ notifications: [] })).toThrow(MalformedNotification);
@@ -179,6 +183,7 @@ describe("the notification inbox's answers", () => {
     });
     expect(kinds).toEqual([{ name: "usage.hard_stop_reached", group: "usage_and_billing", subjectText: "A spending limit stopped a call", required: true, defaults: ["inbox", "email"] }]);
     expect(() => parseNotificationKinds({ kinds: [{ name: "x", group: "usage_and_billing", subjectText: "y" }] })).toThrow(MalformedNotification);
+    expect(parseNotificationKinds({ kinds: [{ name: "bot.run_failed", group: "bots", subjectText: "A bot's run failed", required: false }] })).toEqual([]);
   });
 
   it("sends the filters as query parameters and marks an item read or done", async () => {
@@ -214,6 +219,8 @@ describe("the notification inbox's answers", () => {
     expect(() => parseNotificationSettings({ settings: [{ ...row, setting: "digest" }] })).toThrow(MalformedNotification);
     expect(() => parseNotificationSettings({ settings: [{ ...row, locked: undefined }] })).toThrow(MalformedNotification);
     expect(() => parseNotificationSettings({ settings: [{ ...row, channel: "sms" }] })).toThrow(MalformedNotification);
+    // A newer Gateway's group is left out, so the groups this client knows still show.
+    expect(parseNotificationSettings({ settings: [{ ...row, group: "bots" }, row] })).toEqual([row]);
     expect(() => parseNotificationSettings({})).toThrow(MalformedNotification);
   });
 
