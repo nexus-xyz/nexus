@@ -16,7 +16,7 @@ const NAME = import.meta.env.VITE_NEXUS_CLIENT ?? 'nexus-desktop-electron'
 const SCREEN_WORK = { secret: () => {} }
 /** What answers an agent's window command (features/agent-window). Until it is there, each one is refused at once: the
  *  engine must never wait for this page. */
-let windowWork = (request: UiRequest): void => void core('local').call('answerUiRequest', { request: request.id, answer: { error: { code: 'ui_unavailable', message: 'The Nexus window is still opening. Try again in a moment.' } } }).catch(() => {})
+let windowWork = (request: UiRequest): void => void core('local').call('answerUiRequest', { request: request.id, error: 'ui_unavailable: The Nexus window is still opening. Try again in a moment.' }).catch(() => {})
 export const doWindowWork = (work: (request: UiRequest) => void) => void (windowWork = work)
 /** On this computer it also shows the review of an agent that is the person's own (features/session/components/OwnAgent.tsx).
  *  Only an app that says so is asked for one, and sees the sessions of such agents. It does an agent's window commands

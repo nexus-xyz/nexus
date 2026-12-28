@@ -46,7 +46,7 @@ use nexus_workbench::app_socket::{
 use nexus_workbench::app_tools::{SECRET_MAX_NAME, SECRET_MAX_REASON, SECRET_TOOL_NAME, SECRET_TTL};
 use nexus_workbench::browser_routing;
 use nexus_workbench::event::SessionAgent;
-use nexus_workbench::linked::{OrchCode, OrchError};
+use nexus_workbench::linked::OrchError;
 use nexus_workbench::mcp_servers::{
     self, BROWSER, BROWSER_WAIT, Handed, MEMORY_TOOLS, MEMORY_WAIT, REPLY_WAIT, SECRET_TOOLS, SECRET_WAIT,
 };
@@ -135,42 +135,6 @@ const NO_APP_FOR_SECRET: &str = "The Nexus app is closed, so nobody can be asked
                                  open Nexus, then request it again.";
 /// `request_secret` while the connected app is one that cannot answer it.
 const OLDER_APP: &str = "Open or update Nexus Desktop to match the running service, then request the secret again.";
-
-/// A window command as a `uiRequest` carries it: its name, and its other fields as `args`.
-fn window_request(command: &window::WindowCommand) -> (String, Value) {
-    let mut args = serde_json::to_value(command).unwrap_or_else(|_| json!({}));
-    let name = args
-        .as_object_mut()
-        .and_then(|fields| fields.remove("command"))
-        .and_then(|name| name.as_str().map(str::to_owned))
-        .unwrap_or_default();
-    (name, args)
-}
-
-/// `setting.get`'s answer from a version 2 app, which gives each key with its value alone: each is described as the
-/// allowlist says, as a version 1 window does itself.
-fn described(command: &window::WindowCommand, mut result: Value) -> Value {
-    use nexus_workbench::app_actions::settings;
-    if !matches!(command, window::WindowCommand::ReadSettings { .. }) {
-        return result;
-    }
-    for entry in result
-        .get_mut("settings")
-        .and_then(Value::as_array_mut)
-        .into_iter()
-        .flatten()
-    {
-        let key = entry.get("key").and_then(Value::as_str).and_then(settings::key);
-        if let (Some(key), Value::Object(entry)) = (key, entry)
-            && let Value::Object(description) = key.describe()
-        {
-            for (field, value) in description {
-                entry.entry(field).or_insert(value);
-            }
-        }
-    }
-    result
-}
 
 /// `request_secret`'s arguments, when they are ones a person can read.
 fn secret_asked(message: &Value) -> Result<(String, String), &'static str> {
@@ -648,12 +612,8 @@ impl AppRelay {
 
     /// Passes an agent's window command to the app ([`WINDOW_EVENT`]) and waits for the window's answer. The service's
     /// `do_app_action` asks it after its checks; nothing on the socket reaches it. With no app connected, or no answer
-    /// in time, no window took it: `ui_unavailable`. A version 1 app goes first; without one, a version 2 app that
-    /// offers `window` takes it ([`AppRelay::window_in_app`]).
+    /// in time, no window took it: `ui_unavailable`.
     pub fn window(&self, call: WindowCall, scope: &str) -> Result<Value, OrchError> {
-        if self.nobody_answers() && self.hub.v2.offers(&Feature::Window) {
-            return self.window_in_app(call);
-        }
         if self.hub.clients() == 0 {
             return Err(window::unavailable());
         }
@@ -669,40 +629,6 @@ impl AppRelay {
         let reply = answer.recv_timeout(relayed.call.command.wait() + Duration::from_secs(5));
         lock(&self.waiting).remove(&relayed.id);
         reply.map_or_else(|_| Err(window::unavailable()), window::from_reply)
-    }
-
-    /// A window command in a version 2 app that offers `window`: a `uiRequest` whose `command` is the command's name
-    /// (`side_pane`) and whose `args` are its other fields. The app answers as a version 1 window does
-    /// ([`window::to_reply`]): `{"ok": result}`, or `{"error": {code, message}}`. An `error` in plain words is a failure.
-    /// The request belongs to the caller's session, so a caller with no running agent gets `ui_unavailable`.
-    fn window_in_app(&self, call: WindowCall) -> Result<Value, OrchError> {
-        let Some((server, runtime)) = self
-            .server
-            .get()
-            .and_then(|(server, runtime)| Some((server.upgrade()?, runtime)))
-        else {
-            return Err(window::unavailable());
-        };
-        let wait = call.command.wait();
-        let (command, args) = window_request(&call.command);
-        let ask = UiAsk {
-            id: format!("ui_{}", uuid::Uuid::now_v7().simple()),
-            feature: Feature::Window.as_str().into(),
-            summary: command.clone(),
-            command,
-            args,
-        };
-        let asked = self.hub.v2.ask(server.api.workbench(), &call.caller, ask, wait);
-        // This runs off the runtime's workers: `do_app_action` waits on a blocking thread.
-        match runtime.block_on(asked) {
-            Ok(reply) => window::from_reply(reply).map(|result| described(&call.command, result)),
-            Err(Unanswered::Failed(why)) => Err(OrchError::new(OrchCode::Failed, why)),
-            Err(Unanswered::Refused(why)) => Err(OrchError::new(
-                OrchCode::UiUnavailable,
-                format!("The Nexus window could not take the command: {why}"),
-            )),
-            Err(Unanswered::Unavailable | Unanswered::Ended | Unanswered::Denied) => Err(window::unavailable()),
-        }
     }
 
     /// The app's answer as the agent gets it. A `request_secret` value the app handed back is written to a file here

@@ -6,6 +6,6 @@ import { core, doWindowWork } from '@/services/core'
 doWindowWork((request) =>
   void import('./take').then(
     ({ takeWindowCommand }) => takeWindowCommand(request),
-    () => void core('local').call('answerUiRequest', { request: request.id, answer: { error: { code: 'failed', message: 'The Nexus window could not load what answers the command. Try again.' } } }).catch(() => {}),
+    () => void core('local').call('answerUiRequest', { request: request.id, error: 'failed: The Nexus window could not load what answers the command. Try again.' }).catch(() => {}),
   ),
 )

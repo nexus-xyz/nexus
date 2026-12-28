@@ -12,9 +12,9 @@ import { addressesOf } from '@/features/settings'
 // the GPUI app does, with the fields the engine's undo reads (`changed`, `was`, `open`). What this app does not do yet
 // is refused at once, by name: the engine never waits for it.
 
-/** What goes back in `answerUiRequest`'s `answer`: a result, or a refusal with one of the engine's codes. */
+/** A result, or a refusal named by a code that its words start with (./take.ts). */
 export type Reply = { ok: unknown } | { error: { code: Code; message: string } }
-/** The engine's codes (`OrchCode`) that a window answers with. */
+/** The app actions' codes (`OrchCode`), and `unsupported` for what this app does not do yet. */
 type Code = 'bad_input' | 'failed' | 'unsupported' | 'ui_unavailable' | 'policy_locked'
 
 type Args = Record<string, unknown>
@@ -140,6 +140,10 @@ const COMMANDS: Record<string, (args: Args) => Reply | Promise<Reply>> = {
   create_project: () => unsupported('project.create'),
   link_folder: () => unsupported('project.link_folder'),
   unlink_folder: () => unsupported('project.unlink_folder'),
+  // The interface the agent proposes comes in a later step of this app.
+  propose_interface: () => unsupported('propose_interface'),
+  read_interface: () => unsupported('read_interface'),
+  undo_interface: () => unsupported('undo_interface'),
 }
 
 /** The answer to window command `command`. Never throws, and never waits for the person. */

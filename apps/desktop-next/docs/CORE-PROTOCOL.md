@@ -50,11 +50,13 @@ An agent's app actions that change the window (`do_app_action`: `window.read`, `
 
 - Only the client of the service on this computer offers `window` (`services/core.ts`, `HERE`). App actions run only on
   that engine, and the cloud sends none. The host process's own client offers `browser` alone.
-- `features/agent-window` answers each command as a window of the GPUI app does: `{ ok: result }`, with the fields
-  that the engine's undo reads (`changed`, `was`, `open`), or `{ error: { code, message } }`.
+- `features/agent-window` answers each command with the result that a window of the GPUI app gives, with the fields
+  that the engine's undo reads (`changed`, `was`, `open`). A refusal is an `error` whose words start with its code,
+  such as `bad_input: …`.
 - A setting changes only when it is on the engine's allowlist and this app keeps it. Any other one, and each command
-  that this app does not do yet (`theme_layout`, `fold_projects`, the project ones, a command it does not know), is
-  refused at once with `unsupported`, by name. The engine never waits for this page.
+  that this app does not do yet (`theme_layout`, `fold_projects`, the project ones, `propose_interface`,
+  `read_interface`, `undo_interface`, a command it does not know), is refused at once with `unsupported: …`, by name.
+  The engine never waits for this page.
 - A request that comes again after a reconnect, with the same `id`, is done once.
 
 ## Check it

@@ -74,7 +74,7 @@ describe('an agent’s window commands', () => {
   })
 
   it('refuse at once, by name, what this app does not do yet and what it does not know', async () => {
-    for (const [command, name] of [['theme_layout', 'layout.theme'], ['fold_projects', 'project.fold'], ['create_project', 'project.create'], ['link_folder', 'project.link_folder'], ['unlink_folder', 'project.unlink_folder'], ['propose_interface', 'propose_interface']]) {
+    for (const [command, name] of [['theme_layout', 'layout.theme'], ['fold_projects', 'project.fold'], ['create_project', 'project.create'], ['link_folder', 'project.link_folder'], ['unlink_folder', 'project.unlink_folder'], ['propose_interface', 'propose_interface'], ['read_interface', 'read_interface'], ['undo_interface', 'undo_interface'], ['newer_command', 'newer_command']]) {
       const refused = await answer(command!, {})
       expect(refused, command).toMatchObject({ error: { code: 'unsupported' } })
       expect(JSON.stringify(refused)).toContain(name)
@@ -91,10 +91,19 @@ describe('the requests', () => {
     takeWindowCommand(request)
     takeWindowCommand(request)
     await vi.waitFor(() => expect(sent).toHaveLength(2))
-    const reply = { ok: { key: 'theme', value: 'light', was: 'system', changed: true } }
+    const answer = { key: 'theme', value: 'light', was: 'system', changed: true }
     expect(sent).toEqual([
-      { call: 'answerUiRequest', args: { request: 'ui_1', answer: reply } },
-      { call: 'answerUiRequest', args: { request: 'ui_1', answer: reply } },
+      { call: 'answerUiRequest', args: { request: 'ui_1', answer } },
+      { call: 'answerUiRequest', args: { request: 'ui_1', answer } },
     ])
+  })
+
+  it('refuse in words that start with the code, as the agent reads them', async () => {
+    const { takeWindowCommand } = await import('./take')
+    sent.length = 0
+    takeWindowCommand({ id: 'ui_2', session: 's1', feature: 'window', command: 'propose_interface', args: { change: {}, why: 'calmer' } })
+    await vi.waitFor(() => expect(sent).toHaveLength(1))
+    expect(sent[0]).toMatchObject({ call: 'answerUiRequest', args: { request: 'ui_2', error: expect.stringMatching(/^unsupported: propose_interface /) } })
+    expect(sent[0]).not.toHaveProperty('args.answer')
   })
 })
