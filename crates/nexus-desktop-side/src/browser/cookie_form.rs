@@ -170,12 +170,12 @@ impl CookieForm {
         }
     }
 
-    /// Every write ended, or the wait ran out.
+    /// Every write ended, or the wait ran out. Only a form that is writing changes.
     pub fn done(&mut self, outcomes: Vec<Outcome>, cx: &mut Context<Self>) {
-        if let Phase::Writing(read, _) = std::mem::replace(&mut self.phase, Phase::Looking) {
-            self.phase = Phase::Done(read, outcomes);
+        if let Phase::Writing(read, _) = &mut self.phase {
+            self.phase = Phase::Done(std::mem::take(read), outcomes);
+            cx.notify();
         }
-        cx.notify();
     }
 }
 

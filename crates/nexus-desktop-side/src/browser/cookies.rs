@@ -149,7 +149,7 @@ pub fn import_label(picked: usize) -> String {
 }
 
 /// What a profile gave for the sites picked, before it is written: each cookie with the index of its site.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Read {
     pub cookies: Vec<(usize, Cookie)>,
     pub sites: Vec<String>,

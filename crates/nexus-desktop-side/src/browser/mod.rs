@@ -70,6 +70,8 @@ const IMPORT_IDS: u64 = 1 << 30;
 /// site's wait, and how many each set.
 struct Import {
     tab: String,
+    /// The form that asked. A form closed meanwhile is gone, and a new one never gets this import's outcome.
+    form: WeakEntity<CookieForm>,
     read: cookies::Read,
     pending: HashMap<u64, usize>,
     left: Vec<usize>,
@@ -1322,6 +1324,7 @@ impl Browser {
         });
         let import = Import {
             tab,
+            form: form.downgrade(),
             read,
             pending,
             left,
@@ -1351,11 +1354,9 @@ impl Browser {
         import.left[site] -= 1;
         if import.pending.is_empty() {
             self.finish_import(cx);
-        } else if import.left[site] == 0
-            && let Some((form, _)) = &self.cookie_form
-        {
+        } else if import.left[site] == 0 {
             let outcomes = import.outcomes();
-            form.update(cx, |form, cx| form.progress(outcomes, cx));
+            let _ = import.form.update(cx, |form, cx| form.progress(outcomes, cx));
         }
     }
 
@@ -1365,10 +1366,8 @@ impl Browser {
         let Some(import) = self.import.take() else {
             return;
         };
-        if let Some((form, _)) = &self.cookie_form {
-            let outcomes = cookies::outcomes(&import.read, &import.set);
-            form.update(cx, |form, cx| form.done(outcomes, cx));
-        }
+        let outcomes = cookies::outcomes(&import.read, &import.set);
+        let _ = import.form.update(cx, |form, cx| form.done(outcomes, cx));
         if import.set.iter().any(|set| *set > 0) {
             self.go(0, cx);
         }
