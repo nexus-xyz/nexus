@@ -1,11 +1,10 @@
 use gpui_kit::{AppContext as _, Entity, Modifiers, TestAppContext, VisualTestContext, px, size};
-use nexus_desktop_ui::chat_message::FOOT;
 use nexus_desktop_ui::frost::INSET;
 use nexus_desktop_ui::tokens;
 use nexus_desktop_values::chat_width::STANDARD_PX;
 
 use crate::app::{NexusWeb, OpenChat};
-use crate::chat::COPIED_FOR;
+use crate::chat::{COPIED_FOR, RESTING_DOCK};
 
 /// The preview in a window of 1440 x 900.
 fn preview(cx: &mut TestAppContext) -> (Entity<NexusWeb>, &mut VisualTestContext) {
@@ -50,7 +49,7 @@ fn the_composer_moves_from_the_middle_to_the_foot(cx: &mut TestAppContext) {
     let foot = cx
         .debug_bounds("composer-surface")
         .expect("an open chat has a composer");
-    assert_eq!(foot.bottom(), px(900. - FOOT));
+    assert_eq!(foot.bottom(), px(900. + 44. - RESTING_DOCK));
     // Desktop's chat column, not the column less its gutters.
     assert_eq!(foot.size.width, px(STANDARD_PX));
     assert_eq!(middle.size.width, px(STANDARD_PX));

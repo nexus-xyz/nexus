@@ -25,6 +25,10 @@ const RESEND_AFTER: Duration = Duration::from_millis(50);
 
 pub(crate) use crate::draft_boundary::DraftKey as Key;
 
+/// The hello feature a client asks for to get streamed text as the agent writes it: it applies "Show replies" itself,
+/// or its reader does.
+pub const RAW_FEATURE: &str = "raw-deltas";
+
 /// The streamed messages of one running session, and what the screen has of each.
 #[derive(Debug, Default)]
 pub(crate) struct ReplyFilter {

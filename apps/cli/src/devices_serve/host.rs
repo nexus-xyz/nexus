@@ -130,6 +130,10 @@ impl ServeHost {
 }
 
 impl Host for ServeHost {
+    fn own_sandbox_starts(&self, inside: bool) -> Option<bool> {
+        nexus_host::agent_sandbox::own_sandbox_starts(inside)
+    }
+
     fn tool_path(&self) -> String {
         self.env.get("PATH").cloned().unwrap_or_default()
     }
@@ -276,15 +280,16 @@ impl Host for ServeHost {
                 launch_home: home.as_deref(),
                 auto,
                 prices: &prices,
+                // It is driven through Nexus, so it always needs Nexus.
+                limit: None,
+                tools: &nexus_workbench::agent_launch::ToolsKey::SignIn,
             };
             let request = &request;
             let placement = Placement::CliServe {
                 configure: move |_, args| async move {
                     let mut env = env;
-                    if let Some(dir) = &request.account_dir
-                        && let Some(variable) = accounts::account_variable(request.agent)
-                    {
-                        env.insert(variable.into(), dir.to_string_lossy().into_owned());
+                    if let Some(dir) = &request.account_dir {
+                        accounts::set_account_dir_env(&mut env, request.agent, dir);
                     }
                     Ok(HostSetup {
                         args,
@@ -293,7 +298,7 @@ impl Host for ServeHost {
                     })
                 },
             };
-            start.run(placement, |_, _| {}).await
+            start.run(placement, |_, _| {}).await.map_err(String::from)
         };
         Box::pin(async move {
             let mut launch = launched.await?;

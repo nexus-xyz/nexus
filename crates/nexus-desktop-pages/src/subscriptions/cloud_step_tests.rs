@@ -205,7 +205,7 @@ fn a_declined_approval_says_why_and_tries_again_on_one_press(cx: &mut TestAppCon
     let plans = fake.plans(vec![own.clone()], cx);
     plans.update(cx, |plans, cx| plans.allow_on_cloud(&own, false, cx));
     cx.run_until_parked();
-    fake.say(0, Event::Ended(End::Failed), cx);
+    fake.say(0, Event::Ended(End::Declined), cx);
     assert!(matches!(step(&plans, cx), Some(Step::Failed(_))));
     assert!(fake.saved.borrow().is_empty());
     plans.update(cx, |plans, cx| plans.approve_again(cx));

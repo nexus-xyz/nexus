@@ -7,11 +7,11 @@
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use nexus_desktop_settings::theme_cards::{shell, split, whole};
 use nexus_desktop_ui::colour_theme;
 use nexus_desktop_ui::colour_theme_account::{Account, Choice};
 
 use super::super::super::Workspace;
-use super::{shell, split, whole};
 use crate::palette::Palette;
 
 /// Each card's focus id: Nexus, three built-ins and up to eight imported (`colour_theme_account::MAX_IMPORTED`).

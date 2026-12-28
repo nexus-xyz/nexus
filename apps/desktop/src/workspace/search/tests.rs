@@ -1,4 +1,4 @@
-use super::{PER_GROUP, PageFocus, Target, focus_for, score, shortcut_rows};
+use super::{PER_GROUP, PageFocus, Target, focus_for, shortcut_rows};
 use crate::pages::PageId;
 use crate::workspace::settings_registry::Visibility;
 use crate::workspace::{SettingsSection, View};
@@ -55,14 +55,6 @@ fn closing_the_palette_focuses_the_page_that_shows() {
 fn a_snooze_preset_reads_as_the_nexus_app_words_it() {
     assert_eq!(super::snooze_title("For 1 hour"), "Snooze for 1 hour");
     assert_eq!(super::snooze_title("Until next week"), "Snooze until next week");
-}
-
-#[test]
-fn scores_rank_exact_then_prefix_then_inside() {
-    assert_eq!(score("Wiki", "wiki"), Some(1.));
-    assert!(score("Wikipedia", "wiki") > score("My wiki", "wiki"));
-    assert!(score("My wiki", "wiki") > score("mywiki", "wiki"));
-    assert_eq!(score("Usage", "zzz"), None);
 }
 
 #[test]

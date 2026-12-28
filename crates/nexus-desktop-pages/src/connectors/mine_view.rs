@@ -5,27 +5,45 @@ use super::*;
 
 impl ConnectorsPage {
     pub(super) fn render_mine_page(&mut self, palette: Palette, cx: &mut Context<Self>) -> Div {
-        let mut page = v_flex().w_full().child(ui::lead(
-            "Your own accounts on other services. Agents act as you through them.",
-            palette,
-        ));
+        let mut page = v_flex().relative().w_full().child(self.measure_column(cx));
         let rights = match &self.me {
             Load::Loading => return page.child(ui::skeleton(5, palette).mt(px(16.))),
-            Load::Failed(error) => return page.child(ui::failed(error.clone(), palette)),
+            Load::Failed(error) => {
+                return page
+                    .child(self.render_toolbar(palette, cx))
+                    .child(ui::failed(error.clone(), palette));
+            }
             Load::Ready(rights) => *rights,
         };
         let link = rights.manage.then_some((ORG_RULES_LINK, ORG_ADDRESS));
-        page = page
-            .child(self.render_scope(Lucide::User, "Only you see and change these".into(), link, palette))
-            .child(self.render_toolbar(palette, cx));
+        page = page.child(
+            div()
+                .mb(px(20.))
+                .text_size(px(14.))
+                .text_color(palette.muted)
+                .child(if rights.own {
+                    "Agents use your accounts, and the ones your organization shares."
+                } else {
+                    "See which services your agents can use."
+                }),
+        );
+        if link.is_some() {
+            let scope = if rights.own {
+                "Only you can change your own accounts"
+            } else {
+                "Personal accounts are restricted"
+            };
+            page = page.child(self.render_scope(Lucide::User, scope.into(), link, palette));
+        }
+        page = page.child(self.render_toolbar(palette, cx));
         if !self.refresh_errors.is_empty() {
             page = page.child(self.refresh_banner(palette));
         }
         if let Load::Failed(error) = &self.connections {
-            page = page
-                .child(ui::error_line(format!("Your connections could not be loaded: {error}"), palette).mt(px(12.)));
+            page =
+                page.child(ui::error_line(format!("The accounts could not be loaded: {error}"), palette).mt(px(12.)));
         }
-        let connectors = match &self.catalog {
+        match &self.catalog {
             Load::Loading => return page.child(ui::skeleton(5, palette).mt(px(24.))),
             Load::Failed(error) => {
                 return page.child(ui::failed(
@@ -36,13 +54,9 @@ impl ConnectorsPage {
             Load::Ready(_) if matches!(self.connections, Load::Loading) => {
                 return page.child(ui::skeleton(5, palette).mt(px(24.)));
             }
-            Load::Ready(connectors) => connectors,
+            Load::Ready(_) => {}
         };
-        let connections: &[Connection] = match &self.connections {
-            Load::Ready(list) => list,
-            _ => &[],
-        };
-        let shelves = mine_shelves(connectors, connections, rights);
+        let shelves = self.gallery.shelves.clone();
         if shelves.is_empty() {
             return page.child(ui::empty(
                 "No connectors are offered on this Gateway",
@@ -52,8 +66,11 @@ impl ConnectorsPage {
         }
         let query = self.filter.read(cx).value().to_string();
         let mut shown = 0;
-        for (shelf, cards) in &shelves {
-            let cards: Vec<&Card> = cards.iter().filter(|card| matches_filter(card, &query)).collect();
+        for (shelf, cards) in shelves.iter() {
+            let cards: Vec<&Card> = cards
+                .iter()
+                .filter(|card| self.gallery.matches(*shelf, card, &query))
+                .collect();
             if cards.is_empty() {
                 continue;
             }
@@ -70,7 +87,10 @@ impl ConnectorsPage {
                 palette,
                 cx,
             );
-            let folded = shelf.folds() && query.trim().is_empty() && !self.unfolded.contains(&shelf.title());
+            let folded = shelf.folds()
+                && !self.gallery.filtered()
+                && query.trim().is_empty()
+                && !self.unfolded.contains(&shelf.title());
             if unavailable && !folded {
                 let line = self.turned_off(
                     "connectors:unavailable".to_string(),
@@ -81,11 +101,7 @@ impl ConnectorsPage {
             }
         }
         if shown == 0 {
-            page = page.child(ui::empty(
-                "No connector matches",
-                format!("Nothing here is called \"{}\". Try another name.", query.trim()),
-                palette,
-            ));
+            page = page.child(self.no_matches(palette, cx));
         }
         page
     }
@@ -102,7 +118,7 @@ impl ConnectorsPage {
         if !connector.offered {
             details = details.child(ui::note(
                 format!(
-                    "In preview: this Gateway does not offer {} yet. Your accounts are kept, and no call uses them.",
+                    "In preview: this Gateway does not offer {} yet. Its accounts are kept, and no call uses them.",
                     card.name
                 ),
                 palette,
@@ -110,6 +126,11 @@ impl ConnectorsPage {
         }
         let connects_own = rights.own && connector.connects.iter().any(|scope| scope == "user");
         let usable = connector.usable == Access::Usable;
+        let heading = match card.mine.len() {
+            0 if connector.offered => "Connect your account",
+            1 => "Your account",
+            _ => "Your accounts",
+        };
         // The action first: the person's accounts and Connect, or why there is nothing to connect.
         details = match (connects_own, connector.usable) {
             (_, Access::Unavailable) => details.child(
@@ -128,22 +149,46 @@ impl ConnectorsPage {
                 palette,
             )),
             (true, Access::Usable) => details.child(block(
-                "Your account",
+                heading,
                 None,
                 self.render_holder(card, "user", &card.mine, true, connector.offered, palette, cx),
                 palette,
             )),
+            (false, Access::Usable) if shelf(card, rights) == Some(Shelf::Restricted) => details.child(block(
+                "Personal accounts restricted",
+                None,
+                ui::note(
+                    "You do not have permission to manage personal accounts for this service.",
+                    palette,
+                )
+                .text_color(palette.muted),
+                palette,
+            )),
             (false, Access::Usable) => details.child(ui::note(
-                "Agents use your organization's setup for this. You have nothing to connect.",
+                if card.org.is_empty() {
+                    "Agents use your organization's setup for this. You have nothing to connect."
+                } else {
+                    "Agents use your organization's account for this. You have nothing to connect."
+                },
                 palette,
             )),
         };
         // Accounts held where access was refused or unknown can still be disconnected.
         if !usable && !card.mine.is_empty() && rights.own {
             details = details.child(block(
-                "Your account",
+                heading,
                 None,
                 self.render_holder(card, "user", &card.mine, true, false, palette, cx),
+                palette,
+            ));
+        }
+        // The organization's accounts are read-only here: owners and admins change them in Integrations.
+        if !card.org.is_empty() {
+            details = details.child(block(
+                &format!("Shared by {}", self.org_words()),
+                // Refused, unknown or preview access: no call uses it, and the text above says why.
+                (usable && connector.offered).then_some("Agents use it when you have no account of your own."),
+                self.render_holder(card, "org", &card.org, false, false, palette, cx),
                 palette,
             ));
         }
@@ -161,7 +206,7 @@ impl ConnectorsPage {
                 h_flex().child(
                     ui::ghost_button(
                         SharedString::from(format!("connector-rules-{}", connector.name)),
-                        "Change who can use it, in Integrations",
+                        "Change who can use it, in Integrations and Slack",
                         palette,
                     )
                     .on_click(move |_, window, cx| navigate(ORG_ADDRESS.to_string(), window, cx)),
@@ -203,4 +248,4 @@ impl ConnectorsPage {
 }
 
 /// The link from a person's page to the organization's, for owners and admins.
-const ORG_RULES_LINK: &str = "Who can use each one is in Integrations";
+const ORG_RULES_LINK: &str = "Who can use each one is in Integrations and Slack";

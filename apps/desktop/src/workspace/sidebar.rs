@@ -125,8 +125,8 @@ pub(super) use nexus_desktop_composer::status_marks::status_mark;
 pub(super) use nexus_desktop_sidebar::rows::{
     CHILD_INDENT, HEAD_GAP, MENU_ROW_HEIGHT, ROW, ROW_TEXT, SESSION_INDENT, TITLE_NAME_MAX, count, group_head, hint,
     icon_button, loudest, menu_row, menu_row_still, menu_row_with_icon_color, note, place_row, place_row_with,
-    render_skeleton, row_mark, session_name_tag, session_state_word, shortcut_hint, small_button, state_slot,
-    state_word, thread_row, thread_row_marked,
+    project_count, project_head, render_skeleton, row_mark, session_name_tag, session_state_word, shortcut_hint,
+    small_button, state_slot, state_word, thread_row, thread_row_marked,
 };
 #[cfg(test)]
 pub(super) use nexus_desktop_sidebar::rows::{ROW_NAME_SHARE, row_tip, state_text};
@@ -256,36 +256,6 @@ impl Workspace {
         }
     }
 
-    /// Keep a continuous background behind the native sidebar and title
-    /// controls throughout the Board-enabled workspace.
-    pub(super) fn render_board_sidebar_ground(&self, palette: Palette) -> Option<AnyElement> {
-        let open = self.sidebar.open;
-        if !open && self.sidebar.toggles == 0 {
-            return None;
-        }
-        let palette = palette.solid();
-        let width = self.sidebar_room();
-        let surface = div().absolute().top_0().bottom_0().left_0().overflow_hidden().child(
-            div()
-                .h_full()
-                .w(px(width))
-                .bg(palette.sidebar)
-                .border_r_1()
-                .border_color(palette.control_ring(false)),
-        );
-        Some(if self.sidebar.toggles == 0 {
-            surface.w(px(width)).into_any_element()
-        } else {
-            surface
-                .with_animation(
-                    ("board-sidebar-ground", self.sidebar.toggles),
-                    Animation::new(motion::PANEL).with_easing(motion::ease_out),
-                    move |surface, delta| surface.w(px(width * if open { delta } else { 1. - delta })),
-                )
-                .into_any_element()
-        })
-    }
-
     /// The sidebar's card (Frost): from under the window's head to the window's foot, `frost::INSET` in from its top,
     /// left and bottom. It grows and shrinks with the sidebar, and fades as it shuts. None while signed out.
     pub(super) fn render_sidebar_card(&self, look: crate::frost::Look) -> Option<AnyElement> {
@@ -319,14 +289,15 @@ impl Workspace {
     /// the gutters around the card match the pane and only the card shows the desktop more. It follows the card as the
     /// sidebar opens and shuts. None on Opaque, where the wash is the same solid color. It leaves out the strip a Code
     /// session's transcript paints itself at its foot, as the wash does (`foot_fade.rs`).
-    pub(super) fn render_pane_ground(&self, look: crate::frost::Look) -> Option<AnyElement> {
+    pub(super) fn render_pane_ground(&self, look: crate::frost::Look, compact: bool) -> Option<AnyElement> {
         use super::foot_fade::paint_ground;
         use crate::frost::INSET;
         if look.wash == look.veil {
             return None;
         }
         let veil = look.veil;
-        if !matches!(self.auth, super::Auth::SignedIn | super::Auth::Restoring)
+        if compact
+            || !matches!(self.auth, super::Auth::SignedIn | super::Auth::Restoring)
             || (!self.sidebar.open && self.sidebar.toggles == 0)
         {
             let ground = canvas(
@@ -1159,9 +1130,7 @@ impl Workspace {
                 cx,
             );
             let checked = check.is_some();
-            let head = h_flex()
-                .id(SharedString::from(format!("project-{}", project.id)))
-                .debug_selector(|| format!("project-{}", project.id))
+            let head = project_head(&project.id, palette)
                 .on_hover({
                     let id = project.id.clone();
                     sb.on(move |sb, hovered: &bool, _, cx| {
@@ -1172,15 +1141,6 @@ impl Workspace {
                         cx.notify();
                     })
                 })
-                .relative()
-                .h(px(ROW))
-                .px(px(8.))
-                .gap(px(8.))
-                .rounded(px(crate::tokens::radius::CONTROL))
-                .text_size(px(ROW_TEXT))
-                .text_color(palette.secondary)
-                .cursor_pointer()
-                .hover(|style| style.bg(palette.hover).text_color(palette.foreground))
                 // A project just made or imported is the one picked, until the next click on the sidebar.
                 .when(
                     self.org_scope.projects_mode.read(cx).made() == Some(project.id.as_str()),
@@ -1223,7 +1183,7 @@ impl Workspace {
                     &sb.filter.scroll,
                 ))
                 // A Gateway project is a folder wherever its copies run: where a session runs is its own tag.
-                .child(if crate::paths::new_design() {
+                .child(crate::ui::buttons::icon_slot(if crate::paths::new_design() {
                     // The new design marks a project by its kind: a repository's, or a plain folder's.
                     let repo = gateway || !project.remotes.is_empty();
                     glyph(if repo { Lucide::FolderGit2 } else { Lucide::Folder }, palette.icon).into_any_element()
@@ -1231,7 +1191,7 @@ impl Workspace {
                     glyph(Lucide::Folder, palette.icon).into_any_element()
                 } else {
                     self.project_place_icon(&places, folded, palette)
-                })
+                }))
                 // The name, or the field that renames it (Gateway and Code projects alike).
                 .child(super::gateway_rows::name(
                     project,
@@ -1257,20 +1217,13 @@ impl Workspace {
                     row.child(status_mark(&format!("project-{}", project.id), state, palette))
                 })
                 .when(project.pinned, |row| row.child(glyph(Lucide::Pin, palette.faint)))
+                // Its schedules: a clock, or "Off · waiting for you" for an agent's schedule nobody turned on.
+                .children(super::sidebar_schedules::mark(self, &project.id, &ids, palette, cx))
                 // In select mode the group's check takes the count's place.
                 .when_some(check, |row, check| row.child(check))
                 // A project with no sessions has no count, and no empty space for one next to the actions.
                 .when(total > 0 && !checked, |row| {
-                    let selector = format!("project-count-{}", project.id);
-                    row.child(
-                        div()
-                            .debug_selector(move || selector.clone())
-                            .min_w(px(16.))
-                            .flex_none()
-                            .flex()
-                            .justify_end()
-                            .child(hint(total.to_string(), palette)),
-                    )
+                    row.child(project_count(&project.id, total, palette))
                 })
                 .when(!checked, |row| {
                     row.child({
@@ -1406,19 +1359,8 @@ impl Workspace {
                 std::time::Instant::now(),
                 cx.reduce_motion(),
             ) - sb.hold.shortfall(&project.id, moment);
-            let empty_hint = empty.then(|| super::session_hints::empty_project_hint(has_plus));
-            let height = if let Some(hint) = &empty_hint {
-                // The sidebar's real width and the hint shaped in the window's font, so a wide sidebar leaves no gap
-                // and a narrow one leaves room for every line.
-                let shaped = super::code_title::title_fit::text_width(
-                    window,
-                    hint,
-                    super::session_hints::HINT_SIZE,
-                    None,
-                    FontWeight::NORMAL,
-                );
-                let room = super::session_hints::empty_project_hint_room(self.sidebar_width());
-                super::session_hints::empty_project_hint_height(shaped, room, ROW)
+            let height = if empty {
+                ROW
             } else {
                 (filed.len() + unread.unnamed_rows() + usize::from(hidden > 0)) as f32 * ROW + sessions_height
             };
@@ -1428,7 +1370,9 @@ impl Workspace {
                 .children(show_more)
                 .children(waiting)
                 .children(chats)
-                .children(empty_hint.map(|hint| div().pl(px(SESSION_INDENT - 8.)).child(note(hint, palette.faint))));
+                .when(empty, |foot| {
+                    foot.child(super::session_hints::empty_project_hint(palette))
+                });
             let foot = self.drop_zone(
                 sb,
                 foot.into_any_element(),

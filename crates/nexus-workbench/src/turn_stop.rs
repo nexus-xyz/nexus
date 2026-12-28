@@ -7,36 +7,25 @@ use crate::{DeferredInterrupt, InterruptSource, Live, LiveState, Result, StopRea
 impl Workbench {
     /// Interrupt the current turn. A spend trip targets only the automatic turn that exceeded its cap.
     pub(super) fn stop_turn(&self, thread_id: &str, source: InterruptSource) -> Result<()> {
+        self.stop_turn_of(thread_id, source, None).map(drop)
+    }
+
+    /// [`Workbench::stop_turn`], and with `only` just when turn `only` is the one under way: false when it is not (it
+    /// ended, or never began), and nothing stops.
+    pub(super) fn stop_turn_of(&self, thread_id: &str, source: InterruptSource, only: Option<&str>) -> Result<bool> {
         let Some(live) = self.live(thread_id) else {
-            return Ok(());
+            return Ok(only.is_none());
         };
-        // The person's message queued behind the last turn is held for that turn's checkpoint: the turn the person meant
-        // to stop has ended. Their message runs, its stream untouched, and its turn lifts the halt as it begins, as it
-        // does at the turn's end (`Out::Result`). Any other interrupt, and the person's on a message sent after that turn
-        // ended, goes out right after the message (below), so it still stops the turn the message starts.
         let turn = {
             let state = live.state();
-            if !can_stop(&state, &source) {
-                return Ok(());
+            let front = state.turns.front().map(|turn| turn.id.as_str());
+            if !can_stop(&state, &source) || only.is_some_and(|only| front != Some(only)) {
+                return Ok(false);
             }
-            // Not when the run is stopping: that message never runs, and a Stop's halt must hold.
-            if matches!(source, InterruptSource::Person)
-                && state.spawned
-                && state.releasing
-                && state.release_queued
-                && state.turns.front().is_some_and(|turn| turn.person)
-            {
-                let cleared_halt = self.person_turn_begins(thread_id);
-                drop(state);
-                if cleared_halt {
-                    self.arm_live_result_resume(thread_id, &live);
-                }
-                return Ok(());
-            }
-            state.turns.front().map(|turn| turn.id.clone())
+            front.map(str::to_owned)
         };
         let Some((spawned, held)) = self.prepare_turn_stop(thread_id, &live, turn.as_deref(), &source) else {
-            return Ok(());
+            return Ok(false);
         };
         if matches!(source, InterruptSource::Spend(_))
             && let Err(error) = self.append_from(
@@ -51,13 +40,16 @@ impl Workbench {
         // interrupt after it. Cancel the launch instead.
         if !spawned {
             self.stop_live(&live, StopReason::Stop, None);
-            return Ok(());
+            return Ok(true);
         }
         let Some(turn) = turn else {
-            return Ok(());
+            return Ok(true);
         };
+        if matches!(source, InterruptSource::Person) {
+            self.withdraw_notices(thread_id, &live);
+        }
         if !held {
-            source.interrupt(&live, &turn);
+            source.interrupt(self, thread_id, &live, &turn);
         }
         let this = self.clone();
         let grace = self.config().interrupt_grace;
@@ -65,7 +57,7 @@ impl Workbench {
             tokio::time::sleep(grace).await;
             this.stop_live(&live, StopReason::Stop, Some((&turn, &source)));
         });
-        Ok(())
+        Ok(true)
     }
 
     /// Confirm the captured turn in the same order as turn start and completion.
@@ -101,6 +93,11 @@ impl Workbench {
                     turn_id: id.to_owned(),
                     source: source.clone(),
                 });
+            }
+            if matches!(source, InterruptSource::Person)
+                && let Some(turn) = state.turns.front_mut()
+            {
+                turn.stopped_by_person = true;
             }
             state.spend_notice_pending |= matches!(source, InterruptSource::Spend(_));
             self.stop_reply_input(thread_id, producer, state, ReplyStop::Lead);

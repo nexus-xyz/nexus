@@ -5,6 +5,8 @@ use std::sync::Arc;
 
 use super::reconnect_tests::{NoSink, running};
 use super::*;
+use crate::boat::Boat;
+use crate::fake::{Config, FakeBoat};
 
 /// A start that has said its steps up to `step`, as a create or a wake does.
 fn coming_up(inner: &Inner, id: &str, step: CloudStep) {
@@ -243,5 +245,40 @@ async fn a_sleeping_sessions_history_waits_out_a_gateway_blip() {
     let refused = rig.cloud.history(&rig.id, "t_1", history::Page::Tail, 50).await;
     assert!(refused.is_err());
     assert!(asked.elapsed() < Duration::from_millis(250), "{:?}", asked.elapsed());
+    let _ = std::fs::remove_dir_all(&rig.env.data);
+}
+
+/// A sleep that never ends: the wake says it waits, keeps the machine's own state, then fails with the reason. It used
+/// to read as starting, then the machine was parked again with no word.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wake_of_a_machine_that_never_stops_says_so() {
+    let rig = still().await;
+    let inner = &rig.cloud.inner;
+    let owner = inner.owner().expect("signed in");
+    let boat = FakeBoat::start(Config {
+        stop_after: Duration::from_secs(3600),
+        ..Config::default()
+    })
+    .await
+    .expect("the fake boat");
+    let provider = Boat::new(Some(&boat.url()), "boat_fake", None).expect("a client");
+    let stuck = boat.insert("ready");
+    provider.sleep(&stuck).await.expect("stopping");
+
+    let progress = inner.progress_of(owner, &rig.id, Steps::Wake);
+    let error = wake_up(&provider, &stuck, Duration::ZERO, &*progress)
+        .await
+        .expect_err("it never stops");
+    let step = last(inner, &rig.id);
+    assert_eq!((step.detail.as_deref(), step.wake), (Some(STOPPING), true));
+    assert_eq!(inner.cloud_setting(&rig.id).expect("saved").state, CloudState::Stopping);
+
+    let stopped = inner.stop(owner, &rig.id, CloudStep::Start, error);
+    assert!(
+        !stopped.heals,
+        "the relay would retry until the wake runs out, in silence"
+    );
+    assert_eq!(last(inner, &rig.id).error, Some(stopped.message));
+    assert!(!boat.calls().iter().any(|call| call.path.ends_with("/resume")));
     let _ = std::fs::remove_dir_all(&rig.env.data);
 }

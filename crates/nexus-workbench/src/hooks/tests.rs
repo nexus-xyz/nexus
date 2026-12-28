@@ -98,6 +98,7 @@ fn log_events_map_to_turn_finished_and_needs_you() {
         description: None,
         suggestions: vec![],
         parent: None,
+        feature: None,
     };
     assert_eq!(
         fire_for("t", &stored(approval)).map(|f| f.event),
@@ -114,6 +115,8 @@ fn env_names_the_session_its_worktree_and_the_check() {
         branch: "nexus/login".into(),
         base: "origin/main".into(),
         removed: false,
+        borrowed: false,
+        was: None,
         pull_request: Some("https://github.com/a/b/pull/3".into()),
         pull_requests: Vec::new(),
         created_pull_requests: Vec::new(),

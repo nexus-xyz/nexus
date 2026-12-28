@@ -82,6 +82,95 @@ fn messages_behind_another_wait_on_the_composer_in_turn() {
 }
 
 #[test]
+fn a_conversation_bot_takes_runs_on_their_own_first_then_the_persons_then_events() {
+    let turn = |kind: &str| json!({ "kind": kind, "generation": 1, "state": "queued" });
+    // Newest first: an event waits longest, then the person's message, then a run on its own session.
+    let own = card(json!({ "id": "brun_3", "turn": { "state": "per_run", "legacyReason": "image" } }));
+    let mine = card(json!({ "id": "brun_2", "turn": turn("message") }));
+    let event = card(json!({ "id": "brun_1", "turn": turn("event"), "message": null }));
+    let next = |cards: &[RunCard]| {
+        cards
+            .iter()
+            .find(|run| stand(&Bot::default(), run, cards, false, after(0)).place == Place::Chat)
+            .map(|run| run.run.id.clone())
+    };
+    let all = [own.clone(), mine.clone(), event.clone()];
+    assert_eq!(next(&all).as_deref(), Some("brun_3"), "a run on its own drains first");
+    assert_eq!(
+        next(&[mine, event.clone()]).as_deref(),
+        Some("brun_2"),
+        "then the person's"
+    );
+    assert_eq!(next(&[event]).as_deref(), Some("brun_1"));
+}
+
+#[test]
+fn while_the_conversation_waits_for_its_sign_in_the_next_run_says_so() {
+    let waiting: Conversation = serde_json::from_value(json!({ "needsSignIn": true })).expect("a conversation");
+    let signed_in = Conversation::default();
+    let bot = Bot::default();
+    let run = card(json!({ "turn": { "kind": "message", "state": "queued" } }));
+    let starting = in_conversation(alone(&bot, &run, after(0)), &run, Some(&waiting));
+    assert_eq!(
+        note(starting),
+        Note {
+            trouble: false,
+            title: WAITING_FOR_SIGN_IN.into(),
+            detail: None,
+            act: None
+        }
+    );
+    let starting = alone(&bot, &run, after(0));
+    assert_eq!(in_conversation(starting.clone(), &run, Some(&signed_in)), starting);
+    assert_eq!(
+        in_conversation(starting.clone(), &run, None),
+        starting,
+        "a bot that does not talk as one conversation"
+    );
+    // A run that waits for something else, or one behind another, keeps its own line.
+    let no_plan = card(json!({ "reason": { "code": "no_plan" }, "turn": { "state": "queued" } }));
+    let no_plan_standing = alone(&bot, &no_plan, after(0));
+    assert_eq!(
+        in_conversation(no_plan_standing.clone(), &no_plan, Some(&waiting)),
+        no_plan_standing
+    );
+    let behind = stand(
+        &bot,
+        &card(json!({ "id": "brun_2" })),
+        &[card(json!({ "id": "brun_2" })), card(json!({ "status": "running" }))],
+        false,
+        after(0),
+    );
+    assert_eq!(in_conversation(behind.clone(), &run, Some(&waiting)), behind);
+}
+
+#[test]
+fn a_late_turn_waiting_for_the_sign_in_can_still_be_taken_back() {
+    let waiting: Conversation = serde_json::from_value(json!({ "needsSignIn": true })).expect("a conversation");
+    let (bot, run) = (Bot::default(), card(json!({ "turn": { "state": "queued" } })));
+    let late = in_conversation(alone(&bot, &run, after(10)), &run, Some(&waiting));
+    let late = note(late);
+    assert_eq!(late.title, WAITING_FOR_SIGN_IN);
+    assert_eq!(late.act, Some(Act::TakeBack));
+}
+
+#[test]
+fn a_run_that_is_no_turn_keeps_its_own_line_while_the_conversation_waits_for_its_sign_in() {
+    let waiting: Conversation = serde_json::from_value(json!({ "needsSignIn": true })).expect("a conversation");
+    let bot = Bot::default();
+    // A plan bot not enrolled yet, or a per-run card such as an image message: no turn.
+    let run = card(json!({}));
+    for minutes in [0, 10] {
+        let standing = alone(&bot, &run, after(minutes));
+        assert_eq!(
+            in_conversation(standing.clone(), &run, Some(&waiting)),
+            standing,
+            "{minutes} min in"
+        );
+    }
+}
+
+#[test]
 fn a_pause_keeps_messages_on_the_composer_and_says_what_ends_it() {
     let run = card(json!({}));
     for (reason, by_hand) in [
@@ -211,4 +300,40 @@ fn a_run_the_budget_refused_says_so_once_and_offers_the_plan() {
     }));
     let line = note(alone(&Bot::default(), &team, after(1)));
     assert_eq!(line.detail.as_deref(), Some("A Nexus budget refused this run."));
+}
+
+#[test]
+fn a_turn_that_ended_in_doubt_says_so_and_offers_a_message_again_only_when_it_may_not_have_arrived() {
+    let bot = Bot::default();
+    let turn = |state: &str| json!({ "kind": "message", "generation": 1, "state": state });
+    let reason = |code: &str| json!({ "code": code });
+    let uncertain = card(json!({ "status": "cancelled", "startedAt": QUEUED, "turn": turn("stopped_uncertain") }));
+    let note_of = |card: &RunCard| note(alone(&bot, card, after(1)));
+    let stopped = note_of(&uncertain);
+    assert_eq!((stopped.title.as_str(), stopped.act), (STOP_UNCERTAIN, None));
+
+    let lost = card(json!({ "status": "failed", "turn": turn("failed"), "reason": reason("delivery_uncertain") }));
+    let lost = note_of(&lost);
+    assert_eq!(
+        (lost.title.as_str(), lost.act),
+        (DELIVERY_UNCERTAIN, Some(Act::SendAgain))
+    );
+
+    let off = card(json!({ "status": "failed", "turn": turn("failed"), "reason": reason("history_off") }));
+    assert_eq!(note_of(&off).title, HISTORY_OFF);
+
+    // A run with no turn is read as it always was.
+    let plain = card(json!({ "status": "failed", "reason": reason("delivery_uncertain") }));
+    assert_ne!(note_of(&plain).title, DELIVERY_UNCERTAIN);
+}
+
+#[test]
+fn a_skipped_event_stays_in_the_chat_where_a_run_taken_back_leaves() {
+    let ended = json!({ "status": "cancelled", "message": null });
+    let mut skipped = ended.clone();
+    skipped["turn"] = json!({ "kind": "event", "state": "cancelled", "skipped": true });
+    let bot = Bot::default();
+    assert_eq!(alone(&bot, &card(ended), after(1)).place, Place::Gone);
+    let standing = alone(&bot, &card(skipped), after(1));
+    assert_eq!((standing.place, standing.line), (Place::Chat, Line::None));
 }

@@ -14,7 +14,7 @@
 
 pub mod agent_sandbox;
 pub mod app_id;
-pub mod artifact_refs;
+pub use nexus_desktop_ui::artifact_refs;
 pub mod attachments;
 pub mod auto_preview;
 pub mod browser_calls;
@@ -23,7 +23,7 @@ pub mod canon_preview;
 pub mod catalog;
 pub mod channel;
 pub mod client_notices;
-pub mod clock;
+pub use nexus_desktop_values::clock;
 pub mod computer_name;
 pub mod config;
 pub mod connectivity;

@@ -1,0 +1,21 @@
+{
+  "name": "subsession",
+  "about": "A subsession starts with a task and names the session it comes from. A discard archives it and says so.",
+  "covers": ["rows"],
+  "needs": ["engine"],
+  "setup": {"sessions": [{"row": {"id": "cs_a", "kind": "code", "title": "Fix the login redirect", "state": "stopped", "busy": false, "openPrompts": 0, "queued": 0, "where": {"kind": "cloud", "machine": "cm_1"}, "org": "org_1", "project": null, "agent": "claude", "model": "opus", "parent": null, "archived": false, "createdAt": "2026-12-22T06:30:00Z", "updatedAt": "2026-12-22T06:59:00Z"}, "events": []}]},
+  "steps": [
+    {"send": {"hello": {"protocol": 2, "token": "$var:token", "client": {"name": "conformance", "version": "1"}}}},
+    {"expect": {"hello": {"protocol": 2}}},
+    {"send": {"id": 1, "call": "startFromSession", "args": {"session": "cs_a", "start": {"kind": "child", "text": " "}, "idempotencyKey": "k-1"}}},
+    {"expect": {"id": 1, "error": {"code": "invalid_request", "param": "text"}}},
+    {"send": {"id": 2, "call": "startFromSession", "args": {"session": "cs_a", "start": {"kind": "child", "text": "Write the tests"}, "idempotencyKey": "k-2"}}},
+    {"expect": {"id": 2, "ok": {"row": {"id": "$save:child", "kind": "code", "parent": "cs_a", "archived": false}}}},
+    {"send": {"id": 3, "call": "finishSession", "args": {"session": "cs_a", "how": "discard", "idempotencyKey": "k-3"}}},
+    {"expect": {"id": 3, "error": {"code": "invalid_request"}}},
+    {"send": {"id": 4, "call": "finishSession", "args": {"session": "$var:child", "how": "discard", "idempotencyKey": "k-4"}}},
+    {"expect": {"id": 4, "ok": {"discarded": ["$var:child"]}}},
+    {"send": {"id": 5, "call": "getSession", "args": {"session": "$var:child"}}},
+    {"expect": {"id": 5, "ok": {"row": {"archived": true, "parent": "cs_a"}}}}
+  ]
+}

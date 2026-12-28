@@ -158,7 +158,7 @@ foreach ($path in $cefPaths) { Remove-Item -Force (Join-Path $thinStage $path) }
 Get-ChildItem -Path $thinStage -Recurse -Directory | Sort-Object { $_.FullName.Length } -Descending |
   Where-Object { -not (Get-ChildItem -Force $_.FullName) } | Remove-Item
 $thinSetup = Join-Path $out "$name-thin.exe"
-& $makensis /V2 "/DVERSION=$version" "/DSTAGE=$thinStage" "/DICON=$icon" "/DOUTFILE=$thinSetup" '/DTHIN' 'packaging\windows\installer.nsi'
+& $makensis /V2 "/DVERSION=$version" "/DSTAGE=$thinStage" "/DICON=$icon" "/DOUTFILE=$thinSetup" '/DTHIN' "/DCEF_ID=$cefId" 'packaging\windows\installer.nsi'
 if ($LASTEXITCODE -ne 0) { throw "makensis failed for the thin installer" }
 Remove-Item -Recurse -Force (Split-Path -Parent $thinStage)
 Sign-File $thinSetup

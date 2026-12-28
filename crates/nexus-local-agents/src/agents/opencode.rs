@@ -63,9 +63,12 @@ impl LocalAgentT for Opencode {
         &self,
         program: &'a Path,
         path: &'a str,
-        _version: Option<&'a str>,
+        version: Option<&'a str>,
         env: Option<&'a HashMap<String, String>>,
     ) -> ModelFuture<'a> {
+        if version.is_some_and(crate::opencode_models::lists_none) {
+            return Box::pin(async { Ok(None) });
+        }
         Box::pin(crate::opencode_models::discover(program, path, env))
     }
 

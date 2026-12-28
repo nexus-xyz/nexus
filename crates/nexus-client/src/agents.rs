@@ -10,7 +10,9 @@ use std::collections::HashMap;
 
 use crate::agent_entries::{Agent, AgentEntry};
 use nexus_local_agents::agents::local;
-pub use nexus_local_agents::launch::{LaunchOptions, Route, SESSION_HEADER, TEAM_HEADER, named_model, replace_model};
+pub use nexus_local_agents::launch::{
+    LaunchOptions, Route, SESSION_HEADER, TEAM_HEADER, named_model, replace_model, without_model,
+};
 pub use nexus_local_agents::{CLAUDE_NO_USAGE_ENV, CODEX_KEY_ENV, MissingBinary, find_agent, route_variable};
 
 /// Variables the installed `nexus` wrapper sets to the Gateway it came from. They are removed from the agent's
@@ -210,13 +212,29 @@ mod tests {
             replace_model(Agent::Codex, &v(&["-c", "model=auto"]), "g"),
             v(&["-c", "model=\"g\""])
         );
+        for (agent, args, rest) in [
+            (Agent::Claude, &["--model", "auto", "-p", "hi"][..], &["-p", "hi"][..]),
+            (
+                Agent::Claude,
+                &["--effort", "high", "--model=auto"],
+                &["--effort", "high"],
+            ),
+            (Agent::Claude, &["--", "--model", "x"], &["--", "--model", "x"]),
+            (
+                Agent::Codex,
+                &["-c", "model=auto", "-c", "model_provider=a", "-m", "auto"],
+                &["-c", "model_provider=a"],
+            ),
+        ] {
+            assert_eq!(without_model(agent, &v(args)), v(rest));
+        }
     }
 
     #[test]
     fn no_agent_inherits_the_gateway_the_wrapper_set() {
         for agent in Agent::ALL {
             for route in [Route::Gateway, Route::Subscription] {
-                let (args, env) = agent_launch(
+                let (_, env) = agent_launch(
                     agent,
                     LaunchOptions {
                         core_url: "https://core.example",
@@ -238,13 +256,7 @@ mod tests {
                 let route = route.as_str();
                 assert!(!env.contains_key("NEXUS_URL"), "{agent} on {route}");
                 assert!(!env.contains_key("NEXUS_UI_URL"), "{agent} on {route}");
-                if agent.entry().session.platforms.is_empty() {
-                    // A catalog-only agent answers the capability probe without starting a session.
-                    assert_eq!(args, ["--help"], "{agent} on {route}");
-                    assert!(env.is_empty(), "{agent} on {route}");
-                } else {
-                    assert_eq!(env["NEXUS_TEAM"], "platform", "{agent} on {route}");
-                }
+                assert_eq!(env["NEXUS_TEAM"], "platform", "{agent} on {route}");
             }
         }
     }

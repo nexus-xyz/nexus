@@ -132,19 +132,52 @@ pub fn spawn(command: &mut tokio::process::Command, deadline: Instant, end: End)
     }
 }
 
+/// [`output`] with both pipes, which tells `said` each line as it comes.
+pub(crate) async fn output_telling(
+    command: &mut tokio::process::Command,
+    deadline: Instant,
+    said: crate::install::Said<'_>,
+) -> io::Result<std::process::Output> {
+    collect(command, true, deadline, Some(said)).await
+}
+
 /// Collect both pipes before reaping the leader, so its group ID stays reserved during the read.
 pub(crate) async fn output(
     command: &mut tokio::process::Command,
     capture_stderr: bool,
     deadline: Instant,
 ) -> io::Result<std::process::Output> {
+    collect(command, capture_stderr, deadline, None).await
+}
+
+async fn collect(
+    command: &mut tokio::process::Command,
+    capture_stderr: bool,
+    deadline: Instant,
+    said: Option<crate::install::Said<'_>>,
+) -> io::Result<std::process::Output> {
     use std::process::Stdio;
     use tokio::io::{AsyncRead, AsyncReadExt};
 
-    async fn read(pipe: Option<impl AsyncRead + Unpin>) -> io::Result<Vec<u8>> {
+    async fn read(pipe: Option<impl AsyncRead + Unpin>, said: Option<crate::install::Said<'_>>) -> io::Result<Vec<u8>> {
         let mut bytes = Vec::new();
-        if let Some(mut pipe) = pipe {
+        let Some(mut pipe) = pipe else {
+            return Ok(bytes);
+        };
+        let Some(said) = said else {
             pipe.read_to_end(&mut bytes).await?;
+            return Ok(bytes);
+        };
+        let mut told = 0;
+        while pipe.read_buf(&mut bytes).await? > 0 {
+            // A progress bar ends its lines with a carriage return.
+            while let Some(end) = bytes[told..].iter().position(|byte| matches!(byte, b'\n' | b'\r')) {
+                let line = String::from_utf8_lossy(&bytes[told..told + end]);
+                if !line.trim().is_empty() {
+                    said(line.trim());
+                }
+                told += end + 1;
+            }
         }
         Ok(bytes)
     }
@@ -155,7 +188,7 @@ pub(crate) async fn output(
     let mut child = spawn(command.stdout(Stdio::piped()), deadline, End::Immediate)?;
     drop(child.take_stdin());
     let collect = async {
-        let (stdout, stderr) = tokio::try_join!(read(child.take_stdout()), read(child.take_stderr()))?;
+        let (stdout, stderr) = tokio::try_join!(read(child.take_stdout(), said), read(child.take_stderr(), said))?;
         let status = child.wait().await?;
         Ok(std::process::Output { status, stdout, stderr })
     };

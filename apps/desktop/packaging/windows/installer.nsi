@@ -6,7 +6,8 @@
 ; installer, whose STAGE has no CEF files.
 ;
 ; The app's updater (crates/nexus-desktop-services/src/updates/install.rs) runs it as `setup.exe /S /UPDATE` and quits.
-; /UPDATE waits for that copy to close, then starts the new version when the install is done.
+; /UPDATE waits for that copy to close, then starts the new version when the install is done. The thin installer runs
+; as `/S /CHECKCEF` first, then as `/S /UPDATE /KEEPCEF` (THIN, below).
 ;
 ; Builds before the rename were "Nexus GPUI", in %LOCALAPPDATA%\Programs\Nexus GPUI. Install removes that folder and its
 ; shortcut. The uninstall key keeps its old name, NexusGPUI, so Settings > Apps lists one entry, not two.
@@ -60,12 +61,141 @@ ShowUninstDetails nevershow
 !insertmacro MUI_LANGUAGE "English"
 
 !ifdef THIN
-; The thin installer (package.ps1 defines THIN) lacks CEF's files. Until it can keep an installed CEF, it stops before
-; it changes anything.
+; The thin installer (package.ps1 defines THIN and CEF_ID, the first line of its cef-version.txt) lacks CEF's files. It
+; installs only over an install whose cef-version.txt has the same id, and keeps that install's CEF files:
+;   /S /CHECKCEF          check the installed id and exit, changing nothing. The updater runs this before it quits.
+;   /S /UPDATE /KEEPCEF   the update: move the CEF files aside, replace the app's own files, put the CEF files back.
+; Exit codes: CEF_MISMATCH when the installed id differs or is missing (the updater then takes the full package), and
+; CEF_MOVE_FAILED when a CEF file could not be moved aside or back. Without either option it installs nothing.
+!include "WordFunc.nsh"
+!define CEF_MISMATCH 3
+!define CEF_MOVE_FAILED 4
+; Beside the install folder, on its volume, so each move is a rename.
+!define CEF_KEEP "$INSTDIR.cef"
+
 Function .onInit
-  MessageBox MB_ICONSTOP "This installer cannot install Nexus. Download the full installer." /SD IDOK
-  SetErrorLevel 2
-  Quit
+  ${GetParameters} $R5
+  ClearErrors
+  ${GetOptions} $R5 "/CHECKCEF" $R6
+  ${IfNot} ${Errors}
+    Call InstalledCef
+    ${If} $R0 == "${CEF_ID}"
+      SetErrorLevel 0
+    ${Else}
+      SetErrorLevel ${CEF_MISMATCH}
+    ${EndIf}
+    Quit
+  ${EndIf}
+  ClearErrors
+  ${GetOptions} $R5 "/KEEPCEF" $R6
+  ${If} ${Errors}
+    MessageBox MB_ICONSTOP "This installer only updates Nexus. Download the full installer." /SD IDOK
+    SetErrorLevel 2
+    Quit
+  ${EndIf}
+  Call InstalledCef
+  ${If} $R0 != "${CEF_ID}"
+    ; Nothing changed. The app quits after it starts this installer: start it again.
+    Sleep 3000
+    Exec '"$INSTDIR\${EXE}"'
+    SetErrorLevel ${CEF_MISMATCH}
+    Quit
+  ${EndIf}
+FunctionEnd
+
+; $R0: the id on the first line of the installed cef-version.txt, or "" without one.
+Function InstalledCef
+  StrCpy $R0 ""
+  ClearErrors
+  FileOpen $0 "$INSTDIR\cef-version.txt" r
+  ${IfNot} ${Errors}
+    FileRead $0 $R0
+    FileClose $0
+    Push $R0
+    Call TrimNewline
+    Pop $R0
+  ${EndIf}
+FunctionEnd
+
+; The string on the stack without its trailing line breaks.
+Function TrimNewline
+  Exch $1
+  Push $2
+  ${Do}
+    StrCpy $2 $1 1 -1
+    ${If} $2 == "$\n"
+    ${OrIf} $2 == "$\r"
+      StrCpy $1 $1 -1
+    ${Else}
+      ${ExitDo}
+    ${EndIf}
+  ${Loop}
+  Pop $2
+  Exch $1
+FunctionEnd
+
+; Move each CEF file that $INSTDIR\cef-version.txt lists from folder $R1 to folder $R2. $R3 is 1 when one did not move.
+; A file that is not in $R1 is skipped, so moving back after a partial move aside restores what moved.
+Function MoveCef
+  StrCpy $R3 0
+  ClearErrors
+  FileOpen $0 "$INSTDIR\cef-version.txt" r
+  ${If} ${Errors}
+    StrCpy $R3 1
+    Return
+  ${EndIf}
+  FileRead $0 $1
+  ${Do}
+    ClearErrors
+    FileRead $0 $1
+    ${If} ${Errors}
+      ${ExitDo}
+    ${EndIf}
+    ; `<sha256>  <path>`: the path starts after the 64 hex digits and two spaces.
+    StrCpy $1 $1 "" 66
+    Push $1
+    Call TrimNewline
+    Pop $1
+    ${WordReplace} $1 "/" "\" "+" $1
+    ${If} ${FileExists} "$R1\$1"
+      ${GetParent} "$R2\$1" $2
+      CreateDirectory $2
+      ClearErrors
+      Rename "$R1\$1" "$R2\$1"
+      ${If} ${Errors}
+        StrCpy $R3 1
+      ${EndIf}
+    ${EndIf}
+  ${Loop}
+  FileClose $0
+FunctionEnd
+
+; Before the app's own files go: move the CEF files aside. If one does not move, put back those that did, start the
+; installed app again and stop.
+Function KeepCefAside
+  RMDir /r "${CEF_KEEP}"
+  StrCpy $R1 "$INSTDIR"
+  StrCpy $R2 "${CEF_KEEP}"
+  Call MoveCef
+  ${If} $R3 == 1
+    Call PutCefBack
+    Exec '"$INSTDIR\${EXE}"'
+    SetErrorLevel ${CEF_MOVE_FAILED}
+    Quit
+  ${EndIf}
+FunctionEnd
+
+; After the new files are in: put the CEF files back, by the new cef-version.txt, which lists the same files.
+Function PutCefBack
+  StrCpy $R1 "${CEF_KEEP}"
+  StrCpy $R2 "$INSTDIR"
+  Call MoveCef
+  ${If} $R3 == 1
+    ; The kept files stay beside the folder, so nothing is lost; the next full update replaces both.
+    SetErrorLevel ${CEF_MOVE_FAILED}
+  ${Else}
+    RMDir /r "${CEF_KEEP}"
+  ${EndIf}
 FunctionEnd
 !endif
 
@@ -101,10 +231,17 @@ Section "Install"
       CreateShortcut "$DESKTOP\${APP}.lnk" "$INSTDIR\${EXE}" "" "$INSTDIR\icon.ico"
     ${EndIf}
   ${EndIf}
-  ; Files of an older version must not linger beside the new ones.
+  ; Files of an older version must not linger beside the new ones. The thin installer keeps CEF's files (.onInit
+  ; checked that they are the CEF it needs).
+!ifdef THIN
+  Call KeepCefAside
+!endif
   RMDir /r "$INSTDIR"
   SetOutPath "$INSTDIR"
   File /r "${STAGE}\*.*"
+!ifdef THIN
+  Call PutCefBack
+!endif
   File "/oname=icon.ico" "${ICON}"
   WriteUninstaller "$INSTDIR\uninstall.exe"
   CreateShortcut "$SMPROGRAMS\${APP}.lnk" "$INSTDIR\${EXE}" "" "$INSTDIR\icon.ico"

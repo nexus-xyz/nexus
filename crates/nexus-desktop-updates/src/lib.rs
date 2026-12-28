@@ -141,7 +141,9 @@ impl Disabled {
             Self::Managed => {
                 "Your organization manages updates. Contact your device administrator for a newer version."
             }
-            Self::PackageManager => "Your system package manager manages updates. Use it to update Nexus.",
+            Self::PackageManager => {
+                "This copy does not update itself. Update it where you got it, or get the newest Nexus at nexus.inc/download."
+            }
             Self::NoUpdater => "This build has no updater. Install a released desktop build to receive updates.",
             Self::MissingKey => "This build has no update verification key. Install a released desktop build.",
             Self::InvalidConfig => {
@@ -202,6 +204,8 @@ pub struct Snapshot {
     pub disabled_reason: Option<String>,
     pub deferred: bool,
     pub manual: Option<Manual>,
+    /// What newer versions need (`macOS 13.0`), when this computer's system is older. This install stays as it is.
+    pub needs_system: Option<String>,
 }
 
 impl Snapshot {
@@ -302,6 +306,7 @@ impl Coordinator {
                 error: None,
                 deferred: false,
                 manual: None,
+                needs_system: None,
             },
             earliest: now,
             failures: 0,

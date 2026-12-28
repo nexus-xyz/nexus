@@ -1,11 +1,14 @@
 use std::sync::Mutex;
 
+use nexus_desktop_ui::palette::ThemeChoice;
 use nexus_desktop_ui::saved::Saved;
 use nexus_desktop_values::chat_width::{ChatWidth, Preset};
+use nexus_session_types::reply_reveal::ReplyStreaming;
 
 use super::{Shelf, Stored};
 
-struct Memory(Mutex<Option<String>>);
+/// The object, and the theme beside it.
+struct Memory(Mutex<Option<String>>, Mutex<Option<String>>);
 
 impl Shelf for Memory {
     fn read(&self) -> Option<String> {
@@ -15,10 +18,17 @@ impl Shelf for Memory {
         *self.0.lock().expect("shelf") = Some(text.into());
         Ok(())
     }
+    fn read_theme(&self) -> Option<String> {
+        self.1.lock().expect("shelf").clone()
+    }
+    fn write_theme(&self, theme: Option<&str>) -> Result<(), String> {
+        *self.1.lock().expect("shelf") = theme.map(String::from);
+        Ok(())
+    }
 }
 
 fn kept(text: Option<&str>) -> Stored<Memory> {
-    Stored(Memory(Mutex::new(text.map(String::from))))
+    Stored(Memory(Mutex::new(text.map(String::from)), Mutex::default()))
 }
 
 /// Each choice reads back what was saved, and a later save keeps the others.
@@ -36,7 +46,13 @@ fn each_choice_reads_back_what_was_saved() {
     saved.save_chat_width(width).expect("saved");
     saved.save_transparency("custom", 40, 12).expect("saved");
     saved.save_language(Some("pt-BR".into())).expect("saved");
+    saved.save_replies(ReplyStreaming::Whole).expect("saved");
 
+    assert_eq!(saved.replies(), ReplyStreaming::Whole);
+    assert_eq!(
+        kept(Some(r#"{"replyStreaming":"later"}"#)).replies(),
+        ReplyStreaming::Paragraph
+    );
     assert_eq!(saved.last_appearance_dark(), Some(true));
     assert_eq!(saved.zoom(), 1.25);
     assert!(saved.reduce_motion());
@@ -48,6 +64,17 @@ fn each_choice_reads_back_what_was_saved() {
     saved.save_language(None).expect("saved");
     assert_eq!(saved.language(), None, "no language follows the computer");
     assert_eq!(saved.zoom(), 1.25);
+}
+
+/// nexus.inc's React pages read the theme too: the system's is no entry at all.
+#[test]
+fn the_theme_is_kept_as_nexus_incs_pages_keep_it() {
+    let saved = kept(Some(r#"{"zoom":1.25}"#));
+    saved.save_theme(ThemeChoice::Dark).expect("saved");
+    assert_eq!(saved.theme().as_deref(), Some("dark"));
+    saved.save_theme(ThemeChoice::System).expect("saved");
+    assert_eq!(saved.theme(), None);
+    assert_eq!(saved.zoom(), 1.25, "the other choices are not touched");
 }
 
 /// Text that is not the object reads as no choices, and the next save replaces it.

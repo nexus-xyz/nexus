@@ -55,9 +55,13 @@ pub async fn open<H: Http>(http: &H, id: &str) -> Result<ChatDetail> {
     typed(call(http, Method::GET, &session(id), None).await?)
 }
 
-/// A new, empty chat.
-pub async fn start<H: Http>(http: &H) -> Result<ChatSummary> {
-    typed(call(http, Method::POST, SESSIONS, Some(Value::Object(Default::default()))).await?)
+/// A new, empty chat. No `model`: Nexus picks one for each message.
+pub async fn start<H: Http>(http: &H, model: Option<&str>) -> Result<ChatSummary> {
+    let mut chat = serde_json::Map::new();
+    if let Some(model) = model {
+        chat.insert("model".into(), model.into());
+    }
+    typed(call(http, Method::POST, SESSIONS, Some(Value::Object(chat))).await?)
 }
 
 /// Post a chat message and read the answer as it streams. `on_chunk` gets every event as it arrives (the first carries

@@ -1,0 +1,300 @@
+import { logOf, viewOf } from './reads'
+import { type Event, START, text, tool, turnEnd } from '../data'
+import type { World } from '../world'
+import { part, Refused, type Request, type Routes } from '../routes'
+
+// Bots, their triggers, their runs and the history that a run's machine sends up. `world.rest.bots` is what a world
+// starts with. A message starts a run that works for some seconds, on the clock of the fake.
+
+type Fields = Record<string, unknown>
+export interface FakeBot extends Fields {
+  id: string
+  name: string
+  ownerKind: 'person' | 'company'
+  paused?: boolean
+}
+export interface FakeRun extends Fields {
+  id: string
+  status: string
+  queuedAt: string
+}
+export interface FakeBots {
+  bots?: FakeBot[]
+  /** The newest first. */
+  runs?: Record<string, FakeRun[]>
+  triggers?: Record<string, Fields[]>
+  /** The events of each session. `refused`: another's. `off`: its machine keeps no history. */
+  logs?: Record<string, Event[] | 'refused' | 'off' | 'starting'>
+  /** What a call answers in place of its own, by the route, such as `'PATCH /v1/bots/:bot': 'agent_model_mismatch'`. */
+  refuse?: Record<string, { status: number; code: string; message: string }>
+  /** The bots that keep one conversation, and its session. */
+  talks?: Record<string, { generation: number; sessionId?: string; needsSignIn?: boolean }>
+  /** No budget is left: a run by hand is taken, and fails before it starts. */
+  broke?: boolean
+  /** The person's app asked for runs on their plan before: such a run waits for it, and the budget pays for none. */
+  onPlan?: boolean
+  /** An older Gateway: the newest runs, and no cursor. */
+  noCursor?: boolean
+}
+interface State extends Required<Omit<FakeBots, 'noCursor' | 'broke' | 'onPlan'>> {
+  broke: boolean
+  onPlan: boolean
+  began: number
+  noCursor: boolean
+  made: number
+  /** What a message's run does, and when. */
+  moves: { at: number; bot: string; run: string; do: 'start' | 'end' }[]
+}
+
+const state = (world: World): State =>
+  part(world, 'botState', () => {
+    const { bots = [], runs = {}, triggers = {}, logs = {}, refuse = {}, talks = {}, noCursor = false, broke = false, onPlan = false } = (world.rest?.bots ?? {}) as FakeBots
+    return { bots, runs, triggers, logs, refuse, talks, noCursor, broke, onPlan, began: Date.now(), made: 0, moves: [] }
+  })
+const clock = (s: State) => START + Date.now() - s.began
+const iso = (at: number) => new Date(at).toISOString()
+
+/** Brings the runs of messages up to the time it is. */
+function settle(s: State) {
+  const now = clock(s)
+  for (const move of s.moves.filter(({ at }) => at <= now)) {
+    const run = s.runs[move.bot]?.find(({ id }) => id === move.run)
+    if (!run) continue
+    const talk = s.talks[move.bot]
+    const session = talk ? (talk.sessionId ??= `cs_talk_${talk.generation}`) : `cs_${run.id}`
+    const before = talk && Array.isArray(s.logs[session]) ? (s.logs[session] as Event[]) : []
+    if (move.do === 'start' && run.status === 'queued') {
+      const name = s.bots.find(({ id }) => id === move.bot)?.name
+      Object.assign(run, { status: 'running', attempt: 1, startedAt: iso(move.at), sessions: [{ id: session, role: 'run', attempt: 1 }] })
+      if (talk) run.turn = { ...(run.turn as Fields), sessionId: session, state: 'accepted', startEvent: before.length + 1 }
+      s.logs[session] = [...before, { kind: 'user', text: `You are ${name}. ${String(run.message)}` }, { kind: 'turnStart', turnId: `t_${run.id}` }, ...tool('Bash', { command: 'gh run list --limit 5' }, 'success  main  docs')]
+    } else if (move.do === 'end' && run.status === 'running') {
+      Object.assign(run, { status: 'done', endedAt: iso(move.at), spendMicros: 42_000, outcomeLine: 'All five checks pass.' })
+      s.logs[session] = [...(s.logs[session] as Event[]), text('All five checks pass on `main`. Nothing needs you.'), turnEnd(`t_${run.id}`, { durationMs: 6000 })]
+      if (talk) run.turn = { ...(run.turn as Fields), state: 'done', endEvent: s.logs[session].length }
+    }
+  }
+  s.moves = s.moves.filter(({ at }) => at > now)
+}
+
+const read = (request: Request, route: string): State => {
+  const s = state(request.world)
+  settle(s)
+  const no = s.refuse[route]
+  if (no) throw new Refused(no.status, no.code, no.message)
+  return s
+}
+const admin = (world: World) => (world.rest?.org as { id?: string } | undefined)?.id !== 'org_beta'
+const theBot = (s: State, id: string | undefined) => {
+  const bot = s.bots.find((one) => one.id === id)
+  if (!bot) throw new Refused(404, 'bot_not_found', 'No such bot.')
+  return bot
+}
+/** Their own, or a company's for an admin. */
+const mine = (request: Request, s: State) => {
+  const bot = theBot(s, request.params.bot)
+  if (bot.ownerKind === 'company' && !admin(request.world)) throw new Refused(403, 'forbidden', 'Only an admin can change a company bot.')
+  return bot
+}
+/** It starts a moment later, unless another run is under way. */
+function begin(s: State, bot: string, run: FakeRun) {
+  s.runs[bot] = [run, ...(s.runs[bot] ?? [])]
+  if (s.runs[bot]!.some(({ status }) => status === 'running')) return
+  if (s.onPlan && s.bots.find(({ id }) => id === bot)?.pays === 'plan') return void (run.reason = { code: 'waiting_for_computer' })
+  soon(s, bot, run)
+}
+function soon(s: State, bot: string, run: FakeRun) {
+  const now = clock(s)
+  s.moves.push({ at: now + 1500, bot, run: run.id, do: 'start' }, { at: now + 7500, bot, run: run.id, do: 'end' })
+}
+const only = (body: unknown, ...allowed: string[]) => {
+  for (const key of Object.keys((body ?? {}) as object)) if (!allowed.includes(key)) throw new Refused(400, 'invalid_request', `Failed to deserialize the JSON body: unknown field \`${key}\``)
+  return (body ?? {}) as Fields
+}
+const keyed = ({ headers }: Request) => {
+  if (!headers['idempotency-key']) throw new Refused(400, 'idempotency_key_required', 'Send an Idempotency-Key.')
+}
+const CHOICE = ['agent', 'model', 'effort', 'fast', 'pays']
+const fits = ({ agent, model }: Fields) => {
+  if (typeof model === 'string' && String(agent).startsWith('claude') !== model.includes('claude')) throw new Refused(400, 'agent_model_mismatch', 'This agent cannot run this model.')
+}
+const TRIGGER = ['kind', 'prompt', 'schedule', 'filter', 'notify', 'reportTo', 'maxRunsPerDay', 'overlap', 'catchUp', 'allowedSenders', 'enabled']
+const chatOf = (bot: string) => `bss_${bot}`
+
+export default {
+  'GET /v1/bots': (request) => ({ bots: read(request, 'GET /v1/bots').bots }),
+  'POST /v1/bots': (request) => {
+    const s = read(request, 'POST /v1/bots')
+    keyed(request)
+    const body = only(request.body, 'name', 'job', 'avatar', 'ownerKind', 'runsOn', 'projects', 'audience', 'trust', ...CHOICE)
+    if (body.ownerKind === 'company' && !admin(request.world)) throw new Refused(403, 'forbidden', 'Only an admin can make a company bot.')
+    if (body.ownerKind === 'company' && body.pays === 'plan') throw new Refused(400, 'company_bot_pays_budget', "A company bot can't use a personal plan.")
+    fits(body)
+    if (s.bots.some(({ name }) => name === body.name)) throw new Refused(409, 'bot_name_taken', 'You have a bot with this name.')
+    const bot = { id: `bot_new${++s.made}`, projects: [], paused: false, fast: false, ...body } as unknown as FakeBot
+    s.bots.push(bot)
+    return bot
+  },
+  'POST /v1/bots/plan/claim': (request) => {
+    const s = read(request, 'POST /v1/bots/plan/claim')
+    keyed(request)
+    const { agents } = only(request.body, 'computerId', 'agents', 'usedUpUntilMs')
+    s.onPlan = true
+    if (!(agents as string[]).length) return
+    for (const bot of s.bots.filter(({ pays, ownerKind }) => pays === 'plan' && ownerKind === 'person')) {
+      const run = s.runs[bot.id]?.findLast(({ status }) => status === 'queued')
+      if (!run || s.runs[bot.id]!.some(({ status }) => status === 'running') || s.moves.some((move) => move.run === run.id)) continue
+      delete run.reason
+      soon(s, bot.id, run)
+      return { run, sessionId: `cs_${run.id}`, machineId: `cm_${run.id}` }
+    }
+  },
+  'GET /v1/bots/:bot': (request) => theBot(read(request, 'GET /v1/bots/:bot'), request.params.bot),
+  'PATCH /v1/bots/:bot': (request) => {
+    const bot = mine(request, read(request, 'PATCH /v1/bots/:bot'))
+    const next = { ...bot, ...only(request.body, 'name', 'job', 'projects', 'trust', ...CHOICE) }
+    if (next.ownerKind === 'company' && next.pays === 'plan') throw new Refused(400, 'company_bot_pays_budget', "A company bot can't use a personal plan.")
+    fits(next)
+    return Object.assign(bot, next)
+  },
+  'DELETE /v1/bots/:bot': (request) => {
+    const s = read(request, 'DELETE /v1/bots/:bot')
+    const bot = mine(request, s)
+    s.bots.splice(s.bots.indexOf(bot), 1)
+  },
+  'POST /v1/bots/:bot/pause': (request) => Object.assign(mine(request, read(request, 'POST /v1/bots/:bot/pause')), { paused: true, pausedReason: 'owner' }),
+  'POST /v1/bots/:bot/resume': (request) => {
+    const bot = mine(request, read(request, 'POST /v1/bots/:bot/resume'))
+    if (!['owner', 'admin'].includes(String(bot.pausedReason))) throw new Refused(409, 'pause_not_yours', 'This pause ends by itself.')
+    return Object.assign(bot, { paused: false, pausedReason: null })
+  },
+  'GET /v1/bots/:bot/runs': (request) => {
+    const s = read(request, 'GET /v1/bots/:bot/runs')
+    const all = s.runs[theBot(s, request.params.bot).id] ?? []
+    const limit = Math.min(100, Number(request.query.get('limit') ?? 20))
+    if (s.noCursor) return { runs: all.slice(0, limit) }
+    const before = request.query.get('before')
+    const from = before ? all.findIndex(({ id }) => id === before) + 1 : 0
+    const runs = all.slice(from, from + limit)
+    return { runs, nextBefore: from + limit < all.length ? runs.at(-1)!.id : null }
+  },
+  'POST /v1/bots/:bot/runs': (request) => {
+    const s = read(request, 'POST /v1/bots/:bot/runs')
+    keyed(request)
+    only(request.body, 'prompt')
+    const bot = mine(request, s)
+    if (bot.paused) throw new Refused(409, 'bot_paused', 'the bot is paused: resume it first')
+    const run: FakeRun = { id: `brun_h${++s.made}`, botId: bot.id, status: 'queued', attempt: 0, queuedAt: iso(clock(s)), source: 'manual', sessions: [], spendMicros: 0 }
+    const talk = s.talks[bot.id]
+    if (talk) run.turn = { kind: 'run_now', generation: talk.generation, state: 'queued' }
+    if (s.broke) s.runs[bot.id] = [{ ...run, status: 'failed', endedAt: run.queuedAt, reason: { code: 'budget_limit', level: 'org' } }, ...(s.runs[bot.id] ?? [])]
+    else begin(s, bot.id, run)
+    return run
+  },
+  'POST /v1/bots/:bot/runs/:run/cancel': (request) => {
+    const s = read(request, 'POST /v1/bots/:bot/runs/:run/cancel')
+    const run = s.runs[mine(request, s).id]?.find(({ id }) => id === request.params.run)
+    if (!run) throw new Refused(404, 'run_not_found', 'No such run.')
+    if (run.status !== 'queued') throw new Refused(409, 'run_started', 'The run started.')
+    return Object.assign(run, { status: 'cancelled', endedAt: iso(clock(s)) })
+  },
+  'POST /v1/bots/:bot/sessions': (request) => ({ id: chatOf(theBot(read(request, 'POST /v1/bots/:bot/sessions'), request.params.bot).id) }),
+  'GET /v1/bots/:bot/sessions/:chat': (request) => {
+    const s = read(request, 'GET /v1/bots/:bot/sessions/:chat')
+    const bot = theBot(s, request.params.bot).id
+    return { session: { id: request.params.chat, kind: 'bot', botId: bot, conversation: s.talks[bot] ?? null }, runs: (s.runs[bot] ?? []).slice(0, 50) }
+  },
+  'POST /v1/bots/:bot/sessions/:chat/fresh': (request) => {
+    const s = read(request, 'POST /v1/bots/:bot/sessions/:chat/fresh')
+    keyed(request)
+    const talk = s.talks[mine(request, s).id]
+    if (!talk) throw new Refused(404, 'not_found', 'No conversation.')
+    s.talks[request.params.bot!] = { generation: talk.generation + 1 }
+  },
+  'POST /v1/bots/:bot/runs/:run/skip': (request) => {
+    const s = read(request, 'POST /v1/bots/:bot/runs/:run/skip')
+    keyed(request)
+    const all = s.runs[mine(request, s).id] ?? []
+    const run = all.find(({ id }) => id === request.params.run)
+    if (run?.status !== 'queued') throw new Refused(409, 'run_started', 'The run started.')
+    const group = (run.turn as Fields | undefined)?.group
+    for (const one of all) if (one === run || (one.status === 'queued' && group && (one.turn as Fields | undefined)?.group === group)) Object.assign(one, { status: 'cancelled', endedAt: iso(clock(s)), turn: { ...(one.turn as Fields), state: 'cancelled', skipped: true } })
+  },
+  'POST /v1/bots/:bot/runs/:run/stop': (request) => {
+    const s = read(request, 'POST /v1/bots/:bot/runs/:run/stop')
+    keyed(request)
+    const run = s.runs[mine(request, s).id]?.find(({ id }) => id === request.params.run)
+    if (run?.status !== 'running') throw new Refused(409, 'run_ended', 'The run ended.')
+    const turn = run.turn as Fields
+    const log = s.logs[String(turn.sessionId)] as Event[]
+    s.logs[String(turn.sessionId)] = [...log, turnEnd('t_stop', { status: 'interrupted' })]
+    Object.assign(run, { status: 'cancelled', endedAt: iso(clock(s)), turn: { ...turn, state: 'stopped', endEvent: log.length + 1 } })
+  },
+  'POST /v1/bots/:bot/sessions/:chat/messages': (request) => {
+    const s = read(request, 'POST /v1/bots/:bot/sessions/:chat/messages')
+    keyed(request)
+    const bot = theBot(s, request.params.bot)
+    const said = String(only(request.body, 'text').text ?? '').trim()
+    if (!said) throw new Refused(400, 'invalid_request', 'Write a message first.')
+    if (bot.paused && bot.pausedReason !== 'quota') throw new Refused(409, 'bot_paused', 'The bot is paused.')
+    const now = clock(s)
+    const run: FakeRun = { id: `brun_m${++s.made}`, botId: bot.id, status: 'queued', attempt: 0, queuedAt: iso(now), message: said, botSessionId: request.params.chat, source: 'chat', sessions: [], spendMicros: 0 }
+    const talk = s.talks[bot.id]
+    if (talk) run.turn = { kind: 'message', generation: talk.generation, state: 'queued' }
+    begin(s, bot.id, run)
+    return run
+  },
+  'GET /v1/bots/:bot/triggers': (request) => {
+    const s = read(request, 'GET /v1/bots/:bot/triggers')
+    return { triggers: s.triggers[theBot(s, request.params.bot).id] ?? [] }
+  },
+  'POST /v1/bots/:bot/triggers': (request) => {
+    const s = read(request, 'POST /v1/bots/:bot/triggers')
+    keyed(request)
+    const trigger = { id: `btr_new${++s.made}`, enabled: true, allowedSenders: ['u_sam'], ...only(request.body, ...TRIGGER) }
+    ;(s.triggers[mine(request, s).id] ??= []).push(trigger)
+    return trigger
+  },
+  'PUT /v1/bots/:bot/triggers/:id': (request) => {
+    const s = read(request, 'PUT /v1/bots/:bot/triggers/:id')
+    const all = s.triggers[mine(request, s).id] ?? []
+    const at = all.findIndex(({ id }) => id === request.params.id)
+    if (at < 0) throw new Refused(404, 'trigger_not_found', 'No such trigger.')
+    return (all[at] = { id: request.params.id, enabled: true, ...only(request.body, ...TRIGGER) })
+  },
+  'DELETE /v1/bots/:bot/triggers/:id': (request) => {
+    const s = read(request, 'DELETE /v1/bots/:bot/triggers/:id')
+    const bot = mine(request, s).id
+    s.triggers[bot] = (s.triggers[bot] ?? []).filter(({ id }) => id !== request.params.id)
+  },
+  // A run's session, and what its machine sent up.
+  'GET /v1/sessions/:session': (request) => {
+    const log = state(request.world).logs[request.params.session!]
+    const other = !log && viewOf(request.world, request.params.session!)
+    if (other) return other
+    if (!log || log === 'refused') throw new Refused(403, 'forbidden', 'Not yours.')
+    return log === 'starting' ? { id: request.params.session } : { id: request.params.session, machine: { id: 'cm_bot' }, threadId: request.params.session }
+  },
+  'GET /v1/cloud/machines/:machine/history/:thread/events': (request) => {
+    const s = read(request, 'GET /v1/cloud/machines/:machine/history/:thread/events')
+    const log = s.logs[request.params.thread!] ?? logOf(request.world, request.params.thread!)
+    if (!Array.isArray(log)) return { enabled: false, events: [] }
+    const limit = Number(request.query.get('limit') ?? 500)
+    const before = request.query.get('before')
+    // With neither, the last ones.
+    const after = request.query.has('after') ? Number(request.query.get('after')) : Math.max(0, (before ? Number(before) - 1 : log.length) - limit)
+    return { enabled: true, firstSeq: 1, lastSeq: log.length, events: log.map((event, i) => ({ seq: i + 1, at: START - 60_000 + i * 1500, body: event.kind === 'omitted' ? null : JSON.stringify(event) })).slice(after, after + limit) }
+  },
+  'POST /v1/sessions/:session/stop': (request) => {
+    const s = read(request, 'POST /v1/sessions/:session/stop')
+    for (const all of Object.values(s.runs))
+      for (const run of all)
+        if ((run.sessions as { id: string }[] | undefined)?.some(({ id }) => id === request.params.session) && run.status === 'running') {
+          Object.assign(run, { status: 'cancelled', endedAt: iso(clock(s)) })
+          const log = s.logs[request.params.session!]
+          if (Array.isArray(log)) s.logs[request.params.session!] = [...log, turnEnd('t_stop', { status: 'interrupted' })]
+        }
+  },
+  'POST /v1/connectors/slack/channels/read': () => ({ channels: [{ id: 'C0DEPLOY', name: 'deploys' }, { id: 'C0ENG', name: 'engineering' }, { id: 'D0SAM', name: 'sam', is_im: true }], next: null }),
+  'POST /v1/connectors/linear/teams/read': () => ({ teams: [{ id: 'lt_core', name: 'Core' }, { id: 'lt_web', name: 'Web' }], next: null }),
+} satisfies Routes

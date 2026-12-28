@@ -717,7 +717,10 @@ mod tests {
             workspace.run_notice_action(notice.id, window, cx);
             assert_eq!(
                 *requests.lock().unwrap(),
-                vec![("wb_app_action_undo", serde_json::json!({ "token": "u_1" }))]
+                vec![(
+                    "wb_app_action_undo",
+                    serde_json::json!({ "threadId": "lead", "token": "u_1" })
+                )]
             );
         });
     }

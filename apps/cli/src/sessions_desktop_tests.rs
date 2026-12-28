@@ -106,7 +106,14 @@ fn session_cli_refuses_person_actions_before_contacting_desktop() {
         let mut ctx = context();
         ctx.env.insert(marker.into(), "fixture".into());
         let desktop = Desktop::new(&ctx, CLIENT).expect("desktop");
-        for name in ["start_session", "stop_session", "send_message", "do_app_action"] {
+        for name in [
+            "start_session",
+            "stop_session",
+            "send_message",
+            "do_app_action",
+            "resume_schedule",
+            "run_schedule",
+        ] {
             let error = desktop.call(name, json!({})).expect_err("action refused");
             assert_eq!(message_of(&error), "This action needs a person outside the session.");
         }

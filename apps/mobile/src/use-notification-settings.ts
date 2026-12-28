@@ -1,6 +1,6 @@
 import type { NotificationGroup, NotificationSetting } from "@nexus/kit";
 import { useFocusEffect } from "expo-router";
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { useArtifacts, useStored } from "@/auth";
 
 export type Channel = "email" | "push";
@@ -15,6 +15,8 @@ export function useNotificationSettings() {
   const [settings, setSettings] = useState<NotificationSetting[] | null>(() => cache.load() ?? null);
   const [saving, setSaving] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const activeRead = useRef<symbol | null>(null);
+  const pendingSave = useRef<Promise<void> | null>(null);
 
   const keep = useCallback(
     (next: NotificationSetting[]) => {
@@ -25,23 +27,44 @@ export function useNotificationSettings() {
   );
   useFocusEffect(
     useCallback(() => {
-      artifacts.notificationSettings().then(keep, (e: Error) => setError(e.message));
+      const read = Symbol();
+      activeRead.current = read;
+      const refresh = async () => {
+        // A new visit during a save must read after it, not replace the optimistic switch.
+        if (pendingSave.current) await pendingSave.current;
+        if (activeRead.current !== read) return;
+        try {
+          const next = await artifacts.notificationSettings();
+          if (activeRead.current === read) keep(next);
+        } catch (e) {
+          if (activeRead.current === read) setError((e as Error).message);
+        }
+      };
+      void refresh();
+      return () => {
+        activeRead.current = null;
+      };
     }, [artifacts, keep]),
   );
 
   const set = (group: NotificationGroup, channel: Channel, on: boolean) => {
-    if (!settings || saving) return;
+    if (!settings || pendingSave.current) return;
+    // An older read must not replace the write's answer on screen or in the cache.
+    activeRead.current = null;
     const before = settings;
     setSettings(settings.map((s) => (s.group === group && s.channel === channel ? { ...s, setting: on ? "on" : "off" } : s)));
     setSaving(`${group}:${channel}`);
     setError(null);
-    artifacts
+    pendingSave.current = artifacts
       .setNotificationSettings([{ group, channel, setting: on ? "on" : "off" }])
       .then(keep, (e: Error) => {
         setSettings(before);
         setError(e.message);
       })
-      .finally(() => setSaving(null));
+      .finally(() => {
+        pendingSave.current = null;
+        setSaving(null);
+      });
   };
 
   const of = (group: NotificationGroup, channel: Channel) => settings?.find((s) => s.group === group && s.channel === channel);

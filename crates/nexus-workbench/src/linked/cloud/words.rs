@@ -10,6 +10,13 @@ pub fn start_refusal(status: u16, code: Option<&str>) -> &'static str {
     })
 }
 
+/// What a start says when Gateway refused its model because the model runs on `agent` (`agent_model_mismatch` with
+/// `error.nexus.modelAgent`): the agent to pick, by name.
+pub fn model_agent_refusal(agent: crate::event::SessionAgent) -> String {
+    let name = agent.label();
+    format!("This model runs on {name}. Pick {name} or choose another model.")
+}
+
 /// The refusal words used by starts and the wake progress line.
 pub fn refusal(status: u16, code: &str) -> Option<&'static str> {
     if let Some(code) = CloudStartRefusal::from_code(code) {

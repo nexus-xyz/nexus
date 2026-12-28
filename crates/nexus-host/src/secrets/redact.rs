@@ -5,13 +5,15 @@ use std::sync::Arc;
 use aho_corasick::AhoCorasick;
 use serde_json::Value;
 
-use super::MIN_SECRET_CHARS;
+use super::{MIN_SECRET_CHARS, plan_tokens};
 
 const MARKER: &str = "[redacted]";
 
 #[derive(Default)]
 pub(super) struct SecretSet {
     values: HashSet<String>,
+    /// Those of `values` that are a plan login's token.
+    plan_logins: HashSet<String>,
     redactor: Redactor,
     socket_bytes: usize,
 }
@@ -26,11 +28,33 @@ impl SecretSet {
             }
         }
         if changed {
-            self.redactor = match AhoCorasick::new(&self.values) {
-                Ok(matcher) => Redactor::Ready(Arc::new(matcher)),
-                Err(_) => Redactor::Unavailable,
-            };
+            self.redactor = Redactor::of(&self.values);
         }
+    }
+
+    /// [`Self::remember`] for the token of a plan login, until [`Self::forget_plan_logins`].
+    pub(super) fn remember_plan_login(&mut self, token: &str) {
+        if !self.values.contains(token) {
+            self.remember([token]);
+            self.plan_logins.insert(token.to_owned());
+        }
+    }
+
+    /// The plan logins ended here: their tokens leave this memory. What still names one is known by its shape
+    /// ([`plan_tokens`]).
+    pub(super) fn forget_plan_logins(&mut self) {
+        if self.plan_logins.is_empty() {
+            return;
+        }
+        for token in std::mem::take(&mut self.plan_logins) {
+            self.values.remove(&token);
+        }
+        self.redactor = Redactor::of(&self.values);
+    }
+
+    /// Takes out only plan logins.
+    pub(super) fn plan_logins(&self) -> Redactor {
+        Redactor::of(&self.plan_logins)
     }
 
     pub(super) fn remember_socket_token(&mut self, token: &str, max_bytes: usize) -> bool {
@@ -62,21 +86,47 @@ pub(crate) struct Unavailable;
 
 pub(crate) const UNAVAILABLE: &str = "Secret redaction is unavailable.";
 
+/// Adds a match to `ranges`, which has no two that overlap. Matches arrive in end order. Merge overlaps so the longest
+/// match is covered in full.
+fn cover(ranges: &mut Vec<(usize, usize)>, (mut start, mut end): (usize, usize)) {
+    while let Some(&(previous_start, previous_end)) = ranges.last() {
+        if previous_end <= start {
+            break;
+        }
+        ranges.pop();
+        start = start.min(previous_start);
+        end = end.max(previous_end);
+    }
+    ranges.push((start, end));
+}
+
 impl Redactor {
+    fn of(values: &HashSet<String>) -> Redactor {
+        if values.is_empty() {
+            return Redactor::Empty;
+        }
+        match AhoCorasick::new(values) {
+            Ok(matcher) => Redactor::Ready(Arc::new(matcher)),
+            Err(_) => Redactor::Unavailable,
+        }
+    }
+
+    /// `text` without the values, and without what has the shape of a plan login's token ([`plan_tokens`]). None: it
+    /// holds neither.
     pub(crate) fn text(&self, text: &str) -> Option<String> {
-        let Self::Ready(matcher) = self else { return None };
         let mut ranges: Vec<(usize, usize)> = Vec::new();
-        // Matches arrive in end order. Merge overlaps so the longest match is covered in full.
-        for found in matcher.find_overlapping_iter(text) {
-            let mut start = found.start();
-            while let Some(&(previous_start, previous_end)) = ranges.last() {
-                if previous_end <= start {
-                    break;
-                }
-                ranges.pop();
-                start = start.min(previous_start);
+        if let Self::Ready(matcher) = self {
+            for found in matcher.find_overlapping_iter(text) {
+                cover(&mut ranges, (found.start(), found.end()));
             }
-            ranges.push((start, found.end()));
+        }
+        if plan_tokens::may_hold(text) {
+            let mut all = std::mem::take(&mut ranges);
+            all.extend(plan_tokens::ranges(text));
+            all.sort_unstable_by_key(|(start, end)| (*end, *start));
+            for found in all {
+                cover(&mut ranges, found);
+            }
         }
         if ranges.is_empty() {
             return None;
@@ -175,9 +225,9 @@ impl Redactor {
 
     pub(crate) fn body<'a>(&self, body: &'a str) -> Option<Cow<'a, str>> {
         match self {
-            Self::Empty => return Some(Cow::Borrowed(body)),
+            Self::Empty if !plan_tokens::may_hold(body) => return Some(Cow::Borrowed(body)),
             Self::Unavailable => return None,
-            Self::Ready(_) => {}
+            Self::Empty | Self::Ready(_) => {}
         }
         Some(match serde_json::from_str(body) {
             Ok(mut event) => {

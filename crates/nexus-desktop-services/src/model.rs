@@ -132,30 +132,7 @@ pub fn provider_of(model: &str) -> Option<String> {
         .map(|(_, provider)| provider.to_string())
 }
 
-/// A maker's name on the rail and in search (`makerName`).
-pub fn maker_name(maker: &str) -> String {
-    match maker {
-        "anthropic" => "Anthropic".into(),
-        "openai" => "OpenAI".into(),
-        "google" => "Google".into(),
-        "xai" => "xAI".into(),
-        "deepseek" => "DeepSeek".into(),
-        "meta" => "Meta".into(),
-        "mistral" => "Mistral".into(),
-        "alibaba" => "Alibaba".into(),
-        "qwen" => "Qwen".into(),
-        "nvidia" => "NVIDIA".into(),
-        "zai" | "z-ai" => "Z.ai".into(),
-        "zhipu" => "Zhipu".into(),
-        "nexus" => "Nexus".into(),
-        other => {
-            let mut chars = other.chars();
-            chars
-                .next()
-                .map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
-        }
-    }
-}
+pub use nexus_desktop_values::maker_name;
 
 /// Models with a newer pickable version of the same line (`olderModels`), by id and whether each is usable: the Models
 /// catalog folds them under "Older models". A line is the id with its first version number taken out:

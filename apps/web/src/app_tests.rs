@@ -1,6 +1,7 @@
 //! The app as a person uses it, in a window with no screen. The preview's sample chats stand in for Gateway.
 
 use super::*;
+use crate::samples::Step;
 use gpui_kit::{
     Bounds, ClipboardItem, ClipboardReadError, Focusable as _, KeyUpEvent, Keystroke, Modifiers, MouseButton, Pixels,
     TestAppContext, VisualTestContext, point,
@@ -45,15 +46,16 @@ fn draft(app: &Entity<NexusWeb>, cx: &mut VisualTestContext) -> String {
 
 /// A chat with `count` messages, each one line.
 fn long_chat(app: &Entity<NexusWeb>, count: usize, cx: &mut VisualTestContext) {
+    let texts: Vec<String> = (0..count).map(|index| format!("Message {index}")).collect();
+    let messages: Vec<(bool, &str)> = texts
+        .iter()
+        .enumerate()
+        .map(|(index, text)| (index % 2 == 0, text.as_str()))
+        .collect();
+    let store = crate::samples::store("long", &messages);
     app.update(cx, |app, cx| {
-        app.open.messages = (0..count)
-            .map(|index| Message {
-                role: if index % 2 == 0 { "user" } else { "assistant" }.into(),
-                content: format!("Message {index}"),
-            })
-            .collect();
-        app.transcript.show(app.open.rows());
-        cx.notify();
+        let chat = cx.new(|cx| Conversation::sample(store, cx));
+        app.show_conversation(chat, cx);
     });
     draw(cx);
 }
@@ -109,7 +111,7 @@ fn shift_enter_starts_a_line_and_enter_sends_both(cx: &mut TestAppContext) {
     });
     cx.simulate_keystrokes("enter");
     assert_eq!(draft(&app, cx), "");
-    app.read_with(cx, |app, _| assert_eq!(app.open.messages[0].content, "a\nb"));
+    app.read_with(cx, |app, _| assert_eq!(app.open.messages[0].text, "a\nb"));
 }
 
 #[gpui_kit::test]
@@ -131,7 +133,8 @@ fn each_chat_keeps_its_own_unsent_text(cx: &mut TestAppContext) {
     open_chat(&app, "preview-1", cx);
     assert_eq!(draft(&app, cx), "one");
     open_chat(&app, "preview-2", cx);
-    assert_eq!(draft(&app, cx), "two");
+    cx.simulate_keystrokes("s");
+    assert_eq!(draft(&app, cx), "twos", "typing goes on after the text");
 }
 
 #[gpui_kit::test]
@@ -203,25 +206,6 @@ fn a_press_elsewhere_or_escape_closes_the_person_menu(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_chat_that_loads_shows_grey_lines_not_the_greeting(cx: &mut TestAppContext) {
-    let (app, cx) = preview(cx);
-    assert!(cx.debug_bounds("greeting").is_some(), "a new chat greets");
-    app.update(cx, |app, _| app.preview = false);
-    open_chat(&app, "far-away", cx);
-    assert!(cx.debug_bounds("greeting").is_none());
-    assert!(cx.debug_bounds("loading").is_some());
-    app.update(cx, |app, cx| {
-        app.open.loading = false;
-        cx.notify();
-    });
-    draw(cx);
-    assert!(
-        cx.debug_bounds("greeting").is_none(),
-        "a chat that did not load is not a new chat"
-    );
-}
-
-#[gpui_kit::test]
 fn a_long_chat_opens_at_its_end_and_draws_only_what_shows(cx: &mut TestAppContext) {
     let (app, cx) = preview(cx);
     long_chat(&app, 500, cx);
@@ -238,15 +222,14 @@ fn a_long_chat_opens_at_its_end_and_draws_only_what_shows(cx: &mut TestAppContex
 fn an_answer_that_grows_leaves_a_reader_in_place(cx: &mut TestAppContext) {
     let (app, cx) = preview(cx);
     long_chat(&app, 100, cx);
+    let said = std::cell::RefCell::new(String::new());
     let grow = |cx: &mut VisualTestContext| {
         for _ in 0..20 {
+            said.borrow_mut().push_str("One more line.\n\n");
+            let text = said.borrow().clone();
             app.update(cx, |app, cx| {
-                app.open
-                    .streaming
-                    .get_or_insert_default()
-                    .push_str("One more line.\n\n");
-                app.transcript.changed(app.open.rows());
-                cx.notify();
+                app.chat
+                    .update(cx, |chat, cx| chat.show(Step::Text("m_new".into(), text), cx))
             });
             draw(cx);
         }

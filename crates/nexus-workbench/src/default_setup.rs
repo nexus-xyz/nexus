@@ -20,6 +20,16 @@ for repo in */; do
 done; exit 0
 "#;
 
+/// The lock files [`SCRIPT`] installs from. It does nothing in a repository that has none of them in its first folder.
+pub const LOCKFILES: [&str; 6] = [
+    "package-lock.json",
+    "pnpm-lock.yaml",
+    "yarn.lock",
+    "uv.lock",
+    "Cargo.toml",
+    "go.mod",
+];
+
 /// The variable a setup script on this computer reads for the project's folder (in a worktree: the repository the
 /// worktree came from).
 pub const PROJECT_ROOT: &str = "NEXUS_PROJECT_ROOT";
@@ -64,7 +74,16 @@ impl LocalSetup {
 
 #[cfg(test)]
 mod tests {
-    use super::{LocalSetup, SCRIPT};
+    use super::{LOCKFILES, LocalSetup, SCRIPT};
+
+    #[test]
+    fn the_lock_files_are_all_that_the_default_looks_for() {
+        let looked_for: Vec<&str> = SCRIPT
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("[ -f ")?.split(' ').next())
+            .collect();
+        assert_eq!(looked_for, LOCKFILES);
+    }
 
     #[test]
     fn the_default_never_fails_and_runs_in_plain_sh() {

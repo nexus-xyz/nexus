@@ -4,7 +4,8 @@
 //! key: the person's sign-in alone asks.
 //!
 //! To send only the person's own, it learns whose each sign-in is, once per sign-in. `linked::messages` reads that too:
-//! a stopped session stays reachable after the same person signs in again.
+//! a stopped session stays reachable after the same person signs in again. [`crate::work_owner`] reads it too: a person's
+//! own work goes on after they sign in again.
 
 use std::time::Duration;
 
@@ -19,10 +20,21 @@ const CHECK: Duration = Duration::from_secs(60);
 /// The wait after a pass that left a deletion unsent. Each one doubles it, up to [`LONGEST_WAIT`].
 const FIRST_WAIT: Duration = Duration::from_secs(5);
 const LONGEST_WAIT: Duration = Duration::from_secs(15 * 60);
+/// The longest wait while nobody knows whose the sign-in is.
+const NAME_WAIT: Duration = Duration::from_secs(20);
 /// How long one call may take, its retries included.
 const CALL_LIMIT: Duration = Duration::from_secs(20);
 /// A sign-in and its organization change one after the other: a pass uses them once they stood this long.
 const SETTLED: Duration = Duration::from_secs(if cfg!(test) { 0 } else { 2 });
+
+/// Who the sign-ins are.
+#[derive(Default)]
+pub(crate) struct SignIns {
+    /// A sign-in changed, or a deletion waits.
+    pub(crate) changed: tokio::sync::Notify,
+    /// The last sign-in that Gateway named, and who it is ([`Workbench::viewer`]).
+    pub(crate) viewer: std::sync::Mutex<Option<(String, crate::session_owner::Viewer)>>,
+}
 
 /// What a pass left.
 #[derive(Debug, PartialEq, Eq)]
@@ -89,12 +101,14 @@ impl Workbench {
                     }
                     Left::Waiting => {
                         failures += 1;
-                        wait_after(failures - 1)
+                        // The person's sessions are hidden until Gateway has named them.
+                        let longest = if self.person_unknown() { NAME_WAIT } else { LONGEST_WAIT };
+                        wait_after(failures - 1).min(longest)
                     }
                 };
                 tokio::select! {
                     () = tokio::time::sleep(wait) => {}
-                    () = self.inner.deleted_copies.notified() => {}
+                    () = self.inner.deleted_copies.changed.notified() => {}
                 }
             };
             tokio::select! {
@@ -121,11 +135,18 @@ impl Workbench {
             return Ok(None);
         };
         let identity = crate::session_choice::sign_in_identity(token);
-        if let Some(known) = self.reader().sign_in_person(&identity)? {
-            return Ok(known);
-        }
-        let person = person(client).await?;
-        self.store().set_sign_in_person(&identity, person.as_deref())?;
+        let known = self.reader().sign_in_person(&identity)?;
+        let person = match known {
+            Some(known) => known,
+            None => {
+                let person = person(client).await?;
+                self.store().set_sign_in_person(&identity, person.as_deref())?;
+                // The person's named sessions show from now on.
+                self.inner.host.moved(crate::session_feed::Moved::Every);
+                person
+            }
+        };
+        self.person_named(&identity);
         Ok(person)
     }
 

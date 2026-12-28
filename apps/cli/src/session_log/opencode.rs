@@ -132,6 +132,7 @@ impl Opencode {
                         WbEvent::Error {
                             text: cap(error, MAX_TEXT).0,
                             detail: None,
+                            code: None,
                         },
                     ));
                 }

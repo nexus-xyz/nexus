@@ -7,13 +7,17 @@ const path = require("node:path");
 /** The same reading as the app's `guestEnabled`. */
 const on = (flag) => flag?.trim().toLowerCase() === "on";
 
+/** The bot screens: a bot's chat beside Chat, the list of bots, and one bot's page (`src/bots-flag.ts`). */
+const BOT_ROUTES = ["(app)/(drawer)/(chat)/bot/", "(app)/(main)/bots.tsx", "(app)/(main)/bot-overview/"];
+
 /**
  * The files and folders under src/app (a folder ends in "/") that a build with this environment leaves out:
- * guest mode unless its flag is on, and the development screens in a production bundle.
+ * guest mode and the bot screens unless their flags are on, and the development screens in a production bundle.
  */
 function hiddenRoutes(env) {
   const hidden = [];
   if (!on(env.EXPO_PUBLIC_NEXUS_GUEST)) hidden.push("guest.tsx");
+  if (!on(env.EXPO_PUBLIC_NEXUS_BOTS)) hidden.push(...BOT_ROUTES);
   if (env.NODE_ENV === "production") hidden.push("dev/", "diagnostics/");
   return hidden;
 }

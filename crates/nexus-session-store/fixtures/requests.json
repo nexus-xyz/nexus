@@ -1,0 +1,12 @@
+[
+  {"name": "what the agent asks for comes with sessionLive and after each change", "steps": [
+    {"push": {"event": "sessionLive", "sub": 1, "payload": {"session": "cs_a", "head": 0, "partials": [], "prompts": [], "turn": null, "requests": [{"id": "r_1", "kind": "runAction", "action": {"action": "session.delete", "question": "Delete “Notes”?", "detail": "It goes for good."}}], "actions": []}}, "expect": {"requests": ["r_1"], "actions": []}},
+    {"push": {"event": "sessionRequests", "sub": 1, "payload": {"session": "cs_a", "requests": [{"id": "r_1", "kind": "runAction", "action": {"action": "session.delete", "question": "Delete “Notes”?", "detail": "It goes for good."}}, {"id": "r_2", "kind": "somethingNew"}], "actions": [{"run": "u_1", "action": "session.archive", "text": "archived 1 session", "at": "2026-12-23T07:00:00Z", "until": "2026-12-23T07:30:00Z"}]}}, "applied": "changed", "expect": {"requests": ["r_1", "r_2"], "actions": ["u_1"]}},
+    {"push": {"event": "sessionRequests", "sub": 1, "payload": {"session": "cs_a", "requests": [{"id": "r_1", "kind": "runAction", "action": {"action": "session.delete", "question": "Delete “Notes”?", "detail": "It goes for good."}}, {"id": "r_2", "kind": "somethingNew"}], "actions": [{"run": "u_1", "action": "session.archive", "text": "archived 1 session", "at": "2026-12-23T07:00:00Z", "until": "2026-12-23T07:30:00Z"}]}}, "applied": "unchanged"},
+    {"push": {"event": "sessionRequests", "sub": 1, "payload": {"session": "cs_a", "requests": [{"id": "r_2", "kind": "somethingNew"}], "actions": []}}, "applied": "changed", "expect": {"requests": ["r_2"], "actions": []}}
+  ]},
+  {"name": "a server that does not say what is asked is not one where nothing is", "steps": [
+    {"push": {"event": "sessionLive", "sub": 1, "payload": {"session": "cs_a", "head": 0, "partials": [], "prompts": [], "turn": null}}, "expect": {"requests": null, "actions": []}},
+    {"push": {"event": "sessionLive", "sub": 1, "payload": {"session": "cs_a", "head": 0, "partials": [], "prompts": [], "turn": null, "requests": [], "actions": []}}, "expect": {"requests": [], "actions": []}}
+  ]}
+]

@@ -373,6 +373,9 @@ impl GpuiOutside {
                     worktree: None,
                     orchestration: None,
                     name: None,
+                    owner: None,
+                    message_id: None,
+                    turn_token: None,
                 },
                 None,
                 None,
@@ -441,6 +444,9 @@ impl GpuiOutside {
                 orchestration: None,
                 name: asked.name.clone(),
                 fast: None,
+                owner: None,
+                message_id: None,
+                turn_token: None,
             },
             prefix,
         ))?;
@@ -582,7 +588,7 @@ mod tests {
         };
         assert_eq!(
             choose(&asked, &Value::Null, false, None, true).mode,
-            PermissionMode::Default
+            PermissionMode::Auto
         );
         let saved = json!({"agentModes": {"opencode": "acceptEdits"}});
         assert_eq!(
