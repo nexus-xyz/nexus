@@ -39,6 +39,15 @@ export function statusOf(connector: Connector, accounts: readonly Connection[], 
   return null
 }
 
+/** Whose account it is. Two accounts can have the same name, so the name alone does not say it. */
+export const ownerOf = (account: Connection, org: string, alone = false) => (alone ? 'Only you' : account.scope === 'org' ? `Shared by ${org}` : `Only you, in ${org}`)
+
+/** The question before an account goes. `shares`: the organization has one for this connector too, which stays. */
+export function disconnectAsk(connector: string, account: Connection, org: string, { alone = false, shares = false } = {}): { title: string; body: string } {
+  if (account.scope === 'org' && !alone) return { title: `Disconnect ${org}'s ${connector} account?`, body: `This removes ${account.label} for everyone in ${org} who uses it, not only for you.` }
+  return { title: `Disconnect your ${connector} account?`, body: `This removes ${account.label} for you only.${shares ? ` The account that ${org} shares stays connected.` : ''}` }
+}
+
 export type Group = 'on' | 'off' | 'preview'
 /** The organization's page: the same connectors, by who can use them. */
 export const GROUPS: { id: Group; title: string; note?: string }[] = [
