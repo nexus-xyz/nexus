@@ -2,9 +2,9 @@ use std::os::unix::fs::PermissionsExt;
 
 use super::*;
 
-/// This file is three modules of `setup_copy.rs`.
+/// This file is four modules of `setup_copy.rs`.
 fn layers() -> bool {
-    !module_path!().ends_with("::copied") && crate::setup_user::tests::can_sudo()
+    !module_path!().contains("::copied") && crate::setup_user::tests::can_sudo()
 }
 
 fn write(path: &Path, text: &str) {
@@ -70,6 +70,9 @@ impl Rig {
 
     fn copies(&self, id: &str) -> Copies {
         let how = match layers() {
+            false if module_path!().ends_with("::copied_below") && crate::setup_user::tests::can_sudo() => {
+                How::CopyBelow(self.outside.path())
+            }
             false => How::Copy,
             true if module_path!().ends_with("::below") => How::Below(self.outside.path()),
             true => How::Layer,

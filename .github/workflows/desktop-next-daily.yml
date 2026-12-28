@@ -150,7 +150,11 @@ jobs:
           - { name: 'real engine, sessions of the installed app', run: 'npx tsx --tsconfig tsconfig.node.json dev/core-carry.ts' }
           - { name: 'real engine, folders of the installed app', run: 'npx tsx --tsconfig tsconfig.node.json dev/core-borrowed.ts && npx tsx --tsconfig tsconfig.node.json dev/core-own-folders.ts' }
           - { name: 'faults and voice', run: 'npm run faults && npx tsx dev/voice.ts' }
-          - { name: 'nothing flickers, in all four looks', run: 'npm run flicker' }
+          # One job for each look: together they were the longest job of the run. `light` also has the pass with code held back.
+          - { name: 'nothing flickers, light', run: 'npm run flicker light' }
+          - { name: 'nothing flickers, light see-through', run: 'npm run flicker light-glass' }
+          - { name: 'nothing flickers, dark', run: 'npm run flicker dark' }
+          - { name: 'nothing flickers, dark see-through', run: 'npm run flicker dark-glass' }
           - { name: 'long sessions', run: 'npm run long && GLIDES=1 npm run long "who scrolls up"' }
           - { name: 'how much an idle app asks', run: 'npx tsx dev/quiet.ts' }
           - { name: 'the website on a slow phone', run: 'npm run phone' }
