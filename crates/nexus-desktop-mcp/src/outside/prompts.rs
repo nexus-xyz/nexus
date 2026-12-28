@@ -182,6 +182,7 @@ mod tests {
             client: client.into(),
             scope: Scope::Act,
             at: 0,
+            from_session: false,
             action: confirming.then(|| "stop a session".into()),
             details: Vec::new(),
             process: None,

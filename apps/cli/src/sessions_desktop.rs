@@ -217,9 +217,9 @@ impl<'a> Desktop<'a> {
 
     /// Calls tool `name`: its structured answer, or its error as the CLI's.
     pub fn call(&self, name: &str, arguments: Value) -> Result<Value> {
-        // The app asks the person to allow each start, stop, message as them and approval answer.
+        // The app asks the person to allow each start, stop, message as them, approval answer and schedule run.
         let confirmed = match name {
-            "start_session" | "stop_session" | "answer_approval" => true,
+            "start_session" | "stop_session" | "answer_approval" | "run_schedule" => true,
             "send_message" => !arguments["as_session"].is_object(),
             _ => false,
         };

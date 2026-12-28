@@ -535,9 +535,15 @@ mod tests {
             assert!(refused(&read, name, &Caller::person()), "{name}");
         }
         assert!(host.0.lock().expect("lock").is_empty());
-        for name in [schedules::PAUSE, schedules::LIST, schedules::DELETE, tools::DO] {
+        // An app action that changes the app acts as the person; one that only reads does not.
+        assert!(refused(&act, tools::DO, &from_session));
+        for name in [schedules::PAUSE, schedules::LIST, schedules::DELETE] {
             assert!(!refused(&act, name, &from_session), "{name}");
         }
+        let mut reads = spoofed.clone();
+        reads["id"] = json!("session.list");
+        let reply = outside.handle_from(&host, &call_with(&act, tools::DO, reads), &from_session);
+        assert_eq!(reply["result"]["isError"], false);
         assert!(!refused(&act, schedules::DELETE, &Caller::person()));
         let seen = host.0.lock().expect("lock").clone();
         let names: Vec<&str> = seen.iter().map(|(name, _)| name.as_str()).collect();
