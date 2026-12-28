@@ -85,7 +85,7 @@ describe('an agent’s window commands', () => {
 
 describe('the requests', () => {
   it('answer each one once, also when it comes again after a reconnect', async () => {
-    const { takeWindowCommand } = await import('./register')
+    const { takeWindowCommand } = await import('./take')
     sent.length = 0
     const request = { id: 'ui_1', session: 's1', feature: 'window', command: 'set_setting', args: { key: 'theme', value: 'light' } } as const
     takeWindowCommand(request)
