@@ -96,9 +96,6 @@ gpui_platform_windows = { path = "vendor/gpui_platform_windows" }
 gpui_renderer_d3d11 = { path = "vendor/gpui_renderer_d3d11" }
 # GPUI's browser platform (`apps/web`): takes the `unicode-properties` the theme rules need (vendor/README.md).
 gpui_platform_web = { path = "vendor/gpui_platform_web" }
-# zbus 5.19.0 with the fix for RUSTSEC-2026-0724, which upstream has only in 6.9.0 (vendor/README.md). `cargo deny`
-# does not check a crate with a path, so watch zbus's advisories by hand until no crate needs zbus 5.
-zbus = { path = "vendor/zbus" }
 
 # The theme rules for JavaScript (`packages/kit/scripts/build-theme-rules.mjs`): as small as the WebAssembly can be.
 [profile.wasm]

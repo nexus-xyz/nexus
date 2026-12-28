@@ -163,6 +163,10 @@ jobs:
             fi
           fi
           echo "NEXUS_PROTOCOL_BASE=$out" >> "$GITHUB_ENV"
+      # A step of its own: the workspace builds without it, so the cloud image does not have it.
+      - name: A home folder on FUSE, for the tests of a machine's first setup
+        if: ${{ steps.paths.outputs.run != 'false' && steps.paths.outputs.draft != 'true' }}
+        run: sudo apt-get install -y --no-install-recommends bindfs
       # 8 threads on 4 cores too: many of these tests only wait. With nextest's default, one thread per core, this
       # step's tests take almost twice as long on RUNNER_OPEN_M.
       - name: cargo nextest
