@@ -114,7 +114,7 @@ export function Home({ project: asked }: { project?: string }) {
   const copy = useCopy((s) => s[key])
   const place = usePlaceChoice((s) => s[key])
   const split = folders.length > 0
-  const target = localStart(folders, copy, place ?? picked?.server, away || notYet)
+  const target = localStart(folders, copy, place ?? picked?.server, away || notYet, aliases.get(folders[0]?.id ?? '') === key)
   const askCopy = split && target.ask
   const project = repo ? like : (split ? target.folder ?? group : picked) ?? (inCloud ? undefined : all.find(({ id }) => id === workspace))
   const intent = choicesFor(useChosen(), picked?.id)
@@ -343,7 +343,7 @@ export function Home({ project: asked }: { project?: string }) {
             {inCloud ? !cut && <Suspense><CloudChoiceChips {...cloud.choices} /></Suspense> : !cut && (project ?? awaited) && !(start.error && !start.data) && <><AgentChip start={start.data} onChoose={choose} project={(askCopy ? folders[0] : project ?? awaited)!} pay={pay} named={chosen.account?.id} own={own} />{paying && !own && <Gauge {...paying} />}</>}{unnamed && !cut && <LooksUp />}
           </Composer>
           </OpensDown>
-          {askCopy && <Suspense><ChooseCopy project={key} folders={folders} /></Suspense>}
+          {askCopy && <Suspense><ChooseCopy name={group!.name} project={key} folders={folders} /></Suspense>}
           {(reached || cut || (none && wantsCloud)) && <CloudNotYet look="line" />}
           {reached && without && <NeedsAccount what="cloud" look="line" className="mt-2" onClose={() => (setReached(false), focusComposer())} onSignedIn={() => none && usePicked.setState({ cloud: true })} />}
           {project && picked && !askCopy && !inCloud && start.data?.start.where.value.kind === 'local' && (
