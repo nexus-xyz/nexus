@@ -66,12 +66,12 @@ export function Members() {
                         <div className="min-w-0">
                           <div className="truncate" title={m.name || m.email}>{m.name || m.email || 'Someone'}</div>
                           <div className="truncate text-xs text-muted-foreground">
-                            {/* A narrow window has no Role column, so that what a person does fits on one line. */}
-                            <span className="capitalize lg:hidden">{m.role} · </span>
+                            {/* A narrow table has no Role column, so that what a person does fits on one line. */}
+                            <span className="hidden capitalize @max-xl:inline">{m.role} · </span>
                             {[m.name ? m.email : '', m.userId === access.userId ? 'you' : ''].filter(Boolean).join(' · ')}
                           </div>
                           {presence && (
-                            <div className="text-xs whitespace-nowrap lg:hidden">
+                            <div className="hidden text-xs whitespace-nowrap @max-xl:block">
                               <Activity live={liveFor(m.userId)} watch={watching && m.userId !== access.userId ? m.userId : undefined} />
                             </div>
                           )}
