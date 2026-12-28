@@ -4,7 +4,7 @@ import { keyCaps } from '@/models/keys'
 import { IconButton } from '@/ui'
 import { Book, type Frame } from '../book'
 import type { Notebook } from '../notebook'
-import { lineBoxes, spanOn } from '../read/text'
+import { boxesOf } from '../read/blocks'
 import { Hues } from './hues'
 
 const bar = 'pointer-events-auto absolute z-10 flex h-9 w-max items-center gap-0.5 rounded-control bg-lid px-1.5 shadow-pop ring-1 ring-ring-menu animate-pop'
@@ -21,12 +21,11 @@ export function SelectionBar({ notebook, frame, onCopy, onAsk }: { notebook: Not
   const selection = useStore(book.store, (state) => (state.choosing ? undefined : state.selection))
   useStore(book.store, (state) => state.read)
   if (!selection) return null
-  const [from, to] = Book.ends(selection)
+  const [from, to] = Book.ends(selection, book.pageOf)
   const text = book.held(frame.page)
   // Where it ends, or the last page of it in view.
   const last = Math.min(to.page + 1, Math.max(...book.state.frames.map((one) => one.page)))
-  const span = text && frame.page === last ? spanOn(from, to, last - 1, text.glyphs.length) : undefined
-  const box = span && lineBoxes(text!.glyphs, ...span).at(-1)
+  const box = text && frame.page === last ? boxesOf(text.glyphs, book.selectionRuns(from, to, last - 1)).at(-1) : undefined
   if (!box) return null
   return (
     <div role="toolbar" aria-label="Selection" className={bar} style={under(book, frame, box, onAsk ? 280 : 210)} onMouseDown={(event) => event.preventDefault()}>

@@ -13,3 +13,7 @@ export const BotsGroup = part(async () => {
   const [group] = await Promise.all([import('./sidebar/BotsGroup'), loadPart(NexusItems)])
   return group.BotsGroup
 })
+export const NexusFound = part(async () => {
+  const [row] = await Promise.all([import('./sidebar/NexusRow'), loadPart(NexusItems)])
+  return row.NexusFound
+})

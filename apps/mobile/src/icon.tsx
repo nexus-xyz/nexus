@@ -96,6 +96,7 @@ const NAMES = {
   refresh: { ios: "arrow.clockwise", android: "refresh" },
   branch: { ios: "arrow.triangle.branch", android: "call_split" },
   warning: { ios: "exclamationmark.triangle", android: "warning" },
+  bot: { ios: "gearshape.2", android: "smart_toy" },
 } as const;
 
 export type IconName = keyof typeof NAMES;

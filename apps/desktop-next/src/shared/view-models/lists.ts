@@ -46,10 +46,10 @@ export function keepMissing(before: readonly string[], order: readonly string[])
 /** The sessions a project lists before "Show N more". */
 export const PER_PROJECT = 5
 
-/** Which rows show, and how many wait behind "Show N more". A row to `keep` shows past the five too. */
-export function limited(keep: readonly boolean[], expanded: boolean): { shown: boolean[]; hidden: number } {
-  if (expanded || keep.length <= PER_PROJECT) return { shown: keep.map(() => true), hidden: 0 }
-  let room = PER_PROJECT - keep.filter(Boolean).length
+/** Which rows show, and how many wait behind "Show N more". A row to `keep` shows past the first `per` too. */
+export function limited(keep: readonly boolean[], expanded: boolean, per = PER_PROJECT): { shown: boolean[]; hidden: number } {
+  if (expanded || keep.length <= per) return { shown: keep.map(() => true), hidden: 0 }
+  let room = per - keep.filter(Boolean).length
   const shown = keep.map((kept) => kept || room-- > 0)
   return { shown, hidden: shown.filter((shows) => !shows).length }
 }

@@ -10,7 +10,7 @@ import { useSignedIn } from '@/models/account'
 import { navigate, useNavigation } from '@/models/navigation'
 import { orgMeta, orgName, pickOrg, useOrgs } from '@/models/orgs'
 import { commands, menuEntries, type MenuEntry, settingsSections } from '@/models/registry'
-import { sessionOf, useLists, useSidebar, useWantedMessage } from '@/models/sessions'
+import { sessionOf, useLists, listsOf, useSidebar, useWantedMessage } from '@/models/sessions'
 import { useLocalReady } from '@/models/connection'
 import { call, platform } from '@/services/platform'
 import { failed } from '@/models/notices'
@@ -243,7 +243,7 @@ function Lines({ lines, at, onHover, onRun }: { lines: Line[]; at: number; onHov
   const box = useRef<HTMLDivElement>(null)
   // A session at work, or one that asks, says so here as it does in the sidebar.
   const rail = useSidebar((s) => s.rail)
-  const marks = useMemo(() => new Map([...rail.waiting, ...rail.work.groups.flatMap(({ rows }) => rows)].map(({ id, mark }) => [id, mark])), [rail])
+  const marks = useMemo(() => new Map([...rail.waiting, ...listsOf(rail.work).flatMap(({ rows }) => rows)].map(({ id, mark }) => [id, mark])), [rail])
   // eslint-disable-next-line react-hooks/incompatible-library
   const list = useVirtualizer({ count: lines.length, getScrollElement: () => box.current, estimateSize: (i) => ('head' in lines[i]! ? 30 : 32), overscan: 6, paddingStart: 6, paddingEnd: 6 })
   useEffect(() => list.scrollToIndex(lines.findIndex((line) => 'item' in line && line.at === at)), [list, lines, at])
