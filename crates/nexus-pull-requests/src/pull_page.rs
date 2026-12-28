@@ -30,7 +30,7 @@ pub const WRITE_DEADLINE: Duration = Duration::from_secs(30);
 const MAX_REPLY: usize = 65_536;
 
 /// What the page reads besides the pull request itself. One line, so a fake `gh` can match it.
-const DETAILS: &str = "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed autoMergeAllowed viewerDefaultMergeMethod pullRequest(number:$number){headRefOid mergeStateStatus isMergeQueueEnabled isInMergeQueue mergeQueueEntry{position} autoMergeRequest{mergeMethod enabledBy{login}} commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){nodes{__typename ... on CheckRun{name isRequired(pullRequestNumber:$number)} ... on StatusContext{context isRequired(pullRequestNumber:$number)}}}}}}} reviewThreads(first:100){nodes{id isResolved isOutdated path line originalLine viewerCanReply viewerCanResolve viewerCanUnresolve comments(first:50){nodes{id author{login} body createdAt url}}}}}}}";
+const DETAILS: &str = "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed autoMergeAllowed viewerDefaultMergeMethod pullRequest(number:$number){headRefOid mergeStateStatus isMergeQueueEnabled isInMergeQueue mergeQueueEntry{position} autoMergeRequest{mergeMethod enabledBy{login}} comments(last:100){nodes{id author{login} body createdAt url isMinimized}} commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){nodes{__typename ... on CheckRun{name isRequired(pullRequestNumber:$number)} ... on StatusContext{context isRequired(pullRequestNumber:$number)}}}}}}} reviewThreads(first:100){nodes{id isResolved isOutdated path line originalLine viewerCanReply viewerCanResolve viewerCanUnresolve comments(first:50){nodes{id author{login} body createdAt url}}}}}}}";
 const REPLY: &str = "mutation($thread:ID!,$body:String!){addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$thread,body:$body}){comment{id}}}";
 const RESOLVE: &str = "mutation($thread:ID!){resolveReviewThread(input:{threadId:$thread}){thread{isResolved}}}";
 const UNRESOLVE: &str = "mutation($thread:ID!){unresolveReviewThread(input:{threadId:$thread}){thread{isResolved}}}";
@@ -167,6 +167,8 @@ pub struct Details {
     /// The checks a merge needs, by name.
     pub required: Vec<String>,
     pub threads: Vec<ReviewThread>,
+    /// The conversation: the comments on the whole pull request that nobody hid, oldest first.
+    pub comments: Vec<ThreadComment>,
 }
 
 /// Auto-merge is on: it merges when its checks pass.
@@ -294,13 +296,7 @@ pub fn parse_details(value: &Value) -> Result<Details, String> {
                     .as_array()
                     .into_iter()
                     .flatten()
-                    .map(|comment| ThreadComment {
-                        id: comment["id"].as_str().unwrap_or_default().to_string(),
-                        author: comment["author"]["login"].as_str().unwrap_or("someone").to_string(),
-                        body: comment["body"].as_str().unwrap_or_default().trim().to_string(),
-                        created_at: comment["createdAt"].as_str().map(String::from),
-                        url: comment["url"].as_str().map(String::from),
-                    })
+                    .map(comment)
                     .collect(),
             })
         })
@@ -317,7 +313,24 @@ pub fn parse_details(value: &Value) -> Result<Details, String> {
         queue_position: pr["mergeQueueEntry"]["position"].as_u64(),
         required,
         threads,
+        comments: pr["comments"]["nodes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|comment| comment["isMinimized"] != true)
+            .map(comment)
+            .collect(),
     })
+}
+
+fn comment(comment: &Value) -> ThreadComment {
+    ThreadComment {
+        id: comment["id"].as_str().unwrap_or_default().to_string(),
+        author: comment["author"]["login"].as_str().unwrap_or("someone").to_string(),
+        body: comment["body"].as_str().unwrap_or_default().trim().to_string(),
+        created_at: comment["createdAt"].as_str().map(String::from),
+        url: comment["url"].as_str().map(String::from),
+    }
 }
 
 /// What the merge button does, or why it cannot.
@@ -392,6 +405,21 @@ pub fn plan(status: &PullRequestStatus, details: &Details) -> Merge {
         None
     };
     merge
+}
+
+/// `body` as GitHub takes it. `what` names it in the refusal.
+fn words<'a>(body: &'a str, what: &str) -> Result<&'a str, PullError> {
+    let body = body.trim();
+    if body.is_empty() {
+        return Err(PullError::new(ErrorKind::Input, format!("Write a {what} first.")));
+    }
+    if body.chars().count() > MAX_REPLY {
+        return Err(PullError::new(
+            ErrorKind::Input,
+            format!("The {what} is too long for GitHub."),
+        ));
+    }
+    Ok(body)
 }
 
 /// `gh` for one session: the program, the session's folder and `PATH`, and the deadlines.
@@ -483,14 +511,17 @@ impl Gh<'_> {
         Ok(PullPage { status, details, merge })
     }
 
+    /// Comments on the whole pull request.
+    pub async fn comment(&self, body: &str) -> Result<(), PullError> {
+        let body = words(body, "comment")?;
+        // The address goes from the host's answer, as in the other writes, never from who asked.
+        let status = self.status().await?;
+        let args = ["pr", "comment", status.url.as_str(), "--body", body];
+        self.run(&args, self.write, Some("the comment")).await.map(drop)
+    }
+
     pub async fn reply(&self, thread: &str, body: &str) -> Result<(), PullError> {
-        let body = body.trim();
-        if body.is_empty() {
-            return Err(PullError::new(ErrorKind::Input, "Write a reply first."));
-        }
-        if body.chars().count() > MAX_REPLY {
-            return Err(PullError::new(ErrorKind::Input, "The reply is too long for GitHub."));
-        }
+        let body = words(body, "reply")?;
         let status = self.status().await?;
         self.graphql(
             &status.url,
@@ -796,6 +827,8 @@ mod tests {
                     {"__typename":"CheckRun","name":"rust","isRequired":true},
                     {"__typename":"StatusContext","context":"deploy","isRequired":true},
                     {"__typename":"CheckRun","name":"lint","isRequired":false}]}}}}]},
+                "comments":{"nodes":[{"id":"IC_1","author":{"login":"carol"},"body":"Nice.","createdAt":"2026-10-30T09:00:00Z"},
+                    {"id":"IC_2","author":null,"body":"Spam","isMinimized":true}]},
                 "reviewThreads":{"nodes":[{"id":"PRRT_1","isResolved":false,"isOutdated":true,"path":"src/a.rs","line":null,
                     "originalLine":12,"viewerCanReply":true,"viewerCanResolve":true,"viewerCanUnresolve":false,
                     "comments":{"nodes":[{"id":"PRRC_1","author":{"login":"bob"},"body":" Rename it. ","createdAt":"2026-10-30T10:00:00Z","url":"https://github.com/c/1"}]}}]}}}}}))
@@ -811,6 +844,8 @@ mod tests {
         let thread = &details.threads[0];
         assert_eq!((thread.line, thread.outdated, thread.can_reply), (Some(12), true, true));
         assert_eq!(thread.comments[0].body, "Rename it.");
+        let comments: Vec<&str> = details.comments.iter().map(|comment| comment.body.as_str()).collect();
+        assert_eq!(comments, ["Nice."], "a hidden comment stays out");
     }
 
     #[test]
@@ -904,6 +939,7 @@ case "$1 $2" in
   *) {details} ;;
   esac ;;
 "pr merge") {merge} ;;
+"pr comment") exit 0 ;;
 *) exit 9 ;;
 esac
 "#
@@ -1109,6 +1145,17 @@ esac
                 "api graphql --hostname github.com -f thread=PRRT_1 -f body=Renamed it. -f query=mutation"
             ));
             let empty = gh.gh().reply("PRRT_1", "   ").await.expect_err("empty");
+            assert_eq!(empty.kind, ErrorKind::Input);
+            assert_eq!(gh.writes().len(), 1);
+        }
+
+        #[tokio::test]
+        async fn comments_on_the_whole_pull_request_and_refuses_an_empty_comment() {
+            let gh = FakeGh::new(&green(), &graph("CLEAN"), "exit 0");
+            gh.gh().comment(" --web ").await.expect("commented");
+            let sent = "pr comment https://github.com/example/repo/pull/42 --body --web";
+            assert_eq!(gh.writes(), [sent]);
+            let empty = gh.gh().comment(" ").await.expect_err("empty");
             assert_eq!(empty.kind, ErrorKind::Input);
             assert_eq!(gh.writes().len(), 1);
         }

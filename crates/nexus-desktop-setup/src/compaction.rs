@@ -9,7 +9,7 @@ use gpui_kit::assets::IconName as Lucide;
 use crate::{Fix, SetupLine, Tone};
 
 /// The notice's first sentence.
-pub const FAILED: &str = "Couldn't compact the conversation.";
+pub use nexus_desktop_core::agent_compaction::FAILED;
 
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub enum State {

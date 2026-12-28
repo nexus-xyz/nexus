@@ -189,6 +189,7 @@ export default function PageReader() {
       visible={commenting}
       comments={comments.comments}
       owner={comments.owner}
+      readStatus={comments.status}
       onChanged={comments.reload}
       onClose={() => setCommenting(false)}
     />

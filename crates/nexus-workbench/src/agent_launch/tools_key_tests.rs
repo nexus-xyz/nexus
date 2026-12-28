@@ -7,7 +7,7 @@ use nexus_client::Client;
 use serde_json::{Value, json};
 
 use super::tests::fake_gateway;
-use super::{SessionKeyPolicy, agent_tools_key_for};
+use super::{SessionKeyPolicy, ToolsKey, agent_tools_key, agent_tools_key_for, agent_tools_key_within};
 use crate::event::SessionAgent;
 
 const SESSION: &str = "cs_0123456789abcdef0123456789abcdef01234567";
@@ -82,10 +82,40 @@ async fn a_cloud_machine_refuses_the_launch_when_gateway_refuses_the_tools_key()
         matches!(&cloud, Err(message) if message.contains("Start a local session")),
         "{cloud:?}"
     );
-    // Off a cloud machine, the launch keeps its own key, as before.
-    let local = agent_tools_key_for(&client, SessionAgent::Nexus, Some(SESSION), SessionKeyPolicy::Local).await;
-    assert_eq!(local, Ok(None));
     server.abort();
+}
+
+#[tokio::test]
+async fn a_refused_tools_key_is_never_replaced_by_the_launch_key() {
+    for status in [400, 401, 403, 409, 429] {
+        let (client, _, server) = gateway(Some((status, json!({})))).await;
+        let coding = agent_tools_key_within(&client, SessionAgent::Claude, None, SessionKeyPolicy::Local, None).await;
+        assert_eq!(coding, Ok(ToolsKey::Refused), "{status}");
+        assert_eq!(ToolsKey::Refused.key("nx_person"), None);
+        // Nexus's own agent has no other key: it stops.
+        let nexus = agent_tools_key(&client, SessionAgent::Nexus).await;
+        assert!(
+            matches!(&nexus, Err(message) if message.contains("did not give this session a key")),
+            "{status}: {nexus:?}"
+        );
+        server.abort();
+    }
+}
+
+#[tokio::test]
+async fn a_gateway_without_the_tools_route_keeps_the_launch_key() {
+    for status in [404, 405] {
+        let (client, _, server) = gateway(Some((status, json!({})))).await;
+        let coding = agent_tools_key_within(&client, SessionAgent::Claude, None, SessionKeyPolicy::Local, None).await;
+        assert_eq!(coding, Ok(ToolsKey::SignIn), "{status}");
+        assert_eq!(ToolsKey::SignIn.key("nx_person"), Some("nx_person"));
+        assert_eq!(
+            agent_tools_key(&client, SessionAgent::Nexus).await,
+            Ok(None),
+            "{status}"
+        );
+        server.abort();
+    }
 }
 
 #[tokio::test]

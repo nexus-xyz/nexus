@@ -6,7 +6,6 @@
 //! toggled since stays as they left it.
 
 use std::collections::{HashMap, HashSet};
-use std::ops::Range;
 
 use nexus_workbench::tool_rows;
 
@@ -218,40 +217,8 @@ pub fn past_preview(text: &str, query: &Query, occurrence: usize) -> bool {
     range.end > preview.head.len() && range.start < tail_start
 }
 
-/// The text a tool row's output draws: the whole output, or its first and last lines around a line saying how many
-/// are left out (`tool_body.rs`), with `marks` (ranges of `text`) moved to where they draw. Marks in the lines left out
-/// are dropped.
-pub fn drawn_output<T>(text: &str, all: bool, marks: Vec<(Range<usize>, T)>) -> (String, Vec<(Range<usize>, T)>) {
-    let trimmed = text.trim_end_matches('\n');
-    let preview = tool_rows::preview_output(text);
-    if all || preview.more == 0 {
-        let marks = marks
-            .into_iter()
-            .filter(|(range, _)| range.end <= trimmed.len())
-            .collect();
-        return (trimmed.to_string(), marks);
-    }
-    let label = tool_rows::more_lines_label(preview.more);
-    let shown = format!("{}\n{}\n{}", preview.head, label, preview.tail);
-    let tail_from = trimmed.len() - preview.tail.len();
-    let tail_to = preview.head.len() + 1 + label.len() + 1;
-    let marks = marks
-        .into_iter()
-        .filter_map(|(range, style)| {
-            if range.end <= preview.head.len() {
-                Some((range, style))
-            } else if range.start >= tail_from && range.end <= trimmed.len() {
-                Some((
-                    range.start - tail_from + tail_to..range.end - tail_from + tail_to,
-                    style,
-                ))
-            } else {
-                None
-            }
-        })
-        .collect();
-    (shown, marks)
-}
+/// Where the lines a row draws put find's marks (`tool_call.rs`).
+pub use nexus_desktop_transcript::tool_call::drawn_output;
 
 impl CodeView {
     /// Show `found`: close what find opened for the match before (where it is still open), open what hides this one,

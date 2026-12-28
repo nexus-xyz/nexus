@@ -13,7 +13,7 @@ use std::time::Duration;
 use gpui_kit::{AsyncApp, Context, WeakEntity};
 use nexus_client::bot_sessions::{CardRole, RunCard};
 use nexus_client::bots::BotRunStatus;
-use nexus_client::{Error, agent_routes, sessions};
+use nexus_client::{Error, agent_routes, bot_conversation, sessions};
 use nexus_cloud::desktop::history::{HistoryPage, MAX_PAGE, Page};
 use nexus_desktop_services::gateway_call::Verb;
 use nexus_workbench::event::{TurnStatus, WbEvent};
@@ -25,7 +25,7 @@ use super::{Bots, BotsEvent, BotsGateway, Call, Load, WriteState};
 pub const READ_AT_OPEN: usize = 10;
 
 /// How often a run that ended is read again for its last events, which its machine may still be sending.
-const LATE_READS: usize = 3;
+pub(super) const LATE_READS: usize = 3;
 
 /// One event of a run: its number, its time (ms since 1970), and the event. None for one Gateway did not keep.
 pub type RunEvent = (i64, i64, Option<WbEvent>);
@@ -99,13 +99,17 @@ pub fn run_session(card: &RunCard) -> Option<&str> {
 
 /// Whether `card`'s run can be stopped: it works, and its agent started. Before that, Gateway would end the session
 /// and then start the run again.
+/// A conversation's turn is stopped through the bot, while it is on its way to the bot's machine or with it.
 pub fn can_stop(card: &RunCard, log: &RunLog) -> bool {
+    if let Some(turn) = &card.turn {
+        return turn.state.stoppable();
+    }
     card.run.status == BotRunStatus::Running
         && matches!(log, RunLog::Read(read) if read.started && Some(read.session.as_str()) == run_session(card))
 }
 
-/// What one read of a run's session found.
-enum Found {
+/// What one read of a session found.
+pub(super) enum Found {
     Page(HistoryPage),
     /// Its agent did not start yet.
     Starting,
@@ -122,7 +126,7 @@ fn refused(error: &Error) -> bool {
 type Place = (String, String);
 
 /// The events of session `session` after event `after`, a page of them. `place` is asked for once.
-async fn read(gateway: &Rc<dyn BotsGateway>, session: &str, place: &mut Option<Place>, after: i64) -> Found {
+pub(super) async fn read(gateway: &Rc<dyn BotsGateway>, session: &str, place: &mut Option<Place>, after: i64) -> Found {
     if place.is_none() {
         let known = match gateway.read(agent_routes::session(session)).await {
             Ok(answer) => sessions::session_of(answer),
@@ -164,8 +168,18 @@ fn events_of(page: HistoryPage) -> impl Iterator<Item = RunEvent> {
     })
 }
 
-/// What the reading of a run does next.
-enum Next {
+/// Add `page`'s new events to `read`. True when another page waits and this one brought something.
+pub(super) fn append(read: &mut RunEvents, started: bool, page: HistoryPage) -> bool {
+    let more = page.more_after();
+    let last = read.events.last().map_or(0, |event| event.0);
+    let held = read.events.len();
+    read.started |= started;
+    read.events.extend(events_of(page).filter(|event| event.0 > last));
+    more && read.events.len() > held
+}
+
+/// What the reading of a session does next.
+pub(super) enum Next {
     /// Another page waits.
     Now,
     After(Duration),
@@ -209,6 +223,8 @@ impl Bots {
         for run in wanted {
             self.read_run(id, &run, cx);
         }
+        // A conversation's turns have no session of their own: their events are in the conversation's.
+        self.follow_turns(id, cx);
     }
 
     /// Read what run `run` in bot `id`'s chat did, and follow it while it is live. A run with no session yet is read
@@ -261,25 +277,40 @@ impl Bots {
         let Some(gateway) = self.gateway.clone() else {
             return;
         };
-        let stoppable = self.card(id, run).is_some_and(|card| can_stop(card, self.run_log(run)));
-        let Some(session) = self.session_of_run(id, run).filter(|_| stoppable) else {
+        let Some(turn) = self
+            .card(id, run)
+            .filter(|card| can_stop(card, self.run_log(run)))
+            .map(|card| card.turn.is_some())
+        else {
             return;
+        };
+        // A turn has no session of its own: the bot's machine ends it, and the card says when (`stopping`, then
+        // `stopped` or `stopped_uncertain`).
+        let path = match (turn, self.session_of_run(id, run)) {
+            (true, _) => bot_conversation::stop_run(id, run),
+            (false, Some(session)) => agent_routes::session_stop(&session),
+            (false, None) => return,
         };
         if *self.stopping(run) == WriteState::Sending {
             return;
         }
         self.stopping.insert(run.into(), WriteState::Sending);
-        let call = gateway.write_keyed(
-            Verb::Post,
-            agent_routes::session_stop(&session),
-            None,
-            uuid::Uuid::new_v4().to_string(),
-        );
+        let call = gateway.write_keyed(Verb::Post, path, None, uuid::Uuid::new_v4().to_string());
         let (id, key) = (id.to_string(), run.to_string());
-        self.call(Call::Stop(key.clone()), call, cx, move |this, answer, cx| {
-            // A stop Gateway took stays "sending" until the run ends: the chat follows the run meanwhile.
-            if let Err(line) = answer {
-                this.stopping.insert(key, WriteState::Failed(line));
+        self.call_detailed(Call::Stop(key.clone()), call, cx, move |this, answer, cx| {
+            // A stop Gateway took stays "sending" until the run ends: the chat follows the run meanwhile. A turn's card
+            // says when its machine took the stop, so the chat reads it now. A turn that ended first refuses (409):
+            // its card says how it ended, with no line here.
+            match answer {
+                Ok(_) if turn => this.open_chat(&id, cx),
+                Ok(_) => {}
+                Err(Error::Core(error)) if turn && error.status == 409 => {
+                    this.stopping.remove(&key);
+                    this.open_chat(&id, cx);
+                }
+                Err(error) => {
+                    this.stopping.insert(key, WriteState::Failed(error.to_string()));
+                }
             }
             cx.emit(BotsEvent::Chat(id));
         });
@@ -330,12 +361,7 @@ impl Bots {
         let RunLog::Read(read) = log else {
             return Next::Done;
         };
-        let more = page.more_after();
-        let last = read.events.last().map_or(0, |event| event.0);
-        let held = read.events.len();
-        read.started |= started;
-        read.events.extend(events_of(page).filter(|event| event.0 > last));
-        if more && read.events.len() > held {
+        if append(read, started, page) {
             return Next::Now;
         }
         if running {

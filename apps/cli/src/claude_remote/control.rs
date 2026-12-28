@@ -248,6 +248,7 @@ impl Control {
                 .and_then(Value::as_str)
                 .filter(|id| !id.is_empty())
                 .map(String::from),
+            feature: None,
         });
         Answer::Later(id, answer)
     }

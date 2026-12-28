@@ -187,6 +187,55 @@ async fn a_conversation_logs_once_continues_on_resume_and_syncs() {
 }
 
 #[test]
+fn resuming_a_conversation_expires_only_open_approvals_once() {
+    let dir = Dir(std::env::temp_dir().join(format!("nexus-cli-log-{}", uuid::Uuid::new_v4())));
+    let cwd = dir.0.join("acme");
+    let run = run("conv-1", &cwd);
+    let wb = workbench(
+        Store::open(&dir.0.join("log.sqlite3")).expect("store"),
+        Arc::new(CliHost(Mutex::new(Some(backend("usr_ada"))))),
+    );
+    let thread = wb.cli_thread(&run).expect("thread").expect("bound");
+    let ask = |id: &str| WbEvent::Approval {
+        request_id: id.into(),
+        tool_use_id: None,
+        tool: "Bash".into(),
+        input: serde_json::json!({"command": "pwd"}),
+        description: None,
+        suggestions: vec![],
+        parent: Some("worker".into()),
+        feature: None,
+    };
+    wb.cli_events(
+        &thread.id,
+        &[
+            (1, ask("answered")),
+            (
+                2,
+                WbEvent::ApprovalResolved {
+                    request_id: "answered".into(),
+                    decision: Decision::Allow,
+                    message: None,
+                },
+            ),
+            (3, ask("waiting")),
+        ],
+    )
+    .expect("log requests");
+
+    assert_eq!(wb.cli_thread(&run).expect("resume"), Some(thread.clone()));
+    let added = wb.store().events_after(&thread.id, 3).expect("new events");
+    assert!(
+        matches!(added.as_slice(), [event] if matches!(&event.event,
+            WbEvent::ApprovalResolved { request_id, decision: Decision::Expired, message: None } if request_id == "waiting"
+        )),
+        "{added:?}"
+    );
+    assert_eq!(wb.cli_thread(&run).expect("resume again"), Some(thread.clone()));
+    assert!(wb.store().events_after(&thread.id, 4).expect("new events").is_empty());
+}
+
+#[test]
 fn nothing_is_logged_without_sync() {
     let dir = Dir(std::env::temp_dir().join(format!("nexus-cli-log-{}", uuid::Uuid::new_v4())));
     let cwd = dir.0.join("acme");

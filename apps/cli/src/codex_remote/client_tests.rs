@@ -10,9 +10,9 @@ use super::*;
 
 const THREAD: &str = "019a-thread";
 
-struct Fake(WebSocketStream<DuplexStream>);
+struct Fake<S = DuplexStream>(WebSocketStream<S>);
 
-impl Fake {
+impl<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin> Fake<S> {
     async fn next(&mut self) -> Value {
         loop {
             match tokio::time::timeout(Duration::from_secs(5), self.0.next()).await {
@@ -320,4 +320,58 @@ async fn a_message_starts_or_steers_a_turn_and_stop_interrupts_it() {
     drop(fake);
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert!(!client.ready(), "a closed app-server takes no command");
+}
+
+/// A loopback app-server, as `--ws-auth capability-token` runs it: it refuses a client whose bearer token is not
+/// `token` with 401.
+// tungstenite's handshake callback returns its own `ErrorResponse`, which is large.
+#[allow(clippy::result_large_err)]
+async fn loopback(token: &'static str) -> (String, tokio::task::JoinHandle<Option<Fake<tokio::net::TcpStream>>>) {
+    use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
+    use tokio_tungstenite::tungstenite::http::StatusCode;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let url = format!("ws://{}", listener.local_addr().expect("address"));
+    let served = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.expect("accept");
+        let check = |request: &Request, response: Response| {
+            let bearer = request
+                .headers()
+                .get("authorization")
+                .and_then(|value| value.to_str().ok());
+            if bearer == Some(&format!("Bearer {token}")) {
+                return Ok(response);
+            }
+            let mut refused = ErrorResponse::new(None);
+            *refused.status_mut() = StatusCode::UNAUTHORIZED;
+            Err(refused)
+        };
+        let ws = tokio_tungstenite::accept_hdr_async(stream, check).await.ok()?;
+        let mut fake = Fake(ws);
+        fake.answer("initialize", json!({"userAgent": "fake"})).await;
+        Some(fake)
+    });
+    (url, served)
+}
+
+#[tokio::test]
+async fn on_a_loopback_port_the_client_joins_with_the_run_s_token_only() {
+    let (events, _read) = mpsc::unbounded_channel();
+    let (url, served) = loopback("the-run-s-token").await;
+    let wrong = Endpoint::Loopback {
+        url,
+        token: "another".into(),
+    };
+    let refused = Client::connect(&wrong, events.clone()).await.err();
+    assert_eq!(refused.as_deref(), Some(REFUSED));
+    assert!(served.await.expect("task").is_none());
+
+    let (url, served) = loopback("the-run-s-token").await;
+    let right = Endpoint::Loopback {
+        url,
+        token: "the-run-s-token".into(),
+    };
+    let client = tokio::spawn(async move { Client::connect(&right, events).await });
+    let mut fake = served.await.expect("task").expect("accepted");
+    assert_eq!(fake.next().await, json!({"method": "initialized"}));
+    client.await.expect("task").expect("initialized");
 }

@@ -78,7 +78,7 @@ pub fn card_state(status: Option<Status>, asks: bool, result: Option<ResultStatu
 pub const CLOUD_STARTING: &str = "Starting in the cloud";
 
 /// The word on the row of a cloud start that was refused; opening the row shows why.
-pub const COULDNT_START: &str = "Couldn't start";
+pub use nexus_desktop_transcript::rows::COULDNT_START;
 
 /// Where a subsession runs, as its card tells it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

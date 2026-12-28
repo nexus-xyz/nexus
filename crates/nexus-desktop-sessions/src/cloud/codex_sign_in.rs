@@ -35,9 +35,11 @@ pub fn waiting_code(login: Option<&Value>) -> Option<Code> {
     })
 }
 
-/// Whether a start with `agent` paid by `via` shows the card now: its machine signs in first, and a code waits.
-pub fn shows_card(agent: SessionAgent, via: Via, login: Option<&Value>) -> bool {
-    signs_in_on_machine(agent, via) && waiting_code(login).is_some()
+/// Whether a start with `agent` paid by `via` shows the card now: its machine signs in first, a code waits, and the
+/// start goes on. A start that failed or was ended (`over`) shows its failure line instead: the code waits on, but
+/// nothing signs in for that start.
+pub fn shows_card(agent: SessionAgent, via: Via, login: Option<&Value>, over: bool) -> bool {
+    !over && signs_in_on_machine(agent, via) && waiting_code(login).is_some()
 }
 
 /// The card's note. It names the ChatGPT account to sign in as, when this computer knows it.
@@ -79,13 +81,21 @@ mod tests {
                 expires_at: 900_000,
             })
         );
-        assert!(shows_card(SessionAgent::Codex, Via::Subscription, Some(&code)));
-        assert!(!shows_card(SessionAgent::Codex, Via::Nexus, Some(&code)));
-        assert!(!shows_card(SessionAgent::Claude, Via::Subscription, Some(&code)));
+        assert!(shows_card(SessionAgent::Codex, Via::Subscription, Some(&code), false));
+        assert!(!shows_card(SessionAgent::Codex, Via::Nexus, Some(&code), false));
+        assert!(!shows_card(SessionAgent::Claude, Via::Subscription, Some(&code), false));
         for other in [json!({"state": "done"}), json!({"state": "failed", "error": "x"})] {
-            assert!(!shows_card(SessionAgent::Codex, Via::Subscription, Some(&other)));
+            assert!(!shows_card(SessionAgent::Codex, Via::Subscription, Some(&other), false));
         }
-        assert!(!shows_card(SessionAgent::Codex, Via::Subscription, None));
+        assert!(!shows_card(SessionAgent::Codex, Via::Subscription, None, false));
+    }
+
+    /// Gateway ended the start while the code waited: the card and its actions go, so the failure line shows.
+    #[test]
+    fn a_start_that_failed_or_ended_shows_no_card() {
+        let code = json!({"state": "code", "code": "K7QF-29XD", "link": "https://auth.openai.com/codex/device",
+            "expiresAt": 900_000});
+        assert!(!shows_card(SessionAgent::Codex, Via::Subscription, Some(&code), true));
     }
 
     #[test]

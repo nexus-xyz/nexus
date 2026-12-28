@@ -376,10 +376,11 @@ impl UsagePage {
             h_flex()
                 .gap(px(12.))
                 .flex_wrap()
+                .items_stretch()
                 .child(kpi(
                     "Shared",
                     ui::count(usage.published()),
-                    "pages, chats and sessions",
+                    "pages and sessions",
                     palette,
                 ))
                 .child(kpi("Pages", ui::count(usage.pages), "with an active share", palette))
@@ -399,7 +400,7 @@ impl UsagePage {
         if usage.published() == 0 {
             return body.child(ui::empty(
                 "Nothing shared in this range",
-                "Pages, chats and coding sessions that people share show here. Opens by members are not recorded.",
+                "Pages and sessions that people share show here. Opens by members are not recorded.",
                 palette,
             ));
         }
@@ -454,7 +455,7 @@ fn series_card(title: &'static str, meta: &'static str, values: &[f64], palette:
 
 /// A row of KPI tiles.
 fn kpi_row(tiles: Vec<Tile>, palette: Palette) -> Div {
-    h_flex().gap(px(12.)).flex_wrap().children(
+    h_flex().gap(px(12.)).flex_wrap().items_stretch().children(
         tiles
             .into_iter()
             .map(|(title, value, note)| kpi(title, value, note, palette)),

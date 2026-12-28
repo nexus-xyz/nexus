@@ -4,6 +4,10 @@
 //! through that client (`control.rs`). The session log reads Grok's own transcript (`session_log/grok.rs`).
 //!
 //! When Phone control is off, the run is headless, or the session log is off, the TUI runs with `--no-leader` as before.
+//!
+//! On Windows the run stays read-only from the phone, and one line says so. Grok documents its CLI for macOS and Linux,
+//! and on Windows only "PowerShell or WSL", and it does not document whether its leader runs there. A leader the
+//! TUI cannot start would break the person's run, so the CLI does not ask for one.
 
 pub mod control;
 
@@ -50,7 +54,9 @@ pub fn tui_args(socket: &Path, args: &[String]) -> Vec<String> {
     out
 }
 
-/// The run's leader, when Phone control is on and this run can use it: a TUI run with session sync on.
+/// The run's leader, when Phone control is on and this run can use it: a TUI run with session sync on. On Windows,
+/// `say` gets one line instead.
+#[allow(clippy::too_many_arguments)]
 pub fn for_run(
     ctx: &crate::Context,
     core: &crate::client::Client,
@@ -59,12 +65,19 @@ pub fn for_run(
     args: &[String],
     env: &HashMap<String, String>,
     cwd: &Path,
+    say: impl Fn(&str),
 ) -> Option<Leader> {
     if !ctx.interactive
         || !crate::session_log::enabled(ctx)
         || !starts_tui(args)
         || !crate::phone_control::on(core, ctx, gateway)
     {
+        return None;
+    }
+    if cfg!(windows) {
+        say(
+            "Phone control: off for this run (Grok takes phone commands on macOS and Linux only). Your phone only reads it.",
+        );
         return None;
     }
     let dir = crate::session_log::dir(ctx).join("run");

@@ -78,6 +78,7 @@ fn a_folder_here_joins_no_project_by_its_remote_alone() {
             repo_key: "github.com/acme/web".into(),
             local_project_id: "l-web".into(),
             manual: true,
+            rev: 0,
         }]
     );
 }

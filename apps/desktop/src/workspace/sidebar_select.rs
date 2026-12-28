@@ -12,6 +12,7 @@
 //! An action, Done or Esc ends the mode. Only Code sessions can be picked: Gateway chats' rows never take part.
 
 use crate::workspace::menu_item_hover;
+use std::borrow::Cow;
 use std::collections::HashSet;
 
 use gpui_kit::assets::IconName as Lucide;
@@ -265,7 +266,7 @@ impl Workspace {
     }
 
     /// The Code sessions of an aside group, in the order its rows are drawn (`render_aside_groups`).
-    pub(super) fn aside_members(&self, group: crate::code::Aside, now: i64) -> Vec<&crate::code::CodeSession> {
+    pub(super) fn aside_members(&self, group: crate::code::Aside, now: i64) -> Vec<Cow<'_, crate::code::CodeSession>> {
         let open_id = match &self.view {
             View::Code(open) => Some(open.id.as_str()),
             _ => None,
@@ -274,6 +275,8 @@ impl Workspace {
             .iter()
             .flat_map(|project| &project.sessions)
             .filter(|session| session.shown_aside(now, Some(session.id.as_str()) == open_id) == Some(group))
+            .map(Cow::Borrowed)
+            .chain(self.unread_aside(group, now).map(Cow::Owned))
             .collect()
     }
 

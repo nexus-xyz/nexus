@@ -40,8 +40,11 @@
 //! project. Missing (an older Gateway), the repositories go side by side in the home folder.
 //!
 //! Start timing. The host also tells Gateway when the clone is done (`POST /v1/cloud/machines/{machineId}/clone-done`,
-//! not for a saved copy) and when an agent first acts on a thread (`POST .../first-action`), each with no body and
-//! the machine's own Nexus token. Gateway only measures with them. An older Gateway answers 404, which is ignored.
+//! not for a saved copy), when the setup script ended (`POST .../setup-ended`, which may be long after `setup-done`:
+//! that one says the code is ready) and when an agent first acts on a thread (`POST .../first-action`), each with the
+//! machine's own Nexus token. The last has the time that each part of the start took: `{ "stepsMs": { "asked",
+//! "prepared", "agentReady", "firstAction" } }`. Gateway only measures with them. An older Gateway answers 404, which is
+//! ignored.
 //!
 //! The grant is no credential by itself: Gateway sealed it for this machine, and it works only with the machine's
 //! own Nexus token. The token is kept in memory only, and never written or printed.
@@ -52,11 +55,12 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures::future::BoxFuture;
 use nexus_client::Client;
 use nexus_workbench::cloud_setup::{Checkout, Sibling, TokenError, TokenSource};
+use nexus_workbench::first_action::StartTimes;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -95,7 +99,22 @@ pub struct CloudFile {
     /// The machine's git push at boot, when Gateway made it for a session that may push ([`PushFile`]).
     #[serde(default)]
     pub push: Option<PushFile>,
+    /// The machine's session runs on its person's stored plan login ([`crate::plan_login`]), from its start on. Only
+    /// then does the host ask for one: everywhere else a plan session starts as if there were no stored logins.
+    #[serde(default, deserialize_with = "null_is_no")]
+    pub plan_login: bool,
+    /// The one session that `plan_login` is for. None: a Nexus that did not name it.
+    #[serde(default)]
+    pub plan_login_session: Option<String>,
 }
+
+/// `null` as `false`: it must not make the whole file unreadable.
+fn null_is_no<'de, D: serde::Deserializer<'de>>(value: D) -> Result<bool, D::Error> {
+    Option::<bool>::deserialize(value).map(Option::unwrap_or_default)
+}
+
+/// What a session on a stored plan login says of a repository's `.agents/resume`.
+pub const NO_RESUME: &str = ".agents/resume did not run: a session on your own Claude or ChatGPT plan does not run it.";
 
 /// `cloud.json`'s `heldSetup`: `{ "forHost", "setup" }`. Gateway writes it instead of `setup` when the app that
 /// started the session brings its own host (`holdSetup`). The host baked into the machine's image knows no such key, so
@@ -140,6 +159,7 @@ impl std::fmt::Debug for PushFile {
 /// `cloud.json`'s `setup`: the primary repository, its grant and its base branch (null or missing: the default
 /// branch), and a project's repositories in order.
 #[derive(Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SetupFile {
     pub repo: String,
     pub grant: String,
@@ -147,6 +167,9 @@ pub struct SetupFile {
     pub branch: Option<String>,
     #[serde(default)]
     pub repos: Vec<SetupRepo>,
+    /// Whether the agent may start while the setup script runs. Missing (an older Gateway): it waits.
+    #[serde(default)]
+    pub start_early: bool,
 }
 
 /// GitHub's `owner/name`, Gateway's grant for the repository's token, its base branch (null or missing: the default
@@ -384,20 +407,63 @@ pub async fn beat(server: &Server, sources: &Sources) {
 /// host started.
 pub(crate) const SETUP_LOOK: Duration = Duration::from_secs(2);
 
+/// Marks this process as not dumpable, on a machine that holds a plan login: no core dump holds it.
+pub(crate) fn keep_memory_private() {
+    #[cfg(target_os = "linux")]
+    if let Err(error) = nexus_process_tree::not_dumpable() {
+        eprintln!("nexus-host: could not mark this process as not dumpable: {error}");
+    }
+}
+
 /// Starts the machine's own setup once `cloud.json` is there and names one ([`SetupFile`]); returns at once when it
 /// names none. It also gives the repository's `.agents/resume` its environment ([`HeadlessHost::resume_env`]). The state is saved in `state` (`~/.nexus/host/setup.json`).
-pub async fn begin_setup(
+///
+/// With `cloud.json` there, the saved state is read before this returns, and not when its answer is first awaited: a host
+/// that starts again knows its setup from its first answer on.
+pub fn begin_setup(
     server: Arc<Server>,
     host: Arc<crate::gateway::HeadlessHost>,
     sources: Sources,
     state: PathBuf,
-) {
-    let file = loop {
-        if let Some(file) = CloudFile::load(&sources.cloud) {
-            break file;
+) -> impl Future<Output = ()> + Send + 'static {
+    let cloud = sources.cloud.clone();
+    let begin = move |file| set_up(server, host, sources, state, file);
+    let waits = match CloudFile::load(&cloud) {
+        Some(file) => {
+            begin(file);
+            None
         }
-        tokio::time::sleep(SETUP_LOOK).await;
+        None => Some(begin),
     };
+    async move {
+        if let Some(begin) = waits {
+            let file = loop {
+                tokio::time::sleep(SETUP_LOOK).await;
+                if let Some(file) = CloudFile::load(&cloud) {
+                    break file;
+                }
+            };
+            begin(file);
+        }
+        // A setup does this itself before its script starts. This is for a machine that runs none now.
+        #[cfg(target_os = "linux")]
+        if let Ok(Err(why)) = nexus_task::spawn_blocking(nexus_workbench::setup_user::without_services).await {
+            eprintln!("nexus-host: the setup's user may still have services of its own: {why}");
+        }
+    }
+}
+
+/// [`begin_setup`] for the machine that `file` tells of.
+fn set_up(
+    server: Arc<Server>,
+    host: Arc<crate::gateway::HeadlessHost>,
+    sources: Sources,
+    state: PathBuf,
+    file: CloudFile,
+) {
+    if file.plan_login {
+        keep_memory_private();
+    }
     let Some(mut repos) = file.setup.as_ref().and_then(SetupFile::repositories) else {
         return;
     };
@@ -422,6 +488,9 @@ pub async fn begin_setup(
         })
         .collect();
     server.api.set_cloud_setup_checkout(primary.checkout());
+    if file.plan_login {
+        server.api.never_resume_cloud(NO_RESUME);
+    }
     // `.agents/resume` waits until `agent.env` contains an allowed pair.
     let report_secrets = host.upload_secrets();
     server.api.set_cloud_resume_env(Arc::new(move || host.resume_env()));
@@ -435,6 +504,9 @@ pub async fn begin_setup(
     // A setup check, or a session started from a project, runs the project's saved script when it has one, else the
     // Nexus default. A check also reports how it went.
     server.api.set_cloud_setup_script(file.setup_script());
+    // A check reports how the script went, so it waits for it.
+    let early = file.setup.as_ref().is_some_and(|setup| setup.start_early) && file.check.is_none();
+    server.api.set_cloud_setup_early(early);
     // A session started from a project clones every repository into the project's folder, and starts there.
     server
         .api
@@ -504,7 +576,12 @@ impl TokenSource for GatewayToken {
 
     fn clone_done(&self) -> BoxFuture<'static, ()> {
         let sources = self.sources.clone();
-        Box::pin(async move { report_step(&sources, Step::Clone).await })
+        Box::pin(async move { report_step(&sources, Step::Clone, json!({})).await })
+    }
+
+    fn setup_ended(&self) -> BoxFuture<'static, ()> {
+        let sources = self.sources.clone();
+        Box::pin(async move { report_step(&sources, Step::SetupEnded, json!({})).await })
     }
 
     fn token(&self) -> BoxFuture<'static, Result<String, TokenError>> {
@@ -545,10 +622,10 @@ impl TokenSource for GatewayToken {
     }
 }
 
-/// Tells Gateway a step of this machine's start (`clone-done`, `first-action`), to time it. Best effort: a machine
+/// Tells Gateway a step of this machine's start (`clone-done`, `setup-ended`, `first-action`), to time it. Best effort: a machine
 /// with no `cloud.json` or Nexus key says nothing, an older Gateway answers 404 and that is no error, and any other
 /// failure is only logged. The calls hold no grant and no credential beyond the machine's own Nexus token.
-async fn report_step(sources: &Sources, step: Step) {
+async fn report_step(sources: &Sources, step: Step, body: Value) {
     let Some(file) = CloudFile::load(&sources.cloud) else {
         return;
     };
@@ -565,19 +642,22 @@ async fn report_step(sources: &Sources, step: Step) {
         Some(credentials.token.clone()),
     ));
     // Inline, so scripts/api-requirement.mjs reads the operations
-    // (`POST /v1/cloud/machines/{}/clone-done`, `POST /v1/cloud/machines/{}/first-action`).
+    // (`POST /v1/cloud/machines/{}/clone-done`, `POST /v1/cloud/machines/{}/setup-ended`,
+    // `POST /v1/cloud/machines/{}/first-action`).
     let sent = match step {
         Step::Clone => {
             client
-                .post(&format!("/v1/cloud/machines/{}/clone-done", file.machine_id), json!({}))
+                .post(&format!("/v1/cloud/machines/{}/clone-done", file.machine_id), body)
+                .await
+        }
+        Step::SetupEnded => {
+            client
+                .post(&format!("/v1/cloud/machines/{}/setup-ended", file.machine_id), body)
                 .await
         }
         Step::FirstAction => {
             client
-                .post(
-                    &format!("/v1/cloud/machines/{}/first-action", file.machine_id),
-                    json!({}),
-                )
+                .post(&format!("/v1/cloud/machines/{}/first-action", file.machine_id), body)
                 .await
         }
     };
@@ -591,6 +671,7 @@ async fn report_step(sources: &Sources, step: Step) {
 #[derive(Clone, Copy)]
 enum Step {
     Clone,
+    SetupEnded,
     FirstAction,
 }
 
@@ -598,14 +679,32 @@ impl Step {
     fn name(self) -> &'static str {
         match self {
             Step::Clone => "clone",
+            Step::SetupEnded => "setup's end",
             Step::FirstAction => "first action",
         }
     }
 }
 
-/// Tells Gateway an agent did its first action on a thread of this machine ([`report_step`]).
-pub async fn first_action(sources: Sources) {
-    report_step(&sources, Step::FirstAction).await;
+/// Tells Gateway an agent did its first action on a thread of this machine ([`report_step`]). `up` is when this host
+/// began.
+pub async fn first_action(sources: Sources, up: Instant, times: Option<StartTimes>) {
+    let body = times.map_or_else(|| json!({}), |times| start_body(up, times));
+    report_step(&sources, Step::FirstAction, body).await;
+}
+
+/// The parts of a start on this machine, in milliseconds, each from the end of the one before it. The first counts from
+/// this host's own start. Only times: nothing of the session.
+fn start_body(up: Instant, times: StartTimes) -> Value {
+    let ms = |took: Duration| u64::try_from(took.as_millis()).unwrap_or(u64::MAX);
+    let mut steps = json!({
+        "asked": ms(times.asked.saturating_duration_since(up)),
+        "prepared": ms(times.prepared),
+        "firstAction": ms(times.first_action),
+    });
+    if let Some(ready) = times.agent_ready {
+        steps["agentReady"] = json!(ms(ready));
+    }
+    json!({ "stepsMs": steps })
 }
 
 /// Gateway's refusal: a 403 or 404 means the grant is not good any more, so the app clones instead; anything else is
@@ -623,6 +722,29 @@ fn token_error(error: nexus_client::Error) -> TokenError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_starts_report_has_each_part_in_milliseconds() {
+        let up = Instant::now();
+        let times = StartTimes {
+            asked: up + Duration::from_millis(1500),
+            prepared: Duration::from_millis(700),
+            agent_ready: Some(Duration::from_secs(30)),
+            first_action: Duration::from_millis(1300),
+        };
+        assert_eq!(
+            start_body(up, times),
+            json!({"stepsMs": {"asked": 1500, "prepared": 700, "agentReady": 30000, "firstAction": 1300}})
+        );
+        let silent = StartTimes {
+            agent_ready: None,
+            ..times
+        };
+        assert_eq!(
+            start_body(up, silent),
+            json!({"stepsMs": {"asked": 1500, "prepared": 700, "firstAction": 1300}})
+        );
+    }
 
     #[test]
     fn reads_the_oom_kill_count_from_either_file() {
@@ -882,8 +1004,12 @@ mod tests {
                 check: None,
                 project: None,
                 push: None,
+                plan_login: false,
+                plan_login_session: None,
             })
         );
+        std::fs::write(&path, r#"{"machineId":"m1","planLogin":true}"#).unwrap_or_else(|e| panic!("{e}"));
+        assert!(CloudFile::load(&path).is_some_and(|file| file.plan_login));
         // A setup check's machine also names the project, the version and its script.
         std::fs::write(
             &path,

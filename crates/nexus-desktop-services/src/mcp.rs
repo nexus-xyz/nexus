@@ -10,12 +10,15 @@
 //! Gateway. The pull request tools and `request_secret` go to this app's socket (`app_socket.rs`), when the run that
 //! started it got one: only while this build owns the Code sessions store.
 
+pub use nexus_desktop_core::mcp_list::{SettingsEligibility, settings_eligibility};
 pub use nexus_desktop_core::settings::McpServer;
+use nexus_desktop_mcp::mcp::{NEXUS_OFF_VAR, TOKEN_VAR, URL_VAR, app_socket, relay_to_app, serve_lines};
 /// The list's server, its secrets' keychain entry and their shape, the launch arguments and the built-in server, as
 /// the Nexus app has them (`nexus-desktop-mcp`).
-pub use nexus_desktop_mcp::mcp::{SERVE_ARG, VAULT_ACCOUNT, Values, builtin, launch, with_app_tools};
-use nexus_desktop_mcp::mcp::{TOKEN_VAR, URL_VAR, app_socket, relay_to_app, serve_lines};
-use nexus_workbench::mcp_servers::{ANTIGRAVITY_CLIENT, CLIENT_VAR, CustomName};
+pub use nexus_desktop_mcp::mcp::{
+    SERVE_ARG, VAULT_ACCOUNT, Values, builtin, builtin_without_nexus, launch, with_app_tools,
+};
+use nexus_workbench::mcp_servers::{ANTIGRAVITY_CLIENT, CLIENT_VAR};
 use serde_json::Value;
 
 /// Every server's saved values, from the Nexus app's keychain entry.
@@ -30,27 +33,6 @@ pub fn saved_values() -> Values {
 /// read only when an enabled server that keeps its values there has a secret.
 pub fn values(servers: &[McpServer]) -> Values {
     nexus_desktop_mcp::mcp::saved_for(servers, &crate::keychain::vault())
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SettingsEligibility {
-    Active,
-    Off,
-    InvalidName,
-    PluginOrigin,
-}
-
-/// Only the plugin store can supply a plugin folder and select its vault.
-pub fn settings_eligibility(server: &McpServer) -> SettingsEligibility {
-    if server.plugin.is_some() {
-        SettingsEligibility::PluginOrigin
-    } else if server.active_custom() {
-        SettingsEligibility::Active
-    } else if !server.enabled && CustomName::parse(&server.name).is_ok() {
-        SettingsEligibility::Off
-    } else {
-        SettingsEligibility::InvalidName
-    }
 }
 
 pub fn settings_servers(settings: &nexus_desktop_core::settings::Settings) -> Vec<McpServer> {
@@ -91,6 +73,10 @@ pub fn serve() -> Option<i32> {
         return None;
     }
     let (Ok(url), Ok(token)) = (std::env::var(URL_VAR), std::env::var(TOKEN_VAR)) else {
+        if std::env::var_os(NEXUS_OFF_VAR).is_some() {
+            serve_without_nexus();
+            return Some(0);
+        }
         eprintln!("nexus-desktop-gpui {SERVE_ARG}: start it from a Code session ({URL_VAR} and {TOKEN_VAR}).");
         return Some(1);
     };
@@ -168,6 +154,26 @@ pub fn serve() -> Option<i32> {
     );
     session.end(&plain);
     Some(0)
+}
+
+/// The built-in server of a run that started while Nexus could not be reached: the memory tools and the app's own
+/// tools. It has no key.
+fn serve_without_nexus() {
+    let relay = app_socket().map(|(address, token)| move |message: &Value| relay_to_app(&address, &token, message));
+    let relay = relay.as_ref().map(|relay| relay as &dyn Fn(&Value) -> Value);
+    let memory = std::env::current_dir()
+        .ok()
+        .and_then(|cwd| nexus_desktop_mcp::mcp::memory_session(&cwd));
+    let local = memory
+        .as_ref()
+        .map(nexus_workbench::memory::local_tools)
+        .unwrap_or_default();
+    serve_lines(
+        std::io::stdin().lock(),
+        &mut |line| println!("{line}"),
+        &|message| nexus_client::mcp::handle_without_nexus(&local, crate::channel::VERSION, message),
+        relay,
+    );
 }
 
 #[cfg(test)]

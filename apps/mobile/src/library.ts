@@ -5,10 +5,10 @@ import type { PageComment, PageCreatedVia, PageFormat } from "@nexus/kit";
  * and a page's comments as threads. No React Native here, so the repository's vitest runs it.
  */
 
-/** A Markdown page reads as a Doc; an HTML or React page runs as a Site; a whiteboard is a Board; a shared chat is a Chat. */
+/** A Markdown page reads as a Doc; an HTML or React page runs as a Site; a whiteboard is a Board; a shared session is a Session. */
 export type Kind = "doc" | "sheet" | "site" | "board" | "chat";
 export const kindOf = (format: PageFormat | undefined): Kind => (format === "md" ? "doc" : format === "sheet" ? "sheet" : format === "board" ? "board" : "site");
-export const KIND_LABEL: Record<Kind, string> = { doc: "Doc", sheet: "Sheet", site: "Site", board: "Board", chat: "Chat" };
+export const KIND_LABEL: Record<Kind, string> = { doc: "Doc", sheet: "Sheet", site: "Site", board: "Board", chat: "Session" };
 
 /** The library's pills (P20·A): All, then a pill per kind the phone has. Slides join when the Gateway has them. */
 export const TYPES = [
@@ -29,11 +29,11 @@ export const OWNERS = [
 ] as const;
 export type Owner = (typeof OWNERS)[number]["owner"];
 
-/** How a version was written, as the Gateway records it: "written in a chat", "restored from v6". */
+/** How a version was written, as the Gateway records it: "written in a session", "restored from v6". */
 export function howWritten(via: PageCreatedVia | undefined, restoredFrom?: number): string | undefined {
   if (!via) return undefined;
   const how: Record<PageCreatedVia, string> = {
-    chat_tool: "written in a chat",
+    chat_tool: "written in a session",
     api: "written through the API",
     cli: "written from the CLI",
     restore: restoredFrom ? `restored from v${restoredFrom}` : "restored",

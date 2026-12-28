@@ -18,8 +18,13 @@ const MAX_ENTRIES: usize = 4096;
 pub(crate) struct Provenance(VecDeque<(Evidence, Authority)>);
 
 impl Provenance {
-    pub(crate) fn remember(&mut self, evidence: Evidence, authority: Authority) {
+    /// Saves the rights of a new item. The store can give an item the number of a deleted one, so an item without
+    /// rights clears those that the number still had.
+    pub(crate) fn remember(&mut self, evidence: Evidence, authority: Option<Authority>) {
         self.remove(&evidence);
+        let Some(authority) = authority else {
+            return;
+        };
         if self.0.len() == MAX_ENTRIES {
             self.0.pop_front();
         }

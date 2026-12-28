@@ -7,6 +7,7 @@ use futures::future::BoxFuture;
 use serde_json::{Value, json};
 
 use super::super::git_panel::{GitAnswer, GitCall};
+use crate::code_run::local_workspace::LocalWorkspace;
 use crate::workspace::runs::Runs;
 
 /// What a relayed command answers, by the call that asked.
@@ -23,14 +24,19 @@ impl GitCall {
         match self {
             GitCall::State => ("wb_git_state", json!({ "threadId": thread, "repo": repo }), Answer::Git),
             GitCall::Fetch => ("wb_git_fetch", json!({ "threadId": thread, "repo": repo }), Answer::Git),
-            GitCall::Commit { message, push } => (
+            GitCall::Commit { message, push, files } => (
                 "wb_commit",
-                json!({ "threadId": thread, "repo": repo, "message": message, "push": push }),
+                json!({ "threadId": thread, "repo": repo, "message": message, "push": push, "files": files }),
                 Answer::Git,
             ),
-            GitCall::PullRequest { title, body, footer } => (
+            GitCall::PullRequest {
+                title,
+                body,
+                footer,
+                files,
+            } => (
                 "wb_pull_request",
-                json!({ "threadId": thread, "title": title, "body": body, "footer": footer }),
+                json!({ "threadId": thread, "title": title, "body": body, "footer": footer, "files": files }),
                 Answer::Opened,
             ),
             GitCall::Switch { branch } => (
@@ -49,6 +55,21 @@ impl GitCall {
                 Answer::Pulled,
             ),
         }
+    }
+
+    /// What `workspace`'s engine answers. None: it did not do it. A read that failed has the older way's words.
+    pub(in crate::workspace) async fn told(
+        &self,
+        workspace: &LocalWorkspace,
+        thread: &str,
+        repo: Option<&str>,
+    ) -> Option<Result<GitAnswer, String>> {
+        let (name, args, kind) = self.wire(thread, repo);
+        if !self.writes() {
+            return Some(answer_of(kind, workspace.read(name, args).await?));
+        }
+        let done = workspace.change(name, args).await?;
+        Some(done.and_then(|value| answer_of(kind, value)))
     }
 
     /// Ask session `thread`'s folder, or `repo` inside it, wherever the session runs: this computer's runner, or its
@@ -101,6 +122,7 @@ mod tests {
             title: "Add the meter".into(),
             body: "Why".into(),
             footer: Some(footer),
+            files: Some(vec!["src/meter.rs".into()]),
         };
         let (name, args, kind) = call.wire("t1", None);
         assert_eq!(name, "wb_pull_request");
@@ -109,20 +131,23 @@ mod tests {
         assert_eq!(args["title"], "Add the meter");
         assert_eq!(args["body"], "Why");
         assert_eq!(args["footer"]["text"], "Made with Nexus");
+        assert_eq!(args["files"], json!(["src/meter.rs"]));
         let (name, args, kind) = GitCall::State.wire("t1", Some("inner"));
         assert_eq!((name, kind), ("wb_git_state", Answer::Git));
         assert_eq!(args, json!({ "threadId": "t1", "repo": "inner" }));
     }
 
     #[test]
-    fn a_push_and_a_pull_carry_their_switches() {
+    fn a_commit_and_a_pull_carry_their_choices() {
         let (name, args, _) = GitCall::Commit {
-            message: String::new(),
+            message: "Fix".into(),
             push: true,
+            files: Some(vec!["src/meter.rs".into()]),
         }
         .wire("t1", None);
         assert_eq!(name, "wb_commit");
         assert_eq!(args["push"], true);
+        assert_eq!(args["files"], json!(["src/meter.rs"]));
         let (name, args, kind) = GitCall::Pull { rebase: true }.wire("t1", None);
         assert_eq!((name, kind), ("wb_git_pull", Answer::Pulled));
         assert_eq!(args["rebase"], true);

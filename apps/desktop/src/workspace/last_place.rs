@@ -85,7 +85,7 @@ pub(super) fn place_of(page: &str, title: Option<&str>) -> Option<Place> {
             if let Some(id) = page.strip_prefix("/sessions/").filter(|id| one_segment(id)) {
                 Place::Chat(Some(SessionSummary {
                     id: id.to_string(),
-                    title: title.unwrap_or("Chat").to_string(),
+                    title: title.unwrap_or("Session").to_string(),
                     day: None,
                     at_ms: None,
                 }))

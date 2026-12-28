@@ -1,6 +1,6 @@
 //! Preview and edit Antigravity's global Nexus tool grants.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
@@ -17,13 +17,15 @@ fn non_empty_env(name: &str) -> Option<PathBuf> {
 }
 
 fn config_path() -> Result<PathBuf, String> {
-    let home = if cfg!(windows) {
-        non_empty_env("USERPROFILE").or_else(|| non_empty_env("HOME"))
-    } else {
-        non_empty_env("HOME").or_else(|| non_empty_env("USERPROFILE"))
-    }
+    let home = crate::paths::person_dir("home", || {
+        if cfg!(windows) {
+            non_empty_env("USERPROFILE").or_else(|| non_empty_env("HOME"))
+        } else {
+            non_empty_env("HOME").or_else(|| non_empty_env("USERPROFILE"))
+        }
+    })
     .ok_or_else(|| "Could not find your home directory.".to_string())?;
-    Ok(nexus_client::local_agents::antigravity_config(Path::new(&home)))
+    Ok(nexus_client::local_agents::antigravity_config(&home))
 }
 
 pub(super) struct ReadPermissions {
@@ -219,6 +221,7 @@ impl ReadPermissions {
                     .into_any_element();
             }
             return ui::button("agents-antigravity-reads-retry", "Retry", palette)
+                .debug_selector(|| "agents-antigravity-reads-retry".into())
                 .on_click(cx.listener(|this, _, _, cx| this.retry(cx)))
                 .into_any_element();
         };
@@ -236,6 +239,7 @@ impl ReadPermissions {
                 .child(ui::status("Allowed", Palette::success(), palette))
                 .child(
                     ui::ghost_button("agents-antigravity-reads-toggle", toggle_label, palette)
+                        .debug_selector(|| "agents-antigravity-reads-toggle".into())
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_preview(cx))),
                 )
                 .into_any_element();
@@ -247,16 +251,19 @@ impl ReadPermissions {
                 .child(ui::status("Overridden", palette.warning, palette))
                 .child(
                     ui::ghost_button("agents-antigravity-reads-toggle", toggle_label, palette)
+                        .debug_selector(|| "agents-antigravity-reads-toggle".into())
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_preview(cx))),
                 )
                 .into_any_element();
         }
         if self.preview_open {
             ui::ghost_button("agents-antigravity-reads-toggle", toggle_label, palette)
+                .debug_selector(|| "agents-antigravity-reads-toggle".into())
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_preview(cx)))
                 .into_any_element()
         } else {
             ui::button("agents-antigravity-reads-toggle", toggle_label, palette)
+                .debug_selector(|| "agents-antigravity-reads-toggle".into())
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_preview(cx)))
                 .into_any_element()
         }

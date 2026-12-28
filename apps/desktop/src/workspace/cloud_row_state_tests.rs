@@ -270,4 +270,14 @@ fn an_unread_session_takes_the_place_it_keeps_once_read() {
     );
     let ids: Vec<&str> = placed.iter().map(|session| session.id.as_str()).collect();
     assert_eq!(ids, ["new", "a", "here", "b", "c", "lost"]);
+
+    // Pinned: with the pinned ones, before the others.
+    let pinned = |session: &CodeSession| CodeSession {
+        pinned: true,
+        ..session.clone()
+    };
+    let (a, c) = (pinned(&a), pinned(&c));
+    let placed = place_unread(vec![&a, &here], [(&c, Spot::Ranked(2)), (&b, Spot::Ranked(1))], rank);
+    let ids: Vec<&str> = placed.iter().map(|session| session.id.as_str()).collect();
+    assert_eq!(ids, ["a", "c", "here", "b"]);
 }

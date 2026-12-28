@@ -10,6 +10,8 @@ use std::time::Duration;
 use futures::{SinkExt, StreamExt};
 use nexus_client::runner::protocol::{Inputs, Job, JobKind, Outcome, Stream};
 use nexus_client::runner::{Config, Event, Limits, Waits, run, run_job};
+use nix::sys::signal::{Signal, kill};
+use nix::unistd::Pid;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
@@ -185,11 +187,12 @@ async fn a_job_that_ignores_sigterm_is_killed_after_the_grace() {
 
 #[tokio::test]
 async fn a_daemon_that_keeps_the_pipes_open_does_not_hold_the_job() {
-    let started = std::time::Instant::now();
-    let (finished, _) = run_script("sleep 5 &\necho booted", &job(JobKind::Start), Limits::default()).await;
-    assert!(started.elapsed() < Duration::from_secs(4));
+    // The daemon outlives any slow start of the script, so the proof is that it still runs, not how long the job took.
+    let (finished, _) = run_script("sleep 120 &\necho $!", &job(JobKind::Start), Limits::default()).await;
+    let daemon = Pid::from_raw(finished.log.trim().parse().expect("the daemon's pid"));
+    let ended_by_us = kill(daemon, Signal::SIGKILL);
+    assert_eq!(ended_by_us, Ok(()), "the job waited until the daemon ended");
     assert_eq!(finished.exit_code, 0);
-    assert_eq!(finished.log, "booted\n");
 }
 
 // The whole line, against a fake Gateway.
