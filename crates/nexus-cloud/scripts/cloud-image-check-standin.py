@@ -39,7 +39,7 @@ def at(name):
 
 def log(*words):
     with open(at("standin.log"), "a") as file:
-        print(time.strftime("%H:%M:%S", time.gmtime()), *words, file=file)
+        print(f"{time.time():.1f}", *words, file=file)
 
 
 def prepare():

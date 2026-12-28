@@ -130,7 +130,7 @@ class Change(threading.Thread):
 
 def first_answer(ready):
     """Starts an agent and waits for its first step. A start that the app would not wait for fails, and is timed on."""
-    began, thread = uptime(), None
+    began, asked, thread = uptime(), time.time(), None
     try:
         thread = begin()[1]
         say(f"the session was made in {uptime() - began:.1f} s")
@@ -139,9 +139,16 @@ def first_answer(ready):
     good = check(wait_for("the agent's first step", 120, lambda: steps("agent-new")), "the agent works")
     if good:
         say(f"the agent's first step came {uptime() - began:.1f} s after the session was asked for, {uptime() - ready:.1f} s after the setup")
-    for line in shell("journalctl", "--user", "-u", "nexus-host.service", "--no-pager", "-o", "short-monotonic")[1].splitlines():
-        if re.search(r"session .* started in ", line):
-            say("the host said:", line[:400])
+    # What the wait was spent on: what the host logged meanwhile, and when the agent called the model. Long numbers and
+    # addresses are cut out.
+    meanwhile = []
+    for part in (f"journalctl --user -u nexus-host.service --since=@{asked:.0f} --no-pager -o short-unix", f"cat {FOLDER}/standin.log"):
+        for line in shell("sh", "-c", part)[1].splitlines():
+            at, _, said = line.partition(" ")
+            if re.fullmatch(r"\d+\.\d+", at) and float(at) >= asked - 0.1:
+                meanwhile.append((float(at) - asked, re.sub(r"^\S+ (?=\S+\[\d+\]: )", "", said)))
+    for at, said in sorted(meanwhile)[:60]:
+        say(f"{at:.1f} s after the session was asked for:", re.sub(r"([0-9]{1,3}\.){3}[0-9]{1,3}|[0-9a-f]{12,}", "*", said)[:300])
     open(RELEASE, "w").close()
     if thread:
         wait_for("the end of the turn", 60, lambda: ends(thread))
@@ -182,12 +189,7 @@ def place():
     for when in ("as the machine starts", "once the home folder changed"):
         say(f"{when}:", "nothing is in memory" if forget() else "what is in memory could not be dropped")
         say(f"claude from the home folder ({on(claude)}) says its version in {timed(claude, '--version')}, again in {timed(claude, '--version')}")
-        read("claude in the home folder, a second time," if change.at else "claude in the home folder", claude)
-        if others is None:
-            # Programs of the image outside the home folder that nothing read yet, the largest first.
-            others = [line.partition(" ")[2] for line in shell("sh", "-c", found)[1].splitlines()]
-        for other in others:
-            read(other, other)
+        # Next, as the folder can change within the minute. The copy reads all of the program from the home folder.
         shutil.copy2(claude, outside)
         forget()
         say(f"a copy outside ({on(outside)}) says its version in {timed(outside, '--version')}, again in {timed(outside, '--version')}")
@@ -195,10 +197,17 @@ def place():
         read("the copy outside", outside)
         forget()
         say(f"claude from the home folder says its version in {timed(claude, '--version')}, read before")
+        forget()
+        read("claude in the home folder, read before,", claude)
         os.remove(outside)
+        if others is None:
+            say("the home folder", "is still the first one" if change.at is None else f"changed meanwhile, at up {change.at:.1f} s")
+            # Programs of the image outside the home folder that nothing read yet, the largest first.
+            others = [line.partition(" ")[2] for line in shell("sh", "-c", found)[1].splitlines()]
+            say(f"found {len(others)} large programs outside it")
+        for other in others:
+            read(other, other)
         if when.startswith("as"):
-            early = change.at is None
-            say("the home folder", "is still the first one" if early else f"changed meanwhile, at up {change.at:.1f} s")
             if not wait_for("the home folder to change", SECONDS, lambda: change.at is not None):
                 return
             say(f"the home folder changed at up {change.at:.1f} s")
