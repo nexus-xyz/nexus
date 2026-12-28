@@ -56,10 +56,7 @@ const SESSION_PATH = /\/(?:sessions|cloud\/machines)\/(cm_[\w-]+)\/(?:[\w-]+\/)*
  * Where a tap on a push goes. `screen`: a screen the push names itself. `item`: the inbox item must be read first, to
  * find its session (`itemLanding`). `inbox`: the push names nothing the phone opens, so the Inbox shows it.
  */
-export type Screen =
-  | Exclude<Target, { web: string }>
-  | { pathname: "/session/[id]"; params: { id: string; source: "synced" } }
-  | { pathname: "/bot-overview/[id]"; params: { id: string } };
+export type Screen = Exclude<Target, { web: string }> | { pathname: "/session/[id]"; params: { id: string; source: "synced" } };
 export type PushLanding = { kind: "screen"; target: Screen } | { kind: "item"; eventId: string; pushKind?: string } | { kind: "inbox" } | { kind: "devices" };
 
 /**

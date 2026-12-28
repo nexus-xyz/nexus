@@ -27,6 +27,9 @@ export type KindIcon = "chats" | "wallet" | "person" | "lock" | "flag" | "billin
  */
 export type KindLook = { icon: KindIcon; where: string; attention?: boolean };
 const KINDS: Record<string, KindLook> = {
+  // A bot that waits for its owner, or whose run failed, needs the person.
+  "bots.spend_cap_reached": { icon: "bot", where: "Bots", attention: true },
+  "bots.run_failed": { icon: "bot", where: "Bots", attention: true },
   "usage.hard_stop_reached": { icon: "wallet", where: "Usage", attention: true },
   "usage.budget_near": { icon: "wallet", where: "Usage", attention: true },
   "requests.artifact_access_requested": { icon: "person", where: "Artifact" },
@@ -104,6 +107,7 @@ export type Target =
   | "/repositories"
   | "/integrations"
   | { pathname: "/cloud-sessions/[id]"; params: Record<string, string> }
+  | { pathname: "/bot-overview/[id]"; params: { id: string } }
   | { web: string };
 
 /**
@@ -156,6 +160,8 @@ export function itemTarget(item: Pick<NotificationItem, "sources"> & Partial<Pic
       return { web: `/app/approvals/${encodeURIComponent(source.approvalId)}` };
     case "connector_request":
       return "/integrations";
+    case "bot":
+      return { pathname: "/bot-overview/[id]", params: { id: source.botId } };
     default:
       return undefined;
   }
