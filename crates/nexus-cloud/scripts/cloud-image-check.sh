@@ -20,7 +20,8 @@
 #                          image's own (cloud-image-check-session.py). Fails when anything a person would miss failed
 #   CHECK_SETUP            1: a session that starts while its project's setup script runs, with the same stand-in, and the
 #                          host killed in the middle of that script (cloud-image-check-setup.py). It never sleeps. It
-#                          needs an image whose host may start the agent early
+#                          needs an image whose host may start the agent early.
+#                          at-once: nothing waits for the home folder to change, so it does in the middle of the script
 #   CHECK_CLONES           1: how long a project's repositories take to clone, one alone and several together: public ones
 #                          from the real GitHub, with nobody signed in (cloud-image-check-clones.py). It never sleeps.
 #                          small, one or five: that many repositories at once, as on a person's new machine, where
@@ -56,7 +57,7 @@ grace="${CHECK_GRACE_S:-60}"
 session="${CHECK_SESSION:-}"
 case "$session" in ""|1) ;; *) echo "cloud-image-check: CHECK_SESSION is 1 or nothing" >&2; exit 1 ;; esac
 setup="${CHECK_SETUP:-}"
-case "$setup" in ""|1) ;; *) echo "cloud-image-check: CHECK_SETUP is 1 or nothing" >&2; exit 1 ;; esac
+case "$setup" in ""|1|at-once) ;; *) echo "cloud-image-check: CHECK_SETUP is 1, at-once or nothing" >&2; exit 1 ;; esac
 [ -z "$setup" ] || [ -z "$session$try" ] || { echo "cloud-image-check: CHECK_SETUP goes alone" >&2; exit 1; }
 [ -z "$setup" ] || [ "$wakes" -eq 0 ] || { echo "cloud-image-check: CHECK_SETUP has no wakes" >&2; exit 1; }
 clones="${CHECK_CLONES:-}"
@@ -190,11 +191,14 @@ beside() {
 
 # early: a session that starts while the setup script runs. The program for the sign-in is the app's own.
 early() {
-  say "a session beside its setup script, once the home folder changed (up to ${seconds}s)"
+  case "$setup" in
+    1) at_once="" && say "a session beside its setup script, once the home folder changed (up to ${seconds}s)" ;;
+    *) at_once=" at-once" && say "a session beside its setup script, at once: the home folder changes in the middle" ;;
+  esac
   sign_in="$(sed -n '/^const BOT_ENV: /,/^"##;$/p' "$here/../src/link.rs" | sed -e '1s/^[^"]*"//' -e '$d')"
   [ -n "$sign_in" ] || fail "the program for a sign-in was not found"
   # Beyond the wait for the change: the start, two runs of the script and the agent's turn.
-  beside setup "$seconds \"\$0/sign-in\"" $((seconds + grace * 2 + 700)) "a session beside its setup script on a machine from $CHECK_IMAGE failed"
+  beside setup "$seconds \"\$0/sign-in\"$at_once" $((seconds + grace * 2 + 700)) "a session beside its setup script on a machine from $CHECK_IMAGE failed"
 }
 
 # together: a project's repositories, cloned from the real GitHub.

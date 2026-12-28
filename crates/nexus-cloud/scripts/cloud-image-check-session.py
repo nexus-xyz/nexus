@@ -141,6 +141,41 @@ def home():
         return type(error).__name__
 
 
+class Change(threading.Thread):
+    """Sees when the home folder becomes another one."""
+
+    def __init__(self):
+        super().__init__(daemon=True)
+        self.first, self.at = home(), None
+
+    def run(self):
+        while home() == self.first:
+            time.sleep(0.1)
+        self.at = uptime()
+
+
+def disk():
+    """What the machine's disks did so far, and for how long something waited for them."""
+    now = {"MB read": 0.0, "MB written": 0.0, "s busy": 0.0}
+    with open("/proc/diskstats") as file:
+        for line in file:
+            _, _, name, *told = line.split()
+            if os.path.exists("/sys/block/" + name) and not name.startswith(("loop", "ram", "zram", "dm-", "md")):
+                for what, value in zip(now, (int(told[2]) / 2048, int(told[6]) / 2048, int(told[9]) / 1000)):
+                    now[what] += value
+    try:
+        with open("/proc/pressure/io") as file:
+            for line in file:
+                now[f"s {line.split()[0]} waited"] = int(line.rpartition("total=")[2]) / 1e6
+    except OSError:
+        pass
+    return now
+
+
+def disk_since(before):
+    return ", ".join(f"{value - before.get(what, 0):.1f} {what}" for what, value in disk().items())
+
+
 class Pushes(threading.Thread):
     """`git push` of a new branch, one after the other, from a plain shell of the machine."""
 

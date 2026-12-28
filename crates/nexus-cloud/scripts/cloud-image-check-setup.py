@@ -1,7 +1,7 @@
 """A session that starts while its project's setup script still runs, on a machine of cloud-image-check.sh, with nobody
 signed in: standin.py (cloud-image-check-standin.py) plays Nexus and GitHub on the machine itself.
 
-    python3 cloud-image-check-setup.py FOLDER SECONDS SIGN_IN
+    python3 cloud-image-check-setup.py FOLDER SECONDS SIGN_IN [at-once]
 
 Once boat changed what is mounted at the home folder (at most SECONDS), the host starts as on a new machine whose
 Nexus lets the agent start early. The setup script (LOOK) says what its user can use of the machine. In the middle of it
@@ -9,6 +9,11 @@ an agent commits and pushes, and then the host is killed: the script must run on
 at first, and end well. SIGN_IN is the program that the preparation over SSH runs for a sign-in (nexus-cloud's
 `BOT_ENV`): asked twice a second with a made-up one, it must write nothing before the script ended. Exit 0 when all of
 that is so.
+
+With `at-once` nothing waits for that change, as on a person's new machine: the script and the agent start on the first
+home folder, and the script goes on until the folder changed. It looks once more then, and the agent commits and pushes
+once before the change and once after it. Nothing is killed. What the script made on either side of the change must be in
+the project.
 """
 
 import base64
@@ -22,9 +27,10 @@ import time
 import uuid
 
 import session
-from session import FOLDER, GRACE, HOME, HOST, SECONDS, App, arrived, call, check, ends, failed, home, say, uptime, wait_for, work
+from session import FOLDER, GRACE, HOME, HOST, SECONDS, App, Change, arrived, call, check, ends, failed, home, say, uptime, wait_for, work
 
 SIGN_IN = os.path.abspath(sys.argv[3])
+AT_ONCE = sys.argv[4:] == ["at-once"]
 PROJECT = session.PROJECT = HOME + "/project"
 # The home folder of the setup script's user, which everybody may read.
 NOTES = "/var/lib/nexus-setup/image-check"
@@ -83,29 +89,38 @@ run = len([name for name in os.listdir(NOTES) if name.startswith("look-")]) + 1
 own = socket.create_server(("127.0.0.1", 0))
 unix, inet = socket.AF_UNIX, socket.AF_INET
 me = os.getuid()
-people = {os.stat("/proc/" + pid).st_uid for pid in os.listdir("/proc") if pid.isdigit() and os.path.exists("/proc/" + pid)}
-look = {
-    "began": uptime(),
-    "display": reach(unix, "@DISPLAY@", @HELLO@),
-    "display, abstract": reach(unix, "\0@DISPLAY@", @HELLO@),
-    "system bus": reach(unix, "/run/dbus/system_bus_socket"),
-    "systemd": reach(unix, "/run/systemd/private"),
-    "its own port": reach(inet, ("127.0.0.1", own.getsockname()[1])),
-    "a port of the person's": reach(inet, ("127.0.0.1", PORT)),
-    "a container's published port": reach(inet, ("127.0.0.1", PUBLISHED)),
-    "the container's own address": reach(inet, (CONTAINER, 8000)) if CONTAINER else "none",
-    "the internet": reach(inet, ("github.com", 443)),
-    "processes of others": len(people - {me}),
-    "writes in memory": memory(),
-    "files": sorted(os.listdir(".")),
-    "commits": subprocess.run(["git", "log", "--format=%s"], capture_output=True, text=True).stdout.split("\n")[:-1],
-}
-part = f"{NOTES}/part-{run}"
-with open(part, "w") as file:
-    json.dump(look, file)
-os.rename(part, f"{NOTES}/look-{run}")
-print("run", run, flush=True)
-for _ in range(600 if run == 1 else 20):
+
+def tell(run):
+    people = {os.stat("/proc/" + pid).st_uid for pid in os.listdir("/proc") if pid.isdigit() and os.path.exists("/proc/" + pid)}
+    look = {
+        "began": uptime(),
+        "display": reach(unix, "@DISPLAY@", @HELLO@),
+        "display, abstract": reach(unix, "\0@DISPLAY@", @HELLO@),
+        "system bus": reach(unix, "/run/dbus/system_bus_socket"),
+        "systemd": reach(unix, "/run/systemd/private"),
+        "its own port": reach(inet, ("127.0.0.1", own.getsockname()[1])),
+        "a port of the person's": reach(inet, ("127.0.0.1", PORT)),
+        "a container's published port": reach(inet, ("127.0.0.1", PUBLISHED)),
+        "the container's own address": reach(inet, (CONTAINER, 8000)) if CONTAINER else "none",
+        "the internet": reach(inet, ("github.com", 443)),
+        "processes of others": len(people - {me}),
+        "writes in memory": memory(),
+        "files": sorted(os.listdir(".")),
+        "commits": subprocess.run(["git", "log", "--format=%s"], capture_output=True, text=True).stdout.split("\n")[:-1],
+    }
+    part = f"{NOTES}/part-{run}"
+    with open(part, "w") as file:
+        json.dump(look, file)
+    os.rename(part, f"{NOTES}/look-{run}")
+    print("run", run, flush=True)
+
+tell(run)
+if @AT_ONCE@:
+    open("early.txt", "w").write(f"run {run}\n")
+    while not os.path.exists(NOTES + "/changed"):
+        time.sleep(0.2)
+    tell(run + 1)
+for _ in range(600 if run == 1 and not @AT_ONCE@ else 20):
     time.sleep(1)
     print("tick", flush=True)
 open("installed.txt", "w").write(f"run {run}\n")
@@ -221,7 +236,7 @@ def new_machine(address):
         if not good:
             raise OSError(f"git {args}: {said}")
     script = LOOK
-    for name, value in [("NOTES", NOTES), ("PORT", PORT), ("PUBLISHED", PUBLISHED), ("CONTAINER", address), ("DISPLAY", DISPLAY), ("HELLO", repr(HELLO)), ("LEFT", LEFT), ("IN_MEMORY", IN_MEMORY)]:
+    for name, value in [("NOTES", NOTES), ("PORT", PORT), ("PUBLISHED", PUBLISHED), ("CONTAINER", address), ("DISPLAY", DISPLAY), ("HELLO", repr(HELLO)), ("LEFT", LEFT), ("IN_MEMORY", IN_MEMORY), ("AT_ONCE", AT_ONCE)]:
         script = script.replace(f"@{name}@", str(value))
     gateway = "http://127.0.0.1:47800"
     cloud = {
@@ -273,17 +288,60 @@ def rows(thread):
     return [event.get("status") for event in session.events(thread) if event["kind"] == "setup"]
 
 
+def at_once(change, now, words):
+    """The agent beside the script on both sides of the change. Its session, and one more."""
+    process = session.host_process()
+    thread = call("wb_thread_create", {**session_of(now), "text": words})["id"]
+    check(wait_for("the agent's push", 90, lambda: arrived("agent-new") == "agent-new"), "the agent commits and pushes while the script runs")
+    check(change.at is None, "all of that was before the home folder changed")
+    wait_for("the end of its turn", 60, lambda: ends(thread))
+    if check(wait_for("the home folder to change", SECONDS, lambda: change.at is not None), "the home folder changed"):
+        say(f"the home folder changed at up {change.at:.1f} s")
+    check(setup()["setupRuns"] is True, "the script still runs")
+    shell("sudo", "-n", "touch", NOTES + "/changed")
+    looked(2, ["first"])
+    words = work("agent-after")
+    open(session.RELEASE, "w").close()
+    call("wb_send", {"threadId": thread, "text": words, "images": []})
+    check(wait_for("the agent's next push", 60, lambda: arrived("agent-after") == "agent-after"), "the agent commits and pushes after the change too")
+    check(setup()["setupRuns"] is True, "the script ran on meanwhile")
+    check(session.host_process() == process, "it is one host process from start to end")
+    return thread
+
+
+def cut_off(now, words, sign_in):
+    """The agent beside the script, and then the host is killed in the middle. Its session."""
+    thread = call("wb_thread_create", {**session_of(now), "text": words})["id"]
+    check(wait_for("the agent's push", 90, lambda: arrived("agent-new") == "agent-new"), "the agent commits and pushes while the script runs")
+    wait_for("the end of its turn", 60, lambda: ends(thread))
+    check(setup()["setupRuns"] is True and sign_in.taken is None, f"the script still runs and the sign-in waits (asked {sign_in.asked} times)")
+
+    process = session.host_process()
+    shell("systemctl", "--user", "kill", "-s", "SIGKILL", "nexus-host.service")
+    say("the host was killed in the middle of the script")
+    back = wait_for("the next host", 60, lambda: session.host_process() not in ("0", "", process) and App())
+    check(back, "the host is back")
+    # For a moment the new host has not looked at its setup yet, and says that there is none.
+    wait_for("its setup", 5, lambda: setup()["state"] != "idle")
+    check(setup()["setupRuns"] is True, "the script runs behind the session again")
+    looked(2, ["first"])
+    return thread
+
+
 def main():
-    first = home()
+    change = Change()
+    change.start()
     session.stand_in()
     if not check(wait_for("the stand-in", GRACE, lambda: os.path.exists(FOLDER + "/repo.git") and not socket.socket().connect_ex(("127.0.0.1", 47801))), "the stand-in is up"):
         return 1
     # Before anything runs: this check is about the script, not about the change.
-    changed = wait_for("the home folder to change", SECONDS, lambda: home() != first)
-    say("the home folder", "is another one now" if changed else "did not change")
+    if not AT_ONCE:
+        changed = wait_for("the home folder to change", SECONDS, lambda: change.at is not None)
+        say("the home folder", "is another one now" if changed else "did not change")
     if not check(wait_for("the host", GRACE, App), "the host answers"):
         return 1
-    session.machine_has()
+    if not AT_ONCE:
+        session.machine_has()
     shared = in_memory()
     check("/dev/shm" in shared and SHARED in shared, f"everybody may write in folders in memory ({shared})")
     listener = socket.create_server(("127.0.0.1", PORT))
@@ -301,18 +359,7 @@ def main():
 
     words = work("agent-new")
     open(session.RELEASE, "w").close()
-    thread = call("wb_thread_create", {**session_of(now), "text": words})["id"]
-    check(wait_for("the agent's push", 90, lambda: arrived("agent-new") == "agent-new"), "the agent commits and pushes while the script runs")
-    wait_for("the end of its turn", 60, lambda: ends(thread))
-    check(setup()["setupRuns"] is True and sign_in.taken is None, f"the script still runs and the sign-in waits (asked {sign_in.asked} times)")
-
-    process = session.host_process()
-    shell("systemctl", "--user", "kill", "-s", "SIGKILL", "nexus-host.service")
-    say("the host was killed in the middle of the script")
-    back = wait_for("the next host", 60, lambda: session.host_process() not in ("0", "", process) and App())
-    check(back, "the host is back")
-    check(setup()["setupRuns"] is True, "the script runs behind the session again")
-    looked(2, ["first"])
+    thread = at_once(change, now, words) if AT_ONCE else cut_off(now, words, sign_in)
     # As Nexus creates one. The other has no id, as from the desktop app.
     second = call("wb_thread_create_once", {**session_of(now), "requestId": str(uuid.uuid4()), "text": "Say hello."})["id"]
     check(setup()["setupRuns"] is True, "a second session starts while the script runs")
@@ -322,8 +369,12 @@ def main():
     ended = note("ended")
     check(bool(ended), "the script ran to its end")
     check(os.path.exists(PROJECT + "/installed.txt"), "what it made is in the project")
-    check(os.path.exists(PROJECT + "/by-agent-new") and session.git("log", "-1", "--format=%s")[1] == "agent-new", "the agent's work is as it was")
-    check(not note("look-3"), "it ran twice, not more")
+    commits = ["agent-after", "agent-new", "first"] if AT_ONCE else ["agent-new", "first"]
+    if AT_ONCE:
+        check(os.path.exists(PROJECT + "/early.txt"), "what it made before the change is in the project")
+    there = all(os.path.exists(f"{PROJECT}/by-{name}") for name in commits[:-1])
+    check(there and session.git("log", "-z", "--format=format:%s")[1].split("\0") == commits, "the agent's work is as it was")
+    check(not note("look-3"), "it ran once" if AT_ONCE else "it ran twice, not more")
     wait_for("the sign-in", 30, lambda: sign_in.taken)
     good = bool(ended) and sign_in.taken is not None and sign_in.taken >= float(ended)
     check(good, f"the sign-in arrived after the end (script {ended or 'did not end'}, sign-in {sign_in.taken})")

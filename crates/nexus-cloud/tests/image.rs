@@ -650,45 +650,48 @@ async fn a_check_beside_a_setup_script_that_cannot_run_fails_and_still_deletes_i
     let host = host_file(dir.path());
     let built = build(&fake, &host, "0.1.0-internal.1").await;
     assert!(built.status.success(), "{}", text(&built));
-    // Here no systemd starts the stand-in, so the session has nothing to talk to.
-    let output = nexus_workbench::process::async_command("sh")
-        .arg(script_path().with_file_name("cloud-image-check.sh"))
-        .env("BOAT_API_KEY", "boat_fake")
-        .env("BOAT_API_BASE", fake.url())
-        .env("CHECK_IMAGE", "nexus-cloud")
-        .env("CHECK_SETUP", "1")
-        .env("CHECK_SECONDS", "1")
-        .env("CHECK_GRACE_S", "1")
-        .env("CLOUD_IMAGE_POLL_S", "0.2")
-        .output()
-        .await
-        .unwrap_or_else(|e| panic!("{e}"));
-    let said = text(&output);
-    assert!(!output.status.success(), "{said}");
-    for line in [
-        "FAILED: the stand-in is up",
-        "a session beside its setup script on a machine from nexus-cloud failed",
-    ] {
-        assert!(said.contains(line), "{line}: {said}");
+    // Once the home folder changed, and at once.
+    for way in ["1", "at-once"] {
+        // Here no systemd starts the stand-in, so the session has nothing to talk to.
+        let output = nexus_workbench::process::async_command("sh")
+            .arg(script_path().with_file_name("cloud-image-check.sh"))
+            .env("BOAT_API_KEY", "boat_fake")
+            .env("BOAT_API_BASE", fake.url())
+            .env("CHECK_IMAGE", "nexus-cloud")
+            .env("CHECK_SETUP", way)
+            .env("CHECK_SECONDS", "1")
+            .env("CHECK_GRACE_S", "1")
+            .env("CLOUD_IMAGE_POLL_S", "0.2")
+            .output()
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
+        let said = text(&output);
+        assert!(!output.status.success(), "{said}");
+        for line in [
+            "FAILED: the stand-in is up",
+            "a session beside its setup script on a machine from nexus-cloud failed",
+        ] {
+            assert!(said.contains(line), "{line}: {said}");
+        }
+        // The app's own program for a sign-in goes along.
+        let sign_in = std::fs::read_to_string(home.join(".nexus-image-check/sign-in")).unwrap_or_default();
+        assert!(
+            sign_in.starts_with("set -u\n") && sign_in.trim_end().ends_with("fi"),
+            "{sign_in}"
+        );
+        let creates = fake.calls();
+        let machine = creates
+            .iter()
+            .rfind(|c| c.method == "POST" && c.path.ends_with("/sandboxes"))
+            .unwrap_or_else(|| panic!("no machine"));
+        // The machine's sign-in is made up and names nothing outside the machine.
+        let asked = machine.body.to_string();
+        assert!(
+            asked.contains("http://127.0.0.1:47800") && !asked.contains("nexus.inc"),
+            "{asked}"
+        );
+        assert!(builders(&fake).iter().all(|id| fake.state(id).is_none()));
     }
-    // The app's own program for a sign-in goes along.
-    let sign_in = std::fs::read_to_string(home.join(".nexus-image-check/sign-in")).unwrap_or_default();
-    assert!(
-        sign_in.starts_with("set -u\n") && sign_in.trim_end().ends_with("fi"),
-        "{sign_in}"
-    );
-    let creates = fake.calls();
-    let machine = creates
-        .iter()
-        .rfind(|c| c.method == "POST" && c.path.ends_with("/sandboxes"))
-        .unwrap_or_else(|| panic!("no machine"));
-    // The machine's sign-in is made up and names nothing outside the machine.
-    let asked = machine.body.to_string();
-    assert!(
-        asked.contains("http://127.0.0.1:47800") && !asked.contains("nexus.inc"),
-        "{asked}"
-    );
-    assert!(builders(&fake).iter().all(|id| fake.state(id).is_none()));
 }
 
 #[tokio::test(flavor = "multi_thread")]

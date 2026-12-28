@@ -26,11 +26,10 @@ import shutil
 import statistics
 import subprocess
 import sys
-import threading
 import time
 
 import session
-from session import FOLDER, GRACE, HOME, HOST, RELEASE, SECONDS, App, begin, call, check, ends, failed, home, say, steps, uptime, wait_for
+from session import FOLDER, GRACE, HOME, HOST, RELEASE, SECONDS, App, Change, begin, call, check, disk, disk_since, ends, failed, home, say, steps, uptime, wait_for
 
 # Public ones, the primary first. The fifth waits for a free place.
 REPOS = ["nexus-xyz/nexus", "rust-lang/cargo", "vitejs/vite", "astral-sh/uv", "withastro/astro"]
@@ -116,27 +115,15 @@ def round_(name, repos, script=SCRIPT, all_steps=False):
     return clones
 
 
-class Change(threading.Thread):
-    """Sees when the home folder becomes another one."""
-
-    def __init__(self):
-        super().__init__(daemon=True)
-        self.first, self.at = home(), None
-
-    def run(self):
-        while home() == self.first:
-            time.sleep(0.1)
-        self.at = uptime()
-
-
 def first_answer(ready):
     """Starts an agent and waits for its first step. A start that the app would not wait for fails, and is timed on."""
-    began, asked, thread = uptime(), time.time(), None
+    began, asked, thread, busy = uptime(), time.time(), None, disk()
     try:
         thread = begin()[1]
         say(f"the session was made in {uptime() - began:.1f} s")
     except TimeoutError:
         check(False, "the session was made before the app gave up")
+    say("the disk meanwhile:", disk_since(busy))
     good = check(wait_for("the agent's first step", 120, lambda: steps("agent-new")), "the agent works")
     if good:
         say(f"the agent's first step came {uptime() - began:.1f} s after the session was asked for, {uptime() - ready:.1f} s after the setup")
@@ -188,7 +175,9 @@ def place():
     found = "find /usr /opt -xdev -type f -size +30M -printf '%s %p\\n' 2>/dev/null | sort -rn | head -n 4"
     others = None
     # Before the memory is emptied: that waits until the disk has written everything, and the busy time is over then.
+    busy = disk()
     say(f"claude from the home folder ({on(claude)}), as the machine came, says its version in {timed(claude, '--version')}")
+    say("the disk meanwhile:", disk_since(busy))
     for when in ("as the machine starts", "once the home folder changed"):
         say(f"{when}:", "nothing is in memory" if forget() else "what is in memory could not be dropped")
         say(f"claude from the home folder ({on(claude)}) says its version in {timed(claude, '--version')}, again in {timed(claude, '--version')}")
