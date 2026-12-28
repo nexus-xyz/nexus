@@ -32,7 +32,7 @@ struct Server {
 }
 struct FakeBackend {
     identity: Identity,
-    /// Each thread [`Backend::presence`] was asked about.
+    /// Each thread [`Backend::thread_presence`] was asked about.
     asked: Mutex<Vec<String>>,
     /// Gateway does not list this computer.
     unlisted: AtomicBool,
@@ -371,7 +371,7 @@ impl Backend for FakeBackend {
         let failed = self.fail_served_deletes.load(Ordering::SeqCst);
         Box::pin(async move { if failed { Err("503".to_string()) } else { Ok(()) } })
     }
-    fn presence(&self, thread: &str) -> BoxFuture<'_, Result<Presence>> {
+    fn thread_presence(&self, thread: &str) -> BoxFuture<'_, Result<Presence>> {
         self.asked.lock().expect("asked").push(thread.to_string());
         let server = self.server.lock().expect("server");
         let answer = if server.deleted.iter().any(|gone| gone == thread) {

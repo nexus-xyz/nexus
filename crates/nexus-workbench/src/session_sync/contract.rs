@@ -61,7 +61,7 @@ pub struct Policy {
     pub content: ContentPolicy,
 }
 
-/// [`Backend::presence`]'s answer.
+/// [`Backend::thread_presence`]'s answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Presence {
     /// Gateway keeps its deletion (410 `thread_deleted`): the person deleted it elsewhere.
@@ -122,7 +122,7 @@ pub trait Backend: Send + Sync {
         Box::pin(async { Err("session sync: this backend cannot keep a thread private".to_string()) })
     }
     /// What Gateway says of one synced thread.
-    fn presence(&self, _thread: &str) -> BoxFuture<'_, Result<Presence>> {
+    fn thread_presence(&self, _thread: &str) -> BoxFuture<'_, Result<Presence>> {
         Box::pin(async { Ok(Presence::Unsaid) })
     }
     /// The trust Gateway's device list named at its last read. [`DeviceTrust::Approvals`] until a read says otherwise.

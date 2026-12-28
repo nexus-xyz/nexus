@@ -180,7 +180,7 @@ impl Workbench {
             unlisted.sort_by_key(|row| !coordinator.listed.contains(&row.sync_id));
         }
         for row in unlisted.into_iter().take(DELETION_PROBES) {
-            let Ok(answer) = backend.presence(&row.sync_id).await else {
+            let Ok(answer) = backend.thread_presence(&row.sync_id).await else {
                 continue;
             };
             {

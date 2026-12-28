@@ -656,7 +656,10 @@ impl Workbench {
         let head = remote(backend.head(&target.sync_id)).await?;
         if head.is_none()
             && target.confirmed > 0
-            && matches!(remote(backend.presence(&target.sync_id)).await, Ok(Presence::Missing))
+            && matches!(
+                remote(backend.thread_presence(&target.sync_id)).await,
+                Ok(Presence::Missing)
+            )
         {
             return Err(FailureKind::GoneOnServer);
         }

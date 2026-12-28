@@ -1142,7 +1142,7 @@ impl Backend for GatewayBackend {
         })
     }
 
-    fn presence(&self, thread: &str) -> BoxFuture<'_, Result<Presence>> {
+    fn thread_presence(&self, thread: &str) -> BoxFuture<'_, Result<Presence>> {
         let path = thread_path(thread).map(|thread| format!("/v1/threads/{thread}"));
         Box::pin(async move {
             match self.client.get(&path?).await {
