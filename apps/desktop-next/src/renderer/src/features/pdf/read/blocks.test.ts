@@ -172,6 +172,15 @@ it('a repeated footer beside body text drops only the matching lines', () => {
   expect(textAcross({ page: 0, glyph: 0 }, { page: 0, glyph: Infinity }, book)).toBe('The last paragraph')
 })
 
+it('a copy over a page break leaves out the foot it ends in, with blocks or without', () => {
+  for (const blocks of [true, false]) {
+    const pages = [3, 4].map((n) => leaf(typeset([['The first paragraph', 300], 'goes on here', [`Journal ${n}`, 720]]), blocks))
+    const book = (n: number) => pages[n] ?? NO_PAGE
+    const last = pages[1]!.glyphs.length - 1
+    expect(textAcross({ page: 0, glyph: 0 }, { page: 1, glyph: last }, book)).toBe('The first paragraph goes on here The first paragraph goes on here')
+  }
+})
+
 it('a Roman numeral table label marks a caption', () => {
   expect(Blocks.of(typeset(['TABLE IV. Results'])).blocks[0]?.kind).toBe('caption')
 })
