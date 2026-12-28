@@ -90,10 +90,11 @@ fn a_hit_protects_an_older_entry_when_the_next_write_exceeds_the_cap() {
     let pages = [Arc::default()];
     for key in &keys[..2] {
         cache.store_index(*key, &pages).unwrap();
-        File::open(cache.directory(*key))
-            .unwrap()
-            .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(key.id[0] as u64))
-            .unwrap();
+        set_folder_modified(
+            &cache.directory(*key),
+            SystemTime::UNIX_EPOCH + Duration::from_secs(key.id[0] as u64),
+        )
+        .unwrap();
     }
     let dir = cache.directory(keys[0]);
     cache.cap =

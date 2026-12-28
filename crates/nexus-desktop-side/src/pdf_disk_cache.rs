@@ -210,9 +210,26 @@ impl Cache {
 }
 
 fn touch(dir: &Path) {
-    if let Ok(folder) = File::open(dir) {
-        let _ = folder.set_modified(SystemTime::now());
-    }
+    let _ = set_folder_modified(dir, SystemTime::now());
+}
+
+/// Set a folder's modified time, which orders eviction. Windows opens a folder only with backup semantics, and sets
+/// its times only with the write-attributes right.
+fn set_folder_modified(dir: &Path, time: SystemTime) -> std::io::Result<()> {
+    #[cfg(windows)]
+    let folder = {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        const FILE_WRITE_ATTRIBUTES: u32 = 0x0100;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        fs::OpenOptions::new()
+            .access_mode(FILE_WRITE_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(dir)?
+    };
+    #[cfg(not(windows))]
+    let folder = File::open(dir)?;
+    folder.set_modified(time)
 }
 
 fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> Option<()> {
