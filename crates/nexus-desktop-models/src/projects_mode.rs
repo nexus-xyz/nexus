@@ -88,6 +88,13 @@ impl ProjectsMode {
         !self.bots_ui_off
     }
 
+    /// Turn the bots UI on or off for this window's model, as `Workspace::new` does with `NEXUS_UI_BOTS`: the tests
+    /// of a window built in a build with the switch off.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_bots_ui(&mut self, on: bool) {
+        self.bots_ui_off = !on;
+    }
+
     pub fn mode(&self) -> Mode {
         self.mode
     }
