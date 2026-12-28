@@ -5,7 +5,7 @@ import { MIN_CONTRAST, type Rgba, contrast, contrastOverWhite, fixed, parse, par
 import { type Json, type JsonObject, get, isObject } from "./json";
 import { type Layout, layoutJson, parseLayout } from "./layout";
 import { Refusal } from "./refusal";
-import { type TokenSet, defaultOf } from "./tokens";
+import { type TokenSet, aliasOf, canonical, defaultOf, inAPair } from "./tokens";
 import { asciiLower } from "./text";
 
 /** One mode's colours, by token. */
@@ -21,7 +21,15 @@ export function modeJson(colours: Colours): JsonObject {
   return out;
 }
 
-const inAPair = (set: TokenSet, token: string) => set.pairs.some(([text, surface]) => text === token || surface === token);
+/**
+ * The token whose colour an app paints for `token` (`TokenSet.aliases`): its token when the mode sets it, else the
+ * alias when the mode sets that, else its token (Nexus's own value).
+ */
+function painted(colours: Colours, set: TokenSet, token: string): string {
+  const own = canonical(set, token);
+  const alias = aliasOf(set, own);
+  return alias !== undefined && !colours.has(own) && colours.has(alias) ? alias : own;
+}
 
 /**
  * One mode's colours: known tokens and colours of the set's syntax only. Every refusal is named, in the mode's key
@@ -55,11 +63,20 @@ export function readColours(value: Json, set: TokenSet): [Colours, Refusal[]] {
   return [colours, refusals];
 }
 
-/** Each pair of text and surface below `MIN_CONTRAST`, in the set's pair order. A token left out has Nexus's own value. */
+/**
+ * Each pair of text and surface below `MIN_CONTRAST`: first the set's pairs as written, in order, then each pair as an
+ * app paints it when an alias makes that a pair not measured yet (`foreground on nx-bg`). A token left out has Nexus's
+ * own value.
+ */
 export function contrastRefusals(colours: Colours, dark: boolean, set: TokenSet): Refusal[] {
   const value = (token: string) => colours.get(token) ?? rgb(defaultOf(set, dark, token));
-  const refusals: Refusal[] = [];
+  const pairs: (readonly [string, string])[] = [...set.pairs];
   for (const [text, surface] of set.pairs) {
+    const pair = [painted(colours, set, text), painted(colours, set, surface)] as const;
+    if (!pairs.some(([t, s]) => t === pair[0] && s === pair[1])) pairs.push(pair);
+  }
+  const refusals: Refusal[] = [];
+  for (const [text, surface] of pairs) {
     let ratio: number;
     if (set.measure === "when_set") {
       if (!colours.has(text) && !colours.has(surface)) continue;

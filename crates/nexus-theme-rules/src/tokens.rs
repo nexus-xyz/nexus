@@ -28,6 +28,10 @@ pub struct TokenSet {
     pub tokens: &'static [&'static str],
     /// Text over the surface it sits on: each pair needs [`crate::colour::MIN_CONTRAST`].
     pub pairs: &'static [(&'static str, &'static str)],
+    /// `(token, alias)`: the one table of precedence. An app paints `token`'s colour where either name is used: the
+    /// theme's `token` when it sets one, else its `alias`, else Nexus's own value of `token`. So a pair is also
+    /// measured as the app paints it ([`crate::theme`]), whichever of the two names a theme sets.
+    pub aliases: &'static [(&'static str, &'static str)],
     /// `(token, light, dark)`: Nexus's own value of each token in a pair.
     defaults: &'static [(&'static str, u32, u32)],
     pub syntax: Syntax,
@@ -43,8 +47,33 @@ pub struct TokenSet {
 }
 
 impl TokenSet {
-    /// Nexus's own value of `token` in this mode; black for a token the defaults do not name.
+    /// The token whose colour `token` paints: itself, or the token it is an alias of.
+    pub fn canonical<'a>(&self, token: &'a str) -> &'a str {
+        self.aliases
+            .iter()
+            .find(|(_, alias)| *alias == token)
+            .map_or(token, |(canonical, _)| canonical)
+    }
+
+    /// The alias of `token`, if it has one.
+    pub fn alias(&self, token: &str) -> Option<&'static str> {
+        self.aliases
+            .iter()
+            .find(|(canonical, _)| *canonical == token)
+            .map(|(_, alias)| *alias)
+    }
+
+    /// Whether `token`, or the token it is an alias of, is text or a surface text sits on.
+    pub fn in_a_pair(&self, token: &str) -> bool {
+        let token = self.canonical(token);
+        self.pairs
+            .iter()
+            .any(|(text, surface)| self.canonical(text) == token || self.canonical(surface) == token)
+    }
+
+    /// Nexus's own value of `token` (an alias: of its token) in this mode; black for a token the defaults do not name.
     pub fn default(&self, dark: bool, token: &str) -> u32 {
+        let token = self.canonical(token);
         self.defaults
             .iter()
             .find(|(name, _, _)| *name == token)
@@ -115,6 +144,15 @@ pub const ACCOUNT: TokenSet = TokenSet {
         ("nx-on-primary", "nx-primary"),
         ("primary-foreground", "primary"),
     ],
+    // Each app paints the `nx-` token where the web app's older name is used; the `nx-` token wins when a theme sets
+    // both.
+    aliases: &[
+        ("nx-bg", "background"),
+        ("nx-fg", "foreground"),
+        ("nx-fg-muted", "muted-foreground"),
+        ("nx-primary", "primary"),
+        ("nx-on-primary", "primary-foreground"),
+    ],
     defaults: &[
         ("foreground", 0x1c1c1e, 0xececec),
         ("card-foreground", 0x1c1c1e, 0xececec),
@@ -182,6 +220,7 @@ pub const CATALOG: TokenSet = TokenSet {
         ("on-primary", "primary"),
         ("terminal-text", "terminal"),
     ],
+    aliases: &[],
     defaults: &[
         ("text", 0x1c1c1e, 0xececec),
         ("text-2", 0x5c5c60, 0xa1a1a6),

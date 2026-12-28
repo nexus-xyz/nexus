@@ -6,6 +6,12 @@ export type TokenSet = {
   tokens: readonly string[];
   /** Text over the surface it sits on: each pair needs `MIN_CONTRAST`. */
   pairs: readonly (readonly [text: string, surface: string])[];
+  /**
+   * `[token, alias]`: the one table of precedence. An app paints `token`'s colour where either name is used: the
+   * theme's `token` when it sets one, else its `alias`, else Nexus's own value of `token`. So a pair is also measured as
+   * the app paints it (theme.ts), whichever of the two names a theme sets.
+   */
+  aliases: readonly (readonly [token: string, alias: string])[];
   /** `[token, light, dark]`: Nexus's own value of each token in a pair. */
   defaults: readonly (readonly [token: string, light: number, dark: number])[];
   /** `hex`: `#rrggbb` or `#rrggbbaa` only. `css`: the account form's syntaxes too. */
@@ -23,9 +29,26 @@ export type TokenSet = {
   ratioDecimals: number;
 };
 
-/** Nexus's own value of `token` in this mode; black for a token the defaults do not name. */
+/** The token whose colour `token` paints: itself, or the token it is an alias of. */
+export function canonical(set: TokenSet, token: string): string {
+  return set.aliases.find(([, alias]) => alias === token)?.[0] ?? token;
+}
+
+/** The alias of `token`, if it has one. */
+export function aliasOf(set: TokenSet, token: string): string | undefined {
+  return set.aliases.find(([name]) => name === token)?.[1];
+}
+
+/** Whether `token`, or the token it is an alias of, is text or a surface text sits on. */
+export function inAPair(set: TokenSet, token: string): boolean {
+  const own = canonical(set, token);
+  return set.pairs.some(([text, surface]) => canonical(set, text) === own || canonical(set, surface) === own);
+}
+
+/** Nexus's own value of `token` (an alias: of its token) in this mode; black for a token the defaults do not name. */
 export function defaultOf(set: TokenSet, dark: boolean, token: string): number {
-  const found = set.defaults.find(([name]) => name === token);
+  const own = canonical(set, token);
+  const found = set.defaults.find(([name]) => name === own);
   return found ? (dark ? found[2] : found[1]) : 0x000000;
 }
 
@@ -48,6 +71,14 @@ export const ACCOUNT: TokenSet = {
     ["nx-fg-muted", "nx-bg"],
     ["nx-on-primary", "nx-primary"],
     ["primary-foreground", "primary"],
+  ],
+  // Each app paints the `nx-` token where the web app's older name is used; the `nx-` token wins when a theme sets both.
+  aliases: [
+    ["nx-bg", "background"],
+    ["nx-fg", "foreground"],
+    ["nx-fg-muted", "muted-foreground"],
+    ["nx-primary", "primary"],
+    ["nx-on-primary", "primary-foreground"],
   ],
   defaults: [
     ["foreground", 0x1c1c1e, 0xececec],
@@ -92,6 +123,7 @@ export const CATALOG: TokenSet = {
     ["on-primary", "primary"],
     ["terminal-text", "terminal"],
   ],
+  aliases: [],
   defaults: [
     ["text", 0x1c1c1e, 0xececec],
     ["text-2", 0x5c5c60, 0xa1a1a6],

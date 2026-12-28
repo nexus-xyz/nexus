@@ -112,12 +112,6 @@ fn read_mode(object: &Map<String, Value>, name: &str, dark: bool, set: &TokenSet
     }
 }
 
-fn in_a_pair(set: &TokenSet, token: &str) -> bool {
-    set.pairs
-        .iter()
-        .any(|(text, surface)| *text == token || *surface == token)
-}
-
 /// One mode's colours: known tokens and colours of the set's syntax only. Every refusal is named, in the mode's key
 /// order; `not_object` when the mode is not an object, and `empty_mode` when it sets no token.
 pub(crate) fn read_colours(value: &Value, set: &TokenSet) -> (Colours, Vec<Refusal>) {
@@ -152,7 +146,7 @@ pub(crate) fn read_colours(value: &Value, set: &TokenSet) -> (Colours, Vec<Refus
             Syntax::Hex => text.len() != 7,
             Syntax::Css => !colour.is_opaque(),
         };
-        if set.opaque_pairs && translucent && in_a_pair(set, token) {
+        if set.opaque_pairs && translucent && set.in_a_pair(token) {
             refusals.push(Refusal::new("translucent_text", token.clone()));
             continue;
         }
@@ -161,8 +155,19 @@ pub(crate) fn read_colours(value: &Value, set: &TokenSet) -> (Colours, Vec<Refus
     (colours, refusals)
 }
 
-/// Each pair of text and surface below [`MIN_CONTRAST`], in the set's pair order. A token the mode leaves out has
-/// Nexus's own value.
+/// The token whose colour an app paints for `token` ([`TokenSet::aliases`]): its token when the mode sets it, else
+/// the alias when the mode sets that, else its token (Nexus's own value).
+fn painted<'a>(colours: &Colours, set: &TokenSet, token: &'a str) -> &'a str {
+    let canonical = set.canonical(token);
+    match set.alias(canonical) {
+        Some(alias) if !colours.contains_key(canonical) && colours.contains_key(alias) => alias,
+        _ => canonical,
+    }
+}
+
+/// Each pair of text and surface below [`MIN_CONTRAST`]: first the set's pairs as written, in order, then each pair as
+/// an app paints it when an alias makes that a pair not measured yet (`foreground on nx-bg`). A token the mode leaves
+/// out has Nexus's own value.
 pub(crate) fn contrast_refusals(colours: &Colours, dark: bool, set: &TokenSet) -> Vec<Refusal> {
     let value = |token: &str| {
         colours
@@ -170,12 +175,19 @@ pub(crate) fn contrast_refusals(colours: &Colours, dark: bool, set: &TokenSet) -
             .copied()
             .unwrap_or_else(|| Rgba::rgb(set.default(dark, token)))
     };
-    set.pairs
-        .iter()
+    let mut pairs: Vec<(&str, &str)> = set.pairs.to_vec();
+    for (text, surface) in set.pairs {
+        let pair = (painted(colours, set, text), painted(colours, set, surface));
+        if !pairs.contains(&pair) {
+            pairs.push(pair);
+        }
+    }
+    pairs
+        .into_iter()
         .filter_map(|(text, surface)| {
             let ratio = match set.measure {
                 Measure::WhenSet => {
-                    if !colours.contains_key(*text) && !colours.contains_key(*surface) {
+                    if !colours.contains_key(text) && !colours.contains_key(surface) {
                         return None;
                     }
                     colour::contrast(value(text), value(surface))

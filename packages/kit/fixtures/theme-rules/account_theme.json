@@ -63,6 +63,16 @@
       "expect": { "ok": true, "light": { "nx-bg": "#fbfbfc", "nx-fg": "#1c1c1e" } }
     },
     {
+      "name": "a token wins over its alias: text and surface set under both names, readable as written and as painted",
+      "input": { "version": 1, "name": "Both", "light": { "nx-fg": "#1c1c1e", "nx-bg": "#ffffff", "foreground": "#ffffff", "background": "#000000" } },
+      "expect": { "ok": true, "modes": ["light"] }
+    },
+    {
+      "name": "a surface set by its alias under text set by its own name is measured as painted",
+      "input": { "version": 1, "name": "Mixed", "light": { "nx-fg": "#1c1c1e", "foreground": "#ffffff", "background": "#000000" } },
+      "expect": { "ok": false, "code": "low_contrast", "at": "light.nx-fg on background (1.2:1)" }
+    },
+    {
       "name": "a token no text sits on may be see-through",
       "input": { "version": 1, "name": "Hover", "dark": { "nx-hover": "#ffffff14", "border": "rgb(255 255 255 / 10%)" } },
       "expect": { "ok": true, "dark": { "border": "#ffffff1a", "nx-hover": "#ffffff14" } }

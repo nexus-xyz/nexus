@@ -44,7 +44,25 @@
       "expect": { "ok": false, "code": "translucent_text", "at": "light.nx-bg" }
     },
     { "name": "an alpha in oklch on a text token", "input": { "version": 1, "name": "Alpha", "dark": { "nx-on-primary": "oklch(20% 0 0 / 50%)" } }, "expect": { "ok": false, "code": "translucent_text", "at": "dark.nx-on-primary" } },
-    { "name": "a short hex alpha on a surface", "input": { "version": 1, "name": "Alpha", "dark": { "card": "#000a" } }, "expect": { "ok": false, "code": "translucent_text", "at": "dark.card" } },
+    {
+      "name": "text set by its alias on a surface set by its own name: apps paint foreground on nx-bg",
+      "input": { "version": 1, "name": "Alias", "light": { "foreground": "#ffffff", "background": "#000000", "nx-bg": "#ffffff" } },
+      "expect": { "ok": false, "code": "low_contrast", "at": "light.foreground on nx-bg (1.0:1)", "codes": ["low_contrast", "low_contrast"] }
+    },
+    {
+      "name": "text set by its own name on a surface set by its alias: apps paint nx-fg on background",
+      "input": { "version": 1, "name": "Alias", "dark": { "background": "#ffffff", "foreground": "#000000", "nx-fg": "#ffffff" } },
+      "expect": { "ok": false, "code": "low_contrast", "at": "dark.nx-fg on background (1.0:1)", "codes": ["low_contrast", "low_contrast"] }
+    },
+    {
+      "name": "the primary's text set by its alias: apps paint primary-foreground on nx-primary",
+      "input": { "version": 1, "name": "Alias", "light": { "nx-primary": "#000000", "primary": "#ffffff", "primary-foreground": "#000000" } },
+      "expect": { "ok": false, "code": "low_contrast", "at": "light.primary-foreground on nx-primary (1.0:1)", "codes": ["low_contrast"] }
+    },
+    { "name": "muted text set by its alias only, in light mode", "input": { "version": 1, "name": "Alias", "light": { "muted-foreground": "#fbfbfc" } }, "expect": { "ok": false, "code": "low_contrast", "at": "light.muted-foreground on nx-bg (1.0:1)" } },
+    { "name": "muted text set by its alias only, in dark mode", "input": { "version": 1, "name": "Alias", "dark": { "muted-foreground": "#18181a" } }, "expect": { "ok": false, "code": "low_contrast", "at": "dark.muted-foreground on nx-bg (1.0:1)" } },
+    { "name": "an alpha on an alias of a text token", "input": { "version": 1, "name": "Alpha", "light": { "muted-foreground": "#5c5c6080" } }, "expect": { "ok": false, "code": "translucent_text", "at": "light.muted-foreground" } },
+    { "name": "a short hex alpha on a surface","input": { "version": 1, "name": "Alpha", "dark": { "card": "#000a" } }, "expect": { "ok": false, "code": "translucent_text", "at": "dark.card" } },
     {
       "name": "a layout that hides the inbox",
       "input": { "version": 1, "name": "Hide", "dark": { "nx-bg": "#101820" }, "layout": { "sidebar": ["assistant", "new-session", "search", "more"] } },
