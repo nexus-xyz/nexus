@@ -286,6 +286,22 @@ fn on_line(truth: &PageTruth, rect: [f32; 4]) -> (Vec<&Word>, Option<&Word>) {
     (inside, before)
 }
 
+// A section link can land above a later figure. Ignore prose in the other column.
+fn prose_between(target: &PageTruth, lands: f32, caption: &truth::Line) -> bool {
+    let [left, top, right, _] = caption.rect;
+    target
+        .lines()
+        .filter(|line| {
+            let [l, y, r, _] = line.rect;
+            y > lands + 2.
+                && y < top
+                && line.words.len() >= 6
+                && right.min(r) - left.max(l) >= 0.5 * (right - left).min(r - l)
+        })
+        .nth(1)
+        .is_some()
+}
+
 pub(super) fn links(ctx: &Ctx) -> Outcome {
     if !ctx.poppler {
         return skip("pdftotext is not installed");
@@ -317,6 +333,7 @@ pub(super) fn links(ctx: &Ctx) -> Outcome {
                     .min_by(|a, b| (a.rect[1] - lands).abs().total_cmp(&(b.rect[1] - lands).abs()));
                 if let Some(caption) = caption
                     && !band_seen.contains(&(to, caption.rect[1] as i32))
+                    && !prose_between(&target, lands, caption)
                 {
                     band_seen.push((to, caption.rect[1] as i32));
                     band_tests += 1;

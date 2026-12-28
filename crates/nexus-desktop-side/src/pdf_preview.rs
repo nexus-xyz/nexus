@@ -71,25 +71,33 @@ pub fn band(size: (f32, f32), lands: Option<f32>, glyphs: &[PageGlyph], ink: &[[
         let top = top.max(0.).min((high - 1.).max(0.));
         [text[0], top, text[2], bottom.max(top + 1.).min(high)]
     };
-    if let Some(lands) = lands
-        && let Some(caption) = caption_at(&rows(glyphs), lands, text_width)
-    {
-        let drawing = figure_top(ink, caption.top, size).map(|y| y - AROUND);
-        let end = || caption_end(glyphs, caption.top) + AROUND;
-        if !caption.landed {
-            let top = (lands - ABOVE).max(text[1]);
-            return bounds(top.min(drawing.unwrap_or(top)), end());
+    let table_band = |caption: f32| {
+        let top = (caption - ABOVE).max(text[1]);
+        let end = caption_end(glyphs, caption) + AROUND;
+        bounds(top, (top + height(FIGURE_BAND)).min(text[3]).max(end))
+    };
+    if let Some(lands) = lands {
+        let rows = rows(glyphs);
+        if let Some(caption) = caption_over(&rows, lands) {
+            return table_band(caption.top);
         }
-        if let Some(top) = drawing {
-            return bounds(top, end());
+        if let Some(caption) = caption_at(&rows, lands, text_width) {
+            let drawing = figure_top(ink, caption.top, size).map(|y| y - AROUND);
+            let end = || caption_end(glyphs, caption.top) + AROUND;
+            if !caption.landed {
+                let top = (lands - ABOVE).max(text[1]);
+                return bounds(top.min(drawing.unwrap_or(top)), end());
+            }
+            if let Some(top) = drawing {
+                return bounds(top, end());
+            }
+            if caption.kind == CaptionKind::Table {
+                return table_band(caption.top);
+            }
+            let tall = height(FIGURE_BAND);
+            let top = (lands - tall * CAPTION_AT).clamp(text[1], (text[3] - tall).max(text[1]));
+            return bounds(top, top + tall);
         }
-        let tall = height(FIGURE_BAND);
-        if caption.kind == CaptionKind::Table {
-            let top = (caption.top - ABOVE).max(text[1]);
-            return bounds(top, (top + tall).min(text[3]).max(end()));
-        }
-        let top = (lands - tall * CAPTION_AT).clamp(text[1], (text[3] - tall).max(text[1]));
-        return bounds(top, top + tall);
     }
     let tall = height(BAND);
     let top = lands.map_or(text[1], |y| y - ABOVE);
@@ -154,6 +162,9 @@ const ROW_TOP: f32 = 3.;
 const ROW_GAP_EM: f32 = 1.5;
 const LANDS_ABOVE: f32 = 4.;
 const LANDS_BELOW: f32 = 24.;
+
+/// PROVISIONAL: maximum gap in points from a table caption to the link destination below it.
+const OVER_GAP: f32 = 12.;
 
 // Short labels and small table cells can sit between a link target and its caption.
 const PROSE_GLYPHS: usize = 30;
@@ -257,6 +268,30 @@ fn prose(row: &Row, caption_em: f32, text_width: f32) -> bool {
     row.glyphs >= PROSE_GLYPHS
         && row.rect[2] - row.rect[0] >= PROSE_WIDTH * text_width
         && row.em >= PROSE_EM * caption_em
+}
+
+/// Some table links land immediately after the last line of the caption, before the rows.
+fn caption_over(rows: &[Row], lands: f32) -> Option<Caption> {
+    let mut above = rows.iter().rev();
+    let mut current = above.find(|row| row.rect[3] <= lands + LANDS_ABOVE && lands - row.rect[3] <= OVER_GAP)?;
+    for _ in 0..CAPTION_LINES {
+        if let Some(kind) = caption_kind(&current.text) {
+            return (kind == CaptionKind::Table).then_some(Caption {
+                top: current.rect[1],
+                kind,
+                landed: true,
+            });
+        }
+        let [left, top, right, _] = current.rect;
+        current = above.find(|row| {
+            row.rect[3] <= top + 1.
+                && top - row.rect[3] <= 0.8 * current.em
+                && (row.em - current.em).abs() <= 0.05 * current.em
+                && row.rect[0] < right
+                && row.rect[2] > left
+        })?;
+    }
+    None
 }
 
 fn caption_at(rows: &[Row], lands: f32, text_width: f32) -> Option<Caption> {
@@ -401,6 +436,41 @@ mod tests {
         fn table_rows(y: usize, count: usize) -> String {
             let row = "(convolution 7x7/2 112x112x64 1 2.7K 34M and more cells) Tj 0 -10 Td ";
             format!("BT /F1 6 Tf 72 {y} Td {} ET", row.repeat(count))
+        }
+
+        mod landing_after_caption {
+            use super::*;
+
+            #[test]
+            fn a_table_caption_set_above_its_rows_with_the_link_under_it_is_in_the_band() {
+                let (text, ink) = fixture(&format!(
+                    "BT /F1 7 Tf 72 760 Td (Table 4.3: A wide table with invented data about three people living in the UK.) Tj
+                     0 -9.6 Td (caption also extends into the margin.) Tj ET
+                     {}
+                     BT /F1 10 Tf 72 600 Td (It is the user's responsibility to adjust the width of the table.) Tj ET
+                     BT /F1 10 Tf 72 100 Td (Text near the page bottom.) Tj ET",
+                    table_rows(735, 4)
+                ));
+                let (caption_top, caption_bottom) = tops(&text, 7.);
+                let lands = caption_bottom + 6.;
+                let [_, top, _, bottom] = band(LETTER, Some(lands), &text, &ink);
+                assert!((caption_top - ABOVE - 0.01..=caption_top).contains(&top));
+                assert!(bottom >= tops(&text, 6.).1);
+            }
+
+            #[test]
+            fn a_section_link_under_a_figure_caption_keeps_the_plain_band() {
+                let (text, ink) = fixture(
+                    "BT /F1 9 Tf 72 700 Td (Figure 2: A plot of the runs.) Tj ET
+                     BT /F1 12 Tf 72 682 Td (3 Results) Tj ET
+                     BT /F1 10 Tf 72 660 Td (Body text of the results section goes on for a while here.) Tj
+                     0 -12 Td (More body text follows on the next line of it.) Tj ET
+                     BT /F1 10 Tf 72 100 Td (Text near the page bottom.) Tj ET",
+                );
+                let lands = tops(&text, 9.).1 + 4.;
+                let [_, top, _, _] = band(LETTER, Some(lands), &text, &ink);
+                assert!((top - (lands - ABOVE)).abs() < 0.01);
+            }
         }
 
         #[test]
