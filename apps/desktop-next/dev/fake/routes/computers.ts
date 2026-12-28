@@ -8,6 +8,8 @@ const COMPUTERS = [
 const saved = () => ({ computerId: null as string | null })
 
 export default {
+  // Another device that is trusted, so this one does not register by itself: no key is made and none is stored.
+  'GET /v1/devices': () => ({ trust: 'approvals', devices: [{ id: 'dev_1', name: "Sam's phone", encryptionKey: 'fake-encryption', signingKey: 'fake-signing', state: 'trusted', createdAt: '2026-01-05T09:00:00Z' }] }),
   'GET /v1/computers': () => ({ computers: COMPUTERS }),
   // What was started for this computer from elsewhere: the engine asks on its own.
   'GET /v1/computers/:id/sessions': () => ({ sessions: [] }),

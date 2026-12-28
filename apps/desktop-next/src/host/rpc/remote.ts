@@ -2,7 +2,7 @@ import type { RemoteApi } from '@shared/contract'
 import type { Handlers } from './types'
 
 export const remoteHandlers: Handlers<keyof RemoteApi> = {
-  'remote.view': (_params, { remote }) => remote.view(),
+  'remote.view': ({ devices }, { remote }) => remote.view(devices),
   'remote.set': ({ enabled }, { remote }) => remote.set(enabled),
   'remote.answer': ({ accept }, { remote }) => remote.answer(accept),
   'remote.sameNetwork': ({ on }, { remote }) => remote.sameNetwork(on),

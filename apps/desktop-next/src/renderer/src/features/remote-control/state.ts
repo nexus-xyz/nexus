@@ -41,13 +41,21 @@ export function askNext() {
 // Both stores change only once the platform has started, so `platform()` is not asked before then.
 const canAsk = () => useAccount.getState().auth.status === 'signed-in' && useConnection.getState().state === 'ready' && platform().has.localEngine
 
+/** Settings shows the person's devices. */
+let shown = false
+export function showDevices() {
+  shown = true
+  void readRemote()
+  return () => void (shown = false)
+}
+
 export async function readRemote(): Promise<RemoteView | null> {
   if (!canAsk()) {
     take(null)
     return null
   }
   const same = samePerson()
-  const view = await call('remote.view').catch(() => null)
+  const view = await call('remote.view', { devices: shown }).catch(() => null)
   if (same()) take(view)
   return view
 }

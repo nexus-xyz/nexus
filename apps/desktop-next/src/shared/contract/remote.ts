@@ -85,7 +85,8 @@ export interface ControlledFrom {
 }
 
 export interface RemoteApi {
-  'remote.view': { params: void; result: RemoteView }
+  /** `devices`: Settings shows them, so Gateway is asked for them too. */
+  'remote.view': { params: { devices: boolean }; result: RemoteView }
   'remote.set': { params: { enabled: boolean }; result: RemoteView }
   /** The person's answer to "Enable Remote control on this computer?". */
   'remote.answer': { params: { accept: boolean }; result: RemoteView }

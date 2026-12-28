@@ -20,7 +20,7 @@ import { getDeviceSecret, setDeviceSecret } from './tokens'
 export const FRESH_SIGN_IN_MS = 18 * 60 * 60 * 1000
 /** A sign-out waits this long for the engine to take this computer's yes back from Gateway. */
 const SIGN_OUT_WAIT_MS = 5_000
-/** The person's devices are read again after this long, at most once a poll of the page. */
+/** While Settings shows them, the person's devices are read again after this long, also when Gateway did not answer. */
 const DEVICES_HELD_MS = 15_000
 
 interface Listed {
@@ -65,6 +65,9 @@ export class Remote {
   #handed: { secret: string | null; to: string } | undefined
   /** The engine answered `Unknown command`: it is older than `host_device_key`. */
   #engineOld = false
+  /** The person's devices as last read, and when. The questions of the engine need nothing of them. */
+  #directory: Directory = readDirectory(null)
+  #readAt = 0
   /** One settling at a time: two would make two keys. */
   #settling: Promise<void> = Promise.resolve()
 
@@ -81,6 +84,8 @@ export class Remote {
   signedIn = (): Promise<void> => {
     this.#handed = undefined
     this.#engineOld = false
+    this.#directory = readDirectory(null)
+    this.#readAt = 0
     return this.#settle(false)
   }
 
@@ -117,7 +122,8 @@ export class Remote {
     const signIn = this.auth.engineSignIn()
     if (!signIn) return
     const gateway = this.auth.gateway
-    const directory = readDirectory(await gateway.get('/v1/devices'))
+    const directory = (this.#directory = readDirectory(await gateway.get('/v1/devices')))
+    this.#readAt = Date.now()
     let secret = await this.#key(signIn.gateway, request || registersAlone(directory))
     if (secret) {
       let listed = thisDevice(directory.devices, devicePublic(secret)!)
@@ -132,6 +138,7 @@ export class Remote {
       if ((request || registersAlone(directory)) && (!listed || (directory.trust === 'gateway' && pending))) {
         const { encryptionKey, signingKey } = devicePublic(secret)!
         await gateway.post('/v1/devices', { name: computerName(), encryptionKey, signingKey })
+        this.#readAt = 0
       }
     }
     await this.#hand(secret, `${signIn.gateway}|${signIn.org}`)
@@ -149,9 +156,14 @@ export class Remote {
     }
   }
 
-  async #device(): Promise<{ device: RemoteDevice; names: Record<string, string> }> {
+  async #device(read: boolean): Promise<{ device: RemoteDevice; names: Record<string, string> }> {
     const signIn = this.auth.engineSignIn()
-    const directory = readDirectory(await this.auth.gateway.shared('/v1/devices', DEVICES_HELD_MS).catch(() => ({})))
+    if (read && Date.now() - this.#readAt >= DEVICES_HELD_MS) {
+      this.#readAt = Date.now()
+      const answer = await this.auth.gateway.get('/v1/devices').catch(() => undefined)
+      if (answer !== undefined && this.auth.engineSignIn()?.person === signIn?.person) this.#directory = readDirectory(answer)
+    }
+    const directory = this.#directory
     const names = Object.fromEntries(directory.devices.filter((one) => one.name).map((one) => [one.id, one.name]))
     const secret = signIn ? await getDeviceSecret(signIn.gateway).catch(() => null) : null
     const keys = secret ? devicePublic(secret) : null
@@ -165,9 +177,10 @@ export class Remote {
     return at || null
   }
 
-  async view(): Promise<RemoteView> {
+  /** `devices`: the person looks at them. The window reads the rest every 3 s, and Gateway is not asked for that. */
+  async view(devices = true): Promise<RemoteView> {
     const blocked = !this.auth.engineSignIn() ? 'signed-out' : this.local.view.state !== 'ready' ? 'engine' : this.#engineOld ? 'update' : undefined
-    const { device, names } = blocked === 'signed-out' ? { device: { state: 'unknown' as const, code: null, trust: 'approvals' as const }, names: {} } : await this.#device()
+    const { device, names } = blocked === 'signed-out' ? { device: { state: 'unknown' as const, code: null, trust: 'approvals' as const }, names: {} } : await this.#device(devices)
     const control = blocked ? null : await this.local.v1<RemoteControlState>('wb_code_control', {}).catch(() => null)
     const at = this.#signedInAt()
     return { ...(blocked && { blocked }), device, control, freshSignIn: !!at && Date.now() - at < FRESH_SIGN_IN_MS, names }

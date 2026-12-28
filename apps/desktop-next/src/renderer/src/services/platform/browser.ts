@@ -173,7 +173,7 @@ export function browserPlatform(): Platform {
     'local.answerStart': async ({ session, request }) => (await import('./startSample')).answerSample(session, request),
     'local.shareMemory': async ({ project, sharing }) => (await import('./folderSample')).shareSample(project, sharing),
     // A browser has no engine on this computer: only the fake has Remote control, for its pictures.
-    'remote.view': async () => (await remote())['remote.view'](),
+    'remote.view': async (params) => (await remote())['remote.view'](params),
     'remote.set': async (params) => (await remote())['remote.set'](params),
     'remote.answer': async (params) => (await remote())['remote.answer'](params),
     'remote.sameNetwork': async (params) => (await remote())['remote.sameNetwork'](params),

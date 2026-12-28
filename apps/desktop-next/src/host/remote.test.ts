@@ -25,12 +25,15 @@ interface Device {
 
 /** A Gateway with the person's devices, and an engine that keeps the key it is handed. */
 function world(trust: 'gateway' | 'approvals', devices: Device[] = [], engine: { old?: boolean } = {}) {
+  const asked: string[] = []
   const posted: { name: string; encryptionKey: string; signingKey: string }[] = []
   const handed: (string | null)[] = []
   const gateway = {
     base: GATEWAY,
-    get: async () => ({ trust, devices }),
-    shared: async () => ({ trust, devices }),
+    get: async (path: string) => {
+      asked.push(path)
+      return { trust, devices }
+    },
     post: async (_path: string, body: (typeof posted)[number]) => {
       posted.push(body)
       devices.push({ id: `d${devices.length}`, encryptionKey: body.encryptionKey, signingKey: body.signingKey, state: trust === 'gateway' ? 'trusted' : 'pending' })
@@ -47,7 +50,7 @@ function world(trust: 'gateway' | 'approvals', devices: Device[] = [], engine: {
       return null
     },
   } as unknown as LocalService
-  return { posted, handed, devices, auth, local }
+  return { asked, posted, handed, devices, auth, local, gateway }
 }
 const trusted = (id: string): Device => ({ id, encryptionKey: `e-${id}`, signingKey: `s-${id}`, state: 'trusted' })
 
@@ -94,6 +97,23 @@ describe('this computer after a sign-in', () => {
     expect(one.posted).toEqual([])
     expect(one.handed).toEqual([OLD])
     expect(kept.get(GATEWAY)).toBe(OLD)
+  })
+  it('asks Gateway for the devices only while Settings shows them, and not faster when it gives no answer', async () => {
+    const one = world('gateway')
+    const remote = new Remote(one.auth, one.local)
+    await remote.signedIn()
+    for (let poll = 0; poll < 5; poll++) await remote.view(false)
+    expect(one.asked).toHaveLength(1)
+    // It joined in between, so the first look reads again.
+    expect((await remote.view(true)).device.state).toBe('trusted')
+    one.gateway.get = async (path) => {
+      one.asked.push(path)
+      throw new Error('404')
+    }
+    vi.useFakeTimers({ now: Date.now() + 20_000 })
+    for (let poll = 0; poll < 5; poll++) expect((await remote.view(true)).device.state).toBe('trusted')
+    vi.useRealTimers()
+    expect(one.asked).toHaveLength(3)
   })
   it('asks for an update when the engine is older than the call', async () => {
     const one = world('gateway', [], { old: true })

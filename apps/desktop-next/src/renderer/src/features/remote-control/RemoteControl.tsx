@@ -1,11 +1,11 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { RemoteController, RemoteLink, RemoteView } from '@shared/contract'
 import { Row, Section, Status } from '@/features/settings'
 import { signIn } from '@/models/account'
 import { Button, Spinner, Switch } from '@/ui'
 import { answerDevice, requestApproval, sameNetwork, turnOff, turnOn } from './act'
 import { nameOf } from './questions'
-import { useRemote } from './state'
+import { showDevices, useRemote } from './state'
 
 // Settings › This computer › Remote control: the GPUI app's Settings › Devices, "Phone control"
 // (crates/nexus-desktop-pages/src/devices/view.rs). The window reads the state on its own (./state.ts).
@@ -48,6 +48,7 @@ const grouped = (code: string) => code.replace(/(.{4})(?=.)/g, '$1 ')
 
 export function RemoteControl() {
   const view = useRemote((s) => s.view)
+  useEffect(showDevices, [])
   if (!view) {
     return (
       <Section>
