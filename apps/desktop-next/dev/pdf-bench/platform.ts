@@ -27,6 +27,7 @@ export async function call(method: string, params?: PdfCacheEntry & { bytes?: Ui
   if (method === 'app.pdf.notes') return { notes: [], carried: false }
   if (method === 'app.pdf.imports') return { imported: [], notNow: false }
   if (method === 'app.pdf.reading') return null
+  if (method === 'app.pdf.keepNotes') return true
   if (!params) return
   const key = JSON.stringify([params.key, params.part, params.version])
   if (method === 'app.pdf.cacheGet') return cache.get(key)?.slice() ?? null

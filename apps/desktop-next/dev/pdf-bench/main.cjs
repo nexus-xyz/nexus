@@ -12,11 +12,14 @@ app.commandLine.appendSwitch('disable-renderer-backgrounding')
 app.commandLine.appendSwitch('disable-background-timer-throttling')
 app.commandLine.appendSwitch('disable-backgrounding-occluded-windows')
 if (process.env.VISIBLE !== '1') app.dock?.hide()
+// The page is local and runs only the bench. Its renderer otherwise warns about the missing policy on every job.
+process.env.ELECTRON_DISABLE_SECURITY_WARNINGS = 'true'
 const assets = path.resolve(__dirname, '../../node_modules/pdfjs-dist')
 const [jobsFile, outFile] = process.argv.slice(-2)
 const jobs = JSON.parse(fs.readFileSync(jobsFile, 'utf8'))
 const DEFAULT_TIMEOUT_MS = 300_000
 const BETWEEN_JOBS_MS = 1500
+const OVERRIDE_WAIT_MS = 1000
 const W = 728
 const H = 900
 const MAX_CAPTURE_HEIGHT = 8192
@@ -233,7 +236,7 @@ function finish(current, row) {
     ...result.marks,
     fitP50: (result.fit ?? result.fitSample)?.p50,
     computeP50: result.printIntent_noFrameWait?.p50,
-    canvasMaxMB: result.canvasHeldWhileScrolling_MB?.max,
+    canvasMaxMB: (result.canvasHeldWhileScrolling_MB ?? result.canvasMB)?.max,
     rendererMB: result.metrics?.renderer,
   }
   const summary = Object.entries(values)
@@ -263,7 +266,12 @@ async function next() {
     await makeWindow(current)
     if (current !== prefix) return
     if (job.kind === 'book') {
-      await d.sendCommand('Emulation.setDeviceMetricsOverride', { width: W, height: H, deviceScaleFactor: 2, mobile: false })
+      // The override answers only once the page's widget takes the new size, and a hidden widget may never take it, or
+      // not before a page loads. The browser keeps the override and applies it to the page; the job reports the ratio.
+      await win.loadURL('about:blank')
+      if (current !== prefix) return
+      const applied = d.sendCommand('Emulation.setDeviceMetricsOverride', { width: W, height: H, deviceScaleFactor: 2, mobile: false }).catch(() => {})
+      await Promise.race([applied, new Promise((done) => setTimeout(done, OVERRIDE_WAIT_MS))])
     }
     if (current !== prefix) return
     await win.loadURL(`http://127.0.0.1:${server.address().port}${current}?job=${encodeURIComponent(JSON.stringify(job))}`)
