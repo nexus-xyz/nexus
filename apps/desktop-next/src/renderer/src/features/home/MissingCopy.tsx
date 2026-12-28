@@ -37,7 +37,7 @@ export function MissingCopy({ project, cloud }: { project: string; cloud(): void
   if (state?.running) return <p role="status" className="mt-2 px-3 text-sm text-muted-foreground">{progress(state.clone)}</p>
   return (
     <div className="mt-2 flex flex-wrap items-center gap-2">
-      {repos && <p className="w-full text-sm text-muted-foreground">{repos.length === 1 ? 'One repository' : `${repos.length} repositories`} in a project folder in your home directory.</p>}
+      {repos && <p className="w-full text-sm text-muted-foreground">This project isn't on this computer yet. A download puts {repos.length === 1 ? 'its repository' : `its ${repos.length} repositories`} in your home folder.</p>}
       {(error || state?.error || request.isError) && <p role="alert" className="w-full text-sm text-destructive">{error || state?.error || "Couldn't load the repositories."}</p>}
       <Button size="sm" disabled={checking || request.isPending} onClick={() => {
         setError('')

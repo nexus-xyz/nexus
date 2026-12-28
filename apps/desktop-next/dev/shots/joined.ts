@@ -28,7 +28,7 @@ export default {
     world: 'download',
     run: async (page) => {
       await local(page)
-      await page.getByText(/2 repositories in a project folder/).waitFor()
+      await page.getByText(/its 2 repositories in your home folder/).waitFor()
     },
   },
   download: {
