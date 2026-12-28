@@ -22,6 +22,8 @@ export interface OrgSettings {
   sleep: { minutes: number; usual: number } | null
   /** Where cloud machines may connect. `set` null: as the server is set up. Null: this server has no such setting. */
   network: { set: { mode: 'open' | 'allow'; hosts: string[] } | null } | null
+  /** Places that members' phone apps leave out. Undefined: the server has no such setting. */
+  mobileHidden?: string[]
   /** Coding sessions that sync. Null on a Gateway without the setting; a part that it lacks is undefined. */
   synced?: { content: string; watching?: boolean; browser?: boolean; cloudHistory?: boolean } | null
   sharing: { external: string; who: string; code: boolean; continue: boolean; pagesSupported: boolean; pages: boolean; pagesPublic: boolean; pagesQueries: boolean; maxDays: number | null; required: boolean; allow: string[]; deny: string[] } | null

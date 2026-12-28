@@ -60,6 +60,7 @@ export default defineRest<'org'>({
       searchHeldBack: bool(a['webSearch.requireZdr']) || ['allow', 'deny'].some((key) => strings(obj(a['webSearch.domains'])[key]).length > 0),
       sleep: typeof a.cloudIdleMinutes === 'number' ? { minutes: a.cloudIdleMinutes, usual: num(obj(a.defaults).cloudIdleMinutes) ?? 5 } : null,
       network: a.cloudEgress === undefined ? null : { set: a.cloudEgress === null ? null : { mode: obj(a.cloudEgress).mode === 'allow' ? 'allow' : 'open', hosts: strings(obj(a.cloudEgress).hosts) } },
+      ...(Array.isArray(a.hiddenMobilePlaces) && { mobileHidden: strings(a.hiddenMobilePlaces) }),
       synced: str(a.sessionContent)
         ? {
             content: str(a.sessionContent),

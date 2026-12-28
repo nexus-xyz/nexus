@@ -60,3 +60,31 @@ fn ask_the_agent_to_fix_it_sends_the_step_and_its_error() {
     );
     assert!(fix_request("Bash", "", "boom").starts_with("This step failed: Ran\n"));
 }
+
+#[test]
+fn mcp_tool_apps_keep_their_bundled_marks() {
+    // Each app `mcp_tool` knows, but Nexus (its own mark) and Computer Use (no service), by its server's name.
+    let servers = [
+        "linear",
+        "slack",
+        "github",
+        "notion",
+        "gdrive",
+        "gmail",
+        "gcal",
+        "vercel",
+        "figma",
+        "sentry",
+        "stripe",
+        "atlassian",
+        "jira",
+        "confluence",
+        "posthog",
+        "chrome",
+    ];
+    for server in servers {
+        let call = mcp_tool(&format!("mcp__{server}__list")).expect("an MCP tool");
+        let label = call.app_name().expect("a known app");
+        assert!(nexus_desktop_ui::assets::mcp_mark(label).is_some(), "{server}");
+    }
+}

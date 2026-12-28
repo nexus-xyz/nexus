@@ -101,7 +101,7 @@ pub fn answer_connects(message: &Message) -> Vec<Connect> {
 }
 
 /// The Connect card's one line, as the kit's `connectLine`: what the Assistant can do with the account, in
-/// plain words. The agent sends it as `summary`, from the kit's map; a hint without one gets the mirrored map's line.
+/// plain words. Use the summary first, then the catalog or built-in purpose.
 /// `assistant`: the Assistant's name.
 pub fn connect_line(connect: &Connect, assistant: &str) -> String {
     match connect
@@ -115,86 +115,106 @@ pub fn connect_line(connect: &Connect, assistant: &str) -> String {
     }
 }
 
-/// What the Assistant can do with a connector, in plain words: the kit's `CONNECTOR_PURPOSES` (`connector-names.ts`),
-/// whose test keeps this list alike. An id the list lacks gets Integrations' own line.
-pub fn connector_purpose(id: &str, assistant: &str) -> String {
-    let known = match id {
-        "asana" => "It reads your tasks and projects; each change asks first.",
-        "bitbucket" => "It reads your repositories and pull requests; each change asks first.",
-        "cloudflare" => "It reads your zones and settings; each change asks first.",
-        "confluence" => "It reads your pages and spaces; each edit asks first.",
-        "datadog" => "It reads your monitors, logs and metrics; each change asks first.",
-        "dropbox" => "It finds and reads your files; each change asks first.",
-        "figma" => "It reads your files and comments; each change asks first.",
-        "github" => "It reads your repositories, issues and pull requests; each change asks first.",
-        "gitlab" => "It reads your projects, issues and merge requests; each change asks first.",
-        "gmail" => "It reads your mail; sending asks first.",
-        "google-calendar" => "It reads your calendar and finds time; booking asks first.",
-        "google-drive" => "It finds and reads your files; each change asks first.",
-        "hubspot" => "It reads your contacts and deals; each change asks first.",
-        "intercom" => "It reads your conversations; each reply asks first.",
-        "jira" => "It reads your issues and projects; each change asks first.",
-        "linear" => "It reads your issues and projects; each change asks first.",
-        "microsoft-todo" => "It reads your tasks; each change asks first.",
-        "notion" => "It reads your pages and databases; each edit asks first.",
-        "okta" => "It reads your users and groups; each change asks first.",
-        "pagerduty" => "It reads your incidents and who is on call; each change asks first.",
-        "postgres" => "It reads your database; each change asks first.",
-        "quickbooks" => "It reads your invoices and accounts; each change asks first.",
-        "salesforce" => "It reads your accounts and opportunities; each change asks first.",
-        "sentry" => "It reads your issues and errors; each change asks first.",
-        "shopify" => "It reads your orders and products; each change asks first.",
-        "slack" => "It reads your messages; each reply asks first.",
-        "snowflake" => "It reads your data; each change asks first.",
-        "stripe" => "It reads your payments and customers; each change asks first.",
-        "teams" => "It reads your messages; each reply asks first.",
-        "x" => "It reads your mentions; each post asks first.",
-        "zendesk" => "It reads your tickets; each reply asks first.",
-        "zoom" => "It reads your meetings; each booking asks first.",
-        _ => return format!("{assistant} can read it, and each write asks you first."),
-    };
-    known.to_string()
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ConnectorPresentation {
+    pub display_name: String,
+    pub purpose: String,
+    pub category: String,
+    pub icon: Option<(String, u32)>,
 }
 
-/// A connector's name as a person reads it, as the kit's `connectorName`: `github` is GitHub, and an id the list lacks
-/// is capitalised by word.
+// Chat events identify services by id. Update this cache from GPUI entity callbacks.
+thread_local! {
+ static PRESENTATIONS: std::cell::RefCell<std::collections::BTreeMap<String,ConnectorPresentation>> =
+ const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+}
+
+/// Replace the catalog on the UI thread.
+pub fn remember_catalog(value: &Value) {
+    if let Some(items) = value["connectors"].as_array() {
+        clear_connector_catalog();
+        for item in items {
+            remember_connector(item);
+        }
+    }
+}
+
+/// Forget the current organization's catalog on the UI thread.
+pub fn clear_connector_catalog() {
+    PRESENTATIONS.with_borrow_mut(|entries| entries.clear());
+}
+
+/// Update the supplied fields of a catalog entry on the UI thread.
+pub fn remember_connector(entry: &Value) -> Option<ConnectorPresentation> {
+    let id = entry.get("name")?.as_str()?.trim();
+    if id.is_empty() {
+        return None;
+    }
+    PRESENTATIONS.with_borrow_mut(|entries| {
+        let presentation = entries.entry(id.to_owned()).or_default();
+        for (key, label) in [
+            ("displayName", &mut presentation.display_name),
+            ("purpose", &mut presentation.purpose),
+            ("category", &mut presentation.category),
+        ] {
+            if let Some(value) = entry.get(key) {
+                *label = value.as_str().unwrap_or_default().trim().to_owned();
+            }
+        }
+        if let Some(icon) = entry.get("icon") {
+            presentation.icon = catalog_icon(icon);
+        }
+        Some(presentation.clone())
+    })
+}
+
+fn catalog_icon(icon: &Value) -> Option<(String, u32)> {
+    let path = icon["path"].as_str()?;
+    let hex = icon["hex"].as_str()?;
+    if hex.len() != 6 || !valid_icon_path(path) {
+        return None;
+    }
+    Some((path.to_owned(), u32::from_str_radix(hex, 16).ok()?))
+}
+
+pub fn valid_icon_path(path: &str) -> bool {
+    !path.is_empty()
+        && path.len() <= 65536
+        && path
+            .bytes()
+            .all(|b| b.is_ascii_digit() || b"MmZzLlHhVvCcSsQqTtAaEe.,+- ".contains(&b) || b.is_ascii_whitespace())
+}
+
+pub fn connector_presentation(id: &str) -> Option<ConnectorPresentation> {
+    PRESENTATIONS.with_borrow(|entries| {
+        entries
+            .get(id)
+            .or_else(|| {
+                entries
+                    .values()
+                    .find(|e| !e.display_name.is_empty() && e.display_name.eq_ignore_ascii_case(id))
+            })
+            .cloned()
+    })
+}
+
+pub fn connector_purpose(id: &str, assistant: &str) -> String {
+    connector_presentation(id)
+        .map(|e| e.purpose)
+        .filter(|s| !s.is_empty())
+        .or_else(|| built_in_connector(id).map(|(_, purpose)| purpose.to_owned()))
+        .unwrap_or_else(|| format!("{assistant} can read it, and each write asks you first."))
+}
+
 pub fn connector_name(id: &str) -> String {
-    let known = match id {
-        "asana" => "Asana",
-        "bitbucket" => "Bitbucket",
-        "cloudflare" => "Cloudflare",
-        "confluence" => "Confluence",
-        "datadog" => "Datadog",
-        "dropbox" => "Dropbox",
-        "figma" => "Figma",
-        "github" => "GitHub",
-        "gitlab" => "GitLab",
-        "gmail" => "Gmail",
-        "google-calendar" => "Google Calendar",
-        "google-drive" => "Google Drive",
-        "hubspot" => "HubSpot",
-        "intercom" => "Intercom",
-        "jira" => "Jira",
-        "linear" => "Linear",
-        "microsoft-todo" => "Microsoft To Do",
-        "notion" => "Notion",
-        "okta" => "Okta",
-        "pagerduty" => "PagerDuty",
-        "postgres" => "Postgres",
-        "quickbooks" => "QuickBooks",
-        "salesforce" => "Salesforce",
-        "sentry" => "Sentry",
-        "shopify" => "Shopify",
-        "slack" => "Slack",
-        "snowflake" => "Snowflake",
-        "stripe" => "Stripe",
-        "teams" => "Microsoft Teams",
-        "zendesk" => "Zendesk",
-        "zoom" => "Zoom",
-        _ => "",
-    };
-    if !known.is_empty() {
-        return known.to_string();
+    if let Some(name) = connector_presentation(id)
+        .map(|e| e.display_name)
+        .filter(|s| !s.is_empty())
+    {
+        return name;
+    }
+    if let Some((name, _)) = built_in_connector(id) {
+        return name.to_owned();
     }
     id.split(['-', '_'])
         .filter(|word| !word.is_empty())
@@ -207,6 +227,74 @@ pub fn connector_name(id: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+// Preserve labels and purposes for connectors supported before the catalog supplied them.
+fn built_in_connector(id: &str) -> Option<(&'static str, &'static str)> {
+    Some(match id {
+        "asana" => ("Asana", "It reads your tasks and projects; each change asks first."),
+        "bitbucket" => (
+            "Bitbucket",
+            "It reads your repositories and pull requests; each change asks first.",
+        ),
+        "cloudflare" => (
+            "Cloudflare",
+            "It reads your zones and settings; each change asks first.",
+        ),
+        "confluence" => ("Confluence", "It reads your pages and spaces; each edit asks first."),
+        "datadog" => (
+            "Datadog",
+            "It reads your monitors, logs and metrics; each change asks first.",
+        ),
+        "dropbox" => ("Dropbox", "It finds and reads your files; each change asks first."),
+        "figma" => ("Figma", "It reads your files and comments; each change asks first."),
+        "github" => (
+            "GitHub",
+            "It reads your repositories, issues and pull requests; each change asks first.",
+        ),
+        "gitlab" => (
+            "GitLab",
+            "It reads your projects, issues and merge requests; each change asks first.",
+        ),
+        "gmail" => ("Gmail", "It reads your mail; sending asks first."),
+        "google-calendar" => (
+            "Google Calendar",
+            "It reads your calendar and finds time; booking asks first.",
+        ),
+        "google-drive" => ("Google Drive", "It finds and reads your files; each change asks first."),
+        "hubspot" => ("HubSpot", "It reads your contacts and deals; each change asks first."),
+        "intercom" => ("Intercom", "It reads your conversations; each reply asks first."),
+        "jira" => ("Jira", "It reads your issues and projects; each change asks first."),
+        "linear" => ("Linear", "It reads your issues and projects; each change asks first."),
+        "microsoft-todo" => ("Microsoft To Do", "It reads your tasks; each change asks first."),
+        "notion" => ("Notion", "It reads your pages and databases; each edit asks first."),
+        "okta" => ("Okta", "It reads your users and groups; each change asks first."),
+        "pagerduty" => (
+            "PagerDuty",
+            "It reads your incidents and who is on call; each change asks first.",
+        ),
+        "postgres" => ("Postgres", "It reads your database; each change asks first."),
+        "quickbooks" => (
+            "QuickBooks",
+            "It reads your invoices and accounts; each change asks first.",
+        ),
+        "salesforce" => (
+            "Salesforce",
+            "It reads your accounts and opportunities; each change asks first.",
+        ),
+        "sentry" => ("Sentry", "It reads your issues and errors; each change asks first."),
+        "shopify" => ("Shopify", "It reads your orders and products; each change asks first."),
+        "slack" => ("Slack", "It reads your messages; each reply asks first."),
+        "snowflake" => ("Snowflake", "It reads your data; each change asks first."),
+        "stripe" => (
+            "Stripe",
+            "It reads your payments and customers; each change asks first.",
+        ),
+        "teams" => ("Microsoft Teams", "It reads your messages; each reply asks first."),
+        "zendesk" => ("Zendesk", "It reads your tickets; each reply asks first."),
+        "zoom" => ("Zoom", "It reads your meetings; each booking asks first."),
+        _ => return None,
+    })
 }
 
 /* ------------------------------------------------------------ the approval card */

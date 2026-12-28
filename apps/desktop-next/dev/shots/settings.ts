@@ -476,9 +476,35 @@ export default {
   company: at('general', 'Keep member profiles private'),
   'company-address': { path: '/settings?section=general', run: async (page) => { await page.getByRole('textbox', { name: 'Page address' }).fill('acme-labs'); await page.getByRole('button', { name: 'Change', exact: true }).click(); await page.getByRole('dialog').waitFor() } },
   'company-address-phone': { path: '/settings?section=general', size: [390, 844], run: async (page) => { await page.getByRole('textbox', { name: 'Page address' }).fill('acme-labs'); await page.getByRole('button', { name: 'Change', exact: true }).click(); await page.getByRole('dialog').waitFor() } },
+  'public-menu': {
+    path: '/settings?section=general',
+    run: async (page) => {
+      await page.getByRole('switch', { name: 'Public page' }).click()
+      await page.getByRole('button', { name: /, Acme$/ }).click()
+      await page.getByRole('menuitem', { name: 'View public page' }).waitFor()
+    },
+  },
+  'public-menu-phone': {
+    path: '/settings?section=general',
+    size: [390, 844],
+    run: async (page) => {
+      await page.getByRole('switch', { name: 'Public page' }).click()
+      await page.getByRole('button', { name: /sidebar/i }).first().click()
+      await page.getByRole('button', { name: /^Switch organization/ }).click()
+      await page.getByRole('menuitem', { name: 'View public page' }).waitFor()
+    },
+  },
   synced: { path: '/settings?section=general', run: async (page) => page.getByText('Teammates watch sessions').scrollIntoViewIfNeeded() },
   'synced-phone': { path: '/settings?section=general', size: [390, 844], run: async (page) => page.getByText('Teammates watch sessions').scrollIntoViewIfNeeded() },
   general: at('general', 'Session retention'),
+  'phone-app': { path: '/settings?section=general', run: async (page) => page.getByText('Phone app', { exact: true }).scrollIntoViewIfNeeded() },
+  'phone-app-phone': { path: '/settings?section=general', size: [390, 844], run: async (page) => page.getByText('Phone app', { exact: true }).scrollIntoViewIfNeeded() },
+  'bot-rules': at('bot-rules', 'Meetings with outside guests'),
+  'bot-rules-phone': at('bot-rules', 'Meetings with outside guests', { size: [390, 844] }),
+  'bot-rules-ask': { path: '/settings?section=bot-rules', run: async (page) => { await page.getByRole('switch', { name: 'Personal bots' }).click(); await page.getByRole('dialog').waitFor() } },
+  'model-use': { path: '/settings?section=models', run: async (page) => { await page.getByRole('button', { name: 'Claude Opus 5.6', exact: true }).click(); await page.getByText('Top people').waitFor(); await page.getByText('Who can use it').waitFor(); await page.mouse.move(0, 0) } },
+  'model-use-phone': { path: '/settings?section=models', size: [390, 844], run: async (page) => { await page.getByRole('button', { name: 'Claude Opus 5.6', exact: true }).click(); await page.getByText('Top people').waitFor(); await page.getByText('Who can use it').waitFor(); await page.mouse.move(0, 0) } },
+  'model-use-member': { world: 'member', path: '/settings?section=models', run: async (page) => { await page.getByRole('button', { name: 'Claude Opus 5.6', exact: true }).click(); await page.getByText('Who can use it').waitFor(); await page.mouse.move(0, 0) } },
   members: at('members', 'Email domains'),
   teams: at('teams', 'New team'),
   team: {

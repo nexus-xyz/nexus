@@ -356,6 +356,8 @@ impl Workbench {
                     let turn = Turn {
                         id: turn_id.clone(),
                         phase,
+                        seed_prompt: (seq.is_some() && !matches!(cause, TurnCause::NativeCommand))
+                            || matches!(cause, TurnCause::DriverInput(_)),
                         started: Instant::now(),
                         stopping: false,
                         stopped_by_person: false,

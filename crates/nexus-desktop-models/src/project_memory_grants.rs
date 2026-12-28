@@ -176,7 +176,7 @@ impl ProjectsMode {
     /// Read project `id`'s grants, when its Memory read says the person is a project admin. A read on its way is
     /// superseded: its answer will not land. Gateway mode only.
     pub(super) fn load_grants(&mut self, id: &str, cx: &mut Context<Self>) {
-        if !self.mode.gateway() {
+        if !self.mode.gateway() || !self.grants_shown() {
             return;
         }
         let (Some(gateway), Some(scope)) = (self.gateway.clone(), self.scope.clone()) else {
@@ -247,7 +247,7 @@ impl ProjectsMode {
     /// read asks for them, and Add bot asks again each time it opens, so a bot made since shows. While a read is on its
     /// way, no second one starts; the bots read last stay meanwhile. A failed read keeps them too.
     pub fn refresh_grant_bots(&mut self, id: &str, cx: &mut Context<Self>) {
-        if !self.mode.gateway() {
+        if !self.mode.gateway() || !self.grants_shown() {
             return;
         }
         let (Some(gateway), Some(scope)) = (self.gateway.clone(), self.scope.clone()) else {

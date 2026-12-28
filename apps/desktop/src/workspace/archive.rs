@@ -252,7 +252,9 @@ impl Workspace {
         );
     }
 
-    /// The sessions among `ids` that `wanted` keeps, each with its call's `args`. A read-only one is refused.
+    /// The sessions among `ids` that `wanted` keeps, each with its call's `args`, sent where its menu sends a change
+    /// (`change_session`). A cloud session's row before its machine is read counts as its session; one no machine
+    /// routes yet stays, with the note its menu gives. A read-only one is refused.
     fn leaving(
         &mut self,
         ids: Vec<String>,
@@ -262,15 +264,23 @@ impl Workspace {
     ) -> Vec<Leaving> {
         let mut leaving = Vec::new();
         for id in ids {
-            let Some(session) = self.session_by_id(&id).filter(|session| wanted(session)) else {
+            let Some(title) = self
+                .row_session(&id)
+                .filter(|session| wanted(session))
+                .map(|session| session.title.clone())
+            else {
                 continue;
             };
-            let title = session.title.clone();
-            let Some(runs) = self.runs(&id) else {
-                self.refuse_read_only(cx);
+            let Some((runs, route)) = self.routed(&id) else {
+                if self.cloud_machine_of_session(&id).is_some() {
+                    self.composer
+                        .pass_note(super::cloud_view::STILL_OPENING.to_string(), cx);
+                } else {
+                    self.refuse_read_only(cx);
+                }
                 continue;
             };
-            let args = args(&id);
+            let args = args(route.thread());
             leaving.push(Leaving {
                 id,
                 title,

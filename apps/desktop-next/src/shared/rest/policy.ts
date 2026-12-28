@@ -25,6 +25,17 @@ export interface Verdict {
   rule: string
   warnings: string[]
 }
+/** What personal bots may do, for the organization or one team. */
+export interface BotRules {
+  enabled: boolean
+  trustCap: 'never' | 'ask_first' | 'replies' | 'trusted'
+  crossOwnerMessaging: boolean
+}
+export interface MeetingRules {
+  enabled: boolean
+  externalGuests: 'allowed' | 'internal_only'
+  askBeforeExternals: boolean
+}
 export type ControlKind = 'pause' | 'limit' | 'override'
 export type ControlLevel = 'organization' | 'team' | 'person' | 'key'
 export interface Control {
@@ -75,11 +86,16 @@ declare module './api' {
     'policy.addControl': { params: { team?: string; control: NewControl }; result: void }
     'policy.endControl': { params: { team?: string; id: string }; result: void }
     'policy.models': { params: void; result: Model[] }
+    /** Null: this server has no such rules, or has the feature off. */
+    'policy.bots': { params: { team?: string }; result: BotRules | null }
+    'policy.setBots': { params: { team?: string; change: Partial<BotRules> }; result: void }
+    'policy.meetings': { params: { team?: string }; result: MeetingRules | null }
+    'policy.setMeetings': { params: { team?: string; change: Partial<MeetingRules> }; result: void }
   }
 }
 
 export default defineLater<'policy'>(
-  { 'policy.view': true, 'policy.save': true, 'policy.test': true, 'policy.controls': true, 'policy.addControl': true, 'policy.endControl': true, 'policy.models': true },
+  { 'policy.view': true, 'policy.save': true, 'policy.test': true, 'policy.controls': true, 'policy.addControl': true, 'policy.endControl': true, 'policy.models': true, 'policy.bots': true, 'policy.setBots': true, 'policy.meetings': true, 'policy.setMeetings': true },
   // Only its pages need these, so they load with the first call.
   async () => (await import('./policy/calls')).default,
 )
