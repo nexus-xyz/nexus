@@ -3503,5 +3503,8 @@ mod retention_tests;
 mod pdf_escape_tests;
 
 #[cfg(test)]
+mod pdf_speed_tests;
+
+#[cfg(test)]
 #[path = "pdf_notes_recovery_tests.rs"]
 mod pdf_notes_recovery_tests;
