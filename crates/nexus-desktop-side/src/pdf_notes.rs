@@ -534,6 +534,17 @@ impl Notes {
         Ok(true)
     }
 
+    /// Refresh a selector on the next write without changing the note's edit time.
+    pub(crate) fn refresh_anchor(&mut self, id: &NoteId, old: &TextAnchor, new: TextAnchor) {
+        if let Some(note) = self.notes.iter_mut().find(|note| &note.id == id)
+            && let Kind::Passage(passage) = &mut note.kind
+            && &passage.anchor == old
+        {
+            passage.anchor = new;
+            self.revision += 1;
+        }
+    }
+
     /// Delete the note `id`, giving it back (to undo).
     pub fn delete(&mut self, id: &NoteId) -> Option<Note> {
         let at = self.notes.iter().position(|note| &note.id == id)?;

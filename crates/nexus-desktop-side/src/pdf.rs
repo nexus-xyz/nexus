@@ -56,9 +56,9 @@ pub struct Sheet {
     pub scale: f32,
 }
 
-/// One glyph on a drawn page: its text, its box `[left, top, right, bottom]` in logical pixels from the page's
-/// top left (across, from its origin to its ink's right edge), and its font size in the same pixels, in the order
-/// the page draws it.
+/// A glyph in drawing order, with its text, box and font size in logical pixels.
+/// The box uses `[left, top, right, bottom]` from the page's top left.
+/// It normally spans the advance from the glyph origin. Unusable advances and large overhangs keep the ink edge.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PageGlyph {
     pub text: String,
@@ -429,8 +429,8 @@ fn line_band(place: Affine, baseline: f64, em: f64, top: f64, bottom: f64) -> (f
 }
 
 /// The boxes of a run's glyphs, placed by `props.transform * glyph.transform()` as hayro draws them, and their font
-/// size. Across, a glyph runs from its origin to its ink's right edge, so the gap a word space leaves stays a gap
-/// (TeX writes no space glyphs: it moves the next word along). A glyph without ink (a space) runs to the next glyph's
+/// size. Across, a glyph normally spans its advance (`pdf_words::box_right`). This preserves gaps where TeX moves
+/// the next word without writing a space glyph. A glyph without ink (a space) runs to the next glyph's
 /// origin. Up and down, every glyph of the run spans the run's ink, from its highest to its lowest point, cut to
 /// `line_band`, so a line is one even band that an accent does not lift. A run with no outline ink (Type3 glyphs)
 /// takes a band of the glyph's unit square.
@@ -474,7 +474,13 @@ fn boxes(run: &GlyphRun<'_, '_>, transform: Affine) -> Vec<([f32; 4], f32)> {
             let em_up = placed[n].as_coeffs()[3].abs() * 1000.;
             let (top, bottom) = line_band(placed[n], left.y, em_up, top, bottom);
             let right = match (inks[n], placed.get(n + 1)) {
-                (Some(ink), _) => ink.x1,
+                (Some(ink), _) => {
+                    let advance = match &*glyphs[n] {
+                        Glyph::Outline(outline) => outline.advance_width(),
+                        Glyph::Type3(_) => None,
+                    };
+                    crate::pdf_words::box_right(ink.x1, crate::pdf_words::advance_end(placed[n], advance), em)
+                }
                 (None, Some(next)) => (*next * Point::ZERO).x,
                 (None, None) => left.x + em * 0.25,
             };

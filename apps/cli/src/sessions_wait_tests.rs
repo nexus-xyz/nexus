@@ -27,7 +27,7 @@ fn run(polls: impl IntoIterator<Item = Read>, timeout: u64) -> (Outcome, Duratio
 fn report(outcome: Outcome, code: i32, line: &str) {
     let capture = Capture::default();
     assert_eq!(
-        outcome.report(&capture, &Style::new(false), "t_abc", DEFAULT_TIMEOUT),
+        outcome.report(&capture, &Style::new(false), "t_abc", DEFAULT_TIMEOUT, false),
         code
     );
     if code == 0 {

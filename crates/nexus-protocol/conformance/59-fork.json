@@ -1,0 +1,23 @@
+{
+  "name": "fork",
+  "about": "A fork's row names the session it is a fork of. A subsession and a side chat are no forks.",
+  "covers": ["rows"],
+  "needs": ["engine"],
+  "setup": {"sessions": [{"row": {"id": "cs_a", "kind": "code", "title": "Fix the login redirect", "state": "running", "busy": false, "openPrompts": 0, "queued": 0, "where": {"kind": "cloud", "machine": "cm_1"}, "org": "org_1", "project": null, "agent": "claude", "model": null, "parent": null, "archived": false, "createdAt": "2026-12-21T06:30:00Z", "updatedAt": "2026-12-21T06:59:00Z"}, "events": [
+    {"kind": "user", "text": "Run the tests"},
+    {"kind": "turnStart", "turnId": "tu_1"},
+    {"kind": "turnEnd", "turnId": "tu_1", "status": "completed", "costUsd": 0.01, "durationMs": 1000, "error": null}
+  ]}]},
+  "steps": [
+    {"send": {"hello": {"protocol": 2, "token": "$var:token", "client": {"name": "conformance", "version": "1"}}}},
+    {"expect": {"hello": {"protocol": 2}}},
+    {"send": {"id": 1, "call": "startFromSession", "args": {"session": "cs_a", "start": {"kind": "fork"}, "idempotencyKey": "k-1"}}},
+    {"expect": {"id": 1, "ok": {"row": {"id": "$save:fork", "parent": null, "forkOf": "cs_a"}}}},
+    {"send": {"id": 2, "call": "getSession", "args": {"session": "$var:fork"}}},
+    {"expect": {"id": 2, "ok": {"row": {"id": "$var:fork", "forkOf": "cs_a"}}}},
+    {"send": {"id": 3, "call": "startFromSession", "args": {"session": "$var:fork", "start": {"kind": "child", "text": "Fix the lint"}, "idempotencyKey": "k-2"}}},
+    {"expect": {"id": 3, "ok": {"row": {"parent": "$var:fork", "forkOf": "$absent"}}}},
+    {"send": {"id": 4, "call": "startFromSession", "args": {"session": "cs_a", "start": {"kind": "sideChat"}, "idempotencyKey": "k-3"}}},
+    {"expect": {"id": 4, "ok": {"row": {"parent": null, "forkOf": "$absent"}}}}
+  ]
+}

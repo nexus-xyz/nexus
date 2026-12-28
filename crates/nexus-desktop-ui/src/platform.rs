@@ -5,6 +5,7 @@
 //! What GPUI already gives on both stays with GPUI: links open with `App::open_url` (through
 //! [`crate::external_link`]), and the clipboard is `App::write_to_clipboard`. This names only what differs.
 
+use std::path::PathBuf;
 use std::sync::OnceLock;
 
 use crate::saved::{self, Saved};
@@ -61,4 +62,31 @@ pub fn capabilities() -> Capabilities {
     PLATFORM
         .get()
         .map_or(Capabilities::DESKTOP, |platform| platform.capabilities())
+}
+
+/// A page has no `file://` paths to read: a browser hands copied files over as their bytes.
+#[cfg(target_family = "wasm")]
+pub(crate) fn file_uris(_text: &str) -> Option<Vec<PathBuf>> {
+    None
+}
+
+/// The paths of a `text/uri-list`: every line a `file://` address (`#` lines are comments). `None` for other text.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn file_uris(text: &str) -> Option<Vec<PathBuf>> {
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .collect();
+    if lines.is_empty() {
+        return None;
+    }
+    lines
+        .iter()
+        .map(|line| {
+            line.starts_with("file://")
+                .then(|| url::Url::parse(line).ok()?.to_file_path().ok())
+                .flatten()
+        })
+        .collect()
 }

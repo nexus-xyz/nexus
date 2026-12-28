@@ -107,7 +107,8 @@ fn open(
     let place = crate::Place::Here(Ok(crate::code::SessionFolder {
         path: dir.0.clone(),
         base: None,
-    }));
+    }
+    .into()));
     let saved = FileViewState {
         path: name.into(),
         ..Default::default()
@@ -285,14 +286,22 @@ fn a_highlight_across_a_page_break_tints_its_share_of_each_page_and_flags_its_fi
     let dir = TempDir::new();
     std::fs::write(dir.0.join("passage.pdf"), passage_pdf()).unwrap();
     let (host, cx) = cx.add_window_view(|_, _| Host);
-    let view = open(&host, &dir, "passage.pdf", 0..3, cx);
+    // Leave the neighbouring page unread. The highlight needs it to recognise running headers.
+    let view = open(&host, &dir, "passage.pdf", 0..2, cx);
     view.update_in(cx, |view, window, cx| {
         let (deep, _) = word(view, 0, "deep");
         let (_, fewer) = word(view, 1, "fewer");
         select(view, (0, deep), (1, fewer));
         assert!(view.highlight_selection(Some(Hue::Mint), false, window, cx));
     });
-    cx.run_until_parked();
+    for _ in 0..400 {
+        view.update_in(cx, |view, window, cx| view.draw_pdf(window, cx));
+        cx.run_until_parked();
+        if view.update(cx, |view, _| !passages(view).is_empty()) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     view.update(cx, |view, _| {
         let notes = passages(view);
         let Kind::Passage(passage) = &notes[0].kind else {
@@ -843,4 +852,34 @@ fn a_highlight_skips_the_margin_note_between_its_ends(cx: &mut TestAppContext) {
         assert!(shown[0].lines.iter().all(|r| r[0] >= 149.));
         assert!(draw(None)[0].lines.iter().any(|r| r[0] < 149.));
     });
+}
+
+#[test]
+fn an_anchor_over_a_paragraph_beside_a_margin_note_holds_only_the_paragraph() {
+    use crate::pdf_blocks::tests::at;
+    use crate::pdf_find::order_tests::{columns, paragraph};
+
+    let quote = |g: Vec<PageGlyph>, start: &str, end: &str| {
+        let from = Mark {
+            page: 0,
+            glyph: at(&g, start),
+        };
+        let to = Mark {
+            page: 0,
+            glyph: at(&g, end) + end.len() - 1,
+        };
+        let spans = spans_of(from, to, |_| g.len());
+        let by_page = HashMap::from([(0, PageIndex::of(&g))]);
+        anchor_of(&spans, &by_page).unwrap().quote.exact
+    };
+    assert_eq!(
+        quote(paragraph(), "Alpha", "alpha four ends the paragraph."),
+        "alpha one begins the paragraph and is similar to the next line of the column \
+         alpha three goes on with more of the words alpha four ends the paragraph."
+    );
+    assert_eq!(
+        quote(columns(), "Left three", "Right two goes on in column two."),
+        "left three is the middle of column one. left four goes on in column one. \
+         left five ends column generalize right one opens the second column. right two goes on in column two."
+    );
 }

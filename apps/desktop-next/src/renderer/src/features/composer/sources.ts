@@ -1,0 +1,96 @@
+import { useQuery } from '@tanstack/react-query'
+import { useDeferredValue, useEffect } from 'react'
+import { call } from '@/services/platform'
+import { useIsSideChat, useLists, useLive, useServerOf, useHasMachine, readBack } from '@/models/sessions'
+import { foldersOf, type Word } from './words'
+import { useSignedIn } from '@/models/account'
+import { inSession } from '@/models/change'
+import { isOwn, OWN } from './commands'
+
+export interface Suggestion {
+  id: string
+  /** What goes into the text. */
+  insert: string
+  label: string
+  hint?: string
+  group: string
+}
+
+/** A line under the list: how the skills stand. */
+export interface Note {
+  text: string
+  retry?(): void
+}
+
+/** What the person has that a message to Nexus can name. */
+const MINE = { connector: 'Accounts', project: 'Projects', person: 'People', note: 'Notes', conversation: 'Sessions with Nexus' }
+
+const NONE: ReturnType<typeof useLists.getState>['sessions'] = new Map()
+
+/** The agents read a name with spaces only between quotes. */
+const mention = (path: string) => (/\s/.test(path) ? `@"${path}"` : `@${path}`)
+
+/** What "/" or "@" offers now. */
+export function useSuggestions(word: Word | undefined, session: string | undefined, nexus = false): { items: Suggestion[]; loading: boolean; error?: string; note?: Note } {
+  const slash = word?.kind === '/'
+  const query = useDeferredValue(word?.query.toLowerCase() ?? '')
+  const commands = useLive(session ?? '', (s) => s.commands)
+  // The agent says them once, which can be long ago.
+  const partly = useLive(session ?? '', (s) => s.from > 0 && !s.stuck && s.commands.length === 0)
+  useEffect(() => {
+    if (slash && session && partly) void readBack(session, (live) => live.commands.length > 0)
+  }, [slash, session, partly])
+  const server = useServerOf(session ?? '')
+  const beside = useIsSideChat(session)
+  // A side chat is beside a Code session, and has none of its own.
+  const chat = !useHasMachine(session)
+  const signedIn = !!useSignedIn()
+  // Skills are kept in the account: without one there is nothing to load, and nothing went wrong.
+  const skills = useQuery({ queryKey: ['skills'], enabled: slash && !nexus && signedIn, staleTime: 60_000, queryFn: () => call('skills.list') })
+  const files = useQuery({
+    queryKey: ['mention', session, query],
+    enabled: word?.kind === '@' && !!session && !!server && !nexus && !chat,
+    staleTime: 5_000,
+    queryFn: () => inSession(session!, 'searchSessionFiles', { query, by: 'name', limit: 20 }),
+  })
+  const own = useQuery({ queryKey: ['nexus', 'context'], enabled: nexus && !!word, staleTime: 60_000, retry: false, queryFn: () => call('nexus.context') })
+  // Only while a name is being picked: with every push of the list, the box would draw again.
+  const sessions = useLists((s) => (word?.kind === '@' && !nexus ? s.sessions : NONE))
+
+  if (!word) return { items: [], loading: false }
+  if (nexus && !slash) {
+    const { items = [], missing = [] } = own.data ?? {}
+    // By the start of any of its words, as names are looked for.
+    const has = (text = '') => text.toLowerCase().split(/[\s/._-]+/).some((part) => part.startsWith(query)) || text.toLowerCase().startsWith(query)
+    return {
+      items: items.filter(({ label, detail }) => has(label) || has(detail)).map(({ kind, id, name, label, detail }) => ({ id: `${kind}:${id}`, insert: `@${name}`, label, hint: detail, group: MINE[kind] })),
+      loading: own.isLoading,
+      error: own.isError ? own.error.message : undefined,
+      note: missing.length ? { text: `Did not load: ${missing.map((kind) => MINE[kind]).join(', ')}`, retry: () => void own.refetch() } : undefined,
+    }
+  }
+  if (slash) {
+    const all: Suggestion[] = [
+      ...(session ? OWN : [])
+        .filter(({ name, main }) => (name === 'compact' && (nexus || !chat)) || (!nexus && name !== 'compact' && (name === 'status' || !chat) && !(main && beside)))
+        .map(({ name, hint }) => ({ id: name, insert: `/${name}`, label: `/${name}`, hint, group: 'Commands' })),
+      ...commands.filter((name) => !isOwn(name)).map((name) => ({ id: `command:${name}`, insert: `/${name}`, label: `/${name}`, group: session && !nexus ? "The agent's commands" : 'Commands' })),
+      ...(nexus ? (own.data?.skills ?? []) : []).map(({ id, hint }) => ({ id: `skill:${id}`, insert: `/${id}`, label: `/${id}`, hint, group: 'Commands' })),
+      ...((!nexus && skills.data) || []).map(({ name, description, from }) => ({ id: `skill:${name}`, insert: `/${name}`, label: `/${name}`, hint: description, group: from === 'yours' ? 'Your skills' : from === 'team' ? 'Team skills' : 'Organization skills' })),
+    ]
+    const note: Note | undefined = nexus ? undefined : skills.isLoading
+      ? { text: 'Loading skills…' }
+      : skills.isError
+        ? { text: `Couldn't load skills: ${skills.error.message}`, retry: () => void skills.refetch() }
+        : skills.data?.length === 0 && !query
+          ? { text: 'No skills yet. Add them in Settings › Skills.' }
+          : undefined
+    return { items: all.filter(({ label }) => label.toLowerCase().includes(query)), loading: false, note }
+  }
+  const matches: Suggestion[] = (files.data?.matches ?? []).map(({ path }) => ({ id: `file:${path}`, insert: mention(path), label: path, group: 'Files' }))
+  const named: Suggestion[] = [...sessions.values()]
+    .flatMap(({ row }) => (row.id !== session && row.name && row.name.toLowerCase().includes(query) ? [{ id: `session:${row.id}`, insert: `@${row.name}`, label: row.name, hint: row.title, group: 'Sessions' }] : []))
+    .slice(0, 5)
+  const folders: Suggestion[] = foldersOf(matches.map(({ label }) => label), query).map((path) => ({ id: `folder:${path}`, insert: mention(path), label: path, group: 'Folders' }))
+  return { items: [...folders, ...matches, ...named], loading: files.isLoading, error: files.isError ? "Couldn't load files." : undefined }
+}

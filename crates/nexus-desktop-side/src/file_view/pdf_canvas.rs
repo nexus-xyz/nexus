@@ -29,6 +29,11 @@ use super::pdf_tiles::{self, Tiles};
 use super::pdf_toolbar::TOOLBAR;
 use super::*;
 
+mod text_cache;
+
+/// Extra pages of text to keep, half on either side of the view. PROVISIONAL.
+pub(super) const TEXT_PAGES_KEPT: usize = 12;
+
 /// Drawn pages a view keeps to scroll back to, in bytes: about fifty pages at 100% on a Retina screen. Every image the
 /// reader holds stays under the hard cap besides (`pdf_memory::CAP`).
 pub(super) const BUDGET: usize = 400 * 1024 * 1024;
@@ -92,6 +97,8 @@ pub(super) struct Canvas {
     _scrolling: Option<Task<()>>,
     /// The selection a copy waits on while its pages' text comes, and whether it copies with its citation.
     copying: Option<((Mark, Mark), bool)>,
+    /// Keep pages together while Ask waits for the selected words.
+    asking: Option<(Mark, Mark)>,
     pressed_link: Option<LinkTarget>,
     /// The link the pointer rests on, and a number each change to it counts up, so a timer set before does nothing.
     hover: Option<Hover>,
@@ -361,7 +368,12 @@ impl Canvas {
 
     /// The page (from 0) a shown preview crops, for a link to a page.
     pub(super) fn preview_page(&self) -> Option<usize> {
-        match &self.previewed()?.1.target {
+        let hover = self.hover.as_ref().filter(|hover| hover.shown)?;
+        self.link_page(hover.page, hover.link)
+    }
+
+    fn link_page(&self, page: usize, link: usize) -> Option<usize> {
+        match &self.texts.get(&page)?.links.get(link)?.target {
             LinkTarget::Page(page) => page.checked_sub(1).filter(|page| *page < self.sizes.len()),
             LinkTarget::Web(_) => None,
         }
@@ -448,9 +460,8 @@ impl Canvas {
     pub(super) fn selected_text(&self) -> Option<Result<(String, (usize, usize)), Vec<usize>>> {
         let (a, b) = self.selection.filter(|_| self.has_selection())?;
         let (first, last) = (a.page.min(b.page), a.page.max(b.page));
-        let around = if first == last { 0 } else { reader::AROUND };
-        let end = (last + around).min(self.sizes.len().saturating_sub(1));
-        let missing: Vec<usize> = (first.saturating_sub(around)..=end)
+        let missing: Vec<usize> = self
+            .selection_pages(a, b)
             .filter(|page| !self.texts.contains_key(page))
             .collect();
         if !missing.is_empty() {
@@ -468,9 +479,11 @@ impl Canvas {
     /// The selected passage and its pages for Ask (`pdf_ask.rs`); `Err` while a page it needs has no text yet, which is
     /// asked of the render thread, so asking again once it has come answers.
     pub(super) fn ask(&mut self) -> Option<Result<(String, (usize, usize)), ()>> {
+        self.asking = None;
         match self.selected_text()? {
             Ok(found) => Some(Ok(found)),
             Err(missing) => {
+                self.asking = self.selection;
                 for page in missing {
                     self.engine.text(page);
                 }
@@ -637,6 +650,7 @@ impl FileView {
                             scrolling: false,
                             _scrolling: None,
                             copying: None,
+                            asking: None,
                             pressed_link: None,
                             hover: None,
                             hover_turn: 0,
@@ -768,6 +782,7 @@ impl FileView {
     /// the zoom (those around the view while they fit under the cap), and pick what each shows meanwhile. What is let
     /// go is chosen after (`hold_pdf_images`).
     pub(super) fn prepare_canvas(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.resume_highlight(window, cx);
         let fallback = self.width;
         let id = cx.entity_id();
         let State::Ready {
@@ -895,7 +910,7 @@ impl FileView {
                 wanted.push(key);
             }
         }
-        canvas.engine.want(&missing);
+        canvas.engine.want_view(&missing, &in_view);
         // The pages in view past the size cap also draw as tiles at the true zoom, over their capped drawing, in the
         // room the pages leave under the cap; only in a column, and only while the pages in view fit as asked.
         // Pages within `KEEP` of the view too, so a tile near a page break is kept and the next page's are asked ahead.
@@ -946,6 +961,11 @@ impl FileView {
                 )
             })
             .collect();
+        canvas.keep_text(
+            pdf.find.revealing.as_ref().map(|hit| hit.page),
+            self.quotes.waiting_page(),
+            &pdf.notes,
+        );
         canvas.preview =
             preview.and_then(|(page, bucket)| nearest(&mut canvas.drawings, Key { page, bucket, theme }, frame));
     }
@@ -1190,12 +1210,7 @@ impl FileView {
                 return;
             }
             // The page it goes to has its text read meanwhile (a few milliseconds), for the band to span it.
-            if let Some(LinkTarget::Page(to)) = canvas
-                .texts
-                .get(&page)
-                .and_then(|text| Some(&text.links.get(link)?.target))
-                && let Some(to) = to.checked_sub(1).filter(|to| *to < canvas.sizes.len())
-            {
+            if let Some(to) = canvas.link_page(page, link) {
                 canvas.engine.text(to);
             }
             canvas.hover_turn += 1;
@@ -1477,10 +1492,10 @@ pub(super) fn element(
     let found: Vec<Div> = canvas
         .shown
         .iter()
-        .filter_map(|(page, ..)| Some((*page, &canvas.texts.get(page)?.glyphs)))
-        .flat_map(|(page, glyphs)| {
+        .filter_map(|(page, ..)| Some((*page, canvas.texts.get(page)?)))
+        .flat_map(|(page, text)| {
             pdf.find
-                .tints_on(page, glyphs, theme)
+                .tints_on(page, &text.glyphs, Some(&text.blocks), theme)
                 .into_iter()
                 .map(move |(line, colour)| {
                     let [left, top, right, bottom] = on_page(page, line);

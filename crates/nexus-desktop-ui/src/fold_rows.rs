@@ -5,7 +5,7 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::h_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use nexus_workbench::work_folds;
+use nexus_session_types::work_folds;
 
 use crate::buttons::disclosure;
 use crate::palette::Palette;
@@ -117,7 +117,7 @@ pub fn tool_icon(name: &str) -> Lucide {
         "Task" | "Agent" => Lucide::Bot,
         "TodoWrite" => Lucide::ListTodo,
         "ExitPlanMode" => Lucide::Map,
-        nexus_workbench::event::QUESTION_TOOL => Lucide::CircleQuestionMark,
+        nexus_session_types::event::QUESTION_TOOL => Lucide::CircleQuestionMark,
         name if name.starts_with("mcp__computer_use__") || name.starts_with("mcp__computer-use__") => Lucide::Monitor,
         name if name.starts_with("mcp__") => Lucide::Plug,
         _ => Lucide::Wrench,

@@ -2,7 +2,8 @@
 //! pointer, so its lines fill the view's width, and a second double tap goes back to the zoom and place it came from.
 //! The block is found from the page's glyph boxes: glyphs that share a line make a run, and the runs above and below
 //! the one under the pointer join it while they keep its column and type size and the space between them stays about a
-//! line's. Where there is no text near the pointer (a figure, a margin, a page whose text has not come yet) it zooms to
+//! line's. A wider line cannot pull a neighbouring callout, side note or column into the zoom block.
+//! Where there is no text near the pointer (a figure, a margin, a page whose text has not come yet) it zooms to
 //! `FALLBACK_SCALE` at the pointer. The move glides (`motion::PANEL`, `motion::standard`) and holds still with reduced
 //! motion. The system detects the gesture (it needs "Smart zoom" on in the Trackpad settings): it can't run in tests,
 //! so the block finder, the toggle and the poses are plain functions.
@@ -24,6 +25,10 @@ const SIDE_MARGIN: f32 = 12.;
 const GLIDE: Duration = crate::motion::PANEL;
 /// PROVISIONAL: the pointer finds a run this many em away at most (between two lines or paragraphs, beside a column).
 const REACH_EM: f32 = 2.5;
+/// PROVISIONAL: minimum width in em for side text to stop growth. Ignore narrow labels and hanging numbers.
+const BESIDE_EM: f32 = 3.;
+/// PROVISIONAL: how far side text can overlap the edge of a block, in em.
+const BESIDE_TOL_EM: f32 = 0.5;
 /// A second double tap goes back only while the scale is still the one the first landed on, within this share.
 const SAME_SCALE: f32 = 0.03;
 
@@ -104,8 +109,22 @@ fn joins(block: [f32; 4], em: f32, run: &Run) -> bool {
     crate::pdf_blocks::joins(block, em, run.rect, run.em)
 }
 
+/// Check both sides of the join. The pointer can be on the narrow paragraph or on the wide line below it.
+fn covers_beside(block: [f32; 4], run: [f32; 4], grown: [f32; 4], em: f32, runs: &[Run], taken: &[bool]) -> bool {
+    let tol = BESIDE_TOL_EM * em;
+    let apart = |a: [f32; 4], r: [f32; 4]| r[0] >= a[2] - tol || r[2] <= a[0] + tol;
+    runs.iter().zip(taken).any(|(other, &taken)| {
+        let r = other.rect;
+        !taken
+            && r[2] - r[0] >= BESIDE_EM * em
+            && (apart(block, r) || apart(run, r))
+            && r[0].max(grown[0]) < r[2].min(grown[2])
+            && r[1].max(grown[1]) < r[3].min(grown[3])
+    })
+}
+
 /// The box `[left, top, right, bottom]` (points) of the block of text at `(x, y)` on a page: the paragraph or column
-/// the glyphs give, or None when no text is near.
+/// the glyphs give, excluding text beside it. Returns None when no text is near.
 pub(super) fn text_block(glyphs: &[PageGlyph], x: f32, y: f32) -> Option<[f32; 4]> {
     let runs = runs(glyphs);
     let (seed, near) = runs
@@ -120,19 +139,26 @@ pub(super) fn text_block(glyphs: &[PageGlyph], x: f32, y: f32) -> Option<[f32; 4
     let mut block = runs[seed].rect;
     let mut taken = vec![false; runs.len()];
     taken[seed] = true;
+    let mut refused = vec![false; runs.len()];
     loop {
         let mut grew = false;
         for (n, run) in runs.iter().enumerate() {
-            if !taken[n] && joins(block, em, run) {
-                taken[n] = true;
-                grew = true;
-                block = [
-                    block[0].min(run.rect[0]),
-                    block[1].min(run.rect[1]),
-                    block[2].max(run.rect[2]),
-                    block[3].max(run.rect[3]),
-                ];
+            if taken[n] || refused[n] || !joins(block, em, run) {
+                continue;
             }
+            let grown = [
+                block[0].min(run.rect[0]),
+                block[1].min(run.rect[1]),
+                block[2].max(run.rect[2]),
+                block[3].max(run.rect[3]),
+            ];
+            if covers_beside(block, run.rect, grown, em, &runs, &taken) {
+                refused[n] = true;
+                continue;
+            }
+            taken[n] = true;
+            grew = true;
+            block = grown;
         }
         if !grew {
             return Some(block);
@@ -320,6 +346,98 @@ mod tests {
                 }
             })
             .collect()
+    }
+
+    mod side_text {
+        use super::*;
+
+        /// A web-export page: 18 pt body text wrapping around a photo whose 14 pt callout stands to its right. Two narrow
+        /// paragraphs (x 100 to 440) beside the callout (x 459 to 899), then full-width body lines (x 100 to 921) below it.
+        /// The paragraphs are only 6 to 12 points apart, closer than a line gap, as in the export.
+        fn wrapped() -> Vec<PageGlyph> {
+            let mut g = Vec::new();
+            for top in [100., 124., 148., 172.] {
+                g.extend(line(top, 100., 440., 6, 18.));
+            }
+            for top in [202., 226.] {
+                g.extend(line(top, 100., 440., 6, 18.));
+            }
+            for top in [130., 147., 164.] {
+                g.extend(line(top, 459., 899., 7, 14.));
+            }
+            for top in [250., 274.] {
+                g.extend(line(top, 100., 921., 12, 18.));
+            }
+            g
+        }
+
+        #[test]
+        fn a_paragraph_beside_a_callout_zooms_to_its_text_and_not_over_the_callout() {
+            assert_eq!(text_block(&wrapped(), 270., 157.), Some([100., 100., 440., 244.]));
+            // A tap on the callout gives the callout.
+            assert_eq!(text_block(&wrapped(), 600., 150.), Some([459., 130., 899., 178.]));
+        }
+
+        #[test]
+        fn a_full_width_paragraph_below_a_callout_stops_where_the_callout_begins() {
+            assert_eq!(text_block(&wrapped(), 500., 259.), Some([100., 202., 921., 292.]));
+        }
+
+        #[test]
+        fn a_line_spanning_both_columns_does_not_join_one_column_to_the_other() {
+            let mut g = Vec::new();
+            for top in [100., 112., 124., 136.] {
+                g.extend(line(top, 50., 250., 4, 10.));
+                g.extend(line(top, 300., 500., 4, 10.));
+            }
+            g.extend(line(148., 50., 500., 8, 10.));
+            assert_eq!(text_block(&g, 120., 118.), Some([50., 100., 250., 146.]));
+            assert_eq!(text_block(&g, 400., 118.), Some([300., 100., 500., 146.]));
+            // A tap on the spanning line keeps it alone: each column stands beside the line above it.
+            assert_eq!(text_block(&g, 275., 153.), Some([50., 148., 500., 158.]));
+        }
+
+        #[test]
+        fn a_wide_line_reaching_into_the_margin_does_not_pull_in_the_margin_note() {
+            let mut g = Vec::new();
+            for top in [0., 12., 24., 36., 48.] {
+                g.extend(line(top, 150., 450., 6, 10.));
+            }
+            // A two-line margin note in smaller type, 55 points wide.
+            g.extend(line(12., 40., 95., 2, 8.));
+            g.extend(line(22., 40., 95., 2, 8.));
+            // A display line that runs from the margin across the text.
+            g.extend(line(60., 40., 450., 8, 10.));
+            assert_eq!(text_block(&g, 300., 30.), Some([150., 0., 450., 58.]));
+            // Without the wide line the paragraph was already right, and stays so.
+            let plain: Vec<PageGlyph> = g[..g.len() - 8].to_vec();
+            assert_eq!(text_block(&plain, 300., 30.), Some([150., 0., 450., 58.]));
+        }
+
+        #[test]
+        #[ignore]
+        fn smart_zoom_block_speed() {
+            // 200 lines of 100 glyphs in two columns, a spanning line every 10 lines: about 20,000 glyphs.
+            let mut g = Vec::new();
+            for row in 0..200 {
+                let top = 12. * row as f32;
+                if row % 10 == 9 {
+                    g.extend(line(top, 50., 500., 100, 10.));
+                } else {
+                    g.extend(line(top, 50., 250., 50, 10.));
+                    g.extend(line(top, 300., 500., 50, 10.));
+                }
+            }
+            let start = std::time::Instant::now();
+            for _ in 0..10 {
+                assert!(text_block(&g, 120., 1200.).is_some());
+            }
+            println!(
+                "text_block on {} glyphs: {:.2} ms",
+                g.len(),
+                start.elapsed().as_secs_f64() * 1000. / 10.
+            );
+        }
     }
 
     /// A page of two columns (50 to 250 and 300 to 500), a heading over the left one in larger type, and in the left

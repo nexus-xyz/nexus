@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui_kit::*;
-use nexus_workbench::attention::{self, Mark, Seen, Throttle, Write};
+use nexus_workbench::attention::{self, Seen, Throttle, Write};
 use nexus_workbench::event::ThreadStatus;
 
 use super::{View, Workspace};
@@ -101,20 +101,6 @@ fn seen_at(id: &str, cx: &App) -> Option<i64> {
     cx.try_global::<SeenMarks>().and_then(|marks| marks.seen.get(id))
 }
 
-/// The sidebar's shape for an attention mark.
-pub(super) fn status_of(mark: Mark) -> Status {
-    match mark {
-        Mark::Running => Status::Running,
-        Mark::You => Status::NeedsYou,
-        Mark::Failed => Status::Failed,
-        Mark::Idle => Status::Idle,
-        Mark::Background => Status::Background,
-        Mark::BackgroundUnread => Status::BackgroundUnread,
-        Mark::Scheduled => Status::Scheduled,
-        Mark::ScheduledUnread => Status::ScheduledUnread,
-    }
-}
-
 impl Workspace {
     fn pending_review(&self, session: &CodeSession, cx: &App) -> bool {
         session.machine.is_none() && crate::windows::acp_review::needs_review(self, &session.id, cx)
@@ -155,7 +141,7 @@ impl Workspace {
             let shown = shown && self.side.side_chat_for.get(&session.id) == Some(&side.id);
             super::side_chat_status::state_of(side, seen_at(&side.id, cx), shown)
         });
-        let own = status_of(super::side_chat_status::roll_up(mark, sides));
+        let own = Status::from(super::side_chat_status::roll_up(mark, sides));
         self.cloud_row_state(session, own).map_or(own, |row| row.mark)
     }
 
@@ -269,21 +255,9 @@ mod viewing_tests;
 
 #[cfg(test)]
 mod tests {
-    use super::{Status, status_of};
-    use nexus_workbench::attention::{self, Activity, Mark};
+    use super::Status;
+    use nexus_workbench::attention::{self, Activity};
     use nexus_workbench::event::ThreadStatus;
-
-    #[test]
-    fn each_mark_takes_the_sidebars_shape() {
-        assert_eq!(status_of(Mark::You), Status::NeedsYou);
-        assert_eq!(status_of(Mark::Running), Status::Running);
-        assert_eq!(status_of(Mark::Failed), Status::Failed);
-        assert_eq!(status_of(Mark::Idle), Status::Idle);
-        assert_eq!(status_of(Mark::Background), Status::Background);
-        assert_eq!(status_of(Mark::BackgroundUnread), Status::BackgroundUnread);
-        assert_eq!(status_of(Mark::Scheduled), Status::Scheduled);
-        assert_eq!(status_of(Mark::ScheduledUnread), Status::ScheduledUnread);
-    }
 
     #[test]
     fn a_turn_finished_since_the_person_looked_fills_the_dot_and_a_stopped_one_does_not() {
@@ -293,7 +267,7 @@ mod tests {
             listed_at: Some(20),
         };
         let mark = |activity: &Activity, limited, seen| {
-            status_of(attention::mark_of(
+            Status::from(attention::mark_of(
                 Some(activity.status),
                 attention::attention_of(activity, limited, seen, false),
             ))

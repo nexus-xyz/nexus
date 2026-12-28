@@ -1,0 +1,96 @@
+{
+  "cases": [
+    {
+      "name": "a reply shows by paragraph, and the rest after a pause",
+      "mode": "paragraph",
+      "steps": [
+        {"at": 0, "partials": [{"id": "m", "text": "One.\n\nTw"}], "expect": {"drafts": [{"id": "m", "text": "One.\n\n"}], "wakeAt": 800}},
+        {"at": 799, "expect": {"drafts": [{"id": "m", "text": "One.\n\n"}], "wakeAt": 800}},
+        {"at": 800, "expect": {"drafts": [{"id": "m", "text": "One.\n\nTw"}], "wakeAt": null}}
+      ]
+    },
+    {
+      "name": "a change elsewhere does not restart the pause",
+      "mode": "paragraph",
+      "steps": [
+        {"at": 0, "partials": [{"id": "m", "text": "Held"}], "expect": {"drafts": [], "wakeAt": 800}},
+        {"at": 500, "events": [{"kind": "notice", "text": "Compacted"}], "expect": {"drafts": [], "wakeAt": 800}},
+        {"at": 800, "expect": {"drafts": [{"id": "m", "text": "Held"}], "wakeAt": null}}
+      ]
+    },
+    {
+      "name": "the final event takes the place of the reply that streamed",
+      "mode": "whole",
+      "steps": [
+        {"at": 0, "partials": [{"id": "m", "text": "Hel"}], "expect": {"drafts": [], "wakeAt": null}},
+        {"at": 10, "partials": [], "events": [{"kind": "text", "id": "m", "text": "Hello", "parent": null}], "expect": {"drafts": [], "wakeAt": null}}
+      ]
+    },
+    {
+      "name": "an error shows what streamed",
+      "mode": "whole",
+      "steps": [
+        {"at": 0, "partials": [{"id": "m", "text": "Hel"}, {"id": "c", "text": "Sub", "parent": "call"}], "expect": {"drafts": [], "wakeAt": null}},
+        {"at": 10, "events": [{"kind": "error", "text": "The agent stopped", "detail": null}], "expect": {"drafts": [{"id": "m", "text": "Hel"}, {"id": "c", "text": "Sub", "parent": "call"}], "wakeAt": null}}
+      ]
+    },
+    {
+      "name": "a run that starts over shows what streamed",
+      "mode": "paragraph",
+      "steps": [
+        {"at": 0, "partials": [{"id": "m", "text": "Hel"}], "expect": {"drafts": [], "wakeAt": 800}},
+        {"at": 10, "events": [{"kind": "session", "nexusSessionId": null, "nativeId": "n", "model": null, "via": "nexus", "resumed": true}], "expect": {"drafts": [{"id": "m", "text": "Hel"}], "wakeAt": null}}
+      ]
+    },
+    {
+      "name": "text that comes with the error shows too",
+      "mode": "whole",
+      "steps": [
+        {"at": 0, "partials": [{"id": "m", "text": "Hel"}], "expect": {"drafts": [], "wakeAt": null}},
+        {"at": 10, "partials": [{"id": "m", "text": "Hello"}], "events": [{"kind": "error", "text": "The agent stopped", "detail": null}], "expect": {"drafts": [{"id": "m", "text": "Hello"}], "wakeAt": null}}
+      ]
+    },
+    {
+      "name": "a sub-agent's end shows its own text only",
+      "mode": "whole",
+      "steps": [
+        {"at": 0, "partials": [{"id": "m", "text": "Lead"}, {"id": "c", "text": "Sub", "parent": "call"}, {"id": "d", "text": "Other", "parent": "call2"}], "expect": {"drafts": [], "wakeAt": null}},
+        {"at": 10, "events": [{"kind": "task", "taskId": "t", "toolUseId": "call", "taskType": null, "agentType": null, "status": "running", "description": "", "toolCount": null, "totalTokens": null, "durationMs": null}], "expect": {"drafts": [], "wakeAt": null}},
+        {"at": 20, "events": [{"kind": "task", "taskId": "t", "toolUseId": "call", "taskType": null, "agentType": null, "status": "completed", "description": "", "toolCount": null, "totalTokens": null, "durationMs": null}], "expect": {"drafts": [{"id": "c", "text": "Sub", "parent": "call"}], "wakeAt": null}}
+      ]
+    },
+    {
+      "name": "events from before a reply started do not show it early",
+      "mode": "whole",
+      "steps": [
+        {"at": 0, "partials": [{"id": "m", "text": "Hel"}], "events": [{"kind": "session", "nexusSessionId": null, "nativeId": "n", "model": null, "via": "nexus", "resumed": true}, {"kind": "error", "text": "The agent stopped", "detail": null}], "expect": {"drafts": [], "wakeAt": null}},
+        {"at": 10, "partials": [{"id": "m", "text": "Hel"}, {"id": "n", "text": "New"}], "expect": {"drafts": [], "wakeAt": null}}
+      ]
+    },
+    {
+      "name": "a stop shows what streamed",
+      "mode": "whole",
+      "steps": [
+        {"at": 0, "partials": [{"id": "m", "text": "Hel"}], "expect": {"drafts": [], "wakeAt": null}},
+        {"at": 10, "stop": true, "expect": {"drafts": [{"id": "m", "text": "Hel"}], "wakeAt": null}}
+      ]
+    },
+    {
+      "name": "replies keep the order they started in, and the nearest wait counts",
+      "mode": "paragraph",
+      "steps": [
+        {"at": 0, "partials": [{"id": "a", "text": "First"}], "expect": {"drafts": [], "wakeAt": 800}},
+        {"at": 100, "partials": [{"id": "a", "text": "First"}, {"id": "b", "text": "Second"}], "expect": {"drafts": [], "wakeAt": 800}},
+        {"at": 850, "expect": {"drafts": [{"id": "a", "text": "First"}], "wakeAt": 900}},
+        {"at": 900, "expect": {"drafts": [{"id": "a", "text": "First"}, {"id": "b", "text": "Second"}], "wakeAt": null}}
+      ]
+    },
+    {
+      "name": "the same id under another sub-agent is another reply",
+      "mode": "word",
+      "steps": [
+        {"at": 0, "partials": [{"id": "m", "text": "Lead"}, {"id": "m", "text": "Sub", "parent": "call"}], "expect": {"drafts": [{"id": "m", "text": "Lead"}, {"id": "m", "text": "Sub", "parent": "call"}], "wakeAt": null}}
+      ]
+    }
+  ]
+}

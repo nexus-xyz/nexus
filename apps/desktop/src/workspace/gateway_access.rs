@@ -44,6 +44,11 @@ impl GatewayAccess {
         self.backend.marker()
     }
 
+    /// Whose sessions the window shows (`CodeStore::seen_by`).
+    pub(super) fn signed_in_as(&self) -> Option<String> {
+        self.backend.signed_in_as()
+    }
+
     /// The account handle of an accepted account read, while that sign-in is still the app's ([`account_for_read`]).
     pub(super) fn account_for(&self, authority: &ExecutionAuthority) -> Option<AccountGateway> {
         account_for_read(&self.backend, authority)
@@ -164,6 +169,8 @@ impl AccountApp for AccountGateway {
 
     fn sync_machines(&self, machines: &crate::machines::Machines, settings: &nexus_desktop_core::settings::Settings) {
         if self.live_client().is_some() {
+            let account = self.clone();
+            machines.set_core(std::sync::Arc::new(move || account.core()));
             machines.sync(settings);
         }
     }

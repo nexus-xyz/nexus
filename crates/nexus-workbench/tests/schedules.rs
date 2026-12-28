@@ -49,10 +49,13 @@ fn input(project: &str, when: When) -> ScheduleInput {
         effort: None,
         via: Via::Subscription,
         worktree: true,
+        repo: None,
         when,
         enabled: true,
         max_runs_per_day: None,
         catch_up: true,
+        overlap: Default::default(),
+        timeout_minutes: None,
     }
 }
 
@@ -75,6 +78,23 @@ fn notices(s: &Setup, id: &str) -> Vec<String> {
             _ => None,
         })
         .collect()
+}
+
+#[cfg(feature = "muse")]
+#[tokio::test]
+async fn a_muse_schedule_refuses_a_mode_it_does_not_offer() {
+    let s = setup("schedule-muse-mode", bounded());
+    let mut input = input(&s.project, When::Manual);
+    input.agent = SessionAgent::Muse;
+    input.permission_mode = PermissionMode::Default;
+    let view = s.workbench.save_schedule(None, input, None).expect("saved schedule");
+    let id = view.schedule.id;
+    let refusal = "Muse Code does not offer Manual. Choose Plan, Accept edits, Auto, Bypass permissions.";
+    assert_eq!(s.workbench.run_schedule_now(&id).await.err().as_deref(), Some(refusal));
+    let runs = saved(&s, &id).schedule.runs;
+    assert_eq!(runs[0].note.as_deref(), Some(refusal));
+    assert_eq!(runs[0].status, RunStatus::Failed);
+    assert!(s.host.launches.lock().expect("launches").is_empty());
 }
 
 #[tokio::test]
@@ -222,6 +242,33 @@ async fn run_now_counts_against_the_daily_cap() {
     let refused = s.workbench.run_schedule_now(&id).await.err().unwrap_or_default();
     assert!(refused.contains("daily limit"), "{refused}");
     assert_eq!(s.workbench.threads().unwrap_or_default().len(), 1);
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// In a project folder of several repositories, a schedule names none: its run starts in the folder, with no
+/// worktree, instead of failing.
+#[tokio::test]
+async fn a_run_in_a_folder_of_repositories_starts_in_the_folder() {
+    let s = setup_with("schedule-multi", bounded(), false, |config| config);
+    for repo in ["api", "web"] {
+        let path = s.root.join("repo").join(repo);
+        std::fs::create_dir_all(&path).unwrap_or_else(|e| panic!("{e}"));
+        git(&path, &["init", "--quiet", "--initial-branch", "main"]);
+        git(&path, &["commit", "--quiet", "--allow-empty", "-m", "one"]);
+    }
+    let id = s
+        .workbench
+        .save_schedule(None, input(&s.project, When::Manual), None)
+        .unwrap_or_else(|e| panic!("{e}"))
+        .schedule
+        .id;
+    let started = s
+        .workbench
+        .run_schedule_now(&id)
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(thread(&s.workbench, &started.id).worktree.is_none());
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }
@@ -392,7 +439,7 @@ async fn the_webhook_starts_a_run_only_with_its_schedules_token() {
     let events = wait_for(&s.workbench, &thread_id, |e| !users(e).is_empty()).await;
     let first = &users(&events)[0].0;
     assert!(
-        first.contains("<webhook-payload>\n{\"ref\": \"main\"}\n</webhook-payload>"),
+        first.contains("<webhook-payload-") && first.contains(">\n{\"ref\": \"main\"}\n</webhook-payload-"),
         "{first}"
     );
     // Past the daily cap: refused, and in the schedule's runs.
@@ -463,6 +510,9 @@ async fn an_agent_schedules_within_its_own_sessions_limits() {
         permission_mode: Some(PermissionMode::BypassPermissions),
         max_runs_per_day: Some(3),
         catch_up: None,
+        overlap: None,
+        timeout_minutes: None,
+        repo: None,
     };
     let view = s
         .workbench
@@ -495,6 +545,20 @@ async fn an_agent_schedules_within_its_own_sessions_limits() {
         .schedule
         .id;
     assert_eq!(s.workbench.schedules_for(&lead.id).map(|list| list.len()), Ok(2));
+    // `list_schedules` shows the person's schedule too, with whether each is on and its next run.
+    let listed = s.workbench.listed_for(&lead.id).unwrap_or_else(|e| panic!("{e}"));
+    let row = |id: &str| {
+        listed
+            .as_array()
+            .and_then(|rows| rows.iter().find(|row| row["id"] == id))
+            .cloned()
+            .unwrap_or_else(|| panic!("{id} listed"))
+    };
+    assert_eq!(row(&person)["addedBy"], "person");
+    assert_eq!(row(&view.schedule.id)["addedBy"], "agent");
+    assert_eq!(row(&view.schedule.id)["waitsForPerson"], true);
+    assert_eq!(row(&view.schedule.id)["enabled"], false);
+    assert!(row(&person).get("nextRunAt").is_some());
     let refused = s.workbench.unschedule_for(&lead.id, &person).err().map(|e| e.code);
     assert_eq!(refused, Some(OrchCode::NotYourSession));
     assert_eq!(s.workbench.unschedule_for(&lead.id, &view.schedule.id), Ok(()));
@@ -505,8 +569,8 @@ async fn an_agent_schedules_within_its_own_sessions_limits() {
 
 #[cfg(feature = "opencode")]
 #[tokio::test]
-async fn scheduling_opencode_in_auto_lists_the_available_modes() {
-    let s = setup("schedule-opencode-no-auto", Limits::default());
+async fn opencode_can_be_scheduled_in_auto() {
+    let s = setup("schedule-opencode-auto", Limits::default());
     let mut new = new_root(&s.project, "Lead");
     new.permission_mode = PermissionMode::BypassPermissions;
     let lead = root(&s, new).await;
@@ -519,19 +583,14 @@ async fn scheduling_opencode_in_auto_lists_the_available_modes() {
         permission_mode: Some(PermissionMode::Auto),
         max_runs_per_day: None,
         catch_up: None,
+        overlap: None,
+        timeout_minutes: None,
+        repo: None,
     };
-    let refused = s
-        .workbench
-        .schedule_for(&lead.id, request)
-        .await
-        .expect_err("OpenCode has no Auto mode");
-    assert_eq!(refused.code, OrchCode::BadInput);
-    assert_eq!(
-        refused.message,
-        "OpenCode has no Auto mode: it has no reviewer that decides which actions run. \
-         The modes it offers here: permission_mode plan or default or acceptEdits."
-    );
-    assert!(s.workbench.schedules().expect("schedules").is_empty());
+    if let Err(error) = s.workbench.schedule_for(&lead.id, request).await {
+        panic!("OpenCode was not scheduled in Auto: {}", error.message);
+    }
+    assert_eq!(s.workbench.schedules().map(|list| list.len()), Ok(1));
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }
@@ -554,6 +613,9 @@ async fn a_schedule_for_another_agent_never_carries_the_callers_model() {
         permission_mode: None,
         max_runs_per_day: None,
         catch_up: None,
+        overlap: None,
+        timeout_minutes: None,
+        repo: None,
     };
     let schedule = async |agent| {
         s.workbench

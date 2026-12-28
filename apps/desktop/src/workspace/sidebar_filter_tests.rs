@@ -253,7 +253,7 @@ fn the_empty_workspace_sessions_are_in_recent_not_a_project(cx: &mut TestAppCont
         );
         assert_eq!(
             workspace
-                .drawn_code_ids(workspace.sidebar.state(cx))
+                .drawn_code_ids(workspace.sidebar.state(cx), cx)
                 .first()
                 .map(String::as_str),
             Some("memo")

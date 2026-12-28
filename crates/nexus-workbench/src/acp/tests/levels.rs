@@ -280,4 +280,5 @@ fn a_required_launch_model_refusal_reports_only_the_fatal_error() {
     assert!(matches!(&refuse_model(&mut driver, model)[..], [
         Out::Event(WbEvent::Error { text, .. }), Out::Close
     ] if text == "Antigravity could not select this session's saved server model."));
+    assert!(!driver.closed);
 }

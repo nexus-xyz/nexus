@@ -8,7 +8,7 @@ use ashpd::zbus::{
     fdo::DBusProxy,
     message::{self, Type},
     names::OwnedUniqueName,
-    zvariant::Value,
+    Variant,
 };
 use futures::{FutureExt as _, StreamExt as _, channel::mpsc, select_biased};
 use gpui::{SharedString, SystemNotification, SystemNotificationResponse};
@@ -50,7 +50,7 @@ enum Owner {
 
 impl NotificationBus {
     pub(super) async fn run(
-        connect: impl Fn() -> ashpd::zbus::Result<Builder<'static>>,
+        connect: impl Fn() -> Builder<'static>,
         call_timeout: Duration,
         mut commands: mpsc::UnboundedReceiver<Command>,
         responses: mpsc::UnboundedSender<SystemNotificationResponse>,
@@ -60,7 +60,7 @@ impl NotificationBus {
                 continue;
             }
             let mut bus = match smol::future::race(
-                async { Self::connect(connect()?, call_timeout, responses.clone()).await },
+                async { Self::connect(connect(), call_timeout, responses.clone()).await },
                 async {
                     smol::Timer::after(CALL_TIMEOUT).await;
                     Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "connection timed out").into())
@@ -114,23 +114,23 @@ impl NotificationBus {
             dbus.add_match_rule(
                 MatchRule::builder()
                     .msg_type(Type::Signal)
-                    .sender(SERVICE)?
-                    .path(PATH)?
-                    .interface(SERVICE)?
-                    .member(member)?
-                    .build(),
+                    .sender(SERVICE)
+                    .path(PATH)
+                    .interface(SERVICE)
+                    .member(member)
+                    .build()?,
             )
             .await?;
         }
         dbus.add_match_rule(
             MatchRule::builder()
                 .msg_type(Type::Signal)
-                .sender(DBUS)?
-                .path(DBUS_PATH)?
-                .interface(DBUS)?
-                .member("NameOwnerChanged")?
-                .arg(0, SERVICE)?
-                .build(),
+                .sender(DBUS)
+                .path(DBUS_PATH)
+                .interface(DBUS)
+                .member("NameOwnerChanged")
+                .arg(0, SERVICE)
+                .build()?,
         )
         .await?;
         Ok(Self {
@@ -170,7 +170,7 @@ impl NotificationBus {
         let Some((destination, id)) = self.live_destination(&tag) else {
             return Ok(());
         };
-        let request = Self::method(destination, "CloseNotification")?.build(&(id,))?;
+        let request = Self::method(destination, "CloseNotification").build(&(id,))?;
         let owner = destination.to_owned();
         self.exchange(request).await?;
         if self.live_destination(&tag) == Some((&owner, id)) {
@@ -187,9 +187,9 @@ impl NotificationBus {
         self.live.id_for(tag).map(|id| (owner.as_str(), id))
     }
 
-    fn method<'a>(destination: &'a str, name: &'static str) -> ashpd::zbus::Result<message::Builder<'a>> {
-        Message::method_call(PATH, name)?
-            .interface(SERVICE)?
+    fn method<'a>(destination: &'a str, name: &'static str) -> message::Builder<'a> {
+        Message::method_call(PATH, name)
+            .interface(SERVICE)
             .destination(destination)
     }
 
@@ -219,8 +219,8 @@ impl NotificationBus {
                 .unwrap_or_default()
         });
         let (destination, replaces_id) = self.live_destination(&entry.tag).unwrap_or((SERVICE, 0));
-        let hints = HashMap::<&str, Value<'_>>::new();
-        let request = Self::method(destination, "Notify")?.build(&(
+        let hints = HashMap::<&str, Variant<'_>>::new();
+        let request = Self::method(destination, "Notify").build(&(
             app_name,
             replaces_id,
             "",

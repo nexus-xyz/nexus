@@ -11,7 +11,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 use crate::event::WbEvent;
-use crate::{ByNexus, Workbench};
+use crate::{ByNexus, Workbench, next_login_line};
 
 /// What the log says where a retry's Continue goes to the agent: Nexus runs the turn again, not the person.
 pub(crate) const RETRY_NOTICE: &str = "Nexus is running the turn again.";
@@ -22,6 +22,15 @@ pub(crate) const WAITS: [Duration; 3] = [
     Duration::from_secs(30),
     Duration::from_secs(80),
 ];
+
+/// What the turn about to end failed on, as the agent said before its result; each is taken when the turn ends.
+#[derive(Default)]
+pub(crate) struct Faults {
+    /// A passing provider fault (`Out::Busy`).
+    pub(crate) busy: Option<Busy>,
+    /// The agent's sign-in (`Out::AuthFailed`).
+    pub(crate) auth_failed: bool,
+}
 
 /// A passing fault at the agent's provider: the same request can succeed a little later.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,22 +117,59 @@ impl Busy {
     }
 }
 
+/// How a turn's end that a retry follows closes ([`next`]): "… Retrying in 10 s."
+const RETRYING: &str = " Retrying in ";
+/// How a turn's end after the last retry closes ([`next`]).
+const GAVE_UP: &str = "Send a message to try again.";
+
 /// After a turn that a passing fault ended, with `tries` retries made since the person's message: how long the next
 /// one waits (None: no more tries), and what the turn's end says.
 pub(crate) fn next(error: &str, tries: usize) -> (Option<Duration>, String) {
     match WAITS.get(tries) {
-        Some(wait) => (Some(*wait), format!("{error} Retrying in {} s.", wait.as_secs())),
+        Some(wait) => (Some(*wait), format!("{error}{RETRYING}{} s.", wait.as_secs())),
         None => (
             None,
-            format!(
-                "{error} Nexus tried {} more times. Send a message to try again.",
-                WAITS.len()
-            ),
+            format!("{error} Nexus tried {} more times. {GAVE_UP}", WAITS.len()),
         ),
     }
 }
 
+/// Whether a turn's end `error` says a retry follows it ([`next`]): the session goes on by itself.
+pub(crate) fn retrying(error: &str) -> bool {
+    error
+        .rsplit_once(RETRYING)
+        .and_then(|(_, rest)| rest.strip_suffix(" s."))
+        .is_some_and(|secs| !secs.is_empty() && secs.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// Whether a turn's end `error` says the last retry of a passing fault failed too ([`next`]).
+pub(crate) fn gave_up(error: &str) -> bool {
+    error.ends_with(GAVE_UP)
+}
+
 impl Workbench {
+    /// A plan session's turn error, with the agent's "Not logged in" ([`crate::rotate::reads_signed_out`]) said as what to
+    /// do: which account is signed out and where to sign it in again. Other errors, and other sessions, keep theirs.
+    pub(crate) fn signed_out_error(&self, thread_id: &str, error: Option<String>) -> Option<String> {
+        let text = error?;
+        if let Some(ended) = self.inner.host.plan_login_refused(thread_id, &text) {
+            return Some(ended);
+        }
+        if !crate::rotate::reads_signed_out(&text) {
+            return Some(text);
+        }
+        let Ok(record) = self.record(thread_id) else {
+            return Some(text);
+        };
+        if Self::plan_accounts(&record.summary).is_none() {
+            return Some(text);
+        }
+        Some(
+            self.rotation_of(record.summary.agent)
+                .map_or(text, |rotation| rotation.signed_out(&record.summary.account)),
+        )
+    }
+
     /// After a turn that a passing fault ended at log row `ended`: waits, then sends Continue. Not when the session
     /// moved on meanwhile: the person wrote or stopped it, or archived or settled it.
     pub(crate) fn retry_busy_turn(&self, thread_id: &str, ended: i64, wait: Duration) {
@@ -134,6 +180,7 @@ impl Workbench {
         let id = thread_id.to_string();
         runtime.spawn_boxed(async move {
             tokio::time::sleep(wait).await;
+            let stops = next_login_line::stops(&this, &id);
             if !this.busy_retry_due(&id, ended) {
                 return;
             }
@@ -141,15 +188,19 @@ impl Workbench {
                 .continue_by_nexus(
                     &id,
                     ByNexus::Notice(Box::new(crate::event::WbEvent::notice(RETRY_NOTICE))),
+                    stops,
                 )
                 .await;
-            if let Err(error) = sent {
+            if let Err(error) = sent
+                && error != next_login_line::HELD
+            {
                 eprintln!("nexus-workbench: {id}: the turn could not run again: {error}");
                 let _ = this.append(
                     &id,
                     WbEvent::Error {
                         text: "Nexus could not retry the turn.".into(),
                         detail: Some(error.to_string()),
+                        code: None,
                     },
                 );
             }
@@ -160,7 +211,8 @@ impl Workbench {
         let Ok(record) = self.record(thread_id) else {
             return false;
         };
-        if record.summary.dormant() || crate::linked::Halt::of(&record).is_some() {
+        let halted = crate::linked::Halt::of(&record).is_some();
+        if record.summary.dormant() || halted || crate::work_owner::waits(self, thread_id) {
             return false;
         }
         if let Some(live) = self.live(thread_id) {

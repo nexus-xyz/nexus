@@ -157,7 +157,7 @@ impl Workbench {
         let Some(parent) = self.reader().thread(parent_id)? else {
             return Ok(unavailable);
         };
-        if child.scope != parent.scope
+        if child.scope.scope() != parent.scope.scope()
             || !self.in_scope(&parent.scope)
             || parent.summary.archived
             || Halt::of(&parent).is_some()
@@ -260,7 +260,7 @@ impl Workbench {
             return refuse(OrchCode::Halted, crate::linked::halts::refusal(halt));
         }
         let child = Self::direct_child_in(&reader, parent_id, child_id)?;
-        if child.scope != parent.scope {
+        if child.scope.scope() != parent.scope.scope() {
             return refuse(
                 OrchCode::NotYourSession,
                 "That session is not a child in this organization.",

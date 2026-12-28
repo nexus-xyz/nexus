@@ -1,15 +1,21 @@
-//! Every purchase asks the person. Before `browser_click`, the page script describes the control
-//! (`window.__nxPreview.purchase`), and [`detect`] says whether the click would complete a purchase: its words say Buy,
-//! Pay, Place order and the like, or it submits a form on a checkout page. Such a click waits for the person's answer
-//! in a prompt that shows the price and the merchant (the app's `checkout.rs`). The prompt has no "always": the next
-//! purchase asks again. After an approved purchase, a confirmation page ([`confirmed`]) leaves a receipt in the
-//! session's log. A browser with nobody to ask, such as a cloud machine's, refuses such a click.
+//! Every purchase asks the person. Before `browser_click`, the page script describes the control that the click reaches
+//! (`window.__nxPreview.purchase`), and [`detect`] says whether the click can complete a purchase: its words say Buy,
+//! Pay, Place order and the like in one of many languages (`purchase/words.rs`), or it submits a form on a checkout
+//! page. When unsure, it asks: a button on a checkout page, with a price in it, or beside a price counts too unless
+//! its words explain it. Such a click waits for the person's answer in a prompt that shows the price and the merchant
+//! (the app's `checkout.rs`). The prompt has no "always": the next purchase asks again. After an approved purchase, a
+//! confirmation page ([`confirmed`]) leaves a receipt in the session's log. A browser with nobody to ask, such as a
+//! cloud machine's, refuses such a click.
 
 use std::sync::LazyLock;
 
 use regex::Regex;
 use serde::Deserialize;
 use serde_json::Value;
+
+mod words;
+
+use words::Words;
 
 /// A purchase the agent is about to complete: where, and the price the page shows near the control.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -20,37 +26,12 @@ pub struct Purchase {
     pub price: Option<String>,
 }
 
-/// Word runs on a control that complete a purchase. A run matches consecutive words.
-const PURCHASE_WORDS: &[&[&str]] = &[
-    &["buy"],
-    &["pay"],
-    &["purchase"],
-    &["subscribe"],
-    &["place", "order"],
-    &["place", "my", "order"],
-    &["place", "your", "order"],
-    &["submit", "order"],
-    &["submit", "payment"],
-    &["confirm", "order"],
-    &["confirm", "and", "pay"],
-    &["confirm", "purchase"],
-    &["confirm", "payment"],
-    &["complete", "order"],
-    &["complete", "purchase"],
-    &["complete", "payment"],
-    &["order", "now"],
-    &["start", "subscription"],
-];
-
-/// Words that keep a control from paying: it fills a cart or a list, or only goes on to the checkout.
-const NOT_PURCHASE_WORDS: &[&str] = &["cart", "basket", "bag", "wishlist"];
-
-/// Words in a page's address or title that say it takes payment.
-const CHECKOUT_WORDS: &[&str] = &["checkout", "payment", "billing", "pay"];
-
 /// Words before a price that say it is what the person pays.
 static TOTAL: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b(?:grand total|order total|total|amount due|to pay|you pay)\b").expect("total")
+    Regex::new(
+        r"(?i)\b(?:grand total|order total|total|totaal|totale|totalt|summe|gesamt|gesamtsumme|gesamtbetrag|suma|razem|celkem|toplam|итого|всего|amount due|to pay|you pay)\b|合計|合计|總計|总计|합계|총액",
+    )
+    .expect("total")
 });
 
 /// Phrases on a page that confirm a purchase went through.
@@ -95,10 +76,12 @@ const CONFIRMATION_PATHS: &[&str] = &[
 /// A price as pages write it: a currency sign or code before the number (`$1,234.56`, `USD 12`, `R$ 10,50`) or after
 /// it (`12,00 €`, `12.00 USD`).
 static PRICE: LazyLock<Regex> = LazyLock::new(|| {
-    let currency = r"(?:US\$|CA\$|A\$|C\$|NZ\$|HK\$|S\$|R\$|\$|€|£|¥|₹|₩|₽|₺|₪|₫|₱|(?:USD|EUR|GBP|JPY|CAD|AUD|CHF|CNY|INR|BRL|MXN|SEK|NOK|DKK|PLN|NZD|SGD|HKD|KRW)\b)";
+    let currency = r"(?:US\$|CA\$|A\$|C\$|NZ\$|HK\$|S\$|R\$|\$|€|£|¥|₹|₩|₽|₺|₪|₫|₱|₴|₸|฿|\b(?:USD|EUR|GBP|JPY|CAD|AUD|CHF|CNY|INR|BRL|MXN|SEK|NOK|DKK|PLN|NZD|SGD|HKD|KRW|CZK|HUF|RON|BGN|TRY|RUB|UAH|ILS|AED|SAR|EGP|ZAR|THB|IDR|MYR|VND|PHP|TWD|Rp|RM|Rs|kr|zł)\b)";
+    let after = r"(?:€|£|₽|₺|₪|₫|₴|₸|฿|円|元|원|บาท|ر\.س|د\.إ|ريال|درهم|جنيه|تومان|ریال|(?:kr|zł|Kč|Ft|lei|лв|руб|грн|дин|ден|TL|USD|EUR|GBP|CHF|SEK|NOK|DKK|PLN|CZK|HUF|RON|BGN|TRY|RUB|UAH|ILS|AED|SAR)\b)";
     let number = r"\d{1,3}(?:[,.\x{202F}\x{00A0} ]\d{3})+(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?";
+    let space = r"[\x{202F}\x{00A0} ]?";
     Regex::new(&format!(
-        r"(?:{currency}[\x{{00A0}} ]?(?:{number}))|(?:(?:{number})[\x{{00A0}} ]?(?:€|£|kr|zł|(?:USD|EUR|GBP|CHF|SEK|NOK|DKK|PLN)\b))"
+        r"(?:{currency}\.?{space}(?:{number}))|(?:(?:{number}){space}{after})"
     ))
     .expect("the price pattern")
 });
@@ -111,6 +94,8 @@ struct Control {
     label: String,
     title: String,
     submits: bool,
+    /// It acts when clicked: a button, not a field and not a link that only opens an address.
+    button: bool,
     near: String,
     totals: String,
     page: ControlPage,
@@ -120,45 +105,62 @@ struct Control {
 struct ControlPage {
     url: String,
     title: String,
+    /// The language the page states for the control, or empty.
+    lang: String,
     card: bool,
 }
 
-/// Whether a click on the control `purchase` described completes a purchase, and if so, its merchant and price. `None`
-/// only for a control whose whole description parsed and names no purchase. It fails closed: a description that is
-/// missing, not an object, or lacks a field is a purchase whose price is not shown, so the person is asked. The
+/// Whether a click on the control `purchase` described can complete a purchase, and if so, its merchant and price.
+/// `None` only for a control whose whole description parsed and that pays nothing. It fails closed: a description that
+/// is missing, not an object, or lacks a field is a purchase whose price is not shown, so the person is asked. The
 /// merchant is the host of `tab_url`, the address the browser holds for the tab, not one the page reports.
 pub fn detect(control: &Value, tab_url: &str) -> Option<Purchase> {
     let merchant = host(tab_url);
     let Ok(control) = Control::deserialize(control) else {
         return Some(Purchase { merchant, price: None });
     };
-    let words: Vec<String> = [&control.text, &control.label, &control.title]
-        .into_iter()
-        .flat_map(|text| words(text))
-        .collect();
-    let says_purchase = PURCHASE_WORDS.iter().any(|run| has_run(&words, run))
-        && !words.iter().any(|word| NOT_PURCHASE_WORDS.contains(&word.as_str()));
-    let submits_checkout =
-        control.submits && is_checkout_page(&control.page.url, &control.page.title, control.page.card);
-    if !says_purchase && !submits_checkout {
+    let own = price(&control.text).or_else(|| price(&control.label));
+    if !pays(&control, own.is_some()) {
         return None;
     }
-    let price = price(&control.text)
-        .or_else(|| price(&control.label))
-        .or_else(|| total(&control.totals))
-        .or_else(|| total(&control.near));
+    let price = own.or_else(|| total(&control.totals)).or_else(|| total(&control.near));
     Some(Purchase { merchant, price })
+}
+
+/// Whether the control can complete a purchase. `priced`: its own words hold a price.
+fn pays(control: &Control, priced: bool) -> bool {
+    let shown = [&control.text, &control.label, &control.title]
+        .map(String::as_str)
+        .join("\n");
+    let words = Words::of(&shown);
+    let checkout = is_checkout_page(&control.page.url, &control.page.title, control.page.card);
+    // "Buy" beside "cart" only fills the cart. On a checkout page nothing is left to fill.
+    // The name of a cart icon ("shopping_cart") says nothing about what the button does.
+    let written: Vec<&str> = shown.split_whitespace().filter(|word| !word.contains('_')).collect();
+    let fills_cart = !checkout && Words::of(&written.join(" ")).name_a_cart();
+    if words.pay() || (words.buy() && !fills_cart) || (control.submits && checkout) {
+        return true;
+    }
+    if !control.button || fills_cart {
+        return false;
+    }
+    // From here the words do not say that it pays. A button that does has one of these about it.
+    let known = words.any() && !words.agree() && words::covers(&control.page.lang, &shown);
+    priced || (!words.are_harmless() && (checkout || (!known && price(&control.near).is_some())))
 }
 
 /// Whether a page takes payment: its address or title says checkout, payment or billing, or it asks for a card.
 pub fn is_checkout_page(url: &str, title: &str, card: bool) -> bool {
-    let path = url::Url::parse(url)
-        .map(|url| url.path().to_string())
+    let address = url::Url::parse(url)
+        .map(|url| {
+            [url.host_str(), Some(url.path()), url.fragment()]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
         .unwrap_or_default();
-    card || words(&path)
-        .into_iter()
-        .chain(words(title))
-        .any(|word| CHECKOUT_WORDS.contains(&word.as_str()))
+    card || Words::of(&address).name_a_checkout() || Words::of(title).name_a_checkout()
 }
 
 /// The first price in `text`, as written.
@@ -233,21 +235,6 @@ pub const DECLINED: &str =
 pub const UNANSWERED: &str = "The person did not answer the purchase prompt in time. Nothing was bought. Ask them in the chat before trying again.";
 /// The notification's text.
 pub const NOTICE: &str = "Approve or decline a purchase to continue your website task.";
-
-/// The lowercase words of `text`, split at anything not a letter or digit. A control's text is written for people, so
-/// a brand like "PayPal" stays one word.
-fn words(text: &str) -> Vec<String> {
-    text.split(|char: char| !char.is_alphanumeric())
-        .filter(|word| !word.is_empty())
-        .map(str::to_lowercase)
-        .collect()
-}
-
-fn has_run(words: &[String], run: &[&str]) -> bool {
-    words
-        .windows(run.len())
-        .any(|window| window.iter().zip(run).all(|(word, want)| word == want))
-}
 
 #[cfg(test)]
 #[path = "purchase_tests.rs"]

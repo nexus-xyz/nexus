@@ -104,7 +104,7 @@ fn book() {
     println!("{path}");
     println!("build: {}", if cfg!(debug_assertions) { "debug" } else { "release" });
 
-    // 1. The file: read as it is, and as the reader gets it today (read, base64 out, base64 back).
+    // 1. The file: read as it is, and through base64 as a server's preview brings it (read, base64 out, base64 back).
     let started = Instant::now();
     let bytes = std::fs::read(&path).expect("the PDF reads");
     let read_ms = ms(started);
@@ -121,7 +121,7 @@ fn book() {
     assert_eq!(decoded, bytes);
     drop((preview, decoded));
     println!(
-        "file {file_mb:.1} MB: read {read_ms:.1} ms; as the reader reads it (read + base64 {base64_mb:.1} MB) {preview_ms:.1} ms, \
+        "file {file_mb:.1} MB: read {read_ms:.1} ms; through base64 (read + base64 {base64_mb:.1} MB) {preview_ms:.1} ms, \
          decoded again {decode_ms:.1} ms; peak held in that path {:.1} MB",
         file_mb * 2. + base64_mb
     );
@@ -228,8 +228,8 @@ fn book() {
         }
         println!("every page at {label}, one thread:");
         line("draw (hayro)", "ms", draw);
-        line("to a GPUI image (copy + recolour)", "ms", convert);
-        line("  of which a copy of the page's pixels", "ms", copy);
+        line("to a GPUI image (recolour in place)", "ms", convert);
+        line("  a copy of the page's pixels, for scale", "ms", copy);
         line("megapixels a page", "MP", mp);
         println!(
             "  footprint grew {:+.0} MB while drawing (the hayro cache)",
@@ -333,7 +333,7 @@ fn book() {
         );
         // A page's last-seen pixels kept on disk, read back before anything is parsed.
         if let Some(bgra) = first_page_bgra {
-            let file = std::env::temp_dir().join(format!("b31-preview-{}", std::process::id()));
+            let file = std::env::temp_dir().join(format!("pdf-bench-preview-{}", std::process::id()));
             std::fs::write(&file, &bgra).unwrap();
             let started = Instant::now();
             let back = std::fs::read(&file).unwrap();
@@ -446,20 +446,67 @@ fn book() {
     );
     drop(read);
 
-    // 7. The find index through the engine, as find builds it on the render thread.
+    // Include open time and consume images as they arrive, as the reader does.
+    let started = Instant::now();
+    let (mut engine, _, mut answered) = Engine::open(bytes.clone()).expect("opens");
+    let keys: Vec<_> = sizes
+        .iter()
+        .enumerate()
+        .map(|(page, &size)| Key {
+            page,
+            bucket: fit_bucket(size, pane),
+            theme: Theme::Light,
+        })
+        .collect();
+    engine.want(&keys);
+    for _ in &keys {
+        assert!(matches!(
+            futures::executor::block_on(futures::StreamExt::next(&mut answered)),
+            Some(Done::Page(..))
+        ));
+    }
+    println!("every page at Fit width through the engine: {:.0} ms", ms(started));
+    drop((engine, answered));
+    first_pixels();
+
+    // 7. The find index through the engine.
     let started = Instant::now();
     let (mut engine, _, mut answered) = Engine::open(bytes.clone()).expect("opens");
     engine.index(0);
+    let mut indexes = vec![None; sizes.len()];
     let mut indexed = 0;
     while indexed < sizes.len() {
-        if let Done::Indexed(..) =
+        if let Done::Indexed(page, index) =
             futures::executor::block_on(futures::StreamExt::next(&mut answered)).expect("an answer")
         {
+            indexes[page] = Some(index);
             indexed += 1;
         }
     }
     println!("find index of every page through the engine: {:.0} ms", ms(started));
     drop((engine, answered));
+
+    // Time the cache read separately from PDF parsing and message delivery.
+    {
+        use crate::pdf_disk_cache::{Cache, CacheKey};
+        let root = tempfile::tempdir().unwrap();
+        let cache = Cache::at(root.path().into());
+        let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+        let key = CacheKey::new(&bytes, modified);
+        let indexes: Vec<_> = indexes.into_iter().map(Option::unwrap).collect();
+        cache.store_index(key, &indexes).unwrap();
+        drop(indexes);
+        let dir = std::fs::read_dir(root.path()).unwrap().next().unwrap().unwrap().path();
+        let size = std::fs::metadata(dir.join("index.bin")).unwrap().len();
+        let mut reads = Vec::new();
+        for _ in 0..11 {
+            let started = Instant::now();
+            let loaded = cache.load_index(CacheKey::new(&bytes, modified), sizes.len()).unwrap();
+            reads.push(ms(started));
+            assert_eq!(loaded.len(), sizes.len());
+        }
+        println!("warm find index: {size} bytes, median {:.2} ms", spread(reads).0);
+    }
 
     // 8. The same over every core.
     let started = Instant::now();
@@ -597,7 +644,7 @@ fn differs_from_poppler(
             bg_color: WHITE,
         },
     );
-    let out = std::env::temp_dir().join(format!("b31-poppler-{}-{page}", std::process::id()));
+    let out = std::env::temp_dir().join(format!("pdf-bench-poppler-{}-{page}", std::process::id()));
     let status = std::process::Command::new("pdftoppm")
         .args([
             "-cropbox",

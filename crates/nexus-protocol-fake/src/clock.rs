@@ -14,6 +14,24 @@ pub fn time(ms: u64) -> String {
     format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{milli:03}Z")
 }
 
+/// Whether `text` is a time as the wire writes one: RFC 3339 in UTC, such as `2026-12-21T07:00:00Z`.
+pub fn is_time(text: &str) -> bool {
+    let Some((time, rest)) = text.split_at_checked(19) else {
+        return false;
+    };
+    let shape = time
+        .bytes()
+        .zip(*b"0000-00-00T00:00:00")
+        .all(|(byte, like)| match like {
+            b'0' => byte.is_ascii_digit(),
+            like => byte == like,
+        });
+    let fraction = rest
+        .strip_suffix('Z')
+        .map(|rest| rest.strip_prefix('.').unwrap_or(rest));
+    shape && fraction.is_some_and(|digits| digits.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
 /// The calendar date of a day number since 1970-01-01 (Howard Hinnant's `civil_from_days`).
 fn civil(days: i64) -> (i64, i64, i64) {
     let z = days + 719_468;
@@ -33,6 +51,8 @@ mod tests {
     #[test]
     fn writes_the_start_and_a_later_day() {
         assert_eq!(super::time(0), "2026-12-21T07:00:00.000Z");
+        assert!(super::is_time(&super::time(0)) && super::is_time("2026-12-21T07:00:00Z"));
+        assert!(!super::is_time("tomorrow") && !super::is_time("2026-12-21T07:00:00+01:00"));
         // 11 days and 17 hours on: over a year's end.
         assert_eq!(super::time((11 * 24 + 17) * 3_600_000 + 1), "2027-01-02T00:00:00.001Z");
     }

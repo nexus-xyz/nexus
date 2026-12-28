@@ -145,6 +145,11 @@ fn feed(server: &Server, installed: &str, mode: Mode, cache: Option<&Scratch>) -
         cef: None,
         cache: cache.map(|scratch| Cache::new(scratch.0.clone())),
         progress: Box::new(|_, _, _, _| {}),
+        system: System {
+            name: "macOS",
+            version: Some("15.1".into()),
+        },
+        needs: Default::default(),
     }
 }
 
@@ -624,4 +629,162 @@ async fn a_version_a_header_cannot_carry_does_not_stop_the_check() {
         .await
         .expect("the manifest");
     assert_eq!(server.agents(LATEST), vec![None]);
+}
+
+/// The disposable key of the app after this one, and its signatures of `BYTES` for 2.0.0: `AFTER` has the word
+/// `next:test`, `PLAIN` has no such word. Its secret half was not kept.
+const AFTER_KEY: &str = include_str!("../../fixtures/after.pub");
+const AFTER: &str = include_str!("../../fixtures/update.txt.after.sig");
+const PLAIN: &str = include_str!("../../fixtures/update.txt.plain.sig");
+const AFTER_FILE: &str = "/desktop/stable/2.0.0/update.txt";
+
+/// A feed at 1.0.0 with 2.0.0 as the app after it.
+fn with_next(signature: &str, minimum: Option<&str>) -> Server {
+    let (signature, minimum) = (signature.trim().to_string(), minimum.map(str::to_string));
+    serve(move |address| {
+        let mut next = serde_json::json!({
+            "version": "2.0.0",
+            "url": format!("{address}{AFTER_FILE}"),
+            "signature": signature,
+        });
+        if let Some(minimum) = minimum {
+            next["minimumSystem"] = minimum.into();
+        }
+        let body = serde_json::json!({
+            "version": "1.0.0",
+            "platforms": { "test": { "url": format!("{address}{FILE}"), "signature": SIGNATURE.trim() } },
+            "next": { "test": next },
+        });
+        vec![
+            (LATEST.into(), 200, body.to_string().into_bytes()),
+            (FILE.into(), 200, BYTES.to_vec()),
+            (AFTER_FILE.into(), 200, BYTES.to_vec()),
+        ]
+    })
+}
+
+fn next_feed(server: &Server, installed: &str, system: Option<&str>, cache: Option<&Scratch>) -> Feed {
+    Feed {
+        pubkey: format!("{KEY} {AFTER_KEY}"),
+        system: System {
+            name: "macOS",
+            version: system.map(str::to_string),
+        },
+        ..feed(server, installed, Mode::Install, cache)
+    }
+}
+
+fn needs(feed: &Feed) -> Option<String> {
+    feed.needs.lock().unwrap().clone()
+}
+
+#[tokio::test]
+async fn the_feeds_own_version_comes_first_and_the_app_after_it_second() {
+    let server = with_next(AFTER, Some("13.0"));
+    let first = check(&next_feed(&server, "0.9.0", Some("15.1"), None))
+        .await
+        .expect("checked")
+        .expect("newer");
+    assert_eq!(first.version, "1.0.0");
+    assert_eq!(server.hits(AFTER_FILE), 0);
+    let second = check(&next_feed(&server, "1.0.0", Some("15.1"), None))
+        .await
+        .expect("checked")
+        .expect("the app after it");
+    assert_eq!(second.version, "2.0.0");
+    assert!(matches!(second.artifact, Prepared::Verified { thin: false, .. }));
+    // It is installed, or an even newer one is.
+    for installed in ["2.0.0", "2.0.1"] {
+        let feed = next_feed(&server, installed, Some("15.1"), None);
+        assert!(check(&feed).await.expect("checked").is_none());
+        assert_eq!(needs(&feed), None);
+    }
+}
+
+#[tokio::test]
+async fn a_system_that_is_too_old_keeps_the_install_and_says_what_is_needed() {
+    let server = with_next(AFTER, Some("13.0"));
+    let old = next_feed(&server, "1.0.0", Some("12.7.6"), None);
+    assert!(check(&old).await.expect("checked").is_none());
+    assert_eq!(needs(&old).as_deref(), Some("macOS 13.0"));
+    // The feed's own newer version still comes.
+    let behind = next_feed(&server, "0.9.0", Some("12.7.6"), None);
+    assert_eq!(check(&behind).await.expect("checked").expect("newer").version, "1.0.0");
+    // A system or a minimum that cannot be read: nothing is offered, and nothing is claimed.
+    let unknown = next_feed(&server, "1.0.0", None, None);
+    assert!(check(&unknown).await.expect("checked").is_none());
+    assert_eq!(needs(&unknown), None);
+    let silent = with_next(AFTER, None);
+    let feed = next_feed(&silent, "1.0.0", Some("15.1"), None);
+    assert!(check(&feed).await.expect("checked").is_none());
+    assert_eq!((server.hits(AFTER_FILE), silent.hits(AFTER_FILE)), (0, 0));
+}
+
+#[tokio::test]
+async fn only_a_file_signed_as_the_next_app_is_taken_as_one() {
+    // The same bytes, version, name and key, but signed for the feed's own entry.
+    let server = with_next(PLAIN, Some("13.0"));
+    let scratch = Scratch::new();
+    let failure = check(&next_feed(&server, "1.0.0", Some("15.1"), Some(&scratch)))
+        .await
+        .expect_err("not signed as the next app");
+    assert_eq!(failure.code, "verification_failed");
+    assert!(!scratch.0.join("artifact").exists());
+    // Signed as the next app of another platform.
+    let elsewhere = Feed {
+        target: "other".into(),
+        ..next_feed(&server, "1.0.0", Some("15.1"), None)
+    };
+    let release = Release {
+        version: "2.0.0".to_string(),
+        artifact: Candidate {
+            full: Platform {
+                url: format!("{}{AFTER_FILE}", server.address),
+                signature: AFTER.trim().into(),
+            },
+            thin: None,
+            next: true,
+        },
+    };
+    let failure = crate::Feed::prepare(&elsewhere, release)
+        .await
+        .expect_err("another platform");
+    assert_eq!(failure.code, "verification_failed");
+    // A file signed as the next app does not come as the feed's own version, which older systems take too.
+    let swapped = serve(|address| {
+        let body = serde_json::json!({
+            "version": "2.0.0",
+            "platforms": { "test": { "url": format!("{address}{AFTER_FILE}"), "signature": AFTER.trim() } },
+        });
+        vec![
+            (LATEST.into(), 200, body.to_string().into_bytes()),
+            (AFTER_FILE.into(), 200, BYTES.to_vec()),
+        ]
+    });
+    let failure = check(&next_feed(&swapped, "1.0.0", Some("15.1"), None))
+        .await
+        .expect_err("only for next");
+    assert_eq!(failure.code, "verification_failed");
+}
+
+#[tokio::test]
+async fn the_next_app_is_reused_after_a_restart_and_dropped_when_the_feed_takes_it_away() {
+    let server = with_next(AFTER, Some("13.0"));
+    let scratch = Scratch::new();
+    for _ in 0..2 {
+        let release = check(&next_feed(&server, "1.0.0", Some("15.1"), Some(&scratch)))
+            .await
+            .expect("checked")
+            .expect("the next app");
+        assert_eq!(release.version, "2.0.0");
+    }
+    assert_eq!(server.hits(AFTER_FILE), 1);
+    let without = release(BYTES);
+    assert!(
+        check(&next_feed(&without, "1.0.0", Some("15.1"), Some(&scratch)))
+            .await
+            .expect("checked")
+            .is_none()
+    );
+    assert!(!scratch.0.join("artifact").exists());
 }

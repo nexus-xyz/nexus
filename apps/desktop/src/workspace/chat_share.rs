@@ -243,7 +243,7 @@ impl ChatShare {
                         if let Some(error) = answer["refreshError"].as_str() {
                             this.ready = false;
                             this.problem = Some(format!(
-                                "The change was saved, but the chat could not reload: {error}. Retry reloads it."
+                                "The change was saved, but the session could not reload: {error}. Retry reloads it."
                             ));
                         } else {
                             this.detail = answer["detail"].clone();

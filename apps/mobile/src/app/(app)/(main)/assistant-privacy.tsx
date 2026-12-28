@@ -1,3 +1,4 @@
+import { useConnectorCatalog } from "@/connector-catalog";
 import { NEVER_TRAINS, PAUSE_TITLE, pausedLine, revokedText, revokeText, type AgentClient, type AgentPrivacyView } from "@nexus/kit";
 import { useEffect, useState } from "react";
 import { Alert } from "react-native";
@@ -25,6 +26,7 @@ export default function AssistantPrivacy() {
 }
 
 function PrivacyPage({ agent }: { agent: AgentClient }) {
+  useConnectorCatalog();
   const toast = useToast();
   const [read, setRead] = useState<Read>({ kind: "loading" });
   const [reads, setReads] = useState(0);

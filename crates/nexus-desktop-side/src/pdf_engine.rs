@@ -1,13 +1,12 @@
-//! The PDF reader's render engine: one thread keeps the PDF open with a hayro cache (started afresh every
-//! `CACHE_DRAWS` pages) and draws the pages the view asks for, straight to GPUI's BGRA images (no PNG round trip). A page is asked for at a scale bucket (steps of
-//! 2^(1/4)), so a zoom that lands near a bucket shows sharp at once and the view scales the nearest drawn bucket in
-//! between. The view says which pages it still wants each frame; asks it no longer wants are skipped. Measured on a
-//! 541-page textbook (release build, Apple silicon): ~2.5 ms a page at 2x (p95 10.5 ms), 7.8 MB a page at 2x. A page
-//! is asked for in a page theme too, and recoloured for it as it draws (`pdf_theme.rs`). Once find opens it also
-//! indexes every page's text (`pdf_find.rs`), a page at a time and only while nothing else waits.
+//! PDF workers draw requested pages and tiles, read text and index idle pages for search.
+//! The view supplies keys in priority order. Workers skip obsolete keys and can finish in any order.
+
+mod pool;
+#[cfg(test)]
+mod pool_tests;
 
 use std::collections::HashSet;
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex};
 
 use futures::channel::mpsc as answers;
 use gpui_kit::RenderImage;
@@ -134,31 +133,36 @@ pub struct Opened {
 }
 
 pub struct Engine {
-    jobs: mpsc::Sender<Job>,
+    jobs: Jobs,
     wanted: Arc<Wanted>,
     asked: HashSet<Key>,
     asked_tiles: HashSet<TileKey>,
     texts: HashSet<usize>,
     /// Whether the pages are being indexed for find, or have been.
     indexing: bool,
-    /// UI tests' deterministic scheduler refuses wakes from another thread: there the jobs run on the caller's.
-    inline: Option<(Arc<Vec<u8>>, answers::UnboundedSender<Done>)>,
+}
+
+enum Jobs {
+    Pool(pool::Pool),
+    Inline(Arc<Vec<u8>>, answers::UnboundedSender<Done>),
 }
 
 impl Engine {
-    /// As `open`, with every job done on the caller's thread when asked (UI tests).
+    /// Run on the caller's thread for UI tests with a deterministic scheduler.
     pub fn open_inline(bytes: Arc<Vec<u8>>) -> Result<(Engine, Opened, answers::UnboundedReceiver<Done>), String> {
-        let (mut engine, opened, answered) = Self::open(bytes.clone())?;
-        let (answer, inline_answered) = answers::unbounded();
-        engine.inline = Some((bytes, answer));
-        drop(answered);
-        Ok((engine, opened, inline_answered))
+        Self::open_with_workers(bytes, 0)
     }
 
-    /// Open the PDF in `bytes` (slow-ish: run it off the UI thread) and start its render thread. The thread ends when
-    /// the engine is dropped.
+    /// Open off the UI thread. The first worker reuses the document parsed here.
     pub fn open(bytes: Arc<Vec<u8>>) -> Result<(Engine, Opened, answers::UnboundedReceiver<Done>), String> {
-        let opened = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        Self::open_with_workers(bytes, pool::workers())
+    }
+
+    fn open_with_workers(
+        bytes: Arc<Vec<u8>>,
+        workers: usize,
+    ) -> Result<(Engine, Opened, answers::UnboundedReceiver<Done>), String> {
+        let (pdf, opened) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let pdf = Pdf::new(bytes.clone()).map_err(|error| match error {
                 hayro::hayro_syntax::LoadPdfError::Decryption(_) => "It is encrypted.".to_string(),
                 hayro::hayro_syntax::LoadPdfError::Invalid => "It is not a valid PDF.".to_string(),
@@ -167,22 +171,22 @@ impl Engine {
             if sizes.is_empty() {
                 return Err("It has no pages.".to_string());
             }
-            Ok(Opened {
+            let opened = Opened {
                 sizes,
                 labels: super::pdf_labels::PageLabels::read(&pdf),
                 info: super::pdf_citation::Info::read(&pdf),
                 outline: super::pdf_outline::Outline::read(&pdf),
-            })
+            };
+            Ok((pdf, opened))
         }))
         .unwrap_or_else(|_| Err("It could not be read.".into()))?;
-        let (jobs, inbox) = mpsc::channel::<Job>();
         let (answer, answered) = answers::unbounded();
         let wanted = Arc::new(Wanted::default());
-        let still_wanted = wanted.clone();
-        std::thread::Builder::new()
-            .name("pdf-render".into())
-            .spawn(move || work(bytes, inbox, still_wanted, answer))
-            .map_err(|error| error.to_string())?;
+        let jobs = if workers == 0 {
+            Jobs::Inline(bytes, answer)
+        } else {
+            Jobs::Pool(pool::Pool::new(pdf, bytes, wanted.clone(), answer, workers)?)
+        };
         Ok((
             Engine {
                 jobs,
@@ -191,7 +195,6 @@ impl Engine {
                 asked_tiles: HashSet::new(),
                 texts: HashSet::new(),
                 indexing: false,
-                inline: None,
             },
             opened,
             answered,
@@ -210,6 +213,12 @@ impl Engine {
                 self.send(Job::Render(*key));
             }
         }
+    }
+
+    /// Request nearby pages on the repaint after the last visible drawing arrives.
+    pub(crate) fn want_view(&mut self, missing: &[Key], visible: &std::ops::Range<usize>) {
+        let count = missing.iter().take_while(|key| visible.contains(&key.page)).count();
+        self.want(if count == 0 { missing } else { &missing[..count] });
     }
 
     /// The tiles the view wants now, most wanted first: as `want`, for tiles.
@@ -231,8 +240,8 @@ impl Engine {
     }
 
     fn send(&self, job: Job) {
-        match &self.inline {
-            Some((bytes, answer)) => {
+        match &self.jobs {
+            Jobs::Inline(bytes, answer) => {
                 let Ok(pdf) = Pdf::new(bytes.clone()) else {
                     return;
                 };
@@ -245,9 +254,7 @@ impl Engine {
                     let _ = answer.unbounded_send(run(pages, &RenderCache::new(), job, &self.wanted));
                 }
             }
-            None => {
-                let _ = self.jobs.send(job);
-            }
+            Jobs::Pool(pool) => pool.send(job),
         }
     }
 
@@ -263,6 +270,11 @@ impl Engine {
         }
     }
 
+    /// Allow another read after the canvas drops the completed page.
+    pub fn forget_text(&mut self, page: usize) {
+        self.texts.remove(&page);
+    }
+
     /// Index every page for find, once, from page `from` (from 0) round to the one before it: each page between other
     /// jobs, so pages to draw or read never wait on more than one page being indexed (a few milliseconds).
     pub fn index(&mut self, from: usize) {
@@ -273,73 +285,13 @@ impl Engine {
     }
 }
 
-/// How many pages the render thread draws with one hayro cache before it starts a fresh one. hayro keeps every glyph
-/// it rasterizes, at every scale, for as long as the cache lives, and has no way to trim it: on the 541-page textbook
-/// about 0.4 MB a page and zoom step. A fresh cache every so many draws keeps that to tens of MB, for one parse of the
-/// fonts again on the draw after, on this thread.
+/// Divide the glyph cache lifetime across workers to bound the total number of cached draws.
 pub const CACHE_DRAWS: usize = 96;
-
-/// The draws made with the render thread's hayro cache.
-#[derive(Default)]
-struct CacheAge(usize);
-
-impl CacheAge {
-    /// A page is about to draw: whether the cache has drawn `CACHE_DRAWS` already, and starts afresh for this one.
-    fn renew(&mut self) -> bool {
-        let renew = self.0 >= CACHE_DRAWS;
-        self.0 = if renew { 1 } else { self.0 + 1 };
-        renew
-    }
-}
 
 /// The pages from `from` to the last, then from the first to the one before `from`.
 fn round(from: usize, pages: usize) -> impl Iterator<Item = usize> {
     let from = from.min(pages);
     (from..pages).chain(0..from)
-}
-
-fn work(bytes: Arc<Vec<u8>>, inbox: mpsc::Receiver<Job>, wanted: Arc<Wanted>, answer: answers::UnboundedSender<Done>) {
-    let Ok(pdf) = Pdf::new(bytes) else {
-        return;
-    };
-    let pages = pdf.pages();
-    let mut cache = RenderCache::new();
-    let mut age = CacheAge::default();
-    // The pages still to index, each done only when no other job waits.
-    let mut indexing: std::collections::VecDeque<usize> = Default::default();
-    loop {
-        let job = match indexing.front().copied() {
-            None => match inbox.recv() {
-                Ok(job) => job,
-                Err(_) => return,
-            },
-            Some(page) => match inbox.try_recv() {
-                Ok(job) => job,
-                // Nothing else waits: index the next page.
-                Err(mpsc::TryRecvError::Empty) => {
-                    indexing.pop_front();
-                    if answer
-                        .unbounded_send(run(pages, &cache, Job::Index(page), &wanted))
-                        .is_err()
-                    {
-                        return;
-                    }
-                    continue;
-                }
-                Err(mpsc::TryRecvError::Disconnected) => return,
-            },
-        };
-        if let Job::Index(from) = job {
-            indexing = round(from, pages.len()).collect();
-            continue;
-        }
-        if matches!(job, Job::Render(_) | Job::Tile(_)) && age.renew() {
-            cache = RenderCache::new();
-        }
-        if answer.unbounded_send(run(pages, &cache, job, &wanted)).is_err() {
-            return;
-        }
-    }
 }
 
 /// Do one job: draw a page still wanted, read a page's text, or index a page.
@@ -460,10 +412,11 @@ fn draw_tile<'a>(
 }
 
 /// hayro's pixmap as a GPUI image in `theme`. Opaque on white, so premultiplied is plain: recolour, red and blue
-/// swapped for BGRA. One page at a time draws its pages this way too (`pdf.rs`).
+/// swapped for BGRA, in the pixmap's own buffer: the page is never copied. One page at a time draws its pages this way
+/// too (`pdf.rs`).
 pub(crate) fn bgra(pixmap: hayro::vello_cpu::Pixmap, theme: Theme) -> Option<Arc<RenderImage>> {
     let (wide, high) = (u32::from(pixmap.width()), u32::from(pixmap.height()));
-    let mut pixels = pixmap.data_as_u8_slice().to_vec();
+    let mut pixels = pixmap.take_rgba8(hayro::vello_cpu::peniko::ImageAlphaType::AlphaPremultiplied);
     theme.recolour(&mut pixels, true);
     let buffer = ::image::RgbaImage::from_raw(wide, high, pixels)?;
     Some(Arc::new(RenderImage::new(vec![::image::Frame::new(buffer)])))
@@ -483,17 +436,6 @@ mod tests {
         assert_eq!(capped_bucket(letter, 2.), 4, "a Letter page at 2x is ~1.9 MP");
         let capped = capped_bucket(letter, 8.);
         assert!(letter.0 * letter.1 * bucket_scale(capped).powi(2) <= MAX_PIXELS);
-    }
-
-    #[test]
-    fn the_render_threads_hayro_cache_starts_afresh_every_so_many_draws() {
-        let mut age = CacheAge::default();
-        let renewed: Vec<usize> = (1..=CACHE_DRAWS * 3 + 1).filter(|_| age.renew()).collect();
-        assert_eq!(
-            renewed,
-            [CACHE_DRAWS + 1, 2 * CACHE_DRAWS + 1, 3 * CACHE_DRAWS + 1],
-            "after {CACHE_DRAWS} draws each, never before"
-        );
     }
 
     #[test]
@@ -780,67 +722,6 @@ mod tests {
             "the page whole at the capped bucket {capped}: first draw {}",
             stats(times)
         );
-    }
-
-    #[test]
-    fn an_ask_no_longer_wanted_is_skipped() {
-        let (mut engine, _, mut answered) = Engine::open(Arc::new(super::super::pdf::tests::pdf(3))).expect("opens");
-        let key = |page| Key {
-            page,
-            bucket: 0,
-            theme: Theme::Light,
-        };
-        let (first, second) = (key(0), key(2));
-        // Hold the thread on a page while the view changes its mind.
-        engine.want(&[first, second]);
-        engine.want(&[first]);
-        let mut seen = Vec::new();
-        while seen.len() < 2 {
-            match futures::executor::block_on(futures::StreamExt::next(&mut answered)).expect("an answer") {
-                Done::Page(at, _) => seen.push((at, true)),
-                Done::Skipped(at) => seen.push((at, false)),
-                Done::Text(..) | Done::Indexed(..) | Done::Tile(..) => {}
-            }
-        }
-        assert!(seen.contains(&(second, false)), "{seen:?}");
-    }
-
-    #[test]
-    fn indexing_goes_round_from_the_page_asked_once_and_a_page_to_draw_never_waits_for_the_rest() {
-        let stream = "BT /F1 12 Tf 72 720 Td (loss function) Tj ET";
-        let bytes = super::super::pdf::tests::pdf_built(200, stream, "", "");
-        let (mut engine, _, mut answered) = Engine::open(Arc::new(bytes)).expect("opens");
-        engine.index(150);
-        engine.index(0);
-        // Asked once the index has started: drawn between two pages of it, long before its end.
-        let key = Key {
-            page: 7,
-            bucket: 0,
-            theme: Theme::Light,
-        };
-        engine.want(&[key]);
-        let mut order = Vec::new();
-        let mut drawn_after = None;
-        while order.len() < 200 {
-            match futures::executor::block_on(futures::StreamExt::next(&mut answered)).expect("an answer") {
-                Done::Indexed(page, index) => {
-                    assert!(index.has_text());
-                    order.push(page);
-                }
-                Done::Page(at, _) => drawn_after = Some((at, order.len())),
-                Done::Skipped(at) => panic!("skipped {at:?}"),
-                Done::Text(page, _) => panic!("the text of page {page} without being asked"),
-                Done::Tile(..) => panic!("a tile without being asked"),
-            }
-        }
-        let expected: Vec<usize> = (150..200).chain(0..150).collect();
-        assert_eq!(
-            order, expected,
-            "from page 151 round, each page once, the second ask ignored"
-        );
-        let (at, after) = drawn_after.expect("the page drew");
-        assert_eq!(at, key);
-        assert!(after < 100, "drawn after {after} indexed pages");
     }
 
     /// How long find takes on a real PDF: indexing every page on the render thread with a word's count streaming in,

@@ -160,6 +160,23 @@ pub fn usd_flat(value: f64) -> String {
     format!("${value:.2}")
 }
 
+/// A decimal dollar string as money, from its digits: whole cents keep two places, smaller amounts keep theirs.
+pub fn usd_decimal(value: &str) -> String {
+    let trimmed = value.trim();
+    let (sign, rest) = trimmed.strip_prefix('-').map(|r| ("-", r)).unwrap_or(("", trimmed));
+    let Some((whole, fraction)) = rest.split_once('.') else {
+        return match rest.parse::<u64>() {
+            Ok(n) => format!("{sign}${}.00", count(n)),
+            Err(_) => value.to_string(),
+        };
+    };
+    let fraction = fraction.trim_end_matches('0');
+    let fraction = format!("{fraction:0<2}");
+    let whole = whole.parse::<u64>().map(count).unwrap_or_else(|_| whole.to_string());
+    let zero = whole == "0" && fraction.chars().all(|c| c == '0');
+    format!("{}${whole}.{fraction}", if zero { "" } else { sign })
+}
+
 /// A price per million tokens: `$3`, `$0.15`, `$0.075`, `–` when there is none. Trailing zeros are dropped.
 /// Used by the model catalog tables.
 pub fn usd_per_million(price: Option<f64>) -> String {
@@ -320,6 +337,20 @@ mod resources_tests {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+
+    #[test]
+    fn decimal_amounts_keep_their_digits() {
+        for (decimal, money) in [
+            ("0.002814", "$0.002814"),
+            ("0.010000", "$0.01"),
+            ("0.000000", "$0.00"),
+            ("-0.000000", "$0.00"),
+            ("1234.500000", "$1,234.50"),
+            ("-3", "-$3.00"),
+        ] {
+            assert_eq!(usd_decimal(decimal), money);
+        }
+    }
 
     #[test]
     fn counts_split_thousands() {

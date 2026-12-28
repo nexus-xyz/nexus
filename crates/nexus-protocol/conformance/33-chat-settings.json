@@ -1,0 +1,32 @@
+{
+  "name": "chat-settings",
+  "about": "A chat's message can name the team that pays and turn web search on. A code session refuses both. A tool comes when it starts, then again as a new event with its whole input: a stored event never changes. Each event says which stored message it is part of, once that message is stored.",
+  "covers": ["chatSettings", "messageId"],
+  "needs": ["engine"],
+  "setup": {"sessions": [{"row": {"id": "chs_a", "kind": "chat", "title": "Rust", "state": "idle", "busy": false, "openPrompts": 0, "queued": 0, "where": {"kind": "cloud"}, "org": "org_1", "project": null, "agent": null, "model": null, "parent": null, "archived": false, "createdAt": "2026-12-21T06:30:00Z", "updatedAt": "2026-12-21T06:59:00Z"}}, {"row": {"id": "cs_b", "kind": "code", "title": "Fix it", "state": "idle", "busy": false, "openPrompts": 0, "queued": 0, "where": {"kind": "cloud"}, "org": "org_1", "project": null, "agent": null, "model": null, "parent": null, "archived": false, "createdAt": "2026-12-21T06:30:00Z", "updatedAt": "2026-12-21T06:59:00Z"}}]},
+  "steps": [
+    {"send": {"hello": {"protocol": 2, "token": "$var:token", "client": {"name": "conformance", "version": "1"}}}},
+    {"expect": {"hello": {"protocol": 2}}},
+    {"send": {"id": 1, "call": "sendSessionMessage", "args": {"session": "cs_b", "text": "Fix it", "team": "growth", "idempotencyKey": "k-1"}}},
+    {"expect": {"id": 1, "error": {"code": "invalid_request", "param": "team"}}},
+    {"send": {"id": 2, "call": "sendSessionMessage", "args": {"session": "cs_b", "text": "Fix it", "webSearch": false, "idempotencyKey": "k-2"}}},
+    {"expect": {"id": 2, "error": {"code": "invalid_request", "param": "webSearch"}}},
+    {"send": {"id": 3, "call": "watchSession", "args": {"session": "chs_a", "after": 0}}},
+    {"expect": {"id": 3, "ok": {"sub": "$save:sub", "head": 0}}},
+    {"expect": {"event": "sessionLive", "sub": "$var:sub"}},
+    {"send": {"id": 4, "call": "sendSessionMessage", "args": {"session": "chs_a", "text": "Write a page on Rust", "team": "growth", "webSearch": true, "idempotencyKey": "k-4"}}},
+    {"expect": {"id": 4, "ok": {"turn": "$save:turn", "queued": false}}},
+    {"expect": {"event": "sessionEvents", "sub": "$var:sub", "payload": {"session": "chs_a", "events": [{"seq": 1, "messageId": "$save:question", "event": {"kind": "user", "text": "Write a page on Rust"}}]}}},
+    {"expect": {"event": "sessionEvents", "sub": "$var:sub", "payload": {"session": "chs_a", "events": [{"seq": 2, "event": {"kind": "turnStart", "turnId": "$var:turn"}}]}}},
+    {"emit": {"session": "chs_a", "turn": "$var:turn", "event": {"kind": "tool", "id": "t_1", "name": "write_page", "input": {}, "parent": null}}},
+    {"expect": {"event": "sessionEvents", "sub": "$var:sub", "payload": {"session": "chs_a", "events": [{"seq": 3, "event": {"kind": "tool", "id": "t_1", "name": "write_page", "input": {}}}]}}},
+    {"emit": {"session": "chs_a", "turn": "$var:turn", "event": {"kind": "tool", "id": "t_1", "name": "write_page", "input": {"title": "Rust", "format": "md"}, "parent": null}}},
+    {"expect": {"event": "sessionEvents", "sub": "$var:sub", "payload": {"session": "chs_a", "events": [{"seq": 4, "messageId": "$save:answer", "event": {"kind": "tool", "id": "t_1", "name": "write_page", "input": {"title": "Rust", "format": "md"}}}]}}},
+    {"emit": {"session": "chs_a", "turn": "$var:turn", "event": {"kind": "toolResult", "id": "t_1", "output": "{\"pageId\":\"pg_1\",\"version\":1}", "isError": false, "truncated": false}}},
+    {"expect": {"event": "sessionEvents", "sub": "$var:sub", "payload": {"session": "chs_a", "events": [{"seq": 5, "messageId": "$var:answer", "event": {"kind": "toolResult", "id": "t_1"}}]}}},
+    {"emit": {"session": "chs_a", "turn": "$var:turn", "event": {"kind": "text", "id": "m_1", "text": "Here it is.", "parent": null}}},
+    {"expect": {"event": "sessionEvents", "sub": "$var:sub", "payload": {"session": "chs_a", "events": [{"seq": 6, "messageId": "$var:answer", "event": {"kind": "text", "id": "m_1", "text": "Here it is."}}]}}},
+    {"send": {"id": 5, "call": "listSessionEvents", "args": {"session": "chs_a", "after": 2, "limit": 1}}},
+    {"expect": {"id": 5, "ok": {"events": [{"seq": 3, "event": {"kind": "tool", "id": "t_1", "input": {}}}]}}}
+  ]
+}

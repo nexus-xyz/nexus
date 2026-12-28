@@ -106,7 +106,7 @@ impl Workspace {
             return;
         }
         if self.find.input.is_none() {
-            let input = cx.new(|cx| InputState::new(window, cx).placeholder("Find in this chat"));
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder("Find in this session"));
             let subscription = cx.subscribe_in(&input, window, |this, state, event: &InputEvent, _, cx| match event {
                 InputEvent::Change => {
                     let query = state.read(cx).value().to_string();

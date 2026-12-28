@@ -21,6 +21,7 @@ import {
 } from "./app-sign-in";
 import { forgetAssistantNames } from "./assistant-name";
 import { BUILD_HOSTS } from "./build-hosts";
+import { updateConnectorCatalog } from "./connector-catalog";
 import { forgetImages } from "./chat-images";
 import { forgetAccountTheme } from "./colour-theme-store";
 import { forgetDeviceKey } from "./device-key";
@@ -43,9 +44,9 @@ import { setHiddenOwner } from "./use-hidden-authors";
 import { setSignedInUi } from "./web-links";
 
 const uiOf = (saved: Saved) => saved.ui ?? saved.gateway;
-const CLIENT = "mobile/0.1.5";
+export const CLIENT = "mobile/0.1.6";
 /**
- * The Assistant's `x-nexus-client`, with the phone's OS as build metadata (`mobile/0.1.5+ios`), the form Gateway
+ * The Assistant's `x-nexus-client`, with the phone's OS as build metadata (`mobile/0.1.6+ios`), the form Gateway
  * already reads (`cli/0.5.0+abc1234`). The agent API can then answer an iPhone with no way to buy (App Review 3.1.1).
  */
 const AGENT_CLIENT = `${CLIENT}+${Platform.OS}`;
@@ -105,6 +106,7 @@ interface Auth {
   connectDevelopment: (deviceCode: string) => Promise<void>;
   /** `undefined` while the Keychain is read, `null` when signed out. */
   core: Core | null | undefined;
+  readConnectorCatalog: Core["connectors"];
   /** Sharing, artifacts and exports (the kit's artifacts client), on the same sign-in. */
   artifacts: Artifacts | null | undefined;
   /**
@@ -279,6 +281,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     () => (!loaded ? undefined : signedGateway && signedToken ? connect(signedGateway, signedToken, () => watch.unauthorized(signedToken)) : null),
     [loaded, signedGateway, signedToken, watch],
   );
+
   const artifacts = useMemo(
     () =>
       !loaded
@@ -392,6 +395,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // switch it undoes, and its `switchOrg` must not ask with the token that switch revoked.
   const latest = useRef({ saved, core, artifacts });
   latest.current = { saved, core, artifacts };
+
+  const readConnectorCatalog = useCallback<Core["connectors"]>(async (...args) => {
+    if (!core) throw new Error("Sign in to read connectors.");
+    const catalog = await core.connectors(...args);
+    if (latest.current.core === core && Array.isArray(catalog.connectors)) {
+      updateConnectorCatalog(catalog.connectors);
+    }
+    return catalog;
+  }, [core]);
+  useEffect(() => {
+    updateConnectorCatalog([]);
+    if (core) void readConnectorCatalog().catch(() => undefined);
+  }, [core, readConnectorCatalog]);
   // Every web link, Markdown's too, counts this sign-in's Nexus UI as Nexus's own: its purchase pages never open.
   setSignedInUi(saved ? uiOf(saved) : undefined);
 
@@ -399,6 +415,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     () => ({
       connectDevelopment,
       core,
+      readConnectorCatalog,
       artifacts,
       agent,
       gateway: saved?.gateway,
@@ -464,7 +481,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         await connect(saved.gateway, saved.token).logout().catch(() => undefined);
       },
     }),
-    [core, artifacts, agent, saved, notice, shareAccount, signInStatus, signIn, renew, keep, forget, connectDevelopment, watch],
+    [core, readConnectorCatalog, artifacts, agent, saved, notice, shareAccount, signInStatus, signIn, renew, keep, forget, connectDevelopment, watch],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

@@ -1,0 +1,29 @@
+{
+  "name": "start-first-message",
+  "about": "While a session has no event, such as while its machine starts, getSession and sessionLive tell the message that it starts with. So every device of the person shows it. After the first event it is gone from both. A start that failed keeps it.",
+  "covers": ["start", "resume"],
+  "needs": ["engine"],
+  "setup": {"sessions": [
+    {"row": {"id": "cs_1", "kind": "code", "title": "Fix the login", "state": "starting", "busy": false, "openPrompts": 0, "queued": 0, "where": {"kind": "cloud", "machine": "cm_1"}, "org": "org_1", "project": null, "agent": "claude", "model": null, "parent": null, "archived": false, "createdAt": "2026-12-21T06:58:00Z", "updatedAt": "2026-12-21T06:59:00Z"}, "firstMessage": {"turn": "tu_1", "text": "Fix the login", "files": [{"name": "shot.png", "kind": "image"}, {"name": "log.txt", "kind": "file"}]}},
+    {"row": {"id": "cs_2", "kind": "code", "title": "Fix the login", "state": "failed", "busy": false, "openPrompts": 0, "queued": 0, "where": {"kind": "cloud", "machine": "cm_1"}, "org": "org_1", "project": null, "agent": "claude", "model": null, "parent": null, "archived": false, "createdAt": "2026-12-21T06:58:00Z", "updatedAt": "2026-12-21T06:59:00Z"}, "firstMessage": {"turn": "tu_2", "text": "Add a test"}}
+  ]},
+  "steps": [
+    {"send": {"hello": {"protocol": 2, "token": "$var:token", "client": {"name": "conformance", "version": "1"}}}},
+    {"expect": {"hello": {"protocol": 2}}},
+    {"send": {"id": 1, "call": "getSession", "args": {"session": "cs_1"}}},
+    {"expect": {"id": 1, "ok": {"row": {"id": "cs_1", "state": "starting"}, "firstMessage": {"turn": "tu_1", "text": "Fix the login", "files": [{"name": "shot.png", "kind": "image"}, {"name": "log.txt", "kind": "file"}]}}}},
+    {"send": {"id": 2, "call": "watchSession", "args": {"session": "cs_1", "after": 0}}},
+    {"expect": {"id": 2, "ok": {"sub": "$save:sub", "head": 0}}},
+    {"expect": {"event": "sessionLive", "sub": "$var:sub", "payload": {"session": "cs_1", "head": 0, "firstMessage": {"turn": "tu_1", "text": "Fix the login", "files": [{"name": "shot.png", "kind": "image"}, {"name": "log.txt", "kind": "file"}]}}}},
+    {"emit": {"session": "cs_1", "event": {"kind": "user", "text": "Fix the login"}}},
+    {"expect": {"event": "sessionEvents", "sub": "$var:sub", "payload": {"session": "cs_1", "events": [{"seq": 1, "event": {"kind": "user", "text": "Fix the login"}}]}}},
+    {"send": {"id": 3, "call": "getSession", "args": {"session": "cs_1"}}},
+    {"expect": {"id": 3, "ok": {"row": {"id": "cs_1"}, "firstMessage": "$absent"}}},
+    {"send": {"id": 4, "call": "watchSession", "args": {"session": "cs_1", "after": 1}}},
+    {"expect": {"id": 4, "ok": {"sub": "$save:again", "head": 1}}},
+    {"expect": {"event": "sessionLive", "sub": "$var:again", "payload": {"session": "cs_1", "head": 1, "firstMessage": "$absent"}}},
+    {"send": {"id": 5, "call": "getSession", "args": {"session": "cs_2"}}},
+    {"expect": {"id": 5, "ok": {"row": {"id": "cs_2", "state": "failed"}, "firstMessage": {"turn": "tu_2", "text": "Add a test"}}}},
+    {"expectQuiet": null}
+  ]
+}

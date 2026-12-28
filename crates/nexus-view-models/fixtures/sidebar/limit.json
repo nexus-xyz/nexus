@@ -1,0 +1,215 @@
+{
+  "cases": [
+    {
+      "name": "a project shows five sessions and counts the rest",
+      "projects": [{"id": "p", "name": "Payments"}],
+      "sessions": [
+        {"id": "a", "createdAt": "2026-12-01T00:09:00Z", "updatedAt": "2026-12-01T00:09:00Z"},
+        {"id": "b", "createdAt": "2026-12-01T00:08:00Z", "updatedAt": "2026-12-01T00:08:00Z"},
+        {"id": "c", "createdAt": "2026-12-01T00:07:00Z", "updatedAt": "2026-12-01T00:07:00Z"},
+        {"id": "d", "createdAt": "2026-12-01T00:06:00Z", "updatedAt": "2026-12-01T00:06:00Z"},
+        {"id": "e", "createdAt": "2026-12-01T00:05:00Z", "updatedAt": "2026-12-01T00:05:00Z"},
+        {"id": "f", "createdAt": "2026-12-01T00:04:00Z", "updatedAt": "2026-12-01T00:04:00Z"},
+        {"id": "g", "createdAt": "2026-12-01T00:03:00Z", "updatedAt": "2026-12-01T00:03:00Z"}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "gw:p", "rows": [{"id": "a"}, {"id": "b"}, {"id": "c"}, {"id": "d"}, {"id": "e"}], "hidden": 2}
+        ]
+      }
+    },
+    {
+      "name": "five sessions hide nothing",
+      "projects": [{"id": "p", "name": "Payments"}],
+      "sessions": [
+        {"id": "a", "createdAt": "2026-12-01T00:09:00Z", "updatedAt": "2026-12-01T00:09:00Z"},
+        {"id": "b", "createdAt": "2026-12-01T00:08:00Z", "updatedAt": "2026-12-01T00:08:00Z"},
+        {"id": "c", "createdAt": "2026-12-01T00:07:00Z", "updatedAt": "2026-12-01T00:07:00Z"},
+        {"id": "d", "createdAt": "2026-12-01T00:06:00Z", "updatedAt": "2026-12-01T00:06:00Z"},
+        {"id": "e", "createdAt": "2026-12-01T00:05:00Z", "updatedAt": "2026-12-01T00:05:00Z"}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "gw:p", "rows": [{"id": "a"}, {"id": "b"}, {"id": "c"}, {"id": "d"}, {"id": "e"}]}
+        ]
+      }
+    },
+    {
+      "name": "Show more shows every row",
+      "projects": [{"id": "p", "name": "Payments"}],
+      "arrangement": {"showAll": ["gw:p"]},
+      "sessions": [
+        {"id": "a", "createdAt": "2026-12-01T00:09:00Z", "updatedAt": "2026-12-01T00:09:00Z"},
+        {"id": "b", "createdAt": "2026-12-01T00:08:00Z", "updatedAt": "2026-12-01T00:08:00Z"},
+        {"id": "c", "createdAt": "2026-12-01T00:07:00Z", "updatedAt": "2026-12-01T00:07:00Z"},
+        {"id": "d", "createdAt": "2026-12-01T00:06:00Z", "updatedAt": "2026-12-01T00:06:00Z"},
+        {"id": "e", "createdAt": "2026-12-01T00:05:00Z", "updatedAt": "2026-12-01T00:05:00Z"},
+        {"id": "f", "createdAt": "2026-12-01T00:04:00Z", "updatedAt": "2026-12-01T00:04:00Z"},
+        {"id": "g", "createdAt": "2026-12-01T00:03:00Z", "updatedAt": "2026-12-01T00:03:00Z"}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "gw:p", "rows": [{"id": "a"}, {"id": "b"}, {"id": "c"}, {"id": "d"}, {"id": "e"}, {"id": "f"}, {"id": "g"}]}
+        ]
+      }
+    },
+    {
+      "name": "a session that waits or runs shows past the five and takes a place",
+      "projects": [{"id": "p", "name": "Payments"}],
+      "sessions": [
+        {"id": "a", "createdAt": "2026-12-01T00:09:00Z", "updatedAt": "2026-12-01T00:09:00Z"},
+        {"id": "b", "createdAt": "2026-12-01T00:08:00Z", "updatedAt": "2026-12-01T00:08:00Z"},
+        {"id": "c", "createdAt": "2026-12-01T00:07:00Z", "updatedAt": "2026-12-01T00:07:00Z"},
+        {"id": "d", "createdAt": "2026-12-01T00:06:00Z", "updatedAt": "2026-12-01T00:06:00Z"},
+        {"id": "e", "createdAt": "2026-12-01T00:05:00Z", "updatedAt": "2026-12-01T00:05:00Z"},
+        {"id": "f", "createdAt": "2026-12-01T00:04:00Z", "updatedAt": "2026-12-01T00:04:00Z", "openPrompts": 1},
+        {"id": "g", "createdAt": "2026-12-01T00:03:00Z", "updatedAt": "2026-12-01T00:03:00Z", "busy": true}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "gw:p", "rows": [{"id": "a"}, {"id": "b"}, {"id": "c"}, {"id": "f", "mark": "you", "state": "Needs you"}, {"id": "g", "mark": "running", "state": "Working"}], "hidden": 2}
+        ],
+        "needsYou": 1
+      }
+    },
+    {
+      "name": "the open session shows past the five",
+      "projects": [{"id": "p", "name": "Payments"}],
+      "open": "g",
+      "sessions": [
+        {"id": "a", "createdAt": "2026-12-01T00:09:00Z", "updatedAt": "2026-12-01T00:09:00Z"},
+        {"id": "b", "createdAt": "2026-12-01T00:08:00Z", "updatedAt": "2026-12-01T00:08:00Z"},
+        {"id": "c", "createdAt": "2026-12-01T00:07:00Z", "updatedAt": "2026-12-01T00:07:00Z"},
+        {"id": "d", "createdAt": "2026-12-01T00:06:00Z", "updatedAt": "2026-12-01T00:06:00Z"},
+        {"id": "e", "createdAt": "2026-12-01T00:05:00Z", "updatedAt": "2026-12-01T00:05:00Z"},
+        {"id": "f", "createdAt": "2026-12-01T00:04:00Z", "updatedAt": "2026-12-01T00:04:00Z"},
+        {"id": "g", "createdAt": "2026-12-01T00:03:00Z", "updatedAt": "2026-12-01T00:03:00Z"}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "gw:p", "rows": [{"id": "a"}, {"id": "b"}, {"id": "c"}, {"id": "d"}, {"id": "g", "open": true}], "hidden": 2}
+        ]
+      }
+    },
+    {
+      "name": "more than five that must show all show",
+      "projects": [{"id": "p", "name": "Payments"}],
+      "sessions": [
+        {"id": "a", "createdAt": "2026-12-01T00:09:00Z", "updatedAt": "2026-12-01T00:09:00Z", "busy": true},
+        {"id": "b", "createdAt": "2026-12-01T00:08:00Z", "updatedAt": "2026-12-01T00:08:00Z", "busy": true},
+        {"id": "c", "createdAt": "2026-12-01T00:07:00Z", "updatedAt": "2026-12-01T00:07:00Z", "busy": true},
+        {"id": "d", "createdAt": "2026-12-01T00:06:00Z", "updatedAt": "2026-12-01T00:06:00Z", "busy": true},
+        {"id": "e", "createdAt": "2026-12-01T00:05:00Z", "updatedAt": "2026-12-01T00:05:00Z", "busy": true},
+        {"id": "f", "createdAt": "2026-12-01T00:04:00Z", "updatedAt": "2026-12-01T00:04:00Z", "busy": true},
+        {"id": "g", "createdAt": "2026-12-01T00:03:00Z", "updatedAt": "2026-12-01T00:03:00Z"}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "gw:p", "rows": [{"id": "a", "mark": "running", "state": "Working"}, {"id": "b", "mark": "running", "state": "Working"}, {"id": "c", "mark": "running", "state": "Working"}, {"id": "d", "mark": "running", "state": "Working"}, {"id": "e", "mark": "running", "state": "Working"}, {"id": "f", "mark": "running", "state": "Working"}], "hidden": 1}
+        ]
+      }
+    },
+    {
+      "name": "a family counts once and stays whole",
+      "projects": [{"id": "p", "name": "Payments"}],
+      "sessions": [
+        {"id": "a", "createdAt": "2026-12-01T00:09:00Z", "updatedAt": "2026-12-01T00:09:00Z"},
+        {"id": "b", "createdAt": "2026-12-01T00:08:00Z", "updatedAt": "2026-12-01T00:08:00Z"},
+        {"id": "c", "createdAt": "2026-12-01T00:07:00Z", "updatedAt": "2026-12-01T00:07:00Z"},
+        {"id": "d", "createdAt": "2026-12-01T00:06:00Z", "updatedAt": "2026-12-01T00:06:00Z"},
+        {"id": "e", "createdAt": "2026-12-01T00:05:00Z", "updatedAt": "2026-12-01T00:05:00Z"},
+        {"id": "child", "createdAt": "2026-12-01T00:09:00Z", "updatedAt": "2026-12-01T00:09:00Z", "parent": "a"},
+        {"id": "f", "createdAt": "2026-12-01T00:04:00Z", "updatedAt": "2026-12-01T00:04:00Z"}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "gw:p", "rows": [{"id": "a", "children": 1}, {"id": "child", "depth": 1}, {"id": "b"}, {"id": "c"}, {"id": "d"}, {"id": "e"}], "hidden": 1}
+        ]
+      }
+    },
+    {
+      "name": "a subsession that waits keeps its family in sight",
+      "projects": [{"id": "p", "name": "Payments"}],
+      "sessions": [
+        {"id": "a", "createdAt": "2026-12-01T00:09:00Z", "updatedAt": "2026-12-01T00:09:00Z"},
+        {"id": "b", "createdAt": "2026-12-01T00:08:00Z", "updatedAt": "2026-12-01T00:08:00Z"},
+        {"id": "c", "createdAt": "2026-12-01T00:07:00Z", "updatedAt": "2026-12-01T00:07:00Z"},
+        {"id": "d", "createdAt": "2026-12-01T00:06:00Z", "updatedAt": "2026-12-01T00:06:00Z"},
+        {"id": "e", "createdAt": "2026-12-01T00:05:00Z", "updatedAt": "2026-12-01T00:05:00Z"},
+        {"id": "f", "createdAt": "2026-12-01T00:04:00Z", "updatedAt": "2026-12-01T00:04:00Z"},
+        {"id": "child", "createdAt": "2026-12-01T00:09:00Z", "updatedAt": "2026-12-01T00:09:00Z", "parent": "f", "openPrompts": 1}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "gw:p", "rows": [{"id": "a"}, {"id": "b"}, {"id": "c"}, {"id": "d"}, {"id": "f", "children": 1, "needsYouBelow": true}, {"id": "child", "depth": 1, "mark": "you", "state": "Needs you"}], "hidden": 1}
+        ],
+        "needsYou": 1
+      }
+    },
+    {
+      "name": "a section has the same limit",
+      "projects": [{"id": "p", "name": "Payments"}],
+      "arrangement": {"sections": [{"id": "s", "name": "Today"}], "inSection": {"a": "s", "b": "s", "c": "s", "d": "s", "e": "s", "f": "s", "g": "s"}},
+      "sessions": [
+        {"id": "a", "createdAt": "2026-12-01T00:09:00Z", "updatedAt": "2026-12-01T00:09:00Z"},
+        {"id": "b", "createdAt": "2026-12-01T00:08:00Z", "updatedAt": "2026-12-01T00:08:00Z"},
+        {"id": "c", "createdAt": "2026-12-01T00:07:00Z", "updatedAt": "2026-12-01T00:07:00Z"},
+        {"id": "d", "createdAt": "2026-12-01T00:06:00Z", "updatedAt": "2026-12-01T00:06:00Z"},
+        {"id": "e", "createdAt": "2026-12-01T00:05:00Z", "updatedAt": "2026-12-01T00:05:00Z"},
+        {"id": "f", "createdAt": "2026-12-01T00:04:00Z", "updatedAt": "2026-12-01T00:04:00Z"},
+        {"id": "g", "createdAt": "2026-12-01T00:03:00Z", "updatedAt": "2026-12-01T00:03:00Z"}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "section:s", "rows": [{"id": "a"}, {"id": "b"}, {"id": "c"}, {"id": "d"}, {"id": "e"}], "hidden": 2},
+          {"key": "gw:p", "rows": []}
+        ]
+      }
+    },
+    {
+      "name": "chats have five places of their own, under the sessions",
+      "projects": [{"id": "p", "name": "Payments"}],
+      "sessions": [
+        {"id": "a", "createdAt": "2026-12-01T00:09:00Z", "updatedAt": "2026-12-01T00:09:00Z"},
+        {"id": "b", "createdAt": "2026-12-01T00:08:00Z", "updatedAt": "2026-12-01T00:08:00Z"},
+        {"id": "c", "createdAt": "2026-12-01T00:07:00Z", "updatedAt": "2026-12-01T00:07:00Z"},
+        {"id": "d", "createdAt": "2026-12-01T00:06:00Z", "updatedAt": "2026-12-01T00:06:00Z"},
+        {"id": "e", "createdAt": "2026-12-01T00:05:00Z", "updatedAt": "2026-12-01T00:05:00Z"},
+        {"id": "f", "createdAt": "2026-12-01T00:04:00Z", "updatedAt": "2026-12-01T00:04:00Z"},
+        {"id": "g", "createdAt": "2026-12-01T00:03:00Z", "updatedAt": "2026-12-01T00:03:00Z"},
+        {"id": "x0", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:30:00Z", "kind": "chat"},
+        {"id": "x1", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:29:00Z", "kind": "chat"},
+        {"id": "x2", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:28:00Z", "kind": "chat"},
+        {"id": "x3", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:27:00Z", "kind": "chat"},
+        {"id": "x4", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:26:00Z", "kind": "chat"},
+        {"id": "x5", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:25:00Z", "kind": "chat"},
+        {"id": "x6", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:24:00Z", "kind": "chat"}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "gw:p", "rows": [{"id": "a"}, {"id": "b"}, {"id": "c"}, {"id": "d"}, {"id": "e"}, {"id": "x0", "kind": "chat"}, {"id": "x1", "kind": "chat"}, {"id": "x2", "kind": "chat"}, {"id": "x3", "kind": "chat"}, {"id": "x4", "kind": "chat"}], "hidden": 4}
+        ]
+      }
+    },
+    {
+      "name": "of the chats, only the open one shows past the five",
+      "projects": [{"id": "p", "name": "Payments"}],
+      "open": "open",
+      "sessions": [
+        {"id": "x0", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:30:00Z", "kind": "chat"},
+        {"id": "x1", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:29:00Z", "kind": "chat"},
+        {"id": "x2", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:28:00Z", "kind": "chat"},
+        {"id": "x3", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:27:00Z", "kind": "chat"},
+        {"id": "x4", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:26:00Z", "kind": "chat"},
+        {"id": "x5", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:25:00Z", "kind": "chat"},
+        {"id": "last", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:03:00Z", "kind": "chat", "busy": true},
+        {"id": "open", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:02:00Z", "kind": "chat"}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "gw:p", "rows": [{"id": "x0", "kind": "chat"}, {"id": "x1", "kind": "chat"}, {"id": "x2", "kind": "chat"}, {"id": "x3", "kind": "chat"}, {"id": "open", "kind": "chat", "open": true}], "hidden": 3}
+        ]
+      }
+    }
+  ]
+}

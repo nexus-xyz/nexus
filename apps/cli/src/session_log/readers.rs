@@ -436,6 +436,7 @@ impl Reader for Codex {
                     )
                     .0,
                     detail: None,
+                    code: None,
                 },
             )),
             (Some("event_msg"), Some("token_count")) => {

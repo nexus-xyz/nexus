@@ -56,11 +56,13 @@ pub fn folder(store: &Store, thread_id: &str) -> Result<SessionFolder> {
         _ => record.summary.worktree.clone(),
     };
     match worktree {
-        Some(worktree) if worktree.removed => Err("This session's worktree was removed.".into()),
-        Some(worktree) => Ok(SessionFolder {
-            path: worktree.path.into(),
-            base: Some(worktree.base),
-        }),
+        Some(worktree) => match worktree.gone("its files can't be read") {
+            Some(refusal) => Err(refusal),
+            None => Ok(SessionFolder {
+                path: worktree.path.into(),
+                base: Some(worktree.base),
+            }),
+        },
         None => {
             let project = store
                 .project(&record.summary.project_id)?

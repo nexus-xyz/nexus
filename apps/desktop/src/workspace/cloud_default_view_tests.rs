@@ -432,6 +432,35 @@ fn a_repository_start_stays_as_it_was_with_projects_on(cx: &mut TestAppContext) 
     assert_eq!(project_start(&workspace, cx), None);
 }
 
+/// A project's repository picked on Cloud outside the project's folder starts from the project: the start names it,
+/// so its machine knows its project, as one from the project's folder does (#2820). Before, it started from the
+/// repository alone, and the machine had no project.
+#[gpui_kit::test]
+fn a_projects_repository_picked_anywhere_starts_from_its_project(cx: &mut TestAppContext) {
+    // A fixed agent catalog: New session reads none from the code thread.
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, backend, cx) = window(cx);
+    gateway_ready(&workspace, &backend, "ok", "ok", cx);
+    open_in(&workspace, "f-notes", cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.run_picked(crate::project_groups::RunAt::Cloud, cx);
+        workspace.pick_cloud(window, cx);
+        let repo = CloudRepo {
+            name: "acme/web".into(),
+            url: "https://github.com/acme/web".into(),
+            private: false,
+            pushed_at: None,
+        };
+        workspace.pick_repo(repo, window, cx);
+    });
+    assert!(on_cloud(&workspace, cx));
+    assert_eq!(
+        project_start(&workspace, cx).as_deref(),
+        Some("web"),
+        "acme/web is web's alone"
+    );
+}
+
 #[gpui_kit::test]
 fn local_mode_makes_no_project_start_and_no_project_call(cx: &mut TestAppContext) {
     // A fixed agent catalog: New session reads none from the code thread.
@@ -735,6 +764,101 @@ fn a_project_session_shows_in_its_project_and_is_not_local(cx: &mut TestAppConte
             Some(false),
             "no \"local\" tag on a cloud session"
         );
+    });
+}
+
+/// A project start that is not over yet: in Payments API, on machine `machine`, failed as `failed` says.
+fn project_start_on(machine: &str, failed: Option<&str>) -> super::cloud_starts::Starting {
+    let saved = json!({"project": "pay", "session": format!("cs_{machine}"), "machine": machine});
+    let run = crate::cloud::project_start::ProjectRun::restored(serde_json::from_value(saved).unwrap());
+    let new = crate::code_run::NewSession {
+        review: None,
+        base: None,
+        project_id: String::new(),
+        agent: nexus_workbench::event::SessionAgent::Codex,
+        model: None,
+        permission_mode: "default".into(),
+        effort: None,
+        via: nexus_workbench::event::Via::Subscription,
+        provider: None,
+        worktree: false,
+        text: "Fix the login".into(),
+        attachments: Default::default(),
+    };
+    super::cloud_starts::Starting {
+        draft: format!("draft-{machine}"),
+        start: crate::cloud::CloudStart {
+            request_id: machine.into(),
+            repo: "https://github.com/acme/shared-ui".into(),
+            new,
+            waiting: Default::default(),
+            run,
+            memory: None,
+            account: None,
+        },
+        home: None,
+        since: std::time::Instant::now(),
+        failed: failed.map(Into::into),
+    }
+}
+
+/// A project start's sessions show in the project while the start is not over: one that runs while its start waits
+/// for the agent's sign-in, one whose start failed (its row keeps Start again and Delete), and one whose turn failed.
+/// Before, only a start that succeeded placed its machine, so each of them had a group of its own under "On this
+/// computer", with the project's name.
+#[gpui_kit::test]
+fn a_project_start_s_sessions_show_in_the_project_before_it_succeeds(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, backend, cx) = window(cx);
+    gateway_ready(&workspace, &backend, "ok", "ok", cx);
+    // acme/shared-ui is in both projects: by its repository no machine has a group.
+    let machine = |id: &str, status| {
+        let mut machine = folder(&format!("cloud-{id}"), Some("https://github.com/acme/shared-ui"));
+        machine.machine = Some(id.into());
+        let mut session = super::session_keys::tests::session(&format!("th_{id}"));
+        session.activity.status = status;
+        machine.sessions = vec![session];
+        machine
+    };
+    use nexus_workbench::event::ThreadStatus;
+    let machines = [
+        machine("cm_signs_in", ThreadStatus::Running),
+        machine("cm_failed", ThreadStatus::Idle),
+        machine("cm_turn", ThreadStatus::Error),
+    ];
+    workspace.update(cx, |workspace, cx| {
+        workspace.projects.extend(machines.iter().cloned());
+        let starts = &mut workspace.cloud_ui.starts;
+        starts.add(project_start_on("cm_signs_in", None));
+        starts.add(project_start_on(
+            "cm_failed",
+            Some("The ChatGPT code expired. Start the session again."),
+        ));
+        starts.add(project_start_on("cm_turn", None));
+        workspace.machines_changed(cx);
+    });
+    workspace.read_with(cx, |workspace, cx| {
+        let view = workspace.gateway_view(cx).expect("Gateway mode");
+        for machine in &machines {
+            assert_eq!(
+                view.owner(machine).as_deref(),
+                Some("pay"),
+                "{} shows in its project",
+                machine.id
+            );
+        }
+        let leads = view.leads();
+        let listed = machines
+            .iter()
+            .map(|machine| (machine, machine.sessions.iter().collect()))
+            .collect();
+        let (groups, rest) = view.groups(&leads, listed);
+        assert!(rest.is_empty(), "no group of its own under \"On this computer\"");
+        let pay = groups.iter().find(|group| group.lead.id == "gw:pay").unwrap();
+        let rows: Vec<&str> = pay.sessions.iter().map(|session| session.id.as_str()).collect();
+        for id in ["th_cm_signs_in", "th_cm_failed", "th_cm_turn"] {
+            assert!(rows.contains(&id), "{id} keeps its row: {rows:?}");
+        }
     });
 }
 

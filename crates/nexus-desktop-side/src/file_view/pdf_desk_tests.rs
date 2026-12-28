@@ -114,7 +114,8 @@ fn open<'a>(
     let place = crate::Place::Here(Ok(crate::code::SessionFolder {
         path: dir.0.clone(),
         base: None,
-    }));
+    }
+    .into()));
     let saved = FileViewState {
         path: "paper.pdf".into(),
         ..Default::default()

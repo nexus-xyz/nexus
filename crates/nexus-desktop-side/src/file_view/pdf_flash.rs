@@ -14,7 +14,6 @@ use std::time::Duration;
 
 use super::super::pdf_anchor::{DocText, TextAnchor, TextPosition, TextQuote, locate};
 use super::super::pdf_find::fold;
-use super::super::reader;
 use super::pdf_marks::{PageMarks, PagePlace};
 use super::pdf_passages::{Span, glyphs_of, page_size, units_per_point};
 use super::*;
@@ -161,8 +160,12 @@ pub(super) fn paint(pdf: &PdfPages, place: PagePlace, marks: &mut PageMarks) {
             let Some(glyphs) = glyphs_of(pdf, span.page).filter(|glyphs| !glyphs.is_empty()) else {
                 return;
             };
-            let last = glyphs.len() - 1;
-            reader::line_boxes(glyphs, span.first.min(last), span.last.min(last))
+            crate::pdf_find::span_boxes(
+                glyphs,
+                super::pdf_passages::blocks_of(pdf, span.page),
+                span.first,
+                span.last,
+            )
         }
         Where::Page(page) if page == place.page => {
             let (Some(size), Some(unit)) = (page_size(pdf, page), units_per_point(pdf, page)) else {
