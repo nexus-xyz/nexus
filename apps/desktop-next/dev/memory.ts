@@ -62,7 +62,7 @@ const scroll = async (times: number) => {
   }
 }
 const call = <M extends Method>(page: Page, method: M, ...args: CallArgs<M>) =>
-  page.evaluate(([name, params]) => (window.nexus!.call as (method: string, params: unknown) => Promise<unknown>)(name, params), [method, args[0]] as const) as Promise<Api[M]['result']>
+  page.evaluate(([name, params]) => (window.nexus!.call as (method: string, params: unknown) => Promise<unknown>)(name, params), [method as string, args[0] as unknown] as const) as Promise<Api[M]['result']>
 
 async function round(at: number) {
   for (const [i, id] of MANY.entries()) {
