@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { Loaded, Section, Table } from '@/features/settings'
+import { folded } from '@/lib/folded'
 import { useAccess } from '@/models/access'
 import { navigate } from '@/models/navigation'
 import { call } from '@/services/platform'
@@ -37,12 +38,15 @@ function Spend() {
                 head: 'Bot',
                 grow: true,
                 cell: (bot) => (
-                  <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                    <button type="button" className="text-left font-medium hover:underline" onClick={() => navigate('bot', { bot: bot.id })}>
-                      {bot.name}
-                    </button>
-                    {bot.idle && <Badge tone="warning">{bot.idleSince ? `Idle since ${day(bot.idleSince)}` : 'Idle'}</Badge>}
-                  </span>
+                  <>
+                    <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                      <button type="button" className="text-left font-medium hover:underline" onClick={() => navigate('bot', { bot: bot.id })}>
+                        {bot.name}
+                      </button>
+                      {bot.idle && <Badge tone="warning">{bot.idleSince ? `Idle since ${day(bot.idleSince)}` : 'Idle'}</Badge>}
+                    </span>
+                    <span className="hidden text-xs text-muted-foreground @max-xl:block">{folded([['Made by', who(bot.createdBy)], ['All time', money(bot.spentTotalUsd)]])}</span>
+                  </>
                 ),
               },
               { head: 'Made by', wide: true, cell: (bot) => who(bot.createdBy) },

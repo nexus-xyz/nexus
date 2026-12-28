@@ -17,14 +17,12 @@ import { cn } from '@/lib/cn'
 import { coverWhile, slideAway, slideFrom, Splitter, stretchFrom } from '@/ui'
 import { Views } from './Views'
 import { FORWARD, BUTTONS, RailButtons, WindowButtons } from './WindowButtons'
+import { lightsRoom } from '@shared/titleBar'
 
 // The window: on its ground the title bar and the sidebar's rail, and one card with the rest: the list, the main view and
 // the side pane of the open session, with a line between them. In a tiny window the card is all there is: no ground, no
 // bar and no round corners cost it room. There each view's own bar (ui/ViewBar) holds the window's buttons too, and this
 // says how much room they take.
-
-/** Traffic lights on a Mac. */
-const MAC_LIGHTS = 66
 
 interface Place {
   width: number
@@ -80,7 +78,8 @@ export function Shell() {
   const route = useRoute()
   // A narrow window gives the main view the room first.
   const shownWidth = `min(${width}px, max(${SIDEBAR.min}px, 36vw))`
-  const lights = has.ownTitleBar && os === 'mac' ? MAC_LIGHTS : 0
+  const zoom = useSettings((s) => s.zoom)
+  const lights = has.ownTitleBar && os === 'mac' ? lightsRoom(zoom) : 0
   // Windows and Linux draw the window's buttons over the page, and say where they leave room.
   const controls = has.ownTitleBar && os !== 'mac' ? 'calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw))' : '0px'
 

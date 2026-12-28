@@ -3,13 +3,15 @@ import { type ReactNode, useState } from 'react'
 import { Loaded, Note, Row, Section, Table } from '@/features/settings'
 import { useAccess } from '@/models/access'
 import { agentName } from '@/lib/format'
+import { folded } from '@/lib/folded'
 import { call } from '@/services/platform'
 import { AgentMark, Button, EmptyState } from '@/ui'
 import type { ActiveDay, ArtifactUsage, PullRequestFigures, PullRequests, SessionCounts, UsageDay } from '@shared/rest/analytics'
-import { count, day, usd } from './format'
+import { count, day, estimateOf, usd } from './format'
 import { Bars, daysOf, everyDay, type Fact, Facts, RangeSelect, useView } from './usageDays'
 import { Export } from './UsageExport'
 import { hours, percent, spell } from './usageWords'
+import { outcomeDone, outcomeRest, runningCount } from './tableFolds'
 
 // Usage › Coding agents, Cloud and Artifacts: counts from the same addresses that GPUI and the website read.
 
@@ -91,10 +93,19 @@ export function UsageAgents() {
                 rowKey={(g) => g.key}
                 empty="Nothing in this period."
                 columns={[
-                  { head: 'Agent', grow: true, cell: (g) => <Agent of={g.key} /> },
+                  {
+                    head: 'Agent',
+                    grow: true,
+                    cell: (g) => (
+                      <>
+                        <Agent of={g.key} />
+                        <span className="hidden text-xs text-muted-foreground @max-xl:block">{folded([['Tokens in / out', `${known(g.inputTokens, count)} / ${known(g.outputTokens, count)}`]])}</span>
+                      </>
+                    ),
+                  },
                   { head: 'Calls', end: true, cell: (g) => count(g.calls) },
                   { head: 'Tokens in / out', end: true, wide: true, cell: (g) => `${known(g.inputTokens, count)} / ${known(g.outputTokens, count)}` },
-                  { head: 'Estimated cost', end: true, cell: (g) => known(g.estimateUsd, usd) },
+                  { head: 'Estimated cost', end: true, cell: (g) => known(g.estimateUsd, estimateOf) },
                 ]}
               />
             </Section>
@@ -130,7 +141,19 @@ function Pulls() {
         rows={pulls.data.agents}
         rowKey={(g) => g.key}
         empty="None."
-        columns={[{ head: 'Agent', grow: true, cell: (g) => <Agent of={g.key} /> }, ...figures.map(([head, say], at) => ({ head, end: true, wide: at > 1, cell: say }))]}
+        columns={[
+          {
+            head: 'Agent',
+            grow: true,
+            cell: (g) => (
+              <>
+                <Agent of={g.key} />
+                <span className="hidden text-xs text-muted-foreground @max-xl:block">{folded(figures.slice(2).map(([label, say]) => [label, say(g)] as const))}</span>
+              </>
+            ),
+          },
+          ...figures.map(([head, say], at) => ({ head, end: true, wide: at > 1, cell: say })),
+        ]}
       />
     </Section>
   )
@@ -165,11 +188,22 @@ export function ActivePeople() {
                   rowKey={(d) => d.date}
                   empty="No days."
                   columns={[
-                    { head: 'Day', grow: true, cell: (d) => day(`${d.date}T12:00:00`) },
+                    {
+                      head: 'Day',
+                      grow: true,
+                      cell: (d) => (
+                        <>
+                          {day(`${d.date}T12:00:00`)}
+                          <span className="hidden text-xs text-muted-foreground @max-3xl:block">
+                            {folded([['Agents through Nexus', known(d.nexus, count)], ['Agents on own plan', known(d.ownPlan, count)]])}
+                          </span>
+                        </>
+                      ),
+                    },
                     { head: 'People', end: true, cell: (d) => count(d.people) },
                     ...products.map((key) => ({ head: PRODUCTS[key] ?? key, end: true, cell: (d: ActiveDay) => count(d.products[key] ?? 0) })),
-                    { head: 'Agents through Nexus', end: true, wide: true, cell: (d) => known(d.nexus, count) },
-                    { head: 'Agents on own plan', end: true, wide: true, cell: (d) => known(d.ownPlan, count) },
+                    { head: 'Agents through Nexus', end: true, wide: 'very', cell: (d) => known(d.nexus, count) },
+                    { head: 'Agents on own plan', end: true, wide: 'very', cell: (d) => known(d.ownPlan, count) },
                   ]}
                 />
               )}
@@ -192,8 +226,6 @@ const Agent = ({ of }: { of: string }) => (
 )
 
 function Outcomes({ label, head, rows }: { label: string; head: string; rows: (SessionCounts & { key: string; name: ReactNode })[] }) {
-  // Running is what has no end yet. Gateway counts a session on the day it started, and its end when it comes.
-  const running = (g: SessionCounts) => Math.max(0, g.started - g.succeeded - g.failed - g.interrupted - g.lost)
   return (
     <Table
       label={label}
@@ -201,13 +233,25 @@ function Outcomes({ label, head, rows }: { label: string; head: string; rows: (S
       rowKey={(g) => g.key}
       empty="No sessions in this period."
       columns={[
-        { head, grow: true, cell: (g) => g.name },
+        {
+          head,
+          grow: true,
+          cell: (g) => (
+            <>
+              {g.name}
+              <span className="hidden text-xs text-muted-foreground @max-3xl:block">
+                <span className="hidden @max-xl:inline">{outcomeDone(g)} · </span>
+                {outcomeRest(g)}
+              </span>
+            </>
+          ),
+        },
         { head: 'Sessions', end: true, cell: (g) => count(g.started) },
-        { head: 'Succeeded', end: true, cell: (g) => count(g.succeeded) },
-        { head: 'Failed', end: true, cell: (g) => count(g.failed) },
-        { head: 'Interrupted', end: true, wide: true, cell: (g) => count(g.interrupted) },
-        { head: 'Lost', end: true, wide: true, cell: (g) => count(g.lost) },
-        { head: 'Running', end: true, wide: true, cell: (g) => count(running(g)) },
+        { head: 'Succeeded', end: true, wide: true, cell: (g) => count(g.succeeded) },
+        { head: 'Failed', end: true, wide: true, cell: (g) => count(g.failed) },
+        { head: 'Interrupted', end: true, wide: 'very', cell: (g) => count(g.interrupted) },
+        { head: 'Lost', end: true, wide: 'very', cell: (g) => count(g.lost) },
+        { head: 'Running', end: true, wide: 'very', cell: (g) => count(runningCount(g)) },
         { head: 'Success rate', end: true, cell: (g) => known(g.success, percent) },
         { head: 'Median', end: true, cell: (g) => known(g.medianMs, spell) },
       ]}
@@ -284,7 +328,16 @@ export function UsageCloud() {
                   rowKey={(p) => p.userId}
                   empty="No one."
                   columns={[
-                    { head: 'Person', grow: true, cell: (p) => p.name },
+                    {
+                      head: 'Person',
+                      grow: true,
+                      cell: (p) => (
+                        <>
+                          {p.name}
+                          <span className="hidden text-xs text-muted-foreground @max-xl:block">{folded([['Machines started', known(p.sessions, count)]])}</span>
+                        </>
+                      ),
+                    },
                     { head: 'Machines started', end: true, wide: true, cell: (p) => known(p.sessions, count) },
                     { head: 'Machine hours', end: true, cell: (p) => known(p.hours, hours) },
                     ...(money ? [{ head: 'Spend', end: true, cell: (p: (typeof people)[number]) => usd(cost.get(p.userId)?.spentUsd ?? 0) }] : []),

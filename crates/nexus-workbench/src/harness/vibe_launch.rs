@@ -5,18 +5,53 @@ use std::{
 
 use crate::{
     claude_trust::{Launch, Place},
-    driver,
+    driver::{self, Protocol},
     event::StoredEvent,
+    harness::{LaunchSteps, SpawnFacts},
     mcp_servers::SessionMcp,
+    process::Spawn,
     startup_memory,
 };
 
 use super::mcp;
 
+const INSTRUCTIONS_CAP: u64 = 64 * 1024;
+
+#[derive(Default)]
+pub(super) struct Steps {
+    instructions: Option<InstructionsDir>,
+}
+
+impl LaunchSteps for Steps {
+    fn prepare_program(&self, spawn: &mut Spawn) -> Result<(), String> {
+        spawn.program = nexus_local_agents::agents::vibe_acp_program(&spawn.program, &spawn.env, &spawn.cwd)?;
+        Ok(())
+    }
+
+    fn prepare_spawn(
+        &mut self,
+        spawn: &mut Spawn,
+        protocol: &mut dyn Protocol,
+        facts: &SpawnFacts<'_>,
+    ) -> Result<(), String> {
+        let base = instructions_base(facts.instructions_base, facts.project_root, &spawn.cwd)?;
+        let instructions = configure(
+            &mut spawn.env,
+            facts.session_mcp,
+            &base,
+            facts.project_instructions,
+            facts.startup_memory,
+        )?;
+        protocol.additional_directories(vec![instructions.path().to_path_buf()]);
+        self.instructions = Some(instructions);
+        Ok(())
+    }
+}
+
 pub(crate) fn project_instructions(place: Place<'_>, _: &[StoredEvent]) -> Launch {
     let folder = if place.review { place.root } else { place.folder };
     Launch {
-        instructions: crate::claude_trust::agents_md(folder),
+        instructions: agents_md(folder),
         limited_project: place
             .limits_settings(|folder| super::trust::turned_on(place.root, folder))
             .then(|| place.root.to_path_buf()),
@@ -24,7 +59,21 @@ pub(crate) fn project_instructions(place: Place<'_>, _: &[StoredEvent]) -> Launc
     }
 }
 
-pub(crate) fn instructions_base(configured: Option<&Path>, project: &Path, cwd: &Path) -> Result<PathBuf, String> {
+fn agents_md(folder: &Path) -> Option<String> {
+    let folder = folder.canonicalize().ok()?;
+    let file = folder.join("AGENTS.md").canonicalize().ok()?;
+    if !file.starts_with(&folder) || !file.is_file() {
+        return None;
+    }
+    if file.metadata().ok()?.len() > INSTRUCTIONS_CAP {
+        return Some("This project's AGENTS.md is too long to pass on. Read it when you need it.".into());
+    }
+    std::fs::read_to_string(file)
+        .ok()
+        .filter(|text| !text.trim().is_empty())
+}
+
+pub(super) fn instructions_base(configured: Option<&Path>, project: &Path, cwd: &Path) -> Result<PathBuf, String> {
     let roots = [project, cwd].map(|path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf()));
     let fallback = std::env::temp_dir().join("nexus-workbench");
     configured
@@ -38,7 +87,7 @@ pub(crate) fn instructions_base(configured: Option<&Path>, project: &Path, cwd: 
         .ok_or_else(|| "Could not place Mistral Vibe's instructions outside the project.".into())
 }
 
-pub(crate) fn configure(
+pub(super) fn configure(
     env: &mut HashMap<String, String>,
     mcp: &SessionMcp,
     directory: &Path,
@@ -63,14 +112,14 @@ pub(crate) fn configure(
         .map_err(|error| format!("Could not write Mistral Vibe's session instructions: {error}"))
 }
 
-pub(crate) struct InstructionsDir {
+pub(super) struct InstructionsDir {
     dir: tempfile::TempDir,
     #[cfg(unix)]
     handle: std::fs::File,
 }
 
 impl InstructionsDir {
-    pub(crate) fn path(&self) -> &Path {
+    pub(super) fn path(&self) -> &Path {
         self.dir.path()
     }
 

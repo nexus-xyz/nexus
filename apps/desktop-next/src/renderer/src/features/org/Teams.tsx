@@ -11,7 +11,7 @@ import { Badge, Button, Input, Select, Switch } from '@/ui'
 import type { PendingPerson, Team, TeamChanges, TeamDetail, TeamMember } from '@shared/rest/teams'
 import { usd } from './format'
 import { Scope } from './Policy'
-import { addedText, badLevel, badSlug, slugOf, subtree } from './teamWords'
+import { addedText, badLevel, badSlug, defaultTeamLabel, memberFacts, pendingTeams, roleLabel, slugOf, spendLabel, subtree } from './teamWords'
 
 const kindOf = (level: string) => level.charAt(0).toUpperCase() + level.slice(1)
 const day = (at: string) => (at ? new Date(at).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : '')
@@ -75,7 +75,7 @@ export function Teams() {
               })}
               {all.length === 0 && <Row label="No teams yet" hint={manage ? 'Create the first one.' : 'An owner or admin of your organization creates them.'} />}
             </Section>
-            {manage && <Waiting />}
+            {manage && <Waiting teams={all} />}
           </>
         )}
       </Loaded>
@@ -84,7 +84,7 @@ export function Teams() {
 }
 
 /** People added to teams before they joined, one row for each. */
-function Waiting() {
+function Waiting({ teams }: { teams: Team[] }) {
   const pending = useQuery({ queryKey: ['teams', 'pending'], queryFn: () => call('teams.pending') })
   return (
     <Section title="Pending" foot="They join these teams when they join the organization." anchor="pending">
@@ -94,7 +94,7 @@ function Waiting() {
           return (
             <>
               {people.map(({ email, entries }) => (
-                <Row key={email} label={email} hint={describe(entries)}>
+                <Row key={email} label={email} hint={describe(entries, teams)}>
                   <Button size="sm" aria-label={`Cancel ${email}`} onClick={() => confirm({ title: `Cancel ${email} in every team?`, action: 'Cancel in every team', danger: true, run: () => call('teams.cancelPending', { email }).then(() => done(`Cancelled ${email}.`)) })}>
                     Cancel
                   </Button>
@@ -110,10 +110,7 @@ function Waiting() {
   )
 }
 
-const describe = (entries: PendingPerson[]) => {
-  const home = entries.find((e) => e.home)
-  return [entries.map((e) => `${e.team}${e.lead ? ' (lead)' : ''}`).join(', '), home ? `default ${home.team}` : 'no default team', entries[0]?.createdAt ? `added ${day(entries[0].createdAt)}` : ''].filter(Boolean).join(' · ')
-}
+const describe = (entries: PendingPerson[], teams: readonly Team[]) => [pendingTeams(entries, teams), entries[0]?.createdAt ? `added ${day(entries[0].createdAt)}` : ''].filter(Boolean).join(' · ')
 
 function Create({ teams, made }: { teams: Team[]; made(slug: string): void }) {
   const save = useSave(['teams'])
@@ -250,29 +247,53 @@ function Members({ team, manage, userId, spent, makeDefault }: { team: TeamDetai
           {
             head: 'Person',
             grow: true,
-            cell: ({ member, waiting }) =>
-              member ? (
-                <>
-                  <div className="truncate">
-                    {member.name || member.email || 'Someone'}
-                    {member.userId === userId && ' (you)'}
-                  </div>
-                  {member.name && <div className="truncate text-xs text-muted-foreground">{member.email}</div>}
-                </>
-              ) : (
-                <>
-                  <div className="truncate">{waiting!.email}</div>
-                  <div className="truncate text-xs text-muted-foreground">Pending until they join</div>
-                </>
-              ),
+            cell: ({ member, waiting }) => (
+              <>
+                {member ? (
+                  <>
+                    <div className="truncate">
+                      {member.name || member.email || 'Someone'}
+                      {member.userId === userId && ' (you)'}
+                    </div>
+                    {member.name && <div className="truncate text-xs text-muted-foreground">{member.email}</div>}
+                  </>
+                ) : (
+                  <>
+                    <div className="truncate">{waiting!.email}</div>
+                    <div className="truncate text-xs text-muted-foreground">Pending until they join</div>
+                  </>
+                )}
+                {/* A narrow card has no room for more columns: what they say goes under the name. */}
+                <span className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted-foreground lg:hidden">
+                  {memberFacts({
+                    lead: (member ?? waiting)!.lead,
+                    pending: !member,
+                    isDefault: member?.isDefault ?? false,
+                    home: waiting?.home ?? false,
+                    spentUsd: member ? spent?.[member.userId] : undefined,
+                  }).map((fact) => (
+                    <span key={fact.key} className="min-w-0 sm:whitespace-nowrap">
+                      {fact.key === 'role' ? (
+                        <>
+                          <span className="sr-only">{fact.label}: </span>
+                          <Badge tone={(member ?? waiting)!.lead ? 'info' : 'neutral'}>{fact.value}</Badge>
+                        </>
+                      ) : (
+                        `${fact.label}: ${fact.value}`
+                      )}
+                    </span>
+                  ))}
+                </span>
+              </>
+            ),
           },
-          { head: 'Role', cell: ({ member, waiting }) => <Badge tone={(member ?? waiting)!.lead ? 'info' : 'neutral'}>{(member ?? waiting)!.lead ? 'Lead' : 'Member'}</Badge> },
-          { head: 'Spent, 30 days', end: true, cell: ({ member }) => (member && spent?.[member.userId] !== undefined ? usd(spent[member.userId]!) : '–') },
-          { head: 'Default team', cell: ({ member, waiting }) => (member ? (member.isDefault ? 'This team' : '–') : waiting!.home ? 'This team, when they join' : '–') },
+          { head: 'Role', wide: true, cell: ({ member, waiting }) => <Badge tone={(member ?? waiting)!.lead ? 'info' : 'neutral'}>{roleLabel((member ?? waiting)!.lead)}</Badge> },
+          { head: 'Spent, 30 days', wide: true, end: true, cell: ({ member }) => spendLabel(member ? spent?.[member.userId] : undefined) },
+          { head: 'Default team', wide: true, cell: ({ member, waiting }) => defaultTeamLabel(!member, member?.isDefault ?? false, waiting?.home ?? false) },
           {
             head: '',
             cell: ({ member, waiting }) => (
-              <span className="flex justify-end gap-2">
+              <span className="flex justify-end gap-2 max-sm:flex-col max-sm:items-end">
                 {member?.userId === userId && !member.isDefault && (
                   <Button size="sm" onClick={makeDefault}>
                     Make default

@@ -24,7 +24,7 @@ import { StopLine, stopOf } from '@/features/pay'
 import { cn } from '@/lib/cn'
 import { segments } from '@/lib/quote'
 import { useAfterDraw } from '@/lib/useAfterDraw'
-import { compact, dollarsOf, duration, exactTime, modelName, timeOfDay } from '@/lib/format'
+import { compact, duration, estimateOf, exactTime, modelName, timeOfDay } from '@/lib/format'
 import { Button, Collapse, Details } from '@/ui'
 import { FileChip, Markdown } from '@/ui/Markdown'
 import { mentions } from '@/lib/fileLinks'
@@ -303,7 +303,8 @@ function TurnEnd({ row: { key, seq, status, at, durationMs, costUsd, used, error
     else void sendMessage(session, asked.text)
   }
   const sources = used?.sources ?? []
-  const took = [used?.model && modelName(used.model), costUsd ? dollarsOf(costUsd) : undefined, used?.tokens ? `${compact(used.tokens)} tokens` : undefined]
+  // The engine reports a plan's cost at API prices: an estimate, not billed spend.
+  const took = [used?.model && modelName(used.model), costUsd ? estimateOf(costUsd) : undefined, used?.tokens ? `${compact(used.tokens)} tokens` : undefined]
   // What money or a limit stops is no fault: the notice above says it, once, and this stays calm.
   const words = [status === 'interrupted' || help?.waits || stop ? 'Stopped' : failed ? 'Failed' : durationMs ? `Worked for ${duration(durationMs)}` : 'Done', stop ? undefined : (help?.words.replaceAll('`', '') ?? plain?.words)].filter(Boolean).join(' · ')
   // A turn that ended well needs no words: how long it took and what it cost are at its time, which shows with the pointer.

@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
-import { confirm, Loaded, Row, Section, useSave, useWeb } from '@/features/settings'
+import { confirm, Loaded, Row, Section, useSave } from '@/features/settings'
 import { failed, notify } from '@/models/notices'
 import { call } from '@/services/platform'
 import { Badge, Button, Input, Select } from '@/ui'
@@ -8,6 +8,7 @@ import type { Billing, LivePlan, Plan, PlanAsk, PlanChange } from '@shared/rest/
 import { canCancel, cancelWords } from './cancelPlan'
 import { day, usd } from './format'
 import { discountWords, holdWords } from './planNotes'
+import { useStripe } from './stripeReturn'
 
 /** What the person approves before a change, from Gateway's priced dry run. */
 const preview = (change: PlanChange) =>
@@ -17,10 +18,10 @@ const preview = (change: PlanChange) =>
 
 /** After a change that went through, or waits for the bank or for Stripe. */
 function useDone() {
-  const web = useWeb()
+  const stripe = useStripe()
   return (change: PlanChange, said: string) => {
     if (change.url) {
-      web.openUrl(change.url)
+      stripe(change.url)
       notify("Approve the payment on your bank's page in your browser. It shows here once Stripe confirms it.")
     } else notify(change.pending ? 'Updating your plan. This can take a few minutes.' : said, { tone: 'success' })
   }
@@ -65,7 +66,7 @@ export function Plans({ data }: { data: Billing }) {
   const [billed, setBilled] = useState<'month' | 'year' | null>(null)
   const interval = billed ?? data.live?.interval ?? 'month'
   const save = useSave(['billing'])
-  const web = useWeb()
+  const stripe = useStripe()
   const done = useDone()
   const live = data.live
   // A change sent now could be bought twice, or be refused.
@@ -77,7 +78,7 @@ export function Plans({ data }: { data: Billing }) {
       if (!live) {
         const { url } = await call('billing.startPlan', ask)
         if (!url) throw new Error("Couldn't open Stripe. Try again.")
-        return web.openUrl(url)
+        return stripe(url)
       }
       const change = await call('billing.changePlan', { ...ask, dryRun: true })
       confirm({

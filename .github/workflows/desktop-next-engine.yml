@@ -20,6 +20,9 @@ on:
       commit:
         description: The commit that the engine is built from
         value: ${{ jobs.commit.outputs.commit }}
+      built:
+        description: The systems that had to be compiled, as the matrix of `build`. `[]` when all was kept
+        value: ${{ jobs.commit.outputs.build }}
   schedule:
     - cron: '41 3 * * 1'
   workflow_dispatch:
@@ -55,12 +58,12 @@ jobs:
           # A pull request's ref is its merge, and its runs are found by the branch.
           BRANCH: ${{ github.head_ref || github.ref_name }}
         run: |
-          # The Mac for Intel is built on an Apple chip, as today's app is. The Linux is an old one: what is built there
-          # also runs on older systems.
+          # The computers of the release (desktop-next-release.yml), because it can take what is built here. The Mac for
+          # Intel is built on an Apple chip. The Linux is an old one: what is built there also runs on older systems.
           all='[
-            {"system":"mac-arm64","runner":"macos-latest"},
-            {"system":"mac-x64","runner":"macos-latest","target":"x86_64-apple-darwin"},
-            {"system":"windows-x64","runner":"windows-latest"},
+            {"system":"mac-arm64","runner":"macos-26"},
+            {"system":"mac-x64","runner":"macos-15","target":"x86_64-apple-darwin"},
+            {"system":"windows-x64","runner":"windows-2022"},
             {"system":"linux-x64","runner":"ubuntu-22.04"}
           ]'
           soon=$(date -u -d '+30 days' +%FT%TZ)
@@ -160,6 +163,15 @@ jobs:
           files=$(ls)
           if command -v sha256sum > /dev/null; then sha256sum $files; else shasum -a 256 $files; fi | tee ../SHA256SUMS
           mv ../SHA256SUMS .
+      # Only an engine that this run compiled, never one from a cache or an earlier run: desktop-next-build.yml signs
+      # these on main, and a release takes a signed one instead of compiling.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.todo.outputs.engine
+        with:
+          name: desktop-next-built-${{ matrix.system }}-${{ needs.commit.outputs.commit }}
+          path: parts/nexus-host*
+          if-no-files-found: error
+          retention-days: 1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ env.PARTS }}

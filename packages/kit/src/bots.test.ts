@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { readBot, readBots, readBotSessionDetail, readCard, readRunPage, readTrigger, runSessionOf, triggerRequest } from "./bots";
+import { readBot, readBotMemory, readBots, readBotSessionDetail, readCard, readRunPage, readTrigger, runSessionOf, triggerRequest } from "./bots";
 import { botsUnavailable, createBotsClient } from "./bots-client";
 import { CoreError } from "./core-client";
 
@@ -100,6 +100,52 @@ describe("createBotsClient", () => {
     });
     await expect(client.openSession("bot_1")).rejects.toMatchObject({ code: "unreadable_answer" });
     await expect(client.remove("bot_1")).resolves.toBeUndefined();
+  });
+
+  it("reads memory with a clamped limit and a trimmed search, and forgets a line", async () => {
+    const calls: { method: string; path: string; key?: string }[] = [];
+    const client = createBotsClient(async (method, path, _body, key) => {
+      calls.push({ method, path, key });
+      return method === "GET" ? { items: [] } : undefined;
+    });
+    await client.memory("bot 1", { limit: 500, q: "  deploy  " });
+    await client.memory("nexus", { q: "   " });
+    await client.forgetLine("bot_1", 7);
+    expect(calls.map(({ method, path }) => `${method} ${path}`)).toEqual([
+      "GET /v1/bots/bot%201/memory?limit=96&q=deploy",
+      "GET /v1/bots/nexus/memory",
+      "DELETE /v1/bots/bot_1/memory/lines/7",
+    ]);
+    expect(calls[2]?.key).toBeTruthy();
+  });
+
+  it("counts a line already forgotten as forgotten, and passes other refusals on", async () => {
+    const gone = createBotsClient(async () => { throw new CoreError(404, "gone", "entry_not_found"); });
+    await expect(gone.forgetLine("bot_1", 1)).resolves.toBeUndefined();
+    const refused = createBotsClient(async () => { throw new CoreError(403, "no", "memory_write_forbidden"); });
+    await expect(refused.forgetLine("bot_1", 1)).rejects.toMatchObject({ status: 403 });
+    const noBot = createBotsClient(async () => { throw new CoreError(404, "no bot", "not_found"); });
+    await expect(noBot.forgetLine("bot_1", 1)).rejects.toMatchObject({ status: 404 });
+  });
+});
+
+describe("readBotMemory", () => {
+  it("reads lines and summaries in order, and drops what does not read", () => {
+    const items = readBotMemory({
+      items: [
+        { kind: "summary", level: 2, index: 0, fromSeq: 0, toSeq: 40, text: "Set up CI" },
+        { id: "line:41", kind: "line", seq: 41, text: "Fixed the flaky test", source: "run:brun_1", trusted: true, createdAt: "2026-12-20T10:00:00Z" },
+        { kind: "line", seq: 42 },
+        { kind: "line", text: "no seq" },
+        { kind: "pinned", seq: 1, text: "later kind" },
+        "nope",
+      ],
+    });
+    expect(items).toEqual([
+      { kind: "summary", level: 2, fromSeq: 0, toSeq: 40, text: "Set up CI" },
+      { kind: "line", id: "line:41", seq: 41, text: "Fixed the flaky test", source: "run:brun_1", trusted: true, createdAt: "2026-12-20T10:00:00Z" },
+    ]);
+    expect(readBotMemory("nope")).toEqual([]);
   });
 });
 

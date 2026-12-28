@@ -6,8 +6,10 @@ import { NO_PHONE_PUSH, parsePhonePushSettings } from "./notifications";
 describe("phone push settings", () => {
   it("reads Gateway's answer", () => {
     expect(parsePhonePushSettings({ available: { ios: true, android: false }, needsYou: true, finished: false })).toEqual({
-      available: { ios: true, android: false }, needsYou: true, finished: false,
+      available: { ios: true, android: false }, needsYou: true, finished: false, bots: null,
     });
+    // A Gateway that offers bot pushes sends their switch.
+    expect(parsePhonePushSettings({ available: { ios: true, android: true }, needsYou: true, finished: true, bots: false })).toMatchObject({ bots: false });
   });
 
   it("reads an answer it cannot trust as no push, and a switch it cannot read as unknown", () => {

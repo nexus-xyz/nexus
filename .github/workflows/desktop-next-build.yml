@@ -28,6 +28,38 @@ jobs:
   engine:
     uses: ./.github/workflows/desktop-next-engine.yml
 
+  # GitHub's signed statement that main compiled this engine from this commit, so that a release can take the file instead
+  # of compiling it again. A job of its own: the one that compiles runs the engine's code and its crates', and may not
+  # sign. This one runs none of it.
+  sign-engine:
+    needs: engine
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.engine.outputs.built && needs.engine.outputs.built != '[]' }}
+    name: sign engine (${{ matrix.system }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.engine.outputs.built) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          # A pattern, because a system can be on the list and have no such file: its engine came from the cache, and
+          # only the made-up server was missing. Then there is nothing to sign.
+          pattern: desktop-next-built-${{ matrix.system }}-${{ needs.engine.outputs.commit }}
+          merge-multiple: true
+          path: built
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        if: hashFiles('built/nexus-host*') != ''
+        with:
+          subject-path: built/nexus-host*
+          predicate-type: https://nexus.inc/attestations/desktop-next-engine/v1
+          predicate: '{"commit":"${{ needs.engine.outputs.commit }}","system":"${{ matrix.system }}"}'
+
   app:
     needs: engine
     # Also when nothing was missing, and the engine's own build was left out.

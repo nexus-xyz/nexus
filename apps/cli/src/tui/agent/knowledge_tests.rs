@@ -90,12 +90,16 @@ fn the_export_is_what_every_customer_s_assistant_may_read() {
 
 /// `tests/fixtures/knowledge.json` is [`export`] as committed. The Nexus Assistant keeps a pinned copy of it.
 /// The file is the shipped build's export with its default agents.
-#[cfg(all(feature = "grok", feature = "muse", feature = "vibe", not(feature = "copilot")))]
 #[test]
 fn knowledge_json_is_fresh() {
+    let bless = std::env::var("NEXUS_WRITE_KNOWLEDGE").as_deref() == Ok("1");
+    if Agent::ALL.as_slice() != crate::agent_capabilities::SHIPPED_AGENTS {
+        assert!(!bless, "bless the fixture with the default CLI features");
+        return;
+    }
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/knowledge.json");
     let generated = format!("{}\n", crate::json::pretty(&export()));
-    if std::env::var("NEXUS_WRITE_KNOWLEDGE").as_deref() == Ok("1") {
+    if bless {
         std::fs::write(&path, &generated).expect("write knowledge.json");
         return;
     }
@@ -354,16 +358,16 @@ fn the_agent_lists_come_from_the_catalog() {
 }
 
 #[test]
-fn copilot_guidance_needs_both_the_feature_and_the_launcher() {
-    assert_eq!(copilot_plan(false, false), "");
-    assert_eq!(copilot_plan(false, true), "");
-    let registered = copilot_plan(true, false);
-    assert!(registered.contains("GitHub Copilot CLI"));
-    assert!(!registered.contains("`copilot login`"));
-    assert!(!registered.contains("`nexus copilot`"));
-    let launchable = copilot_plan(true, true);
-    assert!(launchable.contains("`copilot login`"));
-    assert!(launchable.contains("`nexus copilot`"));
+fn plan_help_offers_copilot_on_builds_that_ship_it() {
+    let (_, text) = read("plan-agents", &offline);
+    for line in [
+        "## GitHub Copilot",
+        "`copilot login`",
+        "**Trust project**",
+        "--agent copilot",
+    ] {
+        assert_eq!(text.contains(line), cfg!(feature = "copilot"), "{line}");
+    }
 }
 
 #[test]

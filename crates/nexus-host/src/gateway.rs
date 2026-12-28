@@ -30,6 +30,7 @@ use nexus_workbench::process::{self, Shell};
 use nexus_workbench::project_links::CloudInstructions;
 use nexus_workbench::provider::LocalProvidersOptIn;
 use nexus_workbench::session_scope::SessionScope;
+use nexus_workbench::sign_in_wait::until_signed_in;
 use nexus_workbench::{Emit, Host, Launch, LaunchRequest, ProcessEnd, accounts, agent_cli_config, plan_rule};
 use serde_json::Value;
 
@@ -1208,20 +1209,23 @@ impl Host for HeadlessHost {
             if on_own_plan && plan_login.is_none() && from_app.is_none() {
                 let own = plan_sign_in_env.unwrap_or_else(|| agent_env(&shell));
                 let lacks = || files.lacks_plan_sign_in(request.agent, request.via, true, &own);
-                let started = Instant::now();
-                while lacks() {
-                    if started.elapsed() >= plan_sign_in_wait {
-                        return Err(AgentFiles::no_plan_sign_in(request.agent));
+                let came = async {
+                    while lacks() {
+                        tokio::time::sleep(PLAN_SIGN_IN_POLL).await;
                     }
-                    tokio::time::sleep(PLAN_SIGN_IN_POLL).await;
-                }
+                };
+                until_signed_in(request.agent, plan_sign_in_wait, came)
+                    .await
+                    .ok_or_else(|| AgentFiles::no_plan_sign_in(request.agent))?;
                 // Codex on the plan signs in on the machine itself, with the code the app shows: it waits for that.
-                while files.lacks_device_sign_in(request.agent, request.via, &own) {
-                    if started.elapsed() >= device_sign_in_wait {
-                        return Err(AgentFiles::no_device_sign_in(request.agent));
+                let came = async {
+                    while files.lacks_device_sign_in(request.agent, request.via, &own) {
+                        tokio::time::sleep(PLAN_SIGN_IN_POLL).await;
                     }
-                    tokio::time::sleep(PLAN_SIGN_IN_POLL).await;
-                }
+                };
+                until_signed_in(request.agent, device_sign_in_wait, came)
+                    .await
+                    .ok_or_else(|| AgentFiles::no_device_sign_in(request.agent))?;
             }
             // A token account's sign-in is on the machine already (the app sends it with the pick), or the launch is
             // refused: never on another account, never signed out.

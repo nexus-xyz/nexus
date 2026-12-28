@@ -14,7 +14,7 @@ use nexus_desktop_core::secrets::Vault;
 use nexus_desktop_core::{agent_sandbox as policy, settings};
 use nexus_workbench::{accounts, secret_files};
 
-use crate::agent_sandbox::{self, Places, desktop_service_files};
+use crate::agent_sandbox::{self, Places, desktop_closed_folders, desktop_service_files};
 use crate::local::Options;
 
 /// Applies both settings to this process, before it serves. What the app's binary set first stays.
@@ -56,11 +56,12 @@ fn places(options: &Options, home: Option<PathBuf>) -> Places {
         // Elsewhere its folder is closed. On a Mac the settings' folder stays open.
         files.extend(options.kept_sign_in().filter(|_| cfg!(target_os = "macos")));
     }
-    if let Some(data) = accounts::desktop_data_dir(home.as_deref(), &env) {
-        files.extend(desktop_service_files(&data));
-    }
     let mut closed = options.closed.clone();
     closed.extend(options.settings_folder().map(Path::to_path_buf));
+    if let Some(data) = accounts::desktop_data_dir(home.as_deref(), &env) {
+        files.extend(desktop_service_files(&data));
+        closed.extend(desktop_closed_folders(&data));
+    }
     Places {
         home,
         data: Some(options.data.clone()),
@@ -110,6 +111,10 @@ mod tests {
         let mut closed = vec![at("sign-in"), at("browser")];
         // Linux keeps the values of the person's MCP servers beside the settings.
         closed.extend(cfg!(target_os = "linux").then(|| at("config")));
+        // Desktop's cloud machine keys.
+        let env = |name: &str| std::env::var_os(name).map(PathBuf::from);
+        let desktop = accounts::desktop_data_dir(Some(at("home").as_path()), &env).expect("Desktop's data folder");
+        closed.push(desktop.join(nexus_credentials::machine_ssh_key::FOLDER));
         assert_eq!(places.closed, closed);
         assert!(places.files.contains(&options.paths().token()));
         // On Windows the engine listens on a port, and only the token opens it.

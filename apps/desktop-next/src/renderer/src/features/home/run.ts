@@ -1,5 +1,4 @@
 import { filesOf, moveFiles, upload, uploadAgain } from '@/features/composer'
-import { moveMade, startChat } from '@/features/no-project'
 import { renameDraft } from '@/models/drafts'
 import { handOver } from '@/models/ide'
 import { flushKept } from '@/models/kept'
@@ -10,11 +9,11 @@ import { payerPicked } from '@/models/payer'
 import { pickRepository, projectOf } from '@/models/repositories'
 import { samePerson } from '@/models/scope'
 import { fileSessions, keepStart, startFiles, type StartArgs } from '@/models/sessions'
-import { createOnPlan, createSession, listed } from '@/models/sessions/create'
+import { createOnPlan, createSession } from '@/models/sessions/create'
 import { keyOf, mayRun, type Sent } from '@/models/sessions/earlyStop'
 import { byWindow } from '@/models/sessions/leavingStarts'
 import { makeWorkspace } from '@/models/sessions/noProject'
-import { autoOf } from '@/models/sessions/place'
+import { autoOf, CLOUD_ALONE } from '@/models/sessions/place'
 import { type Again, keepAgain, repeats, startOnceMore } from '@/models/sessions/startAgain'
 import { startOwnAgent } from '@/models/sessions/startOwn'
 import { startWords } from '@/models/sessions/starting'
@@ -58,9 +57,12 @@ export function runAgain(id: string) {
   return go(id, !!failed?.unsure && !!sent)
 }
 
+/** One that an app before 0.16 beta 4 kept: with no project in the cloud, Nexus itself answered. It starts as such a session does now. */
+const currentOf = (spec: unknown): Spec | undefined => ((spec as { way?: string } | undefined)?.way === 'cloud' ? { ...(spec as Pick<Spec, 'words' | 'section'>), way: 'project', project: CLOUD_ALONE, none: true, chosen: {}, byPlan: true, personal: false } : (spec as Spec | undefined))
+
 async function go(id: string, same_: boolean) {
   const one = startNow(id)
-  const spec = one?.spec as Spec | undefined
+  const spec = one && currentOf(one.spec)
   if (!one || !spec || running.has(id)) return
   running.add(id)
   const same = samePerson()
@@ -104,7 +106,6 @@ async function go(id: string, same_: boolean) {
       // It is over: the same words are a new wish.
       forgetKey(key)
     } else if (spec.way === 'nexus') session = await createSession('nexus', { project: '', text: one.text }, undefined, tell, made)
-    else if (spec.way === 'cloud') session = await chat(id, one, spec, on, arrive)
     else if (spec.way === 'again') session = await onceMore(id, spec, { step, on, tell, made })
     else session = await inProject(id, one, spec, { step, on, tell, made }, arrive)
     if (!same()) return
@@ -153,14 +154,6 @@ interface Go {
   made(session: string): void
 }
 
-async function chat(id: string, one: Begun, { model, more }: Extract<Spec, { way: 'cloud' }>, on: () => void, arrive: (session: string, start: StartArgs) => void): Promise<string> {
-  moveMade('home', startFiles(id))
-  const done = await startChat(startFiles(id), one.text, model, more)
-  on()
-  await listed(done!.session, () => arrive(done!.session, { by: 'core', args: { project: '', text: one.text, attachments: done!.attachments } }))
-  return done!.session
-}
-
 async function onceMore(id: string, spec: Extract<Spec, { way: 'again' }>, { step, on, tell, made }: Go): Promise<string> {
   const box = startFiles(id)
   let { again } = spec
@@ -196,7 +189,7 @@ async function inProject(id: string, one: Begun, spec: Extract<Spec, { way: 'pro
   }
   const at = spec.project ? { ...spec.project } : { id: repo ? await making() : await makeWorkspace(), server: one.server }
   on()
-  if (!at.id) throw new Error("Couldn't make a folder for a session with no project. Try again.")
+  if (at.id === undefined || (!at.id && at.server === 'local')) throw new Error("Couldn't make a folder for a session with no project. Try again.")
   if (!spec.project && !repo) tellStart(id, { project: at.id })
   // A folder that is gone would make a session that fails at once, and blames the agent.
   const gone = !none && at.server === 'local' ? await call('local.folderGone', { project: at.id }).catch(() => null) : null

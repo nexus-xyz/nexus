@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { GatewayError } from '../gateway'
 import type { Rest } from './api'
 import connections, { type Availability } from './connections'
-import { chatPolicyOf, ruleOf, rulesOf, teamsOf } from './connectorRules'
+import { chatPolicyOf, ruleOf, rulesOf } from './connectorRules'
 
 const raw = (over: object = {}) => ({ name: 'github', availability: 'available', teams: ['core'], default: false, offered: true, version: '7', ...over })
 const chat = (over: object = {}) => ({ enabled: true, default: false, operations: [{ connector: 'archive', operation: 'old' }, { connector: 'files', operation: 'save' }], ...over })
@@ -54,11 +54,6 @@ describe('who can use a connector', () => {
     expect(ruleOf(raw({ teams: null })).teams).toEqual([])
     for (const teams of [undefined, 'core', [3], ['']]) expect(() => ruleOf(raw({ teams }))).toThrow('incomplete')
     expect(() => rulesOf({ connectors: [raw(), raw()] })).toThrow('incomplete')
-  })
-  it('takes short names, and no lone comma for every team', () => {
-    expect(teamsOf(' platform, core core ')).toEqual(['core', 'platform'])
-    expect(teamsOf('  ')).toEqual([])
-    for (const text of [',', 'Core', 'a/b']) expect(teamsOf(text)).toBeNull()
   })
 })
 

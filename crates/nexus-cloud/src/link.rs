@@ -877,6 +877,54 @@ mod tests {
         );
     }
 
+    /// Each field's name, `github.token` for a field inside an object. A list is one field.
+    fn field_names(prefix: &str, value: &serde_json::Value, out: &mut Vec<String>) {
+        for (key, inner) in value.as_object().into_iter().flatten() {
+            let name = if prefix.is_empty() {
+                key.clone()
+            } else {
+                format!("{prefix}.{key}")
+            };
+            if inner.is_object() {
+                field_names(&name, inner, out);
+            } else {
+                out.push(name);
+            }
+        }
+    }
+
+    /// PRIVACY.md lists what `host_provision` carries: a new field fails here until the page names it.
+    #[test]
+    fn privacy_md_names_every_host_provision_field() {
+        let privacy = include_str!("../../../PRIVACY.md");
+        let full = HostProvision {
+            github: Some(Github {
+                token: Some("t".into()),
+                name: Some("n".into()),
+                email: Some("e".into()),
+            }),
+            agent_env: Some("a".into()),
+            mcp: Some("m".into()),
+            instructions: Some("i".into()),
+            git_credential: true,
+            personal: Some(nexus_workbench::personal_files::PersonalFiles::default()),
+            plan_accounts: vec![PlanAccount {
+                agent: nexus_workbench::event::SessionAgent::Claude,
+                id: "c_7".into(),
+                token: Some("t".into()),
+            }],
+        };
+        let mut names = Vec::new();
+        field_names("", &serde_json::to_value(full).unwrap_or_default(), &mut names);
+        assert!(names.len() >= 9, "{names:?}");
+        for name in names {
+            assert!(
+                privacy.contains(&format!("`{name}`")),
+                "PRIVACY.md does not name `{name}`"
+            );
+        }
+    }
+
     #[test]
     fn progress_labels() {
         assert_eq!(Progress::Waking.label(), "Waking");

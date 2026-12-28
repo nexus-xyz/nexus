@@ -47,6 +47,8 @@ pub struct TestHost {
     pub plan_read_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
     pub refuse_next_launch: AtomicBool,
     pub launch_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
+    /// Each launch waits for the person's sign-in, which never comes.
+    pub nobody_signs_in: AtomicBool,
     pub choice_identity: Mutex<Option<String>>,
     /// The host signs in people, as on their own computer (`tests/work_owner.rs`).
     pub person: AtomicBool,
@@ -211,6 +213,7 @@ impl Host for TestHost {
             launches.push(request.clone());
             launches.len()
         };
+        let nobody_signs_in = self.nobody_signs_in.load(Ordering::SeqCst);
         let refused = self.refuse_next_launch.swap(false, Ordering::SeqCst);
         let gate = self.launch_gate.lock().expect("launch gate").clone();
         let memory = self.memory.to_string_lossy().into_owned();
@@ -277,6 +280,13 @@ impl Host for TestHost {
         Box::pin(async move {
             if let Some(gate) = gate {
                 gate.acquire().await.expect("launch gate").forget();
+            }
+            if nobody_signs_in {
+                let never = std::future::pending::<()>();
+                let limit = std::time::Duration::from_secs(900);
+                nexus_workbench::sign_in_wait::until_signed_in(request.agent, limit, never)
+                    .await
+                    .ok_or("Fixture was not signed in.")?;
             }
             if refused {
                 return Err("Fixture refused the launch.".into());
