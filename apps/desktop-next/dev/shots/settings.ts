@@ -942,6 +942,16 @@ export default {
       await ask.waitFor({ state: 'hidden' })
     },
   },
+  /** A new card saved on Stripe's page shows by itself, with no reload and no click. */
+  'billing-after-stripe': {
+    world: 'stripe-later',
+    path: '/settings?section=billing',
+    run: async (page) => {
+      await page.getByRole('switch', { name: 'Pay as you go' }).click()
+      await page.getByRole('button', { name: 'Continue to Stripe' }).click()
+      await page.getByText('Mastercard ending 4444', { exact: false }).first().waitFor()
+    },
+  },
   plans: {
     path: '/settings?section=billing',
     run: async (page) => {
