@@ -302,7 +302,12 @@ const COMPUTER_SECTIONS: &[SettingsSection] = &[
     S::Page(PageId::LocalSessions),
     S::Page(PageId::SharedMemory),
 ];
-const CLOUD_MACHINES_SECTIONS: &[SettingsSection] = &[S::Page(PageId::Cloud), S::Page(PageId::Servers)];
+/// Keep awake here is the cloud machines' own rules; this computer's stay under Keep awake.
+const CLOUD_MACHINES_SECTIONS: &[SettingsSection] = &[
+    S::Page(PageId::Cloud),
+    S::Page(PageId::Servers),
+    S::Page(PageId::CloudKeepAwake),
+];
 const SUBSCRIPTIONS_SECTIONS: &[SettingsSection] = &[S::Page(PageId::Agents)];
 const INTEGRATIONS_SECTIONS: &[SettingsSection] = &[S::Page(PageId::Connectors), S::Page(PageId::Mcp)];
 /// Skills, and the instructions every cloud agent session gets: what Nexus gives an agent besides tools. Bring your
@@ -907,6 +912,20 @@ impl Dest {
                     "cloud",
                     &["cloud machine", "sandbox", "remote", "sleep", "github"],
                     S::Page(PageId::Cloud),
+                ),
+                field(
+                    "Keep cloud machines awake",
+                    "When your cloud machines sleep, which work keeps them awake, and for how long.",
+                    "cloud-keep-awake",
+                    &[
+                        "keep awake",
+                        "sleep after",
+                        "idle",
+                        "background commands",
+                        "longest hold",
+                        "let it sleep",
+                    ],
+                    S::Page(PageId::CloudKeepAwake),
                 ),
             ],
             Dest::Computer => {
