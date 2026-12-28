@@ -30,7 +30,7 @@ function waitingOf(input: SidebarInput, sessions: SidebarInput['sessions']): Sid
   // Nearly all rest, and this runs at each change of any session.
   const may = sessions.filter((row) => ['you', 'failed'].includes(markOf(row, attentionOf(row, input.arrangement.seen[row.id]))))
   const alone = may.map((row) => ({ ...row, parent: null, project: null }))
-  return sidebarOf({ ...input, sessions: alone, projects: [], arrangement, query: '' })
+  return sidebarOf({ ...input, sessions: alone, projects: [], arrangement, query: '', apart: undefined })
     .groups.flatMap((group) => group.rows)
     .filter(waitsForPerson)
 }

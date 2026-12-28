@@ -8,7 +8,7 @@ import { call } from '@/services/platform'
 import { Badge, Button, EmptyState, IconButton, Sheet, Switch } from '@/ui'
 import type { Connection, Connector } from '@shared/rest/connections'
 import { works } from '@shared/rest/connectorConsent'
-import { inOrder, shelfOf, SHELVES, statusOf, tabOf } from './connectorWords'
+import { canConnect, inOrder, noWay, shelfOf, SHELVES, statusOf, tabOf } from './connectorWords'
 import { Account, DRAWER, KeyForm, useConnect } from './ConnectorAccounts'
 import { asked, ConnectorAsk, useRequests } from './ConnectorAsk'
 import { useConnectorFilters } from './ConnectorFilters'
@@ -95,7 +95,7 @@ function One({ connector, accounts, shared, own, open }: { connector: Connector;
         action={
           asks ? (
             <ConnectorAsk connector={connector} />
-          ) : personalFor(connector, own) && accounts.length === 0 ? (
+          ) : personalFor(connector, own) && canConnect(connector) && accounts.length === 0 ? (
             <>
               {connect.status}
               <Button size="sm" disabled={connect.busy} onClick={() => connect.press()}>
@@ -124,20 +124,22 @@ function Details({ typing = false, connector, accounts, shared, own, close }: { 
       {held && <Note>{asked(held, access.orgName, access.teams)}</Note>}
       {((own && accounts.length > 0) || shared.length > 0 || personal) && (
         <Section title="Accounts" action={connect.status}>
-          {own && accounts.map((account) => <Account key={account.account} connector={connector} account={account} shares={shared.length > 0} reconnect={personal ? connect.press : undefined} />)}
+          {own && accounts.map((account) => <Account key={account.account} connector={connector} account={account} shares={shared.length > 0} reconnect={personal && canConnect(connector) ? connect.press : undefined} />)}
           {shared.map((account) => (
             <Row key={account.account} label={account.label} hint={accounts.length ? `Shared by ${access.orgName}` : `Shared by ${access.orgName}. Agents use it if you don't connect your own.`}>
               {!works(account) && <Badge tone="warning">{account.status === 'suspended' ? 'Suspended' : 'Reconnect needed'}</Badge>}
             </Row>
           ))}
           {personal && (
-            <Row label={accounts.length ? 'Another account' : 'Your own account'}>
-              <Button size="sm" disabled={connect.busy} aria-expanded={connector.oauth ? undefined : form} onClick={() => connect.press()}>
-                {accounts.length ? 'Add account' : 'Connect'}
-              </Button>
+            <Row label={accounts.length ? 'Another account' : 'Your own account'} hint={canConnect(connector) ? undefined : noWay(connector.name)}>
+              {canConnect(connector) && (
+                <Button size="sm" disabled={connect.busy} aria-expanded={connector.oauth ? undefined : form} onClick={() => connect.press()}>
+                  {form && !connector.oauth ? 'Cancel' : accounts.length ? 'Add account' : 'Connect'}
+                </Button>
+              )}
             </Row>
           )}
-          {form && personal && !connector.oauth && <KeyForm connector={connector} scope="user" done={() => setForm(false)} />}
+          {form && personal && !connector.oauth && canConnect(connector) && <KeyForm connector={connector} scope="user" done={() => setForm(false)} />}
         </Section>
       )}
       <Section title="Actions">
