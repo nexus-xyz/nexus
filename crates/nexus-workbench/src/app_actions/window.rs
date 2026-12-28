@@ -90,6 +90,14 @@ pub enum WindowCommand {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         if_rev: Option<u64>,
     },
+    /// Show the person `change`, a partial theme manifest (`{light?, dark?, layout?}`) an agent proposes, with `why`.
+    /// The window checks it against the theme rules and the person keeps or discards it there: that choice stays in
+    /// the window. Answers `{"shown", "refusals": [{code, at, message}]}`.
+    ProposeInterface { change: Value, why: String },
+    /// Answer the interface the window wears. Changes nothing. Answers `{"worn": object | null, "pending"}`.
+    ReadInterface,
+    /// Take back the last interface change the person kept: the undo of [`WindowCommand::ProposeInterface`].
+    UndoInterface,
 }
 
 impl WindowCommand {
@@ -236,6 +244,71 @@ pub(super) fn theme_layout(_: &dyn Targets, args: &Map<String, Value>) -> Result
     Ok(WindowCommand::ThemeLayout {
         on: flag(args, "on", false)?,
     })
+}
+
+/// The most a proposed change may weigh, as JSON text.
+pub const CHANGE_MAX_BYTES: usize = 64 * 1024;
+/// The longest a proposal's reason may be.
+pub const WHY_MAX: usize = 500;
+
+pub(super) fn interface_propose_args() -> Value {
+    json!({"type": "object", "properties": {
+        "change": {"type": "object", "description": "A partial theme manifest: {light?: {token: colour}, dark?: \
+            {token: colour}, layout?: {...}}. At most 64 KB. The person approves the proposal first, then sees the \
+            change in the window and keeps or discards it; their choice does not come back. The window checks the \
+            theme rules and answers {shown, refusals}. This never publishes or installs a theme from the catalog."},
+        "why": {"type": "string", "maxLength": WHY_MAX,
+            "description": "One or two sentences the person reads: why this change helps them."},
+    }, "required": ["change", "why"], "additionalProperties": false})
+}
+
+/// `interface.propose`: an object of limited size and a short reason. The window checks the change itself.
+pub(super) fn interface_propose(_: &dyn Targets, args: &Map<String, Value>) -> Result<WindowCommand, OrchError> {
+    let change = match args.get("change") {
+        Some(change @ Value::Object(_)) => change,
+        _ => return Err(bad("change is an object: {light?, dark?, layout?}.")),
+    };
+    let size = serde_json::to_vec(change).map_or(usize::MAX, |text| text.len());
+    if size > CHANGE_MAX_BYTES {
+        return Err(bad(format!("change is at most {} KB.", CHANGE_MAX_BYTES / 1024)));
+    }
+    let why = text(args, "why")?
+        .map(str::trim)
+        .filter(|why| !why.is_empty())
+        .ok_or_else(|| bad("why says, in a sentence or two, why the change helps the person."))?;
+    if why.chars().count() > WHY_MAX {
+        return Err(bad(format!("why is at most {WHY_MAX} characters.")));
+    }
+    Ok(WindowCommand::ProposeInterface {
+        change: change.clone(),
+        why: why.to_string(),
+    })
+}
+
+/// What the person's card asks before `interface.propose` reaches the window.
+pub(super) fn interface_propose_card(args: &Map<String, Value>) -> Result<(String, String), OrchError> {
+    let WindowCommand::ProposeInterface { why, .. } = interface_propose(&NoTargets, args)? else {
+        unreachable!("interface_propose answers a proposal")
+    };
+    Ok((
+        "Show an interface change this agent proposes?".to_string(),
+        format!("{why}\n\nThe window shows it, and you keep or discard it there."),
+    ))
+}
+
+/// `interface.read`.
+pub(super) fn interface_read(_: &dyn Targets, _: &Map<String, Value>) -> Result<WindowCommand, OrchError> {
+    Ok(WindowCommand::ReadInterface)
+}
+
+/// `interface.undo`: only the undo executor runs it, for the step an `interface.propose` left.
+pub(super) fn interface_undo(targets: &dyn Targets, _: &Map<String, Value>) -> Result<WindowCommand, OrchError> {
+    match targets.undo_grant() {
+        Some(_) => Ok(WindowCommand::UndoInterface),
+        None => Err(bad(
+            "interface.undo belongs to an undo step: undo a proposal with app.undo and the token it gave.",
+        )),
+    }
 }
 
 pub(super) fn project_create_args() -> Value {
@@ -428,6 +501,11 @@ fn undo_of(command: &WindowCommand, result: &Value) -> Vec<Step> {
         WindowCommand::ThemeLayout { on } if result["changed"] == true => vec![Step {
             id: "layout.theme",
             args: json!({ "on": !on }),
+        }],
+        // A proposal the window showed: the person may have kept it, so the undo takes back the last change kept.
+        WindowCommand::ProposeInterface { .. } if result["shown"] == true => vec![Step {
+            id: "interface.undo",
+            args: json!({}),
         }],
         // A setting goes back to the value the window had before.
         WindowCommand::SetSetting { key, .. } if result["changed"] == true && !result["was"].is_null() => {
@@ -806,6 +884,97 @@ mod tests {
         ] {
             assert!(undo_of(&undone, &json!({"changed": true, "was": "prj_1", "rev": 10})).is_empty());
         }
+    }
+
+    fn propose(args: Value) -> Result<WindowCommand, OrchError> {
+        let Value::Object(args) = args else { unreachable!() };
+        interface_propose(&NoTargets, &args)
+    }
+
+    #[test]
+    fn a_proposal_takes_any_object_of_limited_size_and_a_short_reason() {
+        let change = json!({"light": {"main": "#ffffff"}, "layout": {"tool": "browser"}});
+        assert_eq!(
+            propose(json!({"change": change, "why": "  Easier to read.  "})),
+            Ok(WindowCommand::ProposeInterface {
+                change: change.clone(),
+                why: "Easier to read.".into(),
+            })
+        );
+        // The window checks what the change holds; here, only its shape and size.
+        assert!(propose(json!({"change": {"anything": [1, 2]}, "why": "x"})).is_ok());
+        let near = "a".repeat(CHANGE_MAX_BYTES - 20);
+        assert!(propose(json!({"change": {"k": near}, "why": "x"})).is_ok());
+        assert!(propose(json!({"change": {}, "why": "x".repeat(WHY_MAX)})).is_ok());
+        for refused in [
+            json!({"why": "x"}),
+            json!({"change": [], "why": "x"}),
+            json!({"change": "dark", "why": "x"}),
+            json!({"change": {"k": "a".repeat(CHANGE_MAX_BYTES)}, "why": "x"}),
+            json!({"change": {}}),
+            json!({"change": {}, "why": "   "}),
+            json!({"change": {}, "why": 7}),
+            json!({"change": {}, "why": "x".repeat(WHY_MAX + 1)}),
+        ] {
+            let shown = refused.to_string().chars().take(80).collect::<String>();
+            assert_eq!(
+                propose(refused).map_err(|error| error.code),
+                Err(OrchCode::BadInput),
+                "{shown}"
+            );
+        }
+    }
+
+    #[test]
+    fn interface_commands_cross_the_connection_by_their_names() {
+        let proposal = WindowCommand::ProposeInterface {
+            change: json!({"dark": {"main": "#000000"}}),
+            why: "Night.".into(),
+        };
+        let sent = serde_json::to_value(&proposal).expect("encodes");
+        assert_eq!(
+            sent,
+            json!({"command": "propose_interface", "change": {"dark": {"main": "#000000"}}, "why": "Night."})
+        );
+        assert_eq!(serde_json::from_value::<WindowCommand>(sent).ok(), Some(proposal));
+        for (command, name) in [
+            (WindowCommand::ReadInterface, "read_interface"),
+            (WindowCommand::UndoInterface, "undo_interface"),
+        ] {
+            assert_eq!(
+                serde_json::to_value(&command).expect("encodes"),
+                json!({ "command": name })
+            );
+            assert_eq!(command.wait(), WAIT);
+        }
+    }
+
+    #[test]
+    fn a_shown_proposal_undoes_through_the_window_and_only_an_undo_step_runs_it() {
+        let proposal = WindowCommand::ProposeInterface {
+            change: json!({}),
+            why: "x".into(),
+        };
+        let steps = undo_of(&proposal, &json!({"shown": true, "refusals": []}));
+        assert_eq!(
+            steps,
+            [Step {
+                id: "interface.undo",
+                args: json!({})
+            }]
+        );
+        // Nothing shown, nothing to take back.
+        let refused = json!({"shown": false, "refusals": [{"code": "contrast", "at": "light.text", "message": "low"}]});
+        assert!(undo_of(&proposal, &refused).is_empty());
+        assert!(undo_of(&WindowCommand::ReadInterface, &json!({"worn": null, "pending": false})).is_empty());
+        assert_eq!(
+            interface_undo(&Folders(None), &Map::new()).map_err(|error| error.code),
+            Err(OrchCode::BadInput)
+        );
+        assert_eq!(
+            interface_undo(&Folders(Some(super::super::undo::test_grant())), &Map::new()),
+            Ok(WindowCommand::UndoInterface)
+        );
     }
 
     #[test]

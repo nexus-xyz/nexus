@@ -1671,6 +1671,24 @@ A `browser` request drives the tabs of its `session`:
 - An app on version 1 gets the browser calls first. With no app, the engine uses a hidden browser of its own.
 - A cloud session uses the browser of its machine, and sends no request.
 
+A `window` request runs an app action in the person's window:
+
+- `command` is the name of the window command, such as `read`, `side_pane` or `propose_interface`.
+  `args` are the other fields of the command.
+- An app on version 1 gets the window commands first.
+- The request waits for no running agent. The person's approval or undo can send it after the agent's turn.
+- With no app that offers `window`, the action gets `ui_unavailable` at once.
+
+The interface commands work on the theme that the window wears:
+
+- `propose_interface` has `args` `{change, why}`. `change` is a partial theme manifest: `{light?, dark?, layout?}`.
+  `why` is the agent's reason, 500 characters at most.
+- The app checks `change` against the theme rules. It shows the change, and the person keeps or discards it.
+- `answer` is `{shown, refusals}`. Each refusal is `{code, at, message}`. The choice of the person does not come back.
+- `read_interface` has no `args`. `answer` is `{worn, pending}`: the worn theme or `null`, and whether a proposal waits.
+- `undo_interface` has no `args`. It takes back the last change that the person kept.
+- The engine sends a proposal only after the person approves it in the session. Its change is 64 KiB at most.
+
 ## Errors
 
 An error is the object that Gateway's REST API returns under `error`:

@@ -41,6 +41,8 @@ impl Host for Quiet {
                 json!({"open": open.unwrap_or(true), "changed": true})
             }
             crate::app_actions::WindowCommand::ThemeLayout { on } => json!({"on": on, "changed": true}),
+            crate::app_actions::WindowCommand::ProposeInterface { .. } => json!({"shown": true, "refusals": []}),
+            crate::app_actions::WindowCommand::UndoInterface => json!({"changed": true}),
             // As a managed policy that holds Open at login; every other setting was "system" before.
             crate::app_actions::WindowCommand::SetSetting { key, .. } if key == "open-at-login" => {
                 return Err(crate::linked::OrchError::new(
@@ -877,6 +879,96 @@ async fn window_changes_undo_through_the_window_and_views_have_no_undo() {
         assert_eq!(answer["code"], code, "{id} {args}: {answer}");
     }
     assert_eq!(bench.host.windows.lock().expect("windows").len(), asked);
+}
+
+/// `interface.propose` asks the person on a card first; Approve sends the proposal to the window, and its undo asks the
+/// window to take back the change kept. `interface.read` reads the window in Plan mode, and `interface.undo` runs only
+/// as an undo step.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_interface_proposal_waits_for_the_person_then_the_window_shows_it_and_it_undoes() {
+    let bench = bench();
+    let change = json!({"dark": {"main": "#101010"}});
+    let propose = json!({"id": "interface.propose", "args": {"change": change, "why": "Calmer at night."}});
+    let (failed, answer) = bench.call("lead", DO, propose.clone()).await;
+    assert!(!failed, "{answer}");
+    assert_eq!(answer["status"], "pending");
+    assert!(
+        bench.host.windows.lock().expect("windows").is_empty(),
+        "nothing shows before the person says yes"
+    );
+    let request = answer["request"].as_str().expect("a request id").to_string();
+    let card = bench.requests("lead");
+    assert_eq!(card[0].action, "interface.propose");
+    assert!(card[0].detail.starts_with("Calmer at night."), "{}", card[0].detail);
+
+    // With no window open, Approve answers ui_unavailable.
+    assert!(bench.answer("lead", &request, true).await.is_err());
+    let (_, answer) = bench.call("lead", DO, propose.clone()).await;
+    let request = answer["request"].as_str().expect("a request id").to_string();
+    bench.host.window_open.store(true, std::sync::atomic::Ordering::SeqCst);
+    let done = bench.answer("lead", &request, true).await.expect("approved");
+    assert_eq!(done["result"], json!({"shown": true, "refusals": []}));
+    let token = done["undo"].as_str().expect("an undo token").to_string();
+    let last = |bench: &Bench| {
+        bench
+            .host
+            .windows
+            .lock()
+            .expect("windows")
+            .last()
+            .cloned()
+            .expect("a call")
+    };
+    assert_eq!(last(&bench).caller, "lead");
+    assert_eq!(
+        last(&bench).command,
+        crate::app_actions::WindowCommand::ProposeInterface {
+            change,
+            why: "Calmer at night.".into()
+        }
+    );
+    let notices = bench.host.notices.lock().expect("notices").clone();
+    assert_eq!(
+        notices
+            .last()
+            .map(|notice| (notice.text.as_str(), notice.undo.as_deref())),
+        Some(("“lead” proposed an interface change.", Some(token.as_str())))
+    );
+    bench.workbench.undo_app_action(&token, Some("lead")).expect("undone");
+    assert_eq!(last(&bench).command, crate::app_actions::WindowCommand::UndoInterface);
+
+    let (failed, answer) = bench.call("plan", DO, json!({"id": "interface.read"})).await;
+    assert!(!failed, "{answer}");
+    assert_eq!(answer["result"]["ran"], json!({"command": "read_interface"}));
+    // Refused before any card or window.
+    let asked = bench.host.windows.lock().expect("windows").len();
+    for (caller, id, args, code) in [
+        (
+            "plan",
+            "interface.propose",
+            json!({"change": {}, "why": "x"}),
+            "plan_mode",
+        ),
+        (
+            "lead",
+            "interface.propose",
+            json!({"change": "dark", "why": "x"}),
+            "bad_input",
+        ),
+        (
+            "lead",
+            "interface.propose",
+            json!({"change": {}, "why": "x".repeat(501)}),
+            "bad_input",
+        ),
+        ("lead", "interface.undo", json!({}), "bad_input"),
+    ] {
+        let (failed, answer) = bench.call(caller, DO, json!({"id": id, "args": args})).await;
+        assert!(failed, "{id}");
+        assert_eq!(answer["code"], code, "{id}: {answer}");
+    }
+    assert_eq!(bench.host.windows.lock().expect("windows").len(), asked);
+    assert!(bench.requests("lead").is_empty());
 }
 
 /// Settings run in the window: a read runs in Plan mode, a change shows an Undo notice and its undo sets the value the
