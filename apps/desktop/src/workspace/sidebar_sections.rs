@@ -634,7 +634,6 @@ impl Workspace {
                 .map(|(((session, depth), (top, last)), family)| {
                     let row =
                         self.render_session_row_at(sb, session, *depth, *family, None, now_ms, palette, window, cx);
-                    let row = super::sidebar::rail_work::with_project_letter(self, row, session, *depth, palette);
                     let open = super::sidebar_filter::Open::Code(session.id.clone());
                     let row = self.filter_cursor_mark(sb, row, &open, palette);
                     // A section's row is a drop target as a project's is (`session_drop.rs`): it takes any session.

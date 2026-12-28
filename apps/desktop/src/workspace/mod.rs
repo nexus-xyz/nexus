@@ -938,10 +938,12 @@ impl Workspace {
         });
         let model_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search models"));
         let library_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search titles and people"));
-        let projects_mode = cx.new(|_| crate::models::projects_mode::ProjectsMode::default());
+        // Project memory's bot grants follow the bots UI (`NEXUS_UI_BOTS`): a stable build names no bot there.
+        let bots_ui = crate::services::config::bots_enabled();
+        let projects_mode = cx.new(|_| crate::models::projects_mode::ProjectsMode::for_window(bots_ui));
         let org = cx.new(|_| org_scope::OrgScope::default());
         // The organization's bots, only with `NEXUS_UI_BOTS` on (`models/bots.rs`); `sync_bots` decides per sign-in.
-        let bots = crate::services::config::bots_enabled().then(|| cx.new(|_| crate::models::bots::Bots::default()));
+        let bots = bots_ui.then(|| cx.new(|_| crate::models::bots::Bots::default()));
         let composer = composer::ComposerFrame::new(
             &cx.entity(),
             |workspace: &mut Workspace, window, cx| {

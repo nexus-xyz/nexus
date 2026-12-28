@@ -105,6 +105,7 @@ describe("the settings' list", () => {
       ['People', 'Members', 'Teams'],
       ['Usage and billing', 'Usage', 'Calls', 'Coding agents', 'Cloud', 'Budgets', 'Billing'],
       ['Policies: Models', 'Model policy', 'Provider keys', 'Catalog', 'Providers'],
+      ['Policies: Bots and meetings'],
       ['Policies: Connectors'],
       ['Policies: Cloud machines'],
       ['Resources: Skills', 'Library', 'Requests'],

@@ -48,6 +48,10 @@ pub struct ProjectsMode {
     pub(super) gateway: Option<Rc<dyn ProjectsGateway>>,
     /// The projects the sidebar lists in Gateway mode.
     pub(super) store: ProjectStore,
+    /// The bots UI is off in this window (`NEXUS_UI_BOTS`, `config::bots_enabled`): the project's memory grants, which
+    /// name bots, are never read or shown. Default false, so a model made with `default()` reads them; a window's model
+    /// comes from [`ProjectsMode::for_window`].
+    pub(super) bots_ui_off: bool,
 }
 
 /// What the window does when the model changes, beyond a redraw.
@@ -70,6 +74,27 @@ pub enum ProjectsEvent {
 impl EventEmitter<ProjectsEvent> for ProjectsMode {}
 
 impl ProjectsMode {
+    /// A window's model: with `bots_ui` false (the bots UI off, a stable build), the project's memory grants are never
+    /// read, so the Project memory section names no bot.
+    pub fn for_window(bots_ui: bool) -> Self {
+        Self {
+            bots_ui_off: !bots_ui,
+            ..Self::default()
+        }
+    }
+
+    /// Whether the project's memory grants may be read and shown: only with the bots UI on.
+    pub fn grants_shown(&self) -> bool {
+        !self.bots_ui_off
+    }
+
+    /// Turn the bots UI on or off for this window's model, as `Workspace::new` does with `NEXUS_UI_BOTS`: the tests
+    /// of a window built in a build with the switch off.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_bots_ui(&mut self, on: bool) {
+        self.bots_ui_off = !on;
+    }
+
     pub fn mode(&self) -> Mode {
         self.mode
     }

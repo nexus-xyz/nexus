@@ -48,7 +48,10 @@ export default defineRest<'usage'>({
       stoppedUsd: amount(obj(totals.overspendPrevented), 'amountUsd') ?? 0,
       ...(str(a.product) && { product: str(a.product) }),
       groups: list(a.groups).map((g) => ({ key: str(g.key), label: str(g.label) || str(g.key), calls: num(g.calls) ?? 0, spentUsd: amount(g, 'spentUsd') ?? 0, share: num(g.share) ?? 0, inputTokens: num(g.inputTokens) ?? 0, outputTokens: num(g.outputTokens) ?? 0, failed: num(obj(g.callsByStatus).failed) ?? 0, ...(str(g.slug) && { slug: str(g.slug) }), ...(g.hasChildren === true && { hasChildren: true }), ...(g.direct === true && { direct: true }) })),
-      days: list(a.series).map((d) => ({ date: str(d.date) || str(d.day), spentUsd: amount(d, 'spentUsd') ?? Object.values({ ...obj(d.groups), ...obj(d.groupsDecimal) }).reduce<number>((sum, v) => sum + (num(v) ?? 0), 0) })),
+      days: list(a.series).map((d) => {
+        const by = Object.fromEntries(Object.entries({ ...obj(d.groups), ...obj(d.groupsDecimal) }).map(([key, value]) => [key, num(value) ?? 0]))
+        return { date: str(d.date) || str(d.day), spentUsd: amount(d, 'spentUsd') ?? Object.values(by).reduce((sum, value) => sum + value, 0), ...(Object.keys(by).length > 0 && { by }) }
+      }),
     }
   },
   'usage.calls': async (params, rest) => {

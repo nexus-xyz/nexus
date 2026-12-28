@@ -5,6 +5,7 @@ const company = () => ({ public: false, shown: false, title: 'Tools for the team
 
 const settings = () => ({
   chatRetentionDays: 90,
+  hiddenMobilePlaces: [] as string[],
   defaults: { chatRetentionDays: 365, cloudIdleMinutes: 5 },
   agentSubscriptions: true,
   multiplayerSessions: true,
@@ -36,6 +37,7 @@ const domainRule = (value: unknown) =>
 /** What Gateway takes for each setting; any other name or value is refused. `null` resets one. */
 const SETTINGS: Record<string, (value: unknown) => boolean> = {
   chatRetentionDays: days,
+  hiddenMobilePlaces: (value) => Array.isArray(value) && value.every((place) => ['assistant', 'artifacts', 'customize'].includes(place as string)),
   agentSubscriptions: flag,
   cloudIdleMinutes: (value) => Number.isInteger(value) && (value as number) >= 5 && (value as number) <= 240,
   cloudEgress: (value) => {
@@ -76,7 +78,10 @@ const systems = () => [
 
 export default {
   'GET /v1/orgs/page': ({ world }) => part(world, 'company', company),
-  'PATCH /v1/orgs/page': ({ world, body }) => Object.assign(part(world, 'company', company), body),
+  'PATCH /v1/orgs/page': ({ world, body }) => {
+    const page = Object.assign(part(world, 'company', company), body)
+    return Object.assign(page, { shown: page.public })
+  },
   'GET /v1/orgs/settings': ({ world }) => part(world, 'orgSettings', settings),
   'PUT /v1/orgs/settings': ({ world, body }) => {
     const input = body as Record<string, unknown>

@@ -37,7 +37,8 @@ export interface Report {
   /** The product the report was held to. An older Gateway ignores the parameter and names none. */
   product?: string
   groups: Group[]
-  days: { date: string; spentUsd: number }[]
+  /** `by`: the day's spend of each group, by its key. */
+  days: { date: string; spentUsd: number; by?: Record<string, number> }[]
 }
 export interface Call {
   id: string

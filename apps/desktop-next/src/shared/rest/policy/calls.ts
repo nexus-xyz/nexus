@@ -1,9 +1,17 @@
+import { GatewayError } from '../../gateway'
 import { defineRest } from '../api'
 import { bool, list, num, obj, seg, str, strings } from '../read'
 import type { Target, PolicyView } from '../policy'
 
 const pathOf = (target: Target) => ('team' in target ? `/v1/policies/teams/${seg(target.team)}` : target.agent === 'chat' ? '/v1/policies/organization' : `/v1/policies/agents/${target.agent}`)
 const controlsOf = (team?: string) => (team ? `/v1/policies/teams/${seg(team)}/controls` : '/v1/policies/controls')
+
+const rulesOf = (kind: 'bots' | 'meetings', team?: string) => `/v1/policies/${kind}${team ? `?team=${encodeURIComponent(team)}` : ''}`
+/** A server without the rules says 404, one with the feature off 503. */
+const absent = (error: unknown) => {
+  if (error instanceof GatewayError && (error.status === 404 || error.status === 503)) return null
+  throw error
+}
 
 const view = (answer: unknown): PolicyView => {
   const a = obj(answer)
@@ -44,6 +52,25 @@ export default defineRest<'policy'>({
     list(await rest.get(controlsOf(team)), 'controls').map((c) => ({ id: str(c.id), kind: str(c.kind), level: str(c.subjectLevel), subject: str(c.subject), models: strings(c.models), reason: str(c.reason), createdBy: str(c.createdBy), expiresAt: str(c.expiresAt) })),
   'policy.addControl': async ({ team, control }, rest) => void (await rest.post(controlsOf(team), control)),
   'policy.endControl': async ({ team, id }, rest) => void (await rest.delete(`${controlsOf(team)}/${seg(id)}`)),
+  'policy.bots': async ({ team }, rest) => {
+    try {
+      const a = obj(await rest.get(rulesOf('bots', team)))
+      const trustCap = a.trustCap === 'never' || a.trustCap === 'ask_first' || a.trustCap === 'trusted' ? a.trustCap : 'replies'
+      return { enabled: bool(a.enabled), trustCap, crossOwnerMessaging: bool(a.crossOwnerMessaging) }
+    } catch (error) {
+      return absent(error)
+    }
+  },
+  'policy.setBots': async ({ team, change }, rest) => void (await rest.put(rulesOf('bots', team), change)),
+  'policy.meetings': async ({ team }, rest) => {
+    try {
+      const a = obj(await rest.get(rulesOf('meetings', team)))
+      return { enabled: bool(a.enabled), externalGuests: a.externalGuests === 'internal_only' ? 'internal_only' : 'allowed', askBeforeExternals: bool(a.askBeforeExternals) }
+    } catch (error) {
+      return absent(error)
+    }
+  },
+  'policy.setMeetings': async ({ team, change }, rest) => void (await rest.put(rulesOf('meetings', team), change)),
   'policy.models': async (_p, rest) =>
     list(await rest.get('/v1/models?status=all'), 'data', 'models').flatMap((m) => {
       const pricing = obj(m.pricing)

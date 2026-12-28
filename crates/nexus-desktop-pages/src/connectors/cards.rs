@@ -2,56 +2,7 @@ use super::*;
 
 // ------------------------------------------------------------------ How it reads
 
-/// Gateway names connectors by id, so the display names live here (`connectorName`).
-pub(super) fn connector_name(id: &str) -> String {
-    let known = match id {
-        "asana" => "Asana",
-        "bitbucket" => "Bitbucket",
-        "cloudflare" => "Cloudflare",
-        "confluence" => "Confluence",
-        "datadog" => "Datadog",
-        "dropbox" => "Dropbox",
-        "figma" => "Figma",
-        "github" => "GitHub",
-        "gitlab" => "GitLab",
-        "gmail" => "Gmail",
-        "google-calendar" => "Google Calendar",
-        "google-drive" => "Google Drive",
-        "hubspot" => "HubSpot",
-        "intercom" => "Intercom",
-        "jira" => "Jira",
-        "linear" => "Linear",
-        "notion" => "Notion",
-        "okta" => "Okta",
-        "pagerduty" => "PagerDuty",
-        "postgres" => "Postgres",
-        "quickbooks" => "QuickBooks",
-        "salesforce" => "Salesforce",
-        "sentry" => "Sentry",
-        "shopify" => "Shopify",
-        "slack" => "Slack",
-        "snowflake" => "Snowflake",
-        "stripe" => "Stripe",
-        "teams" => "Microsoft Teams",
-        "zendesk" => "Zendesk",
-        "zoom" => "Zoom",
-        _ => "",
-    };
-    if !known.is_empty() {
-        return known.into();
-    }
-    id.split(['-', '_'])
-        .filter(|word| !word.is_empty())
-        .map(|word| {
-            let mut chars = word.chars();
-            chars
-                .next()
-                .map(|first| first.to_uppercase().chain(chars).collect::<String>())
-                .unwrap_or_default()
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
-}
+pub(super) use nexus_desktop_core::agent_cards::connector_name;
 
 /// Past this, the line ends at its last whole clause.
 pub(super) const LINE_MAX: usize = 56;
