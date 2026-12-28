@@ -3,8 +3,8 @@
 //
 // A layout names items by stable ids (`TOOLS`, `PLACES`). A list orders them; an item it leaves out is hidden. Only an
 // item another way still opens may be hidden (`HIDEABLE_TOOLS`, `HIDEABLE_PLACES`), so hiding never takes a feature
-// away. Anything unknown, repeated or unsafe refuses the whole layout. The browser may open at a web page, `https` only
-// and without credentials.
+// away. Anything unknown, repeated or unsafe refuses the whole layout. The browser may open at a web page, `https` only,
+// on a public host name and without credentials.
 import { type Json, type JsonObject, get, isObject } from "./json";
 import { Refusal } from "./refusal";
 import { asciiLower, isAsciiDigits, isAsciiHex, isControl, isWhite } from "./text";
@@ -69,9 +69,10 @@ function labelOk(label: string): boolean {
 
 /**
  * The lower-case host of an `https` address with a host and no credentials, as the browser may open it. Only the
- * plain form is read: `https://`, a host name or a dotted IPv4 address, an optional port, then nothing or a path, query
- * or fragment. A host name's labels hold letters, digits, `-` and `_`, or Unicode letters, marks and digits; anything a
- * browser would rewrite first (backslashes, `@`, percent escapes, numeric hosts other than four bytes) is refused.
+ * plain form is read: `https://`, a host name of two labels or more, an optional port, then nothing or a path, query or
+ * fragment. A host name's labels hold letters, digits, `-` and `_`, or Unicode letters, marks and digits, with an ASCII
+ * last label; anything a browser would rewrite first (backslashes, `@`, percent escapes) is refused. So is a host the
+ * local network answers: an IP address, a one-label name, `localhost` and names under it, and `.local` names.
  */
 export function httpsDomain(address: string): string | null {
   let start = 0;
@@ -94,11 +95,15 @@ export function httpsDomain(address: string): string | null {
   const name = host.endsWith(".") ? host.slice(0, -1) : host;
   const labels = name.split(".");
   if (!labels.every(labelOk)) return null;
-  // A host ending in a number is an IPv4 address to a browser: only the plain four-byte form is read.
+  // A host ending in a number is an IPv4 address to a browser, in any of its forms: no IP address is read.
   const last = labels[labels.length - 1]!;
   const numeric = isAsciiDigits(last) || (/^0x/i.test(last) && isAsciiHex(last.slice(2)));
-  const byte = (label: string) => /^(0|[1-9][0-9]{0,2})$/.test(label) && Number(label) <= 255;
-  if (numeric && (labels.length !== 4 || name !== host || !labels.every(byte))) return null;
+  // A name only the local network answers: one label (`intranet`), `localhost` and names under it, `.local`. The last
+  // label is ASCII (an international one in punycode), so no compatibility form (`ｌｏｃａｌ`, `１`) gets past these
+  // checks and becomes one of these names, or a number, in the browser.
+  const lastLower = asciiLower(last);
+  const local = labels.length < 2 || !/^[\x00-\x7f]*$/.test(last) || lastLower === "localhost" || lastLower === "local";
+  if (numeric || local) return null;
   return host.toLowerCase();
 }
 

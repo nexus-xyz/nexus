@@ -12,7 +12,10 @@ export type TokenSet = {
   syntax: "hex" | "css";
   /** `when_set`: pairs as written, a pair neither side of which is set left out. `over_white`: every pair, composited. */
   measure: "when_set" | "over_white";
-  /** Whether a token in a pair must be written `#rrggbb` (no alpha pair at all, even `ff`). */
+  /**
+   * Whether a token in a pair must be opaque, refused as `translucent_text` otherwise. In the hex syntax it must be
+   * written `#rrggbb` (no alpha pair at all, even `ff`); in the account form's syntaxes its alpha must round to 1.
+   */
   opaquePairs: boolean;
   /** The keys a theme may hold, when the set refuses any other; `null`: the account form checks its own keys. */
   topLevel: readonly string[] | null;
@@ -64,7 +67,8 @@ export const ACCOUNT: TokenSet = {
   ],
   syntax: "css",
   measure: "over_white",
-  opaquePairs: false,
+  // A translucent text colour or surface would be measured over white, not over what the app draws under it.
+  opaquePairs: true,
   topLevel: null,
   ratioDecimals: 1,
 };

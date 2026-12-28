@@ -32,7 +32,8 @@ pub struct TokenSet {
     defaults: &'static [(&'static str, u32, u32)],
     pub syntax: Syntax,
     pub measure: Measure,
-    /// Whether a token in a pair must be written `#rrggbb` (no alpha pair at all, even `ff`).
+    /// Whether a token in a pair must be opaque, refused as `translucent_text` otherwise. In the hex syntax it must be
+    /// written `#rrggbb` (no alpha pair at all, even `ff`); in the account form's syntaxes its alpha must round to 1.
     pub opaque_pairs: bool,
     /// The keys a theme may hold, when the set refuses any other; `None`: the account form checks its own keys
     /// ([`crate::account_theme`]).
@@ -132,7 +133,8 @@ pub const ACCOUNT: TokenSet = TokenSet {
     ],
     syntax: Syntax::Css,
     measure: Measure::OverWhite,
-    opaque_pairs: false,
+    // A translucent text colour or surface would be measured over white, not over what the app draws under it.
+    opaque_pairs: true,
     top_level: None,
     ratio_decimals: 1,
 };

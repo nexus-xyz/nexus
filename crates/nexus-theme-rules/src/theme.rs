@@ -146,8 +146,13 @@ pub(crate) fn read_colours(value: &Value, set: &TokenSet) -> (Colours, Vec<Refus
             refusals.push(Refusal::new("bad_colour", token.clone()));
             continue;
         };
-        // A text colour, or a surface text sits on, is written `#rrggbb`: no alpha pair, not even `ff`.
-        if set.opaque_pairs && text.len() != 7 && in_a_pair(set, token) {
+        // A text colour, or a surface text sits on, is opaque. A hex manifest writes it `#rrggbb`: no alpha pair, not
+        // even `ff`.
+        let translucent = match set.syntax {
+            Syntax::Hex => text.len() != 7,
+            Syntax::Css => !colour.is_opaque(),
+        };
+        if set.opaque_pairs && translucent && in_a_pair(set, token) {
             refusals.push(Refusal::new("translucent_text", token.clone()));
             continue;
         }

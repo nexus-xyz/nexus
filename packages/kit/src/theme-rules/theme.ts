@@ -43,8 +43,10 @@ export function readColours(value: Json, set: TokenSet): [Colours, Refusal[]] {
       refusals.push(new Refusal("bad_colour", token));
       continue;
     }
-    // A text colour, or a surface text sits on, is written `#rrggbb`: no alpha pair, not even `ff`.
-    if (set.opaquePairs && text.length !== 7 && inAPair(set, token)) {
+    // A text colour, or a surface text sits on, is opaque. A hex manifest writes it `#rrggbb`: no alpha pair, not even
+    // `ff`.
+    const translucent = set.syntax === "hex" ? text.length !== 7 : colour.a < 1;
+    if (set.opaquePairs && translucent && inAPair(set, token)) {
       refusals.push(new Refusal("translucent_text", token));
       continue;
     }
