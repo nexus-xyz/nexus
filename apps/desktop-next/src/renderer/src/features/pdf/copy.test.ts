@@ -67,12 +67,19 @@ it('knows a note that this app wrote into a copy', async () => {
   expect(sameNote(note({ kind: 'spot', at: { page: 3, x: 72, y: 100 } }, card), highlight!)).toBe(false)
 })
 
-it('takes the nearest of its own colours, and the letters whose middle is covered', () => {
+it('takes the nearest of its own colours, and the letters a highlight covers', () => {
   expect([nearest([255, 255, 0]), nearest([0, 200, 255]), nearest(null)]).toEqual(['apricot', 'ice', 'apricot'])
-  const glyph = (text: string, x: number) => ({ text, box: [x, 0, x + 10, 10] as const, origin: [x, 10] as const, font: '' })
-  const glyphs = ['a', 'b', ' ', 'c', 'd'].map((text, n) => glyph(text, n * 10)) as never
-  expect(glyphsUnder(glyphs, [[8, 0, 36, 10]])).toEqual([1, 3])
+  const glyph = (text: string, x: number, right = x + 10) => ({ text, em: 10, box: [x, 0, right, 10] as const })
+  const glyphs = ['a', 'b', ' ', 'c', 'd'].map((text, n) => glyph(text, n * 10))
+  expect(glyphsUnder(glyphs, [[12, 0, 36, 10]])).toEqual([1, 3])
+  expect(glyphsUnder(glyphs, [[8, 0, 36, 10]])).toEqual([0, 3])
   expect(glyphsUnder(glyphs, [[0, 40, 90, 50]])).toBeUndefined()
+  expect(glyphsUnder([glyph('a', 0), glyph('b', 14)], [[0, 0, 16, 10]])).toEqual([0, 0])
+
+  const word = [...'special'].map((text, n) => glyph(text, 124 + n * 4.2, 128.2 + n * 4.2))
+  const line = [glyph('e', 115, 120), glyph(' ', 120, 124), ...word, glyph(' ', 153.4, 156), glyph('r', 156, 160)]
+  expect(glyphsUnder(line, [[124.5, 0, 151.6, 10]])).toEqual([2, 8])
+  expect(glyphsUnder(line, [[124.5, 0, 151, 10]])).toEqual([2, 8])
 })
 it('offers no mark that is empty', () => {
   const view = { convertToViewportPoint: (x: number, y: number) => [x, y] }

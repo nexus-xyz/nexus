@@ -34,6 +34,10 @@ export function paysFor(bot: Pick<Bot, 'runsOn' | 'owner' | 'agent' | 'pays'>, o
   return { payer: !locked && bot.pays === 'plan' ? 'plan' : 'budget', plan, budget: org ? `${org} budget` : 'Team budget', locked }
 }
 
+/** Who pays for a new bot until the person says otherwise: their plan, as for a session. `starts`: this app can start runs on it. `route`:
+ *  how the agent's sessions are paid, which keeps the person's last choice. What is not known yet is no yes. */
+export const firstPays = ({ starts, plansAllowed, route }: { starts: boolean; plansAllowed: boolean | undefined; route: string | undefined }): Bot['pays'] => (starts && plansAllowed && route === 'subscription' ? 'plan' : 'credits')
+
 export const PLAN_WAITS = 'Runs start while Nexus is open on your computer.'
 export interface PlanRow {
   detail: string

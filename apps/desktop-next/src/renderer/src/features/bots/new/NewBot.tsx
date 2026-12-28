@@ -14,7 +14,7 @@ import { keep, startBots, useAdmin, useBots } from '../api'
 import { Facet } from '../Facet'
 import { AddMenu, KIND_ICONS } from '../KindMenu'
 import { BotModel, BotPays } from '../page/BotChips'
-import { usePays } from '../page/pay'
+import { useFirstPays, usePays } from '../page/pay'
 import { useRepos } from '../page/triggers'
 import { BOT_AGENTS, NAME_MAX, refusalLine } from '../rules/bots'
 import { draftFix, type Field, type Fix, ownerHelp } from '../rules/draft'
@@ -54,7 +54,8 @@ export function NewBotDialog({ close }: { close(): void }) {
   const shown = look ?? nextUnused(bots.map(lookOf))
   const works = picked ?? projects.slice(0, 1).map(({ id }) => id)
   const owner = company && admin ? 'company' : 'person'
-  const bot = { ...runs, owner, runsOn: 'cloud', projects: works } as const
+  const usual = useFirstPays(runs.agent)
+  const bot = { ...runs, pays: runs.pays ?? usual, owner, runsOn: 'cloud', projects: works } as const
   const pays = usePays(bot)
   const from = works.length ? works : projects.map(({ id }) => id)
   const repos = useRepos(from)
