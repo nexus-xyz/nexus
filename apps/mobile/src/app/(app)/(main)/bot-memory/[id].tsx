@@ -104,7 +104,8 @@ export default function BotMemory() {
       <Section>
         <Field value={query} onChangeText={setQuery} placeholder="Search memory" accessibilityLabel="Search memory" autoCorrect={false} />
       </Section>
-      {error && !items ? <Footnote tone="danger">{error}</Footnote> : null}
+      {/* A failed search or refresh keeps the last lines on screen, so it says so above them. */}
+      {error ? <Footnote tone="danger">{items ? `Memory did not update: ${error}` : error}</Footnote> : null}
       {!items && !error ? <Loading rows={3} /> : null}
       {items ? (
         <Section footer={drives && items.some((item) => item.kind === "line") ? "Long press a line to forget it." : undefined}>
