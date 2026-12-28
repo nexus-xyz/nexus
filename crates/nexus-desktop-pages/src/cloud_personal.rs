@@ -12,8 +12,9 @@ use super::{DeviceCtx, palette, ui};
 
 const TITLE: &str = "Your instructions and skills";
 /// What the switch says.
-const DETAIL: &str = "Copies your CLAUDE.md, AGENTS.md and skills folders to your cloud machines when they connect. \
-                      Files with a key in them, and files over 256 KB, stay on this computer.";
+const DETAIL: &str = "Copies your CLAUDE.md, AGENTS.md, the files they import, and skills folders to your cloud \
+                      machines when they connect. Hidden files, key files, files with a key in them, and files over \
+                      256 KB stay on this computer.";
 
 pub(super) struct CloudPersonal {
     ctx: DeviceCtx,
