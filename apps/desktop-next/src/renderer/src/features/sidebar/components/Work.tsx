@@ -217,8 +217,11 @@ const Bots = memo(function Bots() {
   const known = signedIn && answered
   const rows = useHeldRows()
   const bots = !!features.bots
-  // Nexus is the first of them, also where the organization has turned bots off.
-  const nexus = useNexusThere()
+  // Nexus is the first of them, also where the organization has turned bots off. Its row stays while sessions are listed
+  // under it: they show nowhere else.
+  const there = useNexusThere()
+  const listed = useSidebar((s) => !!s.rail.work.apart)
+  const nexus = there || listed
   const on = known ? bots || nexus : rows !== undefined
   // Gateway said that they are off. A failed read says nothing.
   const off = !!roleName && !on
