@@ -24,7 +24,9 @@
 #   CHECK_CLONES           1: how long a project's repositories take to clone, one alone and several together: public ones
 #                          from the real GitHub, with nobody signed in (cloud-image-check-clones.py). It never sleeps.
 #                          small, one or five: that many repositories at once, as on a person's new machine, where
-#                          the home folder may change in the middle
+#                          the home folder may change in the middle, then an agent's first answer.
+#                          place: how fast the agent's program is, from the home folder and from outside it.
+#                          home: what a setup can rely on while the home folder changes (cloud-image-check-home.sh)
 #   CHECK_WAKES            how many times to stop the machine, start it again and watch it once more (default 0)
 #   CHECK_ASLEEP_S         how long it sleeps each time (default 720): boat usually gives the same machine back, with
 #                          its memory, within ten minutes, and that says nothing about a wake after a longer
@@ -58,7 +60,7 @@ case "$setup" in ""|1) ;; *) echo "cloud-image-check: CHECK_SETUP is 1 or nothin
 [ -z "$setup" ] || [ -z "$session$try" ] || { echo "cloud-image-check: CHECK_SETUP goes alone" >&2; exit 1; }
 [ -z "$setup" ] || [ "$wakes" -eq 0 ] || { echo "cloud-image-check: CHECK_SETUP has no wakes" >&2; exit 1; }
 clones="${CHECK_CLONES:-}"
-case "$clones" in ""|1|small|one|five) ;; *) echo "cloud-image-check: CHECK_CLONES is 1, small, one, five or nothing" >&2; exit 1 ;; esac
+case "$clones" in ""|1|small|one|five|place|home) ;; *) echo "cloud-image-check: CHECK_CLONES is 1, small, one, five, place, home or nothing" >&2; exit 1 ;; esac
 [ -z "$clones" ] || [ -z "$session$setup$try" ] || { echo "cloud-image-check: CHECK_CLONES goes alone" >&2; exit 1; }
 [ -z "$clones" ] || [ "$wakes" -eq 0 ] || { echo "cloud-image-check: CHECK_CLONES has no wakes" >&2; exit 1; }
 [ -z "$session" ] || [ -z "$try" ] || { echo "cloud-image-check: CHECK_SESSION and CHECK_TRY do not go together" >&2; exit 1; }
@@ -165,11 +167,12 @@ person() {
   ended "$dir" $((seconds + grace * 2 + 240)) || { bad="$bad $1"; say "the session ($1) did not go well"; }
 }
 # beside NAME ARGUMENTS SECONDS FAILURE: runs cloud-image-check-NAME.py on the machine, with the session's helpers and the
-# stand-in beside it. $sign_in, when set, goes along as `sign-in`.
+# stand-in beside it. $sign_in, when set, goes along as `sign-in`, and $program as itself.
 sign_in=""
+program=""
 beside() {
   made='d="$HOME/.nexus-image-check" && mkdir -p -m 700 "$d" && rm -f "$d/result"'
-  for name in session.py standin.py "$1.py" ${sign_in:+sign-in}; do
+  for name in session.py standin.py "$1.py" ${sign_in:+sign-in} $program; do
     case "$name" in
       sign-in) content="$(printf '%s\n' "$sign_in" | base64 | tr -d '\n')" ;;
       *) content="$(base64 < "$here/cloud-image-check-$name" | tr -d '\n')" ;;
@@ -198,7 +201,8 @@ early() {
 together() {
   case "$clones" in
     1) at_once="" && say "a project's repositories, once the home folder changed (up to ${seconds}s)" ;;
-    *) at_once="$clones" && say "a project's repositories at once ($clones)" ;;
+    home) at_once=home && program=home.sh && say "a home folder that changes in the middle" ;;
+    *) at_once="$clones" && say "at once: $clones" ;;
   esac
   # Beyond the wait for the change: twelve clones of the primary, and the others beside it.
   beside clones "$seconds $at_once" $((seconds + grace * 2 + 1200)) "the clones on a machine from $CHECK_IMAGE failed"

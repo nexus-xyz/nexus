@@ -700,8 +700,9 @@ async fn a_check_of_the_clones_that_cannot_run_fails_and_still_deletes_its_machi
     assert!(built.status.success(), "{}", text(&built));
     for (clones, wanted) in [
         ("1", "once the home folder changed"),
-        ("five", "repositories at once (five)"),
-        ("2", "CHECK_CLONES is 1, small, one, five or nothing"),
+        ("five", "at once: five"),
+        ("place", "at once: place"),
+        ("2", "CHECK_CLONES is 1, small, one, five, place, home or nothing"),
     ] {
         // Here no systemd starts the stand-in, so nothing is asked of GitHub.
         let output = nexus_workbench::process::async_command("sh")
