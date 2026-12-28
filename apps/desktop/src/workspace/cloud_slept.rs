@@ -1,6 +1,6 @@
 //! An open cloud session whose machine Gateway put to sleep as idle while work it did not count ran (`sleptWhile`).
-//! The notice over the composer says what ran and why it did not keep the machine awake, with Settings (Keep awake ›
-//! Cloud machines) and Wake. It stands in for the plain asleep row (`cloud_asleep.rs`); without `sleptWhile`, as on
+//! The notice over the composer says what ran and why it did not keep the machine awake, with Settings (Cloud machines ›
+//! Keep awake) and Wake. It stands in for the plain asleep row (`cloud_asleep.rs`); without `sleptWhile`, as on
 //! today's Gateway, that row shows as before.
 
 use std::collections::HashMap;
@@ -13,11 +13,10 @@ use gpui_kit::*;
 use nexus_client::cloud_keep_awake::{self as api, Machine, Settings, Why};
 
 use super::code_view::CodeView;
-use super::settings_registry::Dest;
-use super::{Workspace, glyph};
+use super::{SettingsSection, Workspace, glyph};
 use crate::gateway::Verb;
 use crate::i18n::tr;
-use crate::pages::ui;
+use crate::pages::{PageId, ui};
 use crate::palette::Palette;
 
 const RESUME: &str = "Waking starts the machine again. The command does not resume.";
@@ -188,8 +187,7 @@ pub(super) fn row(
                         ui::button("cloud-slept-settings", tr("Settings"), palette)
                             .debug_selector(|| "cloud-slept-settings".into())
                             .on_click(cx.listener(|this, _, window, cx| {
-                                crate::pages::show_cloud_tab(cx);
-                                this.open_dest(Dest::KeepAwake, window, cx);
+                                this.open_settings(SettingsSection::Page(PageId::CloudKeepAwake), window, cx);
                             })),
                     )
                     .child(

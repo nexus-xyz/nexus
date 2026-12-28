@@ -1,4 +1,4 @@
-//! Settings › Keep awake › Cloud machines, Now: each of the person's cloud machines as Gateway lists it, whether it is
+//! Settings › Cloud machines › Keep awake, Now: each of the person's cloud machines as Gateway lists it, whether it is
 //! awake, about to sleep or asleep, what holds an awake one (its host's `host_keep_awake`, which never wakes a
 //! sleeping machine), and one action: Let it sleep, Keep awake 1 hour, or Wake.
 
