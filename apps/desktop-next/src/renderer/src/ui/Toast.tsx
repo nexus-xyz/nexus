@@ -136,9 +136,12 @@ function Toast({ item: t, paused, onDismiss }: { item: ToastItem; paused: boolea
         type="button"
         aria-label="Dismiss"
         onClick={() => onDismiss(t.id)}
-        className="toast-close transition-state absolute -top-1.5 -left-1.5 flex size-5 items-center justify-center rounded-full bg-lid text-icon opacity-0 ring-1 ring-ring-menu group-hover/toast:opacity-100 hover:text-foreground focus-visible:opacity-100 pointer-coarse:opacity-100"
+        // 24 to press, 20 to see.
+        className="toast-close transition-state absolute -top-2 -left-2 flex size-6 items-center justify-center rounded-full text-icon opacity-0 group-hover/toast:opacity-100 hover:text-foreground focus-visible:opacity-100 pointer-coarse:opacity-100"
       >
-        <Icon icon={X} size={12} />
+        <span className="flex size-5 items-center justify-center rounded-full bg-lid ring-1 ring-ring-menu">
+          <Icon icon={X} size={12} />
+        </span>
       </button>
     </li>
   )
