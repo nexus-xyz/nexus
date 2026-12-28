@@ -1,17 +1,23 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { confirm, Row, Section, useSave } from '@/features/settings'
 import { call } from '@/services/platform'
 import { Button, Select } from '@/ui'
 import type { Choices, Palette } from '@shared/rest/colours'
-import { apply, manifest, readPalette } from './palette'
+import { chosenPalette } from './chosenPalette'
+import { manifest, readPalette } from './palette'
 
 const queryKey = ['colour-themes']
 export function Colours() {
   const cache = useQueryClient()
   const file = useRef<HTMLInputElement>(null)
   const { data } = useQuery({ queryKey, queryFn: () => call('colours.read') })
-  const save = useSave(queryKey)
+  const save = useSave()
+  useEffect(() => {
+    if (!data) return
+    const theme = data.imported.find((entry) => entry.id === data.selected)?.theme
+    chosenPalette.put('current', theme && { version: 1, name: theme.name, light: theme.light, dark: theme.dark })
+  }, [data])
   const [preview, setPreview] = useState<Palette>()
   const [error, setError] = useState('')
   if (!data) return <Section title="Color themes" anchor="colours"><Row label={data === null ? 'Color themes are unavailable' : 'Loading themes…'} /></Section>
@@ -19,7 +25,6 @@ export function Colours() {
   const change = (selected: string, imported: Choices['imported'] = data.imported) => void save.save(async () => {
     const result = await call('colours.save', { selected, imported, version: data.version })
     cache.setQueryData(queryKey, result)
-    apply(result.imported.find((entry) => entry.id === result.selected)?.theme)
     setPreview(undefined)
   })
   const pick = async (chosen: File) => {
@@ -65,7 +70,6 @@ export function Colours() {
           run: async () => {
             const result = await call('colours.save', { selected: 'nexus', imported: data.imported.filter(({ id }) => id !== current.id), version: data.version })
             cache.setQueryData(queryKey, result)
-            apply()
           },
         })}>Remove</Button>
       </Row>}

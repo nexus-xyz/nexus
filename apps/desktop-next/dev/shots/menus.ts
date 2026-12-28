@@ -18,7 +18,6 @@ const MENUS = {
   branch: press('main'),
   model: press(/^Model: /),
   permissions: press(/^Permissions: /),
-  billing: (page) => box(page).locator('[data-gauge]').click(),
   microphone: press('Choose a microphone'),
   drafts: async (page) => {
     await box(page).locator('textarea').fill('Tidy the header')
@@ -54,7 +53,7 @@ const inSession = async (page: Page) => {
   await atHome(page)
 }
 const session = { path: '/session/cs_login' }
-const HOME = ['project', 'place', 'model', 'permissions', 'billing', 'microphone', 'drafts', 'branch'] as const
+const HOME = ['project', 'place', 'model', 'permissions', 'microphone', 'drafts', 'branch'] as const
 const SESSION = ['model', 'permissions', 'microphone', 'drafts'] as const
 
 const shows = (name: keyof typeof MENUS, side: Side, where: (page: Page) => Promise<void>, more: object = {}) => ({

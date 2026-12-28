@@ -2,6 +2,11 @@ use std::os::unix::fs::PermissionsExt;
 
 use super::*;
 
+/// This file is two modules of `setup_copy.rs`.
+fn layers() -> bool {
+    module_path!().ends_with("::layered") && crate::setup_user::tests::can_sudo()
+}
+
 fn write(path: &Path, text: &str) {
     if let Some(folder) = path.parent() {
         std::fs::create_dir_all(folder).unwrap_or_else(|e| panic!("{e}"));
@@ -60,14 +65,30 @@ impl Rig {
         Rig { home, web }
     }
 
+    fn copies(&self, id: &str) -> Copies {
+        let how = if layers() { How::Layer } else { How::Copy };
+        Copies::make(self.home.path(), id, &[&self.web], how, &path()).unwrap_or_else(|e| panic!("{e}"))
+    }
+
     /// One run: `script` changes the copy, `agent` the clone meanwhile. The rest is what a machine does.
     fn run(&self, id: &str, script: impl FnOnce(&Path), agent: impl FnOnce(&Path)) -> Changes {
-        let copies = Copies::make(self.home.path(), id, &[&self.web], None, &path()).unwrap_or_else(|e| panic!("{e}"));
-        script(&copies.repos[0].copy);
+        let copies = self.copies(id);
+        works(&copies, script);
         agent(&self.web);
         let secrets = Secrets::new([("TOKEN".to_string(), "project-secret-value".to_string())]);
         copies.deliver(&path(), &secrets)
     }
+}
+
+/// `script` changes the copy. A layer is mounted for it, as the host's user sees it.
+fn works(copies: &Copies, script: impl FnOnce(&Path)) {
+    let repo = &copies.repos[0];
+    let layer = Layer::at(&repo.copy);
+    if repo.layer {
+        layer.show().unwrap_or_else(|e| panic!("{e}"));
+    }
+    script(&repo.copy);
+    layer.hide().unwrap_or_else(|e| panic!("{e}"));
 }
 
 #[test]
@@ -203,10 +224,12 @@ fn a_file_made_during_the_move_stays() {
     const FILES: usize = 3000;
     let rig = Rig::new();
     let file = |folder: &Path, at: usize| folder.join(format!("f{at:04}.txt"));
-    let copies = Copies::make(rig.home.path(), "r1", &[&rig.web], None, &path()).unwrap_or_else(|e| panic!("{e}"));
-    for at in 0..FILES {
-        write(&file(&copies.repos[0].copy, at), "the script's");
-    }
+    let copies = rig.copies("r1");
+    works(&copies, |copy| {
+        for at in 0..FILES {
+            write(&file(copy, at), "the script's");
+        }
+    });
     let made = std::thread::scope(|scope| {
         let agent = scope.spawn(|| {
             // Backwards and forwards, so the two meet.
@@ -550,7 +573,9 @@ fn what_was_removed_while_the_script_ran_does_not_come_back() {
         assert!(!rig.web.join(gone).exists(), "{gone} came back");
     }
     assert_eq!(read(&rig.web.join("made.txt")), "the script's");
-    assert_eq!(changes.left.len(), 5, "{:?}", changes.left);
+    // Of a layer, only what the script changed there is told.
+    let told = if layers() { 1 } else { 5 };
+    assert_eq!(changes.left.len(), told, "{:?}", changes.left);
     assert!(
         changes.left.iter().all(|left| left.contains("removed")),
         "{:?}",
@@ -558,16 +583,64 @@ fn what_was_removed_while_the_script_ran_does_not_come_back() {
     );
 }
 
+/// A run changes nothing that is in the clone, whatever it does there.
+#[test]
+fn what_the_script_removes_or_renames_stays_in_the_clone_and_waits_as_a_patch() {
+    let rig = Rig::new();
+    write(&rig.web.join("node_modules/old/index.js"), "old");
+    let changes = rig.run(
+        "r1",
+        |copy| {
+            std::fs::remove_file(copy.join("lock.txt")).unwrap_or_else(|e| panic!("{e}"));
+            write(&copy.join("src2/main.txt"), "main\n");
+            std::fs::remove_dir_all(copy.join("src")).unwrap_or_else(|e| panic!("{e}"));
+            write(&copy.join("src/other.txt"), "other");
+            write(&copy.join("node_modules/new/index.js"), "new");
+        },
+        |_| {},
+    );
+    assert_eq!(read(&rig.web.join("lock.txt")), "v1\n");
+    assert_eq!(read(&rig.web.join("src/main.txt")), "main\n");
+    assert_eq!(read(&rig.web.join("src/other.txt")), "other");
+    assert_eq!(read(&rig.web.join("src2/main.txt")), "main\n");
+    assert_eq!(changes.files, ["web/lock.txt", "web/src/main.txt"]);
+    // The folder that was there is not mixed with the script's.
+    assert!(!rig.web.join("node_modules/new").exists() && rig.web.join("node_modules/old").exists());
+    assert_eq!(
+        changes.left,
+        ["web/node_modules: not moved, the folder already has one"]
+    );
+}
+
+/// A host that is killed while it looks at a layer leaves it mounted. The next run removes it, and nothing of the clone.
+#[test]
+fn a_copy_that_was_left_goes_and_the_clone_stays() {
+    let rig = Rig::new();
+    let copies = rig.copies("r1");
+    if copies.repos[0].layer {
+        Layer::at(&copies.repos[0].copy)
+            .show()
+            .unwrap_or_else(|e| panic!("{e}"));
+    }
+    write(&copies.repos[0].copy.join("made.txt"), "x");
+    std::mem::forget(copies);
+    clear_left(rig.home.path());
+    let left = std::fs::read_dir(rig.home.path().join(COPIES)).map(|entries| entries.count());
+    assert_eq!(left.ok(), Some(0));
+    assert_eq!(git(&rig.web, &["status", "--porcelain"]), "");
+    assert_eq!(read(&rig.web.join("src/main.txt")), "main\n");
+}
+
 /// The repositories as a run that begins now finds them.
 fn now(repo: &Path) -> Vec<Began> {
-    let began = super::super::as_they_are(&[repo], &path());
+    let began = crate::clone::as_they_are(&[repo], &path());
     assert_eq!(began.len(), 1);
     began
 }
 
 /// The copies of a run again, or why there are none.
 fn again(rig: &Rig, id: &str, began: &[Began]) -> std::io::Result<Copies> {
-    Copies::make(rig.home.path(), id, &[&rig.web], Some(began), &path())
+    Copies::make(rig.home.path(), id, &[&rig.web], How::Began(began), &path())
 }
 
 /// Whether the repository `repo` has the object `id`. It asks no remote for it.

@@ -1,14 +1,14 @@
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { Check, ChevronRight, Circle, CircleCheck, Copy } from 'lucide-react'
 import { Fragment, useState } from 'react'
-import { Loaded, Row, Section, Table, useWeb } from '@/features/settings'
+import { Loaded, Row, Section, Table, useSave, useWeb } from '@/features/settings'
 import { cn } from '@/lib/cn'
 import { useSignedIn } from '@/models/account'
-import { failed } from '@/models/notices'
+import { failed, notify } from '@/models/notices'
 import { call } from '@/services/platform'
-import { Button, EmptyState, Icon } from '@/ui'
+import { Button, EmptyState, Icon, Input } from '@/ui'
 import type { Joined, Referrals } from '@shared/rest/referrals'
-import { closed, type Count, countsOf, dollars, linkOf, missionsOf, nameOf, onX, progressOf, termsOf } from './words'
+import { closed, type Count, countsOf, dollars, linkOf, missionsOf, nameOf, onX, progressOf, rewardOf, termsOf } from './words'
 
 const day = (at: string) => new Date(at).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })
 
@@ -27,6 +27,7 @@ export function ReferralsPage() {
         first ? (
           <>
             <Offer data={first} joined={people.length} more={list.hasNextPage} />
+            {first.program && <Redeem />}
             <Section title="People who joined" foot={list.isFetchNextPageError ? `Couldn't load more people. ${list.error?.message}` : undefined}>
               <Table
                 label="People who joined"
@@ -35,7 +36,7 @@ export function ReferralsPage() {
                 empty="Nobody joined with your link yet"
                 columns={[
                   { head: 'Person', grow: true, cell: (one) => <span className={cn(!one.email && 'text-faint')}>{nameOf(one)}</span> },
-                  ...(first.program ? [{ head: 'Missions', cell: (one: Joined) => progressOf(one, first.program), end: true }] : []),
+                  ...(first.program ? [{ head: 'Missions', cell: (one: Joined) => progressOf(one, first.program), end: true }, { head: 'Reward', cell: (one: Joined) => rewardOf(one.reward), end: true }] : []),
                   { head: 'Joined', cell: (one) => day(one.at), end: true },
                 ]}
               />
@@ -145,6 +146,27 @@ function Own({ missions }: { missions: ReturnType<typeof missionsOf> }) {
           lead={<Icon icon={done ? CircleCheck : Circle} className={done ? 'text-success' : 'text-faint'} />}
         />
       ))}
+    </Section>
+  )
+}
+
+function Redeem() {
+  const [code, setCode] = useState('')
+  const save = useSave(['billing'], ['referrals'])
+  return (
+    <Section title="Promo or partner code" action={save.status}>
+      <form className="flex flex-wrap gap-2 py-3" onSubmit={(event) => {
+        event.preventDefault()
+        if (!code.trim() || save.busy) return
+        void save.save(async () => {
+          const result = await call('billing.redeem', { code: code.trim() })
+          notify(result.message, { tone: 'success' })
+          setCode('')
+        })
+      }}>
+        <Input aria-label="Promo or partner code" placeholder="Enter code" disabled={save.busy} value={code} onChange={(event) => setCode(event.target.value)} className="min-w-40 flex-1" />
+        <Button type="submit" disabled={!code.trim()} loading={save.busy}>Redeem</Button>
+      </form>
     </Section>
   )
 }

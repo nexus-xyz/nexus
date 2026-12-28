@@ -147,6 +147,7 @@ pub mod phone_push;
 pub use nexus_session_types::picker_values;
 pub mod new_login;
 mod next_login_line;
+mod nexus_note;
 mod no_project;
 mod own_sandbox;
 pub mod plan_book;
@@ -5660,12 +5661,13 @@ impl Workbench {
         }
         // Nexus's notices since the last input go to the agent with this one, not as the person's words. They stay
         // held unless this input's row is logged.
-        let taken = self.take_notices_for_input(thread_id);
-        let with_notices = taken.text.clone().map(|notices| match context {
-            "" => notices,
-            context => format!("{context}\n\n{notices}"),
-        });
-        let context = with_notices.as_deref().unwrap_or(context);
+        // A slash command goes alone: Claude Code runs it only as the whole message. The notices wait for the message
+        // after it.
+        let alone = commands::goes_alone(text);
+        let taken = self.take_notices_for_input(thread_id, alone);
+        let with_notices =
+            (taken.notices.iter()).fold(context.to_string(), |said, note| nexus_note::after(&said, note));
+        let context = with_notices.as_str();
         let _update_activity = UpdateActivity::begin(self)?;
         let text = text.trim_end();
         if text.trim().is_empty() && images.is_empty() {
@@ -5745,9 +5747,8 @@ impl Workbench {
         if !self.is_live(thread_id) && self.store().project(&record.summary.project_id)?.is_none() {
             return Err("This session's project is no longer open.".into());
         }
-        // A slash command goes alone: Claude Code runs it only as the whole message. The results go after its turn.
-        // Nor with a kept message, whose row is in the log already.
-        let batch = if person && kept.is_none() && !text.trim_start().starts_with('/') {
+        // A slash command's results go after its turn. Nor with a kept message, whose row is in the log already.
+        let batch = if person && kept.is_none() && !alone {
             // A result still being measured goes with this message too.
             let count = self.children_measuring(thread_id);
             if count > 0 {
@@ -5760,7 +5761,7 @@ impl Workbench {
         };
         let mut lead = lead.unwrap_or_default();
         // A watched command Nexus closed on: the agent hears it before this message (`terminal::watch::restart`).
-        if let Some(owed) = self.inner.terminals.take_owed_notices(thread_id) {
+        if !alone && let Some(owed) = self.inner.terminals.take_owed_notices(thread_id) {
             lead = format!("{owed}\n\n{lead}");
         }
         if let Some(batch) = &batch {
@@ -6446,7 +6447,8 @@ impl Workbench {
         }
         // A bot's conversation turns only on Gateway's inputs: the notice waits for the next one (`gateway_owned`).
         if self.gateway_owned(thread_id) {
-            let row = row.map_or_else(|| WbEvent::notice(text.to_string()), |row| row.notice(text));
+            let words = nexus_note::words(text);
+            let row = row.map_or_else(|| WbEvent::notice(words.to_string()), |row| row.notice(words));
             self.append(thread_id, row)?;
             self.hold_notice(thread_id, text);
             return Ok(());

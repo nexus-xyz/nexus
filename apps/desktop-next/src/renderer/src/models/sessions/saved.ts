@@ -4,7 +4,7 @@ import { core, type CoreServerName } from '@/services/core'
 import { useAccount } from '../account'
 import { kept } from '../kept'
 import { onScopeReset } from '../scope'
-import { isListed, useLists } from './lists'
+import { isListed, savedLinks, useLists } from './lists'
 import { isStart } from './starts'
 
 // The sidebar's last list, for when a server has not answered: offline, or still starting. Titles and project names
@@ -24,7 +24,7 @@ export interface SavedRow {
 }
 export interface Saved {
   sessions: SavedRow[]
-  projects: { id: string; name: string; server: CoreServerName }[]
+  projects: { id: string; name: string; server: CoreServerName; group?: string }[]
 }
 const store = kept<Saved>('list', { stays: true })
 /** When each server was last heard, by this computer's clock. A quiet list is as true as its last minute online. */
@@ -43,7 +43,7 @@ export function useSaved(): Saved {
 export const useHasSaved = () => store((all) => !!(all.local?.sessions.length || all.cloud?.sessions.length || all.nexus?.sessions.length))
 
 /** What is worth keeping of one server's list. */
-export function savedOf(server: CoreServerName, { sessions, projects }: Pick<ReturnType<typeof useLists.getState>, 'sessions' | 'projects'>): Saved {
+export function savedOf(server: CoreServerName, { sessions, projects, joined }: Pick<ReturnType<typeof useLists.getState>, 'sessions' | 'projects'> & { joined?: ReturnType<typeof useLists.getState>['joined'] }): Saved {
   const mine = [...sessions.values()].filter((one) => one.server === server).map(({ row }) => row)
   const beside = new Set(mine.flatMap((row) => (row.details?.sideChats ?? []).map(({ id }) => id)))
   return {
@@ -52,7 +52,7 @@ export function savedOf(server: CoreServerName, { sessions, projects }: Pick<Ret
       .sort((a, b) => movedAt(b) - movedAt(a))
       .slice(0, MAX)
       .map((row) => ({ id: row.id, title: row.title, server, ...(row.project && { project: row.project, at: Date.parse(row.actedAt ?? row.createdAt) || 0 }) })),
-    projects: projects.filter((one) => one.server === server).map(({ id, name }) => ({ id, name, server })),
+    projects: projects.filter((one) => one.server === server).map(({ id, name }) => ({ id, name, server, ...(joined?.aliases.has(id) && { group: joined.aliases.get(id) }) })),
   }
 }
 
@@ -81,6 +81,7 @@ export function startSaved() {
   useAccount.subscribe(({ auth }, was) => {
     if (auth.status === 'signed-out' && was.auth.status === 'signed-in') {
       store.putAll({ local: undefined, cloud: undefined, nexus: undefined })
+      savedLinks.put('cloud', undefined)
       savedStarts.putAll({ local: undefined, cloud: undefined })
       heard.putAll({ local: undefined, cloud: undefined, nexus: undefined })
     }

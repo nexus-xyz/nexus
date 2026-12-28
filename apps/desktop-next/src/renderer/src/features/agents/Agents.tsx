@@ -1,77 +1,37 @@
 import { useQuery } from '@tanstack/react-query'
-import { Copy } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { LocalBanner } from '@/features/local-banner'
 import { allLimits, readBefore } from '@/lib/limits'
 import { AllowDevice, bareAgent, InstallStep, inOrder, isHere, type Manages, nameOf, openWhen, PlanRow, PlanWaiting, runsWhere, useConnecting } from '@/features/plans'
-import { AskAdmin, confirm, Loaded, One, Options, Row, Section, Status, useSave, useWeb } from '@/features/settings'
-import { useAccess } from '@/models/access'
+import { confirm, Row, Section } from '@/features/settings'
 import { OWN_CLOUD } from '@shared/planLogins'
 import { useCloudToo, useOwnCloud, useSignInAgain } from '@/models/cloudPlans'
 import { useSignedIn } from '@/models/account'
 import { changeAgent, checkAgent, lookAtAgents, namesAccounts, tellsOfAgents, useAgents } from '@/models/agents'
-import { useConnection, useLocalReady } from '@/models/connection'
-import { navigate } from '@/models/navigation'
-import { failed, notify } from '@/models/notices'
+import { useConnection } from '@/models/connection'
+import { failed } from '@/models/notices'
 import { disconnectPlan, type PlanAccount, type PlanMaker, usePlans } from '@/models/plans'
 import { call, platform } from '@/services/platform'
-import type { LocalAgent } from '@shared/contract'
-import { AgentMark, Button, EmptyState } from '@/ui'
+import { AgentMark, Button } from '@/ui'
 import { NexusBudget } from './NexusBudget'
 import { OwnAgents } from './OwnAgents'
 import { PlanDevices } from './PlanDevices'
 import { SignInAgain } from './SignInAgain'
 import { WebPlans } from './WebPlans'
 import type { AgentChange } from '@shared/nexus-kit/protocol/types'
-import type { Agent } from '@shared/rest/agents'
 import { resetsOn } from '@shared/view-models'
 import { optionalMillis } from '@shared/view-models/time'
-import { paysLine, planLocked } from '@shared/rest/agentsWords'
 
-/** The person's plans, and who pays for each coding agent. An agent opens on its own page. */
+/** The person's plans, on which devices they work, and the agents they added. Which of them pays is picked with the model. */
 export function Agents() {
-  const [open, setOpen] = useState<string>()
-  // Back from one, its row takes the keyboard again.
-  const [last, setLast] = useState<string>()
   const signedIn = !!useSignedIn()
-  const local = useLocalReady()
-  const access = useQuery({ queryKey: ['agents'], queryFn: () => call('agents.access'), enabled: signedIn })
-  const found = useQuery({ queryKey: ['local-agents'], queryFn: () => call('local.agents'), enabled: local && platform().has.localEngine }).data
-  /** Undefined: nobody knows (a browser, or the engine is not up). */
-  const installed = ({ agent }: Agent) => {
-    const status = statuses?.find((one) => one.agent === agent)
-    return status?.checkedAt ? status.install.state !== 'missing' : found && found.some((one: LocalAgent) => one.agent === agent && one.installed)
-  }
-  const statuses = useAgents((s) => s.agents)
-  const allowed = access.data?.plansAllowed !== false
-  const one = access.data?.agents.find(({ agent }) => agent === open)
-  if (one) return <Detail agent={one} plansAllowed={allowed} installed={installed(one)} back={() => (setLast(open), setOpen(undefined))} />
+  const allowed = useQuery({ queryKey: ['agents'], queryFn: () => call('agents.access'), enabled: signedIn }).data?.plansAllowed !== false
   return (
     <>
       {platform().has.localEngine ? <MyPlans allowed={allowed} /> : <WebPlans allowed={allowed} />}
       {signedIn && <PlanDevices />}
       <OwnAgents />
-      {signedIn && (
-        <Section title="Billing" anchor="who-pays">
-          <Loaded query={access} what="your agents" rows={5} empty={<EmptyState title="No coding agents" description="This Nexus server offers no coding agents." />} isEmpty={({ agents }) => agents.length === 0}>
-            {({ agents }) =>
-              [...agents.filter((agent) => installed(agent) !== false), ...agents.filter((agent) => installed(agent) === false)].map((agent) => (
-                <div key={agent.agent} data-anchor={agent.agent} ref={(row) => (agent.agent === last ? (row?.querySelector('button')?.focus(), setLast(undefined)) : undefined)}>
-                  <Row lead={
-                      // Its name stands under those of the plans.
-                      <span className="flex w-7 shrink-0 justify-center">
-                        <AgentMark of={agent.agent} size={18} />
-                      </span>
-                    } label={agent.name} open={() => setOpen(agent.agent)}>
-                    {installed(agent) === false ? <span className="text-sm text-faint">Not installed</span> : needsKey(agent) ? <Status tone="waiting">Needs a key</Status> : <span className="text-sm text-muted-foreground">{payer(agent)}</span>}
-                  </Row>
-                </div>
-              ))
-            }
-          </Loaded>
-          <NexusBudget />
-        </Section>
-      )}
+      {signedIn && <NexusBudget />}
     </>
   )
 }
@@ -222,80 +182,3 @@ const Allow = () => (
     )}
   </AllowDevice>
 )
-
-/** Nexus refuses its calls until a provider's key is there. Who pays stays the person's choice. */
-const needsKey = (agent: Agent) => agent.route === 'gateway' && agent.routes.some((r) => r.route === 'gateway' && !r.available)
-const payerName = (r: Agent['routes'][number]) => (r.route === 'gateway' ? 'Nexus' : `Your ${r.plan || 'own'} plan`)
-const payer = (agent: Agent) => {
-  const route = agent.routes.find((r) => r.route === agent.route)
-  return route && payerName(route)
-}
-
-const command = (text: string) => <code className="selectable font-hint">{text}</code>
-const CopyButton = ({ text, label }: { text: string; label?: string }) => (
-  <Button size="sm" icon={Copy} aria-label={label} onClick={() => void navigator.clipboard.writeText(text).then(() => notify('Copied'))}>
-    Copy
-  </Button>
-)
-
-/** Saves who pays. An older Gateway has no way to. */
-function usePays(agent: Agent) {
-  const [unsupported, setUnsupported] = useState(false)
-  const save = useSave(['agents'])
-  const pick = (route: string) =>
-    route !== agent.route &&
-    void save.save(() =>
-      call('agents.route', { agent: agent.agent, route: route as Agent['route'] }).catch((error: Error & { status?: number }) => {
-        if (error.status === 404 || error.status === 405) setUnsupported(true)
-        throw error
-      }),
-    )
-  return { pick, status: save.status, busy: save.busy, refused: unsupported && `This Nexus server can't save billing for ${agent.name}. In a terminal, run nexus ${agent.agent} --subscription or nexus ${agent.agent} --api.` }
-}
-
-function Detail({ agent, plansAllowed, installed, back }: { agent: Agent; plansAllowed: boolean; installed?: boolean; back(): void }) {
-  const web = useWeb()
-  const access = useAccess()
-  const pays = usePays(agent)
-  const locked = planLocked(agent, plansAllowed)
-  return (
-    <One from="Agents and plans" back={back} mark={<AgentMark of={agent.agent} size={28} />} title={agent.name}>
-      <Section title="Billing" action={pays.status} foot={pays.refused || (agent.from === 'organization' && 'Set by your organization.')}>
-        <Options
-          label={`Billing for ${agent.name}`}
-          value={agent.route}
-          disabled={pays.busy}
-          onPick={pays.pick}
-          options={agent.routes.map((r) => {
-            const line = paysLine({ ...agent, route: r.route })
-            const off = r.route === agent.route ? '' : r.route === 'subscription' ? locked : r.available ? '' : line
-            return { value: r.route, label: payerName(r), hint: r.route === 'subscription' && locked ? `Not available: ${locked}` : line, lock: off }
-          })}
-        />
-        {needsKey(agent) && (
-          <Row label="Provider key">
-            {access.can('provider_keys.manage') ? (
-              <Button size="sm" variant="primary" onClick={() => navigate('settings', { section: 'providers' })}>
-                Add the key
-              </Button>
-            ) : (
-              <AskAdmin message={`${agent.name} needs a provider key before Nexus can run it for us. Could you add one in Nexus, under Settings › Models › Provider keys?`} />
-            )}
-          </Row>
-        )}
-      </Section>
-      <Section title="Terminal">
-        {agent.install && !installed && (
-          <Row label="Install" hint={command(agent.install)}>
-            <CopyButton text={agent.install} label={`Copy the install command for ${agent.name}`} />
-          </Row>
-        )}
-        <Row label="Start a session" hint={command(`nexus ${agent.agent}`)}>
-          <CopyButton text={`nexus ${agent.agent}`} label={`Copy the start command for ${agent.name}`} />
-        </Row>
-        {/* The website has a setup page for these two only, for a session Nexus pays for. */}
-        {agent.route === 'gateway' && (agent.agent === 'claude' || agent.agent === 'codex') && <Row label="Set up any terminal" hint="Environment variables and config." open={() => web.open(`/connect/${agent.agent}`)} away />}
-      </Section>
-    </One>
-  )
-}

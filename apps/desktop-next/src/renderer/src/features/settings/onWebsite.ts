@@ -20,8 +20,6 @@ const can = (permission: string) => (access: Access) => access.can(permission)
 const ON_WEBSITE: Record<string, readonly OnWebsite[]> = {
   account: [{ label: 'Public profile', path: '/settings/profile' }],
   notifications: [{ label: 'Push notifications in this browser', path: '/settings/preferences#web-push' }],
-  connections: [{ label: 'What your agents may write', path: '/settings/connectors' }],
-  skills: [{ label: 'Publish a skill', path: '/skills?publish=skill' }],
   overview: [{ label: 'Live routes, session costs and setup commands', path: '/overview' }],
   general: [{ label: 'Public page, synced sessions and what members may change', path: '/settings/general' }],
   members: [{ label: 'Who can manage billing', path: '/settings/members', visible: (access) => access.role === 'owner' && !access.personal }],

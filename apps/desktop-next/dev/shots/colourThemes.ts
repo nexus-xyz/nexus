@@ -4,7 +4,6 @@ import type { Shots } from './shots'
 const appearance = {
   path: '/settings?section=agents',
   run: async (page: Page) => {
-    await page.route('**/v1/theme', (route) => route.fulfill({ json: { version: 0, selected: 'nexus', imported: [] } }))
     await page.evaluate(() => (location.hash = '#/settings?section=appearance'))
     await page.getByLabel('Theme file').setInputFiles({
       name: 'sea.json', mimeType: 'application/json',

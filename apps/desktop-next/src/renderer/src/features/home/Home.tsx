@@ -320,7 +320,7 @@ export function Home({ project: asked }: { project?: string }) {
               <SectionChip section={section} onPick={(section) => usePicked.setState({ section })} />
             </>
           }>
-            {inCloud ? !cut && <><CloudChoiceChips {...cloud.choices} /><Gauge agent={null} /></> : !cut && (project ?? awaited) && !(start.error && !start.data) && <><AgentChip start={start.data} onChoose={choose} project={(project ?? awaited)!} pay={pay} named={chosen.account?.id} own={own} />{paying && !own && <Gauge {...paying} onRoute={() => choose({ provider: undefined, plan: undefined, account: undefined })} />}</>}{unnamed && !cut && <LooksUp />}
+            {inCloud ? !cut && <CloudChoiceChips {...cloud.choices} /> : !cut && (project ?? awaited) && !(start.error && !start.data) && <><AgentChip start={start.data} onChoose={choose} project={(project ?? awaited)!} pay={pay} named={chosen.account?.id} own={own} />{paying && !own && <Gauge {...paying} />}</>}{unnamed && !cut && <LooksUp />}
           </Composer>
           </OpensDown>
           {(reached || cut || (none && wantsCloud)) && <CloudNotYet look="line" />}

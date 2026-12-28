@@ -3,7 +3,9 @@ import { AccountList, SessionList } from '@shared/nexus-kit/protocol/session-sto
 import type { Watch, WatchItem } from '@shared/nexus-kit/protocol/client'
 import { replaceEqualDeep } from '@tanstack/react-query'
 import { core, type CoreServerName } from '@/services/core'
-import { platform } from '@/services/platform'
+import { kept } from '../kept'
+import { joinProjects } from './join'
+import { call, platform } from '@/services/platform'
 import { goesWithout } from '../account'
 import { cloudIsOff, useCloudOff } from '../connection'
 import { useShallow } from 'zustand/react/shallow'
@@ -25,6 +27,7 @@ interface Lists {
   /** Side chats: sessions that no list holds, with the session they are beside. */
   beside: ReadonlyMap<string, Known & { parent: string }>
   projects: readonly (Project & { server: CoreServerName })[]
+  joined: ReturnType<typeof joinProjects>
   orgs: readonly Org[]
   /** Whether a server's whole list arrived. Before that, empty does not mean "none". */
   loaded: Record<CoreServerName, boolean>
@@ -36,7 +39,7 @@ interface Lists {
   failed: Partial<Record<CoreServerName, boolean>>
 }
 
-export const useLists = scopedStore<Lists>(() => ({ sessions: new Map(), beside: new Map(), projects: [], orgs: [], loaded: { local: false, cloud: false, nexus: false }, unsure: false, projectsIn: { local: false, cloud: false, nexus: false }, failed: {} }))
+export const useLists = scopedStore<Lists>(() => ({ sessions: new Map(), beside: new Map(), projects: [], joined: joinProjects([], []), orgs: [], loaded: { local: false, cloud: false, nexus: false }, unsure: false, projectsIn: { local: false, cloud: false, nexus: false }, failed: {} }))
 
 interface Source {
   sessions: SessionList
@@ -99,6 +102,25 @@ function publishSoon() {
   }
 }
 
+/** Only the repository names and project ids, scoped like the saved sidebar. A failed refresh changes nothing. */
+export const savedLinks = kept<Parameters<typeof joinProjects>[1]>('list-links', { stays: true })
+let reading: Lists['projects'] | undefined
+let generation = 0
+export function refreshLinks() {
+  readLinks(useLists.getState().projects)
+}
+function readLinks(projects: Lists['projects']) {
+  const request = ++generation
+  reading = projects
+  if (cloudIsOff() || !projects.some((p) => p.server === 'cloud') || !projects.some((p) => p.server === 'local' && p.repositories?.length)) return
+  void call('projects.all').then((shared) => {
+    if (request !== generation || useLists.getState().projects !== projects) return
+    const links = shared.map(({ id, repos }) => ({ id, repos: repos.map(({ name }) => ({ name })) }))
+    savedLinks.put('cloud', links)
+    useLists.setState({ joined: joinProjects(projects, links) })
+  }, () => {})
+}
+
 function publish() {
   frame?.()
   frame = undefined
@@ -121,13 +143,17 @@ function publish() {
   }
   // Those that no server has named yet.
   for (const [id, one] of Object.entries(useStarts.getState())) if (one && !one.session) sessions.set(id, once(begun, one, () => ({ row: rowOf(id, one), server: one.server })))
+  const list = sameItems(was.projects, projects.values()) ? was.projects : [...projects.values()]
+  const changed = list !== was.projects || reading !== list
   useLists.setState({
     unsure: !!sources.get('local')?.unsure,
     sessions: sameItems(was.sessions.values(), sessions.values()) ? was.sessions : sessions,
-    projects: sameItems(was.projects, projects.values()) ? was.projects : [...projects.values()],
+    projects: list,
+    joined: changed ? joinProjects(list, cloudIsOff() ? [] : savedLinks.getState().cloud ?? []) : was.joined,
     loaded: was.loaded.local === loaded.local && was.loaded.cloud === loaded.cloud && was.loaded.nexus === loaded.nexus ? was.loaded : loaded,
     projectsIn: was.projectsIn.local === projectsIn.local && was.projectsIn.cloud === projectsIn.cloud && was.projectsIn.nexus === projectsIn.nexus ? was.projectsIn : projectsIn,
   })
+  if (changed) readLinks(list)
 }
 
 function start(server: CoreServerName) {
@@ -231,7 +257,10 @@ function startLists() {
 export const retryLists = () => startLists()
 // Once it is known who is signed in, and again for each other person or organization.
 onScopeReset(startLists)
-useCloudOff.subscribe(publish)
+useCloudOff.subscribe(() => {
+  reading = undefined
+  publish()
+})
 useStarts.subscribe(publish)
 
 /** Puts a row that a call answered in the list, before the watch brings it. */

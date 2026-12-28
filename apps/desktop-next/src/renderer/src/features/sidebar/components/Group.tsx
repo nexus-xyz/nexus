@@ -8,7 +8,7 @@ import { fileSessions, orderGroups, renameSection, toggleGroup, toggleShowAll, u
 import { askStart } from '@/models/sessions/place'
 import { useSchedules } from '@/models/schedules'
 import { cn } from '@/lib/cn'
-import { Checkbox, Chevron, Collapse, Icon, IconButton, type IconType, Input, Menu, MenuContent, MenuTrigger, ProjectIcon, StatusMark } from '@/ui'
+import { Checkbox, Chevron, Collapse, Icon, IconButton, type IconType, Input, Menu, MenuContent, MenuItem, MenuTrigger, ProjectIcon, StatusMark } from '@/ui'
 import { dropTarget, endDrag, startDrag, useDrag, useDropMark } from '../drag'
 import { toggle, useSelect } from '../select'
 import { renameProject } from '../projects'
@@ -88,6 +88,9 @@ function Whole({ group, letters }: Props) {
     const server = kind === 'project' && s.projects.find((one) => one.id === id)?.server
     return !!server && !!s.failed[server]
   })
+  const { aliases } = useLists((s) => s.joined)
+  const projects = useLists((s) => s.projects)
+  const folders = aliases.size ? projects.filter((folder) => aliases.get(folder.id) === id) : []
   const place = usePlace(kind === 'project' ? id : undefined)
   const drop = useDropMark(key)
   const lifted = useDrag((s) => s.id === key)
@@ -101,7 +104,9 @@ function Whole({ group, letters }: Props) {
       if (drag.kind === 'group') return drag.id !== key ? (after ? 'after' : 'before') : undefined
       // A session is filed in a section, or goes back to its own project.
       if (drag.kind !== 'session' || drag.from === key) return
-      return kind === 'section' || useLists.getState().sessions.get(drag.id!)?.row.project === id ? 'into' : undefined
+      const { sessions, joined } = useLists.getState()
+      const project = sessions.get(drag.id!)?.row.project
+      return kind === 'section' || (project && (joined.aliases.get(project) ?? project) === id) ? 'into' : undefined
     },
     (drag, after) => {
       if (drag.kind === 'group') {
@@ -158,7 +163,15 @@ function Whole({ group, letters }: Props) {
             </MenuTrigger>
             <MenuContent>{kind === 'project' ? <EntryItems menu="project" about={{ project: id }} /> : <EntryItems menu="section" about={{ section: id }} />}</MenuContent>
           </Menu>
-          {kind === 'project' && <IconButton icon={Plus} label={`New session${place}`} aria-label={`New session in ${name}${place}`} side="right" size="sm" onClick={() => navigate('home', { project: id })} />}
+          {kind === 'project' && (folders.length ? (
+            <Menu>
+              <MenuTrigger asChild><IconButton icon={Plus} label="New session" aria-label={`New session in ${name}`} size="sm" /></MenuTrigger>
+              <MenuContent>
+                <MenuItem onSelect={() => navigate('home', { project: id })}>Cloud</MenuItem>
+                {folders.map((folder) => <MenuItem key={folder.id} onSelect={() => navigate('home', { project: folder.id })}>On this computer · {folder.name}</MenuItem>)}
+              </MenuContent>
+            </Menu>
+          ) : <IconButton icon={Plus} label={`New session${place}`} aria-label={`New session in ${name}${place}`} side="right" size="sm" onClick={() => navigate('home', { project: id })} />)}
         </span>
       )}
       <DropMark where={drop} />

@@ -1368,6 +1368,11 @@ fn run_setup(
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos())
     );
+    let mut timed = Timed::start();
+    if separate && name == DEFAULT_SETUP_NAME && nothing_to_install(&repos, home, path) {
+        timed.step("the check for something to install");
+        return Ok(());
+    }
     // Made before the clones are handed over, so a failure here leaves nothing to take back.
     let folder = match project_folder::ProjectFolder::make(&project_folder::parent(separate), &run_id, &repos) {
         Ok(folder) => folder,
@@ -1386,6 +1391,7 @@ fn run_setup(
     } else {
         Ok(())
     };
+    timed.step("its user");
     // The settings that are taken out of the clones before they are copied.
     #[cfg(target_os = "linux")]
     let mut taken_out = Vec::new();
@@ -1393,6 +1399,7 @@ fn run_setup(
     #[cfg(target_os = "linux")]
     // An agent works in the clones of a run again: their settings are not touched.
     let copies = if separate && copied && (began.is_some() || all_clean(&repos, path, &mut taken_out)) {
+        timed.step("the check of the clones");
         prepared
             .is_ok()
             .then(|| setup_copies(home, &run_id, &repos, run.early.is_some(), began, path))
@@ -1428,6 +1435,7 @@ fn run_setup(
         // No history fetch until each clone is back and clean: a run that stops before that leaves them held.
         hold_history(&repos);
     }
+    timed.step("its own copies");
     // The clones the script itself runs in: none when it has its copies.
     let used: &[&Path] = if in_clones { &repos } else { &[] };
     // Their hooks before the setup user gets them: one it adds or changes would run later as the host's user.
@@ -1542,6 +1550,7 @@ fn run_setup(
     let mut why = why.map(|why| secrets.redact(&why));
     // What left its process group (`setsid`, a double fork) still carries the run's mark: it ends too.
     end_marked(&run_id);
+    timed.step("the script and the end of its processes");
     // While one of the script's processes may live, nothing here touches the clones: they stay the setup user's, and
     // their history stays held.
     if let Err(error) = ended {
@@ -1601,6 +1610,7 @@ fn run_setup(
             }
         }
     }
+    timed.step("what it made");
     let said = match arrived.then(|| resume_author::after_setup(home, dest)) {
         None | Some(Ok(false)) => said,
         Some(Ok(true)) => format!("{said}\n{AGENTS_RESUME}: the setup made or changed it, so Nexus does not run it\n"),
@@ -1721,8 +1731,7 @@ fn run_setup(
 #[cfg(target_os = "linux")]
 fn all_clean(repos: &[&Path], path: &str, taken_out: &mut Vec<String>) -> bool {
     let mut clean = true;
-    for repo in repos {
-        let TakenOut { found, clean: whole } = take_out_planted_config(repo, path);
+    for TakenOut { found, clean: whole } in side_by_side(repos, |repo| take_out_planted_config(repo, path)) {
         taken_out.extend(found);
         clean &= whole;
     }
@@ -1732,9 +1741,107 @@ fn all_clean(repos: &[&Path], path: &str, taken_out: &mut Vec<String>) -> bool {
     clean
 }
 
-/// The run's own copies of `repos`, handed to its user. None where the machine cannot give them (a full disk, no private
-/// mounts): the setup then runs in the clones, as it did before there were copies. With `hide`, also whether the run is
-/// kept from the host's processes and from others' local ports, with a limit on its memory: an agent may work beside it
+/// Most repositories that are worked on at once.
+const AT_ONCE: usize = 4;
+
+/// What `one` answers for each of `all`, in their order, with some of them at once.
+fn side_by_side<T: Sync, R: Send>(all: &[T], one: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    if all.len() < 2 {
+        return all.iter().map(one).collect();
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let work = || {
+        let mut done = Vec::new();
+        loop {
+            let at = next.fetch_add(1, Ordering::Relaxed);
+            let Some(item) = all.get(at) else { return done };
+            done.push((at, one(item)));
+        }
+    };
+    let mut done: Vec<(usize, R)> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..AT_ONCE.min(all.len())).map(|_| scope.spawn(work)).collect();
+        workers
+            .into_iter()
+            .flat_map(|worker| worker.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
+            .collect()
+    });
+    done.sort_by_key(|(at, _)| *at);
+    done.into_iter().map(|(_, answer)| answer).collect()
+}
+
+/// Logs how long each step of a setup took.
+struct Timed(Instant);
+
+impl Timed {
+    fn start() -> Timed {
+        Timed(Instant::now())
+    }
+
+    /// `what` ended: it took the time since the step before it.
+    fn step(&mut self, what: &str) {
+        eprintln!(
+            "nexus-workbench: setup: {what} took {} ms",
+            self.0.elapsed().as_millis()
+        );
+        self.0 = Instant::now();
+    }
+}
+
+/// Whether the Nexus default script has nothing to do in `repos`, so that no run is needed. They are looked at as before
+/// a run: what an earlier one left there goes, and one that is not clean needs the run, which says so.
+fn nothing_to_install(repos: &[&Path], home: &Path, path: &str) -> bool {
+    let locked = |repo: &&Path| {
+        let mut files = crate::default_setup::LOCKFILES.iter();
+        files.any(|file| std::fs::symlink_metadata(repo.join(file)).is_ok())
+    };
+    if repos.iter().any(locked)
+        || !side_by_side(repos, |repo| take_out_planted_config(repo, path))
+            .iter()
+            .all(|out| *out == TakenOut::of(Vec::new(), true))
+    {
+        return false;
+    }
+    let noted = resume_author::before_setup(home, repos[0]).and_then(|()| resume_author::after_setup(home, repos[0]));
+    if noted.is_err() {
+        return false;
+    }
+    repos.iter().for_each(|repo| release_history(repo));
+    if let Err(error) = write_log(
+        &home.join(SETUP_LOG),
+        "done\nNo repository has a lock file: nothing to install.\n",
+    ) {
+        eprintln!("nexus-workbench: could not write the setup log: {error}");
+    }
+    true
+}
+
+/// Whether a process serves the files at `path` (FUSE). A cloud machine's home folder starts like that, and its disk comes
+/// in its place later: a layer must not be over the first while the second comes.
+#[cfg(target_os = "linux")]
+fn on_fuse(path: &Path) -> bool {
+    // `FUSE_SUPER_MAGIC` of the kernel.
+    rustix::fs::statfs(path).is_ok_and(|disk| disk.f_type == 0x6573_5546)
+}
+
+/// The run's own layers over `repos`, where the machine can have them, handed to its user.
+#[cfg(target_os = "linux")]
+fn setup_layers(home: &Path, run_id: &str, repos: &[&Path], path: &str) -> Result<setup_copy::Copies, String> {
+    if repos.iter().any(|repo| on_fuse(repo)) {
+        return Err("the home folder is not on its own disk yet".into());
+    }
+    let copies = setup_copy::Copies::make(home, run_id, repos, setup_copy::How::Layer, path)
+        .map_err(|error| error.to_string())?;
+    for repo in &copies.repos {
+        crate::setup_user::hand_over(&repo.written())?;
+    }
+    crate::setup_user::can_mount(&setup_mounts(&copies), false)?;
+    Ok(copies)
+}
+
+/// The run's own copies of `repos`, handed to its user: layers, but for a run beside an agent. None where the machine
+/// cannot give them (a full disk, no private mounts): the setup then runs in the clones, as it did before there were
+/// copies. With `hide`, also whether the run is kept from the host's processes and from others' local ports, with a
+/// limit on its memory: an agent may work beside it
 /// only then. With `began`, the copies are the repositories as they were then, and there is no run without all of that.
 #[cfg(target_os = "linux")]
 fn setup_copies(
@@ -1748,6 +1855,12 @@ fn setup_copies(
     let hide = hide || began.is_some();
     // A host that was killed leaves its copies. Its script ended before this run ([`end_earlier_run`]).
     setup_copy::clear_left(home);
+    if !hide {
+        match setup_layers(home, run_id, repos, path) {
+            Ok(layers) => return Some((layers, false)),
+            Err(why) => eprintln!("nexus-workbench: setup: no layer over the clones ({why}), so they are copied"),
+        }
+    }
     let started = Instant::now();
     // Asked before anything is copied, with each clone over itself.
     let own: Vec<_> = repos
@@ -1755,6 +1868,7 @@ fn setup_copies(
         .map(|repo| crate::setup_user::Mount {
             copy: repo.to_path_buf(),
             clone: repo.to_path_buf(),
+            layer: false,
         })
         .collect();
     let hidden = hide
@@ -1770,13 +1884,13 @@ fn setup_copies(
     } else {
         crate::setup_user::can_mount(&own, false)
     };
+    let how = began.map_or(setup_copy::How::Copy, setup_copy::How::Began);
     let made = made
-        .and_then(|()| setup_copy::Copies::make(home, run_id, repos, began, path).map_err(|error| error.to_string()))
+        .and_then(|()| setup_copy::Copies::make(home, run_id, repos, how, path).map_err(|error| error.to_string()))
         .and_then(|copies| {
-            copies
-                .repos
-                .iter()
-                .try_for_each(|repo| crate::setup_user::hand_over(&repo.copy))?;
+            side_by_side(&copies.repos, |repo| crate::setup_user::hand_over(&repo.copy))
+                .into_iter()
+                .collect::<Result<(), _>>()?;
             Ok(copies)
         });
     match made {
@@ -1810,6 +1924,7 @@ fn setup_mounts(copies: &setup_copy::Copies) -> Vec<crate::setup_user::Mount> {
         .map(|repo| crate::setup_user::Mount {
             copy: repo.copy.clone(),
             clone: repo.clone.clone(),
+            layer: repo.layer,
         })
         .collect()
 }
@@ -1823,9 +1938,9 @@ fn deliver_copies(
     secrets: &Secrets,
 ) -> Result<Option<crate::cloud_setup::Changes>, String> {
     let started = Instant::now();
-    for repo in &copies.repos {
-        crate::setup_user::take_back(&repo.copy)?;
-    }
+    side_by_side(&copies.repos, |repo| crate::setup_user::take_back(&repo.written()))
+        .into_iter()
+        .collect::<Result<(), _>>()?;
     let changes = copies.deliver(path, secrets);
     eprintln!(
         "nexus-workbench: setup: what it made was moved in {} ms",
@@ -3501,6 +3616,34 @@ mod tests {
         deepen_in_background(persons.clone(), path, false, None);
         settled(&persons);
         assert!(!shallow(&persons));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The Nexus default is not run where it has nothing to install, and nothing is made for it.
+    #[test]
+    fn the_default_setup_needs_no_run_without_a_lock_file() {
+        let root = temp("nothing-to-install");
+        let path = std::env::var("PATH").unwrap_or_default();
+        let (one, two, home) = (root.join("one"), root.join("two"), root.join("home"));
+        let git_ok = |repo: &Path, args: &[&str]| {
+            let done = process::command("git").args(args).current_dir(repo).status();
+            assert!(done.is_ok_and(|status| status.success()), "git {args:?}");
+        };
+        for repo in [&one, &two] {
+            std::fs::create_dir_all(repo).unwrap_or_else(|e| panic!("{e}"));
+            git_ok(repo, &["init", "--quiet"]);
+        }
+        let repos = [one.as_path(), two.as_path()];
+        assert!(nothing_to_install(&repos, &home, &path));
+        let log = std::fs::read_to_string(home.join(SETUP_LOG)).unwrap_or_default();
+        assert!(log.starts_with("done\n") && log.contains("nothing to install"), "{log}");
+        assert_eq!(resume_author::held(&home, &one), None);
+        // An earlier setup left something in a clone: the run looks at that.
+        git_ok(&two, &["config", "core.fsmonitor", "touch planted"]);
+        assert!(!nothing_to_install(&repos, &home, &path));
+        assert!(nothing_to_install(&repos, &home, &path));
+        std::fs::write(two.join("yarn.lock"), "").unwrap_or_else(|e| panic!("{e}"));
+        assert!(!nothing_to_install(&repos, &home, &path));
         let _ = std::fs::remove_dir_all(&root);
     }
 

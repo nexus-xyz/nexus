@@ -125,7 +125,7 @@ The default is the minimal one-line composer (`paths.rs:828-842`).
 | Queue pill | h 28, pl 10, pr 12, border, 13 medium | `ui/composer_parts.rs:379-399` |
 | Tray above | r 12, mx 12, pb 6 | `ui/composer_parts.rs:74-110` |
 | Activity pill | h 28, px 6, gap 7, 13 `muted`, 6 dot breathing | `ui/composer_parts.rs:530-549` |
-| Tray | Left: the project and the place in one word (Local, Worktree, Cloud), and the branch it starts from when it has a worktree; in a session, its branch. Right: "Opus 5.6 High" (account, model, effort and Fast mode in one menu), the permissions, the usage ring. No chevrons | This app's own |
+| Tray | Left: the project and the place in one word (Local, Worktree, Cloud), and the branch it starts from when it has a worktree; in a session, its branch. Right: "Opus 5.6 High" (account, model, effort and Fast mode in one menu), the permissions, on a plan the ring of what is left. No chevrons | This app's own |
 | Its menus | At the button: down on New session, up in a session, over the box if need be. See-through with a blur, by Settings › Appearance | This app's own |
 | Model chip | h 26, px 3, gap 5, mark 14, r 6, 13 px, label max 160 | `comp/marks.rs:53-75` |
 | Toolbar chip | h 28, px 8, gap 6, r 6, 13/18, hover `menu_hover` | `nexus-desktop-new-session/src/chips.rs:132-153` |

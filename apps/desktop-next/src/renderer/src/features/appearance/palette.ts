@@ -1,6 +1,4 @@
 import type { Palette } from '@shared/rest/colours'
-import { useAccount } from '@/models/account'
-import { call } from '@/services/platform'
 
 // Only these colour properties can change. Text, fonts and layout stay with the app.
 const tokens: Record<string, [string, string]> = {
@@ -68,12 +66,4 @@ export function apply(theme?: Palette) {
     const value = (one?: string) => one && typeof one === 'string' && hex.test(one) ? one : base
     root.setProperty(property, `light-dark(${value(light)}, ${value(dark)})`)
   }
-}
-
-export async function sync() {
-  const auth = useAccount.getState().auth
-  apply()
-  if (auth.status !== 'signed-in') return
-  const data = await call('colours.read').catch(() => null)
-  if (useAccount.getState().auth === auth && data) apply(data.imported.find((entry) => entry.id === data.selected)?.theme)
 }

@@ -2,7 +2,7 @@ import { Suspense, useEffect, useRef, useState } from 'react'
 import { core } from '@/services/core'
 import { useEditing } from '../editing'
 import { CloudModel } from '@/features/no-project'
-import { NexusModel } from '@/features/nexus'
+import { NexusModelChip } from '@/features/nexus'
 import { useQuery } from '@tanstack/react-query'
 import { Chip, Composer, filesOf, notUploaded, sendBox, upload, useReturned } from '@/features/composer'
 import { addToDraft, readDraft, useHolds } from '@/models/drafts'
@@ -116,7 +116,7 @@ export function SessionComposer({ session }: { session: string }) {
   }
   return (
     <Composer nexus={nexus} cloud={server === 'cloud'} note={connecting ? 'Your message is sent once Nexus is connected.' : returned ? "This message wasn't sent." : undefined} draft={session} session={session} busy={busy} history={history} suggestion={busy ? undefined : (suggestion ?? undefined)} placeholder={beside ? 'Ask about this session…' : asking && !nexus ? 'The agent reads this after you answer above' : nexus ? 'Message Nexus' : starting ? 'Write your next message' : hasEnded(server, state) ? "This session didn't start" : busy ? 'Message the agent' : 'Reply to the agent'} onSend={send} where={begins || chat || nexus || own ? undefined : <WorksOn session={session} />} onEmptyEnter={(now) => emptyEnter(session, now, limited)} onStop={() => stopTurn(session)} onBlocked={() => begins && !begun?.failed && setPressed(readDraft(session))} blocked={begins || editing || !!stopped} why={begins ? (begun?.failed ? "This session hasn't started. What you write here is kept." : waits ? 'Your message goes as soon as the session has started.' : 'Your session is starting. You can send this in a moment.') : editing ? 'Finish or cancel the edit to write here' : stopped?.why}>
-      {begins ? begun && <StartLook start={begun} /> : nexus ? <Suspense><NexusModel session={session} /></Suspense> : chat ? <CloudModel session={session} /> : own ? <OwnAgentName session={session} /> : <SessionPickers session={session} />}
+      {begins ? begun && <StartLook start={begun} /> : nexus ? <Suspense><NexusModelChip /></Suspense> : chat ? <CloudModel session={session} /> : own ? <OwnAgentName session={session} /> : <SessionPickers session={session} />}
     </Composer>
   )
 }
