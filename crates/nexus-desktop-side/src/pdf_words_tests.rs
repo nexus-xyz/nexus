@@ -82,3 +82,36 @@ fn spaced_splits_over_a_tenth_of_an_em() {
     assert!(!spaced(&glyph(0.), &glyph(5.95)));
     assert!(!spaced(&glyph(0.), &glyph(4.7)));
 }
+
+mod overprinted_spaces {
+    use super::{PageGlyph, swallowed};
+
+    #[test]
+    fn a_space_under_the_tail_of_the_glyph_before_is_swallowed() {
+        let ligature = PageGlyph {
+            text: "ﬁ".into(),
+            rect: [100., 700., 106., 710.],
+            em: 10.,
+        };
+        assert!(swallowed(&ligature, [103., 700., 106., 710.]));
+        assert!(swallowed(&ligature, [103., 700., 106.4, 710.]));
+    }
+
+    #[test]
+    fn a_word_space_after_a_glyph_is_not_swallowed() {
+        let letter = PageGlyph {
+            text: "i".into(),
+            rect: [100., 700., 102.2, 710.],
+            em: 10.,
+        };
+        assert!(!swallowed(&letter, [102.2, 700., 104.7, 710.]));
+        assert!(!swallowed(&letter, [102., 720., 104., 730.]));
+        assert!(!swallowed(&letter, [100., 720., 102., 730.]));
+        assert!(!swallowed(&letter, [98., 700., 101., 710.]));
+        let space = PageGlyph {
+            text: " ".into(),
+            ..letter
+        };
+        assert!(!swallowed(&space, [100., 700., 102., 710.]));
+    }
+}
