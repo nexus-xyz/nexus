@@ -474,6 +474,8 @@ export default {
   managers: { path: '/settings?section=members', run: async (page) => page.getByText('Who can manage billing').scrollIntoViewIfNeeded() },
   'company-phone': { path: '/settings?section=general', size: [390, 844], run: async (page) => page.getByText('Keep member profiles private').scrollIntoViewIfNeeded() },
   company: at('general', 'Keep member profiles private'),
+  'company-address': { path: '/settings?section=general', run: async (page) => { await page.getByRole('textbox', { name: 'Page address' }).fill('acme-labs'); await page.getByRole('button', { name: 'Change', exact: true }).click(); await page.getByRole('dialog').waitFor() } },
+  'company-address-phone': { path: '/settings?section=general', size: [390, 844], run: async (page) => { await page.getByRole('textbox', { name: 'Page address' }).fill('acme-labs'); await page.getByRole('button', { name: 'Change', exact: true }).click(); await page.getByRole('dialog').waitFor() } },
   synced: { path: '/settings?section=general', run: async (page) => page.getByText('Teammates watch sessions').scrollIntoViewIfNeeded() },
   'synced-phone': { path: '/settings?section=general', size: [390, 844], run: async (page) => page.getByText('Teammates watch sessions').scrollIntoViewIfNeeded() },
   general: at('general', 'Session retention'),

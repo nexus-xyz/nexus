@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Note, Row, Section, useSave, useWeb } from '@/features/settings'
+import { confirm, Note, Row, Section, useSave, useWeb } from '@/features/settings'
 import { useAccess } from '@/models/access'
 import { call } from '@/services/platform'
 import { leaveFor, orgPath, site } from '@/services/site'
@@ -37,6 +37,15 @@ export function MemberChoices({ settings }: { settings: OrgSettings }) {
   )
 }
 
+const RESERVED = 'That address is reserved.'
+const REFUSED: Record<string, string> = {
+  handle_taken: 'That address is taken.',
+  handle_reserved: RESERVED,
+  handle_lookalike: RESERVED,
+  handle_invalid: 'Use 3 to 63 letters, digits and single hyphens.',
+  rename_too_soon: 'The address changed less than 30 days ago.',
+}
+
 const key = ['company-page']
 export function Company() {
   const query = useQuery({ queryKey: key, queryFn: () => call('company.page'), retry: false })
@@ -52,8 +61,7 @@ function Editor({ page }: { page: CompanyPage }) {
   const [links, setLinks] = useState<CompanyPage['links']>()
   const [address, setAddress] = useState<string>()
   const save = useSave()
-  const rename = useSave(['me'], ['orgs'])
-  const busy = save.busy || rename.busy
+  const busy = save.busy
   const draft = links ?? page.links
   const retitled = title !== undefined && title.trim() !== page.title
   const update = async (change: Partial<CompanyPage>) => {
@@ -76,6 +84,21 @@ function Editor({ page }: { page: CompanyPage }) {
     await update({ links: values })
     setLinks(undefined)
   })
+  // Every old link redirects for 90 days, then the address is free for anyone (Gateway's handle rules).
+  const changeAddress = (handle: string) => confirm({
+    title: `Change the address to ${handle}?`,
+    body: `Links to ${orgSlug} redirect here for 90 days. After that, anyone can take ${orgSlug}. You can change the address again in 30 days.`,
+    action: 'Change address',
+    run: async () => {
+      try {
+        const saved = await call('company.address', { handle })
+        if (site) leaveFor(`${orgPath(saved)}/settings/general`)
+        else setAddress(undefined)
+      } catch (error) {
+        throw new Error(REFUSED[(error as { code?: string }).code ?? ''] ?? 'Could not change the address. Try again later.', { cause: error })
+      }
+    },
+  })
   const toggle = (label: string, value: boolean, change: Partial<CompanyPage>, hint?: string) => (
     <Row label={label} hint={hint}>
       <Switch label={label} checked={value} disabled={busy} onCheckedChange={() => void save.save(() => update(change))} />
@@ -87,16 +110,7 @@ function Editor({ page }: { page: CompanyPage }) {
       {toggle('Public page', page.public, { public: !page.public }, 'Anyone can see a public page.')}
       <Row label="Page address" hint="Changing this also changes your organization’s address.">
         <Input aria-label="Page address" value={address ?? orgSlug} disabled={busy} onChange={(e) => setAddress(e.target.value)} />
-        {next && next !== orgSlug && <Button size="sm" disabled={busy || retitled || links !== undefined} onClick={() => void rename.save(async () => {
-          try {
-            const handle = await call('company.address', { handle: next })
-            if (site) leaveFor(`${orgPath(handle)}/settings/general`)
-            else setAddress(undefined)
-          } catch {
-            throw new Error('Could not change the address. Check that the name is available.')
-          }
-        })}>Change</Button>}
-        {rename.status}
+        {next && next !== orgSlug && <Button size="sm" disabled={busy || retitled || links !== undefined} onClick={() => changeAddress(next)}>Change</Button>}
       </Row>
       <Row label="Description">
         <Input aria-label="Description" disabled={busy} maxLength={160} value={title ?? page.title} onChange={(e) => setTitle(e.target.value)} />
