@@ -1,10 +1,10 @@
 import { memo, type MouseEvent } from 'react'
-import { ArchiveRestore, BellOff, Ellipsis, GitPullRequest, Pin } from 'lucide-react'
+import { ArchiveRestore, BellOff, Ellipsis, GitPullRequest, Laptop, Pin } from 'lucide-react'
 import { movedInGroup, type SidebarRow } from '@shared/view-models'
 import { EntryContextMenu, EntryItems } from '@/features/menus'
 import { troubleOf, useWatches } from '@/models/pullWatch'
 import { navigate } from '@/models/navigation'
-import { isStart, orderSessions, readAhead, toggleFamily, updateSession, useSessionRow, useSidebar } from '@/models/sessions'
+import { isStart, orderSessions, readAhead, toggleFamily, updateSession, useLists, useSessionRow, useSidebar } from '@/models/sessions'
 import { part } from '@/models/registry'
 import { wakeText } from '@/models/snooze'
 import { now } from '@/services/core'
@@ -60,6 +60,8 @@ export const SessionRow = memo(function SessionRow({ row, indent, letter, ...res
   /** A reply or a limit not seen yet: a still dot, where a question pulses. */
   const news = isNews(row)
   const known = useSessionRow(id)
+  const joined = useLists((s) => !!known?.project && s.joined.aliases.has(known.project))
+  const computer = joined && known?.where.kind === 'local' && (known.where.name || 'This computer')
   const onCloud = known?.where.kind === 'cloud' && known.kind !== 'chat' && mark === 'idle'
   // With nothing to say at its end, the pin stands there.
   const pinRests = pinned && mark === 'idle' && !onCloud && !news
@@ -111,6 +113,7 @@ export const SessionRow = memo(function SessionRow({ row, indent, letter, ...res
               )}
               {name && <Badge className="max-w-[60%] truncate">{name}</Badge>}
               {wakes > now() && <span className="shrink-0 text-xs text-faint group-focus-within/session:hidden group-hover/session:hidden">{wakeText(wakes, now())}</span>}
+              {computer && <span title={computer} aria-label={computer} role="img"><Icon icon={Laptop} size={12} className="text-faint" /></span>}
               {pinned && !pinRests && <Icon icon={Pin} size={12} className="text-faint" />}
               {letter && <span aria-hidden className="flex size-4 shrink-0 items-center justify-center rounded-xs bg-selected text-[10px] leading-none font-semibold text-secondary">{letter}</span>}
               {family.children > 0 && folded && <span aria-hidden className="shrink-0 text-xs text-faint tabular-nums">{family.children}</span>}

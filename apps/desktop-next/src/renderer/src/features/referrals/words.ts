@@ -85,3 +85,10 @@ export function missionsOf({ list, done, total, discount }: Missions) {
 
 export const linkOf = (site: string, code: string) => `${site.replace(/\/+$/, '')}/r/${encodeURIComponent(code)}`
 export const onX = (link: string) => `https://x.com/intent/post?text=${encodeURIComponent(`Join me on Nexus: ${link}`)}`
+
+export function rewardOf(reward?: string) {
+  if (reward === 'rewarded') return 'Rewarded'
+  if (reward === 'pending') return 'Pending'
+  if (reward === 'not_rewarded') return 'Not rewarded'
+  return 'Unavailable'
+}

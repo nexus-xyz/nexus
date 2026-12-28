@@ -47,7 +47,7 @@ export function referralsOf(value: unknown): Referrals {
     enabled,
     people: list(o.referred)
       .filter((one) => str(one.joinedAt))
-      .map((one) => ({ at: str(one.joinedAt), email: name(one.email), erased: typeof one.erased === 'boolean' ? one.erased : !name(one.email), missionsDone: whole(one.missionsDone), missionsComplete: bool(one.missionsComplete) })),
+      .map((one) => ({ at: str(one.joinedAt), email: name(one.email), erased: typeof one.erased === 'boolean' ? one.erased : !name(one.email), missionsDone: whole(one.missionsDone), missionsComplete: bool(one.missionsComplete), reward: name(one.reward) ?? (one.rewarded === true ? 'rewarded' : one.rewarded === false ? 'pending' : undefined) })),
     next: name(o.nextCursor),
     invitesLeft: whole(o.invitesLeft),
     invitesAllowed: whole(o.invitesAllowed),

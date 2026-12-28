@@ -2,10 +2,10 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { RefreshCw } from 'lucide-react'
 import { useState } from 'react'
 import { ConnectorActions } from '@/features/connector-actions'
-import { Loaded, Note, Row, Section } from '@/features/settings'
+import { Loaded, Note, Row, Section, useSave } from '@/features/settings'
 import { useAccess } from '@/models/access'
 import { call } from '@/services/platform'
-import { Badge, Button, EmptyState, IconButton, Sheet } from '@/ui'
+import { Badge, Button, EmptyState, IconButton, Sheet, Switch } from '@/ui'
 import { ServiceMark } from '@/ui/ServiceMark'
 import type { Connection, Connector } from '@shared/rest/connections'
 import { works } from '@shared/rest/connectorConsent'
@@ -70,6 +70,7 @@ export function Connections() {
           </Loaded>
         )}
       </Loaded>
+      <AgentWrites />
     </>
   )
 }
@@ -144,5 +145,26 @@ function Details({ typing = false, connector, accounts, shared, own, close }: { 
         <ConnectorActions connector={connector.id} />
       </Section>
     </Sheet>
+  )
+}
+
+function AgentWrites() {
+  const queryKey = ['connections', 'agentWrites']
+  const query = useQuery({ queryKey, queryFn: () => call('connections.agentWrites') })
+  const save = useSave(queryKey)
+  const policy = query.data
+  if (query.isPending) return null
+  const label = 'Allow changes without asking in Nexus'
+  return (
+    <Section title="What your agents may write" action={save.status}>
+      {policy ? (
+        <Row label={label} hint={!policy.enabled ? 'Confirm each change in Nexus.' : policy.waiting
+          ? 'Takes effect when your organization allows changes.'
+          : 'Your agents can make changes your organization allows. An agent may still ask first.'}>
+          <Switch label={label} checked={policy.enabled} disabled={save.busy}
+            onCheckedChange={(enabled) => void save.save(() => call('connections.setAgentWrites', { enabled }))} />
+        </Row>
+      ) : <Row label="Agent write settings are unavailable" />}
+    </Section>
   )
 }

@@ -104,6 +104,8 @@ declare module './api' {
     'catalog.picks': { params: void; result: Card[] }
     /** `refused`: the Gateway doesn't know this kind. */
     'catalog.browse': { params: { sort: 'installs' | 'recent'; kind?: string; q?: string; cursor?: string }; result: { items: Card[]; next: string; refused: boolean } }
+    'catalog.installed': { params: void; result: { handle: string; slug: string; title: string; version: number; latest?: number; update: boolean }[] | null }
+    'catalog.uninstall': { params: { handle: string; slug: string }; result: void }
     'catalog.preview': { params: { handle: string; slug: string }; result: Install }
     /** `renew`: the item changed since it was reviewed. Nothing was recorded. */
     'catalog.install': { params: { item: Install; referrer?: string }; result: { renew: boolean } }
@@ -128,6 +130,8 @@ export default defineLater<'catalog'>(
     'catalog.refusedKinds': true,
     'catalog.picks': true,
     'catalog.browse': true,
+    'catalog.installed': true,
+    'catalog.uninstall': true,
     'catalog.preview': true,
     'catalog.install': true,
   },
