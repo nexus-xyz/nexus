@@ -258,7 +258,7 @@ echo "WORK DONE, git $?"
 """)
     if os.path.exists(RELEASE):
         os.remove(RELEASE)
-    return f"run: bash {FOLDER}/work.sh {name}"
+    return f"run: `bash {FOLDER}/work.sh {name}`"
 
 
 def steps(name):

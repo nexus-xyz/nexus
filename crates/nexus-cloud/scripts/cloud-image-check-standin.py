@@ -3,7 +3,7 @@
     python3 cloud-image-check-standin.py FOLDER
 
 - Port 47800: Gateway. It gives a made-up git credential, as Gateway does for a session's push, and answers model calls
-  with the command a message names after `run: `, step after step until its output says WORK DONE, then a closing line.
+  with the command a message names as run: `COMMAND`, step after step until its output says WORK DONE, then a closing line.
   Anything else is not found, as for a machine whose Gateway has that part off.
 - Port 47801: GitHub over https, reached as a proxy (`http.proxy`), so git and the host's credential helper see the real
   name `github.com` and no request can leave the machine. It serves FOLDER/repo.git to who brings the credential and
@@ -122,13 +122,14 @@ class Gateway(Handler):
     def model(self, ask):
         messages = ask.get("messages", [])
         tools = len(ask.get("tools", []))
-        # What the person last asked to run, again and again until its output says it is done.
+        # What the person last asked to run, again and again until its output says it is done. The host may add words of its
+        # own right behind the person's.
         command, steps, done = None, 0, False
         for message in messages:
             content = message["content"]
             if message["role"] != "user":
                 continue
-            if found := re.search(r"run: (.*)", words(content)):
+            if found := re.search(r"run: `([^`]*)`", words(content)):
                 command, steps, done = found.group(1).strip(), 0, False
             elif isinstance(content, list) and any(b.get("type") == "tool_result" for b in content):
                 steps, done = steps + 1, "WORK DONE" in json.dumps(content)
