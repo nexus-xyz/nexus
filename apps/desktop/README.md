@@ -44,6 +44,10 @@ The shared crates are in `crates/`, members of this Cargo workspace: `nexus-work
   and the Files header go; the toolbar stays. Escape (once the find bar, the contents' filter, a menu or a link preview
   has had its own), ⌥⌘F again or the Exit button at the toolbar's end puts the window back as it was. Another file,
   the file tree or hiding the Workbench ends it too. The hidden sidebar is never saved.
+  Notes: the Note button in the toolbar, or N on the page, then a click sticks a note there, open to type on. Click a
+  note to type on it, drag it to move it, drag its bottom right corner to resize it, pick a colour from the strip above
+  it, and ⌫ or its right-click menu deletes it. Escape ends typing, then puts the tool down, then lets the note go.
+  Notes are kept on this computer for each PDF, and stay their colour on every page theme.
 - Searches projects from the magnifier in the Projects row. The input replaces the label beside its button.
   It matches project names, branches, and session titles. Chats stay unchanged; Escape clears, then closes search.
 - Sends a message and streams the answer as Markdown, with code highlighting.
