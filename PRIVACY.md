@@ -196,7 +196,10 @@ The Nexus Gateway relays it over encrypted connections, but it is not end-to-end
 | `instructions` | The app's own notes to the agents about the machine. It holds nothing of yours | Always |
 | `gitCredential` | `true` when the machine must keep your GitHub token off its disk | When that is on |
 
-Your instructions and skills stay on this computer when a file is hidden, is not text, holds a key, or is over 256 KiB.
+Files that your `CLAUDE.md` or `AGENTS.md` import with `@path` go too, up to three levels deep.
+A file stays on this computer when it is not text, has a key or token in its text, or is over 256 KiB.
+Skills folders also leave out hidden files and files whose name says they hold a key.
+Do not import such a file from your instructions: some versions of the app copy it.
 At most 2 MiB goes in all.
 A Claude plan sign-in that the app keeps for a cloud session goes in a separate call.
 The app seals it to the machine's own key, so the Gateway cannot read it.
