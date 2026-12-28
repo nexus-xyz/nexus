@@ -102,6 +102,9 @@ jobs:
     name: desktop-next
     needs: changes
     if: ${{ !cancelled() && github.event_name != 'push' && needs.changes.outputs.next != 'false' }}
+    permissions:
+      contents: read
+      actions: read # the engine that main built
     uses: ./.github/workflows/desktop-next.yml
     with:
       draft: ${{ needs.changes.outputs.draft }}

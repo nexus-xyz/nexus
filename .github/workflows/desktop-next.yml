@@ -17,6 +17,7 @@ on:
 
 permissions:
   contents: read
+  actions: read # the engine that main built, for `opens`
 
 defaults:
   run:
@@ -174,11 +175,27 @@ jobs:
           path: apps/desktop-next/.fake
           key: desktop-next-fake-${{ needs.fake.outputs.commit }}
           fail-on-cache-miss: true
+      # Boat has a cache of its own, which desktop-next-engine.yml does not fill. There the engine comes from the artifact
+      # that main keeps for 90 days.
+      - name: The engine that main built
+        id: fetched
+        if: steps.kept.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PARTS: desktop-next-parts-linux-x64-${{ needs.fake.outputs.commit }}
+        run: |
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$PARTS&per_page=100" \
+            --jq '[.artifacts[] | select(.expired | not) | select(.workflow_run.head_repository_id == .workflow_run.repository_id) | select(.workflow_run.head_branch == "main")] | sort_by(.expires_at) | last | .workflow_run.id // ""')
+          [ -n "$run" ] || exit 0
+          gh run download "$run" --repo "$GITHUB_REPOSITORY" --name "$PARTS" --dir "$RUNNER_TEMP/parts"
+          (cd "$RUNNER_TEMP/parts" && sha256sum -c SHA256SUMS)
+          mkdir -p resources/bin && install -m 755 "$RUNNER_TEMP/parts/nexus-host" resources/bin/
+          echo "got=true" >> "$GITHUB_OUTPUT"
       - uses: ./.github/actions/desktop-next-set-up
-        if: steps.kept.outputs.cache-hit == 'true'
+        if: steps.kept.outputs.cache-hit == 'true' || steps.fetched.outputs.got == 'true'
       - name: Let Electron make its sandbox
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - if: steps.kept.outputs.cache-hit == 'true'
+      - if: steps.kept.outputs.cache-hit == 'true' || steps.fetched.outputs.got == 'true'
         run: npm run build && npm run perf engine
-      - if: steps.kept.outputs.cache-hit != 'true'
+      - if: steps.kept.outputs.cache-hit != 'true' && steps.fetched.outputs.got != 'true'
         run: echo "::warning::No engine is kept for this commit yet, so nothing was measured."
