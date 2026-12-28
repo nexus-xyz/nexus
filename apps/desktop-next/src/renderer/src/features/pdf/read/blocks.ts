@@ -1,4 +1,5 @@
 import type { Box, Glyph } from './glyphs'
+import { captionKind } from './preview'
 import { glyphAt, lineBoxes, parted, type Span } from './text'
 
 // A page's text in blocks: nearby lines of a like size. Columns read left to right between full-width blocks, a margin
@@ -24,9 +25,9 @@ const MAX_CONTAIN = 1500
 export const RUN_GAP_EM = 1.2
 export const LINE_GAP_EM = 0.9
 export const SAME_SIZE = 1.35
-const CAPTION = /^(?:Figure|Fig|Table|Algorithm)\.*\s+\d/
+const ALGORITHM = /^Algorithm\.*\s+\d/
 
-export type Kind = 'body' | 'margin' | 'caption'
+export type Kind = 'body' | 'margin' | 'caption' | 'running'
 export const aside = (kind: Kind) => kind !== 'body'
 export interface Block {
   box: Box
@@ -235,7 +236,8 @@ export class Blocks {
     const groups = groupsOf(runs)
     for (const group of groups) {
       const first = group.lines.map((i) => runs[i]!).reduce((a, b) => (topLeft(b.box, a.box) < 0 ? b : a))
-      if (CAPTION.test(runText(first, glyphs))) group.kind = 'caption'
+      const label = runText(first, glyphs)
+      if (captionKind(label) || ALGORITHM.test(label)) group.kind = 'caption'
     }
     const columns = columnsOf(groups, em)
     classify(groups, columns, em)
@@ -292,9 +294,28 @@ export class Blocks {
     return this.order[at] ?? at
   }
 
+  /** Running lines depend on nearby pages. Split only the matching parts of each cached block for this drag. */
+  private selectionBlocks(running: readonly Span[]): readonly Pick<Block, 'start' | 'end' | 'kind'>[] {
+    if (!running.length) return this.blocks
+    const matched = new Uint8Array(this.order.length)
+    for (const [first, last] of running) matched.fill(1, first, last + 1)
+    const parts: Pick<Block, 'start' | 'end' | 'kind'>[] = []
+    for (const block of this.blocks) {
+      let start = block.start
+      while (start < block.end) {
+        const head = matched[this.order[start]!]
+        let end = start + 1
+        while (end < block.end && matched[this.order[end]!] === head) end++
+        parts.push({ start, end, kind: head ? 'running' : block.kind })
+        start = end
+      }
+    }
+    return parts
+  }
+
   /** What a selection from `from` to `to` covers on a page of `count` glyphs (an end left out goes on to the page's
-   * start or end): draw-order spans, in reading order, without the notes and captions that hold neither end. */
-  runs(from: number | undefined, to: number | undefined, count: number): Span[] {
+   * start or end): draw-order spans, in reading order, without the asides that hold neither end. */
+  runs(from: number | undefined, to: number | undefined, count: number, running: readonly Span[] = []): Span[] {
     if (!count) return []
     const end = count - 1
     const a = Math.min(from ?? 0, end)
@@ -303,9 +324,11 @@ export class Blocks {
     const x = from === undefined ? 0 : (this.rank(a) ?? 0)
     const y = to === undefined ? end : (this.rank(b) ?? end)
     const out: [number, number][] = []
-    for (const block of this.blocks) {
+    for (const block of this.selectionBlocks(running)) {
       const holds = (at: number) => at >= block.start && at < block.end
-      if (aside(block.kind) && !((from !== undefined && holds(x)) || (to !== undefined && holds(y)))) continue
+      // Infinity means through the page, without pointing at its footer.
+      const endsHere = to !== undefined && holds(y) && (to < count || block.kind !== 'running')
+      if (aside(block.kind) && !(from !== undefined && holds(x)) && !endsHere) continue
       const [lo, hi] = [Math.max(block.start, Math.min(x, y)), Math.min(block.end, Math.max(x, y) + 1)]
       for (let at = lo; at < hi; at++) {
         const i = this.order[at]!
