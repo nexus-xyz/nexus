@@ -25,8 +25,8 @@
 //! back in step 6 before git reads their config as the host. Until step 5 left no process, they stay the user's.
 //!
 //! While an agent works beside the script, the user also sees only its own processes and no system bus ([`MOUNT`]),
-//! reaches only its own local ports ([`ports`]), and has a limit on its memory ([`MOST_MEMORY`]). Its shared memory is
-//! its own, counts for that limit and ends with it.
+//! reaches only its own local ports ([`ports`]), and has a limit on its memory ([`MOST_MEMORY`]). What it writes in memory
+//! is its own, counts for that limit and ends with it.
 //!
 //! The host's state (`setup.json`) and the files the preparation waits on stay in `~/.nexus/host`, which the user can
 //! neither read nor write.
@@ -37,6 +37,8 @@ use std::time::{Duration, Instant};
 use crate::project_env::{self, Secrets};
 use crate::{git, process};
 
+#[cfg(all(test, target_os = "linux"))]
+mod memory_tests;
 pub(crate) mod ports;
 
 /// The OS user the setup script runs as.
@@ -80,12 +82,22 @@ pub(crate) struct Mount {
     pub(crate) clone: std::path::PathBuf,
 }
 
-/// As root, in a mount namespace of its own: puts `$1` copies in place of their clones (two arguments each), then runs
+/// As root, in a mount namespace of its own: puts `$3` copies in place of their clones (two arguments each), then runs
 /// the rest. When a mount fails nothing runs, so a script never runs in a clone by mistake. With `hide` first, the run
 /// sees no process but its user's own, has no system bus, and has shared memory of its own that ends with it: an agent
-/// works on the machine meanwhile. No run where the folder for temporary files is in memory too: that would stay.
+/// works on the machine meanwhile.
+///
+/// For that, each file system in memory is looked for as the run starts. The run can write in none of them, and has an
+/// empty folder of its own at each folder there that everybody may write in. A folder that somebody makes there later
+/// is not one of its own, so it cannot write in that one. No run where `$2` (the user's home), a copy, a clone or a
+/// folder for temporary files is in memory: those stay.
 const MOUNT: &str = r#"set -eu
-if [ "$1" = hide ]; then
+hide="$1"
+on_disk() {
+  on="$(stat -f -c %T -- "$1")"
+  case "$on" in tmpfs | ramfs) echo "$1 is in memory" >&2; exit 1 ;; esac
+}
+if [ "$hide" = hide ]; then
   mount -t proc -o nosuid,nodev,noexec,hidepid=2 proc /proc
   for bus in /run/dbus /var/run/dbus; do
     [ ! -d "$bus" ] || mount -t tmpfs -o ro,nosuid,nodev,noexec,size=4k,mode=755 tmpfs "$bus"
@@ -94,16 +106,30 @@ if [ "$1" = hide ]; then
   for socket in /run/systemd/private /run/systemd/io.systemd.*; do
     [ ! -S "$socket" ] || mount --bind /dev/null "$socket"
   done
-  for shared in /dev/shm /run/lock /run/screen; do
-    [ ! -d "$shared" ] || mount -t tmpfs -o nosuid,nodev,mode=1777 tmpfs "$shared"
-  done
+  for stays in /tmp /var/tmp "$2"; do on_disk "$stays"; done
+  mounts="$(cat /proc/self/mountinfo)"
+  while read -r id _ _ _ at options rest; do
+    case "${rest#*- }" in "tmpfs "* | "ramfs "* | "devtmpfs "* | "hugetlbfs "*) ;; *) continue ;; esac
+    at="$(printf '%b' "$at")"
+    [ -d "$at" ] || [ -f "$at" ] || continue
+    # Another mount is over this one: nobody reaches it.
+    [ "$(sed -n 's/^mnt_id:[[:space:]]*//p' /proc/self/fdinfo/3 3< "$at")" = "$id" ] || continue
+    case ",$options," in *,ro,*) ;; *) mount -o "remount,bind,$options,ro" "$at" ;; esac
+    [ -d "$at" ] || continue
+    find "$at" -xdev -type d -perm -0002 -prune -print 2>/dev/null | while IFS= read -r shared; do
+      mount -t tmpfs -o nosuid,nodev,mode=1777 tmpfs "$shared" || [ ! -d "$shared" ]
+    done
+  done <<MOUNTS
+$mounts
+MOUNTS
   [ ! -d /dev/mqueue ] || mount -t mqueue -o nosuid,nodev,noexec mqueue /dev/mqueue
-  for stays in /tmp /var/tmp; do
-    [ "$(stat -f -c %T "$stays")" != tmpfs ]
-  done
 fi
-n="$2"; shift 2
-while [ "$n" -gt 0 ]; do mount --bind -- "$1" "$2"; shift 2; n=$((n - 1)); done
+n="$3"; shift 3
+while [ "$n" -gt 0 ]; do
+  if [ "$hide" = hide ]; then on_disk "$1"; on_disk "$2"; fi
+  mount --bind -- "$1" "$2"
+  shift 2; n=$((n - 1))
+done
 exec "$@"
 "#;
 
@@ -127,6 +153,7 @@ fn mounted(mounts: &[Mount], hide: bool) -> Vec<std::ffi::OsString> {
     .map(std::ffi::OsString::from)
     .collect();
     args.push(if hide { "hide" } else { "show" }.into());
+    args.push(HOME.into());
     args.push(mounts.len().to_string().into());
     for mount in mounts {
         args.push(mount.copy.clone().into_os_string());
@@ -961,16 +988,10 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
              ls /run/dbus > bus.txt\ngroup=/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)\ncat $group/memory.max > memory.txt\n\
              cat $group/memory.swap.max > swap.txt\n\
              head -c 50000000 /dev/zero > /dev/shm/nexus-left && ipcmk -M 1000000\n\
-             echo x > /run/lock/nexus-left && echo x > /run/screen/nexus-left && echo yes > kept.txt\n\
+             echo yes > kept.txt\n\
              sed -n 's/^shmem //p' $group/memory.stat > shared.txt\nexit 0\n",
             0o755,
         );
-        // A folder in memory for everybody, which comes with a program that not every machine has.
-        let screen = Path::new("/run/screen");
-        let made = !screen.exists();
-        if made {
-            sudo(&["mkdir", "-m", "1777", "/run/screen"].map(AsRef::as_ref)).unwrap_or_else(|e| panic!("{e}"));
-        }
         let worked = std::cell::Cell::new(false);
         let agent = || {
             write(&repo.join("work.txt"), "the agent's\n", 0o644);
@@ -994,12 +1015,7 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
         assert!(shared >= 50_000_000, "{shared}");
         assert!(["", "0"].contains(&read("swap.txt").trim()), "{}", read("swap.txt"));
         assert_eq!(read("kept.txt"), "yes\n");
-        for left in ["/dev/shm/nexus-left", "/run/lock/nexus-left", "/run/screen/nexus-left"] {
-            assert!(!Path::new(left).exists(), "{left}");
-        }
-        if made {
-            sudo(&["rmdir", "/run/screen"].map(AsRef::as_ref)).unwrap_or_else(|e| panic!("{e}"));
-        }
+        assert!(!Path::new("/dev/shm/nexus-left").exists());
         let segments = std::fs::read_to_string("/proc/sysvipc/shm").unwrap_or_default();
         let uid = uid_of(USER).ok().flatten().unwrap_or_else(|| panic!("no {USER}"));
         let theirs = |line: &&str| line.split_whitespace().nth(7) == Some(&uid.to_string());
@@ -1020,6 +1036,7 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
         );
 
         a_cut_setup_runs_again_from_where_it_began(&repo, &home, path);
+        super::memory_tests::the_script_leaves_nothing_in_memory(&repo, &home, path);
         ports::tests::the_script_reaches_only_its_own_ports_while_an_agent_works(&repo, &home, path);
 
         // One that fails delivers nothing, so the next one starts clean.

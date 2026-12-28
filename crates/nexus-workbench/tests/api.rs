@@ -1892,10 +1892,17 @@ async fn with_setup_behind(s: &Setup) -> (Value, PathBuf) {
 }
 
 /// What the setup changed and the folder did not get is said once, in the machine's first session: to its agent with the
-/// first message, and to the person. A host that takes over between the setup and the session still says it.
+/// first message, and to the person. A host that takes over between the setup and the session still says it. So it is for
+/// a session made with a creation id, as Gateway's, and without one, as the desktop app's.
 #[tokio::test]
 async fn the_machines_first_session_says_what_its_setup_left_out() {
-    let s = setup("cloud-setup-changes");
+    for once in [true, false] {
+        first_session_says_what_the_setup_left_out(once).await;
+    }
+}
+
+async fn first_session_says_what_the_setup_left_out(once: bool) {
+    let s = setup(&format!("cloud-setup-changes-{once}"));
     let project = call(&s.api, "wb_project_add", json!({ "path": s.repo })).await;
     let file = s.root.join("host/setup.json");
     std::fs::create_dir_all(s.root.join("host")).unwrap_or_else(|e| panic!("{e}"));
@@ -1907,13 +1914,7 @@ async fn the_machines_first_session_says_what_its_setup_left_out() {
         .begin_cloud_setup("acme/web".into(), Vec::new(), file, Arc::new(Withdrawn(asks)));
     let mut said = Vec::new();
     for _ in 0..2 {
-        let thread = call(
-            &s.api,
-            "wb_thread_create_once",
-            json!({ "requestId": uuid::Uuid::new_v4().to_string(), "projectId": project["id"], "agent": "claude",
-                    "permissionMode": "acceptEdits", "via": "nexus", "text": "Read the code", "images": [] }),
-        )
-        .await;
+        let thread = create_on(&s, &project, "Read the code", once).await;
         let id = thread["id"].as_str().unwrap_or_default().to_string();
         let prompts = || {
             let files = std::fs::read_dir(&s.host.memory).map(|entries| entries.flatten().collect::<Vec<_>>());
@@ -1944,11 +1945,32 @@ async fn the_machines_first_session_says_what_its_setup_left_out() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
+/// A new session in `project`: with a creation id (`once`), or without one.
+async fn create_on(s: &Setup, project: &Value, text: &str, once: bool) -> Value {
+    let mut args = json!({ "projectId": project["id"], "agent": "claude", "permissionMode": "acceptEdits",
+        "via": "nexus", "text": text, "images": [] });
+    if once {
+        args["requestId"] = json!(uuid::Uuid::new_v4().to_string());
+    }
+    let command = if once {
+        "wb_thread_create_once"
+    } else {
+        "wb_thread_create"
+    };
+    call(&s.api, command, args).await
+}
+
 /// A session that starts while the setup runs behind it: its agent hears that and how to wait, the person sees the row,
 /// and both hear how it failed. The machine stays ready. A host that takes over while it runs says it was cut off.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_session_works_while_the_setup_runs_and_hears_how_it_ended() {
-    let s = setup("cloud-setup-behind");
+    for once in [true, false] {
+        works_while_the_setup_runs(once).await;
+    }
+}
+
+async fn works_while_the_setup_runs(once: bool) {
+    let s = setup(&format!("cloud-setup-behind-{once}"));
     let (project, file) = with_setup_behind(&s).await;
     let view = call(&s.api, "wb_cloud_setup", json!({})).await;
     assert_eq!(
@@ -1956,13 +1978,7 @@ async fn a_session_works_while_the_setup_runs_and_hears_how_it_ended() {
         (&json!("ready"), &json!(true)),
         "{view}"
     );
-    let thread = call(
-        &s.api,
-        "wb_thread_create_once",
-        json!({ "requestId": uuid::Uuid::new_v4().to_string(), "projectId": project["id"], "agent": "claude",
-                "permissionMode": "acceptEdits", "via": "nexus", "text": "Read the code", "images": [] }),
-    )
-    .await;
+    let thread = create_on(&s, &project, "Read the code", once).await;
     let id = thread["id"].as_str().unwrap_or_default().to_string();
     let prompts = || {
         let files = std::fs::read_dir(&s.host.memory).map(|entries| entries.flatten().collect::<Vec<_>>());

@@ -19,6 +19,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 
 import session
 from session import FOLDER, GRACE, HOME, HOST, SECONDS, App, arrived, call, check, ends, failed, home, say, uptime, wait_for, work
@@ -29,6 +30,10 @@ PROJECT = session.PROJECT = HOME + "/project"
 NOTES = "/var/lib/nexus-setup/image-check"
 PORT, PUBLISHED = 47811, 47812
 CONTAINER = "nexus-image-check"
+# A folder in memory that everybody may write in, beside those the machine has, and what the script leaves in each.
+SHARED = "/run/nexus-image-check/shared"
+LEFT = "nexus-image-check-left"
+IN_MEMORY = ("tmpfs", "ramfs", "devtmpfs", "hugetlbfs")
 # Where the machine's desktop listens: a socket file, and the same name without a file.
 DISPLAY = "/tmp/.X11-unix/X0"
 # The first message to an X server, with no key. The first byte of its answer: 1 lets the program in.
@@ -59,6 +64,20 @@ def reach(family, at, ask=b"", most=1):
     except OSError as error:
         return type(error).__name__
 
+def memory():
+    """The folders in memory where it can leave a file, which it does."""
+    wrote = set()
+    with open("/proc/self/mounts") as file:
+        mounts = [line.split()[1] for line in file if line.split()[2] in @IN_MEMORY@]
+    for mount in mounts:
+        for at, _, _ in os.walk(mount.encode().decode("unicode_escape")):
+            try:
+                open(at + "/@LEFT@", "w").close()
+                wrote.add(at)
+            except OSError:
+                pass
+    return sorted(wrote)
+
 os.makedirs(NOTES, exist_ok=True)
 run = len([name for name in os.listdir(NOTES) if name.startswith("look-")]) + 1
 own = socket.create_server(("127.0.0.1", 0))
@@ -77,6 +96,7 @@ look = {
     "the container's own address": reach(inet, (CONTAINER, 8000)) if CONTAINER else "none",
     "the internet": reach(inet, ("github.com", 443)),
     "processes of others": len(people - {me}),
+    "writes in memory": memory(),
     "files": sorted(os.listdir(".")),
     "commits": subprocess.run(["git", "log", "--format=%s"], capture_output=True, text=True).stdout.split("\n")[:-1],
 }
@@ -100,17 +120,20 @@ def shell(*args, given=None):
     return done.returncode == 0, (done.stdout + done.stderr).strip()
 
 
-def in_memory():
-    """The folders in memory that every user may write in, but for those a run beside an agent has its own of (`MOUNT`
-    in nexus-workbench's `setup_user.rs`): what a script writes there would stay after it."""
+def find_in_memory(*what):
+    """What `find` finds in the machine's memory, outside the script's own."""
     with open("/proc/self/mounts") as file:
-        mounts = [line.split()[1] for line in file if line.split()[2] in ("tmpfs", "ramfs", "devtmpfs")]
-    _, found = shell("sudo", "-n", "find", *mounts, "-xdev", "-type", "d", "-perm", "-0002", "-print")
-    own = ("/dev/shm", "/run/lock", "/run/screen", "/dev/mqueue")
-    found = [at for at in found.splitlines() if at.startswith("/")]
-    if "/dev/shm" not in found:
-        return ["unknown: the folders could not be listed"]
-    return sorted({at for at in found if not any(at == one or at.startswith(one + "/") for one in own)})
+        mounts = [line.split()[1].encode().decode("unicode_escape") for line in file if line.split()[2] in IN_MEMORY]
+    _, found = shell("sudo", "-n", "find", *mounts, "-xdev", *what, "-print")
+    return sorted({at for at in found.splitlines() if at.startswith("/") and not at.startswith("/proc")})
+
+
+def in_memory():
+    """The folders in memory that every user may write in, with one more than the machine has."""
+    good, said = shell("sudo", "-n", "sh", "-c", f"mkdir -p {SHARED} && chmod 1777 {SHARED} && touch {os.path.dirname(SHARED)}/{LEFT}")
+    if not good:
+        say("no folder of the check's own in memory:", said)
+    return find_in_memory("-type", "d", "-perm", "-0002")
 
 
 def container():
@@ -198,7 +221,7 @@ def new_machine(address):
         if not good:
             raise OSError(f"git {args}: {said}")
     script = LOOK
-    for name, value in [("NOTES", NOTES), ("PORT", PORT), ("PUBLISHED", PUBLISHED), ("CONTAINER", address), ("DISPLAY", DISPLAY), ("HELLO", repr(HELLO))]:
+    for name, value in [("NOTES", NOTES), ("PORT", PORT), ("PUBLISHED", PUBLISHED), ("CONTAINER", address), ("DISPLAY", DISPLAY), ("HELLO", repr(HELLO)), ("LEFT", LEFT), ("IN_MEMORY", IN_MEMORY)]:
         script = script.replace(f"@{name}@", str(value))
     gateway = "http://127.0.0.1:47800"
     cloud = {
@@ -227,12 +250,27 @@ def looked(run, before):
     for name in ["its own port", "the internet"]:
         check(look[name] == "open", f"it reaches {name} ({look[name]})")
     check(look["processes of others"] == 0, f"it sees no process of others ({look['processes of others']})")
+    check({"/dev/shm", SHARED} <= set(look["writes in memory"]), f"it has folders of its own in memory ({look['writes in memory']})")
+    left = find_in_memory("-name", LEFT)
+    check(left == [f"{os.path.dirname(SHARED)}/{LEFT}"], f"nothing it writes in memory is on the machine ({left})")
     check(look["commits"] == before, f"it sees the repository as it was at first ({look['commits']})")
     check("by-agent-new" not in look["files"], "it sees nothing of the agent's")
 
 
 def setup():
     return call("wb_cloud_setup", {})
+
+
+def session_of(now):
+    return {
+        "projectId": now["project"]["id"], "agent": "claude", "model": "anthropic/claude-haiku-5-5", "permissionMode": "bypassPermissions",
+        "effort": None, "via": "nexus", "images": [], "worktree": None,
+    }  # fmt: skip
+
+
+def rows(thread):
+    """What the session showed of the setup, in order."""
+    return [event.get("status") for event in session.events(thread) if event["kind"] == "setup"]
 
 
 def main():
@@ -246,7 +284,7 @@ def main():
     if not check(wait_for("the host", GRACE, App), "the host answers"):
         return 1
     shared = in_memory()
-    check(not shared, f"no folder in memory is left that the script and others share ({shared})")
+    check("/dev/shm" in shared and SHARED in shared, f"everybody may write in folders in memory ({shared})")
     listener = socket.create_server(("127.0.0.1", PORT))
     address = container()
     new_machine(address)
@@ -262,10 +300,7 @@ def main():
 
     words = work("agent-new")
     open(session.RELEASE, "w").close()
-    thread = call("wb_thread_create", {
-        "projectId": now["project"]["id"], "agent": "claude", "model": "anthropic/claude-haiku-5-5", "permissionMode": "bypassPermissions",
-        "effort": None, "via": "nexus", "text": words, "images": [], "worktree": None,
-    })["id"]  # fmt: skip
+    thread = call("wb_thread_create", {**session_of(now), "text": words})["id"]
     check(wait_for("the agent's push", 90, lambda: arrived("agent-new") == "agent-new"), "the agent commits and pushes while the script runs")
     wait_for("the end of its turn", 60, lambda: ends(thread))
     check(setup()["setupRuns"] is True and sign_in.taken is None, f"the script still runs and the sign-in waits (asked {sign_in.asked} times)")
@@ -277,6 +312,9 @@ def main():
     check(back, "the host is back")
     check(setup()["setupRuns"] is True, "the script runs behind the session again")
     looked(2, ["first"])
+    # As Nexus creates one. The other has no id, as from the desktop app.
+    second = call("wb_thread_create_once", {**session_of(now), "requestId": str(uuid.uuid4()), "text": "Say hello."})["id"]
+    check(setup()["setupRuns"] is True, "a second session starts while the script runs")
     check(sign_in.taken is None, f"the sign-in still waits (asked {sign_in.asked} times)")
 
     check(wait_for("the end of the script", 120, lambda: setup()["setupRuns"] is False), "the setup ended")
@@ -288,8 +326,9 @@ def main():
     wait_for("the sign-in", 30, lambda: sign_in.taken)
     good = bool(ended) and sign_in.taken is not None and sign_in.taken >= float(ended)
     check(good, f"the sign-in arrived after the end (script {ended or 'did not end'}, sign-in {sign_in.taken})")
-    rows = [event.get("status") for event in session.events(thread) if event["kind"] == "setup"]
-    check(rows[-1:] == ["done"], f"the session shows that the setup is done ({rows})")
+    for name, one in [("session", thread), ("second session", second)]:
+        wait_for("its row", 30, lambda: rows(one)[-1:] == ["done"])
+        check(rows(one)[-1:] == ["done"], f"the {name} shows that the setup is done ({rows(one)})")
     _, rules = shell("sh", "-c", "sudo -n iptables -S; sudo -n ip6tables -S")
     check("NEXUS_SETUP" not in rules, "no rule for its ports is left")
     left = shell("pgrep", "-u", "nexus-setup")[1]

@@ -2841,7 +2841,7 @@ impl Api {
             self.mention_context(PathBuf::from(project.path), &args.text).await
         };
         // What the machine's setup changed and the folder did not get: its first session says it.
-        let own = args.request_id.is_some() && self.setup.ready_project().as_deref() == Some(args.project_id.as_str());
+        let own = self.setup.ready_project().as_deref() == Some(args.project_id.as_str());
         // The setup still runs behind this session, or it ran behind none and this one is the first.
         let behind = own && self.setup.runs_behind();
         let untold = self.setup.untold_changes().filter(|_| own && !behind);
@@ -2911,38 +2911,38 @@ impl Api {
             fast: args.fast.unwrap_or(false),
         };
         self.wb.check_creation_guard(guard.as_ref())?;
-        match args.request_id {
+        let created = match args.request_id {
             Some(id) => {
-                let created = nexus_task::boxed(|| {
+                nexus_task::boxed(|| {
                     self.wb
                         .create_thread_once_in_scope(new, &id, context, guard, expected_scope, account)
                 })
-                .await?;
-                let mut events = Vec::new();
-                if behind && !self.setup.follows(&created.id) {
-                    // Before it follows: the row's end always comes after its start.
-                    self.wb
-                        .append(&created.id, cloud_setup::behind::running_row(&created.id))?;
-                    if !self.setup.follow(&created.id)
-                        && let Some(end) = self.setup.end()
-                    {
-                        events = end.for_person(&created.id);
-                    }
-                } else if let Some(end) = failed {
-                    events = end.for_person(&created.id);
-                } else if let Some(changes) = untold {
-                    events = changes.for_person(&created.id);
-                }
-                if !events.is_empty() {
-                    self.setup.changes_told();
-                }
-                for event in events {
-                    self.wb.append(&created.id, event)?;
-                }
-                Ok(created)
+                .await?
             }
-            None => nexus_task::boxed(|| self.wb.create_thread_in_scope(new, context, expected_scope, account)).await,
+            None => nexus_task::boxed(|| self.wb.create_thread_in_scope(new, context, expected_scope, account)).await?,
+        };
+        let mut events = Vec::new();
+        if behind && !self.setup.follows(&created.id) {
+            // Before it follows: the row's end always comes after its start.
+            self.wb
+                .append(&created.id, cloud_setup::behind::running_row(&created.id))?;
+            if !self.setup.follow(&created.id)
+                && let Some(end) = self.setup.end()
+            {
+                events = end.for_person(&created.id);
+            }
+        } else if let Some(end) = failed {
+            events = end.for_person(&created.id);
+        } else if let Some(changes) = untold {
+            events = changes.for_person(&created.id);
         }
+        if !events.is_empty() {
+            self.setup.changes_told();
+        }
+        for event in events {
+            self.wb.append(&created.id, event)?;
+        }
+        Ok(created)
     }
 
     /// Whether `args` start a session Gateway owns, readied before it starts ([`Workbench::prepare_gateway_session`]).
