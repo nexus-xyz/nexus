@@ -38,10 +38,12 @@ export function loginOf(value: unknown, offers: Record<string, PlanOffer>): Plan
 }
 
 /** The person's logins, in their order. A server from before them says nothing of any maker, one that has them off says `off`. */
-/** `maxAge`: 0 asks now, for who knows that it may have changed. */
-export async function readLogins(gateway: Gateway, maxAge?: number): Promise<Logins> {
+/** `maxAge`: 0 asks now, for who knows that it may have changed. `bots`: the desktop app gives the person's bots their Claude
+ *  sign-in also while the server has Claude on (src/host/plans). To a desktop app that does not say so, the server is
+ *  silent about Claude, because the older ones then stop the bots. */
+export async function readLogins(gateway: Gateway, maxAge?: number, bots = false): Promise<Logins> {
   try {
-    const answer = obj(await gateway.shared(PLAN_LOGINS, maxAge))
+    const answer = obj(await gateway.shared(bots ? `${PLAN_LOGINS}?bots=true` : PLAN_LOGINS, maxAge))
     const offers = Object.fromEntries(list(answer.makers).flatMap((one) => (AGENTS[str(one.maker)] ? [[AGENTS[str(one.maker)]!, offerOf(one.offer)]] : [])))
     return { offers, logins: list(answer.logins).flatMap((one) => loginOf(one, offers) ?? []), ...(str(answer.confirmUrl) && { confirm: str(answer.confirmUrl) }) }
   } catch (error) {

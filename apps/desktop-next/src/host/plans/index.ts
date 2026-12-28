@@ -178,7 +178,7 @@ export class Plans {
       const { account, gateway } = this.auth
       if (!account || !this.#owner() || (this.#read.gateway === gateway && Date.now() - this.#read.at < FRESH_MS)) return
       const here = this.#here()
-      const answer = await readLogins(gateway, 0).catch(() => undefined)
+      const answer = await readLogins(gateway, 0, true).catch(() => undefined)
       if (!here()) return
       this.#read = { gateway, at: Date.now() }
       this.#reading = false
@@ -374,8 +374,9 @@ export class Plans {
     await this.give(session)
   }
 
-  /** A bot's machine gets the login in the older way only: the sealed one is for the person's own sessions. */
-  #botsCould = () => !!this.auth.account && !!this.#owner() && !this.#unread && !this.#signInAgain && this.#read.gateway === this.auth.gateway && !this.#offers[CLAUDE]
+  /** A bot's machine gets the login in the older way (./machine.ts), also where the person's own sessions get it sealed: the
+   *  sealed one is for those only. A server that wants a new sign-in for the plans still starts the bots' runs. */
+  #botsCould = () => !!this.auth.account && !!this.#owner() && !this.#unread && this.#read.gateway === this.auth.gateway && !this.#barred(CLAUDE)
   #startsBots = () => this.#botsCould() && this.#shown.some(({ agent, kept }) => agent === CLAUDE && kept === 'computer')
   async #forBots() {
     if (!this.auth.account || !this.#owner()) return undefined
@@ -394,8 +395,9 @@ export class Plans {
     if (!this.auth.account || !this.#owner()) return
     // Which of the two ways: a server that did not answer yet gets no token in the older one.
     if (this.#unread || this.#read.gateway !== this.auth.gateway) await this.#ask()
-    if (this.#unread || this.#signInAgain || this.#read.gateway !== this.auth.gateway || !this.auth.account) return
-    const { owner, sessions, approvals } = readKept()
+    const { owner, sessions, approvals, claims } = readKept()
+    const ofBot = session in claims
+    if (this.#unread || (this.#signInAgain && !ofBot) || this.#read.gateway !== this.auth.gateway || !this.auth.account) return
     const mine = owner === this.#owner() ? approvals : []
     const here = this.#here()
     const every = this.#tools.every
@@ -405,7 +407,7 @@ export class Plans {
       return error instanceof GatewayError || error instanceof NoKeychain ? withoutTokens(error.message) : undefined
     }
     const named = mine.find(({ id }) => id === sessions[session])
-    if (this.#offers[CLAUDE] === 'on' && named?.agent !== CODEX) {
+    if (this.#offers[CLAUDE] === 'on' && named?.agent !== CODEX && !ofBot) {
       // The server knows which sessions run on the person's Claude plan, also those of their other devices. With two
       // accounts here, one of those is not given a guess.
       const claude = mine.filter(({ agent, kept }) => agent === CLAUDE && kept === 'computer')
@@ -414,17 +416,17 @@ export class Plans {
     }
     const now = this.#machines.all[session]
     if (!named || (now && now.state !== 'failed' && !woke)) return
-    this.#machines.start(session, named.agent, false, (goesOn) => this.#deliver(session, named, () => here() && goesOn()), whyOf)
+    this.#machines.start(session, named.agent, false, (goesOn) => this.#deliver(session, named, ofBot, () => here() && goesOn()), whyOf)
   }
-  /** On a server from before plan logins. Undefined: there is nothing to say of it. */
-  async #deliver(session: string, { id, agent }: PlanApproval, goesOn: () => boolean): Promise<PlanDelivery | undefined> {
+  /** On a server from before plan logins, and for a bot's run. Undefined: there is nothing to say of it. */
+  async #deliver(session: string, { id, agent }: PlanApproval, ofBot: boolean, goesOn: () => boolean): Promise<PlanDelivery | undefined> {
     const machine = await machineUp(() => this.auth.gateway, session, goesOn, this.#tools.every)
     if (!machine) return undefined
     const no = this.#barred(agent)
     if (no) return { state: 'failed', agent, why: no }
     if (agent !== CLAUDE) return { state: 'code', agent, machine: machine.id }
-    // Only for a server from before plan logins.
-    if (this.#offers[CLAUDE]) return undefined
+    // The person's own sessions get it sealed, on every other server.
+    if (this.#offers[CLAUDE] && !ofBot) return undefined
     const token = await this.#tools.keys.get(id)
     if (!token || !goesOn()) return undefined
     if (!(await this.#tools.give(this.auth.gateway, machine.id, token))) return { state: 'failed', agent }
