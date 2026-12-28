@@ -100,27 +100,97 @@ const BAND = 0.15
 /** A book's left and right pages carry different ones, so two pages either side are looked at. */
 export const AROUND = 2
 
-function banded(page: Page) {
+/** A gap wider than this many ems parts two pieces of one line (a word space is a third of one). */
+const PIECE_GAP_EM = 1.5
+/** A glyph this many ems left of the one before starts a piece of its own (drawn out of order). */
+const BACK_EM = 0.5
+/** A line with this many letters is distinctive enough to match a twin anywhere along the same edge. */
+const LONG_LETTERS = 12
+
+interface Piece {
+  span: Span
+  text: string
+  middle: number
+  tall: number
+  left: number
+  right: number
+  bottom: boolean
+}
+
+function piece(glyphs: readonly Glyph[], span: Span, bottom: boolean): Piece | undefined {
+  const boxes = lineBoxes(glyphs, ...span)
+  if (!boxes.length) return
+  const left = Math.min(...boxes.map((box) => box[0]))
+  const top = Math.min(...boxes.map((box) => box[1]))
+  const right = Math.max(...boxes.map((box) => box[2]))
+  const base = Math.max(...boxes.map((box) => box[3]))
+  // Heads that differ only in their numbers read the same.
+  const text = textBetween(glyphs, ...span).replace(/\d+/g, '#')
+  return text ? { span, text, middle: (top + base) / 2, tall: Math.max(base - top, 1), left, right, bottom } : undefined
+}
+
+const parts = (glyph: Glyph, next: Glyph) => {
+  const em = Math.max(glyph.em, 1)
+  return next.box[0] - glyph.box[2] > PIECE_GAP_EM * em || next.box[0] < glyph.box[0] - BACK_EM * em
+}
+
+function pieces(glyphs: readonly Glyph[], [first, last]: Span, bottom: boolean): Piece[] {
+  const out: Piece[] = []
+  let start = first
+  for (let n = first + 1; n <= last + 1; n++)
+    if (n > last || parts(glyphs[n - 1]!, glyphs[n]!)) {
+      const one = piece(glyphs, [start, n - 1], bottom)
+      if (one) out.push(one)
+      start = n
+    }
+  return out
+}
+
+function banded(page: Page): { whole: Piece; pieces: Piece[] }[] {
   if (page.height <= 0) return []
   return lines(page.glyphs).flatMap((span) => {
-    const boxes = lineBoxes(page.glyphs, ...span)
-    if (!boxes.length) return []
-    const top = Math.min(...boxes.map((box) => box[1]))
-    const bottom = Math.max(...boxes.map((box) => box[3]))
-    const middle = (top + bottom) / 2
-    if (middle > page.height * BAND && middle < page.height * (1 - BAND)) return []
-    // Heads that differ only in their numbers read the same.
-    const text = textBetween(page.glyphs, ...span).replace(/\d+/g, '#')
-    return text ? [{ span, text, middle, tall: Math.max(bottom - top, 1) }] : []
+    const whole = piece(page.glyphs, span, false)
+    if (!whole || (whole.middle > page.height * BAND && whole.middle < page.height * (1 - BAND))) return []
+    const bottom = whole.middle > page.height / 2
+    return [{ whole: { ...whole, bottom }, pieces: pieces(page.glyphs, span, bottom) }]
   })
 }
 
-/** The running headers and footers of page `at`: a line near its edge that a page around has too, numbers aside. */
+const sameLine = (a: Piece, b: Piece) => a.text === b.text && Math.abs(a.middle - b.middle) <= Math.max(a.tall, b.tall)
+/** A trailing id such as a table's `.t#` or a figure's `.g#` reads the same. */
+const stem = (text: string) => text.replace(/([./_-])[A-Za-z]{1,3}#$/, '$1*#')
+const long = ({ text }: Piece) => (text.match(/\p{L}/gu) ?? []).length >= LONG_LETTERS
+/** A float's stamp follows its figure or table, so its height changes from page to page. */
+const alike = (a: Piece, b: Piece) => sameLine(a, b) || (a.bottom === b.bottom && long(a) && long(b) && stem(a.text) === stem(b.text))
+const samePiece = (a: Piece, b: Piece) => alike(a, b) && a.left < b.right && b.left < a.right
+
+/** Merge adjacent matches so `resumes` can skip a whole header. */
+function coalesced(spans: readonly Span[]): Span[] {
+  const out: [number, number][] = []
+  for (const [first, last] of [...spans].sort((a, b) => a[0] - b[0])) {
+    const end = out.at(-1)
+    if (end && first <= end[1] + 1) end[1] = Math.max(end[1], last)
+    else out.push([first, last])
+  }
+  return out
+}
+
+/** Match whole lines near a page edge first. Individual pieces must also overlap horizontally. */
 export function runningLines(at: number, page: (page: number) => Page): Span[] {
   const own = banded(page(at))
   if (!own.length) return []
   const around = [-2, -1, 1, 2].flatMap((by) => (at + by < 0 ? [] : banded(page(at + by))))
-  return own.filter((line) => around.some((other) => other.text === line.text && Math.abs(other.middle - line.middle) <= Math.max(line.tall, other.tall))).map((line) => line.span)
+  const spans: Span[] = []
+  for (const line of own) {
+    if (around.some((other) => alike(line.whole, other.whole))) {
+      spans.push(line.whole.span)
+      continue
+    }
+    for (const part of line.pieces) {
+      if (around.some((other) => other.pieces.some((theirs) => samePiece(part, theirs)))) spans.push(part.span)
+    }
+  }
+  return coalesced(spans)
 }
 
 /** What a page says of a word that the page before broke with a hyphen. */
