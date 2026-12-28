@@ -34,7 +34,7 @@ const FILMS: Record<string, Film> = {
   dialog: { press: button('Dialog'), look: (pane) => pane.page().getByRole('dialog'), room: [20, 20, 20, 20] },
   'dialog-close': { before: button('Dialog'), press: (_, page) => page.keyboard.press('Escape'), look: (pane) => pane.page().locator('[role="dialog"], [data-ghost].fixed.flex').first(), room: [20, 20, 20, 20] },
   // Notices wait while the window is behind another.
-  toast: { before: async (pane, page) => (await button('Toast')(pane), await page.evaluate("dispatchEvent(new Event('blur'))")), press: button('Toast'), look: (pane) => pane.page().getByRole('region', { name: /Notifications/ }).locator('ol'), room: [80, 10, 10, 10] },
+  toast: { before: async (pane, page) => (await button('Toast')(pane), await page.getByRole('region', { name: /Notifications/ }).getByRole('listitem').first().waitFor(), await page.evaluate("dispatchEvent(new Event('blur'))")), press: button('Toast'), look: (pane) => pane.page().getByRole('region', { name: /Notifications/ }).locator('ol'), room: [80, 10, 10, 10] },
   list: { press: beat, look: box('AnimatedList'), room: [0, 8, 40, 8] },
   'list-swap': { before: beat, press: beat, look: box('AnimatedList'), room: [0, 8, 40, 8] },
   swap: { press: beat, look: box('Swap'), room: [0, 8, 8, 8] },

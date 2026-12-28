@@ -3,7 +3,7 @@ import { useLayoutEffect } from 'react'
 // Motion that CSS cannot do alone: what React has already taken out of the page, and what changes place. Durations and
 // curves are the named ones of tokens.css, so reduced motion holds here too.
 
-export type Motion = 'press' | 'hover' | 'pop' | 'pop-out' | 'quick' | 'move' | 'reveal' | 'reveal-out' | 'panel' | 'panel-out' | 'turn' | 'swap' | 'swap-out'
+export type Motion = 'press' | 'hover' | 'pop' | 'pop-out' | 'quick' | 'move' | 'reveal' | 'reveal-out' | 'panel' | 'panel-out' | 'turn' | 'swap' | 'swap-out' | 'toast-out'
 
 /** `element.animate(frames, motion('move'))`: the duration and curve as tokens.css has them now. */
 export function motion(name: Motion, at: Element = document.documentElement): { duration: number; easing: string } {

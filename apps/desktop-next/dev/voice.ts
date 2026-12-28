@@ -302,9 +302,9 @@ const checks: Record<string, Check> = {
       // The answer is said here too.
       await until(async () => assert.ok((await speech()).said.length > 0))
       await shot('voice-away')
-      // Notices come at the right, 16 from the edge. End must stay in reach.
+      // Notices come at the right, 24 from the edge. End must stay in reach.
       const room = await page.locator('[data-voice-away]').getByRole('button', { name: 'End' }).evaluate((end) => window.innerWidth - end.getBoundingClientRect().right)
-      assert.ok(room > 16 + NOTICE, `a notice would cover End: ${room}`)
+      assert.ok(room > 24 + NOTICE, `a notice would cover End: ${room}`)
       await page.locator('[data-voice-away]').getByRole('button', { name: 'Open' }).click()
       await until(async () => assert.equal(await hashOf(page), at))
       await pane(page).waitFor()
@@ -423,7 +423,7 @@ const checks: Record<string, Check> = {
 const built = process.env.VOICE_PAGE
 const PACE = 0.4
 /** How wide a notice is (ui/Toast.tsx). */
-const NOTICE = 320
+const NOTICE = 356
 const page = !kinds.includes('browser') ? undefined : built ? { folder: built, remove: async () => {} } : await buildPage()
 const fake = await startFake({ page: page?.folder, pace: PACE })
 const files = await mkdtemp(join(tmpdir(), 'nexus-voice-'))

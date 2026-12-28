@@ -287,7 +287,7 @@
   --press: 60ms ease-out; /* a button under the finger: its fill, never its size */
   --hover: 100ms ease-out; /* a fill or a colour under the pointer */
   --hover-out: 80ms ease-out;
-  --pop: 170ms cubic-bezier(0.16, 1, 0.3, 1); /* menus, pickers, tooltips, dialogs, toasts */
+  --pop: 170ms cubic-bezier(0.16, 1, 0.3, 1); /* menus, pickers, tooltips, dialogs */
   --seen: 50ms cubic-bezier(0, 0.7, 0.2, 1); /* what opens hides the page under it at once: two texts through each other are a smear */
   --pop-out: 110ms cubic-bezier(0.4, 0, 1, 1);
   --quick: 70ms ease-out; /* what a key opens a hundred times a day: the palette */
@@ -301,6 +301,10 @@
   --swap: 150ms ease-out; /* content that takes another's place, and what arrives */
   --swap-out: 90ms ease-in;
   --wait: 300ms; /* what is here sooner needs no sign that it was awaited */
+  --toast: 400ms ease; /* a notice and its stack, with Sonner's time and curve */
+  --toast-move: 400ms ease;
+  --toast-out: 200ms ease-out;
+  --toast-from: 100%; /* how far below its place a notice begins */
 
   /* A soft spring that does not go past its end: text that swings is hard to read. */
   --spring: linear(0, 0.062 5%, 0.192 10%, 0.338 15%, 0.477 20%, 0.596 25%, 0.694 30%, 0.785 36%, 0.86 43%, 0.911 50%, 0.955 60%, 0.979 70%, 0.991 80%, 0.997 90%, 1);
@@ -327,6 +331,10 @@
     --turn: 0ms linear;
     --swap: 80ms linear;
     --swap-out: 0ms linear;
+    --toast: 80ms linear;
+    --toast-move: 0ms linear;
+    --toast-out: 60ms linear;
+    --toast-from: 0px;
     --rise: 0px;
     --sheet-travel: 0px;
     --sheet-seen: 0;

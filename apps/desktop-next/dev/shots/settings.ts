@@ -7,6 +7,17 @@ const at = (section: string, text: string | RegExp, extra: object = {}) => ({
   ...extra,
 })
 
+/** A purchase that got no answer: the page holds it, and offers only that one again. */
+async function unanswered(page: Page) {
+  await page.getByRole('button', { name: 'Other', exact: true }).click()
+  await page.getByRole('textbox', { name: 'Amount in US dollars' }).fill('999')
+  await page.getByRole('button', { name: 'Buy $999…' }).click()
+  await page.getByRole('button', { name: 'Buy $999', exact: true }).click()
+  await page.getByRole('alert').getByText("isn't answering").waitFor()
+  await page.getByRole('button', { name: 'Cancel' }).click()
+  await page.getByRole('button', { name: 'Try again' }).scrollIntoViewIfNeeded()
+}
+
 const orgPill = (page: Page) => page.getByRole('radiogroup', { name: 'Whose settings' })
 const orgs = (world: string, section: string, open: boolean, extra: object = {}) => ({
   world,
@@ -826,6 +837,23 @@ export default {
     },
   },
   billing: at('billing', 'Receipts'),
+  'purchase-unanswered': { path: '/settings?section=billing', run: unanswered, refused: '504' },
+  'purchase-unanswered-phone': { path: '/settings?section=billing', size: [390, 844], run: unanswered, refused: '504' },
+  /** After a day Gateway may have forgotten the key: only the receipts can say what came of it. */
+  'purchase-old': {
+    path: '/settings?section=billing',
+    refused: '504',
+    run: async (page) => {
+      await unanswered(page)
+      await page.evaluate(() => {
+        const key = Object.keys(localStorage).find((one) => one.endsWith('/purchase/credits'))!
+        localStorage.setItem(key, JSON.stringify({ ...JSON.parse(localStorage.getItem(key)!), at: Date.now() - 48 * 3_600_000 }))
+        sessionStorage.setItem('keeps', '1')
+      })
+      await page.reload()
+      await page.getByText("We don't know if your $999 purchase").waitFor()
+    },
+  },
   /** The page of a server that takes no payments. */
   'billing-off': { ...at('billing', "Billing isn't on yet"), world: 'billing-off', refused: '503' },
   /** What pay as you go costs is said before it is on. */
