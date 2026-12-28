@@ -114,9 +114,10 @@ test('upload keeps the previous imports, checks the remote list and reads every 
     if (pathname.startsWith('/v4/aliases/')) return json({ deploymentId: 'dpl_test' })
     assert.equal(pathname, '/v6/deployments/dpl_test/files')
     const tree = deployment.files.map(({ file, sha }) => ({ type: 'file', name: file.split('/').at(-1), uid: sha }))
-    return json([...tree.filter(f => !f.name.includes('-')), {
+    // As Vercel lists them: under one folder that no address has.
+    return json([{ name: 'src', type: 'directory', children: [...tree.filter(f => !f.name.includes('-')), {
       name: 'assets', type: 'directory', children: tree.filter(f => f.name.includes('-')),
-    }])
+    }] }])
   })
   const build = new Map(Object.entries({ ...files, 'build.txt': sha }).map(([k, v]) => [k, Buffer.from(v)]))
   const prior = { active: [old], files: new Map([[old, digest('old')]]) }

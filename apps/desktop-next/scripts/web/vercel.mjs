@@ -63,7 +63,9 @@ async function snapshot(id) {
   const { name, readyState, meta, url } = await api('/v13/deployments/' + id)
   assert.equal(name, project)
   assert.equal(readyState, 'READY')
-  const files = flatten(await api(`/v6/deployments/${id}/files`))
+  const tree = await api(`/v6/deployments/${id}/files`)
+  // Vercel lists what was uploaded under one folder, src, which is in no address.
+  const files = flatten(tree.length === 1 && tree[0].name === 'src' ? tree[0].children : tree)
   const sha = meta?.webCommit
   check([...files.keys()], !sha)
   if (sha) {
