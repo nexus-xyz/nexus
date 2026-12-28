@@ -5,7 +5,7 @@ import { call } from '@/services/platform'
 import { Button, Select } from '@/ui'
 import type { Choices, Palette } from '@shared/rest/colours'
 import { chosenPalette } from './chosenPalette'
-import { manifest, readPalette } from './palette'
+import { manifest, readPalette, refusal } from './palette'
 
 const queryKey = ['colour-themes']
 export function Colours() {
@@ -15,13 +15,14 @@ export function Colours() {
   const save = useSave()
   useEffect(() => {
     if (!data) return
-    const theme = data.imported.find((entry) => entry.id === data.selected)?.theme
-    chosenPalette.put('current', theme && { version: 1, name: theme.name, light: theme.light, dark: theme.dark })
+    // As the server sent it, layout too: apply() checks it again each time, and wears it only when the rules accept it.
+    chosenPalette.put('current', data.imported.find((entry) => entry.id === data.selected)?.theme)
   }, [data])
   const [preview, setPreview] = useState<Palette>()
   const [error, setError] = useState('')
   if (!data) return <Section title="Color themes" anchor="colours"><Row label={data === null ? 'Color themes are unavailable' : 'Loading themes…'} /></Section>
   const current = data.imported.find((entry) => entry.id === data.selected)
+  const refused = current && refusal(current.theme)
   const change = (selected: string, imported: Choices['imported'] = data.imported) => void save.save(async () => {
     const result = await call('colours.save', { selected, imported, version: data.version })
     cache.setQueryData(queryKey, result)
@@ -38,7 +39,7 @@ export function Colours() {
     }
   }
   return (
-    <Section title="Color themes" anchor="colours" action={save.status} foot={error || (data.imported.length >= 8 ? 'Remove a theme before importing another.' : undefined)}>
+    <Section title="Color themes" anchor="colours" action={save.status} foot={error || (refused && `Couldn't use this theme, so Nexus colors are shown. ${refused}`) || (data.imported.length >= 8 ? 'Remove a theme before importing another.' : undefined)}>
       <Row label="Colors">
         <Select label="Colors" value={current?.id ?? 'nexus'} disabled={save.busy} onValueChange={(id) => change(id)}
           options={[{ value: 'nexus', label: 'Nexus' }, ...data.imported.map(({ id, theme }) => ({ value: id, label: theme.name }))]} />
@@ -59,7 +60,7 @@ export function Colours() {
         }}>Apply</Button>
       </Row>}
       {current && <Row label={current.theme.name}>
-        <Button size="sm" disabled={save.busy} onClick={() => confirm({
+        <Button size="sm" disabled={save.busy || !!refused} onClick={() => confirm({
           title: 'Publish this theme?', body: 'Anyone can find and use these colors.', action: 'Publish',
           run: async () => {
             await call('colours.publish', { slug: current.id, title: current.theme.name, summary: current.theme.description || current.theme.name, manifest: manifest(current.theme) })
