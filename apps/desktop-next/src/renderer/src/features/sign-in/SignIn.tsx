@@ -107,7 +107,7 @@ export function SignIn() {
         )
       }
     >
-      {expired && 'Nothing was lost.'}
+      {expired ? 'Nothing was lost.' : first && 'Sign in or create your account.'}
     </Door>
   )
 }

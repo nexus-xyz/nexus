@@ -32,7 +32,6 @@ const step = (at: string, title: string, then: Check) => ({
 })
 
 const PLANS = 'Connect your subscriptions'
-const START = 'Choose a project'
 const silent = (app: Parameters<Check>[0]['app']) => app.evaluate(({ shell }) => void (shell.openExternal = () => Promise.resolve()))
 const connectBoth: Check = async ({ app, page }) => {
   await silent(app)
@@ -266,9 +265,6 @@ export const pictures: Record<string, { size?: [number, number]; world?: string;
     }),
     world: 'first-day',
   },
-  'first-run-start': step('project', START, ({ page }) => page.locator('input:checked').waitFor({ state: 'attached' })),
-  'first-run-start-first': { ...step('project', START, ({ page }) => page.getByText('acme/website').waitFor()), world: 'empty' },
-  'first-run-start-small': { ...step('project', START, ({ page }) => page.locator('input:checked').waitFor({ state: 'attached' })), size: [720, 480] },
   // In a browser this section has one switch.
   'privacy-reports': { scene: reports },
   'privacy-reports-locked': { scene: reports, world: 'settings-locked' },

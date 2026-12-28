@@ -80,9 +80,9 @@ describe('settings', () => {
     expect(read).toEqual({ ...USUAL, openAtLogin: true, notify: { ...USUAL.notify, finished: false, muted: ['a'] } })
   })
   it('go on at the first run’s step, and one that is no step anymore goes on with the next', () => {
-    for (const onboarding of ['plan', 'github', 'project', 'done', null]) expect(readPrefs({ onboarding }).onboarding).toBe(onboarding)
+    for (const onboarding of ['plan', 'github', 'done', null]) expect(readPrefs({ onboarding }).onboarding).toBe(onboarding)
     expect(readPrefs({ onboarding: 'look' }).onboarding).toBe('plan')
-    expect(readPrefs({ onboarding: 'asks' }).onboarding).toBe('done')
+    for (const last of ['asks', 'project']) expect(readPrefs({ onboarding: last }).onboarding).toBe('done')
   })
   it('take a shortcut with a modifier only', () => {
     for (const good of ['Alt+Space', 'CommandOrControl+Shift+J', 'Super+F12']) expect(isShortcut(good), good).toBe(true)

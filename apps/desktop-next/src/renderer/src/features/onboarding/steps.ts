@@ -1,13 +1,13 @@
 import type { AuthState, DesktopPrefs } from '@shared/contract'
 
-/** After the first card: the person's subscriptions, GitHub, and where the first session works. */
-export const STEPS = ['plan', 'github', 'project'] as const
+/** After the first card: the person's subscriptions and GitHub. */
+export const STEPS = ['plan', 'github'] as const
 export type Step = (typeof STEPS)[number]
-export const NAMES: Record<Step, string> = { plan: 'Subscriptions', github: 'GitHub', project: 'Project' }
+export const NAMES: Record<Step, string> = { plan: 'Subscriptions', github: 'GitHub' }
 
 /** Which of them this person gets. Without an account their own git does what GitHub's step is for; in a browser there are
  *  no agents of a computer to sign in to. */
-export const stepsFor = ({ account, computer }: { account: boolean; computer: boolean }): Step[] => STEPS.filter((step) => (step === 'plan' ? computer : step === 'github' ? account : true))
+export const stepsFor = ({ account, computer }: { account: boolean; computer: boolean }): Step[] => STEPS.filter((step) => (step === 'plan' ? computer : account))
 
 /** What to save when nothing is saved yet. Undefined: nothing. */
 export function firstRun(saved: DesktopPrefs['onboarding'], auth: AuthState, sawSignedOut: boolean): 'plan' | 'done' | undefined {
@@ -15,8 +15,8 @@ export function firstRun(saved: DesktopPrefs['onboarding'], auth: AuthState, saw
   if (saved !== null || !inside) return undefined
   return sawSignedOut ? 'plan' : 'done'
 }
-/** The step to show for the one that was saved: another one may be gone since, with the account. */
-export const at = (steps: readonly Step[], saved: Step): Step => steps.find((one) => STEPS.indexOf(one) >= STEPS.indexOf(saved)) ?? 'project'
+/** The step to show for the one that was saved: that one may be gone since, with the account. */
+export const at = (steps: readonly Step[], saved: Step): Step => steps.find((one) => STEPS.indexOf(one) >= STEPS.indexOf(saved)) ?? steps.at(-1) ?? 'plan'
 export const after = (steps: readonly Step[], step: Step): Step | 'done' => steps[steps.indexOf(step) + 1] ?? 'done'
 export const before = (steps: readonly Step[], step: Step): Step | undefined => steps[steps.indexOf(step) - 1]
 /** What "Set up later" leaves for the sidebar. */
