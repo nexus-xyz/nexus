@@ -1,0 +1,243 @@
+import { defineLater } from './api'
+
+// Bots: their shapes and their calls. `bots/calls.ts` makes the calls, and loads with the first of them.
+
+export type PauseReason = 'owner' | 'admin' | 'quota' | 'kill_switch' | 'owner_left' | 'source_removed' | 'unknown'
+/** What a bot may send without asking. */
+export type Trust = 'never' | 'ask_first' | 'replies' | 'trusted' | 'unknown'
+export type BotPays = 'plan' | 'credits' | 'api_key' | 'unknown'
+export interface Bot {
+  id: string
+  /** The person's own Nexus. */
+  nexus: boolean
+  name: string
+  job: string
+  avatar: string
+  owner: 'person' | 'company' | 'unknown'
+  agent: string
+  model?: string
+  effort?: string
+  fast: boolean
+  pays?: BotPays
+  runsOn: 'cloud' | 'byoc' | 'unknown'
+  projects: string[]
+  trust: Trust
+  runsPerHour?: number
+  paused: boolean
+  pausedReason: PauseReason
+}
+export type RunStatus = 'queued' | 'running' | 'done' | 'failed' | 'needs_decision' | 'cancelled' | 'expired' | 'unknown'
+export type RunSource = 'time' | 'github' | 'slack' | 'linear' | 'webhook' | 'mention' | 'chat' | 'bot' | 'manual' | 'unknown'
+export interface RunReason {
+  code: 'waiting_for_computer' | 'no_plan' | 'plan_used_up' | 'budget_limit' | 'cloud_unavailable' | 'start_failed' | 'delivery_uncertain' | 'history_off' | 'unknown'
+  until?: number
+  level?: string
+  limitMicros?: number
+  errorCode?: string
+}
+export interface CardSession {
+  id: string
+  role: 'run' | 'worker' | 'unknown'
+  attempt?: number
+}
+/** One turn of a bot that keeps a single conversation. All of its turns are in one session. */
+export interface Turn {
+  kind: 'message' | 'run_now' | 'event' | 'worker_end' | 'bot_message' | 'unknown'
+  state: 'queued' | 'leased' | 'sending' | 'accepted' | 'stopping' | 'done' | 'failed' | 'stopped' | 'stopped_uncertain' | 'cancelled' | 'failed_before_accept' | 'unknown'
+  /** Where its events are, from `start` to `end`, both in. No `start`: the machine has not taken it. */
+  session?: string
+  generation: number
+  start?: number
+  end?: number
+  /** The bot had nothing to say. */
+  quiet: boolean
+  quietReason?: string
+  /** What woke it: `time`, `github`, `slack`, `linear`, `webhook`, `bot`, `manual`, `worker`. */
+  source: string
+  /** The event's own kind, such as `pull_request.opened`, and what it says. */
+  event?: string
+  title?: string
+  /** What came with it, as name and value. */
+  fields: [string, string][]
+  /** How many events of one trigger it took. */
+  merged: number
+  /** Where else its answer went, such as a Slack channel. */
+  posted: string[]
+  skipped: boolean
+  /** While it waits: the trigger's events that go together. */
+  group?: string
+  /** The session whose end it is about, and the run that started that session. */
+  worker?: { session: string; from: string; title?: string }
+}
+/** Why a run of such a bot had a session of its own. */
+export type Alone = 'image' | 'start_failed' | 'generation_churn' | 'unknown'
+export interface Conversation {
+  session?: string
+  generation: number
+  /** Its machine waits for the owner's computer. */
+  needsSignIn: boolean
+}
+export interface BotChat {
+  /** The newest first. */
+  runs: Run[]
+  /** Undefined: each message starts a run with a session of its own. */
+  conversation?: Conversation
+}
+export interface Run {
+  id: string
+  trigger?: string
+  status: RunStatus
+  attempt: number
+  readOnly: boolean
+  spendMicros: number
+  outcome?: string
+  queuedAt?: number
+  startedAt?: number
+  endedAt?: number
+  source?: RunSource
+  message?: string
+  chat?: string
+  sessions: CardSession[]
+  reason?: RunReason
+  turn?: Turn
+  alone?: Alone
+}
+export interface RunPage {
+  runs: Run[]
+  next?: string
+  /** Gateway pages by cursor. An older one sends the newest runs only. */
+  cursor: boolean
+}
+export type TriggerKind = 'time' | 'github' | 'slack' | 'linear' | 'manual' | 'webhook' | 'mention'
+export interface Schedule {
+  everySeconds?: number
+  cron?: string
+  timezone: string
+}
+export interface TriggerRequest {
+  kind: TriggerKind | 'unknown'
+  prompt: string
+  schedule?: Schedule
+  filter?: Record<string, unknown>
+  notify?: string
+  reportTo?: string
+  maxRunsPerDay?: number
+  overlap?: string
+  catchUp?: string
+  allowedSenders?: string[]
+  enabled?: boolean
+}
+export interface Trigger extends TriggerRequest {
+  id: string
+  allowedSenders: string[]
+  enabled: boolean
+  nextRunAt?: number
+}
+/** One event of a run's session. `body` null: Gateway did not keep it. */
+export interface RunEvent {
+  seq: number
+  at: number
+  body: Record<string, unknown> | null
+}
+export type RunSteps =
+  /** Its machine or its agent starts. */
+  | { kind: 'starting' }
+  | { kind: 'read'; events: RunEvent[]; more: boolean }
+  /** Another's session, or one whose machine keeps no history. */
+  | { kind: 'closed'; why: 'refused' | 'history_off' }
+export interface NewBot {
+  name: string
+  job: string
+  owner: 'person' | 'company'
+  agent: string
+  avatar?: string
+  model?: string
+  effort?: string
+  fast?: boolean
+  pays?: 'plan' | 'credits'
+  projects: string[]
+  audience?: 'projects' | 'private'
+  /** Left out: the organization's limit. */
+  trust?: Trust
+}
+/** `null` clears it: the agent's own. */
+export interface BotChange {
+  name?: string
+  job?: string
+  projects?: string[]
+  trust?: Trust
+  agent?: string
+  model?: string | null
+  effort?: string | null
+  fast?: boolean
+  pays?: 'plan' | 'credits'
+}
+/** A Slack channel or a Linear team that Nexus's connector sees. */
+export interface Named {
+  id: string
+  name: string
+}
+
+type One = { bot: string }
+declare module './api' {
+  interface RestApi {
+    'bots.list': { params: void; result: Bot[] }
+    'bots.get': { params: One; result: Bot | null }
+    'bots.create': { params: NewBot; result: Bot }
+    'bots.change': { params: One & { change: BotChange }; result: Bot }
+    'bots.pause': { params: One & { paused: boolean }; result: Bot }
+  /** One run by hand, queued. `key`: of this press, so that it starts one run however often it arrives. */
+  'bots.run': { params: One & { key: string }; result: void }
+    /** One that is gone already counts as deleted. */
+    'bots.delete': { params: One; result: void }
+    'bots.runs': { params: One & { limit: number; before?: string }; result: RunPage }
+    /** The bot's one chat, made when there is none. */
+    'bots.openChat': { params: One; result: string }
+    'bots.chat': { params: One & { chat: string }; result: BotChat }
+    /** It forgets its conversation: the next message begins a new one. The old one stays in the history. */
+    'bots.fresh': { params: One & { chat: string }; result: void }
+    'bots.send': { params: One & { chat: string; text: string; key: string }; result: Run | null }
+    'bots.takeBack': { params: One & { run: string }; result: void }
+    'bots.steps': { params: { session: string; after: number }; result: RunSteps }
+    'bots.stop': { params: { session: string }; result: void }
+    'bots.stopTurn': { params: One & { run: string }; result: void }
+    /** Drops the events that wait with this one. */
+    'bots.skip': { params: One & { run: string }; result: void }
+    'bots.triggers': { params: One; result: Trigger[] }
+    'bots.addTrigger': { params: One & { trigger: TriggerRequest; key: string }; result: void }
+    /** It replaces the whole trigger. */
+    'bots.setTrigger': { params: One & { id: string; trigger: TriggerRequest }; result: void }
+    'bots.removeTrigger': { params: One & { id: string }; result: void }
+    'bots.slackChannels': { params: void; result: Named[] }
+    'bots.linearTeams': { params: void; result: Named[] }
+  }
+}
+
+export default defineLater<'bots'>(
+  {
+    'bots.list': true,
+    'bots.get': true,
+    'bots.create': true,
+    'bots.change': true,
+    'bots.pause': true,
+    'bots.run': true,
+    'bots.delete': true,
+    'bots.runs': true,
+    'bots.openChat': true,
+    'bots.chat': true,
+    'bots.fresh': true,
+    'bots.send': true,
+    'bots.takeBack': true,
+    'bots.steps': true,
+    'bots.stop': true,
+    'bots.stopTurn': true,
+    'bots.skip': true,
+    'bots.triggers': true,
+    'bots.addTrigger': true,
+    'bots.setTrigger': true,
+    'bots.removeTrigger': true,
+    'bots.slackChannels': true,
+    'bots.linearTeams': true,
+  },
+  async () => (await import('./bots/calls')).default,
+)

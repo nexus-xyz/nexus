@@ -14,6 +14,9 @@ const UNMEASURED: f32 = 10_000.;
 
 /// The height of the area a Code session draws in. The window's workspace keeps one for every session: a session opened
 /// again is a new view, and a measure of its own would be empty on its first frame, clamping the dock and the text.
+/// The shortest a question's or a plan's card gets with its answers in view.
+pub const CARD_MIN: f32 = 260.;
+
 #[derive(Clone, Default)]
 pub struct Pane(Rc<Cell<f32>>);
 
@@ -58,10 +61,18 @@ impl Layout {
             .min(pane * 0.5)
     }
 
-    /// The composer outgrew its limit, so the dock scrolls it. A scroll box clips what it holds, the composer's soft
+    /// The tallest a question or a plan is in the composer's place: half the pane, and in a short pane as much as it
+    /// takes to read a line and answer.
+    pub fn card_limit(&self, pane: &Pane, groups: usize) -> f32 {
+        let pane = pane.height();
+        let room = (pane - self.notices.get() - 28. - (HEADER + 8.) * groups as f32).max(0.);
+        (pane * 0.5).max(CARD_MIN).min(room)
+    }
+
+    /// The composer outgrew `limit`, so the dock scrolls it. A scroll box clips what it holds, the composer's soft
     /// shadow included, so the dock is one only then.
-    pub fn primary_scrolls(&self, pane: &Pane, groups: usize) -> bool {
-        self.composer.get() > self.primary_limit(pane, groups)
+    pub fn scrolls_over(&self, limit: f32) -> bool {
+        self.composer.get() > limit
     }
 
     pub fn budget(&self, pane: &Pane, groups: usize) -> f32 {

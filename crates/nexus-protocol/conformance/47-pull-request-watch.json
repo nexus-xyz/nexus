@@ -1,0 +1,32 @@
+{
+  "name": "pull-request-watch",
+  "about": "One watch tells the pull requests of every session: all of them first, then each session that changed, and a merge as news. The person turns the watch of one session on and off.",
+  "covers": ["git", "idempotency"],
+  "setup": {"sessions": [{"row": {"id": "cs_a", "kind": "code", "title": "Fix the login redirect", "state": "stopped", "busy": false, "openPrompts": 0, "queued": 0, "where": {"kind": "cloud", "machine": "cm_1"}, "org": "org_1", "project": null, "agent": "claude", "model": null, "parent": null, "archived": false, "createdAt": "2026-12-23T06:30:00Z", "updatedAt": "2026-12-23T06:59:00Z"}, "events": []}]},
+  "steps": [
+    {"send": {"hello": {"protocol": 2, "token": "$var:token", "client": {"name": "conformance", "version": "1"}}}},
+    {"expect": {"hello": {"protocol": 2}}},
+    {"send": {"id": 1, "call": "watchPullRequests", "args": {}}},
+    {"expect": {"id": 1, "ok": {"sub": 1}}},
+    {"expect": {"event": "pullRequestsChanged", "sub": 1, "payload": {"reset": true, "more": false, "sessions": [], "removed": []}}},
+    {"send": {"id": 2, "call": "changeSessionPullRequests", "args": {"session": "cs_a", "change": {"kind": "attach", "urls": ["https://github.com/owner/name/pull/1"]}, "idempotencyKey": "k-1"}}},
+    {"expect": {"id": 2, "ok": {}}},
+    {"expect": {"event": "pullRequestsChanged", "sub": 1, "payload": {"reset": false, "sessions": [{"session": "cs_a", "shown": "https://github.com/owner/name/pull/1", "watching": true, "needsYou": false, "asked": {"byAgent": false, "byPerson": false, "tellsAgent": false}, "pullRequests": [{"url": "https://github.com/owner/name/pull/1", "state": "open"}]}], "removed": []}}},
+    {"send": {"id": 3, "call": "changePullRequestWatch", "args": {"session": "cs_a", "change": {"kind": "person", "on": true}, "idempotencyKey": "k-2"}}},
+    {"expect": {"id": 3, "ok": {"session": "cs_a", "asked": {"byPerson": true, "tellsAgent": false}}}},
+    {"expect": {"event": "pullRequestsChanged", "sub": 1, "payload": {"sessions": [{"session": "cs_a", "asked": {"byPerson": true}}]}}},
+    {"send": {"id": 4, "call": "changePullRequestWatch", "args": {"session": "cs_a", "change": {"kind": "snooze"}, "idempotencyKey": "k-3"}}},
+    {"expect": {"id": 4, "error": {"type": "invalid_request_error", "code": "invalid_request"}}},
+    {"send": {"id": 5, "call": "changePullRequestWatch", "args": {"session": "cs_none", "change": {"kind": "seen"}, "idempotencyKey": "k-4"}}},
+    {"expect": {"id": 5, "error": {"type": "not_found", "code": "session_not_found"}}},
+    {"send": {"id": 6, "call": "mergePullRequest", "args": {"session": "cs_a", "url": "https://github.com/owner/name/pull/1", "head": "c0ffee1", "how": "now", "method": "squash", "idempotencyKey": "k-5"}}},
+    {"expect": {"id": 6, "ok": {}}},
+    {"expect": {"event": "pullRequestsChanged", "sub": 1, "payload": {"sessions": [{"session": "cs_a", "watching": false, "pullRequests": [{"state": "merged"}]}]}}},
+    {"expect": {"event": "pullRequestNews", "sub": 1, "payload": {"session": "cs_a", "url": "https://github.com/owner/name/pull/1", "news": [{"kind": "merged"}], "agentTold": false}}},
+    {"send": {"id": 7, "call": "unwatch", "args": {"sub": 1}}},
+    {"expect": {"id": 7, "ok": {}}},
+    {"send": {"id": 8, "call": "changePullRequestWatch", "args": {"session": "cs_a", "change": {"kind": "person", "on": false}, "idempotencyKey": "k-6"}}},
+    {"expect": {"id": 8, "ok": {"asked": {"byPerson": false}}}},
+    {"expectQuiet": null}
+  ]
+}

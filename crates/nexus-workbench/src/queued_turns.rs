@@ -6,18 +6,14 @@
 //!
 //! - `QueueDelivered`: the agent was given a message that waited behind another turn. A message that starts a turn at
 //!   once needs no event: its `TurnStart` follows it.
-//! - `QueueDropped`: the run ended before the agent was given it, and nothing sends it again.
+//! - `QueueDropped`: its send was refused, and the sender has the error.
 //! - `QueueCancel`: the person took it back.
 //!
-//! The store settles the row when it logs any of the three (`Store::append`), so the log and the table agree. A host
-//! that stops for an update or a restart keeps its owed messages. Its next start queues them again behind the resumed
-//! turn ([`Workbench::resume_cut_turns`]), or drops them where a cut turn would not resume.
+//! The store settles the row when it logs any of the three (`Store::append`), so the log and the table agree. Nothing
+//! else drops a message: when its agent, Nexus or the computer stops, it is kept ([`crate::kept_line`]).
 
-use std::collections::HashSet;
-
-use crate::driver::Say;
 use crate::event::{StoredEvent, WbEvent};
-use crate::{Result, StartTurn, Workbench, now_ms};
+use crate::{Result, Workbench, now_ms};
 
 impl Workbench {
     /// Logs `user`, the person's message to session `thread_id`, and owes it to the agent in the same transaction.
@@ -30,12 +26,15 @@ impl Workbench {
         user: WbEvent,
     ) -> Result<Option<StoredEvent>> {
         self.append_atomic(|store| {
+            if let Some(id) = message_id {
+                crate::bot_turns::refuse_cancelled(store, thread_id, id)?;
+            }
             if let Some(id) = message_id
                 && store.sent_seq(thread_id, id)?.is_some()
             {
                 return Ok((None, Vec::new()));
             }
-            let row = store.append(thread_id, now_ms(), &user)?;
+            let row = crate::bot_turns::log_user(store, thread_id, message_id, &user)?;
             if let Some(id) = message_id {
                 store.keep_sent(thread_id, id, row.seq, row.at)?;
             }
@@ -55,109 +54,21 @@ impl Workbench {
         })
     }
 
-    /// Logs `QueueDropped` for each of `seqs` still owed: the agent will not be given it. How many it dropped.
+    /// Logs `QueueDropped` for each of `seqs` still owed: the agent will not be given it. How many it dropped. A
+    /// Gateway-owned session's dropped inputs get their last end too ([`crate::bot_turns`]).
     pub(crate) fn drop_owed(&self, thread_id: &str, seqs: &[i64]) -> Result<usize> {
         self.append_atomic(|store| {
             let mut rows = Vec::new();
+            let mut dropped = Vec::new();
             for &seq in seqs {
                 if store.settle_turn(thread_id, seq)? {
                     rows.push(store.append(thread_id, now_ms(), &WbEvent::QueueDropped { seq })?);
+                    dropped.push(seq);
                 }
             }
-            Ok((rows.len(), rows))
+            let count = rows.len();
+            rows.extend(crate::bot_turns::settle_dropped(store, thread_id, &dropped, now_ms())?);
+            Ok((count, rows))
         })
-    }
-
-    /// Which of `seqs` are still owed to the agent of session `thread_id`.
-    pub(crate) fn owed_among(&self, thread_id: &str, seqs: &[i64]) -> Result<Vec<i64>> {
-        let owed: HashSet<i64> = self
-            .store()
-            .owed_turns()?
-            .into_iter()
-            .filter(|(thread, _)| thread == thread_id)
-            .flat_map(|(_, owed)| owed.into_iter().map(|(seq, _)| seq))
-            .collect();
-        Ok(seqs.iter().copied().filter(|seq| owed.contains(seq)).collect())
-    }
-
-    /// Gives the person's logged message `seq` to the session's agent again, with the words of its last `QueueEdit`:
-    /// it waits behind the turn under way, as a message sent now would. False when `seq` is not the person's message.
-    pub(crate) async fn send_again(&self, thread_id: &str, seq: i64) -> Result<bool> {
-        let events = self.reader().events_after(thread_id, seq - 1)?;
-        let Some((text, images)) = person_message(&events, seq) else {
-            return Ok(false);
-        };
-        let record = self.record(thread_id)?;
-        self.start(record, Say::User { text, images }, seq, StartTurn::PERSON, 0, None)
-            .await
-    }
-}
-
-/// The text and images of the person's message `seq` in `events` (from that row on), as its last `QueueEdit` left it.
-fn person_message(events: &[StoredEvent], seq: i64) -> Option<(String, Vec<crate::event::Image>)> {
-    let mut found = None;
-    for stored in events {
-        match &stored.event {
-            WbEvent::User {
-                text,
-                images,
-                from: None,
-                ..
-            } if stored.seq == seq => found = Some((text.clone(), images.clone())),
-            WbEvent::QueueEdit { seq: edited, text } if *edited == seq => {
-                if let Some((words, _)) = &mut found {
-                    *words = text.clone();
-                }
-            }
-            _ => {}
-        }
-    }
-    found
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn at(seq: i64, event: WbEvent) -> StoredEvent {
-        StoredEvent {
-            thread_id: "t".into(),
-            seq,
-            at: seq,
-            event,
-        }
-    }
-
-    /// A message the person rewrote while it waited goes again with its new words.
-    #[test]
-    fn a_message_sent_again_has_its_last_edit() {
-        let user = WbEvent::User {
-            text: "first".into(),
-            images: vec![],
-            from: None,
-            inbox_ids: vec![],
-        };
-        let events = [
-            at(3, user),
-            at(
-                4,
-                WbEvent::QueueEdit {
-                    seq: 3,
-                    text: "second".into(),
-                },
-            ),
-            at(
-                5,
-                WbEvent::QueueEdit {
-                    seq: 9,
-                    text: "other".into(),
-                },
-            ),
-        ];
-        assert_eq!(
-            person_message(&events, 3).map(|(text, _)| text).as_deref(),
-            Some("second")
-        );
-        assert_eq!(person_message(&events, 4), None, "not a message");
     }
 }

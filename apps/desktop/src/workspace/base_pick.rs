@@ -9,11 +9,11 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use nexus_workbench::start_resolver::rules::usual_base;
 use serde_json::json;
 
 use super::Workspace;
 use super::code_dock::menu_row;
-use crate::code_run::default_worktree_base;
 use crate::palette::Palette;
 pub(super) use nexus_desktop_new_session::base_pick::{SHOWN, matches};
 
@@ -97,7 +97,7 @@ impl Workspace {
     /// A base picked: the menu closes and the composer has the focus.
     fn pick_base(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
         let default = match &self.code_form.base.bases {
-            Some(Ok(bases)) => default_worktree_base(bases).cloned(),
+            Some(Ok(bases)) => usual_base(bases).cloned(),
             _ => None,
         };
         // The default base is no pick: it follows main, as an untouched form does.
@@ -111,7 +111,7 @@ impl Workspace {
     pub(super) fn worktree_label(&self) -> String {
         let base = &self.code_form.base;
         let from = base.picked.clone().or_else(|| match &base.bases {
-            Some(Ok(bases)) => default_worktree_base(bases).cloned(),
+            Some(Ok(bases)) => usual_base(bases).cloned(),
             _ => None,
         });
         match from {
@@ -153,7 +153,7 @@ impl Workspace {
             None => list = list.child(note("Reading branches…".into())),
             Some(Err(error)) => list = list.child(note(error.clone()).text_color(palette.destructive)),
             Some(Ok(bases)) => {
-                let default = default_worktree_base(bases);
+                let default = usual_base(bases);
                 let shown = matches(bases, &base.query);
                 if shown.is_empty() {
                     list = list.child(note("No branch matches.".into()));

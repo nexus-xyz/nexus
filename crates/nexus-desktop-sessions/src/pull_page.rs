@@ -621,7 +621,8 @@ esac
                 &std::fs::read_to_string(format!("{FIXTURES}/glab-mr-view.json")).expect("fixture"),
             )
             .expect("json");
-            let status = nexus_pull_requests::pull_request::gitlab::parse(&recorded, None).expect("status");
+            let status =
+                nexus_pull_requests::pull_request::gitlab::parse(&recorded, None, &Default::default()).expect("status");
             assert_eq!(status.checks[0].state, "failure");
             assert!(!has_page(&status.url));
         }

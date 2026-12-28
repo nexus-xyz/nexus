@@ -159,7 +159,7 @@ export function useServedCloud(): ServedCloud {
   useEffect(() => server?.connection.subscribe(() => setRevision((n) => n + 1)), [server]);
   return useMemo(() => {
     const connection = server?.connection;
-    return connection ? servedCloud(connection.serves, connection.computers(), connection.threads()) : NOTHING_SERVED;
+    return connection ? servedCloud(connection.serves, connection.listed, connection.computers(), connection.threads()) : NOTHING_SERVED;
     // `revision` says when the server's computers or sessions changed.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [server, revision]);

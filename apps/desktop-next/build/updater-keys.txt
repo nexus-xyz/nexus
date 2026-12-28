@@ -1,0 +1,4 @@
+# A copy of apps/desktop/packaging/updater-keys.txt: whose updates an installed app takes.
+# One minisign public key file per line, in base64. The release checks that both are the same.
+dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXkgRDhDMjYwRTY0OEJFQjY5QQpSV1NhdHI1STVtREMyR1VRWVZTRkVWa09Hcm9XeE9qQklRdEYrdElQblpBMEhpSVBoaklmYjM3SQo=
+dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXkgMjE2NUJCOTY0Mjk3RTVBNApSV1NrNVpkQ2xydGxJWWMzQ1EyTnBScmxKZW9xN1prbUpYcmZrdEx5M1JVNE1WaWRRQktaMmV2dwo=

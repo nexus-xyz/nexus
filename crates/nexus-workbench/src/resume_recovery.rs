@@ -42,8 +42,10 @@ impl Resend {
         resumes: bool,
         say: Option<Say>,
         seq: i64,
-        turn: StartTurn,
+        mut turn: StartTurn,
     ) -> Option<Resend> {
+        // The launch took the message out of the line between two agents: it goes again as any other.
+        turn.next = None;
         let say = say.filter(|_| resumes && agent == SessionAgent::Claude)?;
         matches!(say, Say::User { .. } | Say::Steer { .. }).then_some(Resend { say, seq, turn })
     }
@@ -91,6 +93,8 @@ impl Workbench {
         Box::pin(async move {
             let Resend { say, seq, turn } = resend;
             let idle_result = turn.kind == crate::StartKind::IdleResult;
+            let of_person = turn.kind == crate::StartKind::Person;
+            let words = say.clone();
             let started = match this.record(&thread_id) {
                 Ok(record) => this.start(record, say, seq, turn, retry_unread, None).await,
                 Err(error) => Err(error),
@@ -98,16 +102,36 @@ impl Workbench {
             if idle_result && !matches!(started, Ok(true)) {
                 this.cancel_result_resume(&thread_id, seq);
             }
+            // The person stopped the session meanwhile: the message waits, and nothing goes on by itself.
+            let started = match started {
+                Err(error) if error == crate::next_login_line::HELD => {
+                    let kept = if of_person {
+                        this.keep_sent(&thread_id, seq, words)
+                    } else {
+                        Ok(())
+                    };
+                    kept.map(|()| false)
+                }
+                started => started,
+            };
             let took_prompt = matches!(started, Ok(true));
             if let Err(text) = started {
-                if let Err(error) = this.unread(&thread_id, retry_unread, "The agent stopped before it read") {
+                let again = (retry_unread > 0).then_some(seq);
+                if let Err(error) = this.keep(&thread_id, again.as_slice()) {
                     eprintln!("nexus-workbench: {thread_id}: {error}");
                 }
                 if text == crate::linked::inbox::QUIT {
                     return false;
                 }
                 eprintln!("nexus-workbench: {thread_id}: {text}");
-                let shown = this.append(&thread_id, WbEvent::Error { text, detail: None });
+                let shown = this.append(
+                    &thread_id,
+                    WbEvent::Error {
+                        text,
+                        detail: None,
+                        code: None,
+                    },
+                );
                 let status = this.change(&thread_id, |record| record.summary.status = ThreadStatus::Error);
                 if let Err(error) = shown.and(status) {
                     eprintln!("nexus-workbench: {thread_id}: {error}");

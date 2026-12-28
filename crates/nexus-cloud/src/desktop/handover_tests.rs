@@ -23,7 +23,7 @@ const TOKEN: &str = "nxd_test";
 const CLAUDE: &str = "sk-ant-oat01-fixture-for-the-handover";
 
 struct TestEnv {
-    settings: Mutex<Settings>,
+    settings: Arc<Mutex<Settings>>,
     vault: Vault,
     client: Client,
     data: PathBuf,
@@ -32,6 +32,8 @@ struct TestEnv {
     provisioned: &'static str,
     /// The machine's host comes online only once the SSH script ran.
     late_host: bool,
+    /// While the SSH script runs, a sync finds the machine is a bot's.
+    marked_in_setup: bool,
     /// The machine, and how many `host_provision` calls its host had when this build's host was installed.
     machine: Mutex<String>,
     installed_after: Mutex<Option<usize>>,
@@ -98,6 +100,36 @@ impl CloudEnv for TestEnv {
         if self.late_host {
             self.gateway.host_online(&self.machine());
         }
+        if self.marked_in_setup {
+            // Gateway says the host is not online yet, so the hand-over asks for the machine and waits. Once it has
+            // asked, a sync marks the machine as a bot's and its host comes online: the hand-over passed its first
+            // check, so only one made again before it sends stops it. The order is fixed, not timed.
+            let id = self.machine();
+            self.gateway.host_offline(&id);
+            // How many times Gateway was asked for the machine.
+            let path = format!("/{id}");
+            let asked = move |gateway: &FakeGateway| {
+                gateway
+                    .calls()
+                    .iter()
+                    .filter(|call| call.method == "GET" && call.path == path)
+                    .count()
+            };
+            let before = asked(&self.gateway);
+            let (settings, gateway) = (self.settings.clone(), self.gateway.clone());
+            std::thread::spawn(move || {
+                let started = std::time::Instant::now();
+                while asked(&gateway) == before && started.elapsed() < Duration::from_secs(10) {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                for machine in settings.lock().expect("settings").machines.iter_mut() {
+                    if let Some(cloud) = machine.cloud.as_mut().filter(|_| machine.id == id) {
+                        cloud.managed_by = Some("bot_worker".into());
+                    }
+                }
+                gateway.host_online(&id);
+            });
+        }
         Box::pin(async { Ok(HashMap::from([("provisioned".into(), self.provisioned.into())])) })
     }
 
@@ -110,6 +142,10 @@ impl CloudEnv for TestEnv {
 
 /// Connects a build with its own host to a new machine; the environment says what happened.
 async fn connect(provisioned: &'static str, online: bool, late_host: bool) -> Arc<TestEnv> {
+    connect_as(provisioned, online, late_host, false).await
+}
+
+async fn connect_as(provisioned: &'static str, online: bool, late_host: bool, marked_in_setup: bool) -> Arc<TestEnv> {
     let boat = FakeBoat::start(Config::default()).await.expect("the fake boat");
     let gateway = Arc::new(
         FakeGateway::start(GatewayConfig {
@@ -126,13 +162,14 @@ async fn connect(provisioned: &'static str, online: bool, late_host: bool) -> Ar
     let client = Client::new(options);
     let data = std::env::temp_dir().join(format!("nexus-handover-{}", uuid::Uuid::new_v4().simple()));
     let env = Arc::new(TestEnv {
-        settings: Mutex::new(Settings::default()),
+        settings: Arc::new(Mutex::new(Settings::default())),
         vault: Vault::Memory(Default::default()),
         client: client.clone(),
         data: data.clone(),
         gateway: gateway.clone(),
         provisioned,
         late_host,
+        marked_in_setup,
         machine: Mutex::default(),
         installed_after: Mutex::new(None),
     });
@@ -162,11 +199,25 @@ async fn connect(provisioned: &'static str, online: bool, late_host: bool) -> Ar
     let Err(refused) = cloud.inner.reach(owner, &id).await else {
         panic!("no host to open");
     };
-    assert!(
-        refused.message.contains("no host in these tests"),
-        "{}",
-        refused.message
-    );
+    if marked_in_setup {
+        // What the fix is for: the person's setup never went through Gateway.
+        assert!(
+            env.gateway.host_calls(&id).is_empty(),
+            "the hand-over sent the setup to a bot's machine"
+        );
+        // Nor does the open install and start an ordinary host on it.
+        assert_eq!(refused.message, managed::MANAGED);
+        assert!(
+            env.installed_after.lock().expect("install").is_none(),
+            "an ordinary host was installed on a bot's machine"
+        );
+    } else {
+        assert!(
+            refused.message.contains("no host in these tests"),
+            "{}",
+            refused.message
+        );
+    }
     let _ = std::fs::remove_dir_all(data);
     env
 }
@@ -189,6 +240,14 @@ async fn the_running_host_gets_the_sign_in_before_another_one_is_installed() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_host_that_comes_online_during_the_setup_gets_the_sign_in_too() {
     assert_delivered_first(&*connect("wait", false, true).await);
+}
+
+/// A sync finds the machine is a bot's while the hand-over waits for its setup: the person's setup never goes through
+/// Gateway, though its host is online and waiting.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_machine_found_to_be_a_bots_mid_connect_gets_no_setup_through_gateway() {
+    let env = connect_as("wait", false, false, true).await;
+    assert!(env.gateway.host_calls(&env.machine()).is_empty());
 }
 
 /// No relay, or a host that is not online: the connect goes on over SSH as before.

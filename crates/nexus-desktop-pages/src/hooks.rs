@@ -10,6 +10,7 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_core::hooks::{DEFAULT_TIMEOUT_SECS, Hook, HookEvent, HookRun, MAX_TIMEOUT_SECS, OFF_BY_POLICY};
+use nexus_desktop_core::settings::Settings;
 
 use super::desktop_app::{off_thread, owned_note, read_only_note, save_settings};
 use super::{DeviceCtx, palette, ui};
@@ -28,9 +29,11 @@ const SHOWN_LINES: usize = 3;
 pub fn build(ctx: DeviceCtx, window: &mut Window, cx: &mut App) -> Option<AnyView> {
     let hooks = crate::desktop_settings::load().hooks;
     let view = cx.new(|cx| {
+        let saved = hooks.clone();
         let rows = hooks.into_iter().map(|hook| Row::new(Some(hook), window, cx)).collect();
         let mut page = HooksPage {
             ctx,
+            saved,
             rows,
             runs: Vec::new(),
             problem: None,
@@ -99,6 +102,15 @@ fn parse_timeout(typed: &str) -> Result<Option<u64>, String> {
         })
 }
 
+/// Saves the page's list. It holds the hooks as the page read them (`read`), so it refuses to go over a change that
+/// another app made since.
+fn replace_hooks(settings: &mut Settings, read: &[Hook], hooks: Vec<Hook>) -> Result<(), String> {
+    if settings.hooks != read {
+        return Err("Your hooks changed in another app. Open this page again to edit them.".into());
+    }
+    settings.set_hooks(hooks)
+}
+
 /// How a run reads on the page: when, how it ended, and the end of its output.
 fn run_lines(run: &HookRun) -> (String, String) {
     let when = chrono::Local
@@ -120,6 +132,8 @@ fn run_lines(run: &HookRun) -> (String, String) {
 
 struct HooksPage {
     ctx: DeviceCtx,
+    /// The hooks as last saved or read here.
+    saved: Vec<Hook>,
     rows: Vec<Row>,
     runs: Vec<HookRun>,
     problem: Option<SharedString>,
@@ -163,14 +177,16 @@ impl HooksPage {
         };
         self.busy = true;
         self.problem = None;
+        let read = self.saved.clone();
         save_settings(
             &self.ctx,
             cx,
-            move |settings| settings.set_hooks(hooks),
+            move |settings| replace_hooks(settings, &read, hooks),
             |this, result, cx| {
                 this.busy = false;
                 match result {
                     Ok((settings, ())) => {
+                        this.saved = settings.hooks.clone();
                         for (row, hook) in this.rows.iter_mut().zip(&settings.hooks) {
                             row.id = Some(hook.id());
                         }
@@ -351,6 +367,23 @@ mod tests {
             ..run
         };
         assert!(run_lines(&there).0.ends_with("· timed out · cloud or server session"));
+    }
+
+    #[test]
+    fn the_page_does_not_go_over_a_hook_another_app_added() {
+        let hook = |command: &str| Hook {
+            event: HookEvent::TurnFinished,
+            command: command.into(),
+            timeout_secs: None,
+        };
+        let mut settings = Settings::default();
+        settings.set_hooks(vec![hook("theirs")]).expect("saved");
+        let refused = replace_hooks(&mut settings, &[], vec![hook("mine")]);
+        assert!(refused.is_err_and(|reason| reason.contains("another app")));
+        assert_eq!(settings.hooks, [hook("theirs")]);
+        let read = settings.hooks.clone();
+        replace_hooks(&mut settings, &read, vec![hook("theirs"), hook("mine")]).expect("saved");
+        assert_eq!(settings.hooks.len(), 2);
     }
 
     #[test]

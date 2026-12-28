@@ -150,7 +150,14 @@ impl NewBotForm {
                 this.save_account(id, cx);
                 cx.emit(NewBotEvent::Made(id.clone()));
             }
-            _ => cx.notify(),
+            _ => {
+                // Create bot failed, or the organization changed and its answer will never come: no bot to sign in,
+                // so the others' first sign-ins go on.
+                if *event == BotsEvent::Reset || matches!(this.bots.read(cx).creating(), WriteState::Failed(_)) {
+                    this.pays.hold = None;
+                }
+                cx.notify()
+            }
         });
         let typing = vec![
             cx.subscribe(&name, |this: &mut Self, _, event: &InputEvent, cx| {
@@ -339,6 +346,7 @@ impl NewBotForm {
             Ok(()) => {
                 self.error = None;
                 self.sent = true;
+                self.hold_sign_ins(cx);
             }
             Err(error) => self.error = Some(error.line()),
         }

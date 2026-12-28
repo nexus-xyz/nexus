@@ -7,10 +7,6 @@ use super::{AgentUi, ServerSetup};
 pub(super) struct Nexus;
 
 impl AgentUi for Nexus {
-    fn brand_slug(&self) -> &'static str {
-        "nexus"
-    }
-
     fn settings_anchor(&self) -> &'static str {
         "agent-nexus"
     }

@@ -39,8 +39,8 @@ pub(crate) trait Gateway: Send + Sync {
     /// `GET .../changes?cursor=`: `{ changes, cursor, hasMore, generation }`.
     fn changes<'a>(&'a self, project: &'a str, cursor: &'a str) -> BoxFuture<'a, Sent>;
     /// One write, exactly as recorded: its method, path, `If-Match`, `Idempotency-Key`, `Nexus-Memory-Generation` and
-    /// body.
-    fn write<'a>(&'a self, request: &'a WriteRequest) -> BoxFuture<'a, Sent>;
+    /// body. `turn`: the turn token of a session Gateway owns, sent as its header and never recorded with the request.
+    fn write<'a>(&'a self, request: &'a WriteRequest, turn: Option<&'a str>) -> BoxFuture<'a, Sent>;
 }
 
 /// The project's notes on this machine, as the last completed pull left them.

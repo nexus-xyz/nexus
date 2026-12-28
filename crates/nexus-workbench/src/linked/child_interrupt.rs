@@ -122,7 +122,8 @@ fn request_active_interrupt(workbench: &Workbench, thread_id: &str, state: &mut 
     true
 }
 
-fn send_interrupt(
+/// Interrupts the turn under way when `ready` says so, and handles what the agent's driver answers.
+pub(crate) fn send_interrupt(
     workbench: &Workbench,
     thread_id: &str,
     live: &Live,

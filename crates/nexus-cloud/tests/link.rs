@@ -8,7 +8,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use common::{Scratch, calls, stubs};
-use nexus_cloud::link::{CLAUDE_MD_BEGIN, CLAUDE_MD_END, PLAYWRIGHT_MCP, Provision, prepare, provision};
+use nexus_cloud::link::{
+    BotEnv, CLAUDE_MD_BEGIN, CLAUDE_MD_END, PLAYWRIGHT_MCP, Provision, prepare, provision, write_bot_agent_env,
+};
 use nexus_remote::ssh::Target;
 use serde_json::{Value, json};
 
@@ -219,6 +221,45 @@ async fn a_machine_whose_setup_just_ended_has_no_sign_in_yet() {
         assert!(started.elapsed() < std::time::Duration::from_secs(30), "never written");
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
+}
+
+/// A saved state that says nothing holds the sign-ins back, however old the machine is. Only a machine whose host never
+/// saved one takes them after a time.
+#[tokio::test]
+async fn a_machine_whose_saved_state_cannot_be_read_waits() {
+    let dir = Scratch::new("setup-unreadable");
+    let home = dir.path().join("home");
+    let root = home.join(".nexus/host");
+    std::fs::create_dir_all(&root).unwrap_or_else(|e| panic!("{e}"));
+    let target = local(&home, &stubs(dir.path()));
+    let cloud = root.join("cloud.json");
+    std::fs::write(&cloud, r#"{"setup":{"repo":"acme/web"}}"#).unwrap_or_else(|e| panic!("{e}"));
+    let hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    std::fs::File::options()
+        .write(true)
+        .open(&cloud)
+        .and_then(|file| file.set_modified(hour_ago))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let env = "CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-held\n";
+    let setup = Provision {
+        agent_env: Some(env.into()),
+        ..Provision::default()
+    };
+    for saved in ["", "{\n  \"repo\": \"acme/web\",\n  \"sta"] {
+        std::fs::write(root.join("setup.json"), saved).unwrap_or_else(|e| panic!("{e}"));
+        let fields = provision(&target, &setup).await.unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(fields.get("provisioned").map(String::as_str), Some("wait"), "{saved:?}");
+        let bot = write_bot_agent_env(&target, env)
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(bot, BotEnv::Wait, "{saved:?}");
+        assert!(!root.join("agent.env").exists());
+    }
+    std::fs::remove_file(root.join("setup.json")).unwrap_or_else(|e| panic!("{e}"));
+    let bot = write_bot_agent_env(&target, env)
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(matches!(bot, BotEnv::Written { .. }));
 }
 
 async fn ok_provision(target: &Target, provision_with: &Provision) -> std::collections::HashMap<String, String> {

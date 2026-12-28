@@ -27,7 +27,7 @@ export type DrawerPlace = typeof ASSISTANT | typeof ARTIFACTS | typeof CUSTOMIZE
 export function opensInDrawer(href: unknown): boolean {
   if (href === ASSISTANT.href) return true;
   const pathname = typeof href === "object" && href !== null ? (href as { pathname?: unknown }).pathname : undefined;
-  return pathname === ASSISTANT.href || pathname === "/session/[id]";
+  return pathname === ASSISTANT.href || pathname === "/session/[id]" || pathname === "/bot/[id]";
 }
 
 

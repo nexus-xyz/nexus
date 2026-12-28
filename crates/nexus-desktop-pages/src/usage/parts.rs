@@ -9,7 +9,7 @@ pub(super) fn live() -> Hsla {
     rgb(0x30D158).into()
 }
 
-/// The page's frame: it scrolls inside Settings' gutters and holds a left-aligned column.
+/// The page's frame: it scrolls and holds a centred column at most 920 px wide.
 /// The head goes in the column, so the range and Export sit beside the title. It draws no fill of its own: the pane's
 /// ground shows through, as on every other page, so a translucent window has no darker block behind it.
 pub(super) fn frame() -> (Stateful<Div>, Div) {
@@ -17,7 +17,8 @@ pub(super) fn frame() -> (Stateful<Div>, Div) {
     let column = v_flex()
         .debug_selector(|| "usage-column".into())
         .w_full()
-        .max_w(px(ui::PLACE_WIDTH - 2. * ui::PAGE_GUTTER))
+        .max_w(px(920.))
+        .mx_auto()
         .pt(px(28.))
         .pb(px(40.));
     (outer, column)
@@ -121,42 +122,6 @@ pub(super) fn bar(
                     .bg(tick_color),
             )
         })
-}
-
-/// A figure beside the budget: its name, its value, and a short note after it.
-pub(super) fn figure(
-    label: impl Into<SharedString>,
-    value: impl Into<SharedString>,
-    note: impl Into<SharedString>,
-    first: bool,
-    palette: Palette,
-) -> Div {
-    h_flex()
-        .items_baseline()
-        .gap(px(8.))
-        .px(px(20.))
-        .py(px(12.))
-        .when(!first, |row| row.border_t_1().border_color(palette.border))
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.))
-                .truncate()
-                .text_size(px(13.))
-                .text_color(palette.muted)
-                .child(label.into()),
-        )
-        .child(div().text_size(px(18.)).text_color(palette.strong).child(value.into()))
-        .child(
-            div()
-                .w(px(64.))
-                .flex_none()
-                .text_right()
-                .truncate()
-                .text_size(px(11.))
-                .text_color(palette.faint)
-                .child(note.into()),
-        )
 }
 
 /// A section's head on the page: its title, a faint line after it, and whatever goes at its end.

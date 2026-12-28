@@ -110,12 +110,22 @@ async fn staged_watch(s: &Setup) -> (ThreadSummary, ThreadSummary, String) {
     assert_eq!(staged["status"], "awaitingUser", "{staged}");
     let id = staged["id"].as_str().unwrap_or_default().to_string();
     end_relay(s, &child.id).await;
+    // The watch label appears once the child's last checkpoint is ready.
+    s.workbench
+        .changes(&child.id, Some(last_end(s, &child.id)))
+        .await
+        .expect("the child's turn checkpoint");
     (lead, child, id)
 }
 
 /// The child's turn is over and no result went to the lead: it is at work in the background.
 async fn assert_held(s: &Setup, lead: &str, child: &str) {
     assert!(!has_result(&s.workbench, lead, child), "no result is owed yet");
+    // The watch label appears once the child's last checkpoint is ready.
+    s.workbench
+        .changes(child, Some(last_end(s, child)))
+        .await
+        .expect("the child's turn checkpoint");
     let answer = wait_on(s, lead, child, Duration::from_secs(1)).await;
     assert!(answer.timed_out && answer.results.is_empty(), "{answer:?}");
     assert!(

@@ -133,27 +133,33 @@ async fn a_refused_write_is_sent_again_after_the_wait() {
 #[tokio::test]
 async fn other_clients_of_the_credential_hold_until_the_window_starts_over() {
     let (url, calls) = serve().await;
-    let first = client(&url, "nx_shared");
+    // Without retries, the refusal comes back only after the client learned the hold from it. That the server sent it is
+    // not enough: until the client reads it, another call may go out.
+    let first = Client::new(ClientOptions {
+        api_key: Some("nx_shared".into()),
+        retry: false,
+        ..ClientOptions::new(&url)
+    });
+    // The window starts over a second after the refusal, so never less than a second after this.
+    let asked_at = Instant::now();
+    first.get("/v1/always").await.expect_err("refused");
+    // Another credential has its own window, and does not wait for this one.
+    let other_key = client(&url, "nx_other_key");
+    other_key.get("/v1/other").await.expect("not held");
+    assert!(
+        asked_at.elapsed() < Duration::from_secs(1),
+        "another credential waited: {:?}",
+        asked_at.elapsed()
+    );
     // Another window or loop of the same app, with its own client of the same credential.
     let second = client(&url, "nx_shared");
-    let refused = nexus_task::spawn(async move { first.get("/v1/limited").await });
-    while calls.limited.load(Ordering::SeqCst) == 0 {
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-    let refused_at = Instant::now();
     second.get("/v1/other").await.expect("other read");
-    refused.await.expect("task").expect("answered after the wait");
-    let other_at = calls.other_at.lock().expect("times")[0];
+    let second_at = calls.other_at.lock().expect("times")[1];
     assert!(
-        other_at.duration_since(refused_at) >= Duration::from_millis(900),
-        "the second client waited for the window: {:?}",
-        other_at.duration_since(refused_at)
+        second_at.duration_since(asked_at) >= Duration::from_secs(1),
+        "the second client did not wait for the window: {:?}",
+        second_at.duration_since(asked_at)
     );
-    // Another credential has its own window.
-    let third = client(&url, "nx_other_key");
-    let started = Instant::now();
-    third.get("/v1/other").await.expect("not held");
-    assert!(started.elapsed() < Duration::from_millis(500));
 }
 
 #[tokio::test]

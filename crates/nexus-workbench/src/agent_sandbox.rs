@@ -8,13 +8,40 @@ use std::sync::OnceLock;
 use std::time::Instant;
 
 use crate::event::{NoticeKind, SessionAgent};
+use crate::own_sandbox;
 use crate::process::Spawn;
+
+/// The code of a launch that the agent sandbox stopped, in the `error` event: an app has its own words for it.
+pub const UNAVAILABLE: &str = "agent_sandbox_unavailable";
+
+/// Why a hook could not start an agent in the sandbox, for the person. The session's `error` event has [`UNAVAILABLE`].
+#[derive(Debug)]
+pub struct Unavailable(pub String);
+
+impl std::fmt::Display for Unavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Unavailable {}
 
 /// The policy selected for an agent launch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Policy {
     Exempt,
     Desktop,
+}
+
+/// The sandboxes of one run of an agent's process: the Nexus one, and the agent's own ([`own_sandbox`]).
+#[derive(Default)]
+pub(crate) struct Run {
+    /// The Nexus sandbox's policy for it. None until its launch.
+    pub(crate) policy: Option<Policy>,
+    /// The agent said that its own sandbox did not start.
+    warned: bool,
+    /// The session said so.
+    said: bool,
 }
 
 pub enum Use<'a> {
@@ -44,6 +71,7 @@ pub(crate) fn policy(agent: SessionAgent) -> Policy {
     HOOK.get().map_or(Policy::Exempt, |(_, classify)| classify(agent))
 }
 
+#[cfg(any(unix, test))]
 pub(crate) fn wrapped<'a>(spawn: &'a Spawn, agent: SessionAgent, thread: Option<&str>) -> io::Result<Cow<'a, Spawn>> {
     wrap_launch(spawn, agent, thread, policy(agent), &mut None)
 }
@@ -112,6 +140,60 @@ impl crate::Workbench {
         Ok(())
     }
 
+    /// The agent said that its own sandbox did not start.
+    pub(crate) fn own_sandbox_off(&self, thread: &str, live: &crate::Live) {
+        live.state().sandbox.warned = true;
+        self.check_own_sandbox(thread, live, None);
+    }
+
+    /// Says in the session that the agent's own sandbox is off, if it is. Claude Code tells it by itself. For Codex,
+    /// Nexus tries at its start, and again when the person leaves the mode without a sandbox (`mode`, the new one).
+    pub(crate) fn check_own_sandbox(
+        &self,
+        thread: &str,
+        live: &crate::Live,
+        mode: Option<crate::event::PermissionMode>,
+    ) {
+        let agent = live.agent;
+        let asks_for_one = match agent {
+            SessionAgent::Claude => live.state().sandbox.warned,
+            SessionAgent::Codex => {
+                let mode = mode.or_else(|| Some(self.record(thread).ok()?.summary.permission_mode));
+                mode.is_some_and(|mode| mode != crate::event::PermissionMode::BypassPermissions)
+            }
+            _ => false,
+        };
+        if !asks_for_one {
+            return;
+        }
+        let protected = live.state().sandbox.policy == Some(Policy::Desktop);
+        let (workbench, thread) = (self.clone(), thread.to_owned());
+        // It starts a process or two: neither the launch nor the agent's next line waits for them.
+        nexus_task::spawn_blocking(move || {
+            let host = &workbench.inner.host;
+            let starts = host.own_sandbox_starts(protected);
+            let Some(live) = workbench.live(&thread) else {
+                return;
+            };
+            {
+                let heard = &mut live.state().sandbox;
+                // Codex's warning counts only where Nexus could not try. Claude Code warns again only after a change.
+                let off = agent == SessionAgent::Claude || starts.map_or(heard.warned, |starts| !starts);
+                if !off || (heard.said && agent != SessionAgent::Claude) {
+                    return;
+                }
+                heard.said = true;
+            }
+            let why = own_sandbox::why(protected, starts, own_sandbox::missing(agent, &host.tool_path()));
+            if let Err(error) = workbench.append(
+                &thread,
+                crate::event::WbEvent::notice(own_sandbox::notice(agent, protected, &why)),
+            ) {
+                eprintln!("nexus-workbench: saying that an agent's own sandbox is off: {error}");
+            }
+        });
+    }
+
     pub(crate) fn allow_nexus(
         &self,
         caller: &crate::store::ThreadRecord,
@@ -125,11 +207,12 @@ impl crate::Workbench {
             return Policy::Exempt;
         };
         self.live(thread)
-            .and_then(|live| live.state().sandbox)
+            .and_then(|live| live.state().sandbox.policy)
             .unwrap_or_else(|| classify(agent))
     }
 }
 
+pub use crate::own_sandbox::system_fix;
 pub use nexus_local_agents::probe::{Child as ProbeChild, End as ProbeEnd, remaining as probe_remaining};
 
 /// Give Desktop probes jobs even when the sandbox switch is off.
@@ -152,6 +235,16 @@ pub fn install_windows_probe_jobs() {
     });
 }
 
+pub(crate) fn wrap_probe(
+    spawn: &Spawn,
+    agent: SessionAgent,
+    policy: Policy,
+    deadline: Instant,
+    end: ProbeEnd,
+) -> io::Result<Option<Spawn>> {
+    wrap(spawn, agent, None, Use::Probe(policy, deadline, end))
+}
+
 /// Prepares an account command before the caller decides how to handle process errors.
 pub async fn prepare_probe(
     spawn: &Spawn,
@@ -164,7 +257,7 @@ pub async fn prepare_probe(
     }
     let spawn = spawn.clone();
     nexus_local_agents::probe::prepare_async(deadline, move || {
-        wrap(&spawn, agent, None, Use::Probe(policy(agent), deadline, end)).map(|protected| protected.unwrap_or(spawn))
+        wrap_probe(&spawn, agent, policy(agent), deadline, end).map(|protected| protected.unwrap_or(spawn))
     })
     .await
     .map(Cow::Owned)
@@ -242,7 +335,7 @@ fn wrap_probe_command(
             agent.entry().identity.name
         ))
     })?;
-    let Some(protected) = wrap(&spawn, agent, None, Use::Probe(policy(agent), deadline, end))? else {
+    let Some(protected) = wrap_probe(&spawn, agent, policy(agent), deadline, end)? else {
         return Ok(None);
     };
     let mut command = crate::process::command(&protected.program);
@@ -270,7 +363,7 @@ fn as_text(value: &std::ffi::OsStr, item: impl FnOnce() -> String) -> io::Result
 mod routes_tests;
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     const SESSION_PROGRAM: &str = "agent-sandbox-hook-test";
@@ -279,12 +372,17 @@ mod tests {
     #[cfg(unix)]
     const INFO_FOLDER: &str = "agent-sandbox-info-test";
 
+    #[cfg(unix)]
+    const CLOUD_MARKER: &str = "NEXUS_TEST_CLOUD_APPROVAL_STARTED";
+
     /// Tests run at the same time, so each waits until the first has set the launch hook and the probe hook.
-    fn install_fixture() {
+    pub(crate) fn install_fixture() {
         static INSTALLED: std::sync::Once = std::sync::Once::new();
         INSTALLED.call_once(|| {
             install(
                 |spawn, agent, thread, _| match spawn.program.file_name().and_then(|name| name.to_str()) {
+                    #[cfg(all(unix, feature = "muse"))]
+                    Some("unwrapped-muse-fixture") => crate::muse::launch_tests::sandbox_fixture(spawn, agent, thread),
                     Some(SESSION_PROGRAM) => {
                         assert_eq!(agent, SessionAgent::Claude);
                         if thread == Some("blocked-session") {
@@ -318,6 +416,8 @@ mod tests {
                         spawn.env.insert("SANDBOXED".into(), "1".into());
                         Ok(Some(spawn))
                     }
+                    #[cfg(unix)]
+                    _ if spawn.env.contains_key(CLOUD_MARKER) => Err(io::Error::other("cannot prepare sandbox")),
                     _ => Ok(None),
                 },
                 |_| Policy::Exempt,
@@ -338,6 +438,38 @@ mod tests {
         assert_eq!(wrapped_spawn.args, ["session-id"]);
         let error = wrapped(&spawn, SessionAgent::Claude, Some("blocked-session")).expect_err("blocked launch");
         assert_eq!(error.to_string(), "cannot prepare sandbox");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cloud_approval_refuses_to_start_without_its_sandbox() {
+        use crate::cloud_approval::{self, End, Event, Request};
+        use futures::StreamExt;
+
+        if let Some(marker) = std::env::var_os(CLOUD_MARKER) {
+            std::fs::write(marker, "started").expect("record that the fixture started");
+            return;
+        }
+        install_fixture();
+        let folder = tempfile::tempdir().expect("temporary folder");
+        let marker = folder.path().join("started");
+        let (approval, events) = cloud_approval::start(Request {
+            program: std::env::current_exe().expect("test executable"),
+            program_args: vec![
+                "--exact".into(),
+                "agent_sandbox::tests::cloud_approval_refuses_to_start_without_its_sandbox".into(),
+            ],
+            env: [(CLOUD_MARKER.into(), marker.to_string_lossy().into_owned())].into(),
+            cwd: folder.path().into(),
+            deadline: std::time::Duration::from_secs(5),
+        });
+        let got: Vec<Event> = futures::executor::block_on(events.collect());
+        drop(approval);
+        assert_eq!(
+            got,
+            vec![Event::Ended(End::NotStarted("cannot prepare sandbox".into()))]
+        );
+        assert!(!marker.exists(), "approval ran outside the sandbox");
     }
 
     #[cfg(unix)]

@@ -27,6 +27,10 @@ fn service() -> String {
         .unwrap_or_else(|| SERVICE.to_string())
 }
 
+/// For the person, when the sealed file of an engine does not open.
+pub const BROKEN: &str =
+    "Nexus could not open its file of saved sign-ins and keys. Start a new file, then enter them again.";
+
 /// Where tokens live: the OS store, or memory (tests, and `NEXUS_DESKTOP_KEYCHAIN=memory` for measurements that must
 /// not touch the person's keychain).
 #[derive(Debug, Clone)]
@@ -42,6 +46,8 @@ pub enum Vault {
     /// Windows with the agent sandbox on: a sealed file that restricted processes cannot read
     /// (`crate::sealed_vault`).
     Sealed(std::sync::Arc<crate::sealed_vault::SealedVault>),
+    /// The same for a local engine that another app starts: a file of its own (`crate::engine_vault`).
+    Engine(std::sync::Arc<crate::engine_vault::EngineVault>),
     Memory(std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, String>>>),
 }
 
@@ -79,6 +85,26 @@ impl Vault {
         }
     }
 
+    /// This vault for a process nobody watches: on the Linux keyring, its reads never show the unlock dialog and move
+    /// nothing out of the file ([`Keyring`]). The other stores are as they were.
+    pub fn unasked(self) -> Vault {
+        match self {
+            Vault::Keyring(keyring) => Vault::Keyring(std::sync::Arc::new(Keyring {
+                store: keyring.store.clone(),
+                service: keyring.service.clone(),
+                file: keyring.file.clone(),
+                unreachable: Default::default(),
+                asks: false,
+            })),
+            other => other,
+        }
+    }
+
+    /// On Linux: whether an agent that reaches the session bus could ask the Secret Service for these secrets.
+    pub fn in_linux_keyring(&self) -> bool {
+        cfg!(target_os = "linux") && matches!(self, Vault::Keyring(_) | Vault::Own(_) | Vault::Os)
+    }
+
     pub fn get(&self, gateway: &str) -> Option<String> {
         self.try_get(gateway).ok().flatten()
     }
@@ -90,6 +116,7 @@ impl Vault {
             Vault::File(path) => Ok(read_file(path)?.remove(gateway)),
             Vault::Keyring(keyring) => keyring.try_get(gateway),
             Vault::Sealed(sealed) => sealed.try_get(gateway),
+            Vault::Engine(engine) => engine.try_get(gateway),
             Vault::Os => match Entry::new(&service(), gateway).and_then(|entry| entry.get_password()) {
                 Ok(token) => Ok(Some(token)),
                 Err(Error::NoEntry) => Ok(None),
@@ -104,12 +131,60 @@ impl Vault {
         }
     }
 
+    /// [`Vault::try_get`] past what this process holds: another program can change the store while this one runs.
+    pub(crate) fn try_get_now(&self, account: &str) -> Result<Option<String>, String> {
+        match self {
+            Vault::Own(own) => own.read_now(account),
+            other => other.try_get(account),
+        }
+    }
+
+    /// Finishes the moves from the old store, before an agent starts in the sandbox.
+    pub fn clear_moved(&self) -> Result<(), String> {
+        match self {
+            Vault::Sealed(sealed) => sealed.clear_moved(),
+            Vault::Engine(engine) => engine.clear_moved(),
+            _ => Ok(()),
+        }
+    }
+
+    /// Whether the store is a sealed file that is there and does not open. Every read and save is an `Err` then.
+    pub fn is_broken(&self) -> bool {
+        match self {
+            Vault::Sealed(sealed) => sealed.is_broken(),
+            Vault::Engine(engine) => engine.is_broken(),
+            _ => false,
+        }
+    }
+
+    /// Sets a sealed file that never opens again aside, and starts a new one. It changes no other store, and no file that
+    /// opens. Only on the person's action.
+    pub fn start_fresh(&self) -> Result<(), String> {
+        match self {
+            Vault::Sealed(sealed) => sealed.start_fresh(),
+            Vault::Engine(engine) => engine.start_fresh(),
+            _ => Ok(()),
+        }
+    }
+
     /// Like [`Vault::get`], but on macOS never from an older Nexus install's items, so it never shows a keychain
     /// dialog. For a secret this app can make again at no cost, such as the notification device token.
     pub fn get_own(&self, account: &str) -> Option<String> {
         match self {
             Vault::Own(own) => own.peek(account),
             other => other.get(account),
+        }
+    }
+
+    /// [`Vault::get_own`] for a process that nobody watches: a store that would have to ask the person answers nothing.
+    pub fn get_unasked(&self, account: &str) -> Option<String> {
+        use crate::own_keychain::Store as _;
+        match self {
+            Vault::Os => crate::own_keychain::OsStore
+                .read_unasked(&service(), account)
+                .ok()
+                .flatten(),
+            other => other.get_own(account),
         }
     }
 
@@ -120,9 +195,13 @@ impl Vault {
             }),
             Vault::Keyring(keyring) => keyring.set(gateway, token),
             Vault::Sealed(sealed) => sealed.set(gateway, token),
-            Vault::Os => Entry::new(&service(), gateway)
-                .and_then(|entry| entry.set_password(token))
-                .map_err(|error| format!("The keychain did not save the sign-in: {error}")),
+            Vault::Engine(engine) => engine.set(gateway, token),
+            Vault::Os => crate::os_entries::save(&service(), gateway, token).map_err(|error| {
+                format!(
+                    "The keychain did not save the sign-in: {}",
+                    crate::os_entries::said(&error)
+                )
+            }),
             Vault::Own(own) => own
                 .write(gateway, token)
                 .map_err(|error| format!("The keychain did not save the sign-in: {error}")),
@@ -135,6 +214,37 @@ impl Vault {
         }
     }
 
+    /// [`Vault::set`] for a process that nobody watches: a store that would have to ask the person is an `Err`.
+    pub fn set_unasked(&self, account: &str, secret: &str) -> Result<(), String> {
+        self.unasked_do(account, || self.set(account, secret))
+    }
+
+    /// [`Vault::delete`] for a process that nobody watches: a store that would have to ask the person is an `Err`.
+    pub fn delete_unasked(&self, account: &str) -> Result<(), String> {
+        self.unasked_do(account, || self.delete(account))
+    }
+
+    #[cfg_attr(
+        not(target_os = "linux"),
+        expect(unused_variables, reason = "only Linux looks first")
+    )]
+    fn unasked_do(&self, account: &str, work: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+        #[cfg(target_os = "macos")]
+        let _quiet = security_framework::os::macos::keychain::SecKeychain::disable_user_interaction()
+            .map_err(|error| error.to_string())?;
+        // A locked keyring shows its dialog at a write, and says so at this read without one.
+        #[cfg(target_os = "linux")]
+        match self {
+            Vault::Keyring(keyring) => drop(keyring.store.read_unasked(&keyring.service, account)?),
+            Vault::Os => {
+                use crate::own_keychain::Store as _;
+                drop(crate::own_keychain::OsStore.read_unasked(&service(), account)?);
+            }
+            _ => {}
+        }
+        work()
+    }
+
     /// Delete the entry; one that is not there is fine.
     pub fn delete(&self, gateway: &str) -> Result<(), String> {
         match self {
@@ -143,10 +253,13 @@ impl Vault {
             }),
             Vault::Keyring(keyring) => keyring.delete(gateway),
             Vault::Sealed(sealed) => sealed.delete(gateway),
-            Vault::Os => match Entry::new(&service(), gateway).and_then(|entry| entry.delete_credential()) {
-                Ok(()) | Err(Error::NoEntry) => Ok(()),
-                Err(error) => Err(format!("The keychain did not delete the sign-in: {error}")),
-            },
+            Vault::Engine(engine) => engine.delete(gateway),
+            Vault::Os => crate::os_entries::delete(&service(), gateway).map_err(|error| {
+                format!(
+                    "The keychain did not delete the sign-in: {}",
+                    crate::os_entries::said(&error)
+                )
+            }),
             Vault::Own(own) => own
                 .delete(gateway)
                 .map_err(|error| format!("The keychain did not delete the sign-in: {error}")),
@@ -199,12 +312,16 @@ fn flag_on(value: Option<&str>) -> bool {
 /// - **A locked keyring asks.** A locked keyring shows its own unlock dialog (GNOME Keyring, KWallet), as for any
 ///   Linux app. When the person leaves it locked, the read or the save fails: nothing new goes to the file, and the
 ///   next read or save asks again. An entry already in the file stays there until the keyring takes it.
+/// - **The background service only reads.** Nobody may be at the computer to answer a dialog, so its reads
+///   ([`Vault::unasked`]) take the file's entry where it is, or the keyring's when that is unlocked.
 pub struct Keyring {
-    store: Box<dyn crate::own_keychain::Store>,
+    store: std::sync::Arc<dyn crate::own_keychain::Store>,
     service: String,
     file: std::path::PathBuf,
     /// Set once the Secret Service failed: from then on this run uses the file only.
     unreachable: std::sync::atomic::AtomicBool,
+    /// Whether a read may show the unlock dialog and move entries. Off in the background service.
+    asks: bool,
 }
 
 impl std::fmt::Debug for Keyring {
@@ -219,10 +336,11 @@ impl std::fmt::Debug for Keyring {
 impl Keyring {
     pub fn new(store: Box<dyn crate::own_keychain::Store>, service: &str, file: std::path::PathBuf) -> Self {
         Self {
-            store,
+            store: store.into(),
             service: service.to_string(),
             file,
             unreachable: Default::default(),
+            asks: true,
         }
     }
 
@@ -251,6 +369,12 @@ impl Keyring {
 
     fn try_get(&self, account: &str) -> Result<Option<String>, String> {
         let from_file = read_file(&self.file).map(|mut map| map.remove(account));
+        if !self.asks {
+            return match from_file {
+                Ok(None) => self.store.read_unasked(&self.service, account),
+                file => file,
+            };
+        }
         if !self.reachable() {
             return from_file;
         }
@@ -360,6 +484,11 @@ pub fn marker(token: &str) -> String {
     format!("desktop:{:016x}", hasher.finish())
 }
 
+/// The fingerprint that the session engine knows a sign-in by, in its store too. Never the token.
+pub fn sign_in(token: &str) -> String {
+    nexus_workbench::session_choice::sign_in_identity(token)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -448,6 +577,8 @@ mod tests {
         /// Answers, but the person leaves its unlock dialog dismissed.
         locked: std::sync::atomic::AtomicBool,
         writes: std::sync::atomic::AtomicUsize,
+        /// Reads that may show the dialog.
+        asked: std::sync::atomic::AtomicUsize,
     }
 
     impl FakeService {
@@ -477,8 +608,17 @@ mod tests {
     struct Shared(std::sync::Arc<FakeService>);
 
     impl crate::own_keychain::Store for Shared {
+        fn read_unasked(&self, service: &str, account: &str) -> Result<Option<String>, String> {
+            assert_eq!(service, "svc");
+            if self.0.down() || self.0.locked().is_some() {
+                return Err("locked or not there".into());
+            }
+            Ok(self.0.entry(account))
+        }
+
         fn read(&self, service: &str, account: &str) -> Result<Option<String>, keyring::Error> {
             assert_eq!(service, "svc");
+            self.0.asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             if self.0.down() {
                 return Err(keyring::Error::NoDefaultStore);
             }
@@ -669,6 +809,42 @@ mod tests {
         assert_eq!(service.entry("cloud-github").as_deref(), Some("gho_1"));
         assert_eq!(in_file(&path, "cloud-github"), None, "moved once the keyring took it");
         assert_eq!(in_file(&path, "https://g"), None);
+        let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+    }
+
+    /// The background service's vault: no dialog, and an older app reads the same file after it.
+    #[test]
+    fn an_unasked_read_never_opens_the_dialog_and_moves_nothing() {
+        let service = std::sync::Arc::new(FakeService::default());
+        let path = vault_path("unasked");
+        Vault::File(path.clone()).set("https://file", "nxc_file").expect("seed");
+        let text = std::fs::read_to_string(&path).expect("file");
+        service
+            .entries
+            .lock()
+            .expect("entries")
+            .insert("https://ring".into(), "nxc_ring".into());
+        let vault = keyring_at(&path, &service).unasked();
+
+        assert_eq!(vault.get("https://file").as_deref(), Some("nxc_file"));
+        assert_eq!(vault.get("https://ring").as_deref(), Some("nxc_ring"));
+        service.set_locked(true);
+        assert_eq!(
+            vault.get("https://file").as_deref(),
+            Some("nxc_file"),
+            "the file needs no keyring"
+        );
+        assert!(vault.try_get("https://ring").is_err(), "not a missing sign-in");
+        service.set_locked(false);
+        assert_eq!(
+            vault.get("https://ring").as_deref(),
+            Some("nxc_ring"),
+            "read once unlocked"
+        );
+
+        assert_eq!(service.asked.load(std::sync::atomic::Ordering::Relaxed), 0, "no dialog");
+        assert_eq!(service.writes.load(std::sync::atomic::Ordering::Relaxed), 0);
+        assert_eq!(std::fs::read_to_string(&path).expect("file"), text);
         let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
     }
 

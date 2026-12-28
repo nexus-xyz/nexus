@@ -186,7 +186,7 @@ impl Workbench {
     async fn save_worktree(&self, thread: &str) -> bool {
         let worktree = self.record(thread).ok().and_then(|record| record.summary.worktree);
         let Some(dir) = worktree
-            .filter(|worktree| !worktree.removed)
+            .filter(crate::event::Worktree::is_own)
             .map(|worktree| PathBuf::from(worktree.path))
         else {
             return true;

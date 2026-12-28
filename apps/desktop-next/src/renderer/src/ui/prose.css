@@ -1,0 +1,267 @@
+/* The words of an answer (ui/Markdown.tsx). Streamdown brings its own utilities; these rules are outside of a layer and
+   win over them. */
+
+/* Text 14/22. Blocks are 12 apart, lines of a list 4, and a heading stands closer to what it heads than to what was before. */
+.prose {
+  font-size: var(--text-base);
+  line-height: 22px;
+  color: var(--color-foreground);
+  overflow-wrap: anywhere;
+}
+.prose > * > * {
+  margin-block: 0;
+}
+/* What stands before a `+` or a `~` needs a class or an attribute (`li + li` and `h1 + *` have none): else a row that
+   comes into any list of the app has the whole list styled again. So a heading and a line pull or push what follows. */
+.prose > * > :where(:not(:first-child)) {
+  margin-top: 12px;
+}
+.prose :is(h1, h2, h3, h4, h5, h6) {
+  font-weight: 600;
+  color: var(--color-strong);
+  text-wrap: balance;
+}
+.prose h1 {
+  font-size: var(--text-lg);
+  line-height: 28px;
+}
+.prose h2 {
+  font-size: var(--text-md);
+  line-height: 24px;
+}
+.prose :is(h3, h4) {
+  font-size: var(--text-base);
+  line-height: 22px;
+}
+.prose :is(h5, h6) {
+  font-size: var(--text-sm);
+  line-height: 20px;
+  color: var(--color-muted-foreground);
+}
+.prose > * > :is(h1, h2):where(:not(:first-child)) {
+  margin-top: 24px;
+}
+.prose > * > :is(h3, h4, h5, h6):where(:not(:first-child)) {
+  margin-top: 20px;
+}
+/* 8 after a large heading, 4 after a small one: the 12 of what follows, less this. */
+.prose > * > :is(h1, h2):not(:last-child) {
+  margin-bottom: -4px;
+}
+.prose > * > :is(h3, h4, h5, h6):not(:last-child) {
+  margin-bottom: -8px;
+}
+.prose > * > [data-streamdown^="heading"] + :is(h1, h2, h3, h4, h5, h6) {
+  margin-top: 12px;
+}
+.prose :is(ul, ol) {
+  list-style-position: outside;
+  padding-left: 22px;
+}
+.prose ul {
+  list-style-type: disc;
+}
+.prose ol {
+  list-style-type: decimal;
+}
+.prose ul ul {
+  list-style-type: circle;
+}
+.prose li {
+  padding-block: 0;
+  padding-left: 2px;
+}
+.prose li::marker {
+  color: var(--color-faint);
+  font-variant-numeric: tabular-nums;
+}
+.prose li:where(:not(:first-child)),
+.prose li > :is(ul, ol) {
+  margin-top: 4px;
+}
+/* Its first words stay beside the bullet; what else is in it is a block of its own. */
+.prose li > p:not(:first-child) {
+  display: block;
+  margin-top: 8px;
+}
+.prose a {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  text-decoration-color: var(--color-faint);
+}
+.prose [data-streamdown="strong"] {
+  font-weight: 600;
+  color: var(--color-strong);
+}
+.prose hr {
+  border: none;
+  height: 1px;
+  background: var(--color-border);
+}
+/* 20 on both sides of a line, whatever stands there. */
+.prose > * > hr:where(:not(:first-child)),
+.prose > * > [data-streamdown="horizontal-rule"] + :is(h1, h2) {
+  margin-top: 20px;
+}
+.prose > * > :is(h1, h2)[data-streamdown] + hr {
+  margin-top: 24px;
+}
+.prose > * > :is(h3, h4, h5, h6)[data-streamdown] + hr {
+  margin-top: 28px;
+}
+.prose > * > hr:not(:last-child) {
+  margin-bottom: 20px;
+}
+.prose :not(pre) > code {
+  font-family: var(--font-mono);
+  font-size: 0.875em;
+  padding: 1.5px 5px;
+  border-radius: var(--radius-xs);
+  background: var(--color-muted);
+  color: var(--color-strong);
+  box-decoration-break: clone;
+}
+.prose pre {
+  font-family: var(--font-mono);
+}
+.prose blockquote {
+  border-left: 2px solid var(--color-border);
+  padding-left: 12px;
+  font-style: normal;
+  color: var(--color-muted-foreground);
+}
+
+/* Streamdown puts a table in a box in a box, with an empty bar for Copy. This is the table, with lines between its rows
+   only, and Copy on its corner. */
+.prose table {
+  border-collapse: collapse;
+  font-size: var(--text-sm);
+  line-height: 20px;
+}
+.prose thead {
+  background: none;
+}
+.prose :is(th, td) {
+  border: none;
+  border-bottom: 1px solid var(--color-border);
+  padding: 6px 16px 6px 0;
+  text-align: start;
+  vertical-align: top;
+  /* A short word stays whole. A table too wide for its place scrolls. */
+  overflow-wrap: break-word;
+  word-break: normal;
+}
+.prose th {
+  font-weight: 500;
+  color: var(--color-muted-foreground);
+}
+.prose tbody tr:last-child td {
+  border-bottom: none;
+}
+.prose [data-streamdown="table-wrapper"] {
+  position: relative;
+  display: block;
+  padding: 0;
+  gap: 0;
+  border: none;
+  border-radius: 0;
+  background: none;
+}
+.prose [data-streamdown="table-wrapper"] > div:last-child {
+  border: none;
+  border-radius: 0;
+  background: none;
+}
+
+/* Copy of a table and of code: on the corner, for the pointer and for the keyboard. */
+.prose [data-streamdown="table-wrapper"] > div:first-child:not(:last-child),
+.prose [data-streamdown="code-block"] > div:has([data-streamdown="code-block-actions"]) {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  z-index: 1;
+  border-radius: var(--radius-sm);
+  background: var(--color-background);
+  transition: opacity var(--hover);
+}
+.prose [data-streamdown="code-block"] > div:has([data-streamdown="code-block-actions"]) {
+  background: var(--color-well);
+}
+.prose :is([data-streamdown="table-wrapper"], [data-streamdown="code-block"]):not(:hover, :focus-within) > :is([data-streamdown="code-block-header"], div:has(> button), div:has(> [data-streamdown="code-block-actions"])) {
+  opacity: 0;
+}
+.prose :is([data-streamdown="code-block-copy-button"], [data-streamdown="table-wrapper"] > div:first-child button) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: var(--radius-sm);
+  color: var(--color-icon);
+}
+.prose [data-streamdown] button > svg {
+  stroke-width: 1.75;
+}
+.prose :is([data-streamdown="code-block-copy-button"], [data-streamdown="table-wrapper"] > div:first-child button):hover {
+  color: var(--color-foreground);
+  background: var(--color-hover);
+}
+
+/* A task has its box; a bullet beside it says nothing. */
+.prose li:has(> input[type="checkbox"], > p:first-child > input[type="checkbox"]) {
+  list-style: none;
+  margin-left: -22px;
+}
+.prose li > input[type="checkbox"] {
+  margin-right: 8px;
+}
+
+/* Streamdown's own look for code is a box in a box, under a bar. This is one well. Its language stands beside Copy. */
+.prose [data-streamdown="code-block"] {
+  position: relative;
+  display: block;
+  padding: 0;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  background: var(--color-well);
+}
+.prose [data-streamdown="code-block-header"] {
+  position: absolute;
+  top: 4px;
+  right: 30px;
+  z-index: 1;
+  height: 26px;
+  padding: 0 4px 0 10px;
+  border-radius: var(--radius-sm);
+  background: var(--color-well);
+  font: 12px var(--font-mono);
+  color: var(--color-faint);
+  pointer-events: none;
+  transition: opacity var(--hover);
+}
+/* With Run beside Copy. */
+.prose [data-streamdown="code-block"]:has([data-streamdown="code-block-actions"] > button + button) > [data-streamdown="code-block-header"] {
+  right: 54px;
+}
+.prose [data-streamdown="code-block-header"] > * {
+  margin: 0;
+}
+.prose [data-streamdown="code-block-body"] {
+  border: none;
+  border-radius: 0;
+  background: none;
+  padding: 10px 12px;
+  font: 13px/20px var(--font-mono);
+}
+/* Code follows the theme of the place it is in, as every other colour does. */
+.code-lines span[style*="--sdm-c"],
+.prose [data-streamdown="code-block-body"] span[style*="--sdm-c"] {
+  color: light-dark(var(--sdm-c), var(--shiki-dark, var(--sdm-c)));
+}
+.prose [data-streamdown="code-block-actions"] {
+  border: none;
+  background: none;
+  padding: 0;
+  gap: 2px;
+}
