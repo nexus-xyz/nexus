@@ -86,3 +86,40 @@ fn a_superscript_number_is_not_a_short_mark() {
     let split = one.rect[1] > f.rect[1] + height(&f) * 0.5 || one.rect[3] < f.rect[1];
     assert_eq!(new_line(&f, &one), split);
 }
+
+#[test]
+fn a_display_formula_between_paragraphs_keeps_its_small_glyphs_on_their_own_lines() {
+    // Also raise the first operator into the lower half of the paragraph's ink band.
+    for operator_y in [682, 699] {
+        let g = glyphs(&format!(
+            "BT /F1 12 Tf 72 700 Td (Above) Tj ET \
+             BT /F1 8 Tf 280 {operator_y} Td (=) Tj ET \
+             BT /F1 8 Tf 288 682 Td (inf) Tj ET \
+             BT /F1 6 Tf 298 679 Td (n) Tj ET \
+             BT /F1 8 Tf 306 682 Td (max) Tj ET \
+             BT /F1 6 Tf 324 679 Td (12) Tj ET \
+             BT /F1 12 Tf 72 664 Td (Below) Tj ET"
+        ));
+        let rows = lines(&g);
+        assert_eq!(rows.first(), Some(&(0, 4)));
+        assert_eq!(rows.last(), Some(&(g.len() - 5, g.len() - 1)));
+    }
+}
+
+#[test]
+fn a_minus_sign_opening_a_formula_is_not_a_hyphen() {
+    // Helvetica has no minus in the fixture encoding. Keep its dash box and supply the Unicode mapping.
+    let mut g = glyphs(
+        "BT /F1 12 Tf 72 700 Td (Above) Tj ET \
+         BT /F1 8 Tf 300 699 Td (-) Tj ET \
+         BT /F1 8 Tf 305 699 Td (x) Tj ET",
+    );
+    g[5].text = "−".into();
+    assert_eq!(lines(&g), [(0, 4), (5, 6)]);
+
+    let letter = glyph("f", [100., 92.5, 103., 100.1], 11.);
+    let minus = glyph("−", [103.2, 96.8, 106.8, 97.5], 11.);
+    assert!(!new_line(&letter, &minus));
+    let digit = glyph("1", letter.rect, letter.em);
+    assert!(new_line(&digit, &minus));
+}
