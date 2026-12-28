@@ -505,6 +505,14 @@ export default {
       await page.locator('html[data-art=horizon] canvas:not(.opacity-0)').waitFor()
     },
   },
+  meadow: {
+    run: async (page) => {
+      await page.getByRole('button', { name: 'Background' }).click()
+      await page.getByRole('radio', { name: 'Meadow' }).click()
+      await page.keyboard.press('Escape')
+      await page.locator('html[data-art=meadow] canvas:not(.opacity-0)').waitFor()
+    },
+  },
   // It moves only while the person looks at this window, and None leaves nothing behind.
   motion: {
     run: async (page) => {
