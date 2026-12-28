@@ -39,7 +39,8 @@ it('misses a different format version', async () => {
 it('discards a truncated entry', async () => {
   const cache = pdfCache(folder)
   await cache.put(key, 'marks', 1, bytes)
-  const file = join(folder, key, 'marks-v1.bin')
+  const name = 'marks-v1.bin'
+  const file = join(folder, key, name)
   await truncate(file, (await stat(file)).size - 1)
   expect(await cache.get(key, 'marks', 1)).toBeNull()
   expect(await readdir(join(folder, key))).toEqual([])
