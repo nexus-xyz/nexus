@@ -17,6 +17,7 @@ import { marksIn, type OtherMark } from './read/marks'
 import { AROUND, inOrder, type Mark, NO_PAGE, ordered, type Page, runningLines, runsOn, type Span, textAcross } from './read/text'
 import { between, fitted, type Pose, textBlock } from './read/textBlock'
 import { paint, type PageTheme } from './read/theme'
+import { pageWindow } from './read/window'
 import { measure, openPdf } from './file'
 import { type Layout, type Reading, SCALES, within, type Zoom } from './reading'
 
@@ -92,13 +93,19 @@ const BLANK: BookState = { pages: 0, failed: false, spot: { page: 1, down: 0 }, 
 export const NO_BOOK = createStore<BookState>(() => BLANK)
 
 interface PageView {
+  id: number
+  renderingState: number
+  destroy(): void
   div: HTMLElement
   canvas?: HTMLCanvasElement
   detailView?: { canvas?: HTMLCanvasElement } | null
   reset(options?: object): void
 }
+interface Visible {
+  views: { id: number }[]
+}
 interface Insides {
-  _getVisiblePages(): { views: { id: number }[] }
+  _getVisiblePages(): Visible
 }
 
 export class Book {
@@ -135,7 +142,7 @@ export class Book {
   }
 
   private async open(bytes: Uint8Array, reading: Reading) {
-    const { EventBus, PDFLinkService, PDFViewer } = await parts
+    const { EventBus, PDFLinkService, PDFViewer, RenderingStates } = await parts
     if (this.gone) return
     // Under what the reader puts on the pages.
     const pages = document.createElement('div')
@@ -154,6 +161,30 @@ export class Book {
     // pdf.js puts the name that the file gives a comment's icon after the path: after a #, it asks for nothing.
     const viewer = (this.viewer = new PDFViewer({ container: this.host, viewer: pages, eventBus: bus, linkService: links, removePageBorders: true, imageResourcesPath: `${commentIcon}#`, annotationMode: pdfjs.AnnotationMode.ENABLE_STORAGE, abortSignal: this.off.signal } as ConstructorParameters<typeof PDFViewer>[0]))
     links.setViewer(viewer)
+
+    // Use the queue's direction for both decisions. It also knows about page turns and document ends.
+    const queue = viewer.renderingQueue!
+    const first = queue.getHighestPriority.bind(queue)
+    let down = true
+    queue.getHighestPriority = (visible: Visible, views: PageView[], forward, extra, noDetail) => {
+      down = forward
+      const priority = first(visible, views, forward, extra, noDetail)
+      if (priority) return priority
+      const { ahead } = pageWindow(visible.views.map(({ id }) => id), forward, views.length)
+      for (const page of ahead) {
+        const view = views[page - 1]!
+        if (view.renderingState !== RenderingStates.FINISHED) return view
+      }
+      return null
+    }
+    this.trim = (frames) => {
+      if (!frames.length) return
+      const { keep, ahead } = pageWindow(frames.map(({ page }) => page), down, viewer.pagesCount, this.state.layout === 'one_page' ? 0 : undefined)
+      for (const view of viewer.getCachedPageViews() as Set<PageView>) {
+        if (keep.has(view.id) || ahead.includes(view.id)) continue
+        if (view.renderingState === RenderingStates.FINISHED || view.renderingState === RenderingStates.PAUSED) view.destroy()
+      }
+    }
 
     bus.on('pagesinit', () => {
       this.layOut()
@@ -241,6 +272,7 @@ export class Book {
     return this.viewer?.getPageView(page - 1) as PageView | undefined
   }
 
+  private trim?: (frames: Frame[]) => void
   private looking = 0
   /** Reads which pages are in view, once a frame. */
   private look() {
@@ -258,6 +290,7 @@ export class Book {
       const first = row.find((frame) => frame.page === this.state.spot.page && Math.abs(frame.top - row[0]!.top) < 1) ?? row[0]
       const spot = first && !this.aim ? { page: first.page, down: Math.min(Math.max((host.scrollTop - first.top) / first.height, 0), 1) } : this.state.spot
       const same = frames.length === this.state.frames.length && frames.every((frame, n) => (Object.keys(frame) as (keyof Frame)[]).every((key) => frame[key] === this.state.frames[n]![key]))
+      this.trim?.(frames)
       this.set({ ...(!same && { frames }), ...((spot.page !== this.state.spot.page || spot.down !== this.state.spot.down) && { spot }) })
       for (const frame of frames) if (!this.texts.has(frame.page)) void this.text(frame.page).catch(() => {})
     })
