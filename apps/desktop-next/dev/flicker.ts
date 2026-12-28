@@ -275,6 +275,8 @@ async function play(page: Page, name: string, scene: Scene, theme: string, glass
     frames[`${time} close`] = closes
     if (!scene.only && !opens.some(({ boxes }) => boxes.some((one) => one.here))) all.push(`${time}: nothing opened`)
     all.push(...faults(opens, 'the press', menu).map((one) => `${time} time: ${one}`), ...faults(closes, 'closing', menu).map((one) => `${time} time: ${one}`))
+    // In a browser each thing has a page of its own, which closes now.
+    if (!inApp && !film && (late || time === 'second')) break
     // Gone, and back where it was. One Escape too many leaves Settings.
     if (await page.evaluate<boolean>(OPEN)) await page.keyboard.press('Escape')
     await page.mouse.move(640, 5)

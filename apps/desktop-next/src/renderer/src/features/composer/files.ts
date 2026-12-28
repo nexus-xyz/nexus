@@ -126,7 +126,9 @@ export function clearFiles(draft: string) {
   for (const { id } of filesOf(draft)) removeFile(draft, id)
 }
 
-const previewOf = (file: Blob) => (file.type.startsWith('image/') ? URL.createObjectURL(file) : undefined)
+/** What the page can draw. Another picture, such as a HEIC that did not turn into a JPEG, shows as a file. */
+const DRAWN = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/avif', 'image/bmp', 'image/svg+xml', 'image/x-icon'])
+const previewOf = (file: Blob) => (DRAWN.has(file.type) ? URL.createObjectURL(file) : undefined)
 const GONE = 'This file is no longer available. Remove it and attach it again.'
 const isUp = ({ uploaded }: Entry) => !!uploaded && Date.now() - uploaded.at < UPLOADED
 const loading = new Map<string, Promise<void>>()
@@ -243,10 +245,36 @@ async function smaller(file: File): Promise<Blob> {
   return canvas.convertToBlob({ type: file.type, quality: 0.92 })
 }
 
-export async function addFiles(draft: string, files: Iterable<File>) {
+const HEIC = /\.hei[cf]$/i
+const isHeic = (file: File) => /^image\/hei[cf]/i.test(file.type) || HEIC.test(file.name)
+
+/**
+ * A HEIC or HEIF picture, such as a Mac screenshot or an iPhone photo, as a JPEG: Chromium cannot draw HEIC and agents
+ * cannot read it. Safari draws it itself; the app asks main. One that cannot be read stays as it is.
+ */
+export async function asJpeg(file: File): Promise<File> {
+  if (!isHeic(file)) return file
+  const drawn = await createImageBitmap(file).catch(() => undefined)
+  let jpeg: Blob | null
+  if (drawn) {
+    const canvas = new OffscreenCanvas(drawn.width, drawn.height)
+    canvas.getContext('2d')!.drawImage(drawn, 0, 0)
+    drawn.close()
+    jpeg = await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.92 }).catch(() => null)
+  } else {
+    const data = await call('app.jpegOf', { data: await file.arrayBuffer() }).catch(() => null)
+    jpeg = data && new Blob([data], { type: 'image/jpeg' })
+  }
+  if (!jpeg) return file
+  const name = HEIC.test(file.name) ? file.name.replace(HEIC, '.jpg') : `${file.name || 'picture'}.jpg`
+  return new File([jpeg], name, { type: 'image/jpeg', lastModified: file.lastModified })
+}
+
+export async function addFiles(draft: string, given: Iterable<File>) {
   // Said once each, however many files were given.
   const refused = new Set<string>()
-  for (const file of files) {
+  for (const original of given) {
+    const file = await asJpeg(original)
     const blob = await smaller(file)
     const to = knownSession(draft.replace(/^edit:/, ''))
     const no = to?.server === 'nexus' ? NEXUS_NO_FILES : to?.row.customAgent ? OWN_NO_FILES : refusal({ name: file.name, size: blob.size }, filesOf(draft))

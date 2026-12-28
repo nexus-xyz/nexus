@@ -103,6 +103,7 @@ fn the_plan_excludes_local_service_credentials() {
     let data = crate::paths::data_dir().expect("test data directory");
     assert!(plan.files.contains(&data.join("token")));
     assert!(plan.files.contains(&data.join("outside-access.json")));
+    assert!(plan.closed.contains(&data.join("cloud")), "the cloud machine keys");
     let id = nexus_desktop_core::settings::APP_IDENTIFIER;
     for service in [
         nexus_desktop_core::service::socket_here(id, &data),

@@ -231,6 +231,7 @@ pub mod setup_user;
 pub mod shell_pty;
 pub mod shown_turns;
 pub mod side_chat;
+pub mod sign_in_wait;
 pub mod signed_out;
 pub mod snooze;
 pub mod source_host;
@@ -7189,7 +7190,13 @@ impl Workbench {
         }
         start_timing::mark("context");
         let mut payer_request = (payer_check == harness::PayerCheck::BeforeSpawn).then(|| request.clone());
-        let mut launch = match self.inner.host.launch(request).await {
+        // A start that the person stops waits for no sign-in any more.
+        let stop = live.clone();
+        let launched = sign_in_wait::unless(
+            Arc::new(move || stop.state().stop.is_some()),
+            self.inner.host.launch(request),
+        );
+        let mut launch = match launched.await {
             Ok(launch) => launch,
             Err(_) if stopped(&live) => {
                 return self

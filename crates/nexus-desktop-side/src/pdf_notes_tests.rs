@@ -170,7 +170,11 @@ fn each_note_maps_to_the_standard_annotation_types_with_its_card_and_ink_grouped
     let [wide, tall] = CARD_SIZE;
     assert_eq!(named("note-1").rect, [at.x, at.y, at.x + wide, at.y + tall]);
     assert_eq!(named("note-1.ink").ink[0][0], [at.x + 4., at.y + 30.]);
-    assert_eq!(named("note-1").private, None, "a card at rest needs nothing private");
+    assert_eq!(
+        named("note-1").private,
+        Some(Private::default()),
+        "a card at rest holds an empty private entry: it marks the note as this reader's own"
+    );
     assert_eq!(
         named("note-2").private.as_ref().unwrap().lifted,
         Some(DeskSpot { x: 24., y: 300.5 })

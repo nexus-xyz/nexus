@@ -88,6 +88,16 @@ impl Source {
             Kind::Firefox => firefox::read(&self.database, sites),
         }
     }
+
+    /// The sites this profile holds cookies for, most recently used first. It decrypts nothing, so the OS keyring is
+    /// never asked.
+    pub fn sites(&self) -> Result<Vec<super::listing::Site>, String> {
+        let rows = match self.kind {
+            Kind::Chromium(_) => chromium::hosts(&self.database)?,
+            Kind::Firefox => firefox::hosts(&self.database)?,
+        };
+        Ok(super::listing::group(rows))
+    }
 }
 
 /// Accessible profiles and failures encountered while looking for them. A denied read is not an empty profile list.

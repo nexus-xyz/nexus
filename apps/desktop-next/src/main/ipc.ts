@@ -11,6 +11,7 @@ import { earlierReports } from './earlierChoice'
 import { takeErrors } from './errors'
 import { draftFiles } from './draftFiles'
 import { pdfCache } from './pdfCache'
+import { jpegOf } from './heic'
 import { pdfFiles } from './pdfFiles'
 import { claimLinks, ownsLinks } from './links'
 import { log } from './log'
@@ -68,6 +69,7 @@ const handlers: Handlers = {
   'app.draftFile.read': ({ scope, id }) => drafts().read(scope, id),
   'app.draftFile.drop': ({ scope, id }) => drafts().drop(scope, id),
   'app.draftFile.sweep': ({ scope, keep }) => drafts().sweep(scope, keep),
+  'app.jpegOf': ({ data }) => jpegOf(data),
   'app.pdf.cacheGet': async ({ key, part, version }) => (await cachedPdfs()).get(key, part, version),
   'app.pdf.cachePut': async ({ key, part, version, bytes }) => (await cachedPdfs()).put(key, part, version, bytes),
   'app.pdf.reading': async ({ file }) => (await pdfs()).reading(file),

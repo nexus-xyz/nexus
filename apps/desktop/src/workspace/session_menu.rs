@@ -67,7 +67,7 @@ pub(super) enum MenuPage {
     /// The session's own project ("No section"), then the sections, then New section (`section_pick.rs`).
     MoveToSection,
     /// Where the session runs, checked, and "New session on …" each other machine (`move_menu.rs`). From the title's
-    /// Move to… and the Cloud panel's.
+    /// Move to….
     MoveMachine,
 }
 

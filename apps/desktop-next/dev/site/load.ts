@@ -68,9 +68,10 @@ if (process.argv[1] === import.meta.filename) {
     // Until nothing new was asked for 3 s: on a busy computer the late parts of a page come late.
     let all = 0
     tab.on('request', () => all++)
-    for (let was = -1; was !== all + live.length && rest.length < 100; ) {
+    for (let was = -1, since = Date.now(); Date.now() - since < 3_000 && rest.length < 100; await tab.waitForTimeout(100)) {
+      if (was === all + live.length) continue
       was = all + live.length
-      await tab.waitForTimeout(3_000)
+      since = Date.now()
     }
     const again = twice(rest)
     if (again.length) failed.push(`${path || '/'}: ${again.join(', ')}`)
@@ -82,7 +83,7 @@ if (process.argv[1] === import.meta.filename) {
   // take all six connections to the site.
   const next = [...wanted]
   const signedIn = await context.storageState()
-  await Promise.all(Array.from({ length: Number(process.env.SIDE ?? 4) }, async () => {
+  await Promise.all(Array.from({ length: Number(process.env.SIDE ?? 6) }, async () => {
     const own = await browser.newContext({ viewport: { width: 1440, height: 900 }, baseURL: site.origin, reducedMotion: 'reduce', storageState: signedIn })
     for (let path = next.shift(); path !== undefined; path = next.shift()) await look(path, own)
     await own.close()

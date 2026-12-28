@@ -4,7 +4,7 @@ import { confirm, Loaded, Row, Section, useSave, useWeb } from '@/features/setti
 import { notify } from '@/models/notices'
 import { call } from '@/services/platform'
 import { Badge, Button, Input, Select } from '@/ui'
-import type { Billing, Plan, PlanAsk, PlanChange } from '@shared/rest/billing'
+import type { Billing, LivePlan, Plan, PlanAsk, PlanChange } from '@shared/rest/billing'
 import { day, usd } from './format'
 
 /** What the person approves before a change, from Gateway's priced dry run. */
@@ -22,6 +22,40 @@ function useDone() {
       notify("Approve the payment on your bank's page in your browser. It shows here once Stripe confirms it.")
     } else notify(change.pending ? 'Updating your plan. This can take a few minutes.' : said, { tone: 'success' })
   }
+}
+
+/** What waits for the period's end, or nothing. */
+function waiting(live: LivePlan, plans: Plan[]) {
+  const to = live.pending
+  if (live.ends || to?.plan === 'free') return `Your plan ends on ${day(live.ends || to!.at)}.`
+  if (!to) return ''
+  const name = plans.find((p) => p.key === to.plan)?.name
+  if (to.plan !== live.plan) return `Your plan changes${name ? ` to ${name}` : ''} on ${day(to.at)}.`
+  if (to.interval && to.interval !== live.interval) return `Your plan is billed ${to.interval}ly from ${day(to.at)}.`
+  return to.seats && to.seats !== live.seats ? `Your plan goes down to ${to.seats} seat${to.seats === 1 ? '' : 's'} on ${day(to.at)}.` : `A change is scheduled for ${day(to.at)}.`
+}
+
+/** The way back from a cancel or a scheduled change. */
+function Waiting({ live, plans }: { live: LivePlan; plans: Plan[] }) {
+  const label = waiting(live, plans)
+  if (!label) return null
+  const keep = () =>
+    confirm({
+      title: 'Keep your plan as it is?',
+      body: `The ${live.ends || live.pending?.plan === 'free' ? 'cancellation' : 'scheduled change'} is removed, and your plan renews as before. Nothing is charged today.`,
+      action: 'Keep my plan',
+      run: async () => {
+        await call('billing.keepPlan')
+        notify('Your plan stays as it is.', { tone: 'success' })
+      },
+    })
+  return (
+    <Row label={label}>
+      <Button size="sm" onClick={keep}>
+        Keep my plan
+      </Button>
+    </Row>
+  )
 }
 
 export function Plans({ data }: { data: Billing }) {
@@ -54,7 +88,7 @@ export function Plans({ data }: { data: Billing }) {
     <Section
       title="Plan"
       anchor="plan"
-      hint={live?.ends ? `Your plan ends on ${day(live.ends)}. Renew it to change it.` : live?.pending ? `A change is scheduled for ${day(live.pending.at)}.` : undefined}
+      hint={live?.ends ? 'Keep your plan to change it.' : undefined}
       action={
         <div className="flex items-center gap-2">
           {save.status}
@@ -62,6 +96,7 @@ export function Plans({ data }: { data: Billing }) {
         </div>
       }
     >
+      {live && <Waiting live={live} plans={plans.data ?? []} />}
       <Loaded query={plans} what="the plans">
         {(all) => {
           const sold = all.filter((p) => p.includedHours > 0)

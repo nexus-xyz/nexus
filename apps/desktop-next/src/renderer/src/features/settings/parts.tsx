@@ -42,9 +42,10 @@ export function Section({ title, hint, foot, action, anchor, children }: { title
 
 const card = 'divide-y divide-border rounded-md bg-card px-4 ring-1 ring-ring-panel shadow-sm'
 
-/** The search over what a page lists. `trailing` stands beside it: what else narrows the list. */
-export const PageSearch = ({ label, trailing, wrap, ...rest }: { label: string; trailing?: ReactNode; /** In a narrow place `trailing` goes under it. */ wrap?: boolean } & InputHTMLAttributes<HTMLInputElement>) => (
+/** The search over what a page lists. `lead` stands before it, `trailing` beside it: what else narrows the list. */
+export const PageSearch = ({ label, lead, trailing, wrap, ...rest }: { label: string; lead?: ReactNode; trailing?: ReactNode; /** In a narrow place `trailing` goes under it. */ wrap?: boolean } & InputHTMLAttributes<HTMLInputElement>) => (
   <div className={cn('mb-5 flex items-center gap-2', wrap && '@max-2xl:flex-col @max-2xl:items-stretch @max-2xl:*:flex-none')}>
+    {lead}
     <SearchField aria-label={label} placeholder={label} className="min-w-0 flex-1" {...rest} />
     {trailing}
   </div>

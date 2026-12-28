@@ -33,7 +33,8 @@
 //! (`{ "hello": { "token", "protocol", "signIn": { "gateway", "token", "scope" } } }`), so nothing starts before it,
 //! and again with `host_sign_in` when the person signs in to another organization. With no app, the service signs in
 //! with what the app saved ([`crate::own_account`]). With the app's session sync on, the
-//! sign-in also carries this computer's device key (`deviceKey`), so the service syncs as the app would. A server refuses both: it signs in
+//! sign-in also carries this computer's device key (`deviceKey`), so the service syncs as the app would; an app that signs
+//! the service in with `signInEngine` hands the key with `host_device_key` instead. A server refuses both: it signs in
 //! with its own device token. The service also says where a session's folder
 //! is (`host_folder`), for the app's "Open in" on this computer. It passes its agents' calls of the app's tools to the
 //! app as `host:app_call` pushes, which the app answers with `host_app_reply` ([`crate::app_relay`]).
@@ -871,6 +872,13 @@ impl Server {
                     Err(error) => Answer::Error(error),
                 },
             },
+            DEVICE_KEY_CALL => Reply {
+                id: request.id,
+                answer: match self.take_device_key(&request.args, peer) {
+                    Ok(()) => Answer::Ok(Value::Null),
+                    Err(error) => Answer::Error(error),
+                },
+            },
             "host_folder" => Reply {
                 id: request.id,
                 answer: match self.folder(&request.args) {
@@ -1081,6 +1089,29 @@ impl Server {
             self.begin_work();
             Ok(())
         })
+    }
+
+    /// An app that signs the service in with `signInEngine` hands this computer's device key here, after each sign-in
+    /// and whenever its session sync turns on or off ([`DEVICE_KEY_CALL`]). `deviceKey` null: the service syncs nothing.
+    /// Only the person's own app may: a client through the socket, whose hello carried the host's token.
+    pub(crate) fn take_device_key(&self, args: &Value, peer: Peer) -> Result<(), String> {
+        if peer != Peer::Local {
+            return Err(DEVICE_KEY_REFUSED.into());
+        }
+        let host = self.own_service()?;
+        let text = match args.get("deviceKey") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(text)) => Some(text.as_str()),
+            Some(_) => return Err(NOT_A_DEVICE_KEY.into()),
+        };
+        if text.is_some_and(|text| crate::session_sync::key_from_text(text).is_none()) {
+            return Err(NOT_A_DEVICE_KEY.into());
+        }
+        if host.signed_in().1.is_empty() {
+            return Err(SIGNED_OUT_KEY.into());
+        }
+        host.local_sync().set_device(text);
+        Ok(())
     }
 
     /// An app signs the service out (`signOutEngine`), and the service keeps running.
@@ -1510,6 +1541,13 @@ pub fn relayed_refusal(relayed: bool, on_cloud: bool, call: &str) -> Option<&'st
 /// The refusals of [`relayed_refusal`].
 pub const RELAYED_MCP_SERVERS: &str = "A client Gateway relays hands this Nexus host no MCP servers.";
 pub const RELAYED_APP_REPLY: &str = "A client Gateway relays answers no tool calls of this Nexus host's agents.";
+
+/// The call by which the person's app hands its own service this computer's device key ([`Server::take_device_key`]),
+/// as `host_sign_in`'s `deviceKey` does for an app that signs the service in that way.
+pub const DEVICE_KEY_CALL: &str = "host_device_key";
+const DEVICE_KEY_REFUSED: &str = "Only the Nexus app on this computer hands this host a device key.";
+const NOT_A_DEVICE_KEY: &str = "Not a device key.";
+const SIGNED_OUT_KEY: &str = "Sign the Nexus service in before handing it a device key.";
 
 /// Who is at the other end of a connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2128,6 +2166,42 @@ pub(crate) mod tests {
             Answer::Ok(json!([]))
         );
         assert_eq!(workbench.threads().expect("the sessions")[0].title, "Docs");
+    }
+
+    #[tokio::test]
+    async fn only_the_apps_own_connection_hands_the_service_a_device_key() {
+        let server = local_service(false);
+        let host = server.local.as_ref().expect("the app's service");
+        let device = nexus_client::e2e::DeviceKey::generate();
+        let key = json!({ "deviceKey": nexus_client::e2e::b64u(&device.secret_bytes()[..]) });
+        // Signed out, the service has nobody to sync for.
+        assert!(server.take_device_key(&key, Peer::Local).is_err());
+        host.sign_in("https://gateway.invalid", "nxc_first", "https://gateway.invalid|acme");
+        // Only a client whose hello carried the host's token: not one that Gateway relays.
+        assert!(server.take_device_key(&key, Peer::Relayed).is_err());
+        assert!(
+            server
+                .take_device_key(&json!({ "deviceKey": "not a key" }), Peer::Local)
+                .is_err()
+        );
+        assert!(server.take_device_key(&json!({ "deviceKey": 7 }), Peer::Local).is_err());
+        assert!(!host.local_sync().on());
+        let reply = server
+            .answer(
+                Request {
+                    id: 1,
+                    call: DEVICE_KEY_CALL.into(),
+                    args: key.clone(),
+                },
+                Peer::Local,
+            )
+            .await;
+        assert!(matches!(reply.answer, Answer::Ok(_)), "{:?}", reply.answer);
+        assert!(host.local_sync().on());
+        server
+            .take_device_key(&json!({ "deviceKey": null }), Peer::Local)
+            .expect("taken back");
+        assert!(!host.local_sync().on());
     }
 
     #[tokio::test]

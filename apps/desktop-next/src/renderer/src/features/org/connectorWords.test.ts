@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { categoriesOf, disconnectAsk, groupOf, inOrder, isFound, ownerOf, shelfOf, statusOf, tabOf } from './connectorWords'
-import type { Availability, Connection, Connector } from '@shared/rest/connections'
+import { categoriesOf, disconnectAsk, groupOf, inOrder, isFound, ownerOf, shelfOf, splitRequests, statusOf, tabOf } from './connectorWords'
+import type { Availability, Connection, Connector, ConnectorRequest } from '@shared/rest/connections'
 
 const connector = (over: Partial<Connector> = {}): Connector => ({ id: 'linear', name: 'Linear', purpose: '', category: '', oauth: true, offered: true, usable: 'yes', connects: ['user'], fields: [], about: '', ...over })
 const account: Connection = { connector: 'linear', account: 'a', label: 'sam', scope: 'user', status: 'active' }
@@ -67,5 +67,17 @@ describe('finding a connector', () => {
   it('has the ones to reconnect first', () => {
     const one = (name: string, status: Connection['status']) => ({ name, accounts: [{ ...account, status }] })
     expect(inOrder([one('b', 'active'), one('A', 'active'), one('z', 'needs_reconnect')]).map((o) => o.name)).toEqual(['z', 'A', 'b'])
+  })
+})
+
+describe('splitting requests', () => {
+  const request = (id: string, state: ConnectorRequest['state']): ConnectorRequest => ({
+    id, connector: 'stripe', team: null, requestedBy: 'u_1', requestedAt: '2026-12-10T09:00:00Z', note: '', state, decidedBy: '', decidedAt: '',
+  })
+  it('puts open requests apart from decided ones, in their order', () => {
+    const all = [request('a', 'approved'), request('b', 'held'), request('c', 'declined'), request('d', 'held')]
+    const { open, decided } = splitRequests(all)
+    expect(open.map((one) => one.id)).toEqual(['b', 'd'])
+    expect(decided.map((one) => one.id)).toEqual(['a', 'c'])
   })
 })

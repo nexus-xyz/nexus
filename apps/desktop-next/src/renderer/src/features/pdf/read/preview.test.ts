@@ -113,7 +113,12 @@ it('rowsOf splits two columns at one height', () => {
 it('band is quick on a dense page', () => {
   const lines = Array.from({ length: 200 }, (_, i): Line => ['x'.repeat(100), i * 3.5, 6])
   const dense = page(typeset([...lines, ['Table 1: Layers', 710, 9]]))
-  const start = performance.now()
-  band(dense, 0)
-  expect(performance.now() - start).toBeLessThan(20)
+  // The least of five runs: a busy CI runner can stall any one of them.
+  let least = Number.POSITIVE_INFINITY
+  for (let run = 0; run < 5; run++) {
+    const start = performance.now()
+    band(dense, 0)
+    least = Math.min(least, performance.now() - start)
+  }
+  expect(least).toBeLessThan(20)
 })

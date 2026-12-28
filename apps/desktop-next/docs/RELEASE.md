@@ -83,6 +83,10 @@ The downloads server serves only the folders of versions and a few names. So the
 2. A release has the new address in it (`electron-builder.release.cjs`) and is published in both places.
 3. From then on only the new one moves. The old feed stays at that release, which leads everyone who comes late to the new address.
 
+## The engine of a release
+
+Each system's build takes the engine that main already compiled from the same commit, and compiles it only when there is none. main compiles it when the app moves to a new commit of the engine, and GitHub signs that it did (`sign-engine` in `.github/workflows/desktop-next-build.yml`). The release takes the file only with that signature, from main, for that commit and system. Without one, for any reason, the build says so and compiles, which takes about 13 minutes longer. To have it signed again, start `desktop-next-build` by hand on main while GitHub has no engine of that commit in its cache.
+
 ## What an update does
 
 It downloads by itself, and the person chooses when to restart. The engine is a program of its own and runs on, with its agents. Sign-in and sessions stay where they are. The engine makes way for its newer one later, when nothing runs in it.

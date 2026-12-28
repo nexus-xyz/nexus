@@ -3,9 +3,12 @@ import { useState } from 'react'
 import { call } from '@/services/platform'
 import { actionName, useAbilities } from '@/features/connector-actions'
 import { Waiting } from '@/features/settings'
-import { Button, Checkbox, Chevron, Collapse, Dialog } from '@/ui'
+import { Button, Checkbox, Chevron, Collapse, Dialog, SearchField } from '@/ui'
 import type { ChatPolicy, Connector } from '@shared/rest/connections'
-import { choose, unlisted, writeGroups } from './connectorWrites'
+import { choose, foundGroups, foundIds, foundWrites, pick, unlisted, writeGroups } from './connectorWrites'
+
+/** From this many actions, a search helps find one. */
+const SEARCH_FROM = 13
 
 /**
  * Which of one connector's changes Nexus may make in a session. Chosen, then read back once, then saved as one change.
@@ -20,6 +23,7 @@ export function WriteChoice({ connector, base: now, add, close }: { connector: C
   const mine = base.writes.filter((w) => w.connector === connector.id).map((w) => w.operation)
   const [picked, setPicked] = useState<ReadonlySet<string>>(() => new Set(mine))
   const [shut, setShut] = useState<Record<string, boolean>>({})
+  const [query, setQuery] = useState('')
   const [reviewing, setReviewing] = useState(false)
   const [busy, setBusy] = useState(false)
   const [refused, setRefused] = useState('')
@@ -27,9 +31,11 @@ export function WriteChoice({ connector, base: now, add, close }: { connector: C
   const groups = writeGroups(connector.id, listed)
   // Not said to be gone while the list is on its way.
   const gone = abilities.isPending ? [] : unlisted(connector.id, base.writes, abilities.data ?? [])
-  const { added, removed, writes } = choose(connector.id, base.writes, picked, listed)
   const nameOf = (id: string) => actionName(connector.id, id, abilities.data?.find((a) => a.id === id)?.title)
-  const pick = (ids: string[], on: boolean) => setPicked((was) => (on ? new Set([...was, ...ids]) : new Set([...was].filter((id) => !ids.includes(id)))))
+  const found = foundWrites(listed, query, nameOf)
+  const shownGroups = foundGroups(groups, query, nameOf)
+  const shownGone = foundIds(gone, query, nameOf)
+  const { added, removed, writes } = choose(connector.id, base.writes, picked, listed)
   const save = async () => {
     setBusy(true)
     setRefused('')
@@ -56,14 +62,15 @@ export function WriteChoice({ connector, base: now, add, close }: { connector: C
     )
   const choice = (id: string, name: string) => (
     <label key={id} className="flex items-start gap-2 py-1">
-      <Checkbox className="mt-0.5" label={name} checked={picked.has(id)} onCheckedChange={(on) => pick([id], on === true)} />
+      <Checkbox className="mt-0.5" label={name} checked={picked.has(id)} onCheckedChange={(on) => setPicked((was) => pick(was, [id], on === true))} />
       <span className="min-w-0">
         <span className="block break-words text-foreground">{name}</span>
         <span className="font-hint text-xs break-all text-faint">{id}</span>
       </span>
     </label>
   )
-  const all = listed.map((a) => a.id)
+  const shown = found.map((a) => a.id)
+  const searching = !!query.trim()
   return (
     <Dialog
       open
@@ -95,40 +102,52 @@ export function WriteChoice({ connector, base: now, add, close }: { connector: C
           </>
         ) : (
           <>
-            {all.length > 1 && (
+            {listed.length >= SEARCH_FROM && (
+              <SearchField className="shrink-0" aria-label="Search write permissions" placeholder="Search write permissions" value={query} onChange={(e) => setQuery(e.target.value)} />
+            )}
+            {listed.length > 1 && shown.length > 0 && (
               <div className="flex gap-2">
-                <Button size="sm" onClick={() => pick(all, true)}>
-                  All
+                <Button size="sm" onClick={() => setPicked((was) => pick(was, shown, true))}>
+                  {searching ? 'All shown' : 'All'}
                 </Button>
-                <Button size="sm" onClick={() => pick(all, false)}>
-                  None
+                <Button size="sm" onClick={() => setPicked((was) => pick(was, shown, false))}>
+                  {searching ? 'None shown' : 'None'}
                 </Button>
               </div>
             )}
-            {gone.length > 0 && (
+            {shownGone.length > 0 && (
               <div>
                 <p className="font-medium text-foreground">No longer listed</p>
-                <p className="text-xs">{connector.name} doesn&apos;t list {gone.length === 1 ? 'this' : 'these'} now, so what {gone.length === 1 ? 'it does' : 'they do'} can&apos;t be checked. Once saved without {gone.length === 1 ? 'it, it' : 'them, they'} can&apos;t be allowed again.</p>
-                {gone.map((id) => choice(id, nameOf(id)))}
+                <p className="text-xs">{connector.name} doesn&apos;t list {shownGone.length === 1 ? 'this' : 'these'} now, so what {shownGone.length === 1 ? 'it does' : 'they do'} can&apos;t be checked. Once saved without {shownGone.length === 1 ? 'it, it' : 'them, they'} can&apos;t be allowed again.</p>
+                {shownGone.map((id) => choice(id, nameOf(id)))}
               </div>
             )}
-            {groups.length === 1 && <div>{listed.map((a) => choice(a.id, nameOf(a.id)))}</div>}
+            {groups.length === 1 && <div>{found.map((a) => choice(a.id, nameOf(a.id)))}</div>}
             {groups.length > 1 &&
-              groups.map((group, at) => {
+              shownGroups.map((group, at) => {
                 const ids = group.writes.map((a) => a.id)
                 const count = ids.filter((id) => picked.has(id)).length
-                const open = !(shut[group.name] ?? at > 0)
+                const open = searching || !(shut[group.name] ?? at > 0)
                 return (
                   <div key={group.name}>
                     <div className="flex items-center gap-2">
-                      <Checkbox label={`All of ${group.name}`} checked={count === ids.length ? true : count ? 'indeterminate' : false} onCheckedChange={(on) => pick(ids, on === true)} />
-                      <button type="button" aria-expanded={open} className="flex min-h-7 flex-1 items-center gap-2 rounded-sm text-left font-medium text-foreground" onClick={() => setShut({ ...shut, [group.name]: open })}>
-                        {group.name}
-                        <span className="font-normal text-faint tabular-nums">
-                          {count} of {ids.length}
+                      <Checkbox label={`All ${searching ? 'shown ' : ''}of ${group.name}`} checked={count === ids.length ? true : count ? 'indeterminate' : false} onCheckedChange={(on) => setPicked((was) => pick(was, ids, on === true))} />
+                      {searching ? (
+                        <span className="flex min-h-7 flex-1 items-center gap-2 font-medium text-foreground">
+                          {group.name}
+                          <span className="font-normal text-faint tabular-nums">
+                            {count} of {ids.length}
+                          </span>
                         </span>
-                        <Chevron open={open} className="ml-auto text-faint" />
-                      </button>
+                      ) : (
+                        <button type="button" aria-expanded={open} className="flex min-h-7 flex-1 items-center gap-2 rounded-sm text-left font-medium text-foreground" onClick={() => setShut({ ...shut, [group.name]: open })}>
+                          {group.name}
+                          <span className="font-normal text-faint tabular-nums">
+                            {count} of {ids.length}
+                          </span>
+                          <Chevron open={open} className="ml-auto text-faint" />
+                        </button>
+                      )}
                     </div>
                     <Collapse open={open} className="pl-6">
                       {ids.map((id) => choice(id, nameOf(id)))}
@@ -137,6 +156,7 @@ export function WriteChoice({ connector, base: now, add, close }: { connector: C
                 )
               })}
             {abilities.data && !listed.length && !gone.length && <p>{connector.name} has no actions that make changes.</p>}
+            {searching && !shownGroups.length && !shownGone.length && (listed.length > 0 || gone.length > 0) && <p>Nothing found for “{query.trim()}”.</p>}
           </>
         )}
         {refused && (

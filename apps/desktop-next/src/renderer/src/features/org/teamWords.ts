@@ -1,5 +1,7 @@
 // The team forms' rules (GPUI teams/model.rs).
 
+import { usd } from './format'
+
 export const slugOf = (name: string) =>
   name
     .toLowerCase()
@@ -22,3 +24,24 @@ export const addedText = (added: { pending: boolean; who: string; isDefault: boo
   added.pending
     ? `${added.who} isn't in your organization yet: they join ${team} when they sign up with that email.`
     : `Added ${added.who} to ${team}${added.isDefault ? '; it is now their default team' : ''}.`
+
+export const roleLabel = (lead: boolean) => (lead ? 'Lead' : 'Member')
+
+export const defaultTeamLabel = (pending: boolean, isDefault: boolean, home: boolean) =>
+  pending ? (home ? 'This team, when they join' : '–') : isDefault ? 'This team' : '–'
+
+export const spendLabel = (spentUsd?: number) => (spentUsd === undefined ? '–' : usd(spentUsd))
+
+export interface MemberFact {
+  key: 'role' | 'spent' | 'default'
+  label: string
+  value: string
+}
+
+/** The Role, Spent and Default team columns, under the name when the table is narrow. Facts without a value are left out. */
+export const memberFacts = (facts: { lead: boolean; pending: boolean; isDefault: boolean; home: boolean; spentUsd?: number }): MemberFact[] =>
+  [
+    { key: 'role' as const, label: 'Role', value: roleLabel(facts.lead) },
+    { key: 'spent' as const, label: 'Spent, 30 days', value: spendLabel(facts.spentUsd) },
+    { key: 'default' as const, label: 'Default team', value: defaultTeamLabel(facts.pending, facts.isDefault, facts.home) },
+  ].filter((fact) => fact.value !== '–')
