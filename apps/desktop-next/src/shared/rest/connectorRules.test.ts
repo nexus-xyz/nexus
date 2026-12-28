@@ -101,3 +101,12 @@ describe('the catalog', () => {
     expect(await drawn(undefined)).toBeUndefined()
   })
 })
+
+it('changes only the personal write switch and verifies the answer', async () => {
+  const personal = gateway({ enabled: false }, (body) => body)
+  await personal.run('connections.setAgentWrites', { enabled: true })
+  expect(personal.sent.map((one) => one.body)).toEqual([{ enabled: true }])
+  const stale = gateway({}, () => ({ enabled: true }))
+  await expect(stale.run('connections.setAgentWrites', { enabled: false })).rejects.toThrow("didn't confirm")
+  expect(await stale.run('connections.agentWrites', {})).toBeNull()
+})
