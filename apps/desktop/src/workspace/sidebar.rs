@@ -582,13 +582,18 @@ impl Workspace {
     /// The organization's name as the switcher shows it ("Personal" for the person's own account) and its mark: the
     /// logo, the person's icon, or the initials. The sidebar's switcher and the panel's pill both show them.
     pub(super) fn org_mark(&self, palette: Palette, cx: &App) -> (SharedString, AnyElement) {
-        let name: SharedString = self
-            .org_scope
-            .account(cx)
-            .map(|account| account.org_name.clone().into())
-            .unwrap_or_else(|| "Nexus".into());
-        let logo = self.org_scope.account(cx).and_then(|account| account.org_logo.clone());
-        let personal = self.org_scope.account(cx).is_some_and(|account| account.personal);
+        let account = self.org_scope.account(cx);
+        // Mid-switch, the organization picked: its account is not read yet (`cold_start::Switch`).
+        let picked = self.home_load.switch().map(|switch| &switch.to);
+        let (name, logo, personal): (SharedString, _, _) = match (account, picked) {
+            (Some(account), _) => (
+                account.org_name.clone().into(),
+                account.org_logo.clone(),
+                account.personal,
+            ),
+            (None, Some(org)) => (org.name.clone().into(), org.logo.clone(), org.personal),
+            (None, None) => ("Nexus".into(), None, false),
+        };
         let name: SharedString = if personal { tr("Personal") } else { name };
         let mark = match logo {
             None if personal => glyph(Lucide::User, palette.icon).size(px(16.)).into_any_element(),
@@ -787,9 +792,12 @@ impl Workspace {
     /// The sidebar's lists wait for their first read: this computer's projects and sessions (`refresh_code_overview`),
     /// and in Gateway mode the project list (saved or read). Until both are in, the sections and projects show one
     /// skeleton, and then arrive together, as the folders did. An error ends the wait: the overview read answers it. With
-    /// no store open yet (no organization known, offline) nothing is read, so nothing is waited for.
+    /// no store open yet (no organization known, offline) nothing is read, so nothing is waited for. An organization
+    /// switch waits from the pick: the lists shown until the next account is read are the old organization's.
     pub(super) fn sidebar_loading(&self, cx: &App) -> bool {
-        (self.code_scope.is_some() && !self.code_list.loaded) || self.org_scope.projects_mode.read(cx).loading()
+        self.home_load.switch().is_some()
+            || (self.code_scope.is_some() && !self.code_list.loaded)
+            || self.org_scope.projects_mode.read(cx).loading()
     }
 
     /// The projects' group under the sections: its head, then each project with the sessions `listed` left it. With
@@ -829,10 +837,11 @@ impl Workspace {
             )
         });
         // Gateway mode: the saved list while the Gateway can't be reached says so, and skeleton rows wait for the first.
-        let group = group.children(super::gateway_rows::offline_line(
-            self.org_scope.projects_mode.read(cx),
-            palette,
-        ));
+        // Mid-switch, the mode read is the old organization's: its offline line is not the next one's.
+        let group = group.children(
+            super::gateway_rows::offline_line(self.org_scope.projects_mode.read(cx), palette)
+                .filter(|_| self.home_load.switch().is_none()),
+        );
         if self.sidebar_loading(cx) && !self.filtering(sb) {
             // Still at first, then breathing: a read that answers within `HOLD_OFF` shows no loader moving.
             let since = self.home_load.lanes.projects.wait();
