@@ -68,6 +68,7 @@ export function Reader({ sha256, bytes, path, file, forAgent, onAsk, quote }: Re
   useEffect(() => {
     let made: Book | undefined
     let notes: Notebook | undefined
+    let unsubscribe: (() => void) | undefined
     let gone = false
     let timer: ReturnType<typeof setTimeout> | undefined
     const keep = () => {
@@ -86,7 +87,7 @@ export function Reader({ sha256, bytes, path, file, forAgent, onAsk, quote }: Re
         panel.current = reading.contents
         setContents(reading.contents)
         made = new Book(host.current!, bytes, reading)
-        made.store.subscribe((now, was) => {
+        unsubscribe = made.store.subscribe((now, was) => {
           if (now.spot !== was.spot || now.zoom !== was.zoom || now.layout !== was.layout || now.theme !== was.theme) timer ??= setTimeout(keep, 1000)
         })
         const search = sought.current?.file === file ? sought.current : undefined
@@ -110,6 +111,7 @@ export function Reader({ sha256, bytes, path, file, forAgent, onAsk, quote }: Re
       keep()
       // One that was still opening leaves the search as it was.
       if (made?.state.pages) sought.current = made.state.finding ? { file, typed: made.typing ?? made.state.typed, there: (made.typing ?? made.state.typed) === made.state.typed && !!made.state.matches?.hits.length, cursor: !!document.activeElement?.closest('[data-pdf-find]') } : undefined
+      unsubscribe?.()
       notes?.close()
       made?.close()
       setNotebook(undefined)

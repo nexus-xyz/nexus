@@ -194,7 +194,7 @@ const fileQuery = (session: string, path: string) => ({
   queryKey: key(session, 'file', path),
   queryFn: () => readFile(session, path),
   staleTime: isPdfPath(path) ? PREFETCH_FRESH_MS : 0,
-  gcTime: 60_000,
+  gcTime: isPdfPath(path) ? PREFETCH_FRESH_MS : 60_000,
   retry: false,
 })
 
