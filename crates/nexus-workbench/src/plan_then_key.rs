@@ -127,7 +127,7 @@ pub(crate) async fn person_picks_key(workbench: &Workbench, thread_id: &str) -> 
     }
     if pay_with_key(workbench, thread_id, resets_at(workbench, &summary))? {
         let (this, id) = (workbench.clone(), thread_id.to_string());
-        nexus_task::spawn(async move { this.continue_scheduled(&id).await });
+        nexus_task::spawn(async move { crate::past_plan::continue_scheduled(&this, &id).await });
     }
     Ok(())
 }
@@ -234,7 +234,7 @@ pub(crate) fn payer_was_picked(workbench: &Workbench, thread_id: &str) -> Result
         record.summary.limited = record.summary.limited.map(goes_on_now);
     })?;
     let (this, id) = (workbench.clone(), thread_id.to_string());
-    nexus_task::spawn(async move { this.continue_scheduled(&id).await });
+    nexus_task::spawn(async move { crate::past_plan::continue_scheduled(&this, &id).await });
     Ok(())
 }
 
