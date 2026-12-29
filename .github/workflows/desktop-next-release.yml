@@ -1,6 +1,6 @@
 # A release of the Electron app (apps/desktop-next), from main and by hand. apps/desktop-next/docs/RELEASE.md says how.
 #
-# Separate jobs, as in release.yml:
+# Separate jobs:
 #   build     packs the app for each system. It runs npm and cargo, so it holds no secret and no identity. The engine is
 #             the one that main compiled and signed (desktop-next-build.yml), or compiled here when there is none.
 #   sign-mac  signs and notarizes both Mac apps as soon as they are packed.
@@ -117,7 +117,7 @@ jobs:
       NEXUS_BUILD_VERSION: ${{ needs.plan.outputs.version }}
       NEXUS_PLACE: ${{ inputs.place }}
       NEXUS_SIGNING: later
-      # As in today's beta (release.yml). Neither is a secret.
+      # As in today's beta. Neither is a secret.
       NEXUS_DESKTOP_BETA_BOARD_ORIGIN: ${{ vars.NEXUS_DESKTOP_BETA_BOARD_ORIGIN }}
       NEXUS_DESKTOP_BETA_BOARD_ORG_SHA256: ${{ vars.NEXUS_DESKTOP_BETA_BOARD_ORG_SHA256 }}
     steps: &build-steps
@@ -270,13 +270,6 @@ jobs:
           pattern: unsigned-next-mac-*
           path: ${{ runner.temp }}/unsigned
           merge-multiple: true
-      # The app has copies of the lists that today's app has: the same keys sign the updates of both.
-      - name: Are the keys in the app the ones we sign with?
-        run: |
-          for list in updater-keys.txt updater-keys-stable.txt; do
-            diff <(grep -Ev '^[[:space:]]*(#|$)' "apps/desktop/packaging/$list") <(grep -Ev '^[[:space:]]*(#|$)' "apps/desktop-next/build/$list") ||
-              { echo "::error::apps/desktop-next/build/$list differs from apps/desktop/packaging/$list. Nothing was signed."; exit 1; }
-          done
       - name: Import the Developer ID certificate
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
@@ -307,7 +300,7 @@ jobs:
           unset KEY_FILE
           export NAME=nexus-electron
           if [[ "$PLACE" == installed ]]; then NAME=nexus-desktop; fi
-          export MAKE_DMG="$PWD/apps/desktop/packaging/macos/create-dmg.sh"
+          export MAKE_DMG="$PWD/apps/desktop-next/packaging/mac/create-dmg.sh"
           one() { # <system> <arch as in the file names>
             local folder="$RUNNER_TEMP/app-$1"
             mkdir -p "$folder"
@@ -383,7 +376,7 @@ jobs:
               *) echo "::error::Unexpected unsigned file: $file"; exit 1 ;;
             esac
           done
-      # The same program, by the same hash, as in release.yml.
+      # The same minisign release and hash as before.
       - name: Install minisign
         env:
           MINISIGN_URL: https://github.com/jedisct1/minisign/releases/download/0.12/minisign-0.12-macos.zip
@@ -431,7 +424,7 @@ jobs:
           # They are in the feeds now.
           mkdir "$RUNNER_TEMP/in-the-feed"
           mv "$OUT"/*.update.sig "$RUNNER_TEMP/in-the-feed/"
-          node check.mjs "$OUT" "$VERSION" "$PLACE" "$GITHUB_WORKSPACE/apps/desktop/packaging/updater-keys$([[ "$CHANNEL" != stable ]] || echo -stable).txt"
+          node check.mjs "$OUT" "$VERSION" "$PLACE" "$GITHUB_WORKSPACE/apps/desktop-next/build/updater-keys$([[ "$CHANNEL" != stable ]] || echo -stable).txt"
           { echo '```'; cat "$OUT/SHA256SUMS"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -524,7 +517,7 @@ jobs:
     needs: [plan, sign, open]
     if: ${{ !cancelled() && !inputs.dry_run && (needs.open.result == 'success' || contains(fromJSON('["switch", "off"]'), needs.plan.outputs.kind) || needs.plan.outputs.kind == 'back') }}
     uses: ./.github/workflows/release.yml
-    # As much as release.yml's own jobs ask for: GitHub wants that of whoever calls it, also for jobs that do not run.
+    # As much as release.yml's `next` job asks for: GitHub wants that of whoever calls it, also for jobs that do not run.
     permissions:
       contents: write
       id-token: write
