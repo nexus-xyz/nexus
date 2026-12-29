@@ -1,5 +1,6 @@
 import type { Choice } from '@shared/nexus-kit/protocol/types'
 import type { SessionLogin } from '@shared/rest/sessionLogin'
+import type { OwnKey } from '@/models/ownKey'
 import type { PickerPlace } from './offers'
 
 export interface Picked {
@@ -33,6 +34,8 @@ export interface PickerProps {
   session?: boolean
   /** When an open session goes to that account, and what it keeps there. Said before the pick. */
   moving?(account: string): string
+  /** The organization's own key can pay for this open session until its plan resets, or does (`until`). `says`: what comes of the pick. */
+  ownKey?: OwnKey & { says: string }
   /** The plan login that an open cloud session runs on. Undefined: none, and it can get none. */
   login?: SessionLogin
   /** Absent: this model has one speed. */

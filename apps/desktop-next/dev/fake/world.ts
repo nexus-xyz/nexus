@@ -80,6 +80,8 @@ export interface World {
   filesBack?: RewindSessionWithFilesAnswer
   /** Features that this computer's engine is too old for. */
   lacks?: string[]
+  /** The engine lets the person put a session on the organization's own key (./plans.ts). */
+  ownKey?: true
   /** What the cloud can already do that an older one cannot. */
   cloudCan?: ('startNotes' | 'cancelStart' | 'terminalList')[]
   /** Cloud sessions whose machine is older than their server: it refuses some calls with `unknown_call`. */

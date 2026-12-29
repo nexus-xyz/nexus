@@ -3,6 +3,7 @@ import type { SessionRow } from '@shared/nexus-kit/protocol/types'
 import { Gauge, type Paying } from '@/features/gauge'
 import { ModelPicker } from '@/features/model-picker'
 import { configureSession, useIsSideChat, useKeeps, useServerOf, useSessionRow } from '@/models/sessions'
+import { useOwnKey } from '@/models/ownKey'
 import { openOverlay } from '@/models/overlay'
 import { projectOrNone } from '@/models/sessions/place'
 import { core } from '@/services/core'
@@ -71,6 +72,7 @@ export function SessionPickers({ session }: { session: string }) {
   const paid = usePaid(session)
   const login = useSessionLogin(session)
   const keeps = useKeeps(session)
+  const ownKey = useOwnKey(session)
   if (!row) return null
   const { agent, model, effort, mode, fast, details } = row
   const provider = details?.provider
@@ -82,6 +84,9 @@ export function SessionPickers({ session }: { session: string }) {
     if (account !== login!.id && !(await changeLogin(session, agent ?? '', account!))) return
     if (rest.model && rest.model !== model) set(rest)
   }
+  /** The person's plan, or the key of their organization for as long as that plan is used up. */
+  const setPayer = (pays: 'gateway' | 'subscription', { model, account }: { model?: string; account?: string }) => set({ ...(model && { model }), ...(pays === 'gateway' ? { via: 'nexus' } : { via: 'subscription', account }) })
+  const onKey = provider === 'nexus'
   return (
     <>
       <ModelPicker
@@ -99,8 +104,9 @@ export function SessionPickers({ session }: { session: string }) {
         login={login}
         provider={provider}
         account={details?.account ?? ''}
-        // Nexus credits or a plan: that changes only with the agent. Another account of the same plan can be picked.
-        onPick={({ agent: to, payer: pays, provider: _, ...change }) => (to ? switchTo(to, { via: pays && (pays === 'subscription' ? 'subscription' : 'nexus'), model: change.model, account: change.account }) : login && change.account !== undefined ? void setOnLogin(change) : set(change))}
+        ownKey={ownKey && { ...ownKey, says: row.limited ? 'This session goes on with it now.' : 'It pays for this session from your next message.' }}
+        // Nexus credits or a plan: that changes only with the agent, or for a while with the organization's own key.
+        onPick={({ agent: to, payer: pays, provider: _, ...change }) => (ownKey && !to && pays && (pays === 'gateway') !== onKey ? setPayer(pays, change) : to ? switchTo(to, { via: pays && (pays === 'subscription' ? 'subscription' : 'nexus'), model: change.model, account: change.account }) : login && change.account !== undefined ? void setOnLogin(change) : set(change))}
       />
       {paid && <Gauge {...paid} />}
     </>

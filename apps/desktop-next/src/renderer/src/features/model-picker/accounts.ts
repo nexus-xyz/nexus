@@ -23,6 +23,8 @@ export interface Account {
   /** New sessions start on it. */
   starts?: boolean
   limits: readonly PlanLimit[]
+  /** The organization's own key, for a session whose plan pays again later. */
+  ownKey?: true
   /** Why nothing can be picked on it. */
   why?: string
 }
@@ -169,10 +171,10 @@ export function keyOf(accounts: readonly Account[], agent: string | null | undef
 }
 
 /** Why an open session cannot go to `runs` on `to`. `moves`: its agent can change accounts then, as the server says.
- *  `refuses`: the rule for another agent. */
-export function staysOn(session: { agent: string; current: string; moves: boolean }, to: Account, runs: string, nameOf: (agent: string) => string, refuses?: (agent: string) => string | undefined): string | undefined {
+ *  `ownKey`: it can go between its plan and the organization's key. `refuses`: the rule for another agent. */
+export function staysOn(session: { agent: string; current: string; moves: boolean; ownKey?: boolean }, to: Account, runs: string, nameOf: (agent: string) => string, refuses?: (agent: string) => string | undefined): string | undefined {
   if (runs !== session.agent) return refuses?.(runs)
-  if (to.key === session.current) return undefined
+  if (to.key === session.current || session.ownKey) return undefined
   if (session.current === NEXUS) return `This session runs on ${throughNexus(session.agent)}. Start a new one to use this plan.`
   if (!to.agent) return `This session runs on your plan. Start a new one to use ${throughNexus(session.agent)}.`
   return session.moves ? undefined : `${nameOf(runs)} keeps one account for the whole session. Start a new one to use this account.`
