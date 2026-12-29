@@ -33,11 +33,12 @@ pub struct AgentSchedule {
 const REVIEW_SCHEDULE: &str = "A review session can't add schedules.";
 
 impl Workbench {
-    /// The calling session, in the signed-in organization.
+    /// The calling session, in the signed-in organization or in one the person switched away from whose runs go on:
+    /// its schedules are filed in, and read from, its own organization.
     pub(super) fn schedule_caller(&self, caller: &str) -> Result<crate::store::ThreadRecord, OrchError> {
         self.reader()
             .thread(caller)?
-            .filter(|record| self.in_scope(&record.scope))
+            .filter(|record| self.in_run_scope(&record.scope))
             .ok_or_else(|| {
                 OrchError::new(
                     OrchCode::OrgMismatch,
@@ -125,14 +126,27 @@ impl Workbench {
             .map_err(|message| OrchError::new(OrchCode::BadInput, message))
     }
 
-    /// The schedules on the caller's project.
+    /// The schedules on the caller's project, in the caller's organization.
     pub fn schedules_for(&self, caller: &str) -> Result<Vec<ScheduleView>, OrchError> {
-        let project = self.schedule_caller(caller)?.summary.project_id;
+        let record = self.schedule_caller(caller)?;
+        let project = record.summary.project_id;
         Ok(self
-            .schedules()?
+            .schedules_in(record.scope.scope())?
             .into_iter()
             .filter(|view| view.schedule.project_id == project)
             .collect())
+    }
+
+    /// Schedule `id` when it is on the caller's project, in the caller's organization.
+    pub(super) fn caller_schedule(
+        &self,
+        caller: &crate::store::ThreadRecord,
+        id: &str,
+    ) -> Result<super::Schedule, OrchError> {
+        self.schedule_in(caller.scope.scope(), id)
+            .ok()
+            .filter(|schedule| schedule.project_id == caller.summary.project_id)
+            .ok_or_else(|| OrchError::new(OrchCode::BadInput, "No such schedule on this project."))
     }
 
     /// `list_schedules`' answer: every schedule on the caller's project, the person's too, each with who added it
@@ -154,11 +168,7 @@ impl Workbench {
     /// Deletes a schedule an agent added on the caller's project.
     pub fn unschedule_for(&self, caller: &str, id: &str) -> Result<(), OrchError> {
         let caller = self.schedule_caller(caller)?;
-        let schedule = self
-            .schedule_in_scope(id)
-            .ok()
-            .filter(|schedule| schedule.project_id == caller.summary.project_id)
-            .ok_or_else(|| OrchError::new(OrchCode::BadInput, "No such schedule on this project."))?;
+        let schedule = self.caller_schedule(&caller, id)?;
         self.allow_nexus(&caller, schedule.agent)?;
         if schedule.created_by.is_none() {
             return Err(OrchError::new(
@@ -166,6 +176,10 @@ impl Workbench {
                 "The person added that schedule: only they can change it, in Settings.",
             ));
         }
-        Ok(self.delete_schedule(id)?)
+        // One that moved to a local bot stays: its bot would run on, unlisted.
+        if schedule.moved.is_some() {
+            return Err(OrchError::new(OrchCode::BadInput, super::MOVED));
+        }
+        Ok(self.store().delete_schedule(id)?)
     }
 }
