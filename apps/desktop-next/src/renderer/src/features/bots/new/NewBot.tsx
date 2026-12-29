@@ -11,7 +11,7 @@ import { keep, startBots, useBots } from '../api'
 import { Facet } from '../Facet'
 import { BotModel } from '../page/BotChips'
 import { useNewPays } from '../page/pay'
-import { BOT_AGENTS, NAME_MAX, refusalLine } from '../rules/bots'
+import { BOT_AGENTS, NAME_MAX, PLAN_CANT_PAY, refusalLine } from '../rules/bots'
 import { nameFix } from '../rules/draft'
 import { LOOKS, lookOf, type Look, nextUnused } from '../rules/facet'
 import { greetingOf } from '../rules/hello'
@@ -29,6 +29,8 @@ export function NewBotDialog({ close, company = false }: { close(): void; compan
   const [refusal, setRefusal] = useState<string>()
   // Create was pressed while nobody pays for it.
   const [asked, setAsked] = useState(false)
+  // Gateway says that the plan can't pay for it.
+  const [cantPay, setCantPay] = useState<string>()
   const [creating, setCreating] = useState(false)
 
   // Until the person picks: the first look that no bot of theirs has.
@@ -37,6 +39,8 @@ export function NewBotDialog({ close, company = false }: { close(): void; compan
   // The person's plan when it can pay. The budget only when they say so: here, or in the model picker.
   const { pays, budget, missing } = useNewPays({ ...runs, owner, runsOn: 'cloud' })
   const bot = { ...runs, pays, owner, runsOn: 'cloud', projects: [] as string[] } as const
+
+  const unpaid = cantPay ?? (asked ? missing : undefined)
 
   const create = async (payer = missing ? undefined : pays) => {
     if (creating) return
@@ -47,6 +51,7 @@ export function NewBotDialog({ close, company = false }: { close(): void; compan
     setFix(wrong)
     setRefusal(undefined)
     setAsked(!payer)
+    setCantPay(undefined)
     if (wrong || !payer) return
     // A person's own bot is theirs alone until they share it. The company's is there for its people.
     const draft: NewBot = { ...runs, name: name.trim(), job: '', greeting: greetingOf(name), owner, avatar: shown, pays: payer, projects: [], audience: company ? 'projects' : 'private' }
@@ -57,7 +62,9 @@ export function NewBotDialog({ close, company = false }: { close(): void; compan
       made = await call('bots.create', draft)
     } catch (error) {
       if (!same()) return
-      setRefusal(refusalLine(error as Refusal, draft.agent, draft.model))
+      const refused = error as Refusal
+      const say = refused.code === PLAN_CANT_PAY ? setCantPay : setRefusal
+      say(refusalLine(refused, draft.agent, draft.model))
       setCreating(false)
       // The answer can be lost after the bot was made: the list says so, and its name is then taken.
       return void queryClient.invalidateQueries({ queryKey: ['bots'] })
@@ -78,7 +85,7 @@ export function NewBotDialog({ close, company = false }: { close(): void; compan
       footer={
         <div className="flex min-w-0 flex-1 items-center gap-2">
           <div className="-ml-2 flex min-w-0 flex-1">
-            <BotModel bot={bot} unpaid={!!missing} onPick={({ model, effort, ...rest }) => setRuns((was) => ({ ...was, ...rest, ...(model !== undefined && { model: model ?? undefined }), ...(effort !== undefined && { effort: effort ?? undefined }) }))} />
+            <BotModel bot={bot} unpaid={!!missing} onPick={({ model, effort, ...rest }) => (setCantPay(undefined), setRuns((was) => ({ ...was, ...rest, ...(model !== undefined && { model: model ?? undefined }), ...(effort !== undefined && { effort: effort ?? undefined }) })))} />
           </div>
           <Button variant="primary" loading={creating} onClick={() => void create()}>
             {creating ? 'Creating…' : 'Create bot'}
@@ -100,9 +107,9 @@ export function NewBotDialog({ close, company = false }: { close(): void; compan
               {fix ?? refusal}
             </p>
           )}
-          {asked && missing && !fix && (
+          {unpaid && !fix && (
             <div role="alert" className="flex items-center gap-3 text-sm">
-              <p className="min-w-0 flex-1 text-pretty">{missing}</p>
+              <p className="min-w-0 flex-1 text-pretty">{unpaid}</p>
               <Button size="sm" onClick={() => (setRuns((was) => ({ ...was, pays: 'credits' })), void create('credits'))}>
                 Use {budget}
               </Button>

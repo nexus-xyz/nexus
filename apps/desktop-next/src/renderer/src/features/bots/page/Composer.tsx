@@ -19,7 +19,7 @@ import { BotModel, BotPays } from './BotChips'
 import { sendTo, type Steps, skipEvents, stopRun, takeBack, useSkipping, useStopping, useTakingBack } from './chatRuns'
 import { useModelMarks } from './marks'
 import { SourceIcon } from './Turns'
-import { changeBot, useGauge } from './pay'
+import { changeBot, useGauge, usePays } from './pay'
 
 /** The bot's message box. A message is words only: Gateway takes nothing else for a bot. */
 export function Composer({ bot, chat, runs, queued, steps }: { bot: Bot; chat: string | undefined; runs: readonly Run[]; queued: readonly Run[]; steps: Steps }) {
@@ -35,6 +35,7 @@ export function Composer({ bot, chat, runs, queued, steps }: { bot: Bot; chat: s
   const admin = useAdmin()
   const { features } = useAccess()
   const gauge = useGauge((s) => s.open)
+  const budget = usePays(bot)?.budget
   const mine = canChange(bot, admin)
   const no = refuses(bot)
   const working = runs.find(({ status }) => status === 'running')
@@ -167,7 +168,7 @@ export function Composer({ bot, chat, runs, queued, steps }: { bot: Bot; chat: s
                 bot={bot}
                 words="The bot's model. A change applies from the next run."
                 onPick={(picked, offered) =>
-                  void changeBot(bot, picked).then((ok) => {
+                  void changeBot(bot, picked, budget).then((ok) => {
                     const newest = runs.find(({ status }) => status !== 'cancelled')
                     if (!ok || !newest) return
                     const now = { model: bot.model, effort: bot.effort, ...picked }
@@ -177,7 +178,7 @@ export function Composer({ bot, chat, runs, queued, steps }: { bot: Bot; chat: s
                   })
                 }
               />
-              <BotPays bot={bot} title="Billing" open={gauge} onOpenChange={(open) => useGauge.setState({ open })} onPick={(pays) => void changeBot(bot, { pays })} />
+              <BotPays bot={bot} title="Billing" open={gauge} onOpenChange={(open) => useGauge.setState({ open })} onPick={(pays) => void changeBot(bot, { pays }, budget)} />
             </>
           )}
           {!no && <Stash draft={draft} open={drafts} onOpenChange={setDrafts} />}
