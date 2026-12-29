@@ -105,7 +105,7 @@ export function readRun(answer: unknown): Run | null {
     sessions: list(r.sessions).flatMap((s) => (str(s.id) ? [{ id: str(s.id), role: oneOf(s.role, 'run', 'worker'), attempt: num(s.attempt) }] : [])),
     reason: str(reason.code)
       ? {
-          code: oneOf(reason.code, 'waiting_for_computer', 'no_plan', 'plan_used_up', 'budget_limit', 'cloud_unavailable', 'start_failed', 'delivery_uncertain', 'history_off'),
+          code: oneOf(reason.code, 'waiting_for_computer', 'no_plan', 'plan_unsupported', 'plan_used_up', 'budget_limit', 'cloud_unavailable', 'start_failed', 'delivery_uncertain', 'history_off'),
           until: num(reason.untilMs),
           level: words(reason.level),
           limitMicros: num(reason.limitMicros),

@@ -245,6 +245,59 @@ async fn a_name_outside_the_project_or_a_failed_clone_leaves_nothing() {
 }
 
 #[test]
+fn only_the_projects_own_repositories_are_read_from_a_message() {
+    let listed = |repo: &str, folder: &str, here| Listed {
+        repo: repo.into(),
+        folder: folder.into(),
+        branch: None,
+        here,
+    };
+    let list = [
+        listed("acme/app", "app", true),
+        listed("acme/web", "web", false),
+        listed("acme/api.v2", "api.v2", false),
+        listed("acme/docs", "docs", false),
+    ];
+    let named = |text: &str| super::mentioned(text, &list);
+    assert_eq!(named("fix @web and @acme/api.v2."), ["web", "api.v2"]);
+    assert_eq!(
+        named("see (@Web/src/a.rs) and @\"docs/a b.md\", then @web again"),
+        ["web", "docs"]
+    );
+    // Here already, in an address, a longer name, someone else's repository, or no "@".
+    for text in [
+        "@app",
+        "mail me@web",
+        "@website",
+        "@other/web",
+        "the web repository",
+        "@",
+    ] {
+        assert_eq!(named(text), Vec::<String>::new(), "{text}");
+    }
+}
+
+#[tokio::test]
+async fn a_repository_that_a_message_names_arrives_without_a_call() {
+    let home = dir("later-named");
+    let github = dir("later-named-github");
+    repository(&github, "api", "main", &[("code.txt", "api\n")]);
+    let (setup, _) = booted(&home, vec![sibling("api", None), sibling("docs", None)]);
+    let later = Later::new(setup, home.clone(), path_to(&github));
+    assert_eq!(later.fetch_named("read @api please"), ["api"]);
+    for _ in 0..600 {
+        if home.join("Acme/api/code.txt").is_file() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(home.join("Acme/api/code.txt").is_file());
+    assert!(!home.join("Acme/docs").exists());
+    let _ = std::fs::remove_dir_all(&home);
+    let _ = std::fs::remove_dir_all(&github);
+}
+
+#[test]
 fn a_refused_clone_does_not_send_a_cloud_agent_to_sign_in() {
     let said = "fatal: could not read Username for 'https://github.com': terminal prompts disabled";
     let why = crate::clone::failure("https://github.com/acme/web.git", said);
