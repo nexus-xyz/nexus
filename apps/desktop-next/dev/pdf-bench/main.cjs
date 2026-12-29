@@ -1,5 +1,5 @@
 // Serve one isolated renderer per job. Reusing a renderer can hang after large files.
-const { app, BrowserWindow } = require('electron')
+const { app, BrowserWindow, protocol } = require('electron')
 const http = require('node:http')
 const fs = require('node:fs')
 const path = require('node:path')
@@ -18,7 +18,9 @@ process.env.ELECTRON_DISABLE_SECURITY_WARNINGS = 'true'
 const assets = path.resolve(__dirname, '../../node_modules/pdfjs-dist')
 const [jobsFile, outFile] = process.argv.slice(-2)
 const jobs = JSON.parse(fs.readFileSync(jobsFile, 'utf8'))
-const parking = jobs.some(job => job.kind === 'park')
+const processes = jobs.some(job => job.kind === 'reader' && job.process)
+if (processes) protocol.registerSchemesAsPrivileged([{ scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }])
+const parking = processes || jobs.some(job => job.kind === 'park')
 if (parking || process.env.VISIBLE !== '1') app.dock?.hide()
 if (parking) app.commandLine.appendSwitch('site-per-process')
 const DEFAULT_TIMEOUT_MS = 300_000
@@ -145,6 +147,27 @@ function frames(file) {
   return { shaMs: t1 - t0, buildMs: t2 - t1, frames: list }
 }
 
+// Attach only while measuring frame work. A debugger left on the frame prevents process exit.
+async function measureFling(frame, client) {
+  const attach = autoAttach => client.sendCommand('Target.setAutoAttach', { autoAttach, waitForDebuggerOnStart: false, flatten: true })
+  await attach(true)
+  try {
+    const id = [...sessions].find(([, info]) => info.type === 'iframe' && info.url === frame.url)?.[0]
+    if (!id) throw new Error('No reader frame metrics')
+    const work = async () => {
+      const { metrics } = await client.sendCommand('Performance.getMetrics', {}, id)
+      return Object.fromEntries(metrics.map(({ name, value }) => [name, value]))
+    }
+    await client.sendCommand('Performance.enable', {}, id)
+    const from = await work()
+    const result = await frame.executeJavaScript('fling()')
+    const to = await work()
+    return { ...result, flingTaskMs: (to.TaskDuration - from.TaskDuration) * 1000, flingScriptMs: (to.ScriptDuration - from.ScriptDuration) * 1000 }
+  } finally {
+    await attach(false)
+  }
+}
+
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://127.0.0.1')
   if (!prefix || !url.pathname.startsWith(prefix)) return res.writeHead(404).end()
@@ -212,6 +235,21 @@ const server = http.createServer((req, res) => {
     if (!p || p !== jobs[at - 1].path) return res.writeHead(404).end()
     const answer = range(p, Number(url.searchParams.get('offset')), Number(url.searchParams.get('length')))
     setTimeout(() => res.writeHead(200, { 'content-type': 'application/json' }).end(answer), jobs[at - 1].engineMs ?? 0)
+    return
+  }
+  if (jobs[at - 1].process && url.pathname === '/pane.png') {
+    win.webContents.capturePage({ x: 0, y: 0, width: W, height: H }, { stayHidden: true }).then(
+      image => res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'no-store' }).end(image.toPNG()),
+      () => res.writeHead(500).end(),
+    )
+    return
+  }
+  if (jobs[at - 1].process && url.pathname === '/reader') {
+    const frame = win.webContents.mainFrame.frames[0]
+    const action = url.searchParams.get('action')
+    if (!frame || frame.osProcessId === win.webContents.getOSProcessId() || !['pages', 'index', 'fling', 'scrollTopOfBook', 'wheel', 'key'].includes(action)) return res.writeHead(409).end()
+    const result = action === 'fling' ? measureFling(frame, d) : frame.executeJavaScript(action + '()')
+    result.then(value => res.end(JSON.stringify(value ?? null)), () => res.writeHead(500).end())
     return
   }
   if (url.pathname === '/memory') {
@@ -360,6 +398,16 @@ async function next() {
 
 app.on('window-all-closed', () => {})
 app.whenReady().then(async () => {
+  if (processes) {
+    const root = path.join(path.dirname(process.env.PDF_BENCH_JS), 'frame')
+    protocol.handle('app', async request => {
+      const { host, pathname } = new URL(request.url)
+      const file = path.resolve(root, '.' + decodeURIComponent(pathname))
+      if (host !== 'pdf' || !file.startsWith(root + path.sep)) return new Response(null, { status: 404 })
+      const bytes = await fs.promises.readFile(file).catch(() => null)
+      return new Response(bytes, { status: bytes ? 200 : 404, headers: { 'Content-Type': path.extname(file) === '.html' ? 'text/html' : TYPES[path.extname(file)] ?? 'application/octet-stream' } })
+    })
+  }
   await new Promise((done) => server.listen(0, '127.0.0.1', done))
   next()
 })

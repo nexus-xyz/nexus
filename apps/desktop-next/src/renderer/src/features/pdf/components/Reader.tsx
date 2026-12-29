@@ -8,6 +8,8 @@ import { call, platform } from '@/services/platform'
 import { Button, ContextMenu, ContextMenuItem, Dialog, EmptyState, Input, Skeleton, Splitter, Tabs, TabsContent, TabsList, TabsTrigger } from '@/ui'
 import { HUES } from '@shared/pdfNotes'
 import type { PdfHead } from '@/models/workbench/files'
+import { restore, type Live } from '../process/visit'
+import type { Visit } from '../process/protocol'
 import { PdfSource } from '../source'
 import { Book, type Frame, NO_BOOK } from '../book'
 import { Notebook, type NotebookState } from '../notebook'
@@ -39,6 +41,13 @@ const NO_NOTES = createStore<Pick<NotebookState, 'tool' | 'selected' | 'notes'>>
 const FLOATS = 560
 const NARROW = 400
 
+export interface FrameSession {
+  visit?: Visit
+  password?: string
+  onLive(live?: Live): void
+  link(url: string): void
+}
+
 export interface ReaderProps {
   openOutside?(): void
   source: PdfHead
@@ -54,13 +63,13 @@ export interface ReaderProps {
   quote?: PdfQuote
 }
 
-export function Reader({ openOutside, source, path, file, forAgent, onAsk, quote }: ReaderProps) {
+export function Reader({ openOutside, source, path, file, forAgent, onAsk, quote, session }: ReaderProps & { session?: FrameSession }) {
   const { sha256 } = source
   const root = useRef<HTMLDivElement>(null)
   const host = useRef<HTMLDivElement>(null)
   const [notebook, setNotebook] = useState<Notebook>()
   const book = notebook?.book
-  const [tab, setTab] = useState<'contents' | 'notes'>()
+  const [tab, setTab] = useState<'contents' | 'notes' | undefined>(session?.visit?.tab)
   const [unpinned, setUnpinned] = useState(false)
   const [height, setHeight] = useState(600)
   const [contents, setContents] = useState({ open: false, width: SIDEBAR.usual })
@@ -91,16 +100,17 @@ export function Reader({ openOutside, source, path, file, forAgent, onAsk, quote
       .then((kept) => {
         if (gone) return
         const place = last.current?.file === file ? last.current.place : undefined
-        const reading = place?.reading ?? readingOf(kept)
+        const reading = place?.reading ?? session?.visit?.reading ?? readingOf(kept)
         panel.current = reading.contents
         setContents(reading.contents)
         const bytes = new PdfSource(source)
-        made = new Book(host.current!, bytes, reading)
+        made = new Book(host.current!, bytes, reading, session?.password)
         unsubscribe = made.store.subscribe((now, was) => {
           if (now.spot !== was.spot || now.zoom !== was.zoom || now.layout !== was.layout || now.theme !== was.theme) timer ??= setTimeout(keep, 1000)
         })
         resumeSearch(made, place?.search)
-        notes = new Notebook(made, bytes, file)
+        notes = new Notebook(made, bytes, file, !!session?.visit)
+        if (session?.visit) restore(notes, session.visit)
         setNotebook(notes)
       })
     window.addEventListener('pagehide', keep)
@@ -113,7 +123,7 @@ export function Reader({ openOutside, source, path, file, forAgent, onAsk, quote
       made?.close()
       setNotebook(undefined)
     }
-  }, [source, file, tries])
+  }, [source, file, tries, session])
   const show = (next: typeof contents) => {
     panel.current = next
     setContents(next)
@@ -162,6 +172,12 @@ export function Reader({ openOutside, source, path, file, forAgent, onAsk, quote
   const { tool, selected } = useStore(notebook?.store ?? NO_NOTES)
   const preview = useLinkPreview(book)
   const [link, setLink] = useState<string>()
+  useEffect(() => {
+    if (!session || !notebook) return
+    session.onLive({ notebook, contents, tab, overlay: !!(unpinned || preview.shown || link) })
+    return () => session.onLive()
+  }, [session, notebook, contents, tab, unpinned, preview.shown, link])
+  const showLink = session?.link ?? setLink
   const floats = width < FLOATS
   const shown = outline.length ? (tab ?? 'contents') : 'notes'
   const open = contents.open && (outline.length > 0 || tab === 'notes')
@@ -332,7 +348,7 @@ export function Reader({ openOutside, source, path, file, forAgent, onAsk, quote
     }
     if (!href || href.startsWith('#')) return
     event.preventDefault()
-    if (/^https?:\/\//.test(href)) setLink(href)
+    if (/^https?:\/\//.test(href)) showLink(href)
   }
 
   const leave = () => floats && show({ ...contents, open: false })
@@ -426,8 +442,8 @@ export function Reader({ openOutside, source, path, file, forAgent, onAsk, quote
               {!form && notebook && <Marks notebook={notebook} onCopy={() => copy(true)} onAsk={onAsk && ask} />}
             </div>
           </ContextMenu>
-          {book && <XfaFrame book={book} onLink={setLink} />}
-          {sha256 && !quote && !state.failed && <FirstPage key={sha256} path={path} sha256={sha256} file={file} host={host} />}
+          {book && <XfaFrame book={book} onLink={showLink} />}
+          {!session && sha256 && !quote && !state.failed && <FirstPage key={sha256} path={path} sha256={sha256} file={file} host={host} />}
           {!form && notebook && pages > 0 && <Flags notebook={notebook} height={height} />}
           {!form && notebook && <Unpinned notebook={notebook} open={unpinned} onOpenChange={setUnpinned} />}
           {!form && notebook && <DrawBar notebook={notebook} />}
@@ -464,24 +480,22 @@ function OpenError({ book, openOutside, onAgain }: { book: Book; openOutside?: (
   const input = useRef<HTMLInputElement>(null)
   const { failure } = book.state
   if (failure === 'password' || failure === 'wrong-password') {
+    const unlock = () => {
+      const field = input.current!
+      if (!field.value) return field.focus()
+      book.unlock(field.value)
+      field.value = ''
+    }
     return (
       <EmptyState
         className="h-full"
         title={failure === 'password' ? 'This PDF is password protected' : "That password didn't work"}
         action={
-          <form
-            className="flex items-center gap-2"
-            autoComplete="off"
-            onSubmit={(event) => {
-              event.preventDefault()
-              const field = input.current!
-              book.unlock(field.value)
-              field.value = ''
-            }}
-          >
-            <Input ref={input} type="password" aria-label="Password" placeholder="Password" autoComplete="off" autoFocus required />
-            <Button type="submit">Open</Button>
-          </form>
+          // Not a form: the frame that the reader may be in is not allowed to send one.
+          <div className="flex items-center gap-2">
+            <Input ref={input} type="password" aria-label="Password" placeholder="Password" autoComplete="off" autoFocus onKeyDown={(event) => event.key === 'Enter' && !event.nativeEvent.isComposing && unlock()} />
+            <Button onClick={unlock}>Open</Button>
+          </div>
         }
       />
     )

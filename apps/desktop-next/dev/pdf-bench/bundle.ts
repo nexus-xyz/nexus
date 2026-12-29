@@ -2,6 +2,15 @@ import { build } from 'esbuild'
 import { readFileSync } from 'node:fs'
 import { plainStreams } from '../../vite.pdfWorker'
 
+export const timedTheme = `import * as theme from '@/features/pdf/read/themeGl'
+  export * from '@/features/pdf/read/themeGl'
+  const timed = (work) => (...args) => {
+    const start = performance.now()
+    try { return work(...args) } finally { (globalThis.pdfPaints ??= []).push(performance.now() - start) }
+  }
+  export const paint = timed(theme.paint)
+  export const replacePage = timed(theme.replacePage)`
+
 // Supply the worker and asset URLs normally supplied by Vite.
 export function bundleBench(outdir: string, write = true) {
   return build({
@@ -17,6 +26,7 @@ export function bundleBench(outdir: string, write = true) {
     plugins: [{
       name: 'reader',
       setup(builder) {
+        builder.onResolve({ filter: /^@\/models\/(notices|errors)$/ }, () => ({ path: 'notices', namespace: 'reader' }))
         builder.onLoad({ filter: /pdfjs-dist\/build\/pdf\.worker\.mjs$/ }, ({ path }) => ({ contents: plainStreams(readFileSync(path, 'utf8')) }))
         builder.onResolve({ filter: /\?worker$/ }, () => ({ path: 'worker', namespace: 'reader' }))
         builder.onResolve({ filter: /^@\/services\/pdfAssets$/ }, () => ({ path: 'assets', namespace: 'reader' }))
@@ -30,6 +40,7 @@ export function bundleBench(outdir: string, write = true) {
         builder.onLoad({ filter: /.*/, namespace: 'reader' }, ({ path }) => {
           const modules: Record<string, string> = {
             // The engine is main.cjs. The query keeps an answer for as long as the app's does.
+            notices: 'export function notify() {} export function brokeDown() {}',
             session: `const kept = new Map()
               module.exports = {
                 limit(_session, _name, usual) { return usual },
@@ -56,14 +67,7 @@ export function bundleBench(outdir: string, write = true) {
               }
               const Buffer = ({ content, encoding }) => (encoding === 'base64' ? Math.floor(content.length * 3 / 4) : content.length)`,
             // What recolouring a page still costs the page's own thread.
-            theme: `import * as theme from '@/features/pdf/read/themeGl'
-              export * from '@/features/pdf/read/themeGl'
-              const timed = (work) => (...args) => {
-                const start = performance.now()
-                try { return work(...args) } finally { (globalThis.pdfPaints ??= []).push(performance.now() - start) }
-              }
-              export const paint = timed(theme.paint)
-              export const replacePage = timed(theme.replacePage)`,
+            theme: timedTheme,
             worker: "export default class extends Worker { constructor() { super('pdf.worker.js', { type: 'module' }) } }",
             assets: `export class Assets {
               async fetch({ filename }) {

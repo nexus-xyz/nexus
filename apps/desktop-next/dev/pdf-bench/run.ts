@@ -51,6 +51,10 @@ const out = output ? resolve(output) : join(dir, 'out.jsonl')
 await bundleBench(dir)
 // The app's build makes the same change (vite.pdfWorker.ts).
 writeFileSync(join(dir, 'pdf.worker.js'), plainStreams(readFileSync('node_modules/pdfjs-dist/build/pdf.worker.min.mjs', 'utf8')))
+if (jobs.some(job => job.kind === 'reader' && job.process)) {
+  const { buildFrame } = await import('./buildFrame')
+  await buildFrame(join(dir, 'frame'))
+}
 if (jobs.some(job => job.kind === 'park')) {
   await build({ entryPoints: ['dev/pdf-bench/park.ts'], bundle: true, platform: 'node', external: ['electron'], outfile: join(dir, 'park.cjs') })
 }

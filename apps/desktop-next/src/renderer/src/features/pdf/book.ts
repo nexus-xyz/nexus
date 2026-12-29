@@ -145,6 +145,7 @@ export class Book {
 
   /** What opened a locked file, while it is open: its text workers ask for it again. */
   private password?: string
+  passwordForVisit() { return this.password }
   /** Of a file that a password opened, nothing goes to the disk: its words and pictures are not locked there. */
   get locked() {
     return this.password !== undefined
@@ -170,7 +171,7 @@ export class Book {
     return identity.key
   }
 
-  constructor(host: HTMLDivElement, private bytes: Uint8Array | PdfSource, reading: Reading) {
+  constructor(host: HTMLDivElement, private bytes: Uint8Array | PdfSource, reading: Reading, password?: string) {
     this.host = host
     this.store = createStore<BookState>(() => ({ ...BLANK, spot: reading.spot, page: reading.spot.page, zoom: reading.zoom, layout: reading.mode, theme: reading.theme }))
     this.watch = new ResizeObserver(() => this.fit())
@@ -179,7 +180,7 @@ export class Book {
       this.pool?.close()
       this.set({ failed: true, failure: 'unavailable' })
     })
-    void this.open(reading)
+    void this.open(reading, password)
   }
 
   get state() {
@@ -189,7 +190,7 @@ export class Book {
     if (!this.gone) this.store.setState(change)
   }
 
-  private async open(reading: Reading) {
+  private async open(reading: Reading, password?: string) {
     const { EventBus, PDFLinkService, PDFViewer, RenderingStates } = await parts
     if (this.gone) return
     // Under what the reader puts on the pages.
@@ -294,7 +295,7 @@ export class Book {
       if (buttons) this.pointer = { x: clientX, y: clientY }
     }, { passive: true, signal: this.off.signal })
 
-    await this.load()
+    await this.load(password)
   }
 
   unlock(password: string) {
@@ -682,6 +683,26 @@ export class Book {
   held = (page: number) => this.texts.get(page)
 
   private readonly scans = new Map<number, OcrLine[]>()
+  visibleScans() {
+    return [...this.scans].filter(([page]) => this.state.frames.some(frame => frame.page === page))
+  }
+  restoreScans(lines: [number, OcrLine[]][]) {
+    for (const [page, words] of lines) this.scans.set(page, words)
+  }
+  /** The letters of the pages in view: what is marked on them draws at once with them. */
+  visibleTexts() {
+    return this.state.frames.flatMap(({ page }): [number, PageText][] => {
+      const text = this.texts.get(page)
+      return text && !this.index[page - 1]?.scan ? [[page, text]] : []
+    })
+  }
+  restoreTexts(texts: [number, PageText][]) {
+    for (const [page, text] of texts) {
+      this.texts.set(page, text)
+      this.index[page - 1] = indexPage(text.glyphs)
+    }
+  }
+  get recognizing() { return !!this.scanning }
   private scanning?: Promise<void>
   private unavailable = false
   private readonly failedScans = new Set<number>()
