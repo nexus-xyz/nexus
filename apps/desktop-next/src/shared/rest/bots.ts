@@ -33,7 +33,7 @@ export interface Bot {
 export type RunStatus = 'queued' | 'running' | 'done' | 'failed' | 'needs_decision' | 'cancelled' | 'expired' | 'unknown'
 export type RunSource = 'time' | 'github' | 'slack' | 'linear' | 'webhook' | 'mention' | 'chat' | 'bot' | 'manual' | 'unknown'
 export interface RunReason {
-  code: 'waiting_for_computer' | 'no_plan' | 'plan_used_up' | 'budget_limit' | 'cloud_unavailable' | 'start_failed' | 'delivery_uncertain' | 'history_off' | 'unknown'
+  code: 'waiting_for_computer' | 'no_plan' | 'plan_unsupported' | 'plan_used_up' | 'budget_limit' | 'cloud_unavailable' | 'start_failed' | 'delivery_uncertain' | 'history_off' | 'unknown'
   until?: number
   level?: string
   limitMicros?: number

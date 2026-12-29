@@ -7,6 +7,7 @@ GitHub.
 `new`: the same project twice each way, in turn: cloned whole at the start (a machine with no push grant), then with
 the first repository alone (a machine with one). It says when each setup ended and when the agent first answered. Then
 the agent fetches a second repository, whose install runs apart from it, and is refused one the grant does not give.
+On one more machine, a first message that names the second repository with "@" brings it with no call.
 `again`, after a sleep: the same session fetches that one. SECONDS is how long each setup may take.
 """
 
@@ -81,11 +82,11 @@ def say_to(thread, text):
     check(wait_for("the end of the turn", 300, lambda: len(ends(thread)) > before), f"the turn ended: {text}")
 
 
-def session_in(folder):
+def session_in(folder, text="Say hello."):
     project = call("wb_project_add", {"path": folder})["id"]
     return call("wb_thread_create", {
         "projectId": project, "agent": "claude", "model": "anthropic/claude-haiku-5-5",
-        "permissionMode": "bypassPermissions", "effort": None, "via": "nexus", "text": "Say hello.", "images": [],
+        "permissionMode": "bypassPermissions", "effort": None, "via": "nexus", "text": text, "images": [],
         "worktree": None,
     })["id"]  # fmt: skip
 
@@ -132,6 +133,22 @@ def fetched(thread, folder, repo):
     return at
 
 
+def named():
+    """A first message that names a repository: it arrives with no call from the agent, and no other one does."""
+    name = "image-check-named"
+    machine(name, True)
+    folder = f"{HOME}/{name}"
+    began = uptime()
+    thread = session_in(folder, f"Read @{FOLDERS[1]}/README.md")
+    arrived = wait_for("the named repository", 120, lambda: os.path.exists(f"{folder}/{FOLDERS[1]}/.git"))
+    check(arrived, f"{name}: {FOLDERS[1]} arrived with no call")
+    say(f"{name}: {FOLDERS[1]} was there {uptime() - began:.1f} s after the session was asked for")
+    check(wait_for("the first answer", 180, lambda: ends(thread)), f"{name}: the agent answered")
+    check(here(folder) == FOLDERS[:2], f"{name}: only the named one was fetched: {here(folder)}")
+    # Waits for its install, which the next machine's start would cut off.
+    fetch(thread, REPOS[1])
+
+
 def new():
     with open(FOLDER + "/public", "w") as file:
         file.write("\n".join(REPOS))
@@ -142,6 +159,7 @@ def new():
     shell("git", "config", "--global", "http.sslCAInfo", FOLDER + "/cert.pem")
     # The agent's program starts slowly once on a new machine. Neither way pays for that.
     round_("image-check-first", False)
+    named()
     times = {False: [], True: []}
     for n in range(ROUNDS):
         for later in (False, True):
