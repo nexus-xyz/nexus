@@ -1,7 +1,7 @@
 //! Local messages follow their destination. Keep them out of server history:
 //! they have no Board ID for actions, thread sessions, or assistant context.
 use super::Destination;
-use nexus_board_client::{Attachment, Author, Message, NewMessage};
+use nexus_board_client::{Attachment, Author, Message, NewMessage, ThreadAgent};
 use std::collections::HashMap;
 
 // Board returns a new message ID, not the request's idempotency key. The label
@@ -17,11 +17,12 @@ pub(super) enum Delivery {
 pub(super) struct Outgoing {
     pub message: Message,
     pub delivery: Delivery,
-    pub tagged: bool,
+    /// The plan disclosed at Send, kept through an offline retry. None means message only.
+    pub plan: Option<ThreadAgent>,
 }
 
 impl Outgoing {
-    pub fn new(to: &Destination, actor: &str, text: String, files: Vec<Attachment>, tagged: bool) -> Self {
+    pub fn new(to: &Destination, actor: &str, text: String, files: Vec<Attachment>, plan: Option<ThreadAgent>) -> Self {
         let id = uuid::Uuid::new_v4().to_string();
         let message = Message {
             id,
@@ -47,7 +48,7 @@ impl Outgoing {
         Self {
             message,
             delivery: Delivery::Sending,
-            tagged,
+            plan,
         }
     }
 

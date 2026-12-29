@@ -335,7 +335,6 @@ impl NexusWeb {
                 self.composer.update(cx, |composer, cx| composer.focus(window, cx));
                 cx.notify();
             }
-            Leave::OpenSession(id) => self.open_chat(id.clone(), cx),
             Leave::FromMessage(quote) => {
                 self.new_chat(window, cx);
                 // What was written for the new chat before stays, over the quote. The person reads both before sending.

@@ -726,6 +726,9 @@ pub struct CloudSetting {
     /// The account (`CloudClaudeAccount::id`) it runs on instead of the one every machine gets. None: that one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claude_primary: Option<String>,
+    /// A channel owns the conversation. Keep this after restart, before the first network read.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub channel_thread: bool,
 }
 
 /// One more Claude account for cloud sessions, beside the one every machine gets. No secret: its setup token is in the

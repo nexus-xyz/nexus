@@ -1,8 +1,11 @@
 //! Explicit loopback test for an empty Board. No saved account or real credential is involved.
-use super::{Board, Channels, Destination, Session, composer::Pane, outbox::Delivery, runtime};
+use super::{
+    Board, Channels, Destination, Host, PlanAction, PlanNotice, Session, composer::Pane, outbox::Delivery, runtime,
+};
 use crate::gateway::account::AccountGateway;
 use gpui_kit::{Entity, Modifiers, TestAppContext, VisualTestContext, px, size};
-use nexus_board_client::NewMessage;
+use nexus_board_client::{NewMessage, ThreadAgent};
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -206,6 +209,7 @@ fn start_a_private_conversation_and_find_a_reply(cx: &mut TestAppContext) {
     view.update_in(cx, |v, window, cx| {
         v.send(Pane::Channel, window, cx);
         assert_eq!(v.local_posts(Pane::Channel)[0].message.channel, path);
+
         assert_eq!(v.timeline.item_count(), 1);
         // Two intentional sends must stay distinct, even with identical text
         // and no server response between them.
@@ -448,10 +452,77 @@ fn unsent_post_retries_in_place_without_replacing_the_next_draft(cx: &mut TestAp
     assert!(view.read_with(cx, |v, _| v.sent.is_none()));
 }
 
+/// The real Board, with a device login held open until the test refuses it.
+struct LoginHost {
+    checks: Cell<usize>,
+    sessions: RefCell<Vec<String>>,
+    first: Cell<Option<futures::channel::oneshot::Receiver<()>>>,
+}
+
+impl Host for LoginHost {
+    fn visible(&self, _: &gpui_kit::App) -> bool {
+        true
+    }
+    fn sidebar_width(&self, _: &gpui_kit::App) -> f32 {
+        0.
+    }
+    fn supports_plans(&self) -> bool {
+        true
+    }
+
+    fn run_plan(
+        &self,
+        action: PlanAction,
+        cx: &mut gpui_kit::Context<Channels>,
+    ) -> gpui_kit::Task<Result<(), &'static str>> {
+        match action {
+            PlanAction::Prepare { agent, .. } => {
+                assert_eq!(agent, ThreadAgent::Codex);
+                self.checks.set(self.checks.get() + 1);
+            }
+            PlanAction::Connect {
+                root,
+                agent,
+                id,
+                interactive,
+            } => {
+                assert!(interactive);
+                assert_eq!(agent, ThreadAgent::Codex);
+                self.sessions.borrow_mut().push(id);
+                if let Some(release) = self.first.take() {
+                    return cx.spawn(async move |this, cx| {
+                        let _ = this.update(cx, |view, cx| {
+                            view.plan_notice(
+                                &root,
+                                PlanNotice::ChatGpt {
+                                    code: "TEST-CODE".into(),
+                                    link: "https://auth.openai.com/codex/device".into(),
+                                    expires: "Expires in 10 min".into(),
+                                },
+                                cx,
+                            );
+                        });
+                        let _ = release.await;
+                        Err("Sign-in expired.")
+                    });
+                }
+            }
+        }
+        gpui_kit::Task::ready(Ok(()))
+    }
+}
+
 #[gpui_kit::test]
 #[ignore = "needs local Board with an isolated Gateway supporting thread sessions"]
 fn tagging_nexus_starts_a_thread_and_routes_followups_to_the_same_session(cx: &mut TestAppContext) {
     let (view, cx, _) = board_window(cx);
+    let (refuse, first) = futures::channel::oneshot::channel();
+    let host = Rc::new(LoginHost {
+        checks: Cell::new(0),
+        sessions: RefCell::new(Vec::new()),
+        first: Cell::new(Some(first)),
+    });
+    view.update(cx, |v, _| v.host = Some(host.clone()));
     wait_for(cx, "session capability", |cx| {
         view.read_with(cx, |v, _| v.sessions.target.enabled)
     });
@@ -489,6 +560,41 @@ fn tagging_nexus_starts_a_thread_and_routes_followups_to_the_same_session(cx: &m
         assert!(v.sessions.feedback.is_empty());
         (root, session.id.clone().expect("owner"))
     });
+    wait_for(cx, "private sign-in", |cx| {
+        view.read_with(cx, |v, _| {
+            matches!(v.sessions.notices.get(&root), Some(PlanNotice::ChatGpt { .. }))
+        })
+    });
+    cx.update(|w, cx| w.draw(cx).clear(cx));
+    assert!(cx.debug_bounds("board-plan-copy").is_some());
+    assert!(cx.debug_bounds("board-receipt-open").is_none());
+    view.read_with(cx, |v, cx| {
+        assert!(v.turn_pending(Pane::Thread));
+        assert!(v.thread.iter().all(|m| !m.text.contains("TEST-CODE")));
+        assert!(v.reply_box.input.read(cx).value().is_empty());
+    });
+    refuse.send(()).unwrap();
+    wait_for(cx, "login retry", |cx| {
+        view.read_with(cx, |v, _| {
+            matches!(v.sessions.notices.get(&root), Some(PlanNotice::Reconnect(_)))
+        })
+    });
+    click(cx, "board-plan-connect");
+    wait_for(cx, "signed in to the same session", |cx| {
+        view.read_with(cx, |v, _| {
+            v.sessions.notices.is_empty() && !v.turn_pending(Pane::Thread)
+        })
+    });
+    assert_eq!(host.sessions.borrow().as_slice(), &[id.clone(), id.clone()]);
+    assert_eq!(host.checks.get(), 1, "reconnecting must not dispatch a turn");
+    cx.update(|w, cx| w.draw(cx).clear(cx));
+    wait_for(cx, "answer replaces the receipt", |cx| {
+        view.read_with(cx, |v, _| {
+            v.thread.len() == 2 && v.thread[1].text == "First answer." && !v.sessions.links[&root].pending
+        })
+    });
+    cx.update(|w, cx| w.draw(cx).clear(cx));
+    assert!(cx.debug_bounds("board-receipt-open").is_none());
     click(cx, "board-continue-session");
     cx.simulate_input("add a regression test");
     cx.run_until_parked();
@@ -504,13 +610,28 @@ fn tagging_nexus_starts_a_thread_and_routes_followups_to_the_same_session(cx: &m
     click(cx, "board-send-reply");
     wait_for(cx, "continued session", |cx| {
         view.read_with(cx, |v, _| {
-            v.thread.len() == 3 && v.sessions.pending.is_empty() && v.writing.is_none()
+            v.thread.len() == 4
+                && v.thread[3].text == "Second answer."
+                && !v.sessions.links[&root].pending
+                && v.sessions.pending.is_empty()
+                && v.writing.is_none()
         })
     });
     view.read_with(cx, |v, _| {
         assert_eq!(v.destination.root.as_ref(), Some(&root));
         assert_eq!(v.sessions.links[&root].id.as_ref(), Some(&id));
-        assert_eq!(v.sessions.acknowledged.get(&root), Some(&v.thread[2].id));
+        assert_eq!(
+            v.sessions.links[&root].cards,
+            [v.thread[1].id.clone(), v.thread[3].id.clone()]
+        );
+        assert!(
+            v.thread
+                .iter()
+                .all(|m| !m.text.contains("threadData") && !m.text.contains("TEST-CODE"))
+        );
+        assert!(v.sessions.answer_error.is_empty());
+        assert_eq!(host.checks.get(), 2);
+        assert!(host.sessions.borrow().iter().all(|session| session == &id));
         assert!(v.sessions.feedback.is_empty());
         assert!(!v.nexus.open && v.nexus.chats.is_empty());
     });
@@ -525,6 +646,7 @@ fn unread_mentions_thread_drafts_and_notification_choices(cx: &mut TestAppContex
     let peer = Board::new(&url, "local-peer").expect("teammate");
     let path = "triage";
     let other = "updates";
+
     let root = runtime().block_on(async {
         peer.post(&NewMessage::post(other, "Release updates")).await.unwrap();
         peer.post(&NewMessage::post(path, "Please check the icon"))

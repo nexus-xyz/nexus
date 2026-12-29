@@ -1,6 +1,7 @@
 //! Use the same resolved text, permissions and destination as posting.
 use super::*;
 use crate::ui::{buttons::focusable_filled, tooltip::Tip as _};
+use nexus_board_client::ThreadAgent;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Intent {
@@ -21,8 +22,7 @@ impl Intent {
         match self {
             Self::Save => "Save",
             Self::Start if sample => "Send and try",
-            Self::Start => "Send and start",
-            Self::Continue => "Send and continue",
+            Self::Start | Self::Continue => "Ask Nexus",
             Self::Reply => "Reply",
             Self::MessageOnly if pane == Pane::Thread => "Reply",
             _ => "Send",
@@ -62,34 +62,36 @@ impl Channels {
     pub(super) fn session_notice(&self, pane: Pane, intent: Intent, p: Palette) -> Option<Div> {
         let mut heading = None;
         let note = match intent {
+            Intent::MessageOnly if !self.public_channel() => {
+                "Message only. Sessions are unavailable in direct messages.".into()
+            }
+            Intent::MessageOnly if pane == Pane::Thread && self.incompatible_plan() => {
+                "Message only. Start a new thread to use your plan.".into()
+            }
             Intent::MessageOnly if self.session_channel() => {
                 "Message only. Only the session starter can ask Nexus here.".to_owned()
             }
-            Intent::MessageOnly => "Message only. This won’t start a session.".to_owned(),
+            Intent::MessageOnly if self.checking_plan() => "Checking which plan this session will use…".into(),
+            Intent::MessageOnly if self.sessions.unavailable => {
+                "Message only. Couldn’t check session access. Refresh Channels to retry.".into()
+            }
+            Intent::MessageOnly if self.sessions.target.enabled && !self.plan_host() => {
+                "Message only. Use Nexus Desktop to start a session on your plan.".into()
+            }
+            Intent::MessageOnly => "Message only. Thread sessions are off for this account.".into(),
             Intent::Start | Intent::Continue => {
                 let action = match (intent, self.sessions.target.sample) {
                     (Intent::Start, true) => "Starts a local sample",
                     (_, true) => "Continues a local sample",
-                    (Intent::Start, false) => "Starts a cloud session",
-                    _ => "Continues the cloud session",
+                    _ => "Nexus will reply in this thread",
                 };
                 heading = Some(action);
-                let credits = if self.sessions.target.sample {
-                    ""
-                } else {
-                    " Uses workspace credits."
+                let usage = match (self.sessions.target.sample, self.sessions.target.agent) {
+                    (true, _) | (_, None) => "",
+                    (_, Some(ThreadAgent::Codex)) => " Uses your ChatGPT plan and cloud hours.",
+                    (_, Some(ThreadAgent::Claude)) => " Uses your default Claude plan and cloud hours.",
                 };
-                format!("Visible in #{}.{credits}", self.channel_title())
-            }
-            _ if pane == Pane::Thread
-                && self
-                    .destination
-                    .root
-                    .as_ref()
-                    .and_then(|id| self.sessions.links.get(id))
-                    .is_some_and(|link| link.id.is_some()) =>
-            {
-                "Mention @Nexus to continue the session. Other replies stay in the thread.".into()
+                format!("Everyone in #{} can read the answer.{usage}", self.channel_title())
             }
             _ => return None,
         };
@@ -126,7 +128,11 @@ impl Channels {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let field = self.pane(pane);
-        let reason = self.post_blocked(pane, intent.shared());
+        let reason = if intent == Intent::MessageOnly && self.checking_plan() {
+            Some("Checking session availability…")
+        } else {
+            self.post_blocked(pane, self.sessions.target.agent.filter(|_| intent.shared()))
+        };
         let enabled = reason.is_none() && self.destination.path.is_some() && field.has_draft(cx);
         let name = intent.name(pane, self.sessions.target.sample);
         let icon = if intent == Intent::Save {

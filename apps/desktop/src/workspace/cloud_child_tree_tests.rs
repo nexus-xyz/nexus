@@ -140,6 +140,39 @@ fn sidebar_window<'a>(
     })
 }
 
+#[gpui_kit::test]
+fn channel_session_stays_out_of_navigation_even_after_a_machine_refresh(cx: &mut TestAppContext) {
+    let (workspace, cx) = fixture(cx);
+    let row: nexus_client::sessions::Session = serde_json::from_value(serde_json::json!({
+        "id": tests::id(7), "threadId":"t_channel", "machine":{"id":"cm_channel"},
+        "location":"cloud", "payer":"plan", "startedBy":{"kind":"room","id":"789"}
+    }))
+    .expect("channel session");
+    workspace.update_in(cx, |ws, window, cx| {
+        let machines = vec![
+            tests::machine("cm_channel", &tests::id(7), CloudState::Sleeping),
+            tests::machine("cm_normal", &tests::id(8), CloudState::Sleeping),
+        ];
+        ws.set_cloud_machines(machines.clone());
+        ws.projects.push(project(
+            "channel",
+            Some("cm_channel"),
+            vec![tests::session("t_channel", "channel", None)],
+        ));
+        ws.code_list.archived.push(tests::session("t_channel", "channel", None));
+        ws.learned_channel_session(&row, cx);
+        ws.cloud_event(crate::session_model::Event::Machines(machines), cx);
+        assert_eq!(ws.cloud_ui.sessions.machines().len(), 1);
+        assert_eq!(ws.cloud_ui.sessions.machines()[0].id, "cm_normal");
+        assert!(ws.session_by_id("t_channel").is_none());
+        assert!(ws.code_list.archived.iter().all(|item| item.id != "t_channel"));
+        for id in ["t_channel", "cm_channel", &tests::id(7)] {
+            ws.open_code(id, window, cx);
+            assert!(matches!(&ws.view, View::Code(view) if view.id == "lead"));
+        }
+    });
+}
+
 /// Gateway's answer to `GET /v1/sessions`: one session of a cloud machine, started by nobody.
 fn one_session() -> serde_json::Value {
     serde_json::json!({ "sessions": [{ "id": tests::id(1), "threadId": "t_cloud", "state": "running", "depth": 0 }] })

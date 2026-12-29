@@ -464,3 +464,49 @@ fn a_server_that_tells_of_changes_is_read_when_one_comes() {
     tree.answered(Some(Vec::new()));
     assert!(tree.due(start + READ_EVERY * 3 + READ_QUIET, None));
 }
+#[test]
+fn channel_sessions_do_not_surface_as_sessions_or_as_machine_projects() {
+    let mut tree = GatewayTree::default();
+    tree.for_scope("one");
+    let rows = session_rows(&serde_json::json!({"sessions":[
+        {"id":id(4), "threadId":"grandchild", "parentSessionId":id(2), "machine":{"id":"cm_4"}},
+        {"id":id(2), "threadId":"child", "parentSessionId":id(1), "machine":{"id":"cm_2"}},
+        {"id":id(1), "threadId":"one", "startedBy":{"kind":"room","id":"345"},
+            "payer":"plan", "location":"cloud", "machine":{"id":"cm_1"}},
+        {"id":id(3), "threadId":"other", "startedBy":{"kind":"person","id":"345"},
+            "payer":"plan", "location":"cloud", "machine":{"id":"cm_3"}},
+        {"id":id(5), "startedBy":{"kind":"room","id":"345"}, "payer":"nexus", "location":"cloud"},
+        {"id":id(6), "startedBy":{"kind":"room","id":"slack/345"}, "payer":"plan", "location":"cloud"}
+    ]}));
+    tree.answered(Some(rows));
+    assert_eq!(
+        tree.rows().iter().map(|s| s.id.clone()).collect::<Vec<_>>(),
+        [id(3), id(5), id(6)]
+    );
+    assert!(tree.channel_machine(&machine("cm_1", &id(1), crate::cloud::CloudState::Sleeping)));
+    assert!(!tree.channel_machine(&machine("cm_3", &id(3), crate::cloud::CloudState::Sleeping)));
+    for name in ["one", "child", "grandchild", "cm_1", "cm_4", &id(1), &id(2)] {
+        assert!(tree.in_channel(name), "{name}");
+    }
+    let mut projects = vec![
+        project("one", Some("cm_1"), vec![session("one", "one", None)]),
+        project("two", Some("cm_2"), vec![]),
+        project("normal", Some("cm_3"), vec![session("other", "normal", None)]),
+        project("local", None, vec![session("local", "local", None)]),
+    ];
+    let mut archived = vec![session("child", "two", None), session("other", "normal", None)];
+    tree.nest(&mut projects);
+    tree.filter_archived(&mut archived);
+    assert_eq!(
+        projects.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+        ["normal", "local"]
+    );
+    assert_eq!(archived.len(), 1);
+    assert_eq!(archived[0].id, "other");
+    tree.answered(None);
+    tree.answered(Some(Vec::new()));
+    assert!(tree.in_channel(&id(1)));
+    tree.for_scope("two");
+    assert!(!tree.in_channel(&id(1)));
+    assert!(!tree.in_channel("one"));
+}

@@ -2444,7 +2444,10 @@ impl Workspace {
     }
 
     fn open_code(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.navigation_allowed() {
+        if self.code_state.gateway_tree.in_channel(id)
+            || self.machine_source.in_channel(id)
+            || !self.navigation_allowed()
+        {
             return;
         }
         if nexus_workbench::local_acp::is_custom_thread_id(id) && !self.may_open_custom_session(id, cx) {

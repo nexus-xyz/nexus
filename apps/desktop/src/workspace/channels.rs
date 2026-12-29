@@ -1,5 +1,7 @@
 //! The window's side of Channels (`crates/nexus-desktop-channels`): whether the account has one, opening and closing it,
 //! and where the person goes from it.
+mod plan;
+
 use std::rc::Rc;
 
 use gpui_kit::{prelude::*, *};
@@ -20,6 +22,18 @@ pub(super) struct ChannelsOpen {
 struct Shown(WeakEntity<Workspace>);
 
 impl Host for Shown {
+    fn supports_plans(&self) -> bool {
+        true
+    }
+
+    fn run_plan(
+        &self,
+        action: nexus_desktop_channels::PlanAction,
+        cx: &mut Context<Channels>,
+    ) -> Task<Result<(), &'static str>> {
+        plan::run(self.0.clone(), action, cx)
+    }
+
     fn visible(&self, cx: &App) -> bool {
         self.0
             .upgrade()
@@ -64,7 +78,6 @@ impl ChannelsOpen {
             this.org_scope.board_active = false;
             match destination {
                 Leave::Home | Leave::Show | Leave::Marks => {}
-                Leave::OpenSession(id) => this.open_code(id, window, cx),
                 Leave::FromMessage(quote) => {
                     this.start_new_session(window, cx);
                     // The user can review the quoted context and choose the project and agent before sending.

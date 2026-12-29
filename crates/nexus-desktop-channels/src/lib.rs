@@ -1,6 +1,7 @@
 //! Nexus Desktop's Channels: a signed-in board, scoped to the open account and the lifetime of the view. The window it
 //! shows in is its host ([`Host`]); the app's `workspace/channels.rs` holds the window's side.
 mod activity;
+mod answers;
 mod composer;
 mod conversations;
 mod download;
@@ -12,6 +13,7 @@ mod mentions;
 mod nexus;
 mod outbox;
 mod paste;
+mod plan;
 mod platform;
 mod position;
 mod posting;
@@ -45,6 +47,7 @@ use platform::start;
 use std::{collections::HashMap, rc::Rc};
 
 pub use members::Members;
+pub use plan::{PlanAction, PlanNotice};
 pub use spoken::{Said, Spoken};
 pub use view::Region;
 
@@ -54,6 +57,13 @@ pub trait Host {
     fn visible(&self, cx: &App) -> bool;
     /// How much of the window's width the sidebar takes: 0 while it is folded away.
     fn sidebar_width(&self, cx: &App) -> f32;
+    /// Only a native host can approve a provider login and reach the starter's machine.
+    fn supports_plans(&self) -> bool {
+        false
+    }
+    fn run_plan(&self, _: PlanAction, _: &mut Context<Channels>) -> Task<Result<(), &'static str>> {
+        Task::ready(Err("Open Channels in the desktop app to sign in."))
+    }
 }
 
 /// Where the person goes from Channels.
@@ -62,7 +72,6 @@ pub enum Leave {
     Show,
     Home,
     FromMessage(String),
-    OpenSession(String),
     /// The unread marks moved: the rail draws its own.
     Marks,
 }

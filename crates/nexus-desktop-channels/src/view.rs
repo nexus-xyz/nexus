@@ -14,6 +14,7 @@ mod notifications;
 mod panel_header;
 pub(crate) mod parts;
 mod picker;
+mod plan;
 mod resize;
 mod send;
 mod shortcuts;

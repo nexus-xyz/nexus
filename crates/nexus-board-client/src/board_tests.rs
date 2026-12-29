@@ -118,24 +118,67 @@ async fn reads_a_thread_by_an_encoded_id() {
 async fn requests_session_work_only_with_the_acknowledged_board_post() {
     let link = json!({"root":"34","id":"session","card":"83","status":"started"});
     let (server, board) = board(vec![
-        Answer::json(200, json!({"enabled":true, "agent":"codex","repo":"owner/repo"})),
+        Answer::json(
+            200,
+            json!({"enabled":true, "payer":"plan","agent":"codex","repo":"owner/repo"}),
+        ),
         Answer::json(200, link.clone()),
         Answer::json(200, json!({"session":link})),
         Answer::json(200, json!({"session":null})),
     ])
     .await;
-    assert!(board.thread_target().await.expect("workspace capability").enabled);
-    let run = board.request_turn("75").await.expect("acknowledged turn");
+    let target = board.thread_target().await.expect("workspace capability");
+    assert!(target.enabled);
+    let run = board
+        .request_turn("75", target.agent.expect("agent"))
+        .await
+        .expect("acknowledged turn");
     assert_eq!(run.root, "34");
     assert_eq!(board.thread_session("34").await.expect("linked thread"), Some(run));
     assert_eq!(board.thread_session("99").await.expect("unlinked thread"), None);
     let calls = server.requests();
     assert_eq!(calls[0].method, "GET");
+    assert_eq!(calls[0].target, "/api/board/thread-sessions/plan");
     assert_eq!(calls[1].method, "POST");
-    assert_eq!(calls[1].target, "/api/board/thread-sessions");
-    assert_eq!(calls[1].json(), json!({"message":"75"}));
-    assert_eq!(calls[2].target, "/api/board/thread-sessions?root=34");
+    assert_eq!(calls[1].target, "/api/board/thread-sessions/plan");
+    assert_eq!(calls[1].json(), json!({"message":"75","agent":"codex","payer":"plan"}));
+    assert_eq!(calls[2].target, "/api/board/thread-sessions/plan?root=34");
     assert!(calls.iter().all(|r| r.header("authorization") == Some("Bearer t0k")));
+}
+
+#[tokio::test]
+async fn thread_answers_send_only_the_root_and_identify_each_verified_reply() {
+    let (server, board) = board(vec![Answer::json(
+        200,
+        json!({
+            "root":"13","card":"14","cards":["14","18"],"working":["18"],"pending":true,
+            "status":"waiting","id":"session"
+        }),
+    )])
+    .await;
+    let reply = board.thread_answers("13").await.expect("answer status");
+    assert_eq!(reply.status, crate::AnswerStatus::Waiting);
+    assert!(reply.session.owns_reply("14") && reply.session.owns_reply("18"));
+    assert!(!reply.session.owns_reply("15"));
+    let call = &server.requests()[0];
+    assert_eq!(call.method, "POST");
+    assert_eq!(call.target, "/api/board/thread-sessions/answers");
+    assert_eq!(call.json(), json!({"root":"13"}));
+}
+
+#[tokio::test]
+async fn thread_sessions_require_an_explicit_plan_and_known_provider() {
+    for capability in [
+        json!({"enabled":true,"agent":"codex"}),
+        json!({"enabled":true,"payer":"nexus","agent":"claude"}),
+        json!({"enabled":true,"payer":"plan"}),
+        json!({"enabled":true,"payer":"plan","agent":"unknown"}),
+        json!({"enabled":false}),
+    ] {
+        let (server, board) = board(vec![Answer::json(200, capability)]).await;
+        assert!(!board.thread_target().await.is_ok_and(|target| target.enabled));
+        assert_eq!(server.requests().len(), 1);
+    }
 }
 
 #[tokio::test]

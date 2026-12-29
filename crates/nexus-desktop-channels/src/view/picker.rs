@@ -247,7 +247,7 @@ impl Channels {
                                         } else if continuing {
                                             "Continues the session on send"
                                         } else {
-                                            "Starts a shared session on send"
+                                            "Starts a session on your plan"
                                         };
                                         button.child(super::parts::label(note, p).min_w_0())
                                     })

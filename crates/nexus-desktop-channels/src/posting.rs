@@ -117,8 +117,17 @@ impl Channels {
             return;
         };
         let Some(board) = self.board() else { return };
-        let tagged = self.can_request_turn(pane) && sessions::tagged(text);
-        if let Some(reason) = self.post_blocked(pane, tagged) {
+        let tagged = sessions::tagged(text);
+        if tagged && self.checking_plan() {
+            cx.notify();
+            return;
+        }
+        let plan = self
+            .sessions
+            .target
+            .agent
+            .filter(|_| tagged && self.can_request_turn(pane));
+        if let Some(reason) = self.post_blocked(pane, plan) {
             self.pane_mut(pane).editor.problem = Some(reason.into());
             cx.notify();
             return;
@@ -133,7 +142,7 @@ impl Channels {
             input.focus(window, cx);
         });
         self.deleting = None;
-        let post = Outgoing::new(&to, &actor, text.to_owned(), files, tagged);
+        let post = Outgoing::new(&to, &actor, text.to_owned(), files, plan);
         let request = post.request();
         self.edit_outbox(&to, |posts| posts.push(to.clone(), post));
         match pane {
@@ -141,16 +150,26 @@ impl Channels {
             Pane::Thread => self.replies.set_follow_mode(FollowMode::Tail),
         }
         self.reconcile_activity(cx);
-        self.dispatch_post(board, pane, request, tagged, window, cx);
+        self.dispatch_post(board, pane, request, plan, window, cx);
     }
 
-    pub(super) fn post_blocked(&self, pane: Pane, tagged: bool) -> Option<&'static str> {
+    pub(super) fn checking_plan(&self) -> bool {
+        self.sessions.checking && self.public_channel() && !self.sessions.target.enabled
+    }
+
+    pub(super) fn post_blocked(
+        &self,
+        pane: Pane,
+        plan: Option<nexus_board_client::ThreadAgent>,
+    ) -> Option<&'static str> {
         if self.writing.is_some() {
             Some("Wait for the current change to finish.")
-        } else if tagged && self.turn_pending(pane) {
+        } else if plan.is_some() && self.turn_pending(pane) {
             Some("Wait for Nexus to acknowledge the previous request.")
-        } else if tagged && !self.can_request_turn(pane) {
+        } else if plan.is_some() && !self.can_request_turn(pane) {
             Some("Nexus requests are unavailable in this conversation.")
+        } else if plan.is_some() && plan != self.sessions.target.agent {
+            Some("The provider changed. Review the new plan before sending a new request.")
         } else {
             None
         }
@@ -165,14 +184,14 @@ impl Channels {
         let Some(post) = self.local_posts(pane).iter().find(|post| post.message.id == id) else {
             return;
         };
-        if self.post_blocked(pane, post.tagged).is_some() {
+        if self.post_blocked(pane, post.plan).is_some() {
             return;
         }
-        let tagged = post.tagged;
+        let plan = post.plan;
         let Some(request) = self.edit_outbox(&to, |posts| posts.retry(&to, id).map(Outgoing::request)) else {
             return;
         };
-        self.dispatch_post(board, pane, request, tagged, window, cx);
+        self.dispatch_post(board, pane, request, plan, window, cx);
     }
 
     pub(super) fn discard_post(&mut self, pane: Pane, id: &str, cx: &mut Context<Self>) {
@@ -192,12 +211,13 @@ impl Channels {
         board: Board,
         pane: Pane,
         request: NewMessage,
-        tagged: bool,
+        plan: Option<nexus_board_client::ThreadAgent>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let to = self.target(pane);
         let id = request.id.clone().expect("outgoing messages have a retry key");
+        let tagged = plan.is_some();
         let job = start(async move { board.post(&request).await });
         let task = cx.spawn_in(window, async move |this, cx| {
             let result = job
@@ -226,8 +246,8 @@ impl Channels {
                                     }
                                 }
                             }
-                            if tagged {
-                                this.tagged_post(&saved, window, cx);
+                            if let Some(agent) = plan {
+                                this.tagged_post(&saved, agent, window, cx);
                             }
                             if (pending || tagged) && this.destination.path == to.path {
                                 this.refresh(window, cx);
@@ -245,7 +265,7 @@ impl Channels {
                 log::debug!("Board closed during a post");
             }
         });
-        // A tagged request may open a thread and spend credits. Keep its existing
+        // A tagged request may open a thread and use the sender's plan. Keep its existing
         // write guard until the server confirms it. Ordinary sends can overlap.
         if tagged {
             self.writing = Some(task);
@@ -311,7 +331,7 @@ mod tests {
             path: Some("general".into()),
             root: None,
         };
-        let post = Outgoing::new(&channel, "me", "First post".into(), vec![], false);
+        let post = Outgoing::new(&channel, "me", "First post".into(), vec![], None);
         let id = post.message.id.clone();
         view.update_in(cx, |v, w, cx| {
             v.select(channel.clone(), w, cx);

@@ -279,6 +279,10 @@ struct SinceRead {
 }
 
 impl Server {
+    fn channel_thread(&self) -> bool {
+        self.setting.cloud.as_ref().is_some_and(|cloud| cloud.channel_thread)
+    }
+
     /// Its connections close. The host and its sessions keep running.
     fn close(&self) {
         if let Some(engine) = &self.engine {
@@ -802,7 +806,7 @@ impl Machines {
             Ok(state) => state
                 .servers
                 .iter()
-                .filter(|server| matches!(server.reach, Reach::Cloud))
+                .filter(|server| matches!(server.reach, Reach::Cloud) && !server.channel_thread())
                 .map(|server| (server.setting.clone(), server.read))
                 .collect(),
             Err(_) => return Vec::new(),
@@ -814,8 +818,8 @@ impl Machines {
             .collect()
     }
 
-    /// The same view as [`Self::cloud`] for one machine. Release the registry lock before asking Cloud.
-    pub(crate) fn cloud_view(&self, id: &str) -> Option<CloudView> {
+    /// A machine by id for a specific operation, including private Channels sign-in.
+    pub fn cloud_view(&self, id: &str) -> Option<CloudView> {
         let (setting, read) = {
             let state = self.state.lock().ok()?;
             let server = state
@@ -848,6 +852,7 @@ impl Machines {
         state
             .servers
             .iter()
+            .filter(|server| !server.channel_thread())
             .flat_map(|server| {
                 code::group(
                     server.projects.clone(),
@@ -866,6 +871,7 @@ impl Machines {
         state
             .servers
             .iter()
+            .filter(|server| !server.channel_thread())
             .flat_map(|server| {
                 server
                     .threads
@@ -1094,6 +1100,7 @@ impl Machines {
                 let invalidated = self.result_revisions.event(machine, &stored);
                 if let Some(message) =
                     crate::notify::message(&stored.event, agents.read(&stored.thread_id, &stored.event).as_deref())
+                    && !server.channel_thread()
                     && let Some(moment) = crate::notify::moment_of(&stored.event)
                 {
                     let (title, body) = remote_notice(server, &stored.thread_id, &message);
@@ -1212,6 +1219,20 @@ impl Machines {
                 })
             })
             .map(|server| server.setting.id.clone())
+    }
+
+    /// Saved channel aliases must not restore a standalone view before discovery.
+    pub fn in_channel(&self, id: &str) -> bool {
+        self.state.lock().is_ok_and(|state| {
+            state.servers.iter().any(|server| {
+                server.channel_thread()
+                    && (server.setting.id == id
+                        || server.threads.contains_key(id)
+                        || server.setting.cloud.as_ref().is_some_and(|cloud| {
+                            cloud.session_id.as_deref() == Some(id) || cloud.thread_id.as_deref() == Some(id)
+                        }))
+            })
+        })
     }
 
     /// Whether `machine` is a cloud machine, not a server reached over SSH.

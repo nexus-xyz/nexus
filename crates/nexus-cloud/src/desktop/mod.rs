@@ -1254,6 +1254,29 @@ impl Cloud {
         }
     }
 
+    /// Persist a verified session origin from a Gateway that predates the machine flag.
+    /// A late read cannot mark a machine which now names a different session.
+    pub fn remember_channel(&self, machine: &str, session: &str) {
+        let inner = &self.inner;
+        let Ok(saved) = inner.cloud_setting(machine) else {
+            return;
+        };
+        if saved.channel_thread || saved.session_id.as_deref() != Some(session) {
+            return;
+        }
+        let after = inner.update_cloud(machine, |cloud| {
+            if cloud.session_id.as_deref() == Some(session) {
+                cloud.channel_thread = true;
+            }
+        });
+        if let Some(cloud) = after.filter(|cloud| cloud.channel_thread) {
+            inner.env.emit(
+                "cloud:state",
+                json!({ "machine": machine, "cloud": CloudInfo::from(&cloud) }),
+            );
+        }
+    }
+
     // ---- The person's machines, from Gateway ----
 
     /// Asks Gateway for the person's machines now, and makes this device's list match: see [`Inner::sync`].
@@ -2418,6 +2441,7 @@ impl Inner {
                     let session = machine.session_id.as_deref()?;
                     self.bot_runs.take_account(session)
                 }),
+                channel_thread: machine.channel_thread,
             }),
         };
         let mut saved = None;
@@ -2432,6 +2456,9 @@ impl Inner {
                         && cloud.repo.is_none()
                     {
                         cloud.repo = repo.clone();
+                    }
+                    if let Some(cloud) = known.cloud.as_mut() {
+                        cloud.channel_thread |= machine.channel_thread;
                     }
                     saved = Some(known.clone());
                 }
@@ -3330,12 +3357,14 @@ impl Inner {
             // Specs Gateway sends replace the known ones; a list without them keeps those.
             let vcpu = machine.vcpu.or(cloud.vcpu);
             let memory_gb = machine.memory_gb.or(cloud.memory_gb);
-            changed = cloud.queued_until != queued_until
+            changed = (machine.channel_thread && !cloud.channel_thread)
+                || cloud.queued_until != queued_until
                 || cloud.stop_reason != machine.stop_reason
                 || cloud.title != title
                 || cloud.vcpu != vcpu
                 || cloud.memory_gb != memory_gb
                 || (queued && cloud.state != CloudState::Queued);
+            cloud.channel_thread |= machine.channel_thread;
             cloud.queued_until = queued_until;
             cloud.stop_reason = machine.stop_reason.clone();
             cloud.title = title;

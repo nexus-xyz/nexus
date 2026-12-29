@@ -109,11 +109,16 @@ Slack history links open in the browser.
 Slack settings appear only on a configured server.
 Review both the Slack permissions and cloud session access before connecting.
 
-If the Channels service enables `BOARD_THREAD_SESSIONS` for the workspace, typing `@ne`
-offers `@nexus`. Choosing it inserts a mention. Sending the message requests a session
-and can spend workspace credits. Use the local Gateway fixture below for automated tests.
-In a confirmed session, **Continue with @Nexus** prepares a reply. Only sending
-the reply requests the next turn. A session retry reuses the saved message.
+If the Channels service enables `BOARD_THREAD_PLANS` for your account, typing `@ne`
+offers `@nexus`. Choosing it inserts a mention. Check the provider before sending.
+Everyone who can read the thread can see the request and the final answer.
+The request uses your ChatGPT or default Claude plan and cloud machine time.
+Complete sign-in privately if prompted. Check that the answer replaces the
+pending reply and the thread stays open. Check the sidebar and archived sessions
+for a separate conversation, including after reopening Desktop.
+Choose **Reply to Nexus** to prepare a follow-up. Send it to request the next turn.
+Retrying answer delivery reuses the saved request. If you quit while waiting,
+reopen the thread as the person who started it to resume delivery.
 
 **Ask privately** opens a separate pane. Try **Add to draft** and **Replace draft**.
 Undo each change and check that attachments and teammate mentions survive.
@@ -149,9 +154,10 @@ It then opens a matching reply, goes back to the search results in a narrow wind
 and checks both drafts before refreshing the private thread.
 
 The Channels service's desktop fixture provides a local Gateway for thread sessions.
-The next test clicks a partial mention, sends a request and a follow-up, and verifies
-that only one session and one receipt exist. Use a new fixture for each run or run
-all six live tests serially with the empty-workspace test first.
+The next test selects a partial mention, sends a request and a follow-up, and
+checks for two answers in one thread after sign-in and reconnect.
+Use a new fixture for each run or run all six live tests serially with the
+empty-workspace test first.
 The unread test checks priority, the exact mention, both bells and the thread draft filter.
 The composer test selects a teammate with Enter. It checks the saved actor ID, the pasted image bytes and the decoded preview.
 The retry test uses an invalid test credential for one send.

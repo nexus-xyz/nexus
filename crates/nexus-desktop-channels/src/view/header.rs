@@ -106,40 +106,15 @@ impl Channels {
                         h.child(rule(p)).child(label(self.current_name(), p).min_w_0())
                     })
                     .when(!split && side_width >= 274. && self.agent_available(), |h| {
-                        let session = self.destination.root.as_ref().is_some_and(|root| {
-                            self.sessions.links.contains_key(root) || self.sessions.pending.contains_key(root)
-                        });
-                        h.child(self.nexus_button(if session { 0. } else { side_width }, p, cx))
+                        h.child(self.nexus_button(side_width, p, cx))
                     })
             };
             side = side.child(div().flex_1());
             if !private && let Some(root) = self.destination.root.as_ref() {
                 if self.sessions.pending.contains_key(root) {
                     side = side.child(label("Asking Nexus…", p));
-                } else if let Some(link) = self.sessions.links.get(root) {
-                    if self.sessions.target.sample {
-                        side = side.child(tag(if side_width < 240. { "Sample" } else { "Local sample" }, p));
-                    } else if let Some(id) = link
-                        .id
-                        .clone()
-                        .filter(|id| nexus_client_core::url::valid_session_id(id))
-                    {
-                        side = side.child(
-                            action(
-                                "board-open-session",
-                                if side_width < 240. { "Session" } else { "Open session" },
-                                p,
-                            )
-                            .border_1()
-                            .border_color(p.control_ring(false))
-                            .flex_none()
-                            .on_click(
-                                cx.listener(move |this, _, _, cx| this.leave(Leave::OpenSession(id.clone()), cx)),
-                            ),
-                        );
-                    } else {
-                        side = side.child(label("Session", p));
-                    }
+                } else if self.sessions.target.sample && self.sessions.links.contains_key(root) {
+                    side = side.child(tag(if side_width < 240. { "Sample" } else { "Local sample" }, p));
                 }
             }
             if !private && cfg!(feature = "native") {
@@ -306,6 +281,34 @@ impl Channels {
             panel = panel.child(self.messages(thread, width, layout.compact, p, cx));
         }
         let pane = if thread { Pane::Thread } else { Pane::Channel };
+        if thread {
+            panel = panel.children(self.plan_prompt(p, cx));
+            if let Some(root) = &self.destination.root
+                && let Some(note) = self.sessions.answer_error.get(root)
+            {
+                let root = root.clone();
+                panel = panel.child(
+                    h_flex()
+                        .gap(px(8.))
+                        .px(px(12.))
+                        .py(px(6.))
+                        .flex_none()
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .text_size(px(12.))
+                                .text_color(p.secondary)
+                                .child(*note),
+                        )
+                        .child(
+                            action("retry-answer", "Retry", p)
+                                .debug_selector(|| "board-retry-answer".into())
+                                .on_click(cx.listener(move |this, _, _, cx| this.follow_answers(&root, cx))),
+                        ),
+                );
+            }
+        }
         if thread
             && let Some(root) = &self.destination.root
             && let Some(note) = self.sessions.feedback.get(root)
@@ -321,7 +324,7 @@ impl Channels {
                     .text_color(p.secondary)
                     .child(note.text),
             );
-            if note.retry {
+            if note.retry && self.sessions.target.agent == Some(note.agent) && self.session_channel() {
                 let dest = root.clone();
                 feedback = feedback.child(action("board-retry-session", "Retry", p).on_click(cx.listener(
                     move |this, _, _, cx| {

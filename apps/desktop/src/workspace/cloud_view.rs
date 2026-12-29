@@ -1587,7 +1587,10 @@ impl Workspace {
     /// Every change to the cloud sessions comes here as one event (`session_model.rs`), whatever its source: the
     /// machines read again, a send, the machine's answer, a list read, Gateway's rows, a machine's end. The model
     /// changes, then everything that reads it follows, in one order. Before, each source called its own subset.
-    pub(super) fn cloud_event(&mut self, event: Event, cx: &mut Context<Self>) {
+    pub(super) fn cloud_event(&mut self, mut event: Event, cx: &mut Context<Self>) {
+        if let Event::Machines(machines) = &mut event {
+            machines.retain(|m| !self.code_state.gateway_tree.channel_machine(m));
+        }
         let applied = self.cloud_ui.sessions.apply(event);
         // The open session's machine answered after a sleep: its tabs read it again (`cloud_asleep.rs`).
         super::cloud_asleep::woke(self, &applied.woke, cx);

@@ -375,23 +375,36 @@ impl Channels {
                         .collect::<Vec<_>>()
                         .join("\n");
                     bar = bar.child(rule(p)).child(
-                        tool("start-session", Lucide::Play, "Start session with this message", p)
-                            .when(width > 615., |r| {
-                                r.w_auto()
-                                    .gap(px(5.))
-                                    .px(px(7.))
-                                    .text_color(p.strong)
-                                    .text_size(px(12.5))
-                                    .child("Start session")
-                            })
-                            .on_click(cx.listener(move |this, _, w, cx| {
-                                if this.session_channel() {
-                                    this.open_reply(&root_id, w, cx);
-                                    this.prepare_session_request(&root_id, w, cx);
+                        tool(
+                            "start-session",
+                            Lucide::Play,
+                            if self.session_channel() {
+                                "Ask Nexus in this thread"
+                            } else {
+                                "Start session with this message"
+                            },
+                            p,
+                        )
+                        .when(width > 615., |r| {
+                            r.w_auto()
+                                .gap(px(5.))
+                                .px(px(7.))
+                                .text_color(p.strong)
+                                .text_size(px(12.5))
+                                .child(if self.session_channel() {
+                                    "Ask Nexus"
                                 } else {
-                                    this.leave(Leave::FromMessage(format!("{from}\n{quote}")), cx);
-                                }
-                            })),
+                                    "Start session"
+                                })
+                        })
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            if this.session_channel() {
+                                this.open_reply(&root_id, w, cx);
+                                this.prepare_session_request(&root_id, w, cx);
+                            } else {
+                                this.leave(Leave::FromMessage(format!("{from}\n{quote}")), cx);
+                            }
+                        })),
                     );
                 }
                 bar = bar.child(
@@ -514,7 +527,7 @@ impl Channels {
     fn send_failed(&self, post: &Outgoing, reason: &'static str, p: Palette, cx: &Context<Self>) -> Div {
         let m = &post.message;
         let pane = if m.re.is_some() { Pane::Thread } else { Pane::Channel };
-        let blocked = self.post_blocked(pane, post.tagged);
+        let blocked = self.post_blocked(pane, post.plan);
         let retry = m.id.clone();
         let discard = m.id.clone();
         h_flex()
@@ -554,25 +567,20 @@ impl Channels {
             Row::Local(post) => Some(post),
             _ => None,
         };
-        // Only a receipt identified by the service gets the Nexus mark. A
-        // member-supplied profile name alone never proves a session started.
-        let receipt = m.by.profile.as_deref() == Some("nexus")
-            && m.re
-                .as_ref()
+        // A member-supplied profile name alone never proves Nexus wrote this reply.
+        let answer =
+            m.re.as_ref()
                 .and_then(|root| self.sessions.links.get(root))
-                .and_then(|link| link.card.as_ref())
-                == Some(&m.id);
-        let accepted = matches!(row, Row::Thread(_))
-            && !m.deleted
-            && m.edited_at.is_none()
-            && m.re.as_ref().and_then(|id| self.sessions.acknowledged.get(id)) == Some(&m.id);
+                .filter(|link| m.by.profile.as_deref() == Some("nexus") && link.owns_reply(&m.id));
+        let nexus_reply = answer.is_some();
+        let working = answer.is_some_and(|link| link.working.contains(&m.id)) && m.edited_at.is_none();
         let name = self.author_label(m);
         let bot = is_bot(m);
         let selected = (root && self.destination.root.as_ref() == Some(&m.id))
             || (self.conversations.matched.as_ref() == Some(&m.id) && (!root || self.destination.root.is_none()));
         let group = SharedString::from(format!("{}-{}", if root { "root" } else { "reply" }, m.id));
         let face = if width < 345. { 25. } else { 32. };
-        let sent = self.sent.as_ref().filter(|s| s.id == m.id && !m.deleted && !accepted);
+        let sent = self.sent.as_ref().filter(|s| s.id == m.id && !m.deleted);
         let confirmation = |s: &crate::posting::Sent| {
             let text = label("Sent", p)
                 .text_size(px(11.))
@@ -598,7 +606,7 @@ impl Channels {
                     .text_color(p.strong)
                     .child(name.to_string()),
             )
-            .when(bot && !receipt, |h| {
+            .when(bot && !nexus_reply, |h| {
                 h.child(tag("bot", p)).when(width >= 510., |h| {
                     let owner =
                         m.by.principal
@@ -631,17 +639,11 @@ impl Channels {
                     .font_family(tokens::CODE_FONT)
                     .text_size(px(11.)),
             )
-            .when(m.edited_at.is_some(), |h| h.child(label("Edited", p)))
+            .when(m.edited_at.is_some() && !nexus_reply, |h| h.child(label("Edited", p)))
             .when(local.is_some_and(|post| post.delivery == Delivery::Sending), |h| {
                 h.child(label("Sending…", p))
             })
-            .when_some(sent, |h, s| h.child(confirmation(s)))
-            .when(accepted, |h| h.child(label("Sent to Nexus", p).text_size(px(11.5))))
-            .when(receipt, |h| {
-                h.when_some(self.sessions.target.repo.clone(), |h, repo| {
-                    h.child(label(repo, p).min_w_0().text_size(px(11.5)))
-                })
-            });
+            .when_some(sent, |h, s| h.child(confirmation(s)));
         let mut content = v_flex()
             .flex_1()
             .min_w_0()
@@ -664,42 +666,23 @@ impl Channels {
                         .child(post_text(text, p)),
                 );
             }
-            if receipt
-                && let Some(root) = &m.re
-                && let Some(link) = self.sessions.links.get(root)
-                && let Some(id) = link.id.as_ref()
+            if let Some(link) = answer
+                && link.cards.last().or(link.card.as_ref()) == Some(&m.id)
+                && !link.pending
+                && link.id.is_some()
+                && self.reading_destination()
+                && self.can_request_turn(Pane::Thread)
+                && self.reply_box.editor.edit.is_none()
+                && self.writing.is_none()
+                && !self.turn_pending(Pane::Thread)
             {
-                let root = root.clone();
-                let mut actions = h_flex()
-                    .min_w_0()
-                    .flex_wrap()
-                    .gap(px(6.))
-                    .mt(px(6.))
-                    .debug_selector(|| "board-session-receipt".into());
-                if !self.sessions.target.sample && nexus_client_core::url::valid_session_id(id) {
-                    let id = id.clone();
-                    actions = actions.child(
-                        action("receipt-open", "Open session", p)
-                            .bg(p.control_fill(false))
-                            .text_color(p.strong)
-                            .on_click(
-                                cx.listener(move |this, _, _, cx| this.leave(Leave::OpenSession(id.clone()), cx)),
-                            ),
-                    );
-                }
-                if self.reading_destination()
-                    && self.can_request_turn(Pane::Thread)
-                    && self.reply_box.editor.edit.is_none()
-                    && self.writing.is_none()
-                    && !self.turn_pending(Pane::Thread)
-                {
-                    actions = actions.child(
-                        action("receipt-continue", "Continue with @Nexus", p)
-                            .debug_selector(|| "board-continue-session".into())
-                            .on_click(cx.listener(move |this, _, w, cx| this.prepare_session_request(&root, w, cx))),
-                    );
-                }
-                content = content.child(actions);
+                let root = link.root.clone();
+                content = content.child(
+                    action("answer-reply", "Reply to Nexus", p)
+                        .debug_selector(|| "board-continue-session".into())
+                        .mt(px(4.))
+                        .on_click(cx.listener(move |this, _, w, cx| this.prepare_session_request(&root, w, cx))),
+                );
             }
             content = content.children(
                 m.attachments
@@ -763,10 +746,10 @@ impl Channels {
             }))
             .gap(px(if width < 420. { 8. } else { 12. }))
             .hover(move |s| s.bg(p.hover))
-            .when(!compact && !receipt, |r| {
+            .when(!compact && !nexus_reply, |r| {
                 r.child(avatar(self.author_name(m), &m.by.actor, bot, face, p))
             })
-            .when(!compact && receipt, |r| {
+            .when(!compact && nexus_reply, |r| {
                 r.child(
                     h_flex()
                         .size(px(face))
@@ -775,8 +758,8 @@ impl Channels {
                         .rounded(px(tokens::ROW_RADIUS))
                         .bg(p.primary)
                         .child(
-                            crate::motion::breathing_mark("board-session-receipt", face * 0.65, p.primary_foreground)
-                                .breathing(false),
+                            crate::motion::breathing_mark("board-session-reply", face * 0.65, p.primary_foreground)
+                                .breathing(working),
                         ),
                 )
             })

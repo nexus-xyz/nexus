@@ -50,6 +50,8 @@ pub struct GatewayMachine {
     /// Whether its host's line to Gateway is up (the relay), so the app reaches it through Gateway.
     /// None from a Gateway that does not say (before the relay): the app reaches it over SSH at once.
     pub host_online: Option<bool>,
+    /// Available to the owner's sign-in, omitted from personal navigation.
+    pub channel_thread: bool,
 }
 
 /// Whether cloud machines can be used at all, as Gateway answered: the screens' `CloudAvailability`.
@@ -152,6 +154,7 @@ impl GatewayMachine {
             stop_reason: text(value, "stopReason").filter(|r| !r.is_empty()),
             // Present: a bool, and anything else counts as false.
             host_online: value.get("hostOnline").map(|online| online.as_bool().unwrap_or(false)),
+            channel_thread: value["channelThread"].as_bool() == Some(true),
             id,
         })
     }
@@ -387,7 +390,11 @@ impl GatewayCloud {
 
     /// The person's machines in the current organization.
     pub async fn list(&self) -> Result<MachineList> {
-        let answer = self.client.get("/v1/cloud/machines").await.map_err(error)?;
+        let answer = self
+            .client
+            .get("/v1/cloud/machines?includeChannelThreads=true")
+            .await
+            .map_err(error)?;
         Ok(MachineList {
             machines: machines_of(&answer)?,
             unavailable: list_unavailable(&answer),
@@ -664,6 +671,16 @@ mod tests {
                 matches!(machines_of(&answer), Err(Error::Other(_))),
                 "{answer} is not a list"
             );
+        }
+    }
+
+    #[test]
+    fn a_thread_machine_is_available_for_sign_in_before_session_linkage() {
+        for (marker, expected) in [(json!(true), true), (json!("true"), false), (Value::Null, false)] {
+            let machine = GatewayMachine::from_json(&json!({"id":"cm_1", "channelThread":marker})).expect("machine");
+            assert_eq!(machine.channel_thread, expected);
+            assert_eq!(machine.id, "cm_1");
+            assert!(machine.session_id.is_none());
         }
     }
 

@@ -81,6 +81,56 @@ impl Workspace {
         }
     }
 
+    /// Drop standalone navigation for a verified Channels session, including rows restored
+    /// from the machine before the Gateway list answered. Do not stop or delete the machine.
+    pub(super) fn learned_channel_session(&mut self, row: &nexus_client::sessions::Session, cx: &mut Context<Self>) {
+        let tree = &self.code_state.gateway_tree;
+        if tree.in_channel(&row.id)
+            && row.machine_id().is_none_or(|id| tree.in_channel(id))
+            && row.thread_id.as_deref().is_none_or(|id| tree.in_channel(id))
+        {
+            return;
+        }
+        self.code_state.gateway_tree.channel_session(row);
+        self.code_state.gateway_tree.nest(&mut self.projects);
+        self.prune_channel_sessions(cx);
+        cx.notify();
+    }
+
+    fn prune_channel_sessions(&mut self, cx: &mut Context<Self>) {
+        let tree = &self.code_state.gateway_tree;
+        tree.filter_archived(&mut self.code_list.archived);
+        let machines = self.cloud_ui.sessions.machines();
+        if machines.iter().any(|m| tree.channel_machine(m)) {
+            // Older Gateways identify channel roots only on session rows. Keep the associated
+            // machine hidden after restart without caching any request, credential or reply.
+            if let Some(cloud) = self.machine_source.cloud_machines() {
+                let verified: Vec<_> = machines
+                    .iter()
+                    .filter(|m| tree.channel_machine(m))
+                    .filter_map(|m| Some((m.id.clone(), m.info.session_id.clone()?)))
+                    .collect();
+                cx.background_executor()
+                    .spawn(async move {
+                        for (machine, session) in verified {
+                            cloud.remember_channel(&machine, &session);
+                        }
+                    })
+                    .detach();
+            }
+            let visible = machines.iter().filter(|m| !tree.channel_machine(m)).cloned().collect();
+            self.cloud_ui
+                .sessions
+                .apply(crate::session_model::Event::Machines(visible));
+        }
+        if matches!(&self.view, View::Code(view) if tree.in_channel(&view.id) || self.machine_source.in_channel(&view.id))
+        {
+            self.clear_chat(cx);
+            self.set_view(View::NewCode, cx);
+        }
+        self.sidebar.edit(cx, |_, cx| cx.notify());
+    }
+
     /// Files Gateway's rows into the projects on screen. A read that started before the Code store's scope moved
     /// never lands: its rows belong to another organization.
     fn gateway_tree_answered(
@@ -93,6 +143,7 @@ impl Workspace {
             return;
         }
         self.code_state.gateway_tree.answered(sessions);
+        self.prune_channel_sessions(cx);
         self.learn_threads(cx);
         let mut projects = std::mem::take(&mut self.projects);
         self.code_state.gateway_tree.nest(&mut projects);
@@ -300,7 +351,8 @@ impl Workspace {
                     this.code = Some(store);
                     this.read_code_transcript(cx);
                 }
-                if let Ok(archived) = archived {
+                if let Ok(mut archived) = archived {
+                    this.code_state.gateway_tree.filter_archived(&mut archived);
                     this.code_list.archived = archived;
                 }
                 // The open session's `updated_at` may have moved (`controlled_from.rs`), and its turn ended

@@ -21,7 +21,13 @@ fn file() -> Attachment {
 fn retry_keeps_the_original_reply_files_and_key_and_cannot_run_twice() {
     let thread = target("team", Some("42"));
     let mut outbox = Outbox::default();
-    let first = Outgoing::new(&thread, "me", "@nexus please read".into(), vec![file()], true);
+    let first = Outgoing::new(
+        &thread,
+        "me",
+        "@nexus please read".into(),
+        vec![file()],
+        Some(ThreadAgent::Codex),
+    );
     let request = first.request();
     let id = first.message.id.clone();
     assert_eq!(request.place, Place::Reply("42".into()));
@@ -35,7 +41,7 @@ fn retry_keeps_the_original_reply_files_and_key_and_cannot_run_twice() {
     assert!(outbox.at(&other).is_empty());
     assert!(outbox.retry(&other, &id).is_none());
     let retry = outbox.retry(&thread, &id).expect("failed post");
-    assert!(retry.tagged);
+    assert_eq!(retry.plan, Some(ThreadAgent::Codex));
     assert_eq!(retry.request(), request);
     assert!(outbox.retry(&thread, &id).is_none());
     assert!(outbox.remove(&thread, &id));
@@ -46,8 +52,8 @@ fn retry_keeps_the_original_reply_files_and_key_and_cannot_run_twice() {
 fn an_early_echo_confirms_only_its_own_send_even_when_board_rewrites_mentions() {
     let channel = target("team", None);
     let mut outbox = Outbox::default();
-    let first = Outgoing::new(&channel, "me", "Hi @ada".into(), vec![], false);
-    let second = Outgoing::new(&channel, "me", "Hi @ada".into(), vec![], false);
+    let first = Outgoing::new(&channel, "me", "Hi @ada".into(), vec![], None);
+    let second = Outgoing::new(&channel, "me", "Hi @ada".into(), vec![], None);
     let keep = first.message.id.clone();
     let accepted = second.message.id.clone();
     let mut saved = second.message.clone();
@@ -81,14 +87,14 @@ fn an_early_echo_confirms_only_its_own_send_even_when_board_rewrites_mentions() 
 fn a_late_echo_clears_a_failed_file_only_dm_without_touching_another_draft() {
     let dm = target("dm/room", None);
     let mut outbox = Outbox::default();
-    let post = Outgoing::new(&dm, "me", String::new(), vec![file()], false);
+    let post = Outgoing::new(&dm, "me", String::new(), vec![file()], None);
     let mut saved = post.message.clone();
     saved.labels = post.request().labels;
     let id = post.message.id.clone();
     outbox.push(dm.clone(), post);
     outbox.fail(&dm, &id, "Offline");
     assert_eq!(outbox.at(&dm)[0].message.attachments, [file()]);
-    let next = Outgoing::new(&dm, "me", "Next".into(), vec![], false);
+    let next = Outgoing::new(&dm, "me", "Next".into(), vec![], None);
     outbox.push(dm.clone(), next);
     outbox.acknowledge(&dm, std::iter::once(&saved));
     assert_eq!(outbox.at(&dm).len(), 1);

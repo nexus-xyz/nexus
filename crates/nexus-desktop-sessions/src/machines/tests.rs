@@ -619,6 +619,43 @@ fn a_server_sessions_notice_names_it_its_project_and_the_server() {
     assert_eq!(title, "fix-auth-flaky \u{b7} nexus");
 }
 
+#[tokio::test]
+async fn restored_channel_machine_supports_sign_in_without_a_standalone_conversation() {
+    let machines = machines(&Fake::new(PROTOCOL));
+    let mut saved = settings(&[("cm_hidden", ""), ("cm_normal", "")]);
+    for machine in &mut saved.machines {
+        machine.kind = "cloud".into();
+        machine.cloud = Some(nexus_desktop_core::settings::CloudSetting {
+            channel_thread: machine.id == "cm_hidden",
+            session_id: Some(format!("cs_{}", machine.id)),
+            thread_id: Some(format!("t_{}", machine.id)),
+            ..Default::default()
+        });
+    }
+    machines.sync(&saved);
+    let visible = machines.cloud();
+    assert_eq!(visible.len(), 1);
+    assert_eq!(visible[0].id, "cm_normal");
+    assert!(machines.cloud_view("cm_hidden").is_some());
+    for id in ["cm_hidden", "cs_cm_hidden", "t_cm_hidden"] {
+        assert!(machines.in_channel(id));
+    }
+    assert!(!machines.in_channel("t_cm_normal"));
+    {
+        let mut state = machines.state.lock().expect("registry");
+        let mut archived = thread("archived-child", "idle");
+        archived["archived"] = json!(true);
+        state.servers[0].threads.insert(
+            "archived-child".into(),
+            serde_json::from_value(archived).expect("thread"),
+        );
+    }
+    assert!(machines.in_channel("archived-child"));
+    assert!(machines.archived_sessions().is_empty());
+    machines.sync_device(&saved);
+    assert!(!machines.in_channel("t_cm_hidden"));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn local_settings_connect_ssh_without_loading_cloud_machines() {
     let fake = Fake::new(PROTOCOL);

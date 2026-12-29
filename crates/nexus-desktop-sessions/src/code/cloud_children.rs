@@ -17,6 +17,8 @@ use nexus_workbench::event::ThreadSummary;
 use nexus_workbench::linked::cloud::CloudChild;
 use serde_json::json;
 
+#[path = "channel_threads.rs"]
+mod channel_threads;
 use super::{CodeProject, CodeSession};
 use crate::machines::CloudView;
 
@@ -90,6 +92,8 @@ pub const READ_WITHIN: std::time::Duration = std::time::Duration::from_secs(5);
 pub struct GatewayTree {
     scope: Option<String>,
     rows: Vec<Session>,
+    /// Kept across partial or failed reads. Cleared with the signed-in scope.
+    channels: channel_threads::ChannelThreads,
     asked: Option<std::time::Instant>,
     /// The version of the server's rows when it asked last, and when its rows were read.
     asked_at: Option<u64>,
@@ -107,6 +111,7 @@ impl GatewayTree {
         }
         self.scope = Some(scope.to_string());
         self.rows.clear();
+        self.channels = Default::default();
         (self.asked, self.asked_at, self.read_at) = (None, None, None);
     }
 
@@ -126,11 +131,33 @@ impl GatewayTree {
 
     /// Keeps the rows of a read that answered. `None` (no read, failed, late) keeps the rows it has.
     pub fn answered(&mut self, rows: Option<Vec<Session>>) {
-        if let Some(rows) = rows {
+        if let Some(mut rows) = rows {
+            self.channels.learn(&rows);
+            rows.retain(|row| !self.channels.contains(&row.id));
             self.rows = rows;
             self.read_at = self.asked_at;
             self.drop_ended();
         }
+    }
+
+    /// Sign-in may verify the session before the first discovery page arrives.
+    pub fn channel_session(&mut self, row: &Session) {
+        self.channels.learn(std::slice::from_ref(row));
+        self.channels.learn(&self.rows);
+        self.rows.retain(|row| !self.channels.contains(&row.id));
+    }
+
+    /// Session, machine and thread identifiers must all stay out of ordinary navigation.
+    pub fn in_channel(&self, id: &str) -> bool {
+        self.channels.contains(id)
+    }
+
+    pub fn channel_machine(&self, machine: &CloudView) -> bool {
+        self.channels.machine(machine)
+    }
+
+    pub fn filter_archived(&self, archived: &mut Vec<CodeSession>) {
+        archived.retain(|row| self.channels.listed(row));
     }
 
     /// The sessions `ids` ended here, with their machine: no read shows them again.
@@ -156,6 +183,7 @@ impl GatewayTree {
                 project.machine.is_none() || !project.sessions.is_empty() || before == 0
             });
         }
+        self.channels.filter(projects);
         nest(projects, &self.rows);
     }
 
