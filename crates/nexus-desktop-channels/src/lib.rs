@@ -8,6 +8,7 @@ mod download;
 mod feed;
 mod groups;
 mod link;
+mod media;
 mod members;
 mod mentions;
 mod nexus;
@@ -47,6 +48,7 @@ use nexus_board_client::{Board, Message, ThreadSummary};
 use platform::start;
 use std::{collections::HashMap, rc::Rc};
 
+pub use media::VideoFormat;
 pub use members::Members;
 pub use plan::{PlanAction, PlanNotice};
 pub use settings::PlanModel;
@@ -59,6 +61,10 @@ pub trait Host {
     fn visible(&self, cx: &App) -> bool;
     /// How much of the window's width the sidebar takes: 0 while it is folded away.
     fn sidebar_width(&self, cx: &App) -> f32;
+    /// The desktop host provides the same restricted player used for file previews.
+    fn video_player(&self, _: VideoFormat, _: Vec<u8>, _: &mut Window, _: &mut App) -> Option<AnyView> {
+        None
+    }
     /// Only a native host can approve a provider login and reach the starter's machine.
     fn supports_plans(&self) -> bool {
         false
@@ -163,13 +169,28 @@ pub struct Channels {
     writing: Option<Task<()>>,
     download: Option<download::Download>,
     previews: previews::Images,
+    media: Option<media::Viewer>,
     reacting: Option<String>,
     first_new: Option<String>,
 }
 
 impl Channels {
     /// Channels in `host`, for `session`. No session: it says so, and reads no server.
-    pub fn hosted(host: Rc<dyn Host>, session: Option<Session>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn hosted<Owner: 'static>(
+        host: Rc<dyn Host>,
+        session: Option<Session>,
+        owner: &Entity<Owner>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        // A workspace can keep Channels alive after it switches to another tab.
+        // Release media on the switch so a hidden video cannot continue playing.
+        cx.observe(owner, |this, _, cx| {
+            if this.media.is_some() && (!this.visible(cx) || !this.connected()) {
+                this.media = None;
+            }
+        })
+        .detach();
         let mut this = Self::new(session, window, cx);
         this.host = Some(host);
         this
@@ -210,6 +231,7 @@ impl Channels {
             writing: None,
             download: None,
             previews: Default::default(),
+            media: None,
             reacting: None,
             first_new: None,
         };
@@ -256,6 +278,7 @@ impl Channels {
 
     /// The account is still `intro_key`'s: its unread marks and its people come up to date.
     pub fn refresh_account(&mut self, intro_key: &str, members: Members, window: &mut Window, cx: &mut Context<Self>) {
+        self.reconcile_media(window, cx);
         self.follow_unread(window, cx);
         if let Some(session) = &mut self.session
             && session.account.current()
@@ -304,6 +327,7 @@ impl Channels {
             return;
         }
         // Leaving Board keeps its drafts with the account. Signing out drops the entire board.
+        self.media = None;
         cx.emit(destination);
     }
 
@@ -347,6 +371,7 @@ impl Channels {
     }
 
     fn select(&mut self, destination: Destination, window: &mut Window, cx: &mut Context<Self>) {
+        self.media = None;
         let channel_changed = self.destination.path != destination.path;
         if self.destination.root.is_some() {
             self.remember_position(Pane::Thread);
@@ -473,6 +498,7 @@ impl Channels {
                                     this.thread = replies;
                                     this.check_session_receipt(cx);
                                 }
+                                this.reconcile_media(window, cx);
                                 if this.visible(cx) {
                                     this.prepare_images(cx);
                                 }
@@ -497,6 +523,7 @@ impl Channels {
                                     }
                                     this.roots.clear();
                                     this.thread.clear();
+                                    this.media = None;
                                     this.previews = Default::default();
                                     this.timeline.reset(this.local_posts(Pane::Channel).len());
                                     this.replies.reset(this.local_posts(Pane::Thread).len());

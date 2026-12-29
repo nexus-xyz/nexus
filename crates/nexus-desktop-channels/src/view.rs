@@ -6,6 +6,7 @@ mod display;
 mod group_view;
 mod header;
 mod input;
+mod media_view;
 mod message;
 mod navigation;
 #[cfg(feature = "native")]
@@ -244,6 +245,8 @@ impl Render for Channels {
         let p = crate::palette::current(cx).solid();
         let layout = self.layout(window, cx);
         self.split.visible = layout.thread > 0.;
+        self.previews.begin_frame();
+        let viewer = self.media_view(window, p, cx);
         #[cfg(test)]
         if self.host.is_none() {
             // The standalone GPUI test window provides the two slots normally owned by Workspace.
@@ -269,9 +272,10 @@ impl Render for Channels {
                         .min_w_0()
                         .child(div().h(px(tokens::HEAD)).flex_none().child(self.heading(layout, p, cx)))
                         .child(div().flex_1().min_h_0().child(self.content(layout, p, cx))),
-                );
+                )
+                .children(viewer);
         }
-        self.content(layout, p, cx)
+        self.content(layout, p, cx).children(viewer)
     }
 }
 

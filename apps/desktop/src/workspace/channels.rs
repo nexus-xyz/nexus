@@ -1,6 +1,7 @@
 //! The window's side of Channels (`crates/nexus-desktop-channels`): whether the account has one, opening and closing it,
 //! and where the person goes from it.
 mod plan;
+mod video;
 
 use std::rc::Rc;
 
@@ -22,6 +23,16 @@ pub(super) struct ChannelsOpen {
 struct Shown(WeakEntity<Workspace>);
 
 impl Host for Shown {
+    fn video_player(
+        &self,
+        format: nexus_desktop_channels::VideoFormat,
+        bytes: Vec<u8>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<AnyView> {
+        Some(video::player(format, bytes, window, cx))
+    }
+
     fn supports_plans(&self) -> bool {
         true
     }
@@ -103,7 +114,8 @@ impl ChannelsOpen {
 
     fn new(session: Option<Session>, window: &mut Window, cx: &mut Context<Workspace>) -> Self {
         let host = Rc::new(Shown(cx.weak_entity()));
-        let entity = cx.new(|cx| Channels::hosted(host, session, window, cx));
+        let owner = cx.entity();
+        let entity = cx.new(|cx| Channels::hosted(host, session, &owner, window, cx));
         let title = cx.new(|cx| Region::new(&entity, true, cx));
         let nav = cx.new(|cx| Region::new(&entity, false, cx));
         let events = cx.subscribe_in(&entity, window, |this, source, destination: &Leave, window, cx| {

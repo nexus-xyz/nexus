@@ -161,6 +161,7 @@ async fn upload(board: &Board, picked: Picked) -> Result<Attachment, String> {
         return Err("Files can be up to 4 MB.".into());
     }
     let mime = nexus_desktop_ui::message_file::image_type(&name)
+        .or_else(|| media::video_type(&name).map(VideoFormat::mime))
         .or_else(|| nexus_desktop_ui::message_file::data_file_type(&name))
         .unwrap_or("application/octet-stream");
     board.upload(&name, mime, data).await.map_err(|e| e.to_string())

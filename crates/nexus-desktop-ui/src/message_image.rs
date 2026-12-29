@@ -98,6 +98,15 @@ pub fn prepare(name: &str, media_type: Option<&str>, bytes: &[u8]) -> Result<Pre
 /// A still preview of a remote attachment. Reject unsupported formats and oversized
 /// dimensions before decoding. The original always remains available to download.
 pub fn attachment_preview(media_type: &str, bytes: &[u8]) -> Option<(Arc<Image>, u32, u32)> {
+    attachment_still(media_type, bytes, 768)
+}
+
+/// Use the original pixel dimensions in the viewer. Keep the same validation as the smaller card.
+pub fn attachment_full(media_type: &str, bytes: &[u8]) -> Option<(Arc<Image>, u32, u32)> {
+    attachment_still(media_type, bytes, 8192)
+}
+
+fn attachment_still(media_type: &str, bytes: &[u8], side: u32) -> Option<(Arc<Image>, u32, u32)> {
     if !is_image_type(Some(media_type)) || bytes.len() > IMAGE_BYTES {
         return None;
     }
@@ -115,9 +124,13 @@ pub fn attachment_preview(media_type: &str, bytes: &[u8]) -> Option<(Arc<Image>,
     limits.max_alloc = Some(64 * 1024 * 1024);
     reader.limits(limits);
     let frame = reader.decode().ok()?;
-    let (width, height) = fitted(w, h, 768);
-    let reduced = frame.resize_exact(width, height, ::image::imageops::FilterType::Triangle);
-    let png = encode(&reduced, "image/png", 0)?;
+    let (width, height) = fitted(w, h, side);
+    let still = if (width, height) == (w, h) {
+        frame
+    } else {
+        frame.resize_exact(width, height, ::image::imageops::FilterType::Triangle)
+    };
+    let png = encode(&still, "image/png", 0)?;
     Some((Arc::new(Image::from_bytes(ImageFormat::Png, png)), width, height))
 }
 
@@ -183,6 +196,10 @@ mod attachment_tests {
         let original = png(1280, 640);
         let (_, w, h) = attachment_preview("image/png", &original).expect("thumbnail");
         assert_eq!((w, h), (768, 384));
+        let (_, w, h) = attachment_full("image/png", &original).expect("full resolution");
+        assert_eq!((w, h), (1280, 640));
+        assert!(attachment_full("image/png", &png(8193, 1)).is_none());
+        assert!(attachment_full("image/jpeg", &original).is_none());
         assert!(attachment_preview("image/jpeg", &original).is_none());
         assert!(attachment_preview("image/svg+xml", &original).is_none());
         assert!(attachment_preview("image/png", &original[..12]).is_none());

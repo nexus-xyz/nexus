@@ -114,6 +114,7 @@ impl Channels {
         let view = cx.weak_entity();
         let items = list(state.clone(), move |index, _, cx| {
             view.update(cx, |this, cx| {
+                this.visible_images(pane, index, cx);
                 let row = this.message_at(pane, index)?;
                 let m = row.message();
                 if thread && index == 0 && !this.origin_expanded {
@@ -449,17 +450,37 @@ impl Channels {
         } else {
             crate::ui::format::file_size(file.size)
         };
-        let preview = self.previews.get(&file.id);
+        let preview = (!local).then(|| self.previews.get(&file.id)).flatten();
+        let kind = media::kind(file);
+        let playable = matches!(kind, Some(media::Kind::Video(_)));
+        let hint = match kind {
+            Some(media::Kind::Image(_)) => format!("View {name}"),
+            Some(media::Kind::Video(_)) => format!("Play {name}"),
+            None => format!("Download {name}"),
+        };
         let row = v_flex()
             .id(SharedString::from(format!("file-{}", file.id)))
             .when(!local, |row| {
                 let attachment = file.clone();
                 focusable(row, p)
-                    .aria_label(format!("Download {name}"))
-                    .debug_selector(|| "board-download".into())
+                    .aria_label(hint)
+                    .debug_selector(move || {
+                        if kind.is_some() {
+                            "board-media-open".into()
+                        } else {
+                            "board-download".into()
+                        }
+                    })
                     .cursor_pointer()
                     .hover(move |s| s.bg(p.hover))
-                    .on_click(cx.listener(move |this, _, _, cx| this.download(attachment.clone(), cx)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        if kind.is_some() {
+                            this.open_media(&attachment.id, window, cx);
+                        } else {
+                            this.download(attachment.clone(), cx);
+                        }
+                    }))
             })
             .mt(px(8.))
             .w_full()
@@ -505,7 +526,20 @@ impl Channels {
                     )
                 })
                 .when(preview.is_none(), |r| {
-                    r.child(glyph(Lucide::FileText, p.icon).size(px(17.)))
+                    if playable {
+                        r.child(
+                            h_flex()
+                                .size(px(36.))
+                                .flex_none()
+                                .justify_center()
+                                .rounded_full()
+                                .bg(p.control_fill(false))
+                                .debug_selector(|| "board-video-play".into())
+                                .child(glyph(Lucide::Play, p.strong).size(px(18.))),
+                        )
+                    } else {
+                        r.child(glyph(Lucide::FileText, p.icon).size(px(17.)))
+                    }
                 })
                 .child(
                     v_flex()
@@ -520,7 +554,20 @@ impl Channels {
                         )
                         .child(label(details, p).font_family(tokens::CODE_FONT).text_size(px(11.))),
                 )
-                .when(!local, |row| row.child(glyph(Lucide::Download, p.icon))),
+                .when(!local, |row| {
+                    if kind.is_none() {
+                        return row.child(glyph(Lucide::Download, p.icon));
+                    }
+                    let file = file.clone();
+                    row.child(
+                        tool("save-file", Lucide::Download, "Download", p)
+                            .debug_selector(|| "board-download".into())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.download(file.clone(), cx);
+                            })),
+                    )
+                }),
         )
     }
 

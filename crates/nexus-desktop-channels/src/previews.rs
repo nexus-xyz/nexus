@@ -1,11 +1,14 @@
-//! A bounded, memory-only cache for the active conversation. GPUI never receives
-//! remote URLs or the original encoded file, only a validated and resized still.
+//! Request a bounded set of stills for the active conversation. Visible rows take
+//! priority when the user scrolls back through earlier images.
 use super::*;
-use crate::ui::message_image::{attachment_preview, is_image_type};
-use nexus_board_client::{Attachment, MAX_ATTACHMENT_BYTES};
+use crate::media::{Kind, kind};
+use crate::ui::message_image::attachment_preview;
+use nexus_board_client::Attachment;
+use std::collections::HashSet;
 use std::sync::Arc;
 
-const KEEP: usize = 8;
+const PREFETCH: usize = 8;
+const KEEP: usize = 24;
 type Preview = (Arc<Image>, u32, u32);
 
 #[derive(Default)]
@@ -13,37 +16,47 @@ pub(super) struct Images {
     ready: HashMap<String, Option<Preview>>,
     queue: Vec<Attachment>,
     fetching: Option<(String, Task<()>)>,
+    visible: HashSet<String>,
 }
 
 impl Images {
     pub fn get(&self, id: &str) -> Option<&Preview> {
         self.ready.get(id)?.as_ref()
     }
-}
 
-fn candidates<'a>(messages: impl Iterator<Item = &'a Message>) -> Vec<Attachment> {
-    let mut files = Vec::new();
-    for file in messages.filter(|m| !m.deleted).flat_map(|m| m.attachments.iter()) {
-        if file.size > 0
-            && file.size <= MAX_ATTACHMENT_BYTES
-            && is_image_type(Some(&file.content_type))
-            && !files.iter().any(|old: &Attachment| old.id == file.id)
-        {
-            files.push(file.clone());
-            if files.len() == KEEP {
-                break;
+    pub fn begin_frame(&mut self) {
+        self.visible.clear();
+    }
+
+    fn want(&mut self, file: &Attachment, visible: bool) {
+        if !matches!(kind(file), Some(Kind::Image(_))) {
+            return;
+        }
+        if visible && (self.visible.len() >= KEEP || !self.visible.insert(file.id.clone())) {
+            return;
+        }
+        if self.ready.contains_key(&file.id) || self.fetching.as_ref().is_some_and(|(id, _)| id == &file.id) {
+            return;
+        }
+        self.queue.retain(|a| a.id != file.id);
+        if visible {
+            if self.queue.len() == KEEP {
+                self.queue.remove(0);
             }
+            self.queue.push(file.clone());
+        } else if self.ready.len() + self.queue.len() < KEEP {
+            self.queue.insert(0, file.clone());
         }
     }
-    files
 }
 
 async fn fetch(board: Board, file: Attachment) -> Option<Preview> {
+    let Kind::Image(mime) = kind(&file)? else { return None };
     let data = board.download_limited(&file.id, file.size).await.ok()?;
     if data.bytes.len() as u64 != file.size {
         return None;
     }
-    let render = move || attachment_preview(&file.content_type, &data.bytes);
+    let render = move || attachment_preview(mime, &data.bytes);
     #[cfg(not(target_family = "wasm"))]
     {
         nexus_task::spawn_blocking(render).await.ok().flatten()
@@ -56,28 +69,42 @@ async fn fetch(board: Board, file: Attachment) -> Option<Preview> {
 
 impl Channels {
     pub(super) fn prepare_images(&mut self, cx: &mut Context<Self>) {
-        let wanted = candidates(
-            self.thread
-                .first()
-                .into_iter()
-                .chain(self.thread.iter().skip(1).rev())
-                .chain(self.roots.iter().rev().map(|r| &r.message)),
-        );
+        let files = self
+            .thread
+            .first()
+            .into_iter()
+            .chain(self.thread.iter().skip(1).rev())
+            .chain(self.roots.iter().rev().map(|r| &r.message))
+            .filter(|m| !m.deleted)
+            .flat_map(|m| &m.attachments);
+        let present: HashSet<_> = files.clone().map(|a| a.id.as_str()).collect();
         let cache = &mut self.previews;
-        cache.ready.retain(|id, _| wanted.iter().any(|a| &a.id == id));
+        cache.ready.retain(|id, _| present.contains(id.as_str()));
+        cache.queue.retain(|a| present.contains(a.id.as_str()));
         if cache
             .fetching
             .as_ref()
-            .is_some_and(|(id, _)| !wanted.iter().any(|a| &a.id == id))
+            .is_some_and(|(id, _)| !present.contains(id.as_str()))
         {
             cache.fetching = None;
         }
-        cache.queue = wanted
-            .into_iter()
-            .rev()
-            .filter(|a| !cache.ready.contains_key(&a.id) && cache.fetching.as_ref().is_none_or(|(id, _)| id != &a.id))
-            .collect();
+        for file in files.filter(|a| matches!(kind(a), Some(Kind::Image(_)))).take(PREFETCH) {
+            cache.want(file, false);
+        }
         self.next_image(cx);
+    }
+
+    pub(super) fn visible_images(&mut self, pane: Pane, index: usize, cx: &mut Context<Self>) {
+        let message = match pane {
+            Pane::Thread => self.thread.get(index),
+            Pane::Channel => self.roots.get(index).map(|row| &row.message),
+        };
+        if let Some(m) = message.filter(|m| !m.deleted && !m.attachments.is_empty()) {
+            for file in &m.attachments {
+                self.previews.want(file, true);
+            }
+            self.next_image(cx);
+        }
     }
 
     fn next_image(&mut self, cx: &mut Context<Self>) {
@@ -86,6 +113,18 @@ impl Channels {
         }
         let Some(file) = self.previews.queue.pop() else { return };
         let Some(board) = self.board() else { return };
+        if self.previews.ready.len() == KEEP {
+            let Some(evicted) = self
+                .previews
+                .ready
+                .keys()
+                .find(|id| !self.previews.visible.contains(*id))
+                .cloned()
+            else {
+                return;
+            };
+            self.previews.ready.remove(&evicted);
+        }
         let id = file.id.clone();
         let pending = id.clone();
         let job = start(fetch(board, file));
@@ -119,5 +158,34 @@ impl Channels {
             }
         });
         self.previews.fetching = Some((id, task));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Attachment, Images, KEEP, PREFETCH};
+
+    #[test]
+    fn earlier_visible_files_precede_prefetched_files_without_duplicates_or_unbounded_work() {
+        let file = |index: usize| Attachment {
+            id: index.to_string(),
+            name: format!("{index}.PNG"),
+            size: 180,
+            content_type: "application/octet-stream".into(),
+        };
+        let mut images = Images::default();
+        for index in 0..PREFETCH {
+            images.want(&file(index), false);
+        }
+        images.want(&file(98), true);
+        images.want(&file(98), true);
+        assert_eq!(images.queue.pop().unwrap().id, "98");
+        assert_eq!(images.queue.len(), PREFETCH);
+        for index in 0..(KEEP * 4) {
+            images.begin_frame();
+            images.want(&file(index), true);
+        }
+        assert_eq!(images.queue.len(), KEEP);
+        assert_eq!(images.queue.pop().unwrap().id, (KEEP * 4 - 1).to_string());
     }
 }

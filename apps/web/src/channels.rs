@@ -310,7 +310,8 @@ impl NexusWeb {
             handles: people.handles,
         };
         let host = shown.clone();
-        let channels = cx.new(|cx| Channels::hosted(host, Some(session), window, cx));
+        let owner = cx.entity();
+        let channels = cx.new(|cx| Channels::hosted(host, Some(session), &owner, window, cx));
         Some(Open {
             title: cx.new(|cx| Region::new(&channels, true, cx)),
             list: cx.new(|cx| Region::new(&channels, false, cx)),

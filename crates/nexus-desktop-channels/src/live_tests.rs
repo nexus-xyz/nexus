@@ -368,6 +368,27 @@ fn typed_mention_and_pasted_image_reach_the_board(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("board-image-preview").is_some());
 
     type_text(cx, &view, "Next channel draft");
+    click(cx, "board-image-preview");
+    wait_for(cx, "full-size image", |cx| {
+        view.read_with(cx, |v, _| {
+            v.media
+                .as_ref()
+                .is_some_and(|m| matches!(m.content, super::media::Content::Still(..)))
+        })
+    });
+    click(cx, "board-media-zoom");
+    view.read_with(cx, |v, _| {
+        assert_eq!(v.media.as_ref().unwrap().zoom, 2);
+        assert!(v.download.is_none() && v.destination.root.is_none());
+    });
+    click(cx, "board-media-fit");
+    assert_eq!(view.read_with(cx, |v, _| v.media.as_ref().unwrap().zoom), 1);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    view.read_with(cx, |v, cx| {
+        assert!(v.media.is_none());
+        assert_eq!(v.channel_box.input.read(cx).value().as_ref(), "Next channel draft");
+    });
     click(cx, "board-open-thread");
     wait_for(cx, "thread", |cx| view.read_with(cx, |v, _| v.thread.len() == 1));
     view.update_in(cx, |v, w, cx| v.focus_current(w, cx));
@@ -386,6 +407,27 @@ fn typed_mention_and_pasted_image_reach_the_board(cx: &mut TestAppContext) {
         assert_eq!(v.thread[1].attachments.len(), 2);
         assert!(v.channel_box.editor.draft.files.is_empty());
         assert_eq!(v.channel_box.input.read(cx).value().as_ref(), "Next channel draft");
+    });
+    view.update_in(cx, |v, w, cx| {
+        let id = v.thread[1].attachments[0].id.clone();
+        v.open_media(&id, w, cx);
+    });
+    wait_for(cx, "first image in the reply", |cx| {
+        view.read_with(cx, |v, _| {
+            v.media
+                .as_ref()
+                .is_some_and(|m| matches!(m.content, super::media::Content::Still(..)))
+        })
+    });
+    click(cx, "board-media-next");
+    view.read_with(cx, |v, _| {
+        assert_eq!(v.media.as_ref().unwrap().index, 1);
+        assert_eq!(v.media.as_ref().unwrap().current().id, v.thread[1].attachments[1].id);
+        assert!(v.download.is_none());
+    });
+    click(cx, "board-media-close");
+    view.read_with(cx, |v, _| {
+        assert!(v.media.is_none() && v.destination.root.is_some());
     });
 }
 
@@ -798,4 +840,69 @@ fn unread_mentions_thread_drafts_and_notification_choices(cx: &mut TestAppContex
     });
     click(cx, "board-read-all");
     assert!(view.read_with(cx, |v, _| v.unread_count() == 0 && v.activity.order.is_empty()));
+}
+
+#[gpui_kit::test]
+#[ignore = "needs the disposable Board on BOARD_TEST_PORT"]
+fn video_plays_only_on_request_and_keeps_download_separate(cx: &mut TestAppContext) {
+    use super::VideoFormat;
+    use gpui_kit::{AnyView, App, AppContext, Context, IntoElement, Render, Window, div};
+
+    const CLIP: &[u8] = b"\x1a\x45\xdf\xa3\x9fwebm";
+    struct TestPlayer;
+    impl Render for TestPlayer {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+        }
+    }
+
+    struct VideoHost(Cell<usize>);
+    impl Host for VideoHost {
+        fn visible(&self, _: &App) -> bool {
+            true
+        }
+        fn sidebar_width(&self, _: &App) -> f32 {
+            0.
+        }
+        fn video_player(&self, format: VideoFormat, bytes: Vec<u8>, _: &mut Window, cx: &mut App) -> Option<AnyView> {
+            assert_eq!(format, VideoFormat::Webm);
+            assert_eq!(bytes, CLIP);
+            self.0.set(self.0.get() + 1);
+            Some(cx.new(|_| TestPlayer).into())
+        }
+    }
+
+    let (view, cx, url) = board_window(cx);
+    let board = Board::new(&url, "local-fixture").unwrap();
+    let host = Rc::new(VideoHost(Cell::new(0)));
+    // Files sent before the player existed only carried their extension.
+    let clip = runtime()
+        .block_on(board.upload("recording.WEBM", "application/octet-stream", CLIP.to_vec()))
+        .unwrap();
+    view.update_in(cx, |v, w, cx| {
+        v.host = Some(host.clone());
+        v.select(
+            Destination {
+                path: Some("video-test".into()),
+                root: None,
+            },
+            w,
+            cx,
+        );
+        v.channel_box.editor.draft.files.push(clip);
+        v.send(Pane::Channel, w, cx);
+    });
+    wait_for(cx, "saved video", |cx| {
+        view.read_with(cx, |v, _| v.roots.len() == 1 && v.local_posts(Pane::Channel).is_empty())
+    });
+    assert_eq!(host.0.get(), 0);
+    click(cx, "board-video-play");
+    wait_for(cx, "video handed to the media player", |_| host.0.get() == 1);
+    assert!(!cx.did_prompt_for_new_path());
+    click(cx, "board-media-close");
+    click(cx, "board-download");
+    wait_for(cx, "explicit video download", |cx| cx.did_prompt_for_new_path());
+    cx.simulate_new_path_selection(|_| None);
+    assert_eq!(host.0.get(), 1);
+    view.read_with(cx, |v, _| assert!(v.media.is_none()));
 }

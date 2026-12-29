@@ -123,6 +123,9 @@ impl Channels {
         if self.session.is_none() {
             return false;
         }
+        if self.media.is_some() {
+            return self.media_key(key, window, cx);
+        }
         if key.key == "escape" {
             self.escape(window, cx);
             return true;
@@ -146,6 +149,10 @@ impl Channels {
 
 impl Channels {
     pub(super) fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.media.is_some() {
+            self.close_media(window, cx);
+            return;
+        }
         if self.unread.menu.take().is_some() {
             cx.notify();
             return;
