@@ -1,7 +1,7 @@
 import { deviceStore } from '@/models/scope'
 import { readJson, writeJson } from '@/services/persist'
 
-// Which art lies behind New session, how strong it is and whether it moves. This device keeps it.
+// Which art lies behind New session, how strong it is, whether it moves and whether Meadow is coloured. This device keeps it.
 
 /** In the order that Daily goes through them. */
 export const ARTS = ['eclipse', 'lattice', 'orbits', 'convergence', 'moire', 'horizon', 'meadow'] as const
@@ -12,6 +12,8 @@ export interface Choice {
   pick: Pick
   strength: Strength
   motion: boolean
+  /** Meadow in its own colours instead of the theme's ink. Only Meadow has them; the choice stays while another art shows. */
+  coloured: boolean
 }
 
 const PICKS: readonly unknown[] = ['none', 'daily', ...ARTS]
@@ -21,6 +23,7 @@ export function choiceOf(saved: Partial<Record<keyof Choice, unknown>>): Choice 
     pick: PICKS.includes(saved.pick) ? (saved.pick as Pick) : 'none',
     strength: saved.strength === 'faint' || saved.strength === 'bold' ? saved.strength : 'normal',
     motion: saved.motion !== false,
+    coloured: saved.coloured === true,
   }
 }
 
