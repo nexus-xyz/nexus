@@ -206,8 +206,13 @@ export const life: Checks = {
 
         // The person opens its session and a page in its Browser.
         await page.evaluate((id) => void (location.hash = `/session/${id}`), session)
-        await page.keyboard.press('Control+Shift+B')
+        await page.locator('main').getByText('work with the tools', { exact: true }).last().waitFor()
         const address = page.getByRole('textbox', { name: 'Address', exact: true })
+        // A key pressed while the page still comes in is lost.
+        await until(async () => {
+          if (!(await address.count())) await page.keyboard.press('Control+Shift+B')
+          await address.waitFor({ timeout: 2_000 })
+        }, 15_000)
         await address.fill(`${site.url}/`)
         await address.press('Enter')
         const tabs = await until(async () => {
