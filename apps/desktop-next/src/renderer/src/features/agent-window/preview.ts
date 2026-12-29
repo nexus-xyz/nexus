@@ -1,6 +1,6 @@
 import { check as checkTheme } from '@shared/nexus-kit/theme-rules'
 import { catalogColours, chosenPalette, manifest } from '@/features/appearance'
-import { type KeptColours, keptColours } from './keptColours'
+import { type KeptColours, putKept, useKeptColours } from './keptColours'
 import { useShown } from './shown'
 
 // An agent's interface change (`propose_interface`): the window checks it, shows it at once as a preview, and the person
@@ -61,7 +61,7 @@ const overNow = () => JSON.stringify(own() ?? null)
 
 /** What the person kept, in every window (./keptColours.ts), while their own colours are those it was kept over. */
 function kept(): KeptColours | null {
-  const one = keptColours.getState().current
+  const one = useKeptColours.getState().current
   return one && one.over === overNow() ? one : null
 }
 
@@ -134,7 +134,7 @@ export function keep(id: string): boolean {
   preview = null
   useShown.setState({ shown: null })
   // Every window paints it when the store changes, this one too (below).
-  keptColours.put('current', { id, change, before: kept(), over: overNow() })
+  putKept({ id, change, before: kept(), over: overNow() })
   return true
 }
 
@@ -151,7 +151,7 @@ export function undo(id: string): boolean {
   if (discard(id)) return true
   const now = kept()
   if (now?.id !== id || preview) return false
-  keptColours.put('current', now.before ?? undefined)
+  putKept(now.before)
   return true
 }
 
@@ -169,13 +169,13 @@ function worn(): Colours {
 
 /** Nothing shown here, and nothing kept in any window. */
 export function forget() {
-  keptColours.put('current', undefined)
+  putKept(null)
   settle()
 }
 
 // What was kept shows in every window, at once: when another window keeps or takes back a change, and when the person
 // chooses other colours themselves (then what an agent kept over the old ones gives way, and a preview goes back).
-keptColours.subscribe(() => preview || paint(kept()?.change))
+useKeptColours.subscribe(() => preview || paint(kept()?.change))
 chosenPalette.subscribe(({ current }, { current: was }) => {
   if (JSON.stringify(current) === JSON.stringify(was)) return
   if (preview) settle()

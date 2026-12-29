@@ -1,18 +1,41 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AuthState } from '@shared/contract'
 
-// Two windows: each its own modules over the one storage, as features/appearance/palette.test.ts opens them.
+// Windows of one app: each its own modules, over one storage and one BroadcastChannel bus. A new start of the app is a
+// new bus with the same storage.
 const disk = new Map<string, string>()
 type Listener = (event: { key: string }) => void
 let windows: { heard: Listener[] }[] = []
 let now: (typeof windows)[number]
 
+class Bus {
+  static open = new Set<Bus>()
+  private listeners: ((event: { data: unknown }) => void)[] = []
+  constructor(readonly name: string) {
+    Bus.open.add(this)
+  }
+  addEventListener(_: 'message', listener: (event: { data: unknown }) => void) {
+    this.listeners.push(listener)
+  }
+  postMessage(data: unknown) {
+    const copy = structuredClone(data)
+    for (const other of Bus.open) if (other !== this && other.name === this.name) queueMicrotask(() => other.listeners.forEach((listener) => listener({ data: copy })))
+  }
+}
+
 vi.mock('@/services/platform', () => ({ call: async () => ({ localSaving: true }), platform: () => ({ has: {} }) }))
 vi.mock('@/services/core', () => ({ reconnectCore: () => {}, newKey: () => 'k', core: () => ({}), doWindowWork: () => {} }))
 
+/** The app starts: no window is open. */
+function start() {
+  windows = []
+  Bus.open = new Set()
+}
+
 beforeEach(() => {
   disk.clear()
-  windows = []
+  start()
+  vi.stubGlobal('BroadcastChannel', Bus)
   const tell = (key: string) => windows.filter((one) => one !== now).forEach(({ heard }) => heard.forEach((listener) => listener({ key })))
   vi.stubGlobal('window', { addEventListener: (name: string, listener: never) => void (name === 'storage' && now.heard.push(listener)) })
   vi.stubGlobal('localStorage', {
@@ -42,13 +65,15 @@ async function open() {
 }
 
 const night = { dark: { main: '#101014', text: '#e6e6e6' } }
+const tick = (ms = 0) => new Promise((done) => setTimeout(done, ms))
 
 describe('colours an agent proposed and the person kept', () => {
-  it('show in every window, and go from every window', async () => {
+  it('show in every open window, and go from every window', async () => {
     const one = await open()
     const two = await open()
     const id = one.here(() => one.propose(night, 'Calmer.').change_id!)
     // A preview is the asking window's alone.
+    await tick()
     expect(two.showing()).toBeUndefined()
     one.here(() => one.keep(id))
     await vi.waitFor(() => expect(two.showing()).toEqual(night))
@@ -62,10 +87,22 @@ describe('colours an agent proposed and the person kept', () => {
     await vi.waitFor(() => expect(one.showing()).toBeUndefined())
   })
 
-  it('are there in a window opened later', async () => {
+  it('are there in a window opened later while the app runs', async () => {
     const one = await open()
     one.here(() => one.keep(one.propose(night, 'Calmer.').change_id!))
     const later = await open()
-    expect(later.showing()).toEqual(night)
+    await vi.waitFor(() => expect(later.showing()).toEqual(night))
+  })
+
+  it('last only while the app runs: nothing is written, and a new start wears none', async () => {
+    const one = await open()
+    one.here(() => one.keep(one.propose(night, 'Calmer.').change_id!))
+    await tick()
+    expect([...disk.keys()].filter((key) => key.includes('agent-colours'))).toEqual([])
+    start()
+    const after = await open()
+    await tick(10)
+    expect(after.showing()).toBeUndefined()
+    expect(after.read().worn).toBeNull()
   })
 })
