@@ -433,6 +433,8 @@ mod sign_in;
 mod sign_in_parts;
 mod sign_in_view;
 mod slash;
+#[cfg(test)]
+mod source_checks_tests;
 mod stacked_replies;
 mod start_blockers;
 mod start_hints;
