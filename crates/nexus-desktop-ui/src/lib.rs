@@ -82,6 +82,7 @@ pub mod short_links;
 pub mod shortcut_label;
 pub mod snooze;
 pub mod source_selection;
+pub mod spoken;
 pub mod stash_parts;
 pub mod status_marks;
 // It runs `open`/`xdg-open` through the workbench's process helper; the browser opens links with `open_url`.
