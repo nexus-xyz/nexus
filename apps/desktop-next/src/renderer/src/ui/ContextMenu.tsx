@@ -5,7 +5,6 @@ import { cn } from '@/lib/cn'
 import { MenuFill } from './Highlight'
 import { Icon, type IconType } from './Icon'
 import { Comes, useAhead } from './Comes'
-import { useCover } from './cover'
 import { Keys } from './Keys'
 import type { MenuItemProps } from './Menu'
 import { AfterCloseProvider, useAfterClose, useSelect } from './afterClose'
@@ -19,19 +18,11 @@ export function ContextMenu({ children, content }: { children: ReactNode; conten
   const container = usePortalContainer()
   const { keep, onCloseAutoFocus } = useAfterClose()
   useAhead(content)
-  const { modal, lay, stay, back } = useCover()
   return (
-    <M.Root modal={modal}>
+    <M.Root>
       <M.Trigger asChild>{children}</M.Trigger>
       <M.Portal container={container}>
-        <M.Content
-          ref={lay}
-          onFocusOutside={stay}
-          onCloseAutoFocus={(event) => {
-            onCloseAutoFocus(event)
-            if (!event.defaultPrevented) back()
-          }}
-          collisionPadding={12} className={cn(menuContent)}>
+        <M.Content onCloseAutoFocus={onCloseAutoFocus} collisionPadding={12} className={cn(menuContent)}>
           <MenuFill />
           <AfterCloseProvider value={keep}>
             <Comes>{content}</Comes>

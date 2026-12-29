@@ -8,6 +8,7 @@ import { safeUrl } from './cards'
 import { fieldsOf, NAME_MAX, type NexusVoice, voiceOf } from './personality'
 import { agentTarget } from './target'
 import { changedOf, holdsSecret, usesOf, vaultOf } from './vault'
+import { hourOf, LOOK_AT } from './words'
 
 // The settings of Nexus, read from the agent service (crates/nexus-assistant/src/agent_{memory,approvals,trust,privacy,
 // watches}.rs). What says what it may do is read strictly: a page never shows a rule that it is not sure of.
@@ -24,6 +25,15 @@ export interface Intro {
   reads: string[]
 }
 
+/** Nexus looks for work each weekday morning, for this person. It only offers. */
+export interface Look {
+  id: string
+  /** `09:00`, where the person is. */
+  at: string
+}
+export interface Looks {
+  on: Look | null
+}
 export interface Note {
   id: string
   text: string
@@ -308,6 +318,7 @@ function askWith(rest: Rest): Ask {
 
 const HOLD: readonly HoldState[] = ['pending', 'sending', 'sent', 'failed', 'cancelled']
 const holdState = (body: unknown): HoldState => must(HOLD.find((one) => one === str(obj(body).status)))
+const lookOf = (one: Obj): Look => ({ id: must(words(one.id)), at: must(/^\d\d:\d\d$/.exec(str(obj(one.schedule).at))?.[0]) })
 const modelOf = (body: unknown): AnswerModel => ({ model: must(words(obj(body).model)), models: list(body, 'models').flatMap((one) => (str(one.id) ? [{ id: str(one.id), name: str(one.name) || str(one.id), maker: str(one.maker) }] : [])) })
 
 const onOf = (body: unknown): { on: boolean } | undefined => (typeof obj(body).enabled === 'boolean' ? { on: obj(body).enabled === true } : undefined)
@@ -393,6 +404,14 @@ const calls: Record<string, Handler> = {
   'nexus.intro': async (_p, ask) => introOf(await ask('GET', '/agent/intro')),
   'nexus.firstOpen': async (_p, ask) => obj(await ask('GET', '/agent/intro')).firstOpen === true,
   'nexus.finds': async (_p, ask) => obj(await ask('GET', '/agent/intro')).find === true,
+  'nexus.look': async (_p, ask) => {
+    if (obj(await ask('GET', '/agent/intro')).look !== true) return null
+    const kept = list(await ask('GET', '/agent/routines'), 'routines').find(({ look }) => str(obj(look).conversation))
+    return { on: kept ? lookOf(kept) : null } satisfies Looks
+  },
+  'nexus.keepLook': async ({ session, timezone }: { session: string; timezone: string }, ask) =>
+    lookOf(obj(obj(await ask('POST', '/agent/routines', { title: 'Look for work', prompt: 'Look for work you can take on.', said: `Yes, at ${hourOf(LOOK_AT)}`, schedule: { at: LOOK_AT, days: ['mon', 'tue', 'wed', 'thu', 'fri'], timezone }, look: { conversation: session } })).routine)),
+  'nexus.stopLook': async ({ id }: { id: string }, ask) => void (await ask('DELETE', `/agent/routines/${seg(id)}`)),
   'nexus.introSeen': async (_p, ask) => void (await ask('POST', '/agent/intro/seen', {})),
 
   'nexus.memory': async (_p, ask) => memoryOf(await ask('GET', '/agent/memory')),

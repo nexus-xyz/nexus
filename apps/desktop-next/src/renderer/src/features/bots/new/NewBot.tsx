@@ -10,7 +10,7 @@ import { Button, Dialog, Input } from '@/ui'
 import { keep, startBots, useBots } from '../api'
 import { Facet } from '../Facet'
 import { BotModel } from '../page/BotChips'
-import { useFirstPays, usePays } from '../page/pay'
+import { useNewPays } from '../page/pay'
 import { BOT_AGENTS, NAME_MAX, refusalLine } from '../rules/bots'
 import { nameFix } from '../rules/draft'
 import { LOOKS, lookOf, type Look, nextUnused } from '../rules/facet'
@@ -27,17 +27,18 @@ export function NewBotDialog({ close, company = false }: { close(): void; compan
   const [runs, setRuns] = useState<Pick<Bot, 'agent' | 'model' | 'effort' | 'fast' | 'pays'>>({ agent: BOT_AGENTS[0].key, fast: false })
   const [fix, setFix] = useState<string>()
   const [refusal, setRefusal] = useState<string>()
+  // Create was pressed while nobody pays for it.
+  const [asked, setAsked] = useState(false)
   const [creating, setCreating] = useState(false)
 
   // Until the person picks: the first look that no bot of theirs has.
   const shown = look ?? nextUnused(bots.map(lookOf))
   const owner = company ? 'company' : 'person'
-  // The person's plan when it can pay, as for a session. The model picker is where they choose another.
-  const usual = useFirstPays(runs.agent)
-  const bot = { ...runs, pays: runs.pays ?? usual, owner, runsOn: 'cloud', projects: [] as string[] } as const
-  const pays = usePays(bot)
+  // The person's plan when it can pay. The budget only when they say so: here, or in the model picker.
+  const { pays, budget, missing } = useNewPays({ ...runs, owner, runsOn: 'cloud' })
+  const bot = { ...runs, pays, owner, runsOn: 'cloud', projects: [] as string[] } as const
 
-  const create = async () => {
+  const create = async (payer = missing ? undefined : pays) => {
     if (creating) return
     const wrong = nameFix(
       name,
@@ -45,9 +46,10 @@ export function NewBotDialog({ close, company = false }: { close(): void; compan
     )
     setFix(wrong)
     setRefusal(undefined)
-    if (wrong) return
+    setAsked(!payer)
+    if (wrong || !payer) return
     // A person's own bot is theirs alone until they share it. The company's is there for its people.
-    const draft: NewBot = { ...runs, name: name.trim(), job: '', greeting: greetingOf(name), owner, avatar: shown, pays: pays?.payer === 'plan' ? 'plan' : 'credits', projects: [], audience: company ? 'projects' : 'private' }
+    const draft: NewBot = { ...runs, name: name.trim(), job: '', greeting: greetingOf(name), owner, avatar: shown, pays: payer, projects: [], audience: company ? 'projects' : 'private' }
     setCreating(true)
     const same = samePerson()
     let made: Bot
@@ -76,7 +78,7 @@ export function NewBotDialog({ close, company = false }: { close(): void; compan
       footer={
         <div className="flex min-w-0 flex-1 items-center gap-2">
           <div className="-ml-2 flex min-w-0 flex-1">
-            <BotModel bot={bot} onPick={({ model, effort, ...rest }) => setRuns((was) => ({ ...was, ...rest, ...(model !== undefined && { model: model ?? undefined }), ...(effort !== undefined && { effort: effort ?? undefined }) }))} />
+            <BotModel bot={bot} unpaid={!!missing} onPick={({ model, effort, ...rest }) => setRuns((was) => ({ ...was, ...rest, ...(model !== undefined && { model: model ?? undefined }), ...(effort !== undefined && { effort: effort ?? undefined }) }))} />
           </div>
           <Button variant="primary" loading={creating} onClick={() => void create()}>
             {creating ? 'Creating…' : 'Create bot'}
@@ -97,6 +99,14 @@ export function NewBotDialog({ close, company = false }: { close(): void; compan
             <p role="alert" className="text-sm text-destructive">
               {fix ?? refusal}
             </p>
+          )}
+          {asked && missing && !fix && (
+            <div role="alert" className="flex items-center gap-3 text-sm">
+              <p className="min-w-0 flex-1 text-pretty">{missing}</p>
+              <Button size="sm" onClick={() => (setRuns((was) => ({ ...was, pays: 'credits' })), void create('credits'))}>
+                Use {budget}
+              </Button>
+            </div>
           )}
         </div>
         <div role="radiogroup" aria-label="Icon" className="flex flex-wrap gap-1.5">

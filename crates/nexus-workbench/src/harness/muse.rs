@@ -30,6 +30,10 @@ impl Harness for Muse {
         vec!["serve".into()]
     }
 
+    fn titler(&self) -> crate::titler::Titler {
+        crate::titler::Titler::OwnAnswer
+    }
+
     fn protocol(&self, start: &Start) -> Box<dyn Protocol> {
         Box::new(Driver::new(start, Default::default()))
     }

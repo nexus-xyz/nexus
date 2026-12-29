@@ -158,6 +158,7 @@ impl Workbench {
         }
         self.allow_nexus(&caller, hand_off.agent)?;
         self.subsession_agent_allowed(hand_off.agent)?;
+        super::agent_may_spend(c, hand_off.agent)?;
         let mut chain = vec![caller.clone()];
         chain.extend(self.ancestors(&caller)?);
         let mode = self.mode_ceiling(&chain).unwrap_or_else(|| self.mode_in_force(&caller));

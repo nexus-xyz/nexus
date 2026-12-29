@@ -14,6 +14,14 @@ const talk = ({ world, params }: Request) => {
   if (!found) throw none('conversation')
   return found
 }
+/** What its service says it can look for. */
+const can = (world: Request['world']) => ({ ...(nexusOf(world).finds && { find: true }), ...(nexusOf(world).look !== undefined && { look: true }) })
+const lookOf = (world: Request['world']) => {
+  const { look } = nexusOf(world)
+  if (look === undefined) throw new Refused(503, 'routines_off', 'This service keeps no routines.')
+  return look
+}
+const routineOf = ({ id, conversation, at }: NonNullable<ReturnType<typeof lookOf>>) => ({ id, title: 'Look for work', schedule: { at, days: ['mon', 'tue', 'wed', 'thu', 'fri'], timezone: 'UTC' }, look: { conversation }, lastRun: null })
 const watchesOf = ({ world }: Request) => {
   const { watches } = nexusOf(world)
   if (!watches) throw new Refused(503, 'watches_off', 'This service keeps no watches.')
@@ -141,8 +149,8 @@ export default {
   },
   'GET /v1/agent/intro': ({ world }) =>
     nexusOf(world).greeted
-      ? { firstOpen: false, ...(nexusOf(world).finds && { find: true }) }
-      : { firstOpen: true, ...(nexusOf(world).finds && { find: true }), line: 'What can I take off your plate?', starters: ['What is left today?', 'Which issues wait for me?', 'What did I spend this week?'], reads: ['Gmail', 'Google Calendar', 'GitHub'], accounts: true, discover: true },
+      ? { firstOpen: false, ...can(world) }
+      : { firstOpen: true, ...can(world), line: 'What can I take off your plate?', starters: ['What is left today?', 'Which issues wait for me?', 'What did I spend this week?'], reads: ['Gmail', 'Google Calendar', 'GitHub'], accounts: true, discover: true },
   'POST /v1/agent/intro/seen': ({ world }) => {
     nexusOf(world).greeted = true
     return { seen: true }
@@ -250,6 +258,19 @@ export default {
   },
   'POST /v1/agent/vault/asks/:id/approve': (request) => decideLogin(request, true),
   'POST /v1/agent/vault/asks/:id/decline': (request) => decideLogin(request, false),
+
+  'GET /v1/agent/routines': ({ world }) => ({ routines: [lookOf(world)].flatMap((one) => (one ? [routineOf(one)] : [])), max: 20 }),
+  'POST /v1/agent/routines': (request) => {
+    lookOf(request.world)
+    const { schedule, look } = request.body as { schedule: { at: string; days: string[]; timezone: string }; look: { conversation: string } }
+    if (schedule.days.length !== 5 || !schedule.timezone || !look.conversation) throw new Refused(400, 'bad_request', 'That is no morning look.')
+    return { routine: routineOf((nexusOf(request.world).look ??= { id: 'r1', conversation: look.conversation, at: schedule.at })) }
+  },
+  'DELETE /v1/agent/routines/:id': ({ world, params }) => {
+    if (lookOf(world)?.id !== params.id) throw new Refused(404, 'routine_gone', 'That routine is gone.')
+    nexusOf(world).look = null
+    return { deleted: true }
+  },
 
   'GET /v1/agent/watches': (request) => ({ watches: watchesOf(request), max: 20 }),
   'GET /v1/agent/watches/:id': (request) => ({ watch: watch(request), history: [watch(request).lastFired].filter(Boolean) }),

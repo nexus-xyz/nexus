@@ -1,12 +1,14 @@
 import { useState } from 'react'
-import { PersonAvatar } from '@/features/faces'
+import { Camera } from 'lucide-react'
+import { PersonAvatar, PHOTO_DIALOG } from '@/features/faces'
 import { NeedsAccount } from '@/features/needs-account'
 import { Row, Section, useWeb } from '@/features/settings'
 import { useAccess } from '@/models/access'
 import { useSignedIn } from '@/models/account'
 import { orgName, pickOrg, useOrgs } from '@/models/orgs'
+import { openOverlay } from '@/models/overlay'
 import { site } from '@/services/site'
-import { Button, Select } from '@/ui'
+import { Button, Icon, Select, Tooltip } from '@/ui'
 import { leave } from './leave'
 
 /** Who is signed in, and the organization they work in. */
@@ -28,7 +30,16 @@ export function Account() {
     <>
       <Section foot={site ? undefined : 'Signing out also signs out any other Nexus app on this computer.'}>
         <Row
-          lead={<PersonAvatar person={account.user} name={account.userName ?? account.email} size={40} />}
+          lead={
+            <Tooltip label="Change photo">
+              <button type="button" aria-label="Change photo" onClick={() => openOverlay(PHOTO_DIALOG)} className="focus-ring transition-state relative flex shrink-0 rounded-full hover:opacity-85">
+                <PersonAvatar person={account.user} name={account.userName ?? account.email} size={40} />
+                <span aria-hidden className="absolute -right-1 -bottom-1 flex size-[18px] items-center justify-center rounded-full bg-menu text-icon shadow-pop ring-1 ring-ring-menu">
+                  <Icon icon={Camera} size={11} />
+                </span>
+              </button>
+            </Tooltip>
+          }
           label={<span className="font-medium">{account.userName ?? account.email}</span>}
           hint={account.userName && account.email}
         >

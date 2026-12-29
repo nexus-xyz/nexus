@@ -25,6 +25,10 @@ impl Harness for Acp {
         Vec::new()
     }
 
+    fn titler(&self) -> crate::titler::Titler {
+        crate::titler::Titler::OwnAnswer
+    }
+
     fn protocol(&self, _start: &Start) -> Box<dyn Protocol> {
         Box::new(Unavailable)
     }

@@ -54,6 +54,8 @@ const ends = async (page: Page) => {
   await page.getByRole('button', { name: 'Continue' }).click()
   await page.getByText('Hi Sam, I’m Nexus.').waitFor()
 }
+/** The task that needs no code has its result at once. */
+const resulted = async (page: Page) => (await offered(page), await page.getByRole('button', { name: /^Start: Prepare your launch review/ }).click(), await page.getByText('Here is the brief for Thursday').waitFor())
 const offered = async (page: Page) => (await ends(page), await page.getByRole('button', { name: /^Start: Prepare your launch review/ }).waitFor())
 
 export default {
@@ -138,6 +140,17 @@ export default {
       await page.getByText('Started', { exact: true }).waitFor()
     },
   },
+  // Its first result, and then the question about the mornings.
+  'chat-morning': { world: 'first-chat', run: async (page) => (await resulted(page), await page.getByRole('button', { name: 'Yes, at 9:00' }).waitFor()) },
+  'chat-morning-on': {
+    world: 'first-chat',
+    run: async (page) => {
+      await resulted(page)
+      await page.getByRole('button', { name: 'Yes, at 9:00' }).click()
+      await page.getByText('I’ll look every weekday at 9:00').waitFor()
+    },
+  },
+  'chat-morning-phone': { world: 'first-chat', run: async (page) => (await resulted(page), await page.setViewportSize({ width: 390, height: 780 }), await page.getByRole('button', { name: 'Yes, at 9:00' }).waitFor()) },
   'chat-bare': { world: 'signed-up', run: async (page) => (await ends(page), await page.getByRole('button', { name: 'Connect Linear' }).waitFor(), await page.getByRole('button', { name: 'Start with an idea' }).waitFor()) },
   'chat-bare-phone': { world: 'signed-up', run: async (page) => (await ends(page), await page.getByRole('button', { name: 'Start with an idea' }).waitFor(), await page.setViewportSize({ width: 390, height: 780 })) },
   'chat-again': {
