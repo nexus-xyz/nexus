@@ -65,71 +65,74 @@ const CODEX_FAMILY: &str = "luna";
 /// How the agents' attached files start in a message ([`crate::attachments`]).
 const FILES: &str = "\n\nAttached files (on this session's computer):";
 
-impl Workbench {
+impl Titler {
     /// Who names the session that `record` starts. `resumed`: its conversation goes on, so it has its title.
-    pub(crate) fn titler(&self, record: &ThreadRecord, resumed: bool) -> Titler {
+    pub(crate) fn of(workbench: &Workbench, record: &ThreadRecord, resumed: bool) -> Self {
         // A bot's conversation has the bot's name.
-        if resumed || !record.automatic_title || self.gateway_owned(&record.summary.id) {
-            return Titler::Nobody;
+        if resumed || !record.automatic_title || workbench.gateway_owned(&record.summary.id) {
+            return Self::Nobody;
         }
         // A saved provider may serve none of the maker's models.
         if record.summary.provider.is_some() {
-            return Titler::OwnAnswer;
+            return Self::OwnAnswer;
         }
         harness::harness(record.summary.agent).titler()
     }
+}
 
-    /// Names session `thread_id` from its message numbered `seq`, or from `said` when the log has no such message.
-    /// `spawn` is the session's own launch. It stops when the session's run ends.
-    pub(crate) fn name_in_background(
-        &self,
-        thread_id: &str,
-        titler: Titler,
-        spawn: Spawn,
-        seq: i64,
-        said: &str,
-        mut exited: watch::Receiver<bool>,
-    ) {
-        if matches!(titler, Titler::Nobody | Titler::OwnAnswer) {
-            return;
-        }
-        let logged = self.reader().events_after(thread_id, seq - 1).ok().and_then(|events| {
-            events.into_iter().next().and_then(|stored| match stored.event {
-                WbEvent::User { text, .. } => Some(text),
-                _ => None,
-            })
-        });
-        let text = logged.as_deref().unwrap_or(said);
-        let Some(message) = message(text) else { return };
-        let Ok(record) = self.record(thread_id) else { return };
-        let (workbench, thread_id) = (self.clone(), thread_id.to_string());
-        let (first_words, tags) = (record.summary.title, title::leading_tags(text));
-        nexus_task::spawn(async move {
-            let mut run = Run::default();
-            let answer = tokio::select! {
-                answer = tokio::time::timeout(DEADLINE, run.ask(titler, spawn, &message)) => answer.ok().flatten(),
-                _ = exited.wait_for(|exited| *exited) => None,
-            };
-            let named = answer.as_deref().and_then(title_in);
-            if let Some(title) = named.map(|title| title::tagged(title, tags.as_deref())) {
-                workbench.give_title(&thread_id, title, Some(&first_words));
-            }
-            run.end(answer.is_some()).await;
-        });
+/// Names session `thread_id` from its message numbered `seq`, or from `said` when the log has no such message. `spawn`
+/// is the session's own launch. It stops when the session's run ends.
+pub(crate) fn begin(
+    workbench: &Workbench,
+    thread_id: &str,
+    titler: Titler,
+    spawn: Spawn,
+    (seq, said): (i64, &str),
+    mut exited: watch::Receiver<bool>,
+) {
+    if matches!(titler, Titler::Nobody | Titler::OwnAnswer) {
+        return;
     }
-
-    /// Gives the session a generated title. The person's own name wins, also one given during the call. `replaces`: only
-    /// while the session still has this title.
-    pub(crate) fn give_title(&self, thread_id: &str, title: String, replaces: Option<&str>) {
-        // A name is no activity: the session keeps its place in the list.
-        let given = self.change_at(thread_id, false, |record| {
-            if record.automatic_title && replaces.is_none_or(|old| old == record.summary.title) {
-                record.summary.title = title;
-            }
+    let logged = workbench
+        .reader()
+        .events_after(thread_id, seq - 1)
+        .ok()
+        .and_then(|events| match events.into_iter().next()?.event {
+            WbEvent::User { text, .. } => Some(text),
+            _ => None,
         });
-        if let Err(error) = given {
-            eprintln!("nexus-workbench: {thread_id}: the title was not saved: {error}");
+    let text = logged.as_deref().unwrap_or(said);
+    let Some(message) = message(text) else { return };
+    let Ok(record) = workbench.record(thread_id) else {
+        return;
+    };
+    let (workbench, thread_id) = (workbench.clone(), thread_id.to_string());
+    let (first_words, tags) = (record.summary.title, title::leading_tags(text));
+    nexus_task::spawn(async move {
+        let mut run = Run::default();
+        let answer = tokio::select! {
+            answer = tokio::time::timeout(DEADLINE, run.ask(titler, spawn, &message)) => answer.ok().flatten(),
+            _ = exited.wait_for(|exited| *exited) => None,
+        };
+        let named = answer.as_deref().and_then(title_in);
+        if let Some(title) = named.map(|title| title::tagged(title, tags.as_deref())) {
+            give(&workbench, &thread_id, title, Some(&first_words));
         }
+        run.end(answer.is_some()).await;
+    });
+}
+
+/// Gives the session a generated title. The person's own name wins, also one given during the call. `replaces`: only
+/// while the session still has this title.
+pub(crate) fn give(workbench: &Workbench, thread_id: &str, title: String, replaces: Option<&str>) {
+    // A name is no activity: the session keeps its place in the list.
+    let given = workbench.change_at(thread_id, false, |record| {
+        if record.automatic_title && replaces.is_none_or(|old| old == record.summary.title) {
+            record.summary.title = title;
+        }
+    });
+    if let Err(error) = given {
+        eprintln!("nexus-workbench: {thread_id}: the title was not saved: {error}");
     }
 }
 

@@ -6756,7 +6756,7 @@ impl Workbench {
         let kills_when_closed_early = steps.as_ref().is_some_and(|steps| steps.kills_when_closed_early());
         // A new conversation gets a title, and so does a fork's first start: a side chat forked at its session's end
         // resumes the session's conversation, but is still a new session to name.
-        let titler = self.titler(&record, resumed);
+        let titler = titler::Titler::of(self, &record, resumed);
         let protocol = match titler {
             titler::Titler::OwnAnswer => title::wrap(protocol, &short_id()),
             _ => title::hide(protocol),
@@ -7673,7 +7673,7 @@ impl Workbench {
             let owner = live.saved_provider.then(|| self.inner.host.clone());
             live.protocol().child_ready();
             if let Some((spawn, text)) = titling {
-                self.name_in_background(&thread_id, titler, spawn, seq, &text, live.exited.clone());
+                titler::begin(self, &thread_id, titler, spawn, (seq, &text), live.exited.clone());
             }
             nexus_task::spawn(async move {
                 while let Some(input) = rx.recv().await {
@@ -7968,7 +7968,7 @@ impl Workbench {
             Out::AppToolsUnavailable => live.state().grant = None,
             Out::Title(text) => {
                 if let Some(title) = title::clean(&text) {
-                    self.give_title(thread_id, title, None);
+                    titler::give(self, thread_id, title, None);
                 }
             }
             Out::WithdrawDraft { id, parent } => {
