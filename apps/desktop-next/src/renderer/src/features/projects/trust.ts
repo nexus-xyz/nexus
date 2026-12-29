@@ -1,0 +1,101 @@
+import type { FolderSettings } from '@shared/contract/local'
+import { notify } from '@/models/notices'
+import { menusChanged } from '@/models/registry'
+import { onScopeReset } from '@/models/scope'
+import { useLists } from '@/models/sessions'
+import { call, platform } from '@/services/platform'
+import { queryClient } from '@/services/query'
+
+// The trust row of a project's menu, as the GPUI app has it (apps/desktop/src/workspace/project_trust_row.rs): a person
+// can always trust a project whose sessions are refused with `project_untrusted`. The session card asks only when the
+// folder's own settings would turn something on, so a folder without any, such as one that holds several repositories,
+// never asks there, yet its sessions start nothing until it is trusted (crates/nexus-workbench/src/linked/caller_trust.rs).
+//
+// The engine keeps one answer per folder of this computer. A Gateway project in the sidebar stands for the folders the
+// sidebar shows under it (`joined.aliases`): the row reads each one's answer, offers Trust while one of them is not
+// trusted (never answered, or Don't trust), and writes to each. A folder whose answer is not known yet counts for
+// nothing: the menu must not offer what it can't say is needed.
+
+/** The folders of this computer whose sessions the menu of `project` speaks for. */
+export function foldersOf(project: string): string[] {
+  if (!platform().has.localEngine) return []
+  const { projects, joined } = useLists.getState()
+  const found = projects.find(({ id }) => id === project)
+  if (found?.server === 'local') return [project]
+  if (found?.server !== 'cloud') return []
+  return [...joined.aliases].filter(([, to]) => to === project).map(([folder]) => folder)
+}
+
+/** Each folder's answer, as last read: true, false (Don't trust) or null (never answered). */
+const answers = new Map<string, boolean | null>()
+const reading = new Set<string>()
+/** The folders whose answers `watchTrust` read, by id. */
+let known = ''
+onScopeReset(() => {
+  answers.clear()
+  reading.clear()
+  known = ''
+})
+
+/** Keeps a folder's answer, or forgets it (undefined); a menu that is open draws again when that changes it. */
+function answer(folder: string, trusted: boolean | null | undefined) {
+  if (answers.get(folder) === trusted && answers.has(folder) === (trusted !== undefined)) return
+  if (trusted === undefined) answers.delete(folder)
+  else answers.set(folder, trusted)
+  menusChanged()
+}
+
+function read(folder: string) {
+  if (reading.has(folder)) return
+  reading.add(folder)
+  call('local.folder', { project: folder }).then(
+    ({ trusted }) => answer(folder, trusted),
+    () => answer(folder, undefined),
+  ).finally(() => reading.delete(folder))
+}
+
+/** Reads the answers of every folder of this computer once its projects are listed, and again for one that comes. */
+export function watchTrust() {
+  // What the session card or Trust and memory read or wrote is the latest answer.
+  queryClient.getQueryCache().subscribe(({ query }) => {
+    const [key, folder] = query.queryKey as [unknown, unknown]
+    const data = query.state.data as FolderSettings | undefined
+    if (key === 'folder' && typeof folder === 'string' && data) answer(folder, data.trusted)
+  })
+  const look = ({ projects }: ReturnType<typeof useLists.getState>) => {
+    if (!platform().has.localEngine) return
+    const local = projects.filter(({ server, archived }) => server === 'local' && !archived).map(({ id }) => id)
+    if (local.join() === known) return
+    known = local.join()
+    for (const folder of local) if (!answers.has(folder)) read(folder)
+  }
+  useLists.subscribe(look)
+  look(useLists.getState())
+}
+
+/** Whether the menu of `project` offers Trust project. Each look reads the answers again, for the next one. */
+export function needsTrust(project: string): boolean {
+  const folders = foldersOf(project)
+  const untrusted = folders.some((folder) => answers.has(folder) && answers.get(folder) !== true)
+  for (const folder of folders) read(folder)
+  return untrusted
+}
+
+/** Trust project: writes yes to each of the folders, as the session card's Trust project does. */
+export async function trustProject(project: string): Promise<void> {
+  // Each folder, also one whose answer did not read: the menu said the project is trusted after this.
+  const folders = foldersOf(project)
+  const failed: string[] = []
+  await Promise.all(
+    folders.map((folder) =>
+      call('local.trustFolder', { project: folder, trusted: true }).then(
+        () => answer(folder, true),
+        (error: Error) => failed.push(error.message),
+      ),
+    ),
+  )
+  await Promise.all(folders.map((folder) => queryClient.invalidateQueries({ queryKey: ['folder', folder] })))
+  if (!folders.length) notify("Couldn't trust this project", { tone: 'error', description: 'None of its folders is on this computer.' })
+  else if (failed.length) notify("Couldn't trust this project", { tone: 'error', description: failed[0] })
+  else notify('Trusted. Sessions in this project can start other sessions, and agents use its own settings from your next message.', { tone: 'success' })
+}

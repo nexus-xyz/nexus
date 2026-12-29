@@ -58,6 +58,35 @@ export default {
       await page.getByRole('menuitem', { name: /website/ }).or(page.getByRole('option', { name: /website/ })).or(page.getByRole('menuitemcheckbox', { name: /website/ })).first().click()
       await page.getByRole('group', { name: "Trust this project's Claude settings?" }).waitFor()
     } },
+  // A Gateway project whose folder has no settings to ask about: its menu still trusts it, so its sessions may start others.
+  menu: {
+    world: 'joined-folder',
+    run: async (page) => {
+      await page.getByText('Rewrite the quick start', { exact: true }).first().waitFor()
+      await page.getByText('docs', { exact: true }).first().click({ button: 'right' })
+      await page.getByRole('menuitem', { name: 'Trust project' }).waitFor()
+    },
+  },
+  'menu-trusted': {
+    world: 'joined-folder',
+    run: async (page) => {
+      await page.getByText('Rewrite the quick start', { exact: true }).first().waitFor()
+      const docs = page.getByText('docs', { exact: true }).first()
+      await docs.click({ button: 'right' })
+      await page.getByRole('menuitem', { name: 'Trust project' }).click()
+      await page.getByText('Trusted. Sessions in this project can start other sessions', { exact: false }).waitFor()
+      await docs.click({ button: 'right' })
+      await page.getByRole('menuitem', { name: 'Trust and memory…' }).click()
+      // The folder that holds both repositories is the one trusted.
+      const trusted = page.getByRole('switch', { name: 'Trust this folder' })
+      await trusted.waitFor()
+      if ((await trusted.getAttribute('aria-checked')) !== 'true') throw new Error('The folder is not trusted.')
+      await page.keyboard.press('Escape')
+      await docs.click({ button: 'right' })
+      await page.getByRole('menuitem', { name: 'New session' }).waitFor()
+      if (await page.getByRole('menuitem', { name: 'Trust project' }).count()) throw new Error('The menu still offers Trust project.')
+    },
+  },
   settings: {
     path: '/session/cs_login',
     run: async (page) => {
