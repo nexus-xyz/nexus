@@ -122,6 +122,7 @@ export async function startFake({ port = 0, pace, page }: Options = {}): Promise
     const hubs = { local: new Hub(local.url, local.agent, named, new Git(world.remotes ?? {}), world.listDelay, undefined, world.local?.agents && new Plans(world), world.repositories && new Clones(world.repositories, world.downloadRepos), world.branches, world.lacks, before(world), world.filesBack, new Notes(world.noteRepositories ?? {})), cloud: new Hub(cloud.url, cloud.agent, named, new Git(world.remotes ?? {}), world.listDelay, world.pushesMachines ? new Pushed(() => machines(world)) : undefined, world.cloud?.agents && new Plans(world, world.cloud.agents), undefined, world.branches, [...(world.lacks ?? []), ...NOT_EVERYWHERE.filter((one) => !world.cloudCan?.includes(one))], [], undefined, undefined, world.startStep, world.spare === undefined ? undefined : cloudProjects(world), world.keepsWaiting) }
     hubs.cloud.olderMachines = new Set(world.olderMachines)
     hubs.cloud.unread = new Set(world.unread)
+    if (world.planAttachments) hubs.cloud.adds = ['planAttachments']
     if (world.startStep !== undefined) world.startsInCloud = (start) => hubs.cloud.starts(start)
     return {
       world,

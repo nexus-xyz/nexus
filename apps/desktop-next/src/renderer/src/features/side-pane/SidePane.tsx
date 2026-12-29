@@ -12,7 +12,7 @@ import { failed } from '@/models/notices'
 import { platform } from '@/services/platform'
 import { cn } from '@/lib/cn'
 import { Button, EmptyState, IconButton, Splitter, ViewBar } from '@/ui'
-import { FollowBar } from './FollowBar'
+import { ResumeButton } from './FollowBar'
 import { TabStrip } from './TabStrip'
 import { hideConnection, useDetails } from './details'
 
@@ -81,11 +81,11 @@ export function SidePane({ session, tool, drawer }: { session: string; tool: str
         <ViewBar border className={cn('pl-2!', ide && !max && 'h-head! pt-0!')}>
           <TabStrip session={session} tool={tool} onPick={takeOver} />
           {platform().has.newWindow && DETACHABLE.has(tool) && !away && <IconButton icon={ExternalLink} label="Move to window" onClick={() => void detach(session, tool).catch(failed("Couldn't open the window"))} />}
+          {/* The IDE's files have the row (Ide.tsx); a maximized pane covers them. */}
+          {(!ide || max) && <ResumeButton session={session} />}
           <IconButton icon={max ? Minimize2 : Maximize2} label={max ? 'Collapse' : 'Expand'} shortcut={max ? keyCaps('Escape') : undefined} onClick={() => setMaximized(session, !max)} />
           <IconButton icon={X} label="Close the pane" onClick={() => closePane(session)} />
         </ViewBar>
-        {/* A row of its own: over the tool it covered what is at its foot, such as Commit. */}
-        <FollowBar session={session} />
         <div className="flex min-h-0 flex-1 flex-col *:last:min-h-0 *:last:flex-1" onPointerDownCapture={takeOver} onKeyDownCapture={takeOver} onWheelCapture={takeOver}>
           {away ? (
             <EmptyState

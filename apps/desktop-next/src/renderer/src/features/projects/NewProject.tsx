@@ -27,6 +27,7 @@ const Line = ({ label, children }: { label: string; children: ReactNode }) => (
 export function NewProject({ close }: OverlayProps<'new-project'>) {
   const access = useAccess()
   const [typed, setTyped] = useState<string>()
+  const [description, setDescription] = useState('')
   const [personal, setPersonal] = useState(false)
   const [repos, setRepos] = useState<LinkedRepo[]>([])
   const [people, setPeople] = useState<Candidate[]>([])
@@ -55,7 +56,10 @@ export function NewProject({ close }: OverlayProps<'new-project'>) {
 
   const run = async (step: Step, project: string | undefined) => {
     if (step.kind === 'create') return (await call('projects.create', { name: name.trim(), personal: personal && !access.personal })).id
-    if (step.kind === 'repo') await call('projects.setRepo', { project: project!, repo: step.repo.key })
+    if (step.kind === 'describe') {
+      // An older server keeps none: the project is still made, and the person hears it.
+      if (!(await call('projects.saveDescription', { project: project!, text: step.text }))) notify("The description wasn't saved. This server can't keep one yet.")
+    } else if (step.kind === 'repo') await call('projects.setRepo', { project: project!, repo: step.repo.key })
     else await call('projects.setMember', { project: project!, kind: step.person.kind, id: step.person.id, role: step.person.role })
   }
   /** Where a session in it can start, with the cursor in its box. */
@@ -69,7 +73,7 @@ export function NewProject({ close }: OverlayProps<'new-project'>) {
     event?.preventDefault()
     if (busy.current || (!made && !name.trim())) return
     busy.current = true
-    const steps = made ? half.left : stepsOf({ name, personal: alone, repos, people: people.map(({ kind, id, name }) => ({ kind, id, name, role: 'member' })) })
+    const steps = made ? half.left : stepsOf({ name, description, personal: alone, repos, people: people.map(({ kind, id, name }) => ({ kind, id, name, role: 'member' })) })
     const done = await runSteps(steps, made, run, (step) => setDoing(stepWords(step)))
     // The start page needs it in the list.
     if (done.project) await readCloudProjects()
@@ -120,6 +124,9 @@ export function NewProject({ close }: OverlayProps<'new-project'>) {
           <>
             <Line label="Name">
               <Input autoFocus aria-label="Name" value={name} maxLength={80} placeholder="Project name" onChange={(event) => setTyped(event.target.value)} />
+            </Line>
+            <Line label="Description">
+              <Input aria-label="Description" value={description} maxLength={2000} placeholder="Optional" onChange={(event) => setDescription(event.target.value)} />
             </Line>
             {/* None is as good a choice as any: a session then starts in an empty folder. */}
             <div className="mt-1 flex items-baseline gap-2">

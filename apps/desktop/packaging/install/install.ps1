@@ -5,7 +5,8 @@
 # macOS and Linux have their own script: curl -fsSL https://raw.githubusercontent.com/nexus-xyz/nexus/main/apps/desktop/packaging/install/install.sh | sh
 #
 # It reads https://downloads.nexus.inc/desktop/stable/latest.json, downloads the Windows installer, checks its
-# SHA-256 and runs it silently. The installer is per user, in %LOCALAPPDATA%\Programs\Nexus, and needs no
+# SHA-256 and runs it silently. When the manifest has `next`, that is the app that takes this one's place, and this
+# computer gets it. The installer is per user, in %LOCALAPPDATA%\Programs\Nexus, and needs no
 # administrator rights. Run this again to update. Then it opens the app.
 #
 # Setting, on the PowerShell side (a piped script takes no parameters):
@@ -18,12 +19,16 @@
 $ManifestUrl = 'https://downloads.nexus.inc/desktop/stable/latest.json'
 $FilePrefix = 'https://downloads.nexus.inc/desktop/stable/'
 $DownloadKey = 'windows-x86_64-nsis'
+$NextKey = 'windows-x86_64-exe'
 
 # The manifest entry for this machine, or an error that says why there is none.
 function Get-NexusDownload {
     param($Manifest, [string]$Key = $DownloadKey)
-    $entry = $null
-    if ($Manifest -and $Manifest.downloads) { $entry = $Manifest.downloads.PSObject.Properties[$Key] }
+    # Its oldest Windows is 10.0, like this app's own, so there is nothing to compare.
+    $next = $null
+    if ($Manifest -and $Manifest.next) { $next = $Manifest.next.PSObject.Properties[$NextKey] }
+    $entry = if ($next -and $next.Value.sha256 -and $next.Value.minimumSystem -eq '10.0') { $next } else { $null }
+    if (-not $entry -and $Manifest -and $Manifest.downloads) { $entry = $Manifest.downloads.PSObject.Properties[$Key] }
     if (-not $entry) { throw "Nexus $($Manifest.version) has no $Key download." }
     $item = $entry.Value
     if (-not $item.url -or -not $item.sha256) { throw "The $Key entry in the manifest has no url or sha256." }
@@ -62,8 +67,8 @@ function Install-Nexus {
     }
     if ($manifest -is [string]) { $manifest = $manifest | ConvertFrom-Json }
     if (-not $manifest.version) { throw "$ManifestUrl has no version." }
-    Write-Host "Installing Nexus Desktop $($manifest.version)"
     $item = Get-NexusDownload -Manifest $manifest
+    Write-Host "Installing Nexus Desktop $(if ($item.version) { $item.version } else { $manifest.version })"
 
     $dir = Join-Path ([IO.Path]::GetTempPath()) ('nexus-install-' + [Guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $dir | Out-Null

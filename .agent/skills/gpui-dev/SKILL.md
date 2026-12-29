@@ -1,13 +1,31 @@
 ---
 name: gpui-dev
-description: The dev build of the Nexus GPUI desktop app (Linux and macOS). One local build of origin/main plus an include list (PRs, local branches from any worktree, GitHub searches, uncommitted work), merged and built by one queued builder and opened from the "Nexus (dev)" launcher. Many agents add their work in parallel with `gpui-dev include .`; quitting and reopening the app picks up the newest green build, and a build that changes only the UI keeps the background service and its agents running. Use when the user says "put this in my app", "include my change", "add PR #N to the dev build", "dev build", "rebuild my app", "what is in my app", or runs /gpui-dev [include|exclude|build|wait|status|rollback|resolve|install] [args].
+description: The dev build of the Nexus desktop app (Linux and macOS). It is the Electron app (apps/desktop-next) unless the person asks for the GPUI app (apps/desktop). One local build of origin/main plus an include list (PRs, local branches from any worktree, GitHub searches, uncommitted work), merged and built by one queued builder and opened from the "Nexus (dev)" launcher. Many agents add their work in parallel with `gpui-dev include .`; quitting and reopening the app picks up the newest green build. Use when the user says "put this in my app", "include my change", "add PR #N to the dev build", "dev build", "rebuild my app", "what is in my app", "make the dev build GPUI", or runs /gpui-dev [include|exclude|build|wait|status|rollback|resolve|install] [args].
 ---
 
-# GPUI dev build
+# Nexus dev build
 
 The person's everyday app is the **dev build**: `origin/main` plus an **include list**. The `gpui-dev` script owns
 the list, a queued builder and the install. Run it as `gpui-dev` once installed, else as
 `.agent/skills/gpui-dev/scripts/gpui-dev`.
+
+## Which app
+
+The dev build is the **Electron app** (`apps/desktop-next`). Build the GPUI app (`apps/desktop`) only when the person
+asks for it: `gpui-dev install --app gpui`. `gpui-dev install --app electron` goes back. Then run `gpui-dev build`.
+`gpui-dev status` names the app.
+
+- An install from before this choice keeps building GPUI until `gpui-dev install` runs again.
+- The Electron build is packed as the next version of the installed app (`NEXUS_PLACE=installed`), unsigned. It never
+  updates itself.
+- On its first start it ends the GPUI app's background service. Then it takes that app's sign-in, settings and
+  sessions (apps/desktop-next/docs/ARCHITECTURE.md, "Taking the older app's place"). Tell the person to open it when
+  no GPUI agent is at work.
+- The builder builds its engine (`nexus-host`) from the merged worktree into `resources/bin`. It runs `npm ci` when
+  `package-lock.json` changes.
+- An include is relevant when it touches `apps/desktop-next` or a crate of `nexus-host`.
+- The service stamp is a hash of the engine's crates.
+- The builder makes no musl host for servers and cloud machines in the Electron build.
 
 ## Install once
 
@@ -40,7 +58,8 @@ example `search:author:@me label:desktop`, run again on each build). `gpui-dev e
 `include` and `exclude` ask for a build and print a ticket. One builder runs at a time. A request during a build
 waits, and the next build takes every waiting request. `wait <ticket>` reports on your includes.
 
-Then tell the person what `wait` printed: "UI only: quit and reopen Nexus (dev)", or "the service's code changed".
+Then tell the person what `wait` printed: for GPUI "UI only: quit and reopen Nexus (dev)", or "the service's code
+changed"; for Electron "Quit and reopen Nexus (dev)".
 Never quit, restart or send input to the app or its service. The person reopens it.
 
 ## Read a result
@@ -61,7 +80,7 @@ Never quit, restart or send input to the app or its service. The person reopens 
 A failed build installs nothing: the launcher keeps the last green build. Logs: `~/.local/state/gpui-dev/logs/`.
 `gpui-dev rollback` points the launcher at the build before.
 
-## The background service
+## The background service (GPUI)
 
 With "Keep agents running" on, the window and the background service are separate processes. The window replaces
 the service when their versions differ, once the service is idle. Each build stamps the version with a hash of the
@@ -71,7 +90,7 @@ agents, and a build that changes the service replaces it once idle.
 - When you add code that runs in the service process, add its crate or file to `service-paths.txt` in the same PR.
 - `gpui-dev build --new-service` stamps a new version, for a service change the list missed.
 
-## The host on servers and cloud machines
+## The host on servers and cloud machines (GPUI)
 
 On Linux, each build puts its own `nexus-host` beside the app's binary. The dev app installs that host on every
 server and cloud machine it connects to, so host changes run there before a release.

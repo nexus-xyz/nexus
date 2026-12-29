@@ -36,6 +36,8 @@
     "preshots": "node scripts/get.mjs --before fake",
     "shots": "tsx dev/shots/run.ts",
     "film": "tsx dev/film.ts",
+    "prereadme": "node scripts/get.mjs --before fake",
+    "readme": "tsx dev/readme.ts",
     "preflicker": "node scripts/get.mjs --before fake",
     "flicker": "tsx dev/flicker.ts",
     "presmoke": "node scripts/get.mjs --before fake",

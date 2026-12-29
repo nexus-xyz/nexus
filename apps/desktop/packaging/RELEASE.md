@@ -137,6 +137,9 @@ When a release is bad, stop its spread: point the channel's feed back at an olde
    (`SHA256SUMS`), that its `latest.json` names that version, and that the feed is after it. Then it copies that
    `latest.json` over the feed, only over the generation it read.
 
+If the feed offers the next app (`next`), that offer stays, and the job's summary names it. A version that cannot read
+the offer is refused. To end the offer, run `desktop-next-release` with `switch_to` off.
+
 An installed build never installs an older version. People who took the bad version stay on it until a newer release:
 revert on `main`, set the next version, and release it. The bad version's folder stays, so that number is never
 published again.
