@@ -3,7 +3,7 @@
 //!
 //! Three users share it:
 //! - [`inbox`]: on the person's computer, the items of kind `action` that Gateway queued for its local sessions.
-//!   [`inbox::handle_action_item`] runs one; [`Workbench::run_action_inbox`] reads the queue.
+//!   [`inbox::handle_action_item`] runs one; [`inbox::run`] reads the queue.
 //! - `orchestra::relayed`: on a cloud machine, `find_app_action` and `do_app_action` over `/v1/actions`.
 //! - `linked::cloud`: `archive_session` on a cloud child goes through the relay as `session.archive`.
 

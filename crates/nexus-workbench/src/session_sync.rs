@@ -534,7 +534,7 @@ impl Workbench {
             if !control {
                 return std::future::pending::<()>().await;
             }
-            self.run_action_inbox().await
+            crate::action_relay::inbox::run(self).await
         };
         // One archive on every device: the desktop app only, as it shows the person's sessions (`archive`).
         let archives = async {

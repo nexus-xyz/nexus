@@ -177,7 +177,7 @@ async fn a_read_runs_each_action_item_acks_it_and_leaves_other_kinds() {
         ],
     )
     .await;
-    let wait = workbench.action_inbox_once(&gateway.client("k"), "c1").await;
+    let wait = read_once(&workbench, &gateway.client("k"), "c1").await;
     assert_eq!(wait, PACE);
     let acks = gateway.to("/v1/computers/c1/inbox/it_1/ack");
     assert_eq!(acks.len(), 1);
@@ -193,5 +193,5 @@ async fn a_read_runs_each_action_item_acks_it_and_leaves_other_kinds() {
 async fn a_gateway_without_the_inbox_is_read_again_only_after_a_while() {
     let (workbench, _host, _dir) = bench();
     let gateway = FakeGateway::start(json!({"actionRelay": true}), vec![]).await;
-    assert_eq!(workbench.action_inbox_once(&gateway.client("k"), "c1").await, IDLE);
+    assert_eq!(read_once(&workbench, &gateway.client("k"), "c1").await, IDLE);
 }

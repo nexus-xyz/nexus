@@ -4,7 +4,7 @@
 //! ([`Workbench::run_app_action_outside`]), and acks the item with what happened.
 //!
 //! [`handle_action_item`] is one item, a plain function so any reader of the inbox can call it.
-//! [`Workbench::run_action_inbox`] is this engine's reader: it long-polls `GET /v1/computers/{id}/inbox` while
+//! [`run`] is this engine's reader: it long-polls `GET /v1/computers/{id}/inbox` while
 //! Gateway serves the relay, and leaves items of other kinds where they are.
 
 use std::time::Duration;
@@ -167,64 +167,62 @@ fn items(answer: &Value) -> Vec<Value> {
     answer["items"].as_array().cloned().unwrap_or_default()
 }
 
-impl Workbench {
-    /// One read of this computer's inbox with `gateway`: runs each `action` item and acks it. Answers how long to wait
-    /// before the next read.
-    pub async fn action_inbox_once(&self, gateway: &nexus_client::Client, computer: &str) -> Duration {
-        let answer = match gateway.get(&routes::inbox(computer, LONG_POLL_SECS)).await {
-            Ok(answer) => answer,
-            Err(nexus_client::Error::Core(core))
-                if nexus_client::error::not_offered(core.status, core.code.as_deref())
-                    || core.code.as_deref() == Some("computer_not_found") =>
-            {
-                return IDLE;
-            }
-            Err(error) => {
-                crate::linked::local_child::log(format_args!("the action inbox could not be read: {error}"));
-                return RETRY;
-            }
+/// One read of this computer's inbox with `gateway`: runs each `action` item on `workbench` and acks it. Answers how
+/// long to wait before the next read.
+pub async fn read_once(workbench: &Workbench, gateway: &nexus_client::Client, computer: &str) -> Duration {
+    let answer = match gateway.get(&routes::inbox(computer, LONG_POLL_SECS)).await {
+        Ok(answer) => answer,
+        Err(nexus_client::Error::Core(core))
+            if nexus_client::error::not_offered(core.status, core.code.as_deref())
+                || core.code.as_deref() == Some("computer_not_found") =>
+        {
+            return IDLE;
+        }
+        Err(error) => {
+            crate::linked::local_child::log(format_args!("the action inbox could not be read: {error}"));
+            return RETRY;
+        }
+    };
+    for item in items(&answer) {
+        let (Some(item_id), Some("action")) = (item["id"].as_str(), item["kind"].as_str()) else {
+            continue;
         };
-        for item in items(&answer) {
-            let (Some(item_id), Some("action")) = (item["id"].as_str(), item["kind"].as_str()) else {
-                continue;
-            };
-            let workbench = self.clone();
-            let payload = item["payload"].clone();
-            let result = nexus_task::spawn_blocking(move || handle_action_item(&workbench, &payload))
-                .await
-                .unwrap_or_else(|error| refused("failed", error.to_string()));
-            let path = routes::inbox_ack(computer, item_id);
-            if let Err(error) = gateway.post(&path, json!({ "result": result })).await {
-                // Unacked, Gateway lists it again, and the next read runs it again.
-                crate::linked::local_child::log(format_args!("an action item could not be acked: {error}"));
-            }
-        }
-        PACE
-    }
-
-    /// Reads the inbox while Gateway serves the relay and this host is signed in; reads the switch again every
-    /// [`IDLE`] while it is off. Runs until the host drops it.
-    pub async fn run_action_inbox(&self) {
-        loop {
-            let gateway = self.inner.host.bots_gateway();
-            let wait = match (super::served(gateway.as_ref()).await, gateway, self.computer_id()) {
-                (true, Some(gateway), Ok(computer)) => self.serve_inbox(&gateway, &computer).await,
-                _ => IDLE,
-            };
-            tokio::time::sleep(wait).await;
+        let workbench = workbench.clone();
+        let payload = item["payload"].clone();
+        let result = nexus_task::spawn_blocking(move || handle_action_item(&workbench, &payload))
+            .await
+            .unwrap_or_else(|error| refused("failed", error.to_string()));
+        let path = routes::inbox_ack(computer, item_id);
+        if let Err(error) = gateway.post(&path, json!({ "result": result })).await {
+            // Unacked, Gateway lists it again, and the next read runs it again.
+            crate::linked::local_child::log(format_args!("an action item could not be acked: {error}"));
         }
     }
+    PACE
+}
 
-    /// Reads the inbox until a read says to rest, or [`IDLE`] passed: then the switch is read again.
-    async fn serve_inbox(&self, gateway: &nexus_client::Client, computer: &str) -> Duration {
-        let until = tokio::time::Instant::now() + IDLE;
-        loop {
-            let wait = self.action_inbox_once(gateway, computer).await;
-            if wait != PACE || tokio::time::Instant::now() >= until {
-                return wait;
-            }
-            tokio::time::sleep(wait).await;
+/// Reads `workbench`'s inbox while Gateway serves the relay and its host is signed in; reads the switch again every
+/// [`IDLE`] while it is off. Runs until the host drops it.
+pub async fn run(workbench: &Workbench) {
+    loop {
+        let gateway = workbench.inner.host.bots_gateway();
+        let wait = match (super::served(gateway.as_ref()).await, gateway, workbench.computer_id()) {
+            (true, Some(gateway), Ok(computer)) => serve(workbench, &gateway, &computer).await,
+            _ => IDLE,
+        };
+        tokio::time::sleep(wait).await;
+    }
+}
+
+/// Reads the inbox until a read says to rest, or [`IDLE`] passed: then the switch is read again.
+async fn serve(workbench: &Workbench, gateway: &nexus_client::Client, computer: &str) -> Duration {
+    let until = tokio::time::Instant::now() + IDLE;
+    loop {
+        let wait = read_once(workbench, gateway, computer).await;
+        if wait != PACE || tokio::time::Instant::now() >= until {
+            return wait;
         }
+        tokio::time::sleep(wait).await;
     }
 }
 
