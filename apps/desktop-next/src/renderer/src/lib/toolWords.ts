@@ -1,5 +1,5 @@
 import { STEP } from '@shared/nexus-agent/words'
-import { toolAsk, toolDone, toolKind as sharedKind, toolNow, toolTarget, toolVerb, type ToolKind as SharedKind } from '@shared/nexus-kit/protocol/tool-words'
+import { mcpServerName, mcpTool, toolAsk, toolDone, toolKind as sharedKind, toolNow, toolTarget, toolVerb, type ToolKind as SharedKind } from '@shared/nexus-kit/protocol/tool-words'
 
 // What a tool call is called in the transcript: "Ran npm test", "Reading login.ts". The words are the shared rules
 // (shared/nexus-kit/protocol/tool-words.ts); added here are Nexus's own two calls, its terminal tool and the
@@ -21,6 +21,17 @@ export function toolWords(name: string) {
   if (name === STEP) return { verb: '', done: '', now: 'Working', wants: 'work' }
   const tool = own(name)
   return { verb: toolVerb(tool), done: toolDone(tool), now: toolNow(tool), wants: toolAsk(tool) }
+}
+
+/**
+ * The service that an MCP tool's server is, for its logo: `mcp__claude_ai_Linear__list_issues` is Linear's. A server that
+ * only has a service in its name (`evil-slack`) gives the server's own name, which no logo has.
+ */
+export function serviceOf(name: string): string | undefined {
+  const mcp = mcpTool(name)
+  if (!mcp) return undefined
+  if (mcp.app && mcpServerName(mcp) === mcp.app) return mcp.app
+  return mcp.server.replace(/^claude_ai_/i, '').replace(/[_-]mcp([_-]server)?$|^mcp[_-](server[_-])?/i, '')
 }
 
 /** The terminal tool can end with its command left to the person: it answered, and nothing ran. */

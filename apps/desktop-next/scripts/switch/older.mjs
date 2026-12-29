@@ -9,8 +9,12 @@ const HOST = 'https://downloads.nexus.inc'
 /** As long as the real one. */
 export const FEED = 'http://127.0.0.1:47831/feed'
 
-/** The versions that pack.mjs makes: the one that takes the place, and the one after it. */
-export const [FIRST, NEXT] = ['0.16.0-beta.1', '0.16.0-beta.2']
+/** For each channel its folder on the downloads server, the feed of the app that takes the place (../electron-builder.release.cjs),
+ *  and the versions that pack.mjs makes: the one that takes the place, and the one after it. */
+export const CHANNELS = {
+  beta: { place: 'desktop-oss/beta', feed: '0.0.0-beta.2', first: '0.16.0-beta.1', next: '0.16.0-beta.2' },
+  stable: { place: 'desktop/stable', feed: '0.0.0', first: '0.16.0', next: '0.16.1' },
+}
 
 /** `key`: the public key file of minisign, in base64 (scripts/release/statement.mjs, madeUpKey). */
 export function redirect(program, key) {

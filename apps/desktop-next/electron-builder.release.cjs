@@ -8,7 +8,8 @@
 //   NEXUS_SIGNING         `nexus`: our certificates. `trial`: a made-up one, from the keychain (CSC_NAME) or a file
 //                         (WIN_CSC_LINK). `later`: a release whose files are signed after the packing, by a job that
 //                         runs none of this. `none`: no name, and then no updates either
-//   NEXUS_FEED            only for a trial, instead of the addresses below
+//   NEXUS_FEED            only for a trial, instead of the addresses below: the one feed it has
+//   NEXUS_DOWNLOADS       only for a trial, instead of NEXUS_FEED: what stands for the downloads server, with its folders
 //   NEXUS_UPDATER_KEYS    only for a trial, instead of the keys below: public keys, with spaces between
 //   NEXUS_PUBLISHER       Windows: the name in the certificate, once there is one
 const { readFileSync } = require('node:fs')
@@ -20,7 +21,8 @@ const { load } = require('js-yaml')
  * so for now a feed lives in the folder of a version that no app ever had: 0.0.0. The versions are in the folders
  * beside it, as today's app's are. docs/RELEASE.md says how the feed gets a folder with a proper name.
  */
-const DOWNLOADS = 'https://downloads.nexus.inc'
+const TRIAL = process.env.NEXUS_SIGNING === 'trial'
+const DOWNLOADS = (TRIAL && process.env.NEXUS_DOWNLOADS) || 'https://downloads.nexus.inc'
 const FEEDS = {
   beside: { beta: `${DOWNLOADS}/desktop-oss/beta/0.0.0-beta.1` },
   installed: { beta: `${DOWNLOADS}/desktop-oss/beta/0.0.0-beta.2`, stable: `${DOWNLOADS}/desktop/stable/0.0.0` },
@@ -34,13 +36,16 @@ if (!/^\d+\.\d+\.\d+(-beta\.\d+)?$/.test(version ?? '')) throw new Error(`NEXUS_
 if (!['nexus', 'trial', 'later', 'none'].includes(signing)) throw new Error('NEXUS_SIGNING is nexus, trial, later or none')
 if (!FEEDS[place]) throw new Error('NEXUS_PLACE is beside or installed')
 const channel = version.includes('-beta.') ? 'beta' : 'stable'
-const trial = signing === 'trial'
+const trial = TRIAL
 const installed = place === 'installed'
-if (trial && !/^http:\/\/127\.0\.0\.1:\d+(\/\S+)?$/.test(process.env.NEXUS_FEED ?? '')) throw new Error('A trial takes its updates from this computer: NEXUS_FEED')
-if (!trial && !FEEDS[place][channel]) throw new Error('The app beside today’s has only a beta channel: x.y.z-beta.n')
+if (trial && !/^http:\/\/127\.0\.0\.1:\d+(\/\S+)?$/.test(process.env.NEXUS_DOWNLOADS ?? process.env.NEXUS_FEED ?? '')) throw new Error('A trial takes its updates from this computer: NEXUS_FEED or NEXUS_DOWNLOADS')
+const alone = trial && !process.env.NEXUS_DOWNLOADS
+if (!alone && !FEEDS[place][channel]) throw new Error('The app beside today’s has only a beta channel: x.y.z-beta.n')
 
-const feed = trial ? { feed: process.env.NEXUS_FEED, keys: (process.env.NEXUS_UPDATER_KEYS ?? '').split(/\s+/).filter(Boolean) } : { feed: FEEDS[place][channel], keys: keysOf(channel) }
-const updates = signing === 'none' ? {} : { channels: { [channel]: feed }, ...(publisher && { publisher }) }
+const madeUp = (process.env.NEXUS_UPDATER_KEYS ?? '').split(/\s+/).filter(Boolean)
+/** Each build has both, as today's app does: the person chooses, and beta also reads stable (src/main/updates.ts). */
+const channels = alone ? { [channel]: { feed: process.env.NEXUS_FEED, keys: madeUp } } : Object.fromEntries(Object.entries(FEEDS[place]).map(([name, feed]) => [name, { feed, keys: trial ? madeUp : keysOf(name) }]))
+const updates = signing === 'none' ? {} : { channels, ...(publisher && { publisher }) }
 
 const config = load(readFileSync(join(__dirname, 'electron-builder.yml'), 'utf8'))
 const { azureSignOptions, ...win } = config.win
