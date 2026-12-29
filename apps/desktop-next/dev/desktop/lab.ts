@@ -19,7 +19,7 @@ export function needDesk() {
     'dbus-run-session',
     ['--config-file=dev/desktop/bus.conf', '--', 'xvfb-run', '-a', '-s', '-screen 0 1440x900x24 -noreset', process.execPath, ...process.execArgv, ...process.argv.slice(1)],
     // Each app's folder is in memory: Chromium ends only after its last writes, and on a busy disk those took 20 s.
-    { stdio: 'inherit', env: { ...process.env, ...(existsSync('/dev/shm') && { TMPDIR: '/dev/shm' }), NEXUS_TEST_DESK: '1', WAYLAND_DISPLAY: '', DISPLAY: '' } },
+    { stdio: 'inherit', env: { ...process.env, ...(existsSync('/dev/shm') && { TMPDIR: '/dev/shm' }), NEXUS_TEST_DESK: '1', WAYLAND_DISPLAY: '', DISPLAY: '', XDG_SESSION_TYPE: 'x11' } },
   )
   process.exit(status ?? 1)
 }
