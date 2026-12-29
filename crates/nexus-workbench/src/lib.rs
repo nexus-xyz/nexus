@@ -7428,13 +7428,19 @@ impl Workbench {
         let read = self.store().computer_required_payer(&thread_id, &record.scope);
         let required_payer = match read {
             Ok(required_payer) => required_payer,
+            // The run ends as every other launch that never spawns does, so it leaves the registry. A send that is
+            // not a result resume still returns the read error to its caller.
+            Err(_) if stopped(&live) => {
+                drop(local_run.take());
+                return self
+                    .cancel_launch(&thread_id, &live, launch.nexus_session, &exited_tx, steps.take())
+                    .await;
+            }
             Err(error) => {
                 drop(local_run.take());
                 self.end_unspawned(launch.nexus_session.clone()).await;
-                if idle_result {
-                    return fail(self, steps.take(), UNSAVED.into(), Some(error.into()));
-                }
-                return Err(error);
+                let ended = fail(self, steps.take(), UNSAVED.into(), Some(error.clone().into()));
+                return if idle_result { ended } else { Err(error) };
             }
         };
         let grok_checked = if agent.coding() == Some(nexus_agents::Agent::Grok) {

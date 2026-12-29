@@ -274,6 +274,9 @@ if [ "$1" = login ]; then echo 'Logged in using ChatGPT'; exit 0; fi
     if path == PathTaken::PayerReadFailed {
         let error = result.expect_err("payer read error propagates");
         assert!(error.contains("computer_required_payers"), "{error}");
+        // The run ends: a later send or stop must not find a launch that never spawned.
+        let registered = workbench.inner.live.lock().expect("lives").len();
+        assert_eq!(registered, 0, "the failed launch stayed registered");
     } else {
         let thread = result.expect("created session");
         let events = workbench.events(&thread.id, 0).expect("events");
