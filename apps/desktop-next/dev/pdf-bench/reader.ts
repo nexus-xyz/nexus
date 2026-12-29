@@ -131,7 +131,7 @@ export async function runReader(job: Job) {
   const primedEntries = job.pass === 'warm' ? await prime() : 0
   const result = job.process ? await runProcess(job) : await readThrough(job)
   await release(job.pass === 'cold')
-  if (job.quick) return result
+  if (job.quick || job.hover) return result
   const closedAt = now()
   await sleep(AFTER_CLOSE_MS)
   const closedMB = await memory()
@@ -150,7 +150,7 @@ export async function runReader(job: Job) {
 }
 
 async function runProcess(job: Job) {
-  const { Pane } = await import('@/features/pdf/process/host')
+  const { Pane, warmReader } = await import('@/features/pdf/process/host')
   const { setReading } = await import('./platform')
   const { host, theme } = pane(job)
   setReading({ theme })
@@ -158,9 +158,18 @@ async function runProcess(job: Job) {
   style.textContent = '#pane>iframe,#pane>canvas{position:absolute;inset:0;width:100%;height:100%;border:0}'
   document.head.append(style)
   let framesToFirstPixels = 0
+  let prepared = false
+  if (job.hover) {
+    // What the row does under a pointer (features/pdf/index.ts).
+    warmReader()
+    prepare(SESSION, job.path, host.clientWidth, job.path)
+    await sleep(job.hoverMs ?? HOVER_MS)
+  }
   const start = now()
   const source = await prefetchPdfSource(SESSION, job.path)
   const bytesMs = now() - start
+  // The app shows it over the frame until the frame has drawn.
+  if (job.hover) prepared = !!take(job.path, source.sha256, job.path)
   let failed = false
   let drawn = false
   const reader = new Pane(host, { source, path: job.path, file: job.path, forAgent: job.path }, {
@@ -207,6 +216,7 @@ async function runProcess(job: Job) {
   try {
     await wait(() => drawn)
     const firstPixelsMs = now() - start
+    if (job.hover) return { preparedAtPress: Number(prepared), pressToLiveMs: firstPixelsMs }
     const before = (seen.pdfReads ?? []).filter(read => read.from < start + firstPixelsMs)
     const opened = { firstPixelsMs, framesToFirstPixels, bytesMs, pages: await get<number>('reader?action=pages'), ratio: devicePixelRatio,
       readsBeforePixels: before.length, waitsBeforePixels: depth(before), mbBeforePixels: before.reduce((sum, read) => sum + read.bytes, 0) / 1e6 }
