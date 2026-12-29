@@ -20,7 +20,8 @@ export interface Job {
   disableFontFace?: boolean
   hwa?: boolean
   rw?: boolean
-  pool?: 'worker' | 'content'
+  /** Read the text in the reader's own workers. */
+  pool?: boolean
   text?: boolean
   viewW?: number
   buffer?: number

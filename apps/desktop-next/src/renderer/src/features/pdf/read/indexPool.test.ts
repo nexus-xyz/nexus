@@ -95,22 +95,6 @@ it('matches page glyphs and indexes for a generated three-page PDF', async () =>
   pool.close()
 })
 
-it('measures returned content on the page for visible and background reads', async () => {
-  const workerMeasure = vi.fn(measure)
-  const pageMeasure = vi.fn(measure)
-  fakeIndexWorker(open, workerMeasure)
-  const pool = new IndexPool(bytes, 3, 2, pageMeasure)
-  const visible = await pool.page(1)
-  expect(pageMeasure).toHaveBeenCalled()
-  pageMeasure.mockClear()
-  const folded: string[] = []
-  await pool.all(1, (_, index) => folded.push(index.folded))
-  expect(folded[0]).toBe(visible.index.folded)
-  expect(pageMeasure).toHaveBeenCalled()
-  expect(workerMeasure).not.toHaveBeenCalled()
-  pool.close()
-})
-
 it('releases idle workers and reopens the file on demand', async () => {
   const { terminate } = fakeIndexWorker(open)
   const pool = new IndexPool(bytes, 3, 1)
@@ -125,7 +109,7 @@ it('releases idle workers and reopens the file on demand', async () => {
 it('hands the password of a locked file to each worker', async () => {
   const start = vi.fn((data: Uint8Array, _password?: string) => open(data))
   fakeIndexWorker(start)
-  const pool = new IndexPool(bytes, 3, 1, undefined, 'user')
+  const pool = new IndexPool(bytes, 3, 1, 'user')
   await pool.page(1)
   expect(start.mock.calls[0]![1]).toBe('user')
   pool.close()

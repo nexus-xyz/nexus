@@ -1,12 +1,10 @@
 import type { PdfSource } from '../source'
-import type { Measure } from './glyphs'
-import { indexed, type Read, type Reply, type Request, type RangeRequest, type RangeAnswer } from './indexReader'
+import type { Read, Reply, Request, RangeRequest, RangeAnswer } from './indexReader'
 import type { PageIndex } from './pageIndex'
 
 const IDLE_MS = 10_000
-const SLICE_MS = 8
-const MAX_WORKERS = 6
-const IDLE_TIMEOUT_MS = 60
+/** With 6 the index of 541 pages is done a tenth sooner, and each takes some 100 MB while it works. */
+const MAX_WORKERS = 3
 
 interface Job {
   n: number
@@ -20,17 +18,13 @@ export class IndexPool {
   private readonly foreground: Job[] = []
   private readonly background: Job[] = []
   private readonly pending = new Set<Job>()
-  private readonly slices: (() => void)[] = []
   private idle?: ReturnType<typeof setTimeout>
-  private cancelSlice?: () => void
   private closed = false
 
   constructor(
     private bytes: Uint8Array | PdfSource,
     private readonly pages: number,
     private readonly workers = Math.max(1, Math.min(navigator.hardwareConcurrency - 2 || 1, MAX_WORKERS)),
-    // Until worker fonts match the page across the corpus, measure on the page.
-    private readonly measure?: Measure,
     private password?: string,
   ) {}
 
@@ -112,7 +106,7 @@ export class IndexPool {
         }
         const job = this.foreground.shift() ?? this.background.shift()!
         this.ports.set(port, job)
-        port.postMessage({ type: 'page', n: job.n, mode: this.measure ? 'content' : job.visible ? 'text' : 'index' } satisfies Request)
+        port.postMessage({ type: 'page', n: job.n, mode: job.visible ? 'text' : 'index' } satisfies Request)
       }
     } catch (error) {
       this.close(new Error('Cannot start PDF index worker', { cause: error }))
@@ -133,38 +127,10 @@ export class IndexPool {
     if (!job) return
     this.ports.set(port, undefined)
     this.dispatch()
-    const finish = () => {
-      if (!this.pending.delete(job)) return
-      try {
-        if ('error' in reply) throw new Error(reply.error)
-        job.resolve('content' in reply ? indexed(reply, this.measure!) : reply)
-      } catch (error) {
-        job.reject(error as Error)
-      }
-      if (!this.pending.size) this.idle = setTimeout(() => this.stop(), IDLE_MS)
-    }
-    if (job.visible || !('content' in reply)) return finish()
-    this.slices.push(finish)
-    if (!this.cancelSlice) this.schedule()
-  }
-
-  private schedule() {
-    if (typeof requestIdleCallback === 'function') {
-      const id = requestIdleCallback(this.flush, { timeout: IDLE_TIMEOUT_MS })
-      this.cancelSlice = () => cancelIdleCallback(id)
-    } else {
-      const id = setTimeout(() => this.flush())
-      this.cancelSlice = () => clearTimeout(id)
-    }
-  }
-
-  private flush = (deadline?: IdleDeadline) => {
-    const end = performance.now() + SLICE_MS
-    do {
-      this.slices.shift()?.()
-    } while (this.slices.length && performance.now() < end && (!deadline || deadline.timeRemaining() > 0))
-    this.cancelSlice = undefined
-    if (this.slices.length) this.schedule()
+    if (!this.pending.delete(job)) return
+    if ('error' in reply) job.reject(new Error(reply.error))
+    else job.resolve(reply)
+    if (!this.pending.size) this.idle = setTimeout(() => this.stop(), IDLE_MS)
   }
 
   private stop() {
@@ -175,11 +141,10 @@ export class IndexPool {
   close(error = new Error('Index closed')) {
     this.closed = true
     clearTimeout(this.idle)
-    this.cancelSlice?.()
     this.stop()
     for (const job of this.pending) job.reject(error)
     this.pending.clear()
-    this.foreground.length = this.background.length = this.slices.length = 0
+    this.foreground.length = this.background.length = 0
     this.bytes = new Uint8Array()
     this.password = undefined
   }

@@ -1,6 +1,7 @@
 import { PDFDataRangeTransport } from 'pdfjs-dist'
 
-const RANGE_CHUNK_SIZE = 65_536
+/** As large as a block of the source: pages near one another then come with one question, not with ten. */
+const RANGE_CHUNK_SIZE = 512 * 1024
 
 export interface RangeInput {
   size: number

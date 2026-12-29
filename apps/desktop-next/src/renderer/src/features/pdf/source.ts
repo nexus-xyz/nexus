@@ -1,9 +1,10 @@
 import type { PdfHead } from '@/models/workbench/files'
 
 const READ_AHEAD = 8
-const KEEP_MS = 10_000
+/** The most that stays in memory while the file is open. The longest unused goes first. */
+const KEEP_BYTES = 128 * 1024 ** 2
 
-type Block = PromiseWithResolvers<Uint8Array> & { timer?: ReturnType<typeof setTimeout> }
+type Block = PromiseWithResolvers<Uint8Array> & { size?: number }
 
 /** Each open owns its queue. Only the first block lives in the file query. */
 export class PdfSource {
@@ -11,6 +12,7 @@ export class PdfSource {
   private wanted = new Set<number>()
   private ahead = new Set<number>()
   private active = 0
+  private kept = 0
   private stopped?: Error
   private listeners = new Set<(error: Error) => void>()
 
@@ -19,7 +21,7 @@ export class PdfSource {
   readonly mediaType?: string
   private file?: PdfHead
 
-  constructor(file: PdfHead) {
+  constructor(file: PdfHead, private readonly most = KEEP_BYTES) {
     this.file = file
     this.size = file.size
     this.sha256 = file.sha256
@@ -37,11 +39,9 @@ export class PdfSource {
     if (this.stopped) return
     this.stopped = error
     this.file = undefined
-    for (const block of this.blocks.values()) {
-      clearTimeout(block.timer)
-      block.reject(error)
-    }
+    for (const block of this.blocks.values()) block.reject(error)
     this.blocks.clear()
+    this.kept = 0
     this.wanted.clear()
     this.ahead.clear()
     for (const listener of this.listeners) listener(error)
@@ -74,10 +74,30 @@ export class PdfSource {
     if (urgent && this.ahead.delete(offset)) this.wanted.add(offset)
     this.pump()
     return block.promise.then((bytes) => {
-      clearTimeout(block.timer)
-      if (!this.stopped) block.timer = setTimeout(() => this.blocks.delete(offset), KEEP_MS)
+      if (!this.stopped) this.keep(offset, block, bytes.length)
       return bytes
     })
+  }
+
+  private keep(offset: number, block: Block, size: number) {
+    if (this.blocks.get(offset) !== block) return
+    this.kept += size - (block.size ?? 0)
+    block.size = size
+    // The last one used is the last one of the map.
+    this.blocks.delete(offset)
+    this.blocks.set(offset, block)
+    for (const [at, old] of this.blocks) {
+      if (this.kept <= this.most) return
+      if (old.size === undefined || old === block) continue
+      this.blocks.delete(at)
+      this.kept -= old.size
+    }
+  }
+
+  /** Reads the rest ahead, after everything that somebody waits for: the next page then waits for no answer of the engine. */
+  fill() {
+    if (this.stopped || this.size > this.most) return
+    for (let at = 0; at < this.size; at += this.file!.width) this.part(at, false).catch(() => {})
   }
 
   async read(begin: number, end: number, urgent = true) {

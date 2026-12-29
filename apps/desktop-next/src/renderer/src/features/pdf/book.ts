@@ -28,7 +28,7 @@ import { recognize } from './read/recognize'
 import { cachedIndex, cachedScan, saveIndex } from './cache'
 import { keyOf, sourceIdentity } from './read/key'
 import { cachedIdentity, saveIdentity } from './read/alias'
-import type { PdfSource } from './source'
+import { PdfSource } from './source'
 import { measure, openFailure, openPdf } from './file'
 import { type Layout, type Reading, SCALES, within, type Zoom } from './reading'
 
@@ -276,8 +276,7 @@ export class Book {
         if (!current()) return
       }
       if (!isDetailView) slow.finish(source, canvas, !!error)
-      this.allowMarks?.(afterFirstPaint(this.openedAt))
-      this.allowMarks = undefined
+      if (this.allowMarks) void this.afterPaint()
       canvas.dataset.themed = ''
       this.look()
     })
@@ -320,7 +319,7 @@ export class Book {
   private async load(password?: string) {
     let pdf: PDFDocumentProxy
     try {
-      this.file = openPdf(this.bytes, { password, render: true })
+      this.file = openPdf(this.bytes, { password })
       pdf = await this.file.pdf
     } catch (error) {
       if (this.gone) return
@@ -598,6 +597,15 @@ export class Book {
   private allowMarks?: (ready: Promise<void>) => void
   private readonly marksReady = new Promise<void>((done) => (this.allowMarks = done))
 
+  /** The first page is there: what waited for it may begin. */
+  private async afterPaint() {
+    this.allowMarks?.(afterFirstPaint(this.openedAt))
+    this.allowMarks = undefined
+    await this.marksReady
+    await marksIdle()
+    if (this.bytes instanceof PdfSource) this.bytes.fill()
+  }
+
   /** Marks that the file has from other apps. */
   async *marks() {
     await this.marksReady
@@ -642,7 +650,7 @@ export class Book {
   private pool?: IndexPool
   private get reader() {
     if (!this.pdf || this.gone) throw new Error('The PDF is not open.')
-    return (this.pool ??= new IndexPool(this.bytes, this.pdf.numPages, undefined, measure, this.password))
+    return (this.pool ??= new IndexPool(this.bytes, this.pdf.numPages, undefined, this.password))
   }
 
   /** Read a sample without evicting pages in view or changing the read count. */

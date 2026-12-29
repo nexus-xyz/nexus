@@ -5,12 +5,12 @@ import { indexPage, type PageIndex } from './pageIndex'
 
 export type RangeRequest = { type: 'range'; id: number; begin: number; end: number }
 export type RangeAnswer = { type: 'range'; id: number; bytes: Uint8Array }
-export type Request = { type: 'open'; bytes: Uint8Array; size?: number; password?: string } | { type: 'page'; n: number; mode: 'content' | 'index' | 'text' }
-export type Content = { scan?: boolean; content: Parameters<typeof pageText>[0]; viewport: Parameters<typeof pageText>[1] }
+export type Request = { type: 'open'; bytes: Uint8Array; size?: number; password?: string } | { type: 'page'; n: number; mode: 'index' | 'text' }
+type Content = { scan?: boolean; content: Parameters<typeof pageText>[0]; viewport: Parameters<typeof pageText>[1] }
 export type Read = { index: PageIndex; text?: PageText }
-export type Reply = { n: number } & (Content | Read | { error: string })
+export type Reply = { n: number } & (Read | { error: string })
 
-export function indexed({ content, viewport, scan }: Content, measure: Measure) {
+function indexed({ content, viewport, scan }: Content, measure: Measure) {
   const text = pageText(content, viewport, measure)
   const index = indexPage(text.glyphs)
   if (scan && !text.glyphs.some(glyph => glyph.text.trim())) index.scan = { width: text.width, height: text.height }
@@ -43,9 +43,7 @@ export function indexReader(open: (bytes: Uint8Array, password?: string, size?: 
     const { n, mode } = request
     try {
       const pdf = await document
-      const data = await readContent(pdf, n)
-      if (mode === 'content') return { n, ...data }
-      const { text, index } = indexed(data, measure)
+      const { text, index } = indexed(await readContent(pdf, n), measure)
       return { n, index, text: mode === 'text' ? text : undefined }
     } catch (error) {
       return { n, error: String(error) }

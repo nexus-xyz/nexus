@@ -393,7 +393,7 @@ const jobs: Record<Job['kind'], () => Promise<object>> = {
       const { numPages } = await task.promise
       await task.destroy()
       const start = now()
-      const pool = new IndexPool(bytes, numPages, 6, job.pool === 'content' ? measure : undefined)
+      const pool = new IndexPool(bytes, numPages, 6)
       try {
         let pages = 0
         await pool.all(1, () => pages++)
@@ -643,7 +643,7 @@ const jobs: Record<Job['kind'], () => Promise<object>> = {
     const texts = new Map<number, PageText>()
     const task = open(bytes)
     const pdf = await task.promise
-    const pool = job.pool && new IndexPool(bytes, pdf.numPages, 6, job.pool === 'content' ? measure : undefined)
+    const pool = job.pool ? new IndexPool(bytes, pdf.numPages, 6) : undefined
     const pending = new Set<number>()
     let textError: unknown
     marks.open = now() - t0
