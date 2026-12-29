@@ -11,7 +11,7 @@ import { limitProblem, purchaseProblem, topupProblem } from '@shared/rest/billin
 import { billingNotices, brand, cardName } from './billingNotices'
 import { ACTIONS, chargeNotice, isOff, noReceipts, payAsYouGo, payAsYouGoAsk } from './charge'
 import { FreePeriod } from './FreePeriod'
-import { day, usd } from './format'
+import { day, usd, utcDay } from './format'
 import { metersOf } from './freeUsage'
 import { Meters } from './Meters'
 import { Plans, SeatsSection } from './Plans'
@@ -132,6 +132,19 @@ function Sections({ data }: { data: Summary }) {
   return (
     <>
       {data.testMode && <Note>Stripe test mode: no real money moves.</Note>}
+      {data.pricingChange && (
+        <Note>
+          Nexus pricing and the Customer Terms {Date.parse(data.pricingChange) > now.getTime() ? 'change' : 'changed'} on {utcDay(data.pricingChange)}.{' '}
+          <button type="button" className="underline" onClick={() => web.openSite('/pricing')}>
+            See the new prices
+          </button>{' '}
+          and the{' '}
+          <button type="button" className="underline" onClick={() => web.openSite('/legal/customer-terms')}>
+            Customer Terms
+          </button>
+          .
+        </Note>
+      )}
       {data.pastDue && (
         <Note tone="danger">
           The invoice for {data.pastDue.period} is unpaid. {data.pastDue.blockedFrom && `Model calls stop on ${day(data.pastDue.blockedFrom)} unless it is paid. `}

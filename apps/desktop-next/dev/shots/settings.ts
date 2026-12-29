@@ -968,6 +968,8 @@ export default {
       await ask.waitFor({ state: 'hidden' })
     },
   },
+  'billing-price-change': { ...at('billing', 'Nexus pricing and the Customer Terms change on', { world: 'price-change' }) },
+  'billing-price-change-phone': { ...at('billing', 'Nexus pricing and the Customer Terms change on', { world: 'price-change', size: [390, 844] }) },
   /** A new card saved on Stripe's page shows by itself, with no reload and no click. */
   'billing-after-stripe': {
     world: 'stripe-later',

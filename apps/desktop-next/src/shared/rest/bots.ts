@@ -12,6 +12,8 @@ export interface Bot {
   nexus: boolean
   name: string
   job: string
+  /** What it said first, when it was made. */
+  greeting?: string
   avatar: string
   owner: 'person' | 'company' | 'unknown'
   agent: string
@@ -21,6 +23,8 @@ export interface Bot {
   pays?: BotPays
   runsOn: 'cloud' | 'byoc' | 'unknown'
   projects: string[]
+  /** Who sees it: the members of its projects, or its owner only. */
+  audience?: 'projects' | 'private' | 'unknown'
   trust: Trust
   runsPerHour?: number
   paused: boolean
@@ -148,6 +152,7 @@ export type RunSteps =
 export interface NewBot {
   name: string
   job: string
+  greeting?: string
   owner: 'person' | 'company'
   agent: string
   avatar?: string
@@ -165,6 +170,7 @@ export interface BotChange {
   name?: string
   job?: string
   projects?: string[]
+  audience?: 'projects' | 'private'
   trust?: Trust
   agent?: string
   model?: string | null

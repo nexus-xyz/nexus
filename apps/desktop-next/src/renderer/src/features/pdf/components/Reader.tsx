@@ -18,6 +18,7 @@ import '../pages.css'
 import { Contents } from './Contents'
 import { DrawBar } from './Draw'
 import { FindBar } from './FindBar'
+import { FirstPage } from './FirstPage'
 import { Flags } from './Flags'
 import { ImportBar } from './ImportBar'
 import { useLinkPreview } from './LinkPreview'
@@ -35,6 +36,7 @@ const FLOATS = 560
 const NARROW = 400
 
 export interface ReaderProps {
+  sha256?: string
   bytes: Uint8Array
   /** The file's name, for a citation. */
   path: string
@@ -48,7 +50,7 @@ export interface ReaderProps {
   quote?: PdfQuote
 }
 
-export function Reader({ bytes, path, file, forAgent, onAsk, quote }: ReaderProps) {
+export function Reader({ sha256, bytes, path, file, forAgent, onAsk, quote }: ReaderProps) {
   const root = useRef<HTMLDivElement>(null)
   const host = useRef<HTMLDivElement>(null)
   const [notebook, setNotebook] = useState<Notebook>()
@@ -66,6 +68,7 @@ export function Reader({ bytes, path, file, forAgent, onAsk, quote }: ReaderProp
   useEffect(() => {
     let made: Book | undefined
     let notes: Notebook | undefined
+    let unsubscribe: (() => void) | undefined
     let gone = false
     let timer: ReturnType<typeof setTimeout> | undefined
     const keep = () => {
@@ -84,7 +87,7 @@ export function Reader({ bytes, path, file, forAgent, onAsk, quote }: ReaderProp
         panel.current = reading.contents
         setContents(reading.contents)
         made = new Book(host.current!, bytes, reading)
-        made.store.subscribe((now, was) => {
+        unsubscribe = made.store.subscribe((now, was) => {
           if (now.spot !== was.spot || now.zoom !== was.zoom || now.layout !== was.layout || now.theme !== was.theme) timer ??= setTimeout(keep, 1000)
         })
         const search = sought.current?.file === file ? sought.current : undefined
@@ -108,6 +111,7 @@ export function Reader({ bytes, path, file, forAgent, onAsk, quote }: ReaderProp
       keep()
       // One that was still opening leaves the search as it was.
       if (made?.state.pages) sought.current = made.state.finding ? { file, typed: made.typing ?? made.state.typed, there: (made.typing ?? made.state.typed) === made.state.typed && !!made.state.matches?.hits.length, cursor: !!document.activeElement?.closest('[data-pdf-find]') } : undefined
+      unsubscribe?.()
       notes?.close()
       made?.close()
       setNotebook(undefined)
@@ -415,6 +419,7 @@ export function Reader({ bytes, path, file, forAgent, onAsk, quote }: ReaderProp
               {notebook && <Marks notebook={notebook} onCopy={() => copy(true)} onAsk={onAsk && ask} />}
             </div>
           </ContextMenu>
+          {sha256 && !quote && !state.failed && <FirstPage key={sha256} path={path} sha256={sha256} file={file} host={host} />}
           {notebook && pages > 0 && <Flags notebook={notebook} height={height} />}
           {notebook && <Unpinned notebook={notebook} open={unpinned} onOpenChange={setUnpinned} />}
           {notebook && <DrawBar notebook={notebook} />}

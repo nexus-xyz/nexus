@@ -6,6 +6,8 @@ export { estimateOf }
 /** Tokens: exact below a million, short above it. */
 export const tokens = (n: number) => (n < 1_000_000 ? count(n) : new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 }).format(n))
 export const day = (at: string) => (at ? new Date(at).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : '')
+/** A date with no time, such as `2027-01-01`: the person's own zone would name the day before. */
+export const utcDay = (date: string) => new Date(date).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })
 /** The day a budget starts over. Budgets count in UTC: the person's own zone would name the day before, or today. */
 export const resetDay = (at: string) => (at ? new Date(at).toLocaleDateString(undefined, { day: 'numeric', month: 'short', timeZone: 'UTC' }) : '')
 export const when = (at: string) => (at ? new Date(at).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }) : '')

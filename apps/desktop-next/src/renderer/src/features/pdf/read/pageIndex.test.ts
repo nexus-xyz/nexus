@@ -2,7 +2,7 @@ import { expect, it } from 'vitest'
 import { Blocks } from './blocks'
 import { findOn, MOST } from './find'
 import type { Glyph } from './glyphs'
-import { foldedRange, foldedStart, glyphsIn, indexPage } from './pageIndex'
+import { foldedRange, foldedStart, glyphsIn, indexFromBytes, indexPage, indexToBytes } from './pageIndex'
 import { typeset } from './sample'
 
 const at = (glyphs: Glyph[], word: string) => glyphs.map((glyph) => glyph.text).join('').indexOf(word)
@@ -70,4 +70,19 @@ it('a margin note already drawn last stays separate from a broken word', () => {
   const index = indexPage(g)
   expect(index.order).toBeUndefined()
   expect(index.folded).toContain('well- known facts')
+})
+
+it('restores glyph positions, reading order and page leads from cached bytes', () => {
+  const pages = [[], typeset(['École ﬃ']), typeset(['lower case']), typeset(['12', 'continued']), columns(), margin(), [{ ...typeset(['a'])[0]!, text: 'a'.repeat(300) }, ...typeset(['b'])]].map((glyphs) => indexPage(glyphs))
+  expect(pages.slice(0, 4).map((page) => page.lead)).toEqual([{ kind: 'nothing' }, { kind: 'new' }, { kind: 'word', word: 'lower', first: true }, { kind: 'word', word: 'continued', first: false }])
+  const entries = [...pages, undefined]
+  expect(indexFromBytes(indexToBytes(entries))).toStrictEqual(entries)
+})
+
+it('rejects damaged, incomplete and obsolete index bytes', () => {
+  const bytes = indexToBytes([indexPage(columns())])
+  expect(indexFromBytes(bytes.subarray(0, -1))).toBeNull()
+  expect(indexFromBytes(bytes.with(4, 0))).toBeNull()
+  expect(indexFromBytes(bytes.with(0, 0))).toBeNull()
+  expect(indexFromBytes(bytes.with(13, 255).with(16, 255))).toBeNull()
 })

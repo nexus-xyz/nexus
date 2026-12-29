@@ -19,7 +19,7 @@ export interface Camera {
 
 const { PI, atan2, ceil, cos, exp, floor, log, max, round, sin, sqrt } = Math
 
-/** Where the camera stands at each step: signing in, subscriptions, GitHub, the start. */
+/** Where the camera stands at each step: signing in, subscriptions, GitHub, and one more. */
 export const PLACES: readonly Camera[] = [
   { depth: 0, turn: 0, light: -0.9, x: 0, y: -0.2 },
   { depth: 1.35, turn: 0.55, light: 0.5, x: -0.16, y: 0.1 },

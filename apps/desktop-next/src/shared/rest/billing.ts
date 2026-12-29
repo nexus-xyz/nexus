@@ -66,6 +66,8 @@ export interface Billing {
   cancels?: 'company' | 'personal'
   pricing: { minPurchaseUsd: number; maxLimitUsd: number; minFinalUsd: number; /** Over the provider's price, on AI that Nexus runs. Undefined from an older Gateway. */ markupPercent?: number }
   pastDue: { period: string; blockedFrom: string; invoiceUrl: string } | null
+  /** The day pricing and the Customer Terms change (`YYYY-MM-DD`). Sent until a while after it. */
+  pricingChange?: string
 }
 export interface Receipt {
   id: string
