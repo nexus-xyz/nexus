@@ -1,10 +1,9 @@
 import * as M from '@radix-ui/react-dropdown-menu'
 import { Check, ChevronRight } from 'lucide-react'
-import { forwardRef, type ReactNode, useCallback, useContext } from 'react'
+import { forwardRef, type ReactNode } from 'react'
 import { cn } from '@/lib/cn'
 import { BoxSide, useBoxSide } from './clear'
 import { Comes, useAhead } from './Comes'
-import { InDialog, useCover } from './cover'
 import { MenuFill } from './Highlight'
 import { Icon, type IconType } from './Icon'
 import { Keys, type Caps } from './Keys'
@@ -15,7 +14,7 @@ import { menuContent, menuItem, menuLabel, menuSeparator } from './menuStyles'
 // A dropdown menu from a trigger. Keyboard, typeahead, focus return and Esc come from Radix.
 //   <Menu><MenuTrigger asChild><IconButton .../></MenuTrigger><MenuContent>...items</MenuContent></Menu>
 
-export const Menu = (props: M.DropdownMenuProps) => <M.Root {...props} modal={useContext(InDialog)} />
+export const Menu = M.Root
 export const MenuTrigger = M.Trigger
 
 export interface MenuContentProps {
@@ -39,23 +38,8 @@ export function MenuContent(props: MenuContentProps) {
 const Panel = forwardRef<HTMLDivElement, MenuContentProps>(function Panel({ children, align = 'start', side = 'bottom', width, className, ...rest }, ref) {
   const { keep, onCloseAutoFocus } = useAfterClose()
   const box = useBoxSide()
-  const { lay, stay, back } = useCover()
-  const content = useCallback((element: HTMLDivElement | null) => {
-    if (typeof ref === 'function') ref(element)
-    else if (ref) ref.current = element
-    return lay(element)
-  }, [lay, ref])
   return (
-      <M.Content
-        ref={content}
-        {...rest}
-        onFocusOutside={stay}
-        onCloseAutoFocus={(event) => {
-          const content = event.currentTarget as HTMLElement
-          onCloseAutoFocus(event)
-          if (!event.defaultPrevented) back(document.getElementById(content.getAttribute('aria-labelledby') ?? ''))
-        }}
-        align={align} side={box.side ?? side} sideOffset={6} collisionPadding={12} className={cn(menuContent, className)} style={width ? { minWidth: width } : undefined}>
+      <M.Content ref={ref} {...rest} onCloseAutoFocus={onCloseAutoFocus} align={align} side={box.side ?? side} sideOffset={6} collisionPadding={12} className={cn(menuContent, className)} style={width ? { minWidth: width } : undefined}>
         <MenuFill />
         {box.mark}
         <AfterCloseProvider value={keep}>

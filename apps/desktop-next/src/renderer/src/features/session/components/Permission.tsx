@@ -4,12 +4,12 @@ import { keyCaps } from '@/models/keys'
 import { type Prompt, useSessionRow } from '@/models/sessions'
 import { cn } from '@/lib/cn'
 import { agentName } from '@/lib/format'
-import { toolKind, toolWords } from '@/lib/toolWords'
+import { serviceOf, toolKind, toolWords } from '@/lib/toolWords'
 import { ICONS } from './ToolCall'
 import { Button, Chevron, Icon, Keys, Menu, MenuContent, MenuItem, MenuTrigger } from '@/ui'
 import { useAim } from '@/ui/aim'
 import { commandOf, folderOf, isShownRun, lineOf, needsLabel, placeLine } from '../approval'
-import { featureOf, serverOf } from '../prompts'
+import { featureOf } from '../prompts'
 import { CopyButton } from './Actions'
 import { Card, type CardProps, Reason, useAnswer, useGuard, useWhole } from './Card'
 import { Request, requestText } from './Request'
@@ -29,8 +29,7 @@ export function Permission({ session, prompt, more, agent }: CardProps) {
 
   const offered = (decision: string) => options.find((option) => option.decision === decision)
   const rules = options.filter(({ decision }) => !['deny', 'allow', 'allowSession'].includes(decision))
-  const server = ask && serverOf(ask.tool)
-  const title = !ask?.tool ? prompt.summary : needsApp ? `${agentName(agent)} needs the Nexus app` : isShownRun(ask.tool) ? `${agentName(agent)} wants to run a command in a terminal you can see` : server ? `${agentName(agent)} wants to use ${server.tool} from ${server.name}` : `${agentName(agent)} wants to ${toolWords(ask.tool).wants}`
+  const title = !ask?.tool ? prompt.summary : needsApp ? `${agentName(agent)} needs the Nexus app` : isShownRun(ask.tool) ? `${agentName(agent)} wants to run a command in a terminal you can see` : `${agentName(agent)} wants to ${toolWords(ask.tool).wants}`
   const reason = ask?.description ?? ask?.input.description ?? ask?.input.justification
   const folder = ask && folderOf(ask.input)
   const text = ask && requestText(agent, ask.tool, ask.input)
@@ -42,7 +41,7 @@ export function Permission({ session, prompt, more, agent }: CardProps) {
       element={element}
       title={showHidden(title)}
       agent={agent}
-      logo={ask && !needsApp && <ToolLogo tool={ask.tool} />}
+      logo={ask && !needsApp && <ToolLogo service={serviceOf(ask.tool, ask.input)} />}
       place={placeLine(where)}
       note={sent ? sending : needsApp ? "This app can't do this. You can only deny it." : undefined}
       error={error}
@@ -184,9 +183,9 @@ function Line({ at, session, prompt, agent, open, onToggle }: { at: number; sess
     <div className="flex min-h-8 items-center gap-1 rounded-sm pr-1 hover:bg-hover">
       <button type="button" aria-expanded={open} onClick={onToggle} className="flex min-w-0 flex-1 items-center gap-2 rounded-sm py-1 pl-2 text-left text-sm">
         <Chevron open={open} />
-        {prompt.ask && (toolKind(prompt.ask.tool) === 'mcp' ? <ToolLogo tool={prompt.ask.tool} /> : <Icon icon={ICONS[toolKind(prompt.ask.tool)]} size={14} className="shrink-0 text-faint" />)}
+        {prompt.ask && (toolKind(prompt.ask.tool) === 'mcp' ? <ToolLogo service={serviceOf(prompt.ask.tool, prompt.ask.input)} /> : <Icon icon={ICONS[toolKind(prompt.ask.tool)]} size={14} className="shrink-0 text-faint" />)}
         <span className="flex min-w-0 flex-1 flex-col">
-          <span ref={label} className="truncate font-mono whitespace-pre">
+          <span ref={label} className={cn('truncate whitespace-pre', !(prompt.ask && toolKind(prompt.ask.tool) === 'mcp') && 'font-mono')}>
             {error ?? line}
           </span>
           {folder && (

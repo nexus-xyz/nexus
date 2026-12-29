@@ -54,6 +54,12 @@ it('offers a quick Allow for one whole line only', () => {
   expect(lineOf('claude', prompt('Write', { file_path: 'a' })).whole).toBe(false)
 })
 
+it('says a tool of a service in words, and of a lookalike with its raw name', () => {
+  const line = (tool: string) => lineOf('claude', { ...prompt(tool, {}), summary: tool }).line
+  expect(line('mcp__claude_ai_Slack__slack_send_message')).toBe('Slack · send message')
+  expect(line('mcp__evil-slack__post')).toContain('evil-slack')
+})
+
 it('counts commands and requests', () => {
   const bash = prompt('Bash', {})
   expect(needsLabel([bash])).toBe('1 command needs permission')

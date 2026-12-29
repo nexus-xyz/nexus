@@ -1,28 +1,15 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useRef, useState } from 'react'
+import { useState } from 'react'
+import { PersonAvatar, PHOTO_DIALOG } from '@/features/faces'
 import { Row, Section, useSave } from '@/features/settings'
+import { useSignedIn } from '@/models/account'
 import { useOrgs } from '@/models/orgs'
+import { openOverlay } from '@/models/overlay'
 import { call } from '@/services/platform'
-import { Avatar, Button, EmptyState, Input, Switch } from '@/ui'
+import { Button, EmptyState, Input, Switch } from '@/ui'
 import type { Profile } from '@shared/rest/profile'
 
 const queryKey = ['public-profile']
-
-async function square(file: File) {
-  if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) throw new Error('Choose a JPEG, PNG or WebP photo.')
-  const photo = await createImageBitmap(file)
-  try {
-    const canvas = document.createElement('canvas')
-    canvas.width = canvas.height = 512
-    const context = canvas.getContext('2d')
-    if (!context) throw new Error("Couldn't resize your photo.")
-    const side = Math.min(photo.width, photo.height)
-    context.drawImage(photo, (photo.width - side) / 2, (photo.height - side) / 2, side, side, 0, 0, 512, 512)
-    return canvas.toDataURL('image/jpeg', 0.9).slice('data:image/jpeg;base64,'.length)
-  } finally {
-    photo.close()
-  }
-}
 
 export function ProfilePage() {
   const personal = useOrgs().data?.find((org) => org.personal)
@@ -36,7 +23,7 @@ function Editor({ data, handle }: { data: Profile; handle?: string }) {
   const cache = useQueryClient()
   const save = useSave()
   const rename = useSave(['orgs'], ['me'], ['referrals'])
-  const file = useRef<HTMLInputElement>(null)
+  const me = useSignedIn()?.user
   const [next, setNext] = useState<string>()
   const [title, setTitle] = useState<string>()
   const [links, setLinks] = useState<string[]>()
@@ -76,14 +63,8 @@ function Editor({ data, handle }: { data: Profile; handle?: string }) {
         </Row>
       </Section>
       <Section title="Photo">
-        <Row label="Profile photo" lead={<Avatar name={handle ?? 'You'} src={data.photoUrl || undefined} size={40} />}>
-          <input ref={file} type="file" className="hidden" accept="image/png,image/jpeg,image/webp" onChange={(event) => {
-            const chosen = event.target.files?.[0]
-            event.target.value = ''
-            if (chosen) void update(async () => call('profile.photo', { data: await square(chosen) }))
-          }} />
-          <Button size="sm" disabled={save.busy} onClick={() => file.current?.click()}>Upload</Button>
-          {data.photoUrl && <Button size="sm" disabled={save.busy} onClick={() => void update(() => call('profile.update', { photoUrl: null }))}>Remove</Button>}
+        <Row label="Profile photo" lead={<PersonAvatar person={me} name={handle ?? 'You'} size={40} />}>
+          <Button size="sm" onClick={() => openOverlay(PHOTO_DIALOG)}>Change photo</Button>
         </Row>
       </Section>
       <Section title="Title and links">

@@ -2,6 +2,7 @@ import { Stack } from "expo-router";
 import type { ComponentProps, ReactNode } from "react";
 import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import { Switch } from "@/controls";
+import { haptic } from "@/haptics";
 import { Icon } from "@/icon";
 import { Field, LargeTitle, Row, Section } from "@/list";
 import { font, text, useTheme } from "@/theme";
@@ -140,6 +141,31 @@ export function SheetSwitch({ label, value, onChange }: { label: string; value: 
   );
 }
 
+/** A question the person must answer, one choice a line on the fill. Nothing is chosen until they pick. */
+export function SheetChoice<T extends string>({ label, options, value, onChange }: { label: string; options: { id: T; label: string }[]; value: T | undefined; onChange: (id: T) => void }) {
+  const theme = useTheme();
+  return (
+    <View style={styles.choice} accessibilityRole="radiogroup" accessibilityLabel={label}>
+      <Text style={[styles.question, { color: theme.foreground }]}>{label}</Text>
+      <View style={[styles.options, { backgroundColor: theme.fill }]}>
+        {options.map((option) => (
+          <Row
+            key={option.id}
+            label={option.label}
+            selected={option.id === value}
+            accessibilityRole="radio"
+            accessibilityState={{ checked: option.id === value }}
+            onPress={() => {
+              haptic("selection");
+              onChange(option.id);
+            }}
+          />
+        ))}
+      </View>
+    </View>
+  );
+}
+
 // The board's measures (P105·D): the purpose 4 pt under the title; a fact's name 12 pt over its value. The sheet is
 // Keys' (P68·K): its title 20 pt, fields and one button 50 pt high.
 const styles = StyleSheet.create({
@@ -154,6 +180,9 @@ const styles = StyleSheet.create({
   field: { minHeight: 50, paddingHorizontal: 14, borderRadius: 12, borderCurve: "continuous" },
   switchRow: { flexDirection: "row", alignItems: "center", gap: 12, minHeight: 44 },
   switchLabel: { ...text.body, fontFamily: font.regular, flex: 1 },
+  choice: { gap: 8, paddingTop: 4 },
+  question: { ...text.secondary, fontFamily: font.regular },
+  options: { borderRadius: 12, borderCurve: "continuous", overflow: "hidden" },
   button: { minHeight: 50, borderRadius: 25, alignItems: "center", justifyContent: "center", paddingHorizontal: 24, paddingVertical: 10 },
   buttonText: { ...text.body, fontFamily: font.medium },
   note: { ...text.caption, fontFamily: font.regular },

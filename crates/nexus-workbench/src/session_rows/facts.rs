@@ -7,7 +7,7 @@ use serde::Serialize;
 use super::background;
 use crate::event::{BackgroundKind, Wake};
 use crate::store::ThreadRecord;
-use crate::{Result, Workbench, driver};
+use crate::{Result, Workbench, driver, titler};
 
 /// The longest title of a command that is told, in characters.
 const TITLE: usize = 200;
@@ -30,6 +30,17 @@ pub struct SessionFacts {
     /// Left out while the session is not settled: the store does not say since when.
     #[serde(skip_serializing_if = "Option::is_none")]
     settled: Option<SettledFact>,
+    /// What a model called the session. Left out for any other title.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    title: Option<TitleFact>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TitleFact {
+    is: String,
+    /// Of the first message. Gateway replaces only the title that it made from this line.
+    first_line: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -99,6 +110,7 @@ impl Workbench {
     }
 
     fn facts_of(&self, record: ThreadRecord) -> Result<SessionFacts> {
+        let title = titler::given(self, &record)?;
         let summary = record.summary;
         let limited = match summary.limited {
             Some(stop) => Some(LimitFact {
@@ -142,6 +154,7 @@ impl Workbench {
                 title: from.title,
                 agent: from.agent.as_str(),
             }),
+            title: title.map(|(is, first_line)| TitleFact { is, first_line }),
             settled: summary.aside.settled_at.map(|at| SettledFact { is: true, at }),
             thread_id: summary.id,
         })

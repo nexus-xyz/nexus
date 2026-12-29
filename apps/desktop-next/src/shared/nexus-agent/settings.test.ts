@@ -107,3 +107,19 @@ it('looks for work only where the service says that it can', async () => {
   answers(200, { firstOpen: true })
   expect(await handlers['nexus.finds']!(undefined, rest)).toBe(false)
 })
+
+it('looks each morning only where the service can, for the session it was asked in', async () => {
+  answers(200, { firstOpen: false, find: true })
+  expect(await handlers['nexus.look']!(undefined, rest)).toBeNull()
+  const routine = { id: 'r2', schedule: { at: '09:00' }, look: { conversation: 'c1' } }
+  answers(200, { look: true, routines: [{ id: 'r1', schedule: { at: '08:00' } }, routine] })
+  expect(await handlers['nexus.look']!(undefined, rest)).toEqual({ on: { id: 'r2', at: '09:00' } })
+  answers(200, { look: true, routines: [] })
+  expect(await handlers['nexus.look']!(undefined, rest)).toEqual({ on: null })
+  const fetch = answers(201, { routine })
+  expect(await handlers['nexus.keepLook']!({ session: 'c1', timezone: 'Europe/Lisbon' }, rest)).toEqual({ id: 'r2', at: '09:00' })
+  expect(JSON.parse(String((fetch.mock.calls[0] as unknown as [string, RequestInit])[1].body))).toMatchObject({ look: { conversation: 'c1' }, schedule: { at: '09:00', days: ['mon', 'tue', 'wed', 'thu', 'fri'], timezone: 'Europe/Lisbon' } })
+  // A yes that did not arrive is no yes.
+  answers(503, { error: 'routines_off', detail: 'Off.' })
+  await expect(handlers['nexus.keepLook']!({ session: 'c1', timezone: 'UTC' }, rest)).rejects.toThrow('Off.')
+})

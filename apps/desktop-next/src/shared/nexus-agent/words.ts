@@ -17,5 +17,10 @@ export const findOf = (text: string): string | undefined => ([GETS_STARTED, LOOK
 /** A question as the service kept it, without its command. `first`: nothing was said before it. */
 export const asFind = (message: string, first: boolean): string => ((first && message === GETTING_STARTED) || message === LOOK_AGAIN ? FIND + message : message)
 
+/** When a morning look runs, where the person is. */
+export const LOOK_AT = '09:00'
+/** `09:00` as people say it. */
+export const hourOf = (at: string) => at.replace(/^0/, '')
+
 /** The name of the turn that the message with this key starts. Each tab knows it before any server answered. */
 export const turnOfKey = (key: string) => `t_${key.replace(/[^A-Za-z0-9]/g, '').slice(0, 40)}`

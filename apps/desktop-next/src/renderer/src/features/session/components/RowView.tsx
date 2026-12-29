@@ -9,7 +9,7 @@ import { useFoundAt } from '../find'
 import { setFold, useOpened } from '../foldState'
 import { splitSent } from '../sent'
 import { SentFiles, StartFiles } from './SentFiles'
-import { discardMessage, readBack, retryMessage, type Row, sendMessage, takeBack } from '@/models/sessions'
+import { discardMessage, readBack, retryMessage, type Row, sendMessage, takeBack, useLive } from '@/models/sessions'
 import { navigate } from '@/models/navigation'
 import { openTool } from '@/models/pane'
 import { failureOf } from '../failure'
@@ -31,6 +31,8 @@ import { FileChip, Markdown } from '@/ui/Markdown'
 import { mentions } from '@/lib/fileLinks'
 import { GETS_STARTED, STEP } from '@shared/nexus-agent/words'
 import { CitedAnswer, quotesPages } from '@/features/pdf'
+import { serviceNamed } from '@/lib/toolWords'
+import { CallLogo } from './CallLogo'
 import { StepRow } from './StepRow'
 import { ToolCall } from './ToolCall'
 import { startedOf } from '../subsessions'
@@ -44,6 +46,14 @@ const NexusCards = part(() => import('./NexusCards').then((m) => m.NexusCards))
 const StartedRow = part<{ row: ToolRow; session: string }>(() => import('./Subsession').then((m) => m.StartedRow))
 const EditMessage = part(() => import('./EditMessage').then((m) => m.EditMessage))
 const TrustNote = part<{ session: string; text: string }>(() => import('./TrustNote').then((m) => m.TrustNote))
+
+const AfterResult = part(() => import('./Work').then((m) => m.AfterResult))
+
+/** Under the last turn of a session in which Nexus offered work. */
+function Offered({ session }: { session: string }) {
+  const offered = useLive(session, ({ settled }) => settled.some((row) => row.kind === 'nexus' && row.card.type === 'offers'))
+  return offered ? <Suspense><AfterResult session={session} /></Suspense> : null
+}
 
 /** One row of the transcript. A row that did not change is the same object, so it does not draw again. */
 export const RowView = memo(function RowView({ row, session, latest }: { row: Row; session: string; latest?: boolean }) {
@@ -77,7 +87,12 @@ export const RowView = memo(function RowView({ row, session, latest }: { row: Ro
     case 'inbox':
       return <Inbox row={row} />
     case 'end':
-      return <TurnEnd row={row} session={session} latest={latest ?? false} />
+      return (
+        <>
+          <TurnEnd row={row} session={session} latest={latest ?? false} />
+          {latest && <Offered session={session} />}
+        </>
+      )
     case 'call':
       return (
         <Suspense fallback={<div className="h-32" />}>
@@ -104,7 +119,20 @@ export const RowView = memo(function RowView({ row, session, latest }: { row: Ro
 })
 
 /** One line of what Nexus did. There is nothing more of it to open. */
-const Step = ({ row }: { row: Extract<Row, { kind: 'tool' }> }) => <p className={cn('py-0.5 text-muted-foreground', row.state === 'running' && 'shimmer')}>{showHidden(String(row.input.description ?? ''))}</p>
+function Step({ row }: { row: Extract<Row, { kind: 'tool' }> }) {
+  const line = String(row.input.description ?? '')
+  const service = serviceNamed(line)
+  return (
+    <p className="flex items-start gap-2 py-0.5 text-muted-foreground">
+      {service && (
+        <span className="flex h-[1lh] items-center">
+          <CallLogo service={service} />
+        </span>
+      )}
+      <span className={cn('min-w-0', row.state === 'running' && 'shimmer')}>{showHidden(line)}</span>
+    </p>
+  )
+}
 
 /** A tool call, and under it the page that it published. */
 function Call({ row, session }: { row: Extract<Row, { kind: 'tool' }>; session: string }) {
@@ -283,7 +311,7 @@ function Thinking({ id, text, ms }: { id: string; text: string; ms?: number }) {
   }
   return (
     <div>
-      <StepRow open={open} onPress={() => setOpen(!open)}>
+      <StepRow row={id} open={open} onPress={() => setOpen(!open)}>
         {thoughtLabel(ms)}
       </StepRow>
       <Collapse open={open} room="at-once" className="selectable py-1 text-sm leading-5 whitespace-pre-wrap text-muted-foreground">

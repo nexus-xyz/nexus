@@ -59,9 +59,11 @@ pub use changes::Changes;
 pub(crate) mod behind;
 pub(crate) mod changes;
 mod history;
+mod later;
 mod siblings;
 
 use history::ClonedBy;
+pub use later::{Got, Later, Listed};
 
 /// Where the repository goes on the machine without a project folder: the home folder, as the apps' cloud clone
 /// (`CLONE_PARENT`).
@@ -288,6 +290,13 @@ struct Inner {
     siblings: Vec<Sibling>,
     /// The primary's folder and base branch, as Gateway gave them.
     checkout: Checkout,
+    /// The other repositories are fetched when the task needs them ([`later`]).
+    fetch_later: bool,
+    /// The installs of those that arrived, by folder.
+    installs: std::collections::HashMap<String, later::Install>,
+    /// One late clone at a time, and one late install: installs share the setup's user.
+    fetch_lock: Arc<Mutex<()>>,
+    install_lock: Arc<Mutex<()>>,
     sibling_paths: Vec<PathBuf>,
     left_out: Vec<LeftOut>,
     /// Which repository cloned into each folder ([`history`]).
@@ -895,13 +904,24 @@ impl Setup {
 
     /// Where it stands, with `project` to read the ready one's project.
     pub fn view(&self, project: impl FnOnce(&str) -> Option<Project>) -> View {
+        let later = self.fetches_later();
         let (phase, repo, left_out, repos, start) = {
             let inner = self.inner();
             let repos = inner.repo.iter().map(|repo| RepoView::of(repo, &inner.checkout));
+            // A repository the machine has not fetched yet is not one the setup checked out.
+            let fetched = |view: &RepoView| {
+                !later
+                    || inner
+                        .path
+                        .as_deref()
+                        .and_then(Path::parent)
+                        .is_some_and(|root| root.join(&view.folder).join(".git").is_dir())
+            };
             let siblings = inner
                 .siblings
                 .iter()
-                .map(|sibling| RepoView::of(&sibling.repo, &sibling.checkout));
+                .map(|sibling| RepoView::of(&sibling.repo, &sibling.checkout))
+                .filter(fetched);
             (
                 inner.phase.clone().unwrap_or(Phase::Idle),
                 inner.repo.clone(),
@@ -1309,8 +1329,9 @@ fn run_with(
                     setup.cloned_into(&dest, repo);
                     Ok((dest, false))
                 };
-                let (dest, saved_copy) =
-                    siblings::clone_together(setup, siblings, &plan.name, place, fetch, stop, primary)?;
+                // Fetched later, the others are not cloned now: the agent fetches the ones its task needs ([`later`]).
+                let now = if setup.fetches_later() { &[] } else { siblings };
+                let (dest, saved_copy) = siblings::clone_together(setup, now, &plan.name, place, fetch, stop, primary)?;
                 // Not for a saved copy, which took no clone of its own: only a clone is timed.
                 if !saved_copy {
                     setup.clone_finished();

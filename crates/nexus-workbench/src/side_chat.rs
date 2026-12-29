@@ -182,7 +182,7 @@ impl Workbench {
         let copied = events.iter().map(|stored| (stored.at, &stored.event));
         let sync_identity =
             sync_identity.filter(|identity| self.session_sync_identity(&session.scope).as_ref() == Some(identity));
-        crate::plan_then_key::keep_way_back(self, &record.summary.id, record.summary.model.as_deref(), payer.back)?;
+        crate::plan_then_key::keep_way_back(self, &record.summary, payer.back)?;
         self.store()
             .insert_thread_copy(&record, copied, (now, &notice), sync_identity.as_ref())?;
         if self.in_scope(&record.scope) {
