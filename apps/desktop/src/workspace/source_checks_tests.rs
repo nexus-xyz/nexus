@@ -1,5 +1,5 @@
-//! The app's `src/`, under the checks `nexus-desktop-ui` runs on the crates. They live here because `crates.yml` does not
-//! run when only `apps/desktop/src` changes.
+//! The app's `src/`, under the checks `nexus-desktop-ui` runs on the crates. They live here because `crates.yml` skips
+//! its tests when only `apps/desktop/src` changes.
 
 use std::path::Path;
 

@@ -1,5 +1,5 @@
-//! Checks that read Rust source. This crate's tests run them on `crates/`, and the app's tests run them on
-//! `apps/desktop/src`: a change runs them in the CI job that watches its folder.
+//! Checks that read Rust source. This crate's tests run `untranslated` on `crates/nexus-desktop-*/src` and
+//! `text_in_page_fill` on `crates/`. The app's tests run both on `apps/desktop/src`.
 
 use std::path::{Path, PathBuf};
 
@@ -8,7 +8,7 @@ use crate::i18n::{LANGUAGES, has_translation};
 /// `tr` and its scan: they write `tr(` as text, and show no text.
 const SKIPPED: [&str; 2] = ["nexus-desktop-ui/src/i18n.rs", "nexus-desktop-ui/src/source_checks.rs"];
 
-/// How many literals the files under `dir` pass to `tr`, and each one that lacks a translation.
+/// How many literals the files under `dir`, without [`SKIPPED`], pass to `tr`, and each one that lacks a translation.
 pub fn untranslated(dir: &Path) -> (usize, Vec<String>) {
     let texts = tr_texts(dir);
     let mut missing = Vec::new();
@@ -47,7 +47,7 @@ pub fn text_in_page_fill(dir: &Path) -> (usize, Vec<PathBuf>) {
     (read, found)
 }
 
-/// The literals passed to `tr` in every `.rs` file under `dir`, with the file each is in.
+/// The literals passed to `tr` in every `.rs` file under `dir` but [`SKIPPED`], with the file each is in.
 fn tr_texts(dir: &Path) -> Vec<(String, String)> {
     let mut found = Vec::new();
     for entry in std::fs::read_dir(dir).expect("src/ reads") {
