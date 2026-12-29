@@ -38,7 +38,8 @@ const share = (o: Obj): LibraryRow => {
     version: (page ? num(o.pageVersion) : num(o.version)) ?? 0,
     by: mine ? 'You' : bool(o.external) && str(o.organization) ? `${who} · ${str(o.organization)}` : who,
     mine,
-    outside: bool(o.external),
+    // A list says `external`, one that is read by its id says it as `variant`.
+    outside: bool(o.external) || o.variant === 'external',
     revoked: o.status === 'revoked',
     audience: audience(o.audience),
     reach: reach(o.audience),
@@ -93,6 +94,14 @@ export default defineRest<'library'>({
     return { withMe, byMe, pages }
   },
   'library.more': ({ list: which, next }, rest) => READ[which](rest, next),
+  'library.share': async ({ id }, rest) => {
+    try {
+      return share(obj(await rest.get(`/v1/artifacts/${seg(id)}`)))
+    } catch (error) {
+      if (error instanceof GatewayError && (error.status === 404 || error.status === 403)) return null
+      throw error
+    }
+  },
   // The server's picture of a page, or what is in it. Neither runs the page. The source of another organization's page is
   // left alone: Gateway counts a read of it as an open.
   'library.preview': async ({ page, version, format, outside }, rest) => {
