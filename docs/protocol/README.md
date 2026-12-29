@@ -145,6 +145,10 @@ The server answers:
 - An engine lists `cloudClones` when it offers `cloneCloudProject`.
 - An engine lists `folders` when it offers `listFolders`.
 - A server lists `startNotes` when `createSession` takes `notes`. Another server ignores them.
+- A server lists `planAttachments` when a cloud start on the person's own plan takes files.
+  That start is Gateway's `POST /v1/sessions` with `payer: plan`. Its `attachments` are the ids that
+  `uploadAttachment` answered with no `session`. An app sends them only to a server that lists the feature.
+  Another server ignores them, so the session would start without its files.
 - An engine lists `sharedMemory` when it offers `watchSharedMemory`, the operations on notes, and `sharedMemory` in the
   settings of a project. See [Shared memory](#shared-memory).
 - A server lists `projects` when it offers `watchProjects`, sends the optional facts of a project and takes `archived` in

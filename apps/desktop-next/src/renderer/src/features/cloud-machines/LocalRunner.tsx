@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { Row, useFailure, useSave } from '@/features/settings'
+import { Row, SHARED, useFailure, useSave } from '@/features/settings'
 import { call } from '@/services/platform'
 import { Button, Select } from '@/ui'
 
@@ -14,7 +14,7 @@ export function LocalRunner() {
   const label = 'Your computer for cloud sessions'
   if (choice.isError && !choice.data && !failure.said)
     return (
-      <Row anchor="local-runner" label={label} hint={`Couldn't load your computers. ${choice.error.message}`}>
+      <Row anchor="local-runner" label={failure.shared ? SHARED : label} hint={failure.shared ? choice.error.message : `Couldn't load your computers. ${choice.error.message}`}>
         <Button size="sm" loading={choice.isFetching} onClick={failure.retryAll}>
           Try again
         </Button>

@@ -122,9 +122,9 @@ function RunRow({ run, sessions, trigger, open, toggle }: { run: Run; sessions: 
         <span className="truncate text-secondary tabular-nums">{when}</span>
         <span className={cn('flex min-w-0 items-center gap-2 text-secondary', WIDE)}>
           <Icon icon={WOKE[woke.icon]} size={14} className="text-icon" />
-          <span className="truncate">{woke.short}</span>
+          <span title={woke.full} className="truncate">{woke.short}</span>
         </span>
-        <span className={cn('truncate', TONES[outcome.tone])}>{outcome.text}</span>
+        <span title={outcome.text} className={cn('truncate', TONES[outcome.tone])}>{outcome.text}</span>
         <span className={cn('text-right text-muted-foreground tabular-nums', WIDE)}>{tookOf(run, at)}</span>
         <span className="text-right text-muted-foreground tabular-nums">{costOf(run.spendMicros)}</span>
       </button>
@@ -147,7 +147,7 @@ function RunRow({ run, sessions, trigger, open, toggle }: { run: Run; sessions: 
               <dd className="flex flex-col gap-1">
                 {sessions.map(({ id, label }) => (
                   <span key={id} className="flex items-center gap-2">
-                    <span className="min-w-0 flex-1 truncate">{label}</span>
+                    <span title={label} className="min-w-0 flex-1 truncate">{label}</span>
                     <Button size="sm" variant="ghost" className="-my-1 text-muted-foreground" aria-label={`Open ${label}`} onClick={() => navigate('session', { session: id })}>
                       Open
                     </Button>

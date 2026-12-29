@@ -1,4 +1,4 @@
-import { Options, Row, Section, useSave } from '@/features/settings'
+import { Loaded, Options, Row, Section, useSave } from '@/features/settings'
 import { call } from '@/services/platform'
 import { Select } from '@/ui'
 import { AUTO_JOIN, type Meetings as Set, type Place, PLACES } from '@shared/rest/nexus'
@@ -14,8 +14,10 @@ const PLACE: Record<Place, { label: string; hint: string }> = {
 }
 
 export function RunsOn() {
-  const now = useRunsOn().data
+  const query = useRunsOn()
   const save = useSave(['nexus', 'runs-on'])
+  if (query.isError && !query.data) return <Section title="Runs on"><Loaded query={query} what="where Nexus runs">{() => null}</Loaded></Section>
+  const now = query.data
   if (!now) return null
   const said = now.limited ? 'Your organization no longer allows the place you chose, so Nexus runs on another one.' : now.unread ? "Couldn't read your organization's limit, so only Nexus Cloud is open for now." : undefined
   return (
@@ -34,8 +36,10 @@ export function RunsOn() {
 const JOIN: Record<Set['autoJoin'], string> = { off: 'Off', all: 'All my meetings', all_except_one_on_one: 'All except one-on-ones' }
 
 export function Meetings() {
-  const now = useMeetings().data
+  const query = useMeetings()
   const save = useSave(['nexus', 'meetings'])
+  if (query.isError && !query.data) return <Section title="Meetings"><Loaded query={query} what="the meetings">{() => null}</Loaded></Section>
+  const now = query.data
   if (!now) return null
   const set = (change: Parameters<typeof call<'nexus.setMeetings'>>[1]) => void save.save(() => call('nexus.setMeetings', change))
   return (

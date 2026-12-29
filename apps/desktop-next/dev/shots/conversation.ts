@@ -111,6 +111,12 @@ export default {
       await page.route(/\/v1\/skill(s|-library)/, (route) => route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: { code: 'unavailable', message: 'Skills are being moved.' } }) }))
       await page.locator('main textarea:not([inert] *)').fill('/')
       await page.getByRole('button', { name: 'Try again' }).waitFor()
+      const inside = await page.getByRole('button', { name: 'Try again' }).evaluate((button) => {
+        const list = button.closest('[role="listbox"]')!.getBoundingClientRect()
+        const at = button.getBoundingClientRect()
+        return at.top >= list.top && at.bottom <= list.bottom && at.left >= list.left && at.right <= list.right
+      })
+      if (!inside) throw new Error('The skills error and Try again are below the visible list')
     },
   },
   // The same picker as in a project: Nexus and the person's own accounts.

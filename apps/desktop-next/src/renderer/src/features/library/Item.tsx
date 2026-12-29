@@ -114,14 +114,17 @@ export const Line = memo(function Line({ row, canvas, when, unmarked, index, sty
 })
 function Words({ row, canvas, onOpen, says, when, narrow }: { row: LibraryRow; canvas?: Canvas; onOpen(row: LibraryRow): void; says: string[]; when: string; narrow?: boolean }) {
   const open = useOpen(row, onOpen)
+  const details = says.filter(Boolean).join(' · ')
   return (
     <>
       <Icon icon={iconOf(row, canvas)} className="text-icon" />
-      <button type="button" data-open="" aria-disabled={row.revoked || undefined} onClick={open} className="min-w-0 flex-1 py-1.5 text-left aria-disabled:opacity-50">
+      <button type="button" data-open="" aria-disabled={row.revoked || undefined} onClick={open} title={row.title} className="min-w-0 flex-1 py-1.5 text-left aria-disabled:opacity-50">
         <span dir="auto" className="block truncate text-left text-sm font-medium text-foreground">
           {row.title}
         </span>
-        <span className="block truncate text-xs text-faint">{says.filter(Boolean).join(' · ')}</span>
+        <span className="block truncate text-xs text-faint" title={details}>
+          {details}
+        </span>
       </button>
       {row.revoked && <Badge>Link turned off</Badge>}
       <time dateTime={row.updatedAt || undefined} className={cn('shrink-0 text-right text-xs tabular-nums text-faint', narrow ? 'w-10' : 'w-28')}>

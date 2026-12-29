@@ -133,6 +133,7 @@ export default {
       await page.keyboard.press('Escape')
       await button(page, 'Deny with a reason…').click()
       const reason = page.getByRole('textbox', { name: 'Deny' })
+      assert.equal(await page.getByRole('button', { name: 'Deny', exact: true }).count(), 1, 'a second Deny in the footer drops the typed reason')
       await reason.fill('Use pnpm')
       // Escape leaves a field with words in it and keeps them (app/typing.ts). Again, outside it, it does nothing.
       await reason.press('Escape')
@@ -277,7 +278,7 @@ export default {
       const card = page.getByRole('group', { name: /has a plan/ })
       await card.waitFor()
       await page.waitForTimeout(700)
-      await card.getByRole('button', { name: 'Yes, auto-accept edits' }).click()
+      await card.getByRole('button', { name: 'Edit files' }).click()
       await card.waitFor({ state: 'detached' })
       await page.getByRole('button', { name: /Edit files/ }).waitFor()
     },

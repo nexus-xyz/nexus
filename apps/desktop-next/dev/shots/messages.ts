@@ -314,6 +314,10 @@ export default {
       await page.locator('.group\\/message').first().hover()
       await page.getByRole('button', { name: 'Run in a subsession' }).first().click()
       await page.getByRole('list', { name: 'Subsessions' }).waitFor()
+      await page
+        .getByRole('list', { name: 'Subsessions' })
+        .getByTitle('People land on the home page after they sign in, not on the page they came from. Can you fix that?')
+        .waitFor()
     },
   },
   // The rail of the person's messages: what each said, and a press goes there.
