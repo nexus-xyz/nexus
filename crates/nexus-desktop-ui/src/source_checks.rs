@@ -1,5 +1,5 @@
-//! Checks that read Rust source, for this crate's tests and the app's. Each package checks its own files, so a change
-//! runs the check in the CI job that tests that package.
+//! Checks that read Rust source. This crate's tests run them on `crates/`, and the app's tests run them on
+//! `apps/desktop/src`: a change runs them in the CI job that watches its folder.
 
 use std::path::{Path, PathBuf};
 
