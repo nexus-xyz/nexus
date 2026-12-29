@@ -3,7 +3,7 @@ import { build } from 'esbuild'
 // Supply the worker and asset URLs normally supplied by Vite.
 export function bundleBench(outdir: string, write = true) {
   return build({
-    entryPoints: { bench: 'dev/pdf-bench/bench.ts', 'key.worker': 'src/renderer/src/features/pdf/read/key.worker.ts' },
+    entryPoints: { paintWorker: 'src/renderer/src/features/pdf/read/paintWorker.ts', bench: 'dev/pdf-bench/bench.ts', 'key.worker': 'src/renderer/src/features/pdf/read/key.worker.ts' },
     outdir,
     write,
     bundle: true,
@@ -15,12 +15,13 @@ export function bundleBench(outdir: string, write = true) {
     plugins: [{
       name: 'reader',
       setup(builder) {
+        builder.onResolve({ filter: /pdf\.renderer\.min\.mjs\?url$/ }, () => ({ path: 'renderer', namespace: 'reader' }))
         builder.onResolve({ filter: /\?worker$/ }, () => ({ path: 'worker', namespace: 'reader' }))
         builder.onResolve({ filter: /^@\/services\/pdfAssets$/ }, () => ({ path: 'assets', namespace: 'reader' }))
         builder.onResolve({ filter: /.*/ }, ({ importer, path }) => {
           // assemble only needs the byte decoder. Keep session stores out of this page.
           if (importer.endsWith('/models/workbench/files.ts') && path !== './bytes') return { path: 'session', namespace: 'reader' }
-          if (importer.endsWith('/pdf/book.ts') && path === './read/theme') return { path: 'theme', namespace: 'reader' }
+          if (/\/pdf\/(book|read\/painter)\.ts$/.test(importer) && path.endsWith('/themeGl')) return { path: 'theme', namespace: 'reader' }
           if (importer.endsWith('/pdf/notebook.ts') && path === './read/key') return { path: 'key', namespace: 'reader' }
           return undefined
         })
@@ -51,12 +52,16 @@ export function bundleBench(outdir: string, write = true) {
                 },
               }
               const Buffer = ({ content, encoding }) => (encoding === 'base64' ? Math.floor(content.length * 3 / 4) : content.length)`,
-            theme: `import * as theme from '@/features/pdf/read/theme'
-              export * from '@/features/pdf/read/theme'
-              export function paint(...args) {
+            // What recolouring a page still costs the page's own thread.
+            theme: `import * as theme from '@/features/pdf/read/themeGl'
+              export * from '@/features/pdf/read/themeGl'
+              const timed = (work) => (...args) => {
                 const start = performance.now()
-                try { return theme.paint(...args) } finally { (globalThis.pdfPaints ??= []).push(performance.now() - start) }
-              }`,
+                try { return work(...args) } finally { (globalThis.pdfPaints ??= []).push(performance.now() - start) }
+              }
+              export const paint = timed(theme.paint)
+              export const replacePage = timed(theme.replacePage)`,
+            renderer: "export default new URL('pdfjs/build/pdf.renderer.min.mjs', location.href).href",
             worker: "export default class extends Worker { constructor() { super('pdfjs/build/pdf.worker.min.mjs', { type: 'module' }) } }",
             assets: `export class Assets {
               async fetch({ filename }) {

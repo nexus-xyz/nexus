@@ -16,7 +16,9 @@ import { fold, glyphsIn, indexPage, type PageIndex } from './read/pageIndex'
 import { afterFirstPaint, marksByWindow, marksIdle } from './read/marks'
 import { AROUND, inOrder, type Mark, NO_PAGE, ordered, type Page, runningLines, runsOn, type Span, textAcross } from './read/text'
 import { between, fitted, type Pose, textBlock } from './read/textBlock'
-import { paint, type PageTheme } from './read/theme'
+import { Painter } from './read/painter'
+import type { PageTheme } from './read/theme'
+import { paint } from './read/themeGl'
 import { SlowPages } from './read/slowPages'
 import { pageWindow } from './read/window'
 import { cachedIndex, saveIndex } from './cache'
@@ -123,6 +125,7 @@ export class Book {
   private readonly texts = new Map<number, PageText>()
   private readonly asked = new Map<number, Promise<PageText>>()
   readonly index: (PageIndex | undefined)[] = []
+  private readonly painter = new Painter()
   private file?: ReturnType<typeof openPdf>
   private readonly watch: ResizeObserver
   private readonly off = new AbortController()
@@ -224,13 +227,22 @@ export class Book {
       if (canvas && this.view(source.id) === source) slow.start(source)
     })
     // `source`: a page, or the part of one that is drawn sharp at a high zoom.
-    bus.on('pagerendered', ({ source, cssTransform, isDetailView, error }: { source: PageView; cssTransform?: boolean; isDetailView?: boolean; error?: unknown }) => {
+    bus.on('pagerendered', async ({ source, cssTransform, isDetailView, error }: { source: PageView; cssTransform?: boolean; isDetailView?: boolean; error?: unknown }) => {
       const { canvas } = source
-      if (canvas && !isDetailView) slow.finish(source, canvas, !!cssTransform || !!error)
-      if (cssTransform || !canvas) return
+      if (!canvas) return
+      if (cssTransform) {
+        if (!isDetailView) slow.finish(source, canvas, true)
+        return
+      }
+      const { theme } = this.state
+      if (theme !== 'light') {
+        const current = () => !this.gone && source.canvas === canvas && this.state.theme === theme && !!canvas.width && !!canvas.height
+        await this.painter.draw(canvas, theme, current)
+        if (!current()) return
+      }
+      if (!isDetailView) slow.finish(source, canvas, !!error)
       this.allowMarks?.(afterFirstPaint(this.openedAt))
       this.allowMarks = undefined
-      paint(canvas, this.state.theme)
       canvas.dataset.themed = ''
       this.look()
     })
@@ -259,7 +271,7 @@ export class Book {
   private async load(password?: string) {
     let pdf: PDFDocumentProxy
     try {
-      this.file = openPdf(this.bytes, { password })
+      this.file = openPdf(this.bytes, { password, render: true })
       pdf = await this.file.pdf
     } catch (error) {
       if (this.gone) return
@@ -295,6 +307,7 @@ export class Book {
     if (this.gone) return
     this.gone = true
     this.off.abort()
+    this.painter.close()
     this.watch.disconnect()
     if (this.looking) cancelAnimationFrame(this.looking)
     clearTimeout(this.flashing)

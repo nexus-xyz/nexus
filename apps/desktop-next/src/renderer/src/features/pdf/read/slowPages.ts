@@ -102,7 +102,7 @@ export class SlowPages {
       return
     }
     if (skip || !draw.current() || performance.now() - draw.start <= SLOW_PAGE_MS) return
-    // Book paints the paper synchronously before this idle callback runs.
+    // Book finishes the paper before it schedules the cache write.
     requestIdleCallback(() => {
       if (!draw.current() || view.canvas !== canvas || !canvas.width || !canvas.height) return
       void encode(canvas).then(async (bytes) => {
