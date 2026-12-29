@@ -35,7 +35,7 @@ export function BotsGroup({ on, nexus, chats, folded: [folded, fold], all: [all,
   // What stands here now is the place that the next start holds.
   const settled = !!data || !on
   useEffect(() => void (settled && keepRows(rows)), [settled, rows])
-  const make = () => openOverlay('new-bot')
+  const make = () => openOverlay('new-bot', {})
   return (
     <section aria-label="Bots" className="mt-1">
       <div className="group/head transition-state relative flex h-row items-center rounded-control hover:bg-hover">

@@ -155,11 +155,6 @@ const scheduleTitle = (draft: ScheduleDraft) => {
   }
 }
 const onBranch = (event: GithubEvent, branch: string) => `${GITHUB[event].label}${GITHUB[event].branch && branch.trim() ? ` on ${branch.trim()}` : ''}`
-export function draftTitle(draft: TriggerDraft): string {
-  if (draft.kind === 'schedule') return scheduleTitle(draft.schedule)
-  if (draft.kind === 'github') return onBranch(draft.event, draft.branch)
-  return draft.kind === 'slack' ? slackTitle(draft.name || draft.channel, draft.mentions) : linearTitle(draft.event, draft.name || draft.team)
-}
 
 /** What is known beside the triggers, to name what they watch. */
 export interface Known {

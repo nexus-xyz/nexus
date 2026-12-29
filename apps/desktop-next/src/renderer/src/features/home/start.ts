@@ -5,7 +5,6 @@ import { pickRepository } from '@/models/repositories'
 import { kept } from '@/models/kept'
 import { scopedStore, useScopeEpoch } from '@/models/scope'
 import type { Saved, SavedRow, StartArgs } from '@/models/sessions'
-import { makeWorkspace, useWorkspace } from '@/models/sessions/noProject'
 
 /** What the next New session begins with: the project of the last one. */
 const useBegins = kept<string>('new-session', { was: { project: 'home.project' } })
@@ -24,12 +23,6 @@ export function keepLast(project: string) {
   useBegins.put('project', project)
   pickRepository(undefined)
 }
-/** The next New session has no project: without this it would take the first one. */
-export function startWithoutProject() {
-  keepLast(NONE)
-  if (!useWorkspace.getState().id) void makeWorkspace()
-}
-
 /** The project of the session that the person last wrote in. An agent at work does not count, nor what is archived. */
 export function lastWorkedIn(sessions: Iterable<{ row: Pick<SessionRow, 'project' | 'archived' | 'actedAt' | 'createdAt'> }>, saved?: string): string | undefined {
   let best: { project: string; at: number } | undefined

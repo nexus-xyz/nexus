@@ -7,4 +7,4 @@ export const readPayer = () => import('./payNow')
 export const readBegin = () => Promise.all([import('./begin'), warmRoute('session')]).then(([begin]) => begin)
 export const readBack = () => import('./back')
 export const readRun = () => import('./run')
-export { chooseAs, keepLast, lastProject, NONE, startInCloud, startWithoutProject, useChosen } from './start'
+export { chooseAs, keepLast, NONE, startInCloud, useChosen } from './start'

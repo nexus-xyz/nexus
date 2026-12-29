@@ -1,10 +1,11 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { confirm, Loaded, Row, Section, useSave } from '@/features/settings'
-import { notify } from '@/models/notices'
+import { failed, notify } from '@/models/notices'
 import { call } from '@/services/platform'
 import { Badge, Button, Input, Select } from '@/ui'
 import type { Billing, LivePlan, Plan, PlanAsk, PlanChange } from '@shared/rest/billing'
+import { canCancel, cancelWords } from './cancelPlan'
 import { day, usd } from './format'
 import { useStripe } from './stripeReturn'
 
@@ -85,6 +86,26 @@ export function Plans({ data }: { data: Billing }) {
       })
     })
 
+  /** The preview first: its day is what the person agrees to. Nothing is saved by it, so it says nothing but a refusal. */
+  const cancel = () => {
+    const ask: PlanAsk = { plan: 'free', interval: 'month' }
+    void call('billing.changePlan', { ...ask, dryRun: true }).then(
+      ({ at }) =>
+        confirm({
+          title: 'Cancel your plan?',
+          body: cancelWords(data.cancels!, day(at)),
+          action: 'Cancel plan',
+          cancel: 'Keep plan',
+          danger: true,
+          run: async () => {
+            await call('billing.changePlan', { ...ask, dryRun: false })
+            notify(`Your plan ends on ${day(at)}.`, { tone: 'success' })
+          },
+        }),
+      failed("Couldn't cancel the plan"),
+    )
+  }
+
   return (
     <Section
       title="Plan"
@@ -126,6 +147,13 @@ export function Plans({ data }: { data: Billing }) {
           })
         }}
       </Loaded>
+      {canCancel(data) && (
+        <Row label="Cancellation" hint="The plan stays until the end of the period.">
+          <Button size="sm" variant="ghost" onClick={cancel}>
+            Cancel plan
+          </Button>
+        </Row>
+      )}
     </Section>
   )
 }

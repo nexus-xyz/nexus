@@ -26,7 +26,6 @@ Rule: **use the common name for a thing.** The word a person already knows from 
 | Who can see it | Visibility |
 | Bring your setup | Import settings |
 | Bring your subscriptions | Connect your subscriptions |
-| Where do you want to start? | Choose a project |
 | Sign in or sign up | Continue with Google, Continue with email |
 | Sign in with a key | Sign in with an API key |
 | What agents can use | Tools |

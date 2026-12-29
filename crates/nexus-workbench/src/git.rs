@@ -463,18 +463,20 @@ pub fn add_worktree(repo: &Path, dir: &Path, branch: &str, base: &str) -> Result
 }
 
 /// [`add_worktree`] for the new session `session`, in a free folder under `parent`. Returns the folder and the branch: an
-/// earlier start of the session that stopped halfway can still have `branch` ([`start_again`]).
+/// earlier start of the session that stopped halfway can still have `branch`, and so can another session when nobody
+/// has `chosen` the name ([`start_again`]).
 pub fn add_session_worktree(
     repo: &Path,
     parent: &Path,
     branch: &str,
+    chosen: bool,
     base: &str,
     session: &str,
 ) -> Result<(PathBuf, String), String> {
     let merge_base = ready_base(repo, branch, base, FETCH_SILENCE)?;
     std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     changing_worktrees(repo, || {
-        let branch = start_again::make_branch(repo, branch, base, session)?;
+        let branch = start_again::make_branch(repo, branch, chosen, base, session)?;
         let name = branch.replace('/', "-");
         let dir = (1..)
             .map(|n| parent.join(if n == 1 { name.clone() } else { format!("{name}-{n}") }))
