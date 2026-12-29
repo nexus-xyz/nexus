@@ -1,5 +1,5 @@
 export interface Job {
-  kind: 'baseline' | 'micro' | 'transport' | 'open' | 'render' | 'compute' | 'parallel' | 'text' | 'quick' | 'viewer' | 'book' | 'vector'
+  kind: 'baseline' | 'micro' | 'transport' | 'open' | 'render' | 'compute' | 'parallel' | 'indexEqual' | 'text' | 'quick' | 'viewer' | 'book' | 'vector'
   canvasControl?: boolean
   timeout?: number
   path: string
@@ -17,6 +17,7 @@ export interface Job {
   disableFontFace?: boolean
   hwa?: boolean
   rw?: boolean
+  pool?: 'worker' | 'content'
   text?: boolean
   viewW?: number
   buffer?: number

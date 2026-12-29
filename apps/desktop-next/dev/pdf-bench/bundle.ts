@@ -3,7 +3,7 @@ import { build } from 'esbuild'
 // Supply the worker and asset URLs normally supplied by Vite.
 export function bundleBench(outdir: string, write = true) {
   return build({
-    entryPoints: { bench: 'dev/pdf-bench/bench.ts', 'key.worker': 'src/renderer/src/features/pdf/read/key.worker.ts' },
+    entryPoints: { bench: 'dev/pdf-bench/bench.ts', 'index.worker': 'src/renderer/src/features/pdf/read/index.worker.ts', 'key.worker': 'src/renderer/src/features/pdf/read/key.worker.ts' },
     outdir,
     write,
     bundle: true,

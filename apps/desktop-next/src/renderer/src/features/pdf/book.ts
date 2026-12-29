@@ -7,12 +7,13 @@ import { DocText, type Leaf } from './read/anchor'
 import { type Info, oneLine } from './read/citation'
 import { countWords, findOn, type Matches, MOST, noMatches, query, stepped, withPages } from './read/find'
 import { Blocks } from './read/blocks'
-import { glyphAtOffset, type PageText, pageText } from './read/glyphs'
+import { glyphAtOffset, type PageText } from './read/glyphs'
+import { IndexPool } from './read/indexPool'
 import { jumped, NO_TRAIL, type Trail, travelled } from './read/history'
 import { type Labels, printedLabels } from './read/labels'
 import { inferLabels } from './read/labelsInfer'
 import { type Entry, type Item, readOutline, type Spot } from './read/outline'
-import { fold, glyphsIn, indexPage, type PageIndex } from './read/pageIndex'
+import { fold, glyphsIn, type PageIndex } from './read/pageIndex'
 import { afterFirstPaint, marksByWindow, marksIdle } from './read/marks'
 import { AROUND, inOrder, type Mark, NO_PAGE, ordered, type Page, runningLines, runsOn, type Span, textAcross } from './read/text'
 import { between, fitted, type Pose, textBlock } from './read/textBlock'
@@ -282,6 +283,8 @@ export class Book {
     this.viewer?.setDocument(null)
     this.links?.setDocument(null)
     this.viewer?.cleanup()
+    this.pool?.close()
+    this.pool = undefined
     this.file?.close()
     this.pages?.remove()
     this.trim = undefined
@@ -541,21 +544,23 @@ export class Book {
     }
     return asked
   }
+  private pool?: IndexPool
+  private get reader() {
+    if (!this.pdf || this.gone) throw new Error('The PDF is not open.')
+    return (this.pool ??= new IndexPool(this.bytes, this.pdf.numPages, undefined, measure))
+  }
+
   /** Read a sample without evicting pages in view or changing the read count. */
   private async letters(number: number): Promise<PageText> {
-    if (!this.pdf || this.gone) throw new Error('The PDF is not open.')
-    const page = await this.pdf.getPage(number)
-    return pageText(await page.getTextContent({ includeMarkedContent: true, disableNormalization: true }), page.getViewport({ scale: 1 }), measure)
+    return (await this.reader.page(number)).text
   }
 
   private async readPage(number: number): Promise<PageText> {
-    if (!this.pdf) throw new Error('The PDF is not open.')
-    const page = await this.pdf.getPage(number)
-    const text = pageText(await page.getTextContent({ includeMarkedContent: true, disableNormalization: true }), page.getViewport({ scale: 1 }), measure)
+    const { text, index: fresh } = await this.reader.page(number)
     if (this.gone) return text
     this.texts.set(number, text)
     const index = this.index[number - 1]
-    if (!index || index.textStarts === NO_SNIPPET) this.index[number - 1] = indexPage(text.glyphs)
+    if (!index || index.textStarts === NO_SNIPPET) this.index[number - 1] = fresh
     for (const old of this.texts.keys()) {
       if (this.texts.size <= HELD) break
       if (this.state.frames.some((frame) => frame.page === old)) continue
@@ -576,7 +581,7 @@ export class Book {
     this.reading = undefined
   }
 
-  /** Reads every page's words, from the one in view round to it, one at a time: a page to draw never waits for more. */
+  /** Read the pages nearest the current page first. */
   readAll(each?: () => void): Promise<void> {
     if (each) this.waiting.add(each)
     return (this.reading ??= this.opened.then(async () => {
@@ -616,27 +621,22 @@ export class Book {
   }
 
   private async readMissing(pages: number) {
-    if (!this.pdf) return
-    const from = this.state.page - 1
     let since = performance.now()
     let found: number[] = []
-    for (let n = 0; n < pages && !this.gone; n++) {
-      const at = (from + n) % pages
-      if (!this.index[at] || this.index[at].textStarts === NO_SNIPPET) {
-        const page = await this.pdf.getPage(at + 1)
-        const text = pageText(await page.getTextContent({ includeMarkedContent: true, disableNormalization: true }), page.getViewport({ scale: 1 }), measure).glyphs
-        if (this.gone) return
-        this.index[at] = indexPage(text)
-      }
-      found.push(at)
-      if (performance.now() - since < 60 && n < pages - 1) continue
+    let remaining = pages
+    await this.reader.all(this.state.page, (n, index) => {
+      if (this.gone) return
+      this.index[n - 1] = index
+      found.push(n - 1)
+      if (--remaining && performance.now() - since < 60) return
       this.searchOn(found)
       for (const each of this.waiting) each()
       found = []
       since = performance.now()
-      // Let the window draw and hear.
-      await new Promise((done) => setTimeout(done))
-    }
+    }, (n) => {
+      const held = this.index[n - 1]
+      return held?.textStarts === NO_SNIPPET ? undefined : held
+    })
   }
 
   /** A page's words as passages are found in them, once it was read. */

@@ -116,6 +116,7 @@ const server = http.createServer((req, res) => {
   }
   if (url.pathname === '/bench.js') return send(res, process.env.PDF_BENCH_JS)
   if (url.pathname === '/bench.css') return send(res, path.join(path.dirname(process.env.PDF_BENCH_JS), 'bench.css'))
+  if (url.pathname === '/index.worker.ts') return send(res, path.join(path.dirname(process.env.PDF_BENCH_JS), 'index.worker.js'))
   if (url.pathname === '/key.worker.ts') return send(res, path.join(path.dirname(process.env.PDF_BENCH_JS), 'key.worker.js'))
   if (url.pathname === '/cache') {
     const key = url.searchParams.get('k')

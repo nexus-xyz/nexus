@@ -5,6 +5,7 @@ import { CHANNEL_THRESHOLD, difference } from './vectorData'
 import * as pdfjs from 'pdfjs-dist'
 import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist'
 import { pageText, type PageText } from '../../src/renderer/src/features/pdf/read/glyphs'
+import { IndexPool } from '../../src/renderer/src/features/pdf/read/indexPool'
 import { indexPage, type PageIndex } from '../../src/renderer/src/features/pdf/read/pageIndex'
 import { hashing, idOf, keyOf } from '../../src/renderer/src/features/pdf/read/key'
 import { decode } from '../../src/renderer/src/models/workbench/bytes'
@@ -343,10 +344,45 @@ const jobs: Record<Job['kind'], () => Promise<object>> = {
     return { pages: pdf.numPages, printIntent_noFrameWait: stats(print), printIntent_warmOpList: stats(printWarm), displayIntent: stats(display) }
   },
 
+  async indexEqual() {
+    const bytes = await bytesOf(job.path)
+    const task = open(bytes)
+    const pdf = await task.promise
+    const pool = new IndexPool(bytes, pdf.numPages, 6)
+    const folded: string[] = []
+    const differences: number[] = []
+    try {
+      await pool.all(1, (n, index) => { folded[n - 1] = index.folded })
+      for (let n = 1; n <= pdf.numPages; n++) {
+        const { page, index } = await readText(pdf, n)
+        if (index.folded !== folded[n - 1]) differences.push(n)
+        page.cleanup()
+      }
+      return { pages: pdf.numPages, differences: differences.length, differingPages: differences }
+    } finally {
+      pool.close()
+      await task.destroy()
+    }
+  },
+
   /** The whole book's text over k pdf.js workers at once, each its own document over the same bytes. */
   async parallel() {
     const bytes = await bytesOf(job.path)
     const out: Record<string, number> = {}
+    if (job.pool) {
+      const task = open(bytes)
+      const { numPages } = await task.promise
+      await task.destroy()
+      const start = now()
+      const pool = new IndexPool(bytes, numPages, 6, job.pool === 'content' ? measure : undefined)
+      try {
+        let pages = 0
+        await pool.all(1, () => pages++)
+        return { pages, pool_ms: Math.round(now() - start) }
+      } finally {
+        pool.close()
+      }
+    }
     for (const k of [1, 2, 4, 8]) {
       const t0 = now()
       const tasks = Array.from({ length: k }, () => open(bytes))
@@ -588,6 +624,9 @@ const jobs: Record<Job['kind'], () => Promise<object>> = {
     const texts = new Map<number, PageText>()
     const task = open(bytes)
     const pdf = await task.promise
+    const pool = job.pool && new IndexPool(bytes, pdf.numPages, 6, job.pool === 'content' ? measure : undefined)
+    const pending = new Set<number>()
+    let textError: unknown
     marks.open = now() - t0
     viewer.setDocument(pdf)
     links.setDocument(pdf)
@@ -620,11 +659,17 @@ const jobs: Record<Job['kind'], () => Promise<object>> = {
       if (visible.some((one) => one.view.renderingState !== 3)) blank++
       if (job.text !== false)
         for (const one of visible)
-          if (!texts.has(one.id))
-            void pdf.getPage(one.id).then(async (page) => {
-              texts.set(one.id, pageText(await page.getTextContent({ includeMarkedContent: true, disableNormalization: true }), page.getViewport({ scale: 1 }), measure))
+          if (!texts.has(one.id) && !pending.has(one.id)) {
+            pending.add(one.id)
+            const read = pool ? pool.page(one.id).then(({ text }) => text) : pdf.getPage(one.id).then(async (page) =>
+              pageText(await page.getTextContent({ includeMarkedContent: true, disableNormalization: true }), page.getViewport({ scale: 1 }), measure))
+            void read.then((text) => {
+              texts.set(one.id, text)
               for (const old of texts.keys()) if (texts.size > TEXT_CACHE_PAGES && old !== one.id) texts.delete(old)
-            })
+            }, (error) => {
+              if (!closed) textError ??= error
+            }).finally(() => pending.delete(one.id))
+          }
       // Release canvases outside the requested page buffer.
       if (job.buffer !== undefined) {
         const near = new Set(visible.flatMap(({ id }) => Array.from({ length: 2 * job.buffer! + 1 }, (_, k) => id - job.buffer! + k)))
@@ -647,6 +692,8 @@ const jobs: Record<Job['kind'], () => Promise<object>> = {
     }
     closed = true
     await scanning
+    pool?.close()
+    if (textError) throw textError
     viewer.setDocument(null as unknown as PDFDocumentProxy)
     links.setDocument(null)
     await task.destroy()
