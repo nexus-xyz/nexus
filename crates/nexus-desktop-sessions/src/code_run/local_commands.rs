@@ -52,7 +52,7 @@ const MAX_IMAGE: usize = 20 * 1024 * 1024;
 /// A file goes as a file, also when it is an image.
 const PLAIN: &str = "application/octet-stream";
 
-pub(super) const UNHEARD: &str = "Nexus did not hear whether this was done. Look at the session before you try again.";
+pub(crate) const UNHEARD: &str = "Nexus did not hear whether this was done. Look at the session before you try again.";
 
 /// The arguments of the older calls that [`SessionLogs::call`] knows. A call has some of them.
 #[derive(Deserialize)]
@@ -89,7 +89,7 @@ struct Older {
     answers: Option<Map<String, Value>>,
 }
 
-pub(super) enum Not {
+pub(crate) enum Not {
     /// The engine did not do it.
     Done(Option<Box<ErrorObject>>),
     /// Nobody knows.
