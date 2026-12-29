@@ -20,7 +20,7 @@
       ]
     }
   },
-  "exclude": ["dev/pdf-bench/bench.ts", "dev/pdf-bench/book.ts", "dev/pdf-bench/reader.ts"],
+  "exclude": ["dev/pdf-bench/bench.ts", "dev/pdf-bench/book.ts", "dev/pdf-bench/reader.ts", "dev/pdf-bench/processFrame.ts"],
   "include": [
     "*.config.ts",
     "vite.renderer.ts",

@@ -48,6 +48,10 @@ const bundle = join(dir, 'bench.js')
 const list = join(dir, 'jobs.json')
 const out = output ? resolve(output) : join(dir, 'out.jsonl')
 await bundleBench(dir)
+if (jobs.some(job => job.kind === 'reader' && job.process)) {
+  const { buildFrame } = await import('./buildFrame')
+  await buildFrame(join(dir, 'frame'))
+}
 if (jobs.some(job => job.kind === 'park')) {
   await build({ entryPoints: ['dev/pdf-bench/park.ts'], bundle: true, platform: 'node', external: ['electron'], outfile: join(dir, 'park.cjs') })
 }

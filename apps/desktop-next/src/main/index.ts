@@ -54,6 +54,7 @@ if (process.env.NEXUS_ELECTRON_USER_DATA) app.setPath('userData', process.env.NE
 // Electron renders through Chromium's GPU compositor already; these flags keep scrolling and animation on the
 // fast path on Linux too, and opt into the modern platform features we rely on.
 app.commandLine.appendSwitch('enable-features', 'CanvasOopRasterization,UseSkiaRenderer,WaylandWindowDecorations,GlobalShortcutsPortal')
+app.commandLine.appendSwitch('site-per-process')
 app.commandLine.appendSwitch('ozone-platform-hint', 'auto')
 
 claimScheme()

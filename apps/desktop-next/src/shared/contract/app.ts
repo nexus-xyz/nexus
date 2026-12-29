@@ -110,6 +110,7 @@ export interface AppApi extends DesktopApi, ContactsApi, MicrophoneApi, WebApi {
   /** A HEIC or HEIF picture as a JPEG, which the page can show and agents can read. Null: this computer can't read it. */
   'app.jpegOf': { params: { data: ArrayBuffer }; result: ArrayBuffer | null }
   /** Recomputable data for one PDF, keyed by its bytes and the reader's format version. */
+  'app.pdf.picture': { params: { x: number; y: number; width: number; height: number }; result: Uint8Array | null }
   'app.pdf.ocr': { params: OcrImage; result: OcrLine[] | null }
   'app.pdf.cacheGet': { params: PdfCacheEntry; result: Uint8Array | null }
   'app.pdf.cachePut': { params: PdfCacheEntry & { bytes: Uint8Array }; result: void }

@@ -90,6 +90,15 @@ export class Notebook {
     if (!this.gone) this.store.setState(change)
   }
 
+  history() {
+    return { past: this.past, future: this.future }
+  }
+  restoreHistory({ past, future }: ReturnType<Notebook['history']>) {
+    this.past = past
+    this.future = future
+    this.set({ undo: past.length, redo: future.length })
+  }
+
   private async open() {
     // The pages come first.
     await new Promise((done) => setTimeout(done, 200))
@@ -237,7 +246,7 @@ export class Notebook {
     if (!this.timer || !this.of) return
     clearTimeout(this.timer)
     this.timer = undefined
-    void call('app.pdf.keepNotes', { ...this.of, notes: this.state.notes }).then(
+    return call('app.pdf.keepNotes', { ...this.of, notes: this.state.notes }).then(
       (saved) => this.set({ saved }),
       () => this.set({ saved: false }),
     )
