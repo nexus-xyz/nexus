@@ -52,9 +52,11 @@ const nameIn = (person: string, photo: string | null) => queryClient.setQueryDat
 
 /** The person's own photo, at once everywhere. `data` is a square JPEG in base64. */
 export async function setOwnPhoto(person: string, data: string): Promise<void> {
+  // Before the upload: a picture that cannot be read is refused while nothing is saved.
+  const picture = await small(`data:image/jpeg;base64,${data}`)
   const { photoUrl } = await call('profile.photo', { data })
   const photo = photoUrl.slice(photoUrl.lastIndexOf('/') + 1)
-  faces.put(person, { photo, picture: await small(`data:image/jpeg;base64,${data}`) })
+  faces.put(person, { photo, picture })
   nameIn(person, photo)
   void queryClient.invalidateQueries({ queryKey: ['public-profile'] })
 }
