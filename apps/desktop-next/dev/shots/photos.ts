@@ -34,8 +34,10 @@ export default {
       await dialog.getByRole('alert').waitFor()
     },
   },
+  // These two change the photo, so each has a day of its own.
   // Saved: the new one shows at once, here and in the sidebar.
   saved: {
+    world: 'default@photo-saved',
     path: '/settings?section=account',
     run: async (page) => {
       const dialog = await choose(page)
@@ -47,6 +49,7 @@ export default {
     },
   },
   removed: {
+    world: 'default@photo-removed',
     path: '/settings?section=account',
     run: async (page) => {
       const dialog = await choose(page)
