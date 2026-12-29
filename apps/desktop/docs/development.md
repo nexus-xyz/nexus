@@ -61,6 +61,9 @@ Leave `NEXUS_BOARD_URL` unset to hide Board.
 Use a test workspace with sync off for writes.
 On an empty board, start **#general** with a public message.
 Check live updates from a second client, then reply, react, and save a small attachment.
+Send a message with a slow connection. Check that it appears at once and the composer clears.
+Disconnect, send another message, and type a new draft. Reconnect and choose **Retry** under the failed message.
+Check that the message appears once and the new draft stays in the composer.
 Refresh while drafting a reply and check that the same thread and draft return.
 Reply to an older post and verify that it keeps its place in the channel.
 Open the reply count beneath a message. The channel stays selected in the sidebar
@@ -103,8 +106,8 @@ The server must mount the Board at `/w/ten_local` and map `local-fixture` to `us
 Set `BOARD_TEST_PORT` to its port.
 
 ```sh
-cargo test --locked -p nexus-desktop-gpui --bin nexus-desktop-gpui -- \
-  --ignored workspace::channels::live_tests::send_save_and_follow_a_thread
+cargo test --locked -p nexus-desktop-channels --lib -- \
+  --ignored live_tests::send_save_and_follow_a_thread
 ```
 
 The test starts a public channel, sends a file and verifies its downloaded bytes.
@@ -115,8 +118,8 @@ For the private conversation test, map `local-peer` to `usr_peer` and `local-oth
 Use a server with both private conversations and search.
 
 ```sh
-cargo test --locked -p nexus-desktop-gpui --bin nexus-desktop-gpui -- \
-  --ignored workspace::channels::live_tests::start_a_private_conversation_and_find_a_reply
+cargo test --locked -p nexus-desktop-channels --lib -- \
+  --ignored live_tests::start_a_private_conversation_and_find_a_reply
 ```
 
 The test opens a private conversation with the teammate.
@@ -126,9 +129,12 @@ It then opens a matching reply and refreshes the private thread.
 The Channels service's desktop fixture provides a local Gateway for thread sessions.
 The next test clicks a partial mention, sends a request and a follow-up, and verifies
 that only one session and one receipt exist. Use a new fixture for each run or run
-all three live tests serially with the empty-workspace test first.
+all four live tests serially with the empty-workspace test first.
+The retry test uses an invalid test credential for one send.
+It then saves the post and its file directly on the fixture to simulate a lost confirmation.
+It restores the fixture credential and clicks **Retry**. Check that Board keeps one copy and the next draft stays intact.
 
 ```sh
-cargo test --locked -p nexus-desktop-gpui --bin nexus-desktop-gpui -- \
-  --ignored --test-threads=1 workspace::channels::live_tests::
+cargo test --locked -p nexus-desktop-channels --lib -- \
+  --ignored --test-threads=1 live_tests::
 ```

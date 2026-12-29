@@ -347,6 +347,9 @@ try {
     await publishLast()
     offered = 'last'
   }
+  // A new computer needs up to a minute for its first look at a window. No made-up server answers meanwhile, and an app
+  // that is open by then never gets signed in.
+  await until('the first look at a window', () => (windowOf(process.pid), true), { limit: 240_000 })
   await openOlder(program)
   await wait(6_000)
   picture(`${SHOT}-1-open`)

@@ -15,7 +15,7 @@ use nexus_protocol::ops::{self, Operation};
 use nexus_protocol::session::UiRequest;
 use nexus_workbench::Workbench;
 use nexus_workbench::ui_prompts::{UiAnswer, UiAsk};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 use super::calls::{Answer, Client, args, failed, ok, read};
 use super::commands::Runs;
@@ -30,6 +30,8 @@ struct Apps {
     last: u64,
     connected: Vec<App>,
     open: Vec<Open>,
+    /// The requests that wait for no running agent ([`Clients::ask_app`]), and where each one's answer goes.
+    apart: std::collections::HashMap<String, oneshot::Sender<UiAnswer>>,
     /// The tools a test gives a session.
     #[cfg(test)]
     played: std::collections::BTreeMap<String, Vec<super::tools::Listed>>,
@@ -224,6 +226,37 @@ impl Clients {
             Err(_) => Err(Unanswered::Ended),
         }
     }
+
+    /// Asks an app for `request`, work that waits for no running agent, and waits `wait` at most for its answer. A
+    /// window command is such work: the person's Approve or Undo may send it after the agent's turn ended. It opens no
+    /// prompt. With no app that offers its feature now, it is `Unavailable` at once.
+    pub(crate) async fn ask_app(&self, request: UiRequest, wait: Duration) -> Result<serde_json::Value, Unanswered> {
+        if !self.offers(&request.feature) {
+            return Err(Unanswered::Unavailable);
+        }
+        let id = request.id.clone();
+        let (answer, answers) = oneshot::channel();
+        self.lock().apart.insert(id.clone(), answer);
+        let waits = self.waits(request);
+        let answered = tokio::time::timeout(wait, answers).await;
+        self.lock().apart.remove(&id);
+        drop(waits);
+        match answered {
+            Ok(Ok(UiAnswer::Done(answer))) => Ok(answer),
+            Ok(Ok(UiAnswer::Failed(why))) => Err(Unanswered::Failed(why)),
+            Ok(Ok(UiAnswer::Denied)) => Err(Unanswered::Denied),
+            Ok(Ok(UiAnswer::Unavailable) | Err(_)) | Err(_) => Err(Unanswered::Unavailable),
+        }
+    }
+
+    /// Gives `answer` to request `id` when [`Clients::ask_app`] waits on it: whether it took it. Hands `answer` back
+    /// when no such request waits.
+    fn answer_apart(&self, id: &str, answer: UiAnswer) -> Result<bool, UiAnswer> {
+        match self.lock().apart.remove(id) {
+            Some(waits) => Ok(waits.send(answer).is_ok()),
+            None => Err(answer),
+        }
+    }
 }
 
 /// How long work that no person does waits for an app that offers its feature: time for one to connect again.
@@ -289,8 +322,13 @@ impl Client {
         self.offers(&feature)?;
         // The person is at work here: an idle machine stays up.
         self.server.hub.interacted(chrono::Utc::now().timestamp_millis());
+        let answer = error.map_or(UiAnswer::Done(answer), UiAnswer::Failed);
+        let answer = match self.server.hub.v2.answer_apart(&request, answer) {
+            Ok(true) => return ok::<ops::AnswerUiRequest>(&Empty {}),
+            Ok(false) => return Err(not_open()),
+            Err(answer) => answer,
+        };
         let closed = read(self.workbench(), move |workbench| {
-            let answer = error.map_or(UiAnswer::Done(answer), UiAnswer::Failed);
             close(workbench, &session, &request, feature.opens_prompt(), answer).map_err(failed)
         });
         match closed.await? {

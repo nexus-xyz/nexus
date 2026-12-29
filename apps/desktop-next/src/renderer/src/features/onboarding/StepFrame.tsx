@@ -25,9 +25,10 @@ export function on(step: Step) {
   else goTo(next)
 }
 
-/** What each step has the same: its place, the way back, and going on without it. `back`: where the first one goes.
+/** What each step has the same: its place, the way back, and going on without it. Its title says it all, with no line
+ *  under it. `back`: where the first one goes.
  *  `done`: there is nothing left to skip. */
-export function StepFrame({ step, back, done, ...rest }: { step: Step; done?: boolean } & Omit<FrameProps, 'at' | 'skip' | 'steps'>) {
+export function StepFrame({ step, back, done, ...rest }: { step: Step; done?: boolean } & Omit<FrameProps, 'at' | 'children' | 'skip' | 'steps'>) {
   const steps = stepsNow()
   const last = before(steps, step)
   return (

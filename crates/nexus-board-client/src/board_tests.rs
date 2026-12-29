@@ -127,6 +127,7 @@ async fn posts_and_replies() {
     let message = board.post(&NewMessage::post("dev", "hi")).await.expect("post");
     let reply = NewMessage {
         attachments: vec!["att_1".into()],
+        labels: [("nexus.client-id".into(), "retry-1".into())].into(),
         id: Some("retry-1".into()),
         ..NewMessage::reply("812", "ok")
     };
@@ -142,7 +143,10 @@ async fn posts_and_replies() {
     assert_eq!(requests[0].json(), json!({ "channel": "dev", "text": "hi" }));
     assert_eq!(
         requests[1].json(),
-        json!({ "re": "812", "text": "ok", "attachments": ["att_1"], "id": "retry-1" })
+        json!({
+            "re": "812", "text": "ok", "attachments": ["att_1"], "id": "retry-1",
+            "labels": { "nexus.client-id": "retry-1" }
+        })
     );
 }
 

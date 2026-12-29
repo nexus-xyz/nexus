@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Plus, SquareTerminal, X } from 'lucide-react'
 import { CLOSABLE, closeTab, openTool, useOpenTabs } from '@/models/pane'
-import { commands, type Tool } from '@/models/registry'
+import { commands, type Tool, tools } from '@/models/registry'
 import { focusAddress } from '@/models/web'
 import { useFollow } from '@/models/workbench/follow'
 import { cn } from '@/lib/cn'
@@ -14,7 +14,10 @@ const widthOf = ({ label, id }: Tool, says: boolean) => 22 + 7 * label.length + 
 
 /** The tabs of the pane, with "+" for what is not open. `onPick`: the person chose a tab. */
 export function TabStrip({ session, tool, onPick }: { session: string; tool: string; onPick(): void }) {
-  const offered = useTools(session)
+  const listed = useTools(session)
+  // A tool that the layout hides has its tab while it is open: the agent or the palette opened it.
+  const here = tools.get(tool)
+  const offered = here && !listed.includes(here) && here.when?.(session) !== false ? [...listed, here] : listed
   const opened = useOpenTabs(session)
   const shown = [...offered.filter(({ id }) => !CLOSABLE.has(id)), ...(opened ?? []).flatMap((one) => offered.filter(({ id }) => id === one))]
   const more = offered.filter((one) => CLOSABLE.has(one.id) && !opened?.includes(one.id))

@@ -9,6 +9,8 @@ defineMenuItem({
   menu: 'session',
   group: 4,
   order: 60,
+  // A hidden Mute would leave a session muted with no way back.
+  fixed: true,
   icon: BellOff,
   label: ({ session }) => (muted().includes(session) ? 'Unmute' : 'Mute'),
   when: () => useDesktop.getState().state !== null,

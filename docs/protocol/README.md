@@ -1683,6 +1683,33 @@ A `browser` request drives the tabs of its `session`:
 - An app on version 1 gets the browser calls first. With no app, the engine uses a hidden browser of its own.
 - A cloud session uses the browser of its machine, and sends no request.
 
+A `window` request runs an app action in the person's window:
+
+- `command` is the name of the window command, such as `read`, `side_pane` or `propose_interface`.
+  `args` are the other fields of the command.
+- An app on version 1 gets the window commands first.
+- The request waits for no running agent. The person's undo can send it after the agent's turn.
+- With no app that offers `window`, the action gets `ui_unavailable` at once.
+- To refuse a command, answer with `answer` `{error: {code, message}}`, and no other field.
+  `code` is `unsupported`, `bad_input`, `policy_locked` or `ui_unavailable`. The agent gets that code.
+  Any other `code` reaches the agent as `failed`.
+- `error` text that starts with one of these codes also works, such as `unsupported: No themes here.`.
+  The agent gets the code and the words after it. Other `error` text reaches the agent as `failed`.
+
+The interface commands work on the theme that the window wears:
+
+- `propose_interface` has `args` `{change, why}`. `change` is a partial theme manifest: `{light?, dark?, layout?}`.
+  `why` is the agent's reason, 500 characters at most.
+- The app checks `change` against the theme rules. It shows the change as a preview. The person keeps or discards it.
+- `answer` is `{shown, refusals, change_id?}`. Each refusal is `{code, at, message}`.
+  `change_id` is a string that the app makes for the change it shows. The choice of the person does not come back.
+- With a `change_id`, the action gets an undo. Without one, it gets none.
+- `read_interface` has no `args`. `answer` is `{worn, pending}`: the worn theme or `null`, and whether a proposal waits.
+- `undo_interface` has `args` `{change_id}`. The app takes back that change only while the window still wears it.
+  Otherwise it changes nothing.
+- The engine sends a proposal without a card in the session: the preview in the app is the confirmation.
+  Its change is 64 KiB at most.
+
 ## Errors
 
 An error is the object that Gateway's REST API returns under `error`:

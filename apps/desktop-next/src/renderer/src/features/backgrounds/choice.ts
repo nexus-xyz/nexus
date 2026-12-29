@@ -4,7 +4,7 @@ import { readJson, writeJson } from '@/services/persist'
 // Which art lies behind New session, how strong it is and whether it moves. This device keeps it.
 
 /** In the order that Daily goes through them. */
-export const ARTS = ['eclipse', 'lattice', 'orbits', 'convergence', 'moire', 'horizon'] as const
+export const ARTS = ['eclipse', 'lattice', 'orbits', 'convergence', 'moire', 'horizon', 'meadow'] as const
 export type Art = (typeof ARTS)[number]
 export type Pick = 'none' | 'daily' | Art
 export type Strength = 'faint' | 'normal' | 'bold'
@@ -31,7 +31,7 @@ export function choose(change: Partial<Choice>) {
   writeJson(KEY, useChoice.getState())
 }
 
-/** The art of the choice on a day: Daily has another each day, and each one once in six days. */
+/** The art of the choice on a day: Daily has another each day, and each one once in as many days as there are arts. */
 export function artOf(pick: Pick, now = Date.now()): Art | undefined {
   if (pick === 'none') return undefined
   return pick === 'daily' ? ARTS[Math.floor(now / 86_400_000) % ARTS.length] : pick

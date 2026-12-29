@@ -34,11 +34,11 @@ declare module '@/models/registry' {
   }
 }
 defineSlot({ slot: 'session.tray', id: 'session.handed-off', order: 3, component: part(() => import('./components/HandedOff').then((m) => m.HandedOff), 'first') })
-defineSlot({ slot: 'session.header', id: 'session.crew-pill', order: 1, component: part(() => import('./components/CrewPill').then((m) => m.CrewInBar), 'first') })
+defineSlot({ slot: 'session.header', id: 'session.crew-pill', order: 1, fixed: true, component: part(() => import('./components/CrewPill').then((m) => m.CrewInBar), 'first') })
 defineSlot({ slot: 'session.tray', id: 'session.held-request', order: 1, component: part(() => import('./components/StartRequest').then((m) => m.HeldRequest), 'first') })
 defineSlot({ slot: 'session.tray', id: 'session.crew-line', order: 2, component: part(() => import('./components/CrewLine').then((m) => m.CrewLine), 'first') })
 defineSlot({ slot: 'home.setup', id: 'home.folder-trust', order: 1, component: part(() => import('./components/FolderTrust').then((m) => m.FolderQuestion)) })
-defineSlot({ slot: 'session.header', id: 'session.folder-trust', order: 2, component: part(() => import('./components/FolderTrust').then((m) => m.TrustShield), 'first') })
+defineSlot({ slot: 'session.header', id: 'session.folder-trust', order: 2, fixed: true, component: part(() => import('./components/FolderTrust').then((m) => m.TrustShield), 'first') })
 defineSlot({ slot: 'session.tray', id: 'session.folder-trust-line', order: 0, component: part(() => import('./components/FolderTrust').then((m) => m.TrustLine), 'first') })
 defineTool({ id: 'agents', label: 'Agents', icon: Users, order: 50, component: part(() => import('./components/Agents').then((m) => m.Agents)) })
 defineCommand({ id: 'session.side-chat', label: 'New side chat', icon: MessageSquarePlus, keys: 'Panel+7', group: 'Session', when: () => !!live() && hasMachine(open()!), run: () => void openSideChat(open()!) })
@@ -57,13 +57,14 @@ const live = () => {
 }
 const group = 'Session'
 
-defineCommand({ id: 'session.stop', label: 'Stop the agent', icon: Square, keys: 'Escape', group, when: () => live()?.turn !== undefined, keyWhen: () => !asksToAct(live()?.prompts ?? []), run: () => stopTurn(open()!) })
+defineCommand({ id: 'session.stop', label: 'Stop the agent', icon: Square, keys: 'Escape', group, fixed: true, when: () => live()?.turn !== undefined, keyWhen: () => !asksToAct(live()?.prompts ?? []), run: () => stopTurn(open()!) })
 defineCommand({
   id: 'session.allow',
   label: "Allow the agent's request",
   icon: Check,
   keys: 'Mod+Enter',
   group,
+  fixed: true,
   when: () => cardFor(open())?.whole === true,
   keyWhen(event) {
     const card = cardFor(open())!
