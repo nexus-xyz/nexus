@@ -14,6 +14,8 @@ export type Parts = Awaited<ReturnType<typeof editorParts>>
 const people = EditorView.theme({
   '.cm-content': { padding: '20px 0' },
   '.cm-line': { padding: '0 16px' },
+  // Two pixels are hard to point at.
+  '.cm-ySelectionCaret::after': { content: '""', position: 'absolute', inset: '0 -6px' },
   '.cm-ySelectionInfo': { top: '-1.35em', padding: '0 4px', fontFamily: 'var(--font-sans)', fontSize: '10px', lineHeight: '14px', fontWeight: '500', color: 'var(--color-note-ink)' },
 })
 
