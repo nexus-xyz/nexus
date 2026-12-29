@@ -2,7 +2,7 @@ import { strict as assert } from 'node:assert'
 import { execFileSync } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
-import { createServer } from 'node:http'
+import { createServer, type IncomingMessage } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { delimiter, join, resolve } from 'node:path'
 import type { Auth } from '../src/host/auth'
@@ -20,15 +20,52 @@ if (!existsSync(host)) throw new Error(`There is no ${host}. Set NEXUS_HOST_BINA
 
 /** A made-up Gateway, as the real one: each switch makes a new token, and the ones before stay good. */
 const tokens = new Map<string, { org: string; person: string }>()
-const server = createServer((request, answer) => {
+/** Each request with a good token, and whether the app sent it (its own reads carry `x-sent-by: app`). */
+const heard: { method: string; path: string; token: string; app: boolean }[] = []
+/** Session sync's store: each event Gateway took, by thread and number, and whose sign-in sent it. */
+const synced: { thread: string; seq: number; org: string; person: string }[] = []
+/** Each person's devices. Gateway trusts a sign-in alone, so a device the app registers is trusted at once. */
+const devices = new Map<string, { id: string; name: string; encryptionKey: string; signingKey: string; state: string; createdAt: string }[]>()
+/** The app's reads of the device list do not get through for a while, as on a network with a hiccup. */
+let devicesDown = false
+const bodyOf = (request: IncomingMessage) =>
+  new Promise<string>((done) => {
+    let text = ''
+    request.on('data', (chunk: Buffer) => (text += chunk.toString()))
+    request.on('end', () => done(text))
+  })
+const server = createServer(async (request, answer) => {
   const token = (request.headers.authorization ?? '').replace('Bearer ', '')
   const who = tokens.get(token)
   const json = (status: number, body: unknown) => answer.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body))
   if (!who) return json(401, { error: { code: 'invalid_credential', message: 'No.' } })
+  const [method, path] = [request.method ?? 'GET', request.url!]
+  heard.push({ method, path, token, app: request.headers['x-sent-by'] === 'app' })
+  const sent = method === 'GET' ? '' : await bodyOf(request)
+  if (path === '/v1/devices') {
+    if (devicesDown && request.headers['x-sent-by'] === 'app') return json(503, { error: { code: 'unavailable', message: 'Not now.' } })
+    const mine = devices.get(who.person) ?? []
+    devices.set(who.person, mine)
+    if (method !== 'POST') return json(200, { trust: 'gateway', devices: mine })
+    const { name, encryptionKey, signingKey } = JSON.parse(sent) as { name: string; encryptionKey: string; signingKey: string }
+    mine.push({ id: `dev_${who.person}_${mine.length + 1}`, name, encryptionKey, signingKey, state: 'trusted', createdAt: new Date().toISOString() })
+    return json(200, mine.at(-1))
+  }
+  const thread = /^\/v1\/threads\/([0-9a-f-]{36})(\/events)?$/.exec(path)
+  if (thread) {
+    const [, id = '', events] = thread
+    const stored = () => synced.filter((one) => one.thread === id).map((one) => one.seq)
+    if (events && method === 'POST') {
+      for (const { seq } of (JSON.parse(sent) as { events: { seq: number }[] }).events) if (!stored().includes(seq)) synced.push({ thread: id, seq, org: who.org, person: who.person })
+      return json(200, { threadId: id, lastSeq: Math.max(...stored()) })
+    }
+    if (!events && method === 'GET') return stored().length ? json(200, { threadId: id, lastSeq: Math.max(...stored()) }) : json(404, { error: { code: 'thread_not_found', message: 'No.' } })
+  }
   const says: Record<string, unknown> = {
     '/v1/tenants/me': { tenant: { id: `t_${who.org}`, slug: who.org }, user: { id: who.person } },
-    '/v1/auth/whoami': { kind: 'person', userId: who.person },
-    '/v1/orgs/settings': { agentSubscriptions: true },
+    '/v1/auth/whoami': { kind: 'person', userId: who.person, tenantId: `t_${who.org}` },
+    // Session sync uploads each event's usage only: no key is needed for it.
+    '/v1/orgs/settings': { agentSubscriptions: true, sessionContent: 'never' },
     '/v1/agents/sessions': { id: `ses_${Math.random().toString(36).slice(2)}` },
     '/v1/models?status=all': { data: [] },
   }
@@ -58,6 +95,7 @@ Object.assign(process.env, env)
 
 const { cutsWindows } = await import('../src/host/core')
 const { LocalService, wsTransport } = await import('../src/host/local')
+const { Remote } = await import('../src/host/remote')
 const { Client } = await import('../src/shared/nexus-kit/protocol/client')
 const { newIdempotencyKey } = await import('../src/shared/nexus-kit/idempotency-key')
 const wait = (ms: number) => new Promise((done) => setTimeout(done, ms))
@@ -66,7 +104,13 @@ async function until(what: string, look: () => unknown, limit = 30_000) {
 }
 
 let who: ReturnType<typeof token> | null = null
-const auth = { engineSignIn: () => who, get gateway() { return { base: gateway } }, goesWithout: false, get leftAccount() { return !who } } as unknown as Auth
+/** The app's own calls of Gateway, with the sign-in of now (src/host/remote.ts reads and adds this computer's device). */
+async function ask(path: string, body?: unknown) {
+  const answer = await fetch(`${gateway}${path}`, { method: body ? 'POST' : 'GET', headers: { authorization: `Bearer ${who?.token}`, 'x-sent-by': 'app', 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })
+  if (!answer.ok) throw new Error(`Gateway answered ${answer.status} for ${path}`)
+  return answer.json() as Promise<unknown>
+}
+const auth = { engineSignIn: () => who, get gateway() { return { base: gateway, get: ask, post: ask } }, goesWithout: false, get leftAccount() { return !who } } as unknown as Auth
 const app = new LocalService(auth, host, { version: '0.0.0', packaged: false })
 /** Each state the engine was in, in order: a smooth switch never leaves `ready`. */
 const states: string[] = []
@@ -148,6 +192,44 @@ const turnEnded = (session: string) =>
     })
   })
 
+/** A short turn in a project of its own (`probe-agent.mjs` answers "say hello" and ends). */
+async function greeting() {
+  const folder = join(home, `hello-${Date.now()}`)
+  await mkdir(folder)
+  const { project } = await call('addProject', { folder, picked: true })
+  const { row } = await call('createSession', { project: project.id, text: 'say hello', agent: 'claude', provider: 'subscription:claude:own', worktree: false })
+  return row.id
+}
+/** How far the engine's events of `session` go, and whether a turn of it ended, as its watch tells. */
+function followed(session: string) {
+  const seen = { last: 0, ended: false, end: () => {} }
+  const watch = page.watchSession(session, 0, (item: WatchItem<SessionPush>) => {
+    if (item.kind !== 'push' || item.push.event !== 'sessionEvents') return
+    for (const { seq, event } of item.push.payload.events) {
+      seen.last = Math.max(seen.last, Number(seq))
+      if ((event as { kind?: string }).kind === 'turnEnd') seen.ended = true
+    }
+  })
+  seen.end = () => watch.end()
+  return seen
+}
+/** Session sync works as `sign`: the engine's backend for it read the device list (the app's own reads do not count). */
+const syncsAs = (sign: ReturnType<typeof token>) => until(`session sync is on in ${sign.org}`, () => heard.some((one) => one.token === sign.token && one.path === '/v1/devices' && !one.app), 20_000)
+/** The threads Gateway's session sync holds from `person` in `org`. */
+const threadsOf = (org: string, person: string) => [...new Set(synced.filter((one) => one.org === org && one.person === person).map((one) => one.thread))]
+/** Gateway holds each of the engine's `last` events of `org`'s one thread, numbered 0 to `last` - 1: none is missing. */
+function whole(what: string, org: string, seen: { last: number }) {
+  const holds = () => {
+    const [thread, ...more] = threadsOf(org, 'ada')
+    const seqs = new Set(synced.filter((one) => one.thread === thread).map((one) => one.seq))
+    return !!thread && !more.length && seen.last > 0 && seqs.size === seen.last && [...Array(seen.last).keys()].every((n) => seqs.has(n))
+  }
+  return until(what, holds).catch((error: Error) => {
+    const held = threadsOf(org, 'ada').map((thread) => `${thread}: ${synced.filter((one) => one.thread === thread).map((one) => one.seq)}`)
+    throw new Error(`${error.message}. The engine has ${seen.last} events; Gateway holds ${held.join('; ') || 'none'}`)
+  })
+}
+
 const bakery = token('ada', 'bakery')
 const steps: Record<string, () => Promise<void>> = {
   'an agent keeps its tools while its person is in another organization, and when they come back': async () => {
@@ -192,6 +274,65 @@ const steps: Record<string, () => Promise<void>> = {
     assert.equal(agents(), before + 1)
     await signIn(token('bob', 'bakery'))
     await until('the agent of the one before stops', () => agents() === 0, 30_000)
+  },
+  'session sync goes on in each organization of the person, and the work of each reaches Gateway whole': async () => {
+    // As the app does: after each sign-in of the engine, it hands over this computer's device key (src/host/remote.ts).
+    app.signedIn = new Remote(auth, app).signedIn
+    const watches: { end(): void }[] = []
+    try {
+      const own = token('ada', 'bakery')
+      await signIn(own)
+      await syncsAs(own)
+      const session = await working()
+      works(await probe(), 'with session sync on')
+      await until('the session syncs in its organization', () => threadsOf('bakery', 'ada').length === 1)
+
+      // The app's read of the device list fails during the switch, so it cannot hand the device key over again
+      // (src/host/remote.ts reads the list first). Session sync must not wait for it.
+      devicesDown = true
+      const library = token('ada', 'library')
+      await move(library)
+      await syncsAs(library)
+      const greeted = followed(await greeting())
+      watches.push(greeted)
+      await until('the short turn ends', () => greeted.ended)
+      await whole('the session of the other organization reaches Gateway whole', 'library', greeted)
+      // The agent of the first organization works on meanwhile.
+      works(await probe(), 'while session sync works in the other organization')
+      greeted.end()
+
+      devicesDown = false
+      await move(own)
+      works(await probe(), 'back in its own organization')
+      const work = followed(session)
+      watches.push(work)
+      writeFileSync(join(home, 'probe-end'), '')
+      await until('the turn ends', () => work.ended, 60_000)
+      // Every event: those of before the switch, of the time in the other organization, and of after.
+      await whole('the work of the first organization reaches Gateway whole', 'bakery', work)
+      work.end()
+      // Each thread came from the sign-ins of its own organization only.
+      for (const thread of new Set(synced.map((one) => one.thread))) {
+        const from = new Set(synced.filter((one) => one.thread === thread).map((one) => `${one.person} in ${one.org}`))
+        assert.equal(from.size, 1, `thread ${thread} was synced by ${[...from].join(', ')}`)
+      }
+
+      // Another person on the same engine: the device key was handed for the one before, and nothing of theirs syncs
+      // with it. The app hands nothing here, as for a person it has no key for.
+      app.signedIn = async () => {}
+      const bob = token('bob', 'bakery')
+      await move(bob)
+      const told = followed(await greeting())
+      watches.push(told)
+      await until("the other person's short turn ends", () => told.ended)
+      await wait(3_000)
+      assert.ok(!heard.some((one) => one.token === bob.token && one.path === '/v1/devices' && !one.app), 'session sync went on for another person')
+      assert.deepEqual(threadsOf('bakery', 'bob'), [], "the other person's session synced")
+    } finally {
+      for (const watch of watches) watch.end()
+      app.signedIn = async () => {}
+      devicesDown = false
+    }
   },
 }
 

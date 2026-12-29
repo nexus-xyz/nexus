@@ -2,7 +2,8 @@
 // org-switch:check` (./core-org-switch.ts). Its first message starts one long turn. In that turn it starts each stdio
 // server once (the launcher starts each only once a run), starts a long command in the session's terminal through
 // `nexus_app`, and then calls the tools again each time the check asks (`$HOME/probe-<n>`), until `$HOME/probe-end`.
-// Each answer is a line of `$HOME/probes.jsonl`.
+// Each answer is a line of `$HOME/probes.jsonl`, and a message of the session's. A first message that says "say hello"
+// is a short turn instead.
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { appendFileSync, existsSync } from 'node:fs'
@@ -24,6 +25,7 @@ const usage = { input_tokens: 10, output_tokens: 10 }
 const end = (result) => out({ type: 'result', subtype: 'success', is_error: false, duration_ms: 1, num_turns: 1, result, session_id, total_cost_usd: 0, usage })
 const wait = (ms) => new Promise((done) => setTimeout(done, ms))
 const note = (line) => appendFileSync(join(homedir(), 'probes.jsonl'), `${JSON.stringify(line)}\n`)
+const say = (text) => out({ type: 'assistant', parent_tool_use_id: null, session_id, message: { id: `m_${randomUUID()}`, type: 'message', role: 'assistant', model: 'claude-fake-1', content: [{ type: 'text', text }], usage } })
 
 /** Every server of every `--mcp-config=`. */
 const servers = Object.assign({}, ...process.argv.filter((arg) => arg.startsWith('--mcp-config=')).map((arg) => JSON.parse(arg.slice('--mcp-config='.length)).mcpServers ?? {}))
@@ -93,6 +95,8 @@ async function shift() {
     const list = app ? await http(app, 'tools/call', { name: 'terminal_list', arguments: {} }) : undefined
     const tabs = browser ? await browser.request('tools/call', { name: 'browser_tabs', arguments: {} }) : undefined
     note({ n, app: list?.status ?? 0, terminals: said(list), browser: tabs ? said(tabs) : 'no nexus_browser' })
+    // The work goes on: an event of the session's, which session sync uploads.
+    say(`Probe ${n} done.`)
     n++
   }
   browser?.child.kill()
@@ -103,6 +107,8 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   if (message.type === 'control_request') return out({ type: 'control_response', response: { subtype: 'success', request_id: message.request_id, response: { commands: [], models: [{ value: 'default', displayName: 'Default', description: 'The made-up model' }] } } })
   if (message.type !== 'user') return
   out({ type: 'system', subtype: 'init', session_id, cwd: process.cwd(), model: 'claude-fake-1', tools: [], mcp_servers: [], permissionMode: 'default' })
+  // "Say hello": a short turn, with no tools.
+  if (JSON.stringify(message.message ?? '').includes('say hello')) return (say('Hello.'), end('Hello.'))
   out({ type: 'assistant', parent_tool_use_id: null, session_id, message: { id: `m_${randomUUID()}`, type: 'message', role: 'assistant', model: 'claude-fake-1', content: [{ type: 'thinking', thinking: 'Working with the tools.', signature: '' }], usage } })
   void shift().then(
     () => end('All done.'),
