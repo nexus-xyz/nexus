@@ -2,6 +2,8 @@ import { PDFDataRangeTransport } from 'pdfjs-dist'
 
 /** As large as a block of the source: pages near one another then come with one question, not with ten. */
 const RANGE_CHUNK_SIZE = 512 * 1024
+/** Up to this size pdf.js reads the rest by itself, a piece at a time whenever nothing waits: a fling through the pages then finds them. */
+const AHEAD_BYTES = 256 * 1024 ** 2
 
 export interface RangeInput {
   size: number
@@ -26,5 +28,5 @@ class RangeTransport extends PDFDataRangeTransport {
 }
 
 export function ranges(input: RangeInput, fail: (error: Error) => void) {
-  return { range: new RangeTransport(input, fail), rangeChunkSize: RANGE_CHUNK_SIZE, disableAutoFetch: true, disableStream: true }
+  return { range: new RangeTransport(input, fail), rangeChunkSize: RANGE_CHUNK_SIZE, disableAutoFetch: input.size > AHEAD_BYTES, disableStream: true }
 }

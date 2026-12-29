@@ -6,12 +6,12 @@ import { PdfSource } from './source'
 
 vi.mock('pdfjs-dist', () => import('pdfjs-dist/legacy/build/pdf.mjs'))
 
-function make(bytes: Uint8Array, width = 4, wait = async () => {}, most?: number) {
+function make(bytes: Uint8Array, width = 4, wait = async () => {}) {
   const block = vi.fn(async (at: number) => {
     await wait()
     return bytes.slice(at, at + width)
   })
-  const source = new PdfSource({ bytes: bytes.slice(0, width), size: bytes.length, width, block, cut: false, sha256: 'test' }, most)
+  const source = new PdfSource({ bytes: bytes.slice(0, width), size: bytes.length, width, block, cut: false, sha256: 'test' })
   return { source, block }
 }
 
@@ -57,30 +57,23 @@ it('rejects active and queued reads on close', async () => {
   await expect(last).rejects.toThrow('closed')
 })
 
-it('keeps what it read, up to a limit, and lets the longest unused go', async () => {
-  const { source, block } = make(new Uint8Array(20), 4, undefined, 8)
-  await source.read(4, 8)
-  await source.read(8, 12)
-  await source.read(4, 8)
-  await source.read(12, 16)
-  expect(block).toHaveBeenCalledTimes(3)
-  await source.read(4, 8)
-  expect(block).toHaveBeenCalledTimes(3)
-  await source.read(8, 12)
-  expect(block).toHaveBeenCalledTimes(4)
-  source.close()
-})
-
-it('reads the rest ahead once, and not of a file over the limit', async () => {
-  const small = make(new Uint8Array(20))
-  await small.source.read(8, 12)
-  small.source.fill()
-  await small.source.whole()
-  expect(small.block).toHaveBeenCalledTimes(4)
-  small.source.close()
-  const large = make(new Uint8Array(20), 4, undefined, 8)
-  large.source.fill()
-  expect(large.block).not.toHaveBeenCalled()
+it('drops blocks ten seconds after their last use', async () => {
+  vi.useFakeTimers()
+  const { source, block } = make(new Uint8Array(8))
+  try {
+    await source.whole()
+    for (let i = 0; i < 2; i++) {
+      vi.advanceTimersByTime(9999)
+      await source.whole()
+    }
+    expect(block).toHaveBeenCalledOnce()
+    vi.advanceTimersByTime(10000)
+    await source.whole()
+    expect(block).toHaveBeenCalledTimes(2)
+  } finally {
+    source.close()
+    vi.useRealTimers()
+  }
 })
 
 const { pdfOf } = await vi.importActual<{ pdfOf(n: number): string }>('../../../../../dev/fake/pdf')
@@ -93,13 +86,17 @@ for (const broken of [false, true]) {
     const bytes = new TextEncoder().encode(file)
     const width = 512 * 1024
     const { source, block } = make(bytes, width)
+    const tail = bytes.length - width
+    // The rest is read ahead, and nothing may wait for it: here it never comes.
+    if (!broken) block.mockImplementation((at) => (at === tail ? Promise.resolve(bytes.slice(at)) : new Promise(() => {})))
     const task = getDocument({ ...ranges(source, (error) => source.close(error)), verbosity: 0 })
     try {
       const pdf = await task.promise
       expect(pdf.numPages).toBe(3)
       const page = await pdf.getPage(1)
       expect((await page.getTextContent()).items).toContainEqual(expect.objectContaining({ str: 'Handbook, page 1.' }))
-      expect(1 + block.mock.calls.length).toBe(broken ? Math.ceil(bytes.length / width) : 2)
+      if (broken) expect(1 + block.mock.calls.length).toBe(Math.ceil(bytes.length / width))
+      else expect(block.mock.calls.length).toBeLessThanOrEqual(2)
     } finally {
       await task.destroy()
       source.close()

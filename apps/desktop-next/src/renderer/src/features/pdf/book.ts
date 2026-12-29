@@ -28,7 +28,7 @@ import { recognize } from './read/recognize'
 import { cachedIndex, cachedScan, saveIndex } from './cache'
 import { keyOf, sourceIdentity } from './read/key'
 import { cachedIdentity, saveIdentity } from './read/alias'
-import { PdfSource } from './source'
+import type { PdfSource } from './source'
 import { measure, openFailure, openPdf } from './file'
 import { type Layout, type Reading, SCALES, within, type Zoom } from './reading'
 
@@ -276,7 +276,8 @@ export class Book {
         if (!current()) return
       }
       if (!isDetailView) slow.finish(source, canvas, !!error)
-      if (this.allowMarks) void this.afterPaint()
+      this.allowMarks?.(afterFirstPaint(this.openedAt))
+      this.allowMarks = undefined
       canvas.dataset.themed = ''
       this.look()
     })
@@ -596,15 +597,6 @@ export class Book {
   private readonly openedAt = performance.now()
   private allowMarks?: (ready: Promise<void>) => void
   private readonly marksReady = new Promise<void>((done) => (this.allowMarks = done))
-
-  /** The first page is there: what waited for it may begin. */
-  private async afterPaint() {
-    this.allowMarks?.(afterFirstPaint(this.openedAt))
-    this.allowMarks = undefined
-    await this.marksReady
-    await marksIdle()
-    if (this.bytes instanceof PdfSource) this.bytes.fill()
-  }
 
   /** Marks that the file has from other apps. */
   async *marks() {
