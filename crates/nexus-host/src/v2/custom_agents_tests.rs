@@ -2,8 +2,8 @@
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use nexus_protocol::conformance::{AsyncTarget, Setup};
@@ -40,6 +40,13 @@ pub(super) fn profile(command: &Path, args: &[&str]) -> String {
 /// The service on the computer of a person who is signed in, with the sessions `a` and `b`. Gateway says that they are
 /// in `organization`.
 pub(super) async fn service(organization: &'static str) -> (Host, Arc<ServiceAgents>) {
+    let (host, agents, _) = service_in(Arc::new(Mutex::new(organization))).await;
+    (host, agents)
+}
+
+/// [`service`]. Gateway, at the address it answers too, says that the person is in the organization `organization`
+/// holds when it is asked.
+async fn service_in(organization: Arc<Mutex<&'static str>>) -> (Host, Arc<ServiceAgents>, String) {
     nexus_workbench::local_acp::install_launch_setup(|| Ok(()), || None);
     let session = |id: &str| {
         json!({
@@ -52,10 +59,10 @@ pub(super) async fn service(organization: &'static str) -> (Host, Arc<ServiceAge
     let setup: Setup = serde_json::from_value(setup).expect("a setup");
     let mut host = Host::new("t");
     host.setup(&setup).await;
-    let (gateway, _requests) = test_http::gateway(
-        1000,
-        move |_, _| json!({"tenant": {"id": organization}, "user": {"id": "pe_1"}}),
-    )
+    let (gateway, _requests) = test_http::gateway(1000, move |_, _| {
+        let organization = *organization.lock().expect("the organization");
+        json!({"tenant": {"id": organization}, "user": {"id": "pe_1"}})
+    })
     .await;
     let home = host.folder().parent().expect("the host's folder").to_path_buf();
     let server = Arc::get_mut(&mut host.server).expect("no client yet");
@@ -66,7 +73,7 @@ pub(super) async fn service(organization: &'static str) -> (Host, Arc<ServiceAge
     server.api.workbench().name_sign_in("t", "pe_1").expect("named");
     let agents = ServiceAgents::new(own, server.hub.clone(), home.clone(), home, Arc::new(|| true));
     own.set_custom_agents(agents.clone());
-    (host, agents)
+    (host, agents, gateway)
 }
 
 /// An app at `peer` that lists `features` says hello. Answers the features of the service.
@@ -512,6 +519,111 @@ async fn a_sign_out_ends_the_agents_and_starts_none() {
     let answer = ask(&mut host, "listCustomAgents", json!({})).await;
     refused(&answer, "custom_agents_unavailable");
     follows.abort();
+}
+
+/// A service whose agent of the person's own works in `org_1`, and the organization Gateway answers about.
+struct Working {
+    host: Host,
+    agents: Arc<ServiceAgents>,
+    gateway: String,
+    organization: Arc<Mutex<&'static str>>,
+    session: String,
+    follows: tokio::task::JoinHandle<()>,
+}
+
+async fn working() -> Working {
+    let organization = Arc::new(Mutex::new("org_1"));
+    let (mut host, agents, gateway) = service_in(organization.clone()).await;
+    app(&mut host, Peer::Local, &["customAgents"]).await;
+    until("the sign-in", || async { agents.bound().await.then_some(()) }).await;
+    let workbench = host.server.api.workbench().clone();
+    let follows = nexus_task::spawn(agents.clone().follow_sign_in(workbench.clone()));
+    let agent = one_approved(&mut host, &agents).await;
+    let start = json!({"agent": agent, "project": project(&host), "text": "ignore-cancel"});
+    let started = ask(&mut host, "startCustomAgent", start).await;
+    let session = started["ok"]["session"].as_str().expect("a session").to_owned();
+    until("the agent's turn", || async { works(&workbench).then_some(()) }).await;
+    Working {
+        host,
+        agents,
+        gateway,
+        organization,
+        session,
+        follows,
+    }
+}
+
+impl Working {
+    fn own(&self) -> &Arc<crate::gateway::HeadlessHost> {
+        self.host.server.local.as_ref().expect("the service")
+    }
+
+    /// The same person goes to `org` with `token`, as the service does it for an app (`Server::sign_in_account`), and
+    /// the agents of `org` are theirs once Gateway said so.
+    async fn moves(&self, token: &str, org: &'static str) {
+        *self.organization.lock().expect("the organization") = org;
+        let scope = format!("gw|{org}");
+        self.own().sign_in_keeping(&self.gateway, token, &scope, true);
+        let workbench = self.host.server.api.workbench();
+        workbench.set_scope(&scope);
+        workbench.release_sign_ins();
+        until("the agents of the organization", || async {
+            self.agents.names().map(drop)
+        })
+        .await;
+    }
+
+    /// Whether the agent is still at work a while later.
+    async fn still_works(&self) -> bool {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        works(self.host.server.api.workbench())
+    }
+
+    async fn ends(&self) {
+        let workbench = self.host.server.api.workbench();
+        until("the end of the agent's session", || async {
+            (!works(workbench)).then_some(())
+        })
+        .await;
+    }
+}
+
+/// A switch to another organization of the same person ends none of their agents: each goes on under the sign-in it
+/// started on, and it is the session's again when they come back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_switch_to_another_organization_of_the_person_keeps_their_agent() {
+    let working = working().await;
+    working.moves("t2", "org_2").await;
+    assert!(working.still_works().await, "the agent ended with the switch");
+
+    working.moves("t", "org_1").await;
+    assert!(working.still_works().await, "the agent ended on the way back");
+    let workbench = working.host.server.api.workbench();
+    let runner = working.agents.runner(workbench).await.expect("the agents of org_1");
+    let interrupted = runner.interrupt(working.session.clone()).await;
+    assert_eq!(interrupted, Ok(()), "the session has no process of its own any more");
+    working.follows.abort();
+}
+
+/// Another person's sign-in ends the agents kept for the one before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn another_person_ends_the_agents_kept_for_a_switch() {
+    let working = working().await;
+    working.moves("t2", "org_2").await;
+    *working.organization.lock().expect("the organization") = "org_1";
+    working.own().sign_in_keeping(&working.gateway, "t3", SCOPE, false);
+    working.ends().await;
+    working.follows.abort();
+}
+
+/// A sign-out ends the agents kept for a switch: nothing of the person's goes on without a sign-in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sign_out_ends_the_agents_kept_for_a_switch() {
+    let working = working().await;
+    working.moves("t2", "org_2").await;
+    working.own().sign_out();
+    working.ends().await;
+    working.follows.abort();
 }
 
 /// Gateway says whose the agents are. An answer about another organization binds nothing.

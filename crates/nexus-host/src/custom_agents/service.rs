@@ -94,6 +94,11 @@ impl Access for ServiceAccess {
             .is_some_and(|host| host.signed_in() == self.signed_in)
     }
 
+    fn held(&self) -> bool {
+        let host = self.host.upgrade();
+        host.is_some_and(|host| host.holds_sign_in(&self.signed_in.0, &self.signed_in.1))
+    }
+
     fn renew(&mut self, next: &Self) -> bool {
         self.signed_in == next.signed_in && self.current()
     }
@@ -210,7 +215,8 @@ impl ServiceAgents {
             }
             let mut bound = self.bound.lock().await;
             let now = self.host.upgrade().map(|host| host.signed_in());
-            if bound.is_some() && *bound != now {
+            // Also with none bound: the agents kept for a sign-in before end once it no longer holds.
+            if *bound != now {
                 self.release(&workbench, &mut bound).await;
             }
         }
@@ -343,10 +349,14 @@ impl ServiceAgents {
         format!("{}\n{}", self.run, signed_in.1)
     }
 
+    /// Unbinds the agents of the sign-in before. The same person's go on while the engine keeps that sign-in for them
+    /// ([`HeadlessHost::sign_in_keeping`]); all others end.
     async fn release(&self, workbench: &Workbench, bound: &mut Option<SignedIn>) {
         *bound = None;
         let had = lock(&self.named).take().is_some();
-        let left = self.adapter.set_account(None, || workbench.request_stop_local_acp());
+        let left = self
+            .adapter
+            .set_account_keeping(None, |live| workbench.request_stop_local_acp_but(live));
         if let Some(epoch) = left
             && let Err(error) = self.adapter.clone().transition(workbench.clone(), epoch).await
         {
@@ -394,7 +404,7 @@ impl ServiceAgents {
         let account = AccountBinding::new(now.0.clone(), person_id(&person), organization, access);
         if let Some(epoch) = self
             .adapter
-            .set_account(Some(account), || workbench.request_stop_local_acp())
+            .set_account_keeping(Some(account), |live| workbench.request_stop_local_acp_but(live))
         {
             let ready = self.adapter.clone().transition(workbench.clone(), epoch).await;
             ready.map_err(Refused::Unavailable)?;
@@ -651,6 +661,10 @@ impl ServiceAgents {
 
     pub(crate) fn with_owner(&self, action: &mut dyn FnMut(&str, LocalScope)) -> Result<(), String> {
         self.adapter.with_owner(action)
+    }
+
+    pub(crate) fn with_kept_owner(&self, scope: &str, action: &mut dyn FnMut(LocalScope)) -> Result<(), String> {
+        self.adapter.with_kept_owner(scope, action)
     }
 
     pub(crate) fn with_publication(&self, publish: &mut dyn FnMut(&str, LocalScope)) -> Result<(), String> {

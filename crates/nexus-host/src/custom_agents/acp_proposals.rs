@@ -1,5 +1,6 @@
 //! The person's authority and review surface for agent-assisted local ACP setup.
 
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use futures::channel::mpsc;
@@ -54,6 +55,9 @@ struct Control<A> {
     runtime: runtime_owner::Admission,
     receipts: Receipts,
     runs: super::acp_runs::Runs,
+    /// By scope: the same person's live agents of an organization they switched away from, with the sign-in they go on
+    /// under ([`Access::held`]). They come back to `runs` when that organization binds again.
+    kept: HashMap<String, (AccountBinding<A>, super::acp_runs::Runs)>,
 }
 
 impl<A: Access> AccountBinding<A> {
@@ -111,20 +115,70 @@ impl<A: Access> Control<A> {
         ))
     }
 
-    fn replace_account(&mut self, account: Option<AccountBinding<A>>) {
-        if let Some((current, next)) = self.account.as_mut().zip(account.as_ref())
-            && current.scope == next.scope
-            && current.user == next.user
-            && current.organization == next.organization
-            && current.access.renew(&next.access)
-        {
+    fn replace_account(&mut self, mut account: Option<AccountBinding<A>>) {
+        let renewed = match self.account.as_mut().zip(account.as_ref()) {
+            Some((current, next))
+                if current.scope == next.scope
+                    && current.user == next.user
+                    && current.organization == next.organization =>
+            {
+                current.access.renew(&next.access).then_some(current.user)
+            }
+            _ => None,
+        };
+        if renewed.is_some() || (self.account.is_none() && account.is_none()) {
+            self.keep_held(renewed);
             return;
         }
-        self.reset_account(account);
+        // The agents of the account before go on while their sign-in holds ([`Access::held`]).
+        if let Some(before) = self.account.take()
+            && before.access.held()
+            && before.local_scope().is_some()
+        {
+            let mut runs = std::mem::take(&mut self.runs);
+            if let Some((_, older)) = self.kept.remove(&before.scope) {
+                runs.extend(older);
+            }
+            self.kept.insert(before.scope.clone(), (before, runs));
+        }
+        self.keep_held(account.as_ref().map(|next| next.user));
+        let back = account.as_ref().and_then(|next| self.kept.remove(&next.scope));
+        // The agents that come back go on under the new sign-in before it is admitted, so it takes on the
+        // installation they ran under. Its admission checks that installation again.
+        if let Some((next, (kept, _))) = account.as_mut().zip(back.as_ref())
+            && next.installation.is_none()
+            && next.user == kept.user
+        {
+            next.installation = kept.installation;
+        }
+        self.runs = back.map(|(_, runs)| runs).unwrap_or_default();
+        self.account = account;
+        self.runtime = runtime_owner::Admission::Pending;
+        self.epoch = Uuid::new_v4();
+    }
+
+    /// Lets go of each kept agent whose sign-in no longer holds, or that is not `user`'s, or that ended.
+    fn keep_held(&mut self, user: Option<Uuid>) {
+        self.kept.retain(|_, (binding, runs)| {
+            runs.retain(|_, process| !process.is_finished());
+            !runs.is_empty() && binding.access.held() && user.is_none_or(|user| binding.user == user)
+        });
+    }
+
+    /// The sessions whose agents go on: the account's own and the kept ones.
+    fn live_sessions(&self) -> HashSet<String> {
+        let kept = self.kept.values().flat_map(|(_, runs)| runs.iter());
+        let live = self
+            .runs
+            .iter()
+            .chain(kept)
+            .filter(|(_, process)| !process.is_finished());
+        live.map(|(id, _)| id.clone()).collect()
     }
 
     fn reset_account(&mut self, account: Option<AccountBinding<A>>) {
         self.runs.clear();
+        self.kept.clear();
         self.account = account;
         self.runtime = runtime_owner::Admission::Pending;
         self.epoch = Uuid::new_v4();
@@ -171,6 +225,7 @@ impl<A: Access> Adapter<A> {
                 runtime: runtime_owner::Admission::Pending,
                 receipts: Receipts::default(),
                 runs: Default::default(),
+                kept: HashMap::new(),
             }),
             proposals: Proposals::default(),
             runtime_owner: runtime_owner::Owner::default(),
@@ -180,6 +235,17 @@ impl<A: Access> Adapter<A> {
     /// Bind the account that signed in, or none. An answer needs [`Adapter::transition`] before its agents run.
     /// `withdraw` runs when the account before it leaves.
     pub fn set_account(&self, account: Option<AccountBinding<A>>, withdraw: impl FnOnce()) -> Option<Uuid> {
+        self.set_account_keeping(account, |_| withdraw())
+    }
+
+    /// [`Adapter::set_account`]. The agents of the account before go on while its sign-in holds ([`Access::held`]),
+    /// and come back when it binds again. `withdraw` gets the sessions whose agents go on, and stops every other one:
+    /// it runs when the account before leaves, and when a kept agent's sign-in stops holding.
+    pub fn set_account_keeping(
+        &self,
+        account: Option<AccountBinding<A>>,
+        withdraw: impl FnOnce(&HashSet<String>),
+    ) -> Option<Uuid> {
         let (mut control, poisoned) = match self.control.lock() {
             Ok(control) => (control, false),
             Err(error) => (error.into_inner(), true),
@@ -191,18 +257,21 @@ impl<A: Access> Adapter<A> {
             return None;
         }
         let old = control.epoch;
+        let live_before = control.live_sessions();
         if poisoned {
             control.reset_account(account);
         } else {
-            if control.account.is_none() && account.is_none() {
-                return None;
-            }
             control.replace_account(account);
         }
+        let live = control.live_sessions();
         if old == control.epoch {
-            return (control.runtime == runtime_owner::Admission::Pending).then_some(old);
+            // A sign-out or another person: the agents kept for the sign-in before end.
+            if live != live_before {
+                withdraw(&live);
+            }
+            return (control.runtime == runtime_owner::Admission::Pending && control.account.is_some()).then_some(old);
         }
-        withdraw();
+        withdraw(&live);
         self.proposals.set_owner(control.owner());
         control.receipts = Receipts::default();
         self.control.clear_poison();

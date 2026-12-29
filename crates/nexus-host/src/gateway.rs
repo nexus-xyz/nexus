@@ -942,6 +942,10 @@ impl Host for HeadlessHost {
         self.custom_agents().ok_or(LOCAL_ONLY)?.with_publication(publish)
     }
 
+    fn with_kept_local_acp_owner(&self, scope: &str, action: &mut dyn FnMut(LocalScope)) -> Result<(), String> {
+        self.custom_agents().ok_or(LOCAL_ONLY)?.with_kept_owner(scope, action)
+    }
+
     fn acp_setup(&self) -> acp_setup::Found {
         let shown = self.custom_agents().and_then(|agents| agents.proposals());
         shown.unwrap_or_else(|| Err(acp_setup::no_desktop_review()))

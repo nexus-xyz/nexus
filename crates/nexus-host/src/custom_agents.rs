@@ -30,6 +30,13 @@ pub trait Access: Send + Sync + 'static {
     /// Whether this is still the account that is signed in.
     fn current(&self) -> bool;
 
+    /// Whether this sign-in still holds for the agents started on it: the current one, or the same person's sign-in to
+    /// an organization they switched away from, which the program keeps while those agents go on. False, the
+    /// default: an agent ends with the sign-in it started on.
+    fn held(&self) -> bool {
+        false
+    }
+
     /// Take over `next`'s read of the account when both are current and belong to one sign-in. False: `next` is
     /// another sign-in, so the agents of this one end.
     fn renew(&mut self, next: &Self) -> bool;
