@@ -1,5 +1,7 @@
-import { signIn } from '../account'
-import { scopedStore } from '../scope'
+import { cancelSignIn, signIn, useAccount } from '../account'
+import { plain } from '../desktop'
+import { failed } from '../notices'
+import { deviceStore, scopedStore } from '../scope'
 import { useSessionRow } from './lists'
 
 // A cloud session on a stored plan is steered only by its person's own Nexus sign-in and by its own machines. Another
@@ -21,8 +23,31 @@ export function usePersonOnly(session: string): boolean {
 const useStoppedAll = scopedStore<Record<string, true>>(() => ({}))
 export const markStopped = (sessions: readonly string[]) => useStoppedAll.setState(Object.fromEntries(sessions.map((id) => [id, true as const])))
 export const usePlanStopped = (session: string): boolean => useStoppedAll((all) => !!all[session])
-/** The same person, with a sign-in that says which app they use. */
+
+/** Whether `signInOnceMore` waits for the browser. Every place that offers it shows the same one. */
+export const useSigningInAgain = deviceStore<boolean>(() => false)
+let run = 0
+const over = () => {
+  useSigningInAgain.setState(false, true)
+  useAccount.setState({ device: null })
+}
+/** The same person, with a sign-in that says which app they use. Says itself why it did not work. */
 export async function signInOnceMore() {
-  await signIn()
-  useOnly.setState({}, true)
+  const mine = ++run
+  useSigningInAgain.setState(true, true)
+  try {
+    await signIn()
+    useOnly.setState({}, true)
+  } catch (refused) {
+    const error = plain(refused)
+    if (mine === run && !/cancel/i.test(error.message)) failed("Couldn't sign in")(error)
+  } finally {
+    if (mine === run) over()
+  }
+}
+/** Nobody tells the app that the browser's tab was closed, so the person can end the wait. */
+export function cancelSignInOnceMore() {
+  run++
+  over()
+  void cancelSignIn()
 }
