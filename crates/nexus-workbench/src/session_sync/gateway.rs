@@ -40,6 +40,9 @@ mod load_tests;
 #[cfg(test)]
 mod machine_device_tests;
 mod org;
+mod setup;
+#[cfg(test)]
+mod setup_tests;
 mod team;
 mod team_policy;
 #[cfg(test)]
@@ -1018,6 +1021,10 @@ impl Backend for GatewayBackend {
 
     fn approved(&self, device: &str, sent: &[(String, u64)]) {
         self.approval_stood(device, sent);
+    }
+
+    fn device_setup(&self) -> Option<&dyn super::device_setup::DeviceSetup> {
+        Some(self)
     }
 
     fn identity(&self) -> &Identity {

@@ -7,6 +7,9 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::event::{ThreadSummary, Usage};
+
+#[path = "class_tests.rs"]
+mod class;
 use crate::store::Store;
 use crate::{Config, Emit, Host, Launch, LaunchRequest, ProcessEnd, Result};
 
@@ -456,8 +459,9 @@ fn every_runner_refuses_more_than_the_cap() {
             capped += 1;
         }
     }
-    // session archive, restore, pin, snooze; project create (repos), pin, archive, restore, fold; schedule pause.
-    assert_eq!(capped, 10);
+    // session archive, restore, pin, snooze, stop, mark_read; project create (repos), pin, archive, restore, fold;
+    // schedule pause.
+    assert_eq!(capped, 12);
 }
 
 #[test]

@@ -9,7 +9,7 @@ on:
     types: [checks_requested]
   push:
     branches: [main]
-    paths: ["crates/**", "apps/web/**", "vendor/**", "docs/protocol/README.md", "packages/kit/src/fixtures/served-requests.json", "packages/kit/fixtures/theme-rules/**", "apps/desktop-next/src/host/carry/copy.ts", "Cargo.toml", "apps/*/Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rustfmt.toml", "deny.toml", ".cargo/**", "build/**", ".github/workflows/crates.yml", ".github/scripts/ci_changed.py", ".github/scripts/queue_proof.py"]
+    paths: ["crates/**", "apps/web/**", "vendor/**", "apps/desktop/assets/**", "apps/desktop/rich-text/assets/**", "apps/desktop/locales/**", "docs/protocol/README.md", "packages/kit/src/fixtures/served-requests.json", "packages/kit/fixtures/theme-rules/**", "apps/desktop-next/src/host/carry/copy.ts", "Cargo.toml", "apps/*/Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rustfmt.toml", "deny.toml", ".cargo/**", "build/**", ".github/workflows/crates.yml", ".github/scripts/ci_changed.py", ".github/scripts/queue_proof.py"]
 
 permissions:
   contents: read
@@ -22,8 +22,9 @@ concurrency:
 
 env:
   # The paths whose change runs this workflow, the same as push's `paths:` above. Read by the job's first step.
+  # The apps/desktop folders are files the desktop crates embed. Their tests run on Linux only here.
   CI_PATHS: >-
-    crates/** apps/web/** vendor/** docs/protocol/README.md packages/kit/src/fixtures/served-requests.json packages/kit/fixtures/theme-rules/** apps/desktop-next/src/host/carry/copy.ts Cargo.toml apps/*/Cargo.toml Cargo.lock rust-toolchain.toml rustfmt.toml deny.toml .cargo/** build/** .github/workflows/crates.yml .github/scripts/ci_changed.py
+    crates/** apps/web/** vendor/** apps/desktop/assets/** apps/desktop/rich-text/assets/** apps/desktop/locales/** docs/protocol/README.md packages/kit/src/fixtures/served-requests.json packages/kit/fixtures/theme-rules/** apps/desktop-next/src/host/carry/copy.ts Cargo.toml apps/*/Cargo.toml Cargo.lock rust-toolchain.toml rustfmt.toml deny.toml .cargo/** build/** .github/workflows/crates.yml .github/scripts/ci_changed.py
     .github/scripts/queue_proof.py
   # A push skips when a green merge queue run of this workflow on the same commit passed these (`job` or
   # `job :: step`), and the push changes neither the Rust cache key's inputs nor this file (.github/scripts/queue_proof.py).
@@ -164,10 +165,12 @@ jobs:
             fi
           fi
           echo "NEXUS_PROTOCOL_BASE=$out" >> "$GITHUB_ENV"
-      # A step of its own: the workspace builds without it, so the cloud image does not have it.
-      - name: A home folder on FUSE, for the tests of a machine's first setup
+      # bindfs: a home folder on FUSE, for the tests of a machine's first setup. bubblewrap: nexus-host's agent sandbox tests
+      # run commands under bwrap, and pass without a check when it is missing.
+      # A step of its own: the workspace builds without them, so the cloud image does not have them.
+      - name: Packages only the tests need
         if: ${{ steps.paths.outputs.run != 'false' && steps.paths.outputs.draft != 'true' }}
-        run: sudo apt-get install -y --no-install-recommends bindfs
+        run: sudo apt-get install -y --no-install-recommends bindfs bubblewrap
       # 8 threads on 4 cores too: many of these tests only wait. With nextest's default, one thread per core, this
       # step's tests take almost twice as long on RUNNER_OPEN_M.
       - name: cargo nextest

@@ -60,8 +60,8 @@ pub async fn run(
 /// app action shows. A client's own value is replaced.
 pub const CLIENT_ARG: &str = "_client";
 
-/// `find_app_action`: the catalog's actions that match `query`, all for none. Each with its id, summary, tier and
-/// args schema.
+/// `find_app_action`: the catalog's actions that match `query`, all for none. Each with its id, summary, tier,
+/// class and args schema.
 pub fn find_actions_for(args: &Map<String, Value>, custom_acp: bool) -> Result<Value, String> {
     let query = match args.get("query") {
         None | Some(Value::Null) => None,
