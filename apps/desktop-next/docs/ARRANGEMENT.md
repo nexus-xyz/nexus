@@ -32,7 +32,7 @@ The worn colour theme's `layout` (`crates/nexus-theme-rules/src/layout.rs`) is c
 | the order of `sidePane.tabs` | the order of the `tool:` entries |
 | `sidebar` leaves out `artifacts` | hides `rail:artifacts` |
 
-The rules let a layout leave out only what the palette still opens, so no command is hidden. When the layout's `focus` names a page, `crates/nexus-theme-rules/src/page_notice.rs` says what happens: a theme picked in Settings asks first, with the host only ("This theme opens arxiv.org when Nexus starts."); a theme that arrives already worn shows the notice "<Theme> wants to open <host>." with Open, until the person agreed to that version on this device. The focused tool and its width are not read yet.
+The rules let a layout leave out only what the palette still opens, so no command is hidden. When the layout's `focus` names a page, `crates/nexus-theme-rules/src/page_notice.rs` says what happens: a theme picked in Settings asks first, with the host only ("This theme opens arxiv.org when Nexus starts."); a theme that arrives already worn shows the notice "<Theme> wants to open <host>." with Open, until the person agreed to that version on this device. An answer is kept only for what happened: Apply once the theme is saved, Open once the page opened. A version is the theme as the rules keep it on the account, so the theme picked from a file and the same theme read back from the server are one version. A window that shows the default interface (`models/defaultInterface.ts`) wears no arrangement at all and offers no page. The focused tool and its width are not read yet.
 
 ## The rules
 

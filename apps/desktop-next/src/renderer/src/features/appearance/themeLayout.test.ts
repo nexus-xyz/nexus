@@ -1,9 +1,18 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Globe } from 'lucide-react'
 import { defineMenuItem, defineSlot, defineTool, menuEntries, part, setArrangement, slotEntries, tools } from '@/models/registry'
 import { useNotices } from '@/models/notices'
 import type { Palette } from '@shared/rest/colours'
-import { arrangementOf, askBeforeWearing, offerPage, wearLayout, wornForm } from './themeLayout'
+import { arrangementOf, askBeforeWearing, offerPage, wearLayout } from './themeLayout'
+import { pageForm } from './themeRules'
+
+// The page opens in the Browser of the open session, when there is one.
+const here = vi.hoisted(() => ({ session: undefined as string | undefined, opens: true }))
+vi.mock('@/models/sessions', async (actual) => ({ ...(await actual<object>()), sessionOf: () => here.session }))
+vi.mock('@/models/pane', async (actual) => ({ ...(await actual<object>()), openTool: () => {} }))
+vi.mock('@/features/browser', () => ({ openAddress: async () => here.opens }))
+const { setPlatform } = await import('@/services/platform')
+setPlatform({ os: 'linux', has: { desktop: true } } as never)
 
 const body = part(() => Promise.resolve(() => null))
 defineTool({ id: 'changes', label: 'Changes', icon: Globe, order: 10, component: body })
@@ -15,14 +24,14 @@ defineTool({ id: 'agents', label: 'Agents', icon: Globe, order: 60, component: b
 defineSlot({ slot: 'session.header', id: 'terminal', component: () => null })
 defineMenuItem({ id: 'session.terminal', menu: 'session', label: 'Open in terminal', run: () => {} })
 
-const theme = (layout?: unknown): Palette => ({ version: 1, name: 'Research', dark: { 'nx-bg': '#000000' }, ...(layout === undefined ? {} : { layout }) })
+const theme = (layout?: unknown, more: Partial<Palette> = {}): Palette => ({ version: 1, name: 'Research', dark: { 'nx-bg': '#000000', 'nx-fg': '#ffffff' }, ...more, ...(layout === undefined ? {} : { layout }) })
 /** Browser first; Files and the terminal left out. */
 const focused = { sidePane: { tabs: ['browser', 'changes', 'artifacts', 'agents', 'side-chat'] } }
 const shown = () => tools.all().map(({ id }) => id)
 
-afterEach(async () => {
+afterEach(() => {
   setArrangement(null)
-  await wearLayout(undefined)
+  wearLayout(undefined)
 })
 
 describe("a theme's layout", () => {
@@ -34,8 +43,8 @@ describe("a theme's layout", () => {
     expect(arrangementOf({ tools: null, places: null })).toEqual({ hide: [], order: [] })
   })
 
-  it('hides and reorders entries, never a fixed one', async () => {
-    await wearLayout(theme(focused))
+  it('hides and reorders entries, never a fixed one', () => {
+    wearLayout(theme(focused))
     expect(shown()).toEqual(['browser', 'files', 'changes', 'artifacts', 'agents'])
     expect(slotEntries.all().map(({ id }) => id)).not.toContain('terminal')
     expect(menuEntries.all().map(({ id }) => id)).not.toContain('session.terminal')
@@ -43,63 +52,115 @@ describe("a theme's layout", () => {
     expect(slotEntries.get('terminal')).toBeDefined()
   })
 
-  it('gives back the person’s own arrangement when the theme goes', async () => {
+  it('gives back the person’s own arrangement when the theme goes', () => {
     setArrangement({ hide: ['tool:agents'] })
-    await wearLayout(theme(focused))
+    wearLayout(theme(focused))
     expect(shown()).toEqual(['browser', 'files', 'changes', 'artifacts'])
-    await wearLayout(theme())
+    wearLayout(theme())
     expect(shown()).toEqual(['changes', 'files', 'browser', 'artifacts'])
-    await wearLayout(theme(focused))
-    await wearLayout(undefined)
+    wearLayout(theme(focused))
+    wearLayout(undefined)
     expect(shown()).toEqual(['changes', 'files', 'browser', 'artifacts'])
   })
 
-  it('changes nothing when the rules refuse it', async () => {
+  it('changes nothing when the rules refuse it', () => {
     // Artifacts may not be hidden.
-    await wearLayout(theme({ sidePane: { tabs: ['changes', 'files', 'browser', 'terminal', 'agents', 'side-chat'] } }))
+    wearLayout(theme({ sidePane: { tabs: ['changes', 'files', 'browser', 'terminal', 'agents', 'side-chat'] } }))
     expect(shown()).toEqual(['changes', 'files', 'browser', 'artifacts', 'agents'])
   })
 })
 
 describe("a theme's page", () => {
-  const withPage = (url: string, openOnStart?: boolean) => wornForm(theme({ focus: { tool: 'browser', url, ...(openOnStart === undefined ? {} : { openOnStart }) } }))
+  const withPage = (url: string, openOnStart?: boolean, more: Partial<Palette> = {}) => theme({ focus: { tool: 'browser', url, ...(openOnStart === undefined ? {} : { openOnStart }) } }, more)
   const notices = () => useNotices.getState().map(({ title, action }) => [title, action?.label])
-  beforeEach(() => useNotices.setState([], true))
+  const open = async () => {
+    useNotices.getState().find(({ action }) => action?.label === 'Open')!.action!.run()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    useNotices.setState([], true)
+  }
+  beforeEach(() => {
+    useNotices.setState([], true)
+    here.session = undefined
+    here.opens = true
+  })
 
-  it('asks nothing for a theme without one', async () => {
-    expect(await askBeforeWearing(theme(focused))).toBeNull()
-    await offerPage(wornForm(theme(focused)))
+  it('asks nothing for a theme without one', () => {
+    expect(askBeforeWearing(theme(focused))).toBeNull()
+    offerPage(theme(focused))
     expect(notices()).toEqual([])
   })
 
-  it('asks first when it is picked here, with the host and never the path', async () => {
+  it('asks first when it is picked here, with the host and never the path, and keeps Apply only once the theme is saved', async () => {
     const picked = withPage('https://arxiv.org/list/cs.AI/recent')
-    const ask = await askBeforeWearing(picked)
+    const ask = askBeforeWearing(picked)
     expect(ask?.question).toBe('This theme opens arxiv.org when Nexus starts.')
-    expect((await askBeforeWearing(withPage('https://arxiv.org/x', false)))?.question).toBe('This theme opens arxiv.org in the Browser.')
-    ask!.agree()
-    // Agreed: no more question, and no notice once it is worn.
-    expect(await askBeforeWearing(picked)).toBeNull()
-    await offerPage(picked)
+    expect(askBeforeWearing(withPage('https://arxiv.org/x', false))?.question).toBe('This theme opens arxiv.org in the Browser.')
+    // The save failed: nothing is kept, and it asks again.
+    expect(await ask!.apply(async () => false)).toBe(false)
+    expect(askBeforeWearing(picked)).not.toBeNull()
+    // While it saves, the theme arriving worn offers nothing; once it is saved, Apply is kept.
+    await ask!.apply(async () => {
+      offerPage(picked)
+      return true
+    })
+    expect(notices()).toEqual([])
+    expect(askBeforeWearing(picked)).toBeNull()
+    offerPage(picked)
+    expect(notices()).toEqual([])
+  })
+
+  it('asks about one form of the theme: the one picked and the one the server sends back are one version', async () => {
+    // Picked from a file: a description, and colours as written.
+    const picked = withPage('https://example.com/feed', undefined, { description: 'Papers', dark: { 'nx-bg': '#000000', 'nx-fg': '#FFFFFF' } })
+    // Read back from the account: as the rules keep it.
+    const back = pageForm(picked)
+    expect(back).not.toBeNull()
+    await askBeforeWearing(picked)!.apply(async () => true)
+    offerPage(back)
     expect(notices()).toEqual([])
   })
 
   it('offers it when it arrives already worn, and again for a new version', async () => {
-    await offerPage(withPage('https://example.org/a'))
+    here.session = 's1'
+    offerPage(withPage('https://example.org/a'))
     expect(notices()).toEqual([['Research wants to open example.org.', 'Open']])
-    useNotices.getState()[0]!.action!.run()
-    useNotices.setState([], true)
-    await offerPage(withPage('https://example.org/a'))
+    await open()
+    offerPage(withPage('https://example.org/a'))
     expect(notices()).toEqual([])
-    await offerPage(withPage('https://example.org/b'))
+    offerPage(withPage('https://example.org/b'))
     expect(notices()).toEqual([['Research wants to open example.org.', 'Open']])
     // Gone with the theme.
-    await offerPage(undefined)
+    offerPage(undefined)
     expect(notices()).toEqual([])
   })
 
-  it('offers nothing for a page that waits for the Browser', async () => {
-    await offerPage(withPage('https://example.net/', false))
+  it('keeps no answer when the page did not open', async () => {
+    // The home screen: no session, no Browser.
+    offerPage(withPage('https://example.net/home'))
+    await open()
+    offerPage(withPage('https://example.net/home'))
+    expect(notices()).toHaveLength(1)
+    // The Browser refused it.
+    useNotices.setState([], true)
+    here.session = 's1'
+    here.opens = false
+    offerPage(withPage('https://example.net/home'))
+    await open()
+    offerPage(withPage('https://example.net/home'))
+    expect(notices()).toHaveLength(1)
+  })
+
+  it('shows only the latest theme’s notice after two quick changes', () => {
+    offerPage(withPage('https://old.example/'))
+    offerPage(theme(focused))
+    expect(notices()).toEqual([])
+    offerPage(withPage('https://old.example/'))
+    offerPage(withPage('https://new.example/'))
+    expect(notices()).toEqual([['Research wants to open new.example.', 'Open']])
+  })
+
+  it('offers nothing for a page that waits for the Browser', () => {
+    offerPage(withPage('https://example.net/', false))
     expect(notices()).toEqual([])
   })
 })

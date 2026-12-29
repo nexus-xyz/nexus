@@ -1,12 +1,9 @@
 // Copies what this app shares with the rest of this repository, unchanged:
 // - the core protocol's TypeScript client, its session store and session view model → src/shared/nexus-kit
-// - the colour theme and layout rules (packages/kit/src/theme-rules)              → src/shared/nexus-kit/theme-rules
+// - the theme rules every Nexus app checks a colour theme with                      → src/shared/nexus-kit/theme-rules
 // - the fixtures that src/shared/view-models must pass                          → src/shared/view-models/fixtures
 // They come from this checkout, or from the one that NEXUS_REPO names. The commit it is at is also the one that the
 // engine is then built from, so sync from a commit that is on main.
-//
-// `node scripts/sync-core-client.mjs theme-rules` copies only the theme rules. The engine has no part in them, so its
-// commit stays.
 import { execFileSync } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
@@ -17,28 +14,22 @@ const root = process.env.NEXUS_REPO ?? join(app, '..', '..')
 const kit = join(root, 'packages', 'kit', 'src')
 if (!existsSync(join(kit, 'protocol', 'session.ts'))) throw new Error(`no core client in ${root}; set NEXUS_REPO`)
 
-/** The entry files, and every file they import. A `.js` one (generated, such as the theme rules' glue) comes with its `.d.ts`. */
+/** The entry files, and every file they import. */
 const files = new Set()
 const add = (file) => {
   if (files.has(file)) return
   files.add(file)
-  if (file.endsWith('.js')) return void (existsSync(file.replace(/\.js$/, '.d.ts')) && files.add(file.replace(/\.js$/, '.d.ts')))
-  for (const [, path] of readFileSync(file, 'utf8').matchAll(/from "(\.[^"]+)"/g)) add(path.endsWith('.js') ? resolve(dirname(file), path) : `${resolve(dirname(file), path)}.ts`)
+  for (const [, path] of readFileSync(file, 'utf8').matchAll(/from "(\.[^"]+)"/g)) add(`${resolve(dirname(file), path)}.ts`)
 }
-const onlyRules = process.argv[2] === 'theme-rules'
-if (!onlyRules) for (const entry of ['client', 'session-store', 'session', 'limit', 'waiting', 'tool-words', 'steps']) add(join(kit, 'protocol', `${entry}.ts`))
+for (const entry of ['client', 'session-store', 'session', 'limit', 'waiting', 'tool-words', 'steps']) add(join(kit, 'protocol', `${entry}.ts`))
 add(join(kit, 'theme-rules', 'index.ts'))
 
 const to = join(app, 'src', 'shared', 'nexus-kit')
-rmSync(onlyRules ? join(to, 'theme-rules') : to, { recursive: true, force: true })
+rmSync(to, { recursive: true, force: true })
 for (const file of files) {
   const copy = join(to, relative(kit, file))
   mkdirSync(dirname(copy), { recursive: true })
   cpSync(file, copy)
-}
-if (onlyRules) {
-  console.log(`copied the theme rules (${files.size} files)`)
-  process.exit(0)
 }
 cpSync(join(root, 'LICENSE'), join(to, 'LICENSE'))
 

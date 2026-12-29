@@ -1,12 +1,9 @@
-import type { Answer, Arrival, Decision, ThemePage } from '@shared/nexus-kit/theme-rules'
+import { type Answer, type Arrival, check, type Decision, decide, pageHost, type ThemePage, themePage } from '@shared/nexus-kit/theme-rules'
 
-// The one place this app reaches the shared colour theme and layout rules (crates/nexus-theme-rules), through the kit's
-// copy in src/shared/nexus-kit/theme-rules (`npm run core:sync`). Today that is the WebAssembly build, loaded on first
-// use so it is no part of the first draw. When the kit's rules become plain TypeScript, only this file changes.
+// The one place this app's theme layout and page notice reach the shared colour theme and layout rules
+// (crates/nexus-theme-rules), through the kit's TypeScript port copied into src/shared/nexus-kit/theme-rules.
 
 export type { Answer, Arrival, Decision, ThemePage }
-
-const rules = () => import('@shared/nexus-kit/theme-rules').then(({ loadThemeRules }) => loadThemeRules())
 
 /** A layout as the rules accept it: the Workbench's tools in order (left out: hidden) and the sidebar's places, or null for a part it leaves out. */
 export interface CheckedLayout {
@@ -14,19 +11,31 @@ export interface CheckedLayout {
   places: readonly string[] | null
 }
 
-/** `layout` checked by the rules, or null when they refuse it (or there is none): a refused layout changes nothing. */
-export async function checkLayout(layout: unknown): Promise<CheckedLayout | null> {
-  if (layout === undefined || layout === null) return null
-  const checked = (await rules()).check('layout', layout)
-  if (!checked.ok) return null
-  const stored = checked.json as { sidePane?: { tabs?: string[] }; sidebar?: string[] }
-  return { tools: stored.sidePane?.tabs ?? null, places: stored.sidebar ?? null }
+type Stored = { json: unknown; layoutJson: { sidePane?: { tabs?: string[] }; sidebar?: string[] } | null }
+
+/** `theme` as the rules keep it on the account, or null when they refuse it (or there is none). */
+function stored(theme: unknown): Stored | null {
+  if (theme === undefined || theme === null) return null
+  const answer = check('account_theme', theme)
+  return answer.ok ? (answer as unknown as Stored) : null
+}
+
+/**
+ * The one form of a theme its page is asked about: the theme as the rules keep it on the account. The theme the person
+ * picks here and the same theme read back from the server (normalised, with or without a description) are one version.
+ */
+export const pageForm = (theme: unknown): unknown => stored(theme)?.json ?? null
+
+/** The layout of `theme`, or null when it has none or the rules refuse the theme: then it changes nothing. */
+export function checkLayout(theme: unknown): CheckedLayout | null {
+  const layout = stored(theme)?.layoutJson
+  return layout ? { tools: layout.sidePane?.tabs ?? null, places: layout.sidebar ?? null } : null
 }
 
 /** The page the theme's layout opens, its host for the notice, and what to do about it. */
-export async function pageNotice(id: string, theme: unknown, answer: (page: ThemePage) => Answer | null, arrival: Arrival): Promise<{ page: ThemePage; host: string; decision: Decision } | null> {
-  const loaded = await rules()
-  const page = loaded.themePage(id, theme)
+export function pageNotice(id: string, theme: unknown, answer: (page: ThemePage) => Answer | null, arrival: Arrival): { page: ThemePage; host: string; decision: Decision } | null {
+  const form = pageForm(theme)
+  const page = form === null ? null : themePage(id, form)
   // Built-in themes carry no layout, and an imported one is no catalog theme: nothing here is trusted without asking.
-  return page && { page, host: loaded.pageHost(page), decision: loaded.decide(page, false, answer(page), arrival) }
+  return page && { page, host: pageHost(page), decision: decide(page, false, answer(page), arrival) }
 }

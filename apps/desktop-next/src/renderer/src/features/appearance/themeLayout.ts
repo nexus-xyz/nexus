@@ -1,3 +1,4 @@
+import { isDefaultInterface } from '@/models/defaultInterface'
 import { kept } from '@/models/kept'
 import { useNavigation } from '@/models/navigation'
 import { dropAbout, notify } from '@/models/notices'
@@ -5,12 +6,12 @@ import { openTool } from '@/models/pane'
 import { type Arrangement, setThemeArrangement } from '@/models/registry'
 import { sessionOf } from '@/models/sessions'
 import { platform } from '@/services/platform'
-import type { Palette } from '@shared/rest/colours'
 import { type Answer, checkLayout, type CheckedLayout, pageNotice, type ThemePage } from './themeRules'
 
 // The worn colour theme's layout (crates/nexus-theme-rules/src/layout.rs) as an arrangement of the registries
 // (docs/ARRANGEMENT.md), over the person's own. And its page: the shared rules say when the person is asked first
-// (a theme picked here) and when a notice offers it (a theme that arrives already worn).
+// (a theme picked here) and when a notice offers it (a theme that arrives already worn). A default-interface window
+// wears no layout and offers no page.
 
 /** What the layout's tools and places are among the registries. One the layout leaves out hides these. */
 const TOOLS: Readonly<Record<string, readonly string[]>> = {
@@ -37,47 +38,62 @@ export function arrangementOf({ tools, places }: CheckedLayout): Arrangement {
   return { hide: [...pane.hide, ...sidebar.hide], order: [...pane.order, ...sidebar.order] }
 }
 
-/** The theme as this device wears it (`chosenPalette`): what the page's answers are about too. */
-export const wornForm = (theme: Palette): Palette => ({ version: 1, name: theme.name, light: theme.light, dark: theme.dark, ...(theme.layout === undefined ? {} : { layout: theme.layout }) })
-
-let wearing = 0
-/** Wears `theme`'s layout over the person's own arrangement. None, or one the rules refuse: the person's own. */
-export async function wearLayout(theme: Palette | undefined) {
-  const at = ++wearing
-  const checked = await checkLayout(theme?.layout).catch(() => null)
-  if (at === wearing) setThemeArrangement(checked && arrangementOf(checked))
+/**
+ * Wears `theme`'s layout over the person's own arrangement. None, or a theme the rules refuse: the person's own. The
+ * rules answer at once, so a later theme can never be overtaken by an earlier one's answer.
+ */
+export function wearLayout(theme: unknown) {
+  const checked = isDefaultInterface() ? null : checkLayout(theme)
+  setThemeArrangement(checked && arrangementOf(checked))
 }
 
-/** What the person answered on this device about a theme's page, by the theme's version (its hash covers the page). */
+/** What the person answered on this device about a theme's page, by the theme version's hash (it covers the page). */
 const answers = kept<Answer>('theme-page', { stays: true })
-const answerOf = (page: ThemePage) => answers.getState()[page.hash] ?? null
+/** Pages of themes being saved after the person pressed Apply: agreed for now, kept only once the theme is worn. */
+const applying = new Set<string>()
+const answerOf = (page: ThemePage) => (applying.has(page.hash) ? 'agreed' : (answers.getState()[page.hash] ?? null))
 const NOTICE = 'theme-page'
 
-/** The page in the Browser of the open session. Without one, the answer is kept and the page waits. */
-function openPage(url: string) {
+/** The page in the Browser of the open session. False when it did not open: on the home screen, or refused. */
+async function openPage(url: string): Promise<boolean> {
   const session = sessionOf(useNavigation.getState().route)
-  if (!session || !platform().has.desktop) return
+  if (!session || !platform().has.desktop) return false
   openTool(session, 'browser')
-  void import('@/features/browser').then(({ openAddress }) => openAddress(session, url, true)).catch(() => {})
+  const { openAddress } = await import('@/features/browser')
+  return openAddress(session, url, true).catch(() => false)
 }
 
 /** The question before a theme with a page is worn here: its host only, never the path. */
 export const question = (host: string, onStart: boolean) => (onStart ? `This theme opens ${host} when Nexus starts.` : `This theme opens ${host} in the Browser.`)
 
 /**
- * Picking `theme` here: the question to ask first, and what Apply does about the page, or null when the rules ask
- * nothing (no page, or one this device already agreed to).
+ * Picking `theme` here: the question to ask first, or null when the rules ask nothing (no page, or one this device
+ * already agreed to). `apply` saves the theme after the person's Apply: their answer is kept only when it is saved.
  */
-export async function askBeforeWearing(theme: Palette): Promise<{ question: string; agree(): void } | null> {
-  const worn = wornForm(theme)
-  const notice = await pageNotice(worn.name, worn, answerOf, 'picked').catch(() => null)
+export function askBeforeWearing(theme: unknown): { question: string; apply(save: () => Promise<boolean>): Promise<boolean> } | null {
+  const notice = pageNotice(nameOf(theme), theme, answerOf, 'picked')
   if (notice?.decision !== 'ask') return null
-  return { question: question(notice.host, notice.page.onStart), agree: () => answers.put(notice.page.hash, 'agreed') }
+  const { hash, onStart } = notice.page
+  return {
+    question: question(notice.host, onStart),
+    async apply(save) {
+      applying.add(hash)
+      try {
+        const saved = await save()
+        if (saved) answers.put(hash, 'agreed')
+        return saved
+      } finally {
+        applying.delete(hash)
+      }
+    },
+  }
 }
 
+const nameOf = (theme: unknown) => String((theme as { name?: unknown } | null)?.name ?? 'theme')
+
 /** `theme` arrived worn (from the account, or at start): offer its page when the rules say so. */
-export async function offerPage(theme: Palette | undefined) {
-  const notice = theme && (await pageNotice(theme.name, theme, answerOf, 'synced').catch(() => null))
+export function offerPage(theme: unknown) {
+  const notice = isDefaultInterface() ? null : pageNotice(nameOf(theme), theme, answerOf, 'synced')
   if (notice?.decision !== 'offer') return dropAbout(NOTICE)
   const { page, host } = notice
   notify(`${page.name} wants to open ${host}.`, {
@@ -85,10 +101,8 @@ export async function offerPage(theme: Palette | undefined) {
     about: NOTICE,
     action: {
       label: 'Open',
-      run: () => {
-        answers.put(page.hash, 'agreed')
-        openPage(page.url)
-      },
+      // Agreed only once the page is open: on the home screen nothing opens, and the theme asks again next time.
+      run: () => void openPage(page.url).then((opened) => opened && answers.put(page.hash, 'agreed')),
     },
   })
 }

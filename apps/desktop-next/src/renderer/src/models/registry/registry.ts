@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react'
+import { isDefaultInterface } from '../defaultInterface'
 
 // Features add themselves to the app from their own folder (features/<name>/register.ts). There is no shared list to
 // edit. A second item with the same id is a mistake that fails in development and in tests. While hot reload runs a
@@ -57,9 +58,9 @@ let themed: Arrangement | null = null
 let arrangement: Arrangement | null = null
 const resets = new Set<() => void>()
 
-/** Both at once: the theme's hides too, and the person's order comes first. */
+/** Both at once: the theme's hides too, and the person's order comes first. A default-interface window wears neither. */
 function worn() {
-  arrangement = own && themed ? { hide: [...(themed.hide ?? []), ...(own.hide ?? [])], order: [...(own.order ?? []), ...(themed.order ?? [])] } : (own ?? themed)
+  arrangement = isDefaultInterface() ? null : own && themed ?{ hide: [...(themed.hide ?? []), ...(own.hide ?? [])], order: [...(own.order ?? []), ...(themed.order ?? [])] } : (own ?? themed)
   for (const reset of resets) reset()
 }
 
