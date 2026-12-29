@@ -30,7 +30,6 @@ import { DEFAULT_GATEWAY, movedSignIn, uiOrigin, uiPage } from "./links";
 import { useManagedConfig } from "./managed";
 import { needsManagedSwitch } from "./managed-config";
 import { revokePushDevice } from "./push-device";
-import { signInAgain } from "./sign-in-again";
 import { consentAccount } from "./remote-control-consent";
 import { remoteControlConsent } from "./remote-control-consent-store";
 import { withdrawConsent } from "./server-consent";
@@ -75,11 +74,7 @@ type SignInStatus = { kind: "idle" } | { kind: "browser" | "finishing"; provider
  */
 export type Saved = { gateway: string; token: string; ui?: string; org?: string; orgName?: string; name?: string; user?: string; expiresAt?: string;
   /** The organization's id, which Remote control's consent is kept by (`consentAccount`). */
-  tenant?: string;
-  /** When the person signed in on this phone (RFC 3339), for Remote control's consent. An organization switch keeps it. */
-  signedInAt?: string;
-  /** How the person signed in, so "Sign in again" opens the same sheet. */
-  provider?: Provider };
+  tenant?: string };
 
 /** Whose the sign-in is, from Gateway's `me()`. */
 const personOf = (me: Parameters<typeof accountOf>[0]) => ({ ...accountOf(me), tenant: me.tenant.id, user: me.user?.id ?? "" });
@@ -123,14 +118,6 @@ interface Auth {
   /** The person's name, once Gateway has said it ("" when the account has none). */
   name?: string;
   expiresAt?: string;
-  /** When the person signed in on this phone, and how, when known. */
-  signedInAt?: string;
-  provider?: Provider;
-  /**
-   * Signs the same person in again, for a fresh sign-in: the device key and Remote control's consent stay. `false`
-   * when the person closed the sheet. Another account is refused.
-   */
-  signInAgain(provider: Provider): Promise<boolean>;
   /** Nexus UI's address (where the device sign-in's approval page was, else the Gateway's). */
   ui?: string;
   /** A Nexus UI page of the signed-in organization (`/app/<org><path>`), once the organization is known. */
@@ -301,7 +288,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (!DEVELOPMENT_GATEWAY) throw new Error("A local development Gateway is not configured.");
     const granted = await connect(DEVELOPMENT_GATEWAY).pollDeviceLogin(deviceCode);
     const me = await connect(DEVELOPMENT_GATEWAY, granted.access_token).me();
-    await keep({ gateway: DEVELOPMENT_GATEWAY, token: granted.access_token, ...personOf(me), expiresAt: granted.expires_at, signedInAt: new Date().toISOString() });
+    await keep({ gateway: DEVELOPMENT_GATEWAY, token: granted.access_token, ...personOf(me), expiresAt: granted.expires_at });
   }, [keep]);
 
   const [signInStatus, setSignInStatus] = useState<SignInStatus>({ kind: "idle" });
@@ -356,8 +343,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           // Optional at runtime: `me()` fills it in when the exchange leaves it out.
           user: granted.user?.id,
           expiresAt: granted.expires_at,
-          signedInAt: new Date().toISOString(),
-          provider,
         },
         granted.tenant,
       );
@@ -366,31 +351,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setSignInStatus({ kind: "idle" });
     }
   }, [authorize, keepSignIn]);
-  // The same person again, signed in already (`sign-in-again.ts`): a new token, and the device stays as it is.
-  const renew = useCallback(async (provider: Provider) => {
-    const current = saved;
-    if (!current || signingIn.current) return false;
-    signingIn.current = true;
-    setSignInStatus({ kind: "browser", provider });
-    try {
-      return await signInAgain({
-        saved: current,
-        provider,
-        authorize: (chosen) => authorize(current.gateway, chosen),
-        keep: keepSignIn,
-        retire: async (token) => {
-          watch.retire(token);
-          await connect(current.gateway, token).logout().catch(() => undefined);
-        },
-        uiOrigin,
-        now: Date.now,
-      });
-    } finally {
-      signingIn.current = false;
-      setSignInStatus({ kind: "idle" });
-    }
-  }, [saved, authorize, keepSignIn, watch]);
-
   // The current sign-in, for an action a screen kept from an earlier render: the switch toast's Undo runs after the
   // switch it undoes, and its `switchOrg` must not ask with the token that switch revoked.
   const latest = useRef({ saved, core, artifacts });
@@ -423,9 +383,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       orgName: saved?.orgName,
       name: saved?.name,
       expiresAt: saved?.expiresAt,
-      signedInAt: saved?.signedInAt,
-      provider: saved?.provider,
-      signInAgain: renew,
       ui: saved ? uiOf(saved) : undefined,
       uiLink: saved?.org ? (path) => uiPage(uiOf(saved), saved.org!, path) : undefined,
       notice,
@@ -481,7 +438,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         await connect(saved.gateway, saved.token).logout().catch(() => undefined);
       },
     }),
-    [core, readConnectorCatalog, artifacts, agent, saved, notice, shareAccount, signInStatus, signIn, renew, keep, forget, connectDevelopment, watch],
+    [core, readConnectorCatalog, artifacts, agent, saved, notice, shareAccount, signInStatus, signIn, keep, forget, connectDevelopment, watch],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
