@@ -10,7 +10,7 @@ use crate::driver::PastPlan;
 use crate::event::{LimitStop, SessionAgent, ThreadSummary, TurnStatus, Via, WbEvent};
 use crate::limit_stop::resets_soon;
 use crate::plan_then_key::{self, PlanBack};
-use crate::{InterruptSource, Live, RESET_GRACE_MS, Result, TaskAsk, Workbench, now_ms};
+use crate::{InterruptSource, Live, RESET_GRACE_MS, Result, TaskAsk, Workbench, now_ms, work_owner};
 
 /// What the person's plan said about a run's calls, until its turn ends.
 #[derive(Default)]
@@ -236,7 +236,7 @@ pub(crate) fn person_picks_credits(workbench: &Workbench, thread_id: &str) -> Re
         .is_some_and(|live| live.state().limit.past_plan);
     if !ending {
         let (this, id) = (workbench.clone(), thread_id.to_string());
-        nexus_task::spawn(async move { this.continue_scheduled(&id).await });
+        nexus_task::spawn(async move { continue_scheduled(&this, &id).await });
     }
     Ok(())
 }
@@ -248,4 +248,40 @@ pub(crate) fn person_stops_credits(workbench: &Workbench, thread_id: &str) -> Re
     let said = WbEvent::notice(format!("Back on your {plan} plan."));
     workbench.store().forget_plan_back(thread_id)?;
     workbench.append(thread_id, said).map(|_| ())
+}
+
+/// Sends the Continue of a session's scheduled stop, once.
+pub(crate) async fn continue_scheduled(workbench: &Workbench, thread_id: &str) {
+    // Still scheduled when its person comes back.
+    if work_owner::waits(workbench, thread_id) {
+        return;
+    }
+    // Taken under the store's lock: of two calls, only the first finds it scheduled.
+    let mut taken = false;
+    let mut credits = false;
+    let cleared = workbench.change_at(thread_id, false, |record| {
+        if let Some(stop) = record.summary.limited.filter(|stop| stop.scheduled) {
+            credits = stop.credits;
+            record.summary.limited = None;
+            // A dormant session never continues by itself (`snooze.rs`): its stop just goes.
+            taken = !record.summary.dormant();
+        }
+    });
+    if cleared.is_err() || !taken {
+        return;
+    }
+    let went = if credits {
+        go_on(workbench, thread_id).await
+    } else {
+        workbench.resume(thread_id).await
+    };
+    if let Err(error) = went {
+        let text = format!("Nexus could not continue this session after its plan's limit reset: {error}");
+        let said = workbench
+            .append(thread_id, WbEvent::notice(text))
+            .and_then(|_| plan_then_key::key_ended(workbench, thread_id, &error, false));
+        if let Err(error) = said {
+            eprintln!("nexus-workbench: {thread_id}: {error}");
+        }
+    }
 }

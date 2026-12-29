@@ -62,7 +62,7 @@ pub(crate) async fn person_picks_nexus(workbench: &Workbench, thread_id: &str) -
     }
     take_over(workbench, thread_id, runs).await?;
     let (this, id) = (workbench.clone(), thread_id.to_string());
-    nexus_task::spawn(async move { this.continue_scheduled(&id).await });
+    nexus_task::spawn(async move { crate::past_plan::continue_scheduled(&this, &id).await });
     Ok(())
 }
 

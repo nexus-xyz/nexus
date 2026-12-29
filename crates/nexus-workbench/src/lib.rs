@@ -3983,43 +3983,7 @@ impl Workbench {
             if now < resets_at.saturating_add(RESET_GRACE_MS) {
                 break;
             }
-            self.continue_scheduled(&thread_id).await;
-        }
-    }
-
-    /// Sends the Continue of a session's scheduled stop, once.
-    pub(crate) async fn continue_scheduled(&self, thread_id: &str) {
-        // Still scheduled when its person comes back.
-        if work_owner::waits(self, thread_id) {
-            return;
-        }
-        // Taken under the store's lock: of two calls, only the first finds it scheduled.
-        let mut taken = false;
-        let mut credits = false;
-        let cleared = self.change_at(thread_id, false, |record| {
-            if let Some(stop) = record.summary.limited.filter(|stop| stop.scheduled) {
-                credits = stop.credits;
-                record.summary.limited = None;
-                // A dormant session never continues by itself (`snooze.rs`): its stop just goes.
-                taken = !record.summary.dormant();
-            }
-        });
-        if cleared.is_err() || !taken {
-            return;
-        }
-        let went = if credits {
-            past_plan::go_on(self, thread_id).await
-        } else {
-            self.resume(thread_id).await
-        };
-        if let Err(error) = went {
-            let text = format!("Nexus could not continue this session after its plan's limit reset: {error}");
-            let said = self
-                .append(thread_id, WbEvent::notice(text))
-                .and_then(|_| plan_then_key::key_ended(self, thread_id, &error, false));
-            if let Err(error) = said {
-                eprintln!("nexus-workbench: {thread_id}: {error}");
-            }
+            past_plan::continue_scheduled(self, &thread_id).await;
         }
     }
 
