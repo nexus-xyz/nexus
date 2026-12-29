@@ -72,6 +72,13 @@ const handlers: Handlers = {
   'app.draftFile.drop': ({ scope, id }) => drafts().drop(scope, id),
   'app.draftFile.sweep': ({ scope, keep }) => drafts().sweep(scope, keep),
   'app.jpegOf': ({ data }) => jpegOf(data),
+  'app.pdf.picture': async ({ x, y, width, height }, { sender }) => {
+    if (![x, y, width, height].every(Number.isSafeInteger) || x < 0 || y < 0 || width <= 0 || height <= 0 || width * height > 16_000_000) return null
+    const zoom = sender.getZoomFactor()
+    const dip = (n: number) => Math.round(n * zoom)
+    const picture = await sender.capturePage({ x: dip(x), y: dip(y), width: dip(width), height: dip(height) }, { stayHidden: true })
+    return picture.isEmpty() ? null : new Uint8Array(picture.toPNG())
+  },
   'app.pdf.ocr': image => {
     const resources = app.isPackaged ? process.resourcesPath : join(app.getAppPath(), 'resources')
     return (recognize ??= pdfOcr(join(resources, 'bin', 'nexus-ocr')))(image)

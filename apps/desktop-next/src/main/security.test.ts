@@ -13,12 +13,14 @@ vi.mock('./log', () => ({ log: vi.fn() }))
 vi.mock('./microphone', () => ({ mayHear: () => true, onlySound: () => true }))
 vi.mock('node:fs/promises', () => ({
   readFile: async (path: string) => path.endsWith('renderer-manifest.json') ? JSON.stringify({
+    'pdf-reader.html': { file: 'assets/reader.js', dynamicImports: ['engine'], assets: ['assets/worker.js', 'assets/font.ttf'] },
     'pdf-xfa.html': { file: 'assets/form.js', imports: ['engine'], css: ['assets/form.css'] },
     engine: { file: 'assets/pdf.js' },
     'index.html': { file: 'assets/app.js' },
   }) : new Uint8Array(),
 }))
 
+const reader = 'app://pdf/pdf-reader.html'
 const frame = 'app://xfa/pdf-xfa.html'
 const app = 'app://nexus/index.html'
 const contents = Object.assign(new EventEmitter(), { id: 7, setWindowOpenHandler: vi.fn() }) as unknown as WebContents
@@ -42,22 +44,48 @@ it('serves only the form entry and its imports with a separate policy', async ()
     const response = await handle({ url: 'app://xfa/' + path })
     expect(response.status).toBe(200)
     expect(response.headers.get('Access-Control-Allow-Origin')).toBe('*')
-    expect(response.headers.get('Content-Security-Policy')).toBe("default-src 'none'; script-src app://xfa 'wasm-unsafe-eval'; style-src app://xfa 'unsafe-inline'; img-src blob: data:; font-src blob: data:; form-action 'none'; base-uri 'none'; frame-ancestors app://nexus")
+    expect(response.headers.get('Content-Security-Policy')).toBe("default-src 'none'; script-src app://xfa 'wasm-unsafe-eval'; style-src app://xfa 'unsafe-inline'; img-src blob: data:; font-src blob: data:; form-action 'none'; base-uri 'none'; frame-ancestors app://pdf app://nexus")
   }
   const policy = (await handle({ url: app })).headers.get('Content-Security-Policy')
-  expect(policy).toBe("default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; font-src 'self' data:; object-src 'none'; frame-src https: app://xfa; form-action 'none'; base-uri 'none'; frame-ancestors 'none'")
+  expect(policy).toBe("default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; font-src 'self' data:; object-src 'none'; frame-src https: app://pdf; form-action 'none'; base-uri 'none'; frame-ancestors 'none'")
 })
 
 it('allows the initial form load and blocks subsequent frame navigation', () => {
   guardContents()
   fake.on.mock.calls.find(([name]) => name === 'web-contents-created')![1]({}, contents)
-  function blocked(from: string, url: string) {
+  function blocked(from: string, url: string, parent = app) {
     const preventDefault = vi.fn()
-    contents.emit('will-frame-navigate', { frame: { url: from, parent: { url: app } }, isMainFrame: false, url, preventDefault })
+    contents.emit('will-frame-navigate', { frame: { url: from, parent: { url: parent } }, isMainFrame: false, url, preventDefault })
     return preventDefault.mock.calls.length > 0
   }
-  expect(blocked('about:blank', frame)).toBe(false)
+  expect(blocked('about:blank', frame)).toBe(true)
+  expect(blocked('about:blank', reader)).toBe(false)
+  expect(blocked('about:blank', frame, reader)).toBe(false)
+  for (const url of [app, reader, frame, 'https://example.org']) expect(blocked(reader, url)).toBe(true)
   expect(blocked('about:blank', 'app://xfa/other')).toBe(true)
   expect(blocked('about:blank', 'https://example.org')).toBe(false)
   for (const url of [app, frame, 'https://example.org']) expect(blocked(frame, url)).toBe(true)
+})
+
+it('limits the PDF origin to its own imports and clipboard writes', async () => {
+  expect(isOwn(reader)).toBe(false)
+  expect(surfaceOf({ sender: contents, senderFrame: { parent: null, url: reader } } as IpcMainInvokeEvent)).toBeNull()
+  for (const permission of ['media', 'fullscreen', 'clipboard-read', 'clipboard-sanitized-write']) {
+    expect(permits(contents, permission, { isMainFrame: false, requestingUrl: reader })).toBe(permission === 'clipboard-sanitized-write')
+  }
+  serveRenderer()
+  const serve = fake.handle.mock.calls.at(-1)![1] as (request: { url: string }) => Promise<Response>
+  for (const path of ['index.html', 'pdf-xfa.html', 'assets/app.js', 'assets/form.js', 'renderer-manifest.json']) {
+    expect((await serve({ url: 'app://pdf/' + path })).status).toBe(404)
+  }
+  expect((await serve({ url: 'app://nexus/pdf-reader.html' })).status).toBe(404)
+  for (const path of ['pdf-reader.html', 'assets/reader.js', 'assets/pdf.js', 'assets/worker.js', 'assets/font.ttf']) {
+    const response = await serve({ url: 'app://pdf/' + path })
+    expect(response.status).toBe(200)
+    const policy = response.headers.get('Content-Security-Policy')
+    expect(policy).toContain("default-src 'none'")
+    expect(policy).toContain('frame-src app://xfa')
+    expect(policy).toContain('frame-ancestors app://nexus')
+    expect(policy).not.toContain('https:')
+  }
 })

@@ -1,5 +1,6 @@
 export interface Job {
   kind: 'baseline' | 'micro' | 'transport' | 'open' | 'render' | 'compute' | 'parallel' | 'indexEqual' | 'text' | 'quick' | 'viewer' | 'book' | 'reader' | 'blank' | 'vector' | 'park'
+  process?: boolean
   resume?: { page: number; down: number }
   /** `park`: read the whole book first, and come back. */
   fling?: boolean

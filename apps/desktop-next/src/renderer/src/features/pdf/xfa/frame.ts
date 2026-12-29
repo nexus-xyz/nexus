@@ -49,7 +49,7 @@ async function draw(port: MessagePort, data: Uint8Array, password?: string) {
 
 function receive(event: MessageEvent) {
   const port = event.ports[0]
-  if (event.source !== parent || event.origin !== 'app://nexus' || event.data?.kind !== 'open' || !port) return
+  if (event.source !== parent || event.origin !== 'app://pdf' || event.data?.kind !== 'open' || !port) return
   window.removeEventListener('message', receive)
   port.onmessage = ({ data }) => {
     port.onmessage = null
@@ -58,4 +58,4 @@ function receive(event: MessageEvent) {
   }
 }
 window.addEventListener('message', receive)
-parent.postMessage({ kind: 'ready' }, 'app://nexus')
+parent.postMessage({ kind: 'ready' }, 'app://pdf')

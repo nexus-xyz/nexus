@@ -175,7 +175,7 @@ export function watchArrival(queue: ArrivalQueue) {
   let last = -Infinity
   const update = () => {
     const remaining = last + READER_PAUSE_MS - performance.now()
-    const busy = remaining > 0 && document.querySelector('.pdfViewer')
+    const busy = remaining > 0 && document.querySelector('[data-pdf-frame], .pdfViewer')
     clearTimeout(timer)
     if (busy) timer = setTimeout(update, Math.ceil(remaining))
     if (document.visibilityState !== 'visible' || busy || (battery && !battery.charging && battery.level < LOW_BATTERY)) queue.pause()
@@ -185,13 +185,13 @@ export function watchArrival(queue: ArrivalQueue) {
     const target = event.target
     if (!(target instanceof Element)) return
     // The scroll container is the viewer's parent.
-    if (!target.closest('.pdfViewer') && !(event.type === 'scroll' && target.querySelector(':scope > .pdfViewer'))) return
+    if (!target.closest('[data-pdf-frame], .pdfViewer') && !(event.type === 'scroll' && target.querySelector(':scope > .pdfViewer'))) return
     last = performance.now()
     queue.pause()
     clearTimeout(timer)
     timer = setTimeout(update, READER_PAUSE_MS)
   }
-  for (const name of ['scroll', 'pointerdown', 'pointermove', 'pointerup']) document.addEventListener(name, activity, { capture: true, signal })
+  for (const name of ['scroll', 'pointerdown', 'pointermove', 'pointerup', 'pdfactivity']) document.addEventListener(name, activity, { capture: true, signal })
   document.addEventListener('visibilitychange', update, { signal })
   const device: Navigator & { getBattery?(): Promise<Battery> } = navigator
   void device.getBattery?.().then((found) => {
