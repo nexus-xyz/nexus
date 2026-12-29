@@ -21,9 +21,32 @@ export interface FakeRun extends Fields {
 export interface FakeProposal {
   id: string
   runId: string
-  state: 'open' | 'accepted' | 'replaced'
+  state: 'open' | 'accepted' | 'replaced' | 'applied' | 'undone' | 'rejected'
   outdated: boolean
   change: Fields
+  preview?: Fields
+  /** In epoch ms. */
+  createdAt?: number
+  settledAt?: number | null
+  /** In epoch ms, while the change is in force and can still be undone. */
+  undoUntil?: number
+  /** The setup before the change, which an undo puts back. Not sent. */
+  before?: { job: unknown; projects: unknown; triggers: Fields[] }
+}
+/** A bot that a bot proposes to make. `fromBotId` and `runId` are not in every Gateway's answer. */
+export interface FakeNewBot {
+  id: string
+  fromBotId?: string
+  runId?: string
+  state: 'open' | 'accepted' | 'replaced' | 'rejected'
+  name: string
+  job: string
+  projects: string[]
+  triggers: Fields[]
+  runtime?: Fields
+  createdAt: number
+  settledAt: number | null
+  botId?: string
 }
 export interface FakeBots {
   bots?: FakeBot[]
@@ -43,6 +66,8 @@ export interface FakeBots {
   /** What a bot proposes to change of itself, by the bot. `next`: what one proposes at the end of its next run by a message. */
   setups?: Record<string, FakeProposal[]>
   next?: Fields
+  /** The new bots that bots propose. */
+  newBots?: FakeNewBot[]
   /** An older Gateway: the newest runs, and no cursor. */
   noCursor?: boolean
 }
@@ -59,8 +84,8 @@ interface State extends Required<Omit<FakeBots, 'next' | 'noCursor' | 'broke' | 
 
 const state = (world: World): State =>
   part(world, 'botState', () => {
-    const { bots = [], runs = {}, triggers = {}, logs = {}, refuse = {}, talks = {}, setups = {}, next, noCursor = false, broke = false, onPlan = false } = (world.rest?.bots ?? {}) as FakeBots
-    return { bots, runs, triggers, logs, refuse, talks, setups, next, noCursor, broke, onPlan, began: Date.now(), made: 0, moves: [] }
+    const { bots = [], runs = {}, triggers = {}, logs = {}, refuse = {}, talks = {}, setups = {}, newBots = [], next, noCursor = false, broke = false, onPlan = false } = (world.rest?.bots ?? {}) as FakeBots
+    return { bots, runs, triggers, logs, refuse, talks, setups, newBots, next, noCursor, broke, onPlan, began: Date.now(), made: 0, moves: [] }
   })
 const clock = (s: State) => START + Date.now() - s.began
 const iso = (at: number) => new Date(at).toISOString()
@@ -82,7 +107,7 @@ function settle(s: State) {
     } else if (move.do === 'end' && run.status === 'running') {
       const asks = run.message ? s.next : undefined
       const said = asks ? 'Here is what I understood.' : 'All five checks pass on `main`. Nothing needs you.'
-      if (asks) s.setups[move.bot] = [{ id: `bsp_${run.id}`, runId: run.id, state: 'open', outdated: false, change: asks }, ...(s.setups[move.bot] ?? []).map((one) => (one.state === 'open' ? { ...one, state: 'replaced' as const } : one))]
+      if (asks) s.setups[move.bot] = [{ id: `bsp_${run.id}`, runId: run.id, state: 'open', outdated: false, change: asks, preview: previewOf(asks, move.at), createdAt: move.at, settledAt: null }, ...(s.setups[move.bot] ?? []).map((one) => (one.state === 'open' ? { ...one, state: 'replaced' as const, settledAt: move.at } : one))]
       Object.assign(run, { status: 'done', endedAt: iso(move.at), spendMicros: 42_000, outcomeLine: asks ? said : 'All five checks pass.' })
       s.logs[session] = [...(s.logs[session] as Event[]), text(said), turnEnd(`t_${run.id}`, { durationMs: 6000 })]
       if (talk) run.turn = { ...(run.turn as Fields), state: 'done', endEvent: s.logs[session].length }
@@ -133,6 +158,65 @@ const fits = ({ agent, model }: Fields) => {
   if (typeof model === 'string' && String(agent).startsWith('claude') !== model.includes('claude')) throw new Refused(400, 'agent_model_mismatch', 'This agent cannot run this model.')
 }
 const TRIGGER = ['kind', 'prompt', 'schedule', 'filter', 'notify', 'reportTo', 'maxRunsPerDay', 'overlap', 'catchUp', 'allowedSenders', 'enabled']
+const CHANGE = ['instructions', 'projects', 'addTriggers', 'removeTriggers', 'connect']
+const DAY = 86_400_000
+
+/** How far the clock of `zone` is ahead of UTC at `at`, in ms. */
+function aheadOf(zone: string, at: number) {
+  try {
+    const part = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: zone, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric' }).formatToParts(at).map(({ type, value }) => [type, Number(value)]))
+    return Date.UTC(part.year!, part.month! - 1, part.day, part.hour, part.minute) - Math.floor(at / 60_000) * 60_000
+  } catch {
+    return 0
+  }
+}
+/** The next three times of a schedule, in epoch ms, in its own zone or else UTC: enough cron for `M H * * 1-5` and `M H * * 5`. */
+function nextRuns({ cron, everySeconds, timezone }: { cron?: string; everySeconds?: number; timezone?: string }, after: number): number[] {
+  if (everySeconds) return [1, 2, 3].map((n) => after + n * everySeconds * 1000)
+  const [minute, hour, , , weekday = '*'] = String(cron ?? '0 9 * * *').split(' ')
+  const ahead = aheadOf(timezone || 'UTC', after)
+  const runs: number[] = []
+  for (let day = Math.floor((after + ahead) / DAY) * DAY; runs.length < 3; day += DAY) {
+    const at = day + (Number(hour) || 0) * 3_600_000 + (Number(minute) || 0) * 60_000 - ahead
+    const dow = new Date(day).getUTCDay()
+    const fits = weekday === '*' || (weekday === '1-5' ? dow >= 1 && dow <= 5 : weekday.split(',').map(Number).includes(dow))
+    if (at > after && fits) runs.push(at)
+  }
+  return runs
+}
+const HOUR = 3_600_000
+/** What each trigger of a change would have done. A GitHub trigger saw two pushes; Slack keeps no events. */
+export function previewOf(change: Fields, at: number): Fields {
+  const triggers = ((change.addTriggers ?? []) as Fields[]).map((trigger, index) =>
+    trigger.kind === 'time'
+      ? { index, kind: 'time', nextRuns: nextRuns((trigger.schedule ?? {}) as Fields, at) }
+      : trigger.kind === 'github'
+        ? { index, kind: 'github', events: [{ at: at - 2 * HOUR, summary: 'Push to main: Fix the quick start' }, { at: at - 26 * HOUR, summary: 'Push to main: Rename the CLI flags' }] }
+        : { index, kind: trigger.kind, events: [], reason: trigger.kind === 'slack' ? 'events_not_kept' : 'no_recent_events' },
+  )
+  return { triggers }
+}
+/** A proposal as Gateway sends it: `undoUntil` only while it can still be undone. */
+const sent = (now: number) => ({ before: _, undoUntil, ...one }: FakeProposal) => ({ ...one, ...(undoUntil && undoUntil > now && { undoUntil }) })
+const setupOf = (s: State, bot: FakeBot) => ({ botId: bot.id, instructions: bot.job, projects: bot.projects, triggers: s.triggers[bot.id] ?? [], availableProjects: [{ id: 'pr_docs', name: 'docs' }], proposals: (s.setups[bot.id] ?? []).map(sent(clock(s))), selfSetup: 'propose' })
+const proposalOf = (s: State, bot: FakeBot, id: string | undefined) => {
+  const one = s.setups[bot.id]?.find((proposal) => proposal.id === id)
+  if (!one) throw new Refused(404, 'not_found', 'No such proposal.')
+  return one
+}
+/** Only an open one can be answered: a newer one took the place of a replaced one. */
+const stillOpen = (one: FakeProposal | FakeNewBot) => {
+  if (one.state === 'replaced') throw new Refused(409, 'bot_setup_replaced', 'The bot proposed something newer.')
+  if (one.state !== 'open') throw new Refused(409, 'bot_setup_decided', 'This proposal was decided.')
+}
+const newBotOf = (s: State, id: string | undefined) => {
+  const one = s.newBots.find((proposal) => proposal.id === id)
+  if (!one) throw new Refused(404, 'not_found', 'No such proposal.')
+  stillOpen(one)
+  return one
+}
+/** A trigger as the yes makes it. A schedule that names no zone runs in the person's. */
+const made = (s: State, trigger: Fields, timezone: unknown) => ({ id: `btr_new${++s.made}`, enabled: true, allowedSenders: [], ...trigger, ...(trigger.schedule ? { schedule: { timezone, ...(trigger.schedule as Fields) } } : {}) })
 const chatOf = (bot: string) => `bss_${bot}`
 
 export default {
@@ -272,24 +356,73 @@ export default {
   },
   'GET /v1/bots/:bot/setup': (request) => {
     const s = read(request, 'GET /v1/bots/:bot/setup')
-    const bot = theBot(s, request.params.bot)
-    return { botId: bot.id, instructions: bot.job, projects: bot.projects, triggers: s.triggers[bot.id] ?? [], proposals: s.setups[bot.id] ?? [] }
+    return setupOf(s, theBot(s, request.params.bot))
   },
   'POST /v1/bots/:bot/setup/proposals/:id/accept': (request) => {
     const s = read(request, 'POST /v1/bots/:bot/setup/proposals/:id/accept')
     const bot = mine(request, s)
     const { timezone } = only(request.body, 'timezone')
-    const one = s.setups[bot.id]?.find(({ id }) => id === request.params.id)
-    if (!one) throw new Refused(404, 'not_found', 'No such proposal.')
-    if (one.state === 'replaced') throw new Refused(409, 'bot_setup_replaced', 'The bot proposed something newer.')
-    if (one.state === 'open') {
-      const { instructions, projects, addTriggers = [], removeTriggers = [] } = one.change as { instructions?: string; projects?: string[]; addTriggers?: Fields[]; removeTriggers?: string[] }
-      Object.assign(bot, { ...(instructions && { job: instructions }), ...(projects && { projects }) })
-      const added = addTriggers.map((trigger) => ({ id: `btr_new${++s.made}`, enabled: true, allowedSenders: [], ...trigger, ...(trigger.schedule ? { schedule: { timezone, ...(trigger.schedule as Fields) } } : {}) }))
-      s.triggers[bot.id] = [...(s.triggers[bot.id] ?? []).filter(({ id }) => !removeTriggers.includes(String(id))), ...added]
-      one.state = 'accepted'
-    }
-    return { botId: bot.id, instructions: bot.job, projects: bot.projects, triggers: s.triggers[bot.id] ?? [], proposals: s.setups[bot.id] }
+    const one = proposalOf(s, bot, request.params.id)
+    // Again on an accepted one changes nothing.
+    if (one.state === 'accepted') return setupOf(s, bot)
+    stillOpen(one)
+    if (one.outdated) throw new Refused(409, 'bot_setup_changed', 'The setup changed since.')
+    const { instructions, projects, addTriggers = [], removeTriggers = [] } = one.change as { instructions?: string; projects?: string[]; addTriggers?: Fields[]; removeTriggers?: string[] }
+    const now = clock(s)
+    one.before = { job: bot.job, projects: bot.projects, triggers: s.triggers[bot.id] ?? [] }
+    Object.assign(bot, { ...(instructions && { job: instructions }), ...(projects && { projects }) })
+    s.triggers[bot.id] = [...(s.triggers[bot.id] ?? []).filter(({ id }) => !removeTriggers.includes(String(id))), ...addTriggers.map((trigger) => made(s, trigger, timezone))]
+    Object.assign(one, { state: 'accepted', settledAt: now, undoUntil: now + DAY })
+    return setupOf(s, bot)
+  },
+  'POST /v1/bots/:bot/setup/proposals/:id/reject': (request) => {
+    const s = read(request, 'POST /v1/bots/:bot/setup/proposals/:id/reject')
+    const bot = mine(request, s)
+    only(request.body)
+    const one = proposalOf(s, bot, request.params.id)
+    stillOpen(one)
+    Object.assign(one, { state: 'rejected', settledAt: clock(s) })
+    return setupOf(s, bot)
+  },
+  // An accepted or applied one, while its time lasts: the setup is as it was before it.
+  'POST /v1/bots/:bot/setup/proposals/:id/undo': (request) => {
+    const s = read(request, 'POST /v1/bots/:bot/setup/proposals/:id/undo')
+    const bot = mine(request, s)
+    only(request.body)
+    const one = proposalOf(s, bot, request.params.id)
+    if (one.state !== 'accepted' && one.state !== 'applied') throw new Refused(409, 'bot_setup_decided', 'This proposal is not in force.')
+    if (!one.undoUntil || one.undoUntil <= clock(s)) throw new Refused(409, 'bot_setup_undo_expired', 'The time to undo it ended.')
+    if (one.outdated || !one.before) throw new Refused(409, 'bot_setup_changed', 'The setup changed since.')
+    Object.assign(bot, { job: one.before.job, projects: one.before.projects })
+    s.triggers[bot.id] = one.before.triggers
+    Object.assign(one, { state: 'undone', settledAt: clock(s) })
+    delete one.undoUntil
+    delete one.before
+    return setupOf(s, bot)
+  },
+  'POST /v1/bots/:bot/setup/preview': (request) => {
+    const s = read(request, 'POST /v1/bots/:bot/setup/preview')
+    theBot(s, request.params.bot)
+    return previewOf(only(request.body, ...CHANGE), clock(s))
+  },
+  // The person's new-bot proposals, from any bot, decided ones too.
+  'GET /v1/bots/proposals': (request) => ({ proposals: read(request, 'GET /v1/bots/proposals').newBots }),
+  'POST /v1/bots/proposals/:id/accept': (request) => {
+    const s = read(request, 'POST /v1/bots/proposals/:id/accept')
+    const { timezone } = only(request.body, 'timezone')
+    const one = newBotOf(s, request.params.id)
+    const { name, job, projects, triggers } = one
+    if (s.bots.some((bot) => bot.name === name)) throw new Refused(409, 'bot_name_taken', 'You have a bot with this name.')
+    const bot = { id: `bot_new${++s.made}`, kind: 'bot', name, job, avatar: '', ownerKind: 'person', agent: 'claude-code', fast: false, pays: 'credits', runsOn: 'cloud', projects, audience: 'projects', trust: 'ask_first', paused: false } as FakeBot
+    s.bots.push(bot)
+    s.triggers[bot.id] = triggers.map((trigger) => made(s, trigger, timezone))
+    Object.assign(one, { state: 'accepted', botId: bot.id, settledAt: clock(s) })
+    return { proposal: one, bot }
+  },
+  'POST /v1/bots/proposals/:id/reject': (request) => {
+    const s = read(request, 'POST /v1/bots/proposals/:id/reject')
+    only(request.body)
+    return { proposal: Object.assign(newBotOf(s, request.params.id), { state: 'rejected', settledAt: clock(s) }) }
   },
   'GET /v1/bots/:bot/triggers': (request) => {
     const s = read(request, 'GET /v1/bots/:bot/triggers')
