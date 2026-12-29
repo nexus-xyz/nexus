@@ -159,19 +159,25 @@ export async function settings(tools: Parameters<typeof eachOf>[0]) {
     }),
     () => each('settings: what is the website’s opens a tab, and this one keeps its place', async (_site, context, page) => {
       await opened(page, 'acme')
-      // On the website this page's address is a part of Preferences, so it is reached by a click.
-      await page.goto('/app/acme/settings/preferences')
-      await page.getByRole('button', { name: /^Notifications/ }).click()
-      const push = page.getByRole('button', { name: /Push notifications in this browser/ })
-      await push.waitFor()
-      const tab = context.waitForEvent('page')
-      await push.click()
-      is('the tab', path(await tab), '/app/acme/settings/preferences?view=website#web-push')
       await page.goto('/app/acme/usage')
       const billing = context.waitForEvent('page')
       await page.getByRole('tab', { name: 'Billing' }).click()
       is('the tab', path(await billing), '/app/acme/settings/billing?view=website')
       is('this tab', path(page), '/app/acme/usage')
+    }),
+    () => each('settings: push in this browser is a switch on the page, also from its old address', async (_site, _context, page) => {
+      await opened(page, 'acme')
+      await page.goto('/app/acme/settings/preferences#web-push')
+      const push = page.getByRole('switch', { name: 'Push in this browser' })
+      await push.waitFor()
+      if (!process.env.SHOTS) return
+      await mkdir(out, { recursive: true })
+      for (const colorScheme of ['light', 'dark'] as const) {
+        await page.emulateMedia({ colorScheme })
+        await push.scrollIntoViewIfNeeded()
+        await page.waitForTimeout(400)
+        await page.screenshot({ path: join(out, `push-${colorScheme}.png`) })
+      }
     }),
     () => each('settings: the Dark theme is shown dark on a light page', async (_site, _context, page) => {
       await opened(page, 'acme')

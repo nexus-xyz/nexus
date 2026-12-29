@@ -28,3 +28,5 @@ if (site)
     defineMenuItem({ id: `person.site.${id}`, menu: 'person', label, icon: Globe, under: MORE, order: 80 + order, run })
   })
 if (site) void import('./notices').then(({ startTabNotices }) => startTabNotices())
+// Push in this browser belongs to who is signed in, in the organization that is open. Most people have none, and load nothing.
+if (site && 'Notification' in window && Notification.permission === 'granted') void import('@/services/webPush').then(({ renewWebPush }) => renewWebPush()).catch(() => {})
