@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { connectorRow, accountServices, accountsLine, askState, byOffer, canDo, canDoLine, connectionStatus, connectorAction, integrationsOn, requestsCount, whoLine } from "./integrations";
+import { connectorRow, accountServices, accountsLine, askState, byOffer, canDo, canDoLine, connectionStatus, connectorAction, integrationsOn, markTint, requestsCount, whoLine } from "./integrations";
+
+describe("markTint", () => {
+  it("keeps a brand colour and draws a missing, malformed, near-black or near-white one in ink", () => {
+    expect(markTint("5E6AD2")).toBe("#5E6AD2");
+    for (const hex of [undefined, "", "zzzzzz", "181717", "F0F0F0"]) expect(markTint(hex)).toBeUndefined();
+  });
+});
 
 describe("byOffer", () => {
   it("keeps the connectors this Gateway does not offer, for the In preview section", () => {

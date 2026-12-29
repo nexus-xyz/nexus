@@ -123,10 +123,9 @@ impl Workbench {
                     "Switched to {label} at turn {turns}. The next message starts a fresh conversation with the original request and recent messages. Earlier history stays here."
                 ),
             };
-            // A conversation that has not started yet (a way back or a fork not taken) is still the one to go back to.
-            let left = if record.seed.is_some() {
-                None
-            } else if record.native_started {
+            // A conversation whose agent has not answered yet (a way back or a fork not taken) is still the one to go
+            // back to. A rewound one that never answered has none.
+            let left = if record.native_started && record.seed.is_none() {
                 Some(record.native_id.clone())
             } else {
                 record.fork_from.clone()
@@ -180,11 +179,19 @@ impl Workbench {
 /// left there. None starts a fresh conversation: it never ran here, another payer would pay, a revert or rewind since
 /// its last turn took back turns its conversation has, or the session moved to a worktree its conversation never saw.
 fn way_back(events: &[StoredEvent], target: &AgentSwitch) -> Option<(i64, String)> {
-    let (at, left) = events.iter().rev().find_map(|e| match &e.event {
+    let mut switches = events.iter().rev().filter_map(|e| match &e.event {
         WbEvent::AgentSwitched { from, left, .. } if *from == target.agent => Some((e.seq, left.as_ref())),
         _ => None,
-    })?;
+    });
+    let (mut at, left) = switches.next()?;
     let left = left.filter(|left| left.via == target.via && left.account == target.account)?;
+    // A way back taken and left again before its agent answered: its conversation still ends where it was first left.
+    for (seq, earlier) in switches {
+        if !earlier.is_some_and(|earlier| earlier.native_id == left.native_id) {
+            break;
+        }
+        at = seq;
+    }
     // Its last turn: a revert back to it (or later) takes nothing from its conversation.
     let last_turn = events
         .iter()

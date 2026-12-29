@@ -42,6 +42,8 @@ export function cardText(card: NexusCard): string {
   if (card.type === 'remembered') return card.notes.map(({ text }) => text).join('\n')
   if (card.type === 'connect') return card.connects.map(({ label, line }) => `${label}: ${line}`).join('\n')
   if (card.type === 'session') return card.title
+  if (card.type === 'seen') return card.seen.map(({ text }) => text).join('\n')
+  if (card.type === 'offers') return card.offers.map(({ title, why, how }) => [title, why, how].filter(Boolean).join('\n')).join('\n')
   return card.type === 'replies' ? '' : card.text
 }
 

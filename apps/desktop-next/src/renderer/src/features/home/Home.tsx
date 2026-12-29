@@ -1,3 +1,5 @@
+import { useQuery } from '@tanstack/react-query'
+import { hasKey } from '@/lib/payers'
 import { Cloud } from 'lucide-react'
 import { Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
@@ -36,7 +38,7 @@ import { Recents } from './Recents'
 import { useCloudNotes } from '@/models/sessions/cloudNotes'
 import { PlanHint, Starters } from './Starters'
 import { changed, choicesFor, forgetChoices, type Intent, keepLast, lastWorkedIn, NONE, opensWith, savedProject, useChosen, useLastProject, usePicked } from './start'
-import { NotSeen, ownMachine, sawPayer, usePay, usePlanQuestion, useStart } from './startWith'
+import { ACCESS, NotSeen, ownMachine, sawPayer, usePay, usePlanQuestion, useStart } from './startWith'
 import type { begin as Begin } from './begin'
 import { readBegin } from './index'
 import { OWN } from '@/models/ownAgents'
@@ -205,7 +207,8 @@ export function Home({ project: asked }: { project?: string }) {
   const attached = useFiles('home').length > 0
   const plans = pay?.kind === 'plan' || pay?.kind === 'connect'
   const own = chosen.own
-  const cannot = own && attached ? OWN_NO_FILES : plans && (chosen.base || chosen.review) ? NO_BRANCH : attached && plans ? `${NO_FILES} ${takesFiles() ? 'Remove them, or pick Nexus credits next to the model.' : 'Remove them to send.'}` : attached && byPlan && ownMachine(start.data) && !takesFiles() ? "A new cloud session can't take files yet. Remove them to send." : undefined
+  const keyed = hasKey(useQuery({ ...ACCESS, enabled: plans && attached, retry: false }).data, start.data?.start.agent.value ?? '') !== false
+  const cannot = own && attached ? OWN_NO_FILES : plans && (chosen.base || chosen.review) ? NO_BRANCH : attached && plans ? `${NO_FILES} ${takesFiles() && keyed ? 'Remove them, or pick Nexus next to the model.' : 'Remove them to send.'}` : attached && byPlan && ownMachine(start.data) && !takesFiles() ? "A new cloud session can't take files yet. Remove them to send." : undefined
   /** Its first message goes to the cloud, wherever the project is. */
   const toCloud = !askCopy && !own && (inCloud || !!repo || (start.data ? start.data.start.where.value.kind !== 'local' : project?.server === 'cloud'))
   const { personal } = useAccess()

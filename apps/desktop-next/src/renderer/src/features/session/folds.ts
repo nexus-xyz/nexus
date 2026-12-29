@@ -1,5 +1,7 @@
 import { type Card, transcriptEntries, type TranscriptRow } from '@shared/nexus-kit/protocol/steps'
 import type { Row } from '@/models/sessions'
+import { showHidden } from '@shared/links'
+import { serviceCall, toolKind } from '@/lib/toolWords'
 import { startedOf } from './subsessions'
 import { writtenPage } from '@/lib/writtenPage'
 
@@ -9,7 +11,7 @@ import { writtenPage } from '@/lib/writtenPage'
 /** One line of the transcript: a row, or what folds rows. */
 export type Item =
   | { kind: 'row'; key: string; row: Row; depth: number }
-  | { kind: 'head'; key: string; label: string; facts?: string; open: boolean; depth: number; failed: boolean }
+  | { kind: 'head'; key: string; label: string; marks?: string; facts?: string; open: boolean; depth: number; failed: boolean }
   | { kind: 'earlier'; key: string; card: string; count: number; depth: number }
   /** Sub-agents that work side by side, as one card. */
   | { kind: 'agents'; key: string; rows: readonly Extract<Row, { kind: 'tool' }>[]; depth: number }
@@ -40,6 +42,35 @@ function read(row: Row): TranscriptRow {
   return { kind: 'call', tool, failed: row.state === 'failed', marked }
 }
 
+/** Logos before a label. */
+const MARKS = 3
+const listOf = (names: string[]) => (names.length > MARKS ? [...names.slice(0, MARKS - 1), `${names.length - MARKS + 1} more`] : names).join(', ').replace(/, ([^,]*)$/, ' and $1')
+
+/**
+ * The shared rules count every call of a connector as a tool: "Used 4 tools". Here such calls are said by the service:
+ * "Used Linear 3 times, used another tool". `marks`: the services, a line each, so that two of them compare as text.
+ */
+function saidOf(rows: readonly Row[], { label, rows: its }: { label: string; rows: readonly number[] }): { label: string; marks?: string } {
+  const services = new Map<string, { service: string; calls: number }>()
+  for (const at of its) {
+    const row = rows[at]!
+    const call = row.kind === 'tool' && toolKind(row.name) !== 'command' ? serviceCall(row.name, row.input) : undefined
+    if (!call) continue
+    const known = services.get(call.name)
+    if (known) known.calls++
+    else services.set(call.name, { service: call.service, calls: 1 })
+  }
+  if (!services.size) return { label, marks: undefined }
+  const calls = [...services.values()].reduce((sum, one) => sum + one.calls, 0)
+  const names = [...services.keys()]
+  const said = label.replace(/used (?:a tool|(\d+) tools)/i, (was, all?: string) => {
+    const others = Number(all ?? 1) - calls
+    const times = names.length === 1 && calls > 1 ? ` ${calls} times` : ''
+    return `${was.slice(0, 4)} ${listOf(names)}${times}${others > 0 ? `, used ${others === 1 ? 'another tool' : `${others} other tools`}` : ''}`
+  })
+  return { label: showHidden(said), marks: [...services.values()].slice(0, MARKS).map(({ service }) => service).join('\n') }
+}
+
 const isAgent = (row: Row | undefined): row is ToolRow => row?.kind === 'tool' && (row.name === 'Task' || row.name === 'Agent') && !startedOf(row)
 
 /** `open`: the cards and folds the person opened; `all`: the cards whose earlier steps they asked for. */
@@ -49,7 +80,7 @@ export function fold(rows: readonly Row[], open: ReadonlySet<string>, all: Reado
   const card = (one: Card) => {
     const key = `card:${rows[one.rows[0]!]!.key}`
     const shown = open.has(key)
-    items.push({ kind: 'head', key, label: one.label, facts: one.failed ? `${one.failed} failed` : undefined, failed: one.failed > 0, open: shown, depth: 0 })
+    items.push({ kind: 'head', key, ...saidOf(rows, one), facts: one.failed ? `${one.failed} failed` : undefined, failed: one.failed > 0, open: shown, depth: 0 })
     if (!shown) return
     const skip = all.has(key) ? undefined : one.earlier
     if (skip) items.push({ kind: 'earlier', key: `earlier:${key}`, card: key, count: skip.steps, depth: 1 })
@@ -60,7 +91,7 @@ export function fold(rows: readonly Row[], open: ReadonlySet<string>, all: Reado
       }
       const inner = `fold:${rows[part.rows[0]!]!.key}`
       const opened = open.has(inner)
-      items.push({ kind: 'head', key: inner, label: part.label, facts: part.facts, failed: false, open: opened, depth: 1 })
+      items.push({ kind: 'head', key: inner, ...saidOf(rows, part), facts: part.facts, failed: false, open: opened, depth: 1 })
       if (opened) for (const at of part.rows) line(at, 2)
     }
   }

@@ -22,7 +22,7 @@
 | `npm run build && npm run smoke` | The main path by hand, in Electron and in a browser. After each step the view is checked for what a screen reader and a finger need (dev/sound.ts). | 1 min |
 | `npm run long [words]` | A long session that is read from its end: nothing moves when older rows come in, no wait at any speed of the wheel, find, jumps, copy, two windows, a connection that breaks. On the real page with the fake, also as a slow line (`dev/long.ts`). | 2 min |
 | `npm run build && npm run perf [save]` | Start, scroll, streaming and typing, to `out/perf.json`. With `NEXUS_HOST_BINARY=<nexus-host>` also how long sessions of 20 and 800 rows take to open on that real engine, and the processor time of the page, which a busy computer moves less; `npm run perf engine [whole]` is only that, `whole` with 11,200 rows, and it exits with 1 when the middle of any is over 350 ms. GitHub runs it on every pull request (`opens in time`). `save` keeps the numbers as what this computer does; later runs compare, and exit with 1 when something is half as slow again. On a busy computer it judges nothing. A task or a frame of over 2 s leaves a trace of the app and of the computer in `out/slow-perf-*` (`dev/slow.ts`; open it in ui.perfetto.dev). | 1 min, 3 with the engine |
-| `npm run build && npm run memory [minutes]` | The same round of work again and again, and what stays in memory after each, to `out/memory.json`. For a change to what lives longer than its view. An hour (`60`) shows slow leaks. | 5 min |
+| `npm run build && npm run memory [minutes]` | The same round of work again and again, and what stays in memory after each, to `out/memory.json`. For a change to what lives longer than its view. An hour (`60`) shows slow leaks. `npx tsx dev/memory.ts check` is the short run of each day: it fails when listeners or connections climb. | 5 min |
 | `npm run build && npx tsx dev/quiet.ts` | How often the app asks Nexus's server when nobody touches it: under 10 times a minute on screen, under 2 hidden. Connections that try again, signs of life and the engine's own calls are counted apart. | 7 min |
 | `npm run build && npx tsx dev/desktop/run.ts [n/m] [words]` | What only the desktop app does: windows, tray, Browser, Ask Nexus, notifications, links, updates. Real Electron on a screen and D-Bus of its own. Linux only. | 15 min, less by words |
 | `npm run build && npx tsx dev/desktop/pictures.ts [words]` | Pictures of the same, to `out/desktop`. | 2 min |
@@ -235,7 +235,8 @@ Lint refuses a duration, a curve, an animation, a shadow, a corner or a colour o
 | Rows that come, go or change place, up to 80 | `AnimatedList`. `of` says what its children hold, `still` is for typing |
 | A row of the sidebar | `ListRow`: icons in one column, words in the next. Without an icon: `indent={ROW_TEXT}`. A session under its project: `quiet` |
 | A list that is cut at its edges | `scroll-edges` beside `scroll-y`, in the sidebar: while there is more, a line at the top and a fade at the foot |
-| A number or a word that changes | `Swap` |
+| The logo of a service | `ServiceMark` in a tile, `ServiceGlyph` in a line. Where the first load must stay small: `ServiceIcon`, or `serviceIcon(id)` as an icon, from `@/features/service-icon` |
+| A number or a word that changes | `Swap`; `line` for a whole line of text. When it changes faster than people read: `useCalm` before it |
 | Content that is not here yet | `Loaded` with a `Skeleton` |
 | How a session is | `StatusMark` |
 | Any other thing that is pressed | `transition-state`, and `press` for a button |

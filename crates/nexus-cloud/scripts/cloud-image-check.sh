@@ -28,6 +28,9 @@
 #                          the home folder may change in the middle, then an agent's first answer.
 #                          place: how fast the agent's program is, from the home folder and from outside it.
 #                          home: what a setup can rely on while the home folder changes (cloud-image-check-home.sh)
+#   CHECK_LATER            1: a project of three small public repositories, cloned whole at the start and then with the
+#                          first one alone, with the time to the agent's first answer each way. The agent then fetches a
+#                          second one and, after a wake, the third (cloud-image-check-later.py)
 #   CHECK_WAKES            how many times to stop the machine, start it again and watch it once more (default 0)
 #   CHECK_ASLEEP_S         how long it sleeps each time (default 720): boat usually gives the same machine back, with
 #                          its memory, within ten minutes, and that says nothing about a wake after a longer
@@ -64,6 +67,9 @@ clones="${CHECK_CLONES:-}"
 case "$clones" in ""|1|small|one|five|place|home) ;; *) echo "cloud-image-check: CHECK_CLONES is 1, small, one, five, place, home or nothing" >&2; exit 1 ;; esac
 [ -z "$clones" ] || [ -z "$session$setup$try" ] || { echo "cloud-image-check: CHECK_CLONES goes alone" >&2; exit 1; }
 [ -z "$clones" ] || [ "$wakes" -eq 0 ] || { echo "cloud-image-check: CHECK_CLONES has no wakes" >&2; exit 1; }
+later="${CHECK_LATER:-}"
+case "$later" in ""|1) ;; *) echo "cloud-image-check: CHECK_LATER is 1 or nothing" >&2; exit 1 ;; esac
+[ -z "$later" ] || [ -z "$session$setup$clones$try" ] || { echo "cloud-image-check: CHECK_LATER goes alone" >&2; exit 1; }
 [ -z "$session" ] || [ -z "$try" ] || { echo "cloud-image-check: CHECK_SESSION and CHECK_TRY do not go together" >&2; exit 1; }
 poll_s="${CLOUD_IMAGE_POLL_S:-3}"
 log_name="cloud-image-check${try:+ ($try)}"
@@ -82,11 +88,11 @@ trap 'exit 130' INT TERM
 say "starting a machine from $CHECK_IMAGE"
 # Checks may start in the same second on alike computers. With one key boat would answer them all the same machine, and
 # the first to end would delete it under the others.
-life=$((720 + ${setup:+420} + ${clones:+900} + seconds + wakes * (720 + seconds + asleep)))
+life=$((720 + ${setup:+420} + ${clones:+900} + ${later:+900} + seconds + wakes * (720 + seconds + asleep)))
 one="${try:-plain}-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
 idem="cloud-image-check-$one"
 files='[{"path": "/home/user/.nexus/host/nexus-image-check.created", "content": "x", "encoding": "utf8"}]'
-if [ -n "$session$setup$clones" ]; then
+if [ -n "$session$setup$clones$later" ]; then
   # What Gateway writes when it makes a machine for a session that may push, here for the stand-in on the machine.
   files="$(jq -n '
     {machineId: "cm_check", gatewayUrl: "http://127.0.0.1:47800", push: {grant: "made-up"}} as $cloud |
@@ -213,7 +219,12 @@ together() {
   # Beyond the wait for the change: twelve clones of the primary, and the others beside it.
   beside clones "$seconds $at_once" $((seconds + grace * 2 + 1200)) "the clones on a machine from $CHECK_IMAGE failed"
 }
-if [ -n "$setup" ]; then early; elif [ -n "$clones" ]; then together; elif [ -n "$session" ]; then person new; else watch; fi
+# fetched new|again: a project's repositories, fetched as the agent needs them, and after a sleep the same session.
+fetched() {
+  say "a project whose other repositories are fetched later ($1)"
+  beside later "$seconds $1" $((seconds + grace * 2 + 1500)) "fetching repositories later failed on a machine from $CHECK_IMAGE"
+}
+if [ -n "$later" ]; then fetched new; elif [ -n "$setup" ]; then early; elif [ -n "$clones" ]; then together; elif [ -n "$session" ]; then person new; else watch; fi
 
 # look WHEN: the home folder and every retired one, the test commits in each, and where the host works.
 look() {
@@ -260,7 +271,7 @@ while [ "$wake" -lt "$wakes" ]; do
 setsid nohup sh -c '\''for try in 1 2 3 4 5 6; do pgrep -u "$(id -u)" -f "[n]exus-host serve$" || systemctl --user start nexus-host.service; sleep 5; done'\'' >/dev/null 2>&1 </dev/null &' 30 >/dev/null \
     || fail "could not start the host after the wake"
   look "right after wake $wake"
-  if [ -n "$session" ]; then person again; else watch; fi
+  if [ -n "$later" ]; then fetched again; elif [ -n "$session" ]; then person again; else watch; fi
   engine_log
 done
 [ -z "$bad" ] || fail "a person's session on a machine from $CHECK_IMAGE failed:$bad"

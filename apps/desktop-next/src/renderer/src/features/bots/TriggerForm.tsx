@@ -4,7 +4,8 @@ import type { Named, TriggerRequest } from '@shared/rest/bots'
 import { now } from '@/services/core'
 import { cn } from '@/lib/cn'
 import { plainError } from '@/lib/errorWords'
-import { Button, Checkbox, FieldLabel, Input, Segmented, Select, Sheet, Textarea } from '@/ui'
+import { Button, Checkbox, FieldLabel, Icon, Input, Segmented, Select, Sheet, Textarea } from '@/ui'
+import { KIND_ICONS } from './KindMenu'
 import { useChannels, useRepos, useTeams } from './page/triggers'
 import { DAYS, localZone, PARTS, wallOf } from './rules/cron'
 import { EVERY, MODES, readingOf, type ScheduleDraft, switched } from './rules/schedule'
@@ -48,6 +49,7 @@ export function TriggerForm({ start, editing, projects, cap, close, save }: Prop
       open
       onOpenChange={(open) => !open && !saving && close()}
       title={KINDS[draft.kind].label}
+      mark={<Icon icon={KIND_ICONS[draft.kind]!} size={18} className="text-icon" />}
       footer={
         <>
           {error && (

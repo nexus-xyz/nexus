@@ -24,6 +24,7 @@ fn named(entries: &[String]) -> String {
 }
 
 /// What the setup's log says about the entries that went from the clones before the script ran.
+#[cfg(target_os = "linux")]
 pub(super) fn taken_out_before(entries: &[String]) -> String {
     let entries: Vec<_> = entries.iter().map(|entry| without_address(entry)).collect();
     format!(
@@ -34,6 +35,7 @@ pub(super) fn taken_out_before(entries: &[String]) -> String {
 }
 
 /// `entry` without the address that a setting's name can hold (`url.https://...insteadof`): it may have a password.
+#[cfg(target_os = "linux")]
 fn without_address(entry: &str) -> String {
     match (entry.split_once('.'), entry.rsplit_once('.')) {
         (Some((section, middle)), Some((_, name))) if middle.contains(['@', ':']) => format!("{section}.*.{name}"),

@@ -1,5 +1,6 @@
 import { strict as assert } from 'node:assert'
 import { createHash } from 'node:crypto'
+import { existsSync } from 'node:fs'
 import { chmod, readFile, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -66,7 +67,7 @@ export async function updateFeed(home: string, { damaged = false } = {}) {
   const yml = `version: 0.2.0\nfiles:\n  - url: ${file}\n    sha512: ${sha512}\n    size: ${next.length}\n    signature: ${signWith(key.secret, statement('0.2.0', file, sum))}\npath: ${file}\nsha512: ${sha512}\nreleaseDate: '2026-12-23T10:00:00.000Z'\nreleaseNotes: |\n  ## Faster lists\n\n  The sidebar draws **ten thousand** sessions without a pause.\n\n  - Notifications open the right session\n  - The Browser remembers closed tabs\n`
   const server = createServer((request, response) => {
     const path = request.url!.split('?')[0]!
-    if (path === '/stable/latest-linux.yml') response.end(yml)
+    if (path === '/stable/latest-linux.yml' && !existsSync(join(home, 'no-release'))) response.end(yml)
     else if (path === `/stable/${file}`) response.end(next)
     else response.writeHead(404).end()
   })
@@ -259,7 +260,7 @@ export const desktop: Checks = {
   'updates: found, downloaded, told once with its notes, and installed on restart': {
     env: async (home, base) => ({ ...engine(base), ...(await updateFeed(home)) }),
     async run({ app, page, home }) {
-      await go(page, '/settings?section=computer')
+      await go(page, '/settings?section=about')
       await page.getByText('Not checked yet.').waitFor()
       await page.getByRole('button', { name: 'Check for updates' }).click()
       await page.getByText('Nexus 0.2.0 is ready', { exact: true }).waitFor()
@@ -279,7 +280,7 @@ export const desktop: Checks = {
       await call(page, 'app.desktop.setPrefs', { keepAgents: false })
       await say(page, 'stream a lot')
       await page.getByRole('heading', { name: 'Part 1', exact: true }).waitFor()
-      await go(page, '/settings?section=computer')
+      await go(page, '/settings?section=about')
       await page.getByRole('button', { name: 'Check for updates' }).click()
       await page.getByText('Nexus 0.2.0 is ready', { exact: true }).waitFor()
       await answerDialogs(app, 2)
@@ -293,11 +294,12 @@ export const desktop: Checks = {
   'updates: a download that does not match its hash is thrown away, and nothing installs': {
     env: async (home, base) => ({ ...engine(base), ...(await updateFeed(home, { damaged: true })) }),
     async run({ page, home }) {
-      await go(page, '/settings?section=computer')
+      await go(page, '/settings?section=about')
       await page.getByRole('button', { name: 'Check for updates' }).click()
       await page.getByText('so it was deleted').waitFor()
       assert.match(await readFile(join(home, APPIMAGE), 'utf8'), /exit 0/)
-      // The beta channel of this feed has nothing.
+      // Beta takes the newer release of both channels, so neither may have one.
+      await writeFile(join(home, 'no-release'), '')
       await call(page, 'app.desktop.setPrefs', { updates: { channel: 'beta' } })
       await page.getByText('This update channel has no version for this computer.').waitFor()
     },
@@ -403,6 +405,14 @@ export const desktop: Checks = {
       await page.getByRole('button', { name: 'Continue' }).focus()
       await page.keyboard.press('Enter')
 
+      await title('Connect your work')
+      await page.getByRole('button', { name: 'Connect Google' }).focus()
+      await page.keyboard.press('Enter')
+      await page.getByRole('listitem', { name: 'Google' }).getByText('Connected as sam@acme.example').waitFor()
+      await page.locator('[data-joined=google]').waitFor()
+      await page.getByRole('button', { name: 'Continue' }).focus()
+      await page.keyboard.press('Enter')
+
       await firstMessage(page)
       assert.equal((await call(page, 'app.desktop.state')).prefs.onboarding, 'done')
       assert.equal(await page.getByRole('region', { name: 'Finish setup' }).count(), 0)
@@ -448,6 +458,8 @@ export const desktop: Checks = {
       await page.getByRole('button', { name: 'Skip' }).click()
       await title('Connect GitHub')
       await page.getByRole('button', { name: 'Skip' }).click()
+      await title('Connect your work')
+      await page.getByRole('button', { name: 'Continue' }).click()
       const left = page.getByRole('region', { name: 'Finish setup' })
       await left.getByText('Connect your subscriptions').waitFor()
       await left.getByText('Connect GitHub').click()

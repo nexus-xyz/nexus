@@ -4,10 +4,10 @@ import { type Row, useLive, useSessionRow, useStopping } from '@/models/sessions
 import { now } from '@/services/core'
 import { cn } from '@/lib/cn'
 import { clock } from '@/lib/format'
-import { toolTarget, toolWords } from '@/lib/toolWords'
 import { useTick } from '@/lib/useTick'
 import { Spinner, StatusMark } from '@/ui'
 import { asksToAct } from '../prompts'
+import { callNow, LiveCall, liveCall } from './LiveCall'
 import { canLeave, ToBackground } from './ToBackground'
 
 /** What the agent does right now: "Reading · 0:12  Esc to stop". */
@@ -15,25 +15,34 @@ export function NowLine({ session }: { session: string }) {
   // A request is only counted on the row. It waits for the person as much as a prompt does.
   const requests = (useSessionRow(session)?.details?.openRequests ?? 0) > 0
   const waits = useLive(session, (s) => requests || s.prompts.length > 0)
-  const word = useLive(session, (s) => (requests || s.prompts.length > 0 ? 'Waiting for you' : (lost(s.status) ?? wordOf(s.rows))))
-  const target = useLive(session, (s) => (requests || s.prompts.length > 0 || lost(s.status) ? '' : targetOf(s.rows)))
+  const call = useLive(session, (s) => {
+    const state = lost(s.status)
+    return state ? liveCall(state) : callOf(s.rows)
+  })
   const startedAt = useLive(session, (s) => s.turn?.startedAt)
   // Waiting on the person, Esc answers the card, not the run.
   const stops = useLive(session, (s) => s.prompts.length === 0 && !asksToAct(s.prompts))
   const stopping = useStopping((s) => startedAt !== undefined && s[session] === startedAt)
   const slow = useSlow(session)
+  // The card of what Nexus reads says it already, with its own spinner.
+  const said = useLive(session, ({ rows, status }) => !lost(status) && cardSays(rows.at(-1)))
   useTick(1000)
+  if (said && !waits && !stopping) return <div className="h-7" />
   return (
     <div role="status" className="flex h-7 items-center gap-2">
       {waits ? <StatusMark mark="you" className="mr-0.5 -ml-5" /> : <Spinner size={12} className="-ml-5 shrink-0" />}
-      <span className={cn('shrink-0', waits ? 'text-foreground' : 'shimmer')}>{stopping && !waits ? 'Stopping…' : word}</span>
-      {target && !stopping && <span className="min-w-0 truncate font-mono text-xs text-muted-foreground">{target}</span>}
-      {startedAt && <span className="shrink-0 text-xs text-faint tabular-nums">{clock(now() - Date.parse(startedAt))}</span>}
+      <LiveCall call={waits ? liveCall('Waiting for you') : stopping ? liveCall('Stopping…') : call} atOnce={waits || stopping} still={waits} className={cn('gap-2', waits && 'text-foreground')} />
       {slow && !waits && !stopping && <ToBackground key={slow} session={session} call={slow} />}
-      {stops && !stopping && <span className="ml-auto shrink-0 text-xs text-faint">Esc to stop</span>}
+      {/* At the other end: the words change with each call, and would push it around. */}
+      <span className="ml-auto flex shrink-0 gap-2 text-xs text-faint">
+        {startedAt && <span className="tabular-nums">{clock(now() - Date.parse(startedAt))}</span>}
+        {stops && !stopping && <span>Esc to stop</span>}
+      </span>
     </div>
   )
 }
+
+const cardSays = (row?: Row) => row?.kind === 'nexus' && row.card.type === 'seen' && row.card.now !== undefined
 
 /** The state in a word, when it is more than that the agent works: what it works on says that better. */
 const lost = (status: { label: string } | undefined) => (status?.label === 'Working' ? undefined : status?.label)
@@ -55,19 +64,10 @@ function useSlow(session: string): string | undefined {
   return call === slow ? call : undefined
 }
 
-function wordOf(rows: readonly Row[]): string {
+function callOf(rows: readonly Row[]): string {
   const last = rows.at(-1)
-  if (last?.kind === 'tool' && last.state === 'running') {
-    if (last.name === 'Setup') return 'Running the setup script'
-    return toolWords(last.name).now
-  }
-  return last?.kind === 'text' && last.streaming ? 'Writing' : 'Thinking…'
-}
-
-function targetOf(rows: readonly Row[]): string {
-  const last = rows.at(-1)
+  if (last?.kind !== 'tool' || last.state !== 'running') return liveCall(last?.kind === 'text' && last.streaming ? 'Writing' : 'Thinking…')
+  if (last.name === 'Setup') return liveCall('Running the setup script', typeof last.input.command === 'string' ? last.input.command.split('\n')[0]! : '')
   // A step of Nexus stands right above this line, in its own words.
-  if (last?.kind !== 'tool' || last.state !== 'running' || last.name === STEP) return ''
-  if (last.name === 'Setup') return typeof last.input.command === 'string' ? last.input.command.split('\n')[0]! : ''
-  return toolTarget(last.input)
+  return last.name === STEP ? liveCall('Working') : callNow(last)
 }

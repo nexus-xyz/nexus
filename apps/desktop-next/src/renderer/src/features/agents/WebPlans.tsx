@@ -39,7 +39,7 @@ export function WebPlans({ allowed }: { allowed: boolean }) {
   ) : off ? (
     <Row label="Not available here" hint="Your organization doesn't allow personal plans." />
   ) : (
-    <Row label="Plans connect in the desktop app for now" hint={ownCloud ? OWN_CLOUD : 'Cloud sessions run on Nexus credits.'} />
+    <Row label="Plans connect in the desktop app for now" hint={ownCloud ? OWN_CLOUD : "Cloud sessions run on your organization's key."} />
   )
   if (signInAgain || notAllowed || !makers?.length) return <Section title="Your plans" anchor="plans">{line}</Section>
   return (

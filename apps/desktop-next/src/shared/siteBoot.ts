@@ -21,6 +21,8 @@ export interface SiteBoot {
   /** Where the person's own agent answers on this origin, for this organization: `/agent/…` comes after it. Absent: they
    *  have none here, and the app shows no Nexus. */
   agent?: string
+  /** They made their account a short while ago. Nobody else gets the first run here. */
+  fresh?: true
   /** Pages that stay on the website, for the app to lead to: only those this person can open now. */
   links?: readonly SiteLink[]
   signIn: string

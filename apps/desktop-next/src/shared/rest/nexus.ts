@@ -1,4 +1,4 @@
-import type { Brief, Intro, AnswerModel, ApprovalsView, Child, HoldState, Imported, Mentions, MemoryView, PauseView, PrivacyView, Revoked, TrustLevel, Watch, WatchChange, WatchesView } from '../nexus-agent/settings'
+import type { Brief, Intro, AnswerModel, ApprovalsView, Child, HoldState, Imported, Look, Looks, Mentions, MemoryView, PauseView, PrivacyView, Revoked, TrustLevel, Watch, WatchChange, WatchesView } from '../nexus-agent/settings'
 import type { Decided, VaultUse, VaultView } from '../nexus-agent/vault'
 import type { NexusVoice } from '../nexus-agent/personality'
 import { defineLater } from './api'
@@ -52,6 +52,15 @@ declare module './api' {
     'nexus.brief': { params: void; result: Brief | null }
     /** The first time only. `null`: they saw it, or the service has none. */
     'nexus.intro': { params: void; result: Intro | null }
+    /** Nobody has told the service yet that this person met Nexus, on any device. */
+    'nexus.firstOpen': { params: void; result: boolean }
+    /** Its service can look for work in what the person connected. */
+    'nexus.finds': { params: void; result: boolean }
+    /** Whether it looks for work each weekday morning. `null`: its service cannot. */
+    'nexus.look': { params: void; result: Looks | null }
+    /** What it finds comes into `session`. Nothing runs before the first morning. */
+    'nexus.keepLook': { params: { session: string; timezone: string }; result: Look }
+    'nexus.stopLook': { params: { id: string }; result: void }
     'nexus.introSeen': { params: void; result: void }
 
     'nexus.memory': { params: void; result: MemoryView | null }
@@ -109,7 +118,7 @@ declare module './api' {
 
 export default defineLater<'nexus'>(
   {
-    'nexus.context': true, 'nexus.runsOn': true, 'nexus.setRunsOn': true, 'nexus.meetings': true, 'nexus.setMeetings': true, 'nexus.voice': true, 'nexus.setVoice': true, 'nexus.model': true, 'nexus.setModel': true, 'nexus.brief': true, 'nexus.intro': true, 'nexus.introSeen': true, 'nexus.memory': true, 'nexus.addNote': true, 'nexus.editNote': true, 'nexus.forgetNote': true, 'nexus.forgetAll': true, 'nexus.learn': true, 'nexus.importNotes': true, 'nexus.undoImport': true,
+    'nexus.context': true, 'nexus.firstOpen': true, 'nexus.runsOn': true, 'nexus.setRunsOn': true, 'nexus.meetings': true, 'nexus.setMeetings': true, 'nexus.voice': true, 'nexus.setVoice': true, 'nexus.model': true, 'nexus.setModel': true, 'nexus.brief': true, 'nexus.intro': true, 'nexus.finds': true, 'nexus.look': true, 'nexus.keepLook': true, 'nexus.stopLook': true, 'nexus.introSeen': true, 'nexus.memory': true, 'nexus.addNote': true, 'nexus.editNote': true, 'nexus.forgetNote': true, 'nexus.forgetAll': true, 'nexus.learn': true, 'nexus.importNotes': true, 'nexus.undoImport': true,
     'nexus.approvals': true, 'nexus.summarizes': true, 'nexus.setSummarizes': true, 'nexus.setSigns': true, 'nexus.setSpendLine': true, 'nexus.setTrust': true, 'nexus.forgetRules': true, 'nexus.privacy': true, 'nexus.paused': true, 'nexus.pause': true, 'nexus.revoke': true, 'nexus.vault': true, 'nexus.vaultUses': true, 'nexus.limitLogin': true, 'nexus.freezeCard': true, 'nexus.allowLogin': true, 'nexus.declineLogin': true,
     'nexus.watches': true, 'nexus.watch': true, 'nexus.keepWatch': true, 'nexus.changeWatch': true, 'nexus.deleteWatch': true, 'nexus.inviteCode': true, 'nexus.children': true, 'nexus.takeOver': true, 'nexus.hold': true, 'nexus.undoHold': true,
   },

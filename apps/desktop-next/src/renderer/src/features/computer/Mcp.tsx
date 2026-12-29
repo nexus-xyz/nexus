@@ -7,6 +7,7 @@ import { askForFreshStore, isLost } from '@/models/freshStore'
 import { changeMcpServer, missingOf, runsOf, useMcpServers } from '@/models/mcpServers'
 import { navigate } from '@/models/navigation'
 import { Button, EmptyState, IconButton, Switch } from '@/ui'
+import { hasServiceMark, ServiceMark } from '@/ui/ServiceMark'
 import type { McpServer } from '@shared/nexus-kit/protocol/types'
 import { useDesktopData } from './data'
 import { Kept } from './EngineSettings'
@@ -79,6 +80,13 @@ function Mine({ servers }: { servers: McpServer[] }) {
   )
 }
 
+/** Known by its name or by its address: `https://mcp.linear.app` is Linear. The logo is the app's own, and nothing is asked of the server. */
+function Mark({ name, url }: { name: string; url: string | undefined }) {
+  // Only the domain that somebody bought counts: `linear.example.com` is Example's.
+  const site = url && URL.canParse(url) ? new URL(url).hostname.split('.').at(-2) : undefined
+  return <ServiceMark id={site && hasServiceMark(site) ? site : name} name={name} />
+}
+
 function Server({ server, edit }: { server: McpServer; edit(): void }) {
   const { name, on, runs, problem } = server
   const { save, status, busy } = useSave()
@@ -94,6 +102,7 @@ function Server({ server, edit }: { server: McpServer; edit(): void }) {
   const wrong: ReactNode = problem === 'plugin' ? "It came from a plugin and can't be used here. Delete it." : problem ? "Agents can't use this name. Edit it to change the name." : undefined
   return (
     <Row
+      lead={<Mark name={name} url={runs.kind === 'url' ? runs.url : undefined} />}
       label={name}
       hint={
         <>
@@ -131,7 +140,7 @@ function ReadOnly() {
             }
           >
             {mcpServers.map(({ name, enabled, command, args, url, secretNames }) => (
-              <Row key={name} label={name} hint={<Runs remote={!!url} names={secretNames}>{runsOf(url ? { kind: 'url', url } : { kind: 'command', command, args })}</Runs>}>
+              <Row key={name} lead={<Mark name={name} url={url ?? undefined} />} label={name} hint={<Runs remote={!!url} names={secretNames}>{runsOf(url ? { kind: 'url', url } : { kind: 'command', command, args })}</Runs>}>
                 <Status tone={enabled ? 'good' : 'quiet'}>{enabled ? 'On' : 'Off'}</Status>
               </Row>
             ))}

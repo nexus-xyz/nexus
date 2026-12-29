@@ -1,8 +1,8 @@
 import type { Delta, EventBody, OpenPrompt, QueuedMessage, SessionRow, StoredEvent } from '../nexus-kit/protocol/types'
 import { list, num, obj, str } from '../rest/read'
-import type { NexusCard, Write, WriteState } from './cards'
-import { STEP, WRITE_FEATURE, WRITE_TOOL } from './words'
-import { cardEvent, notice, type Said, saidOf } from './events'
+import { type NexusCard, type Seen, seenOf, type Write, type WriteState } from './cards'
+import { asFind, findOf, STEP, WRITE_FEATURE, WRITE_TOOL } from './words'
+import { cardEvent, notice, type Said, saidOf, seenId } from './events'
 import type { Sent } from './book'
 import { askOf } from './context'
 
@@ -34,7 +34,7 @@ export const isAsked = (turn: Record<string, unknown>, { key, words, since }: { 
   turn.role === 'user' && (str(turn.key) ? turn.key === key : str(turn.text) === words && Date.parse(str(turn.at)) >= since)
 
 const title = (text: string) => {
-  const line = text.split('\n').map((one) => one.trim()).find(Boolean)?.replace(/\s+/g, ' ') ?? ''
+  const line = (findOf(text) ?? text).split('\n').map((one) => one.trim()).find(Boolean)?.replace(/\s+/g, ' ') ?? ''
   return line.length > 80 ? `${line.slice(0, 79).trimEnd()}…` : line
 }
 
@@ -97,8 +97,26 @@ export class Conversation {
     this.turn = { id: turn, startedAt: at, stop }
     this.failed = undefined
     this.actedAt = at
+    this.#look = findOf(text) === undefined ? undefined : { seen: [] }
     this.add([{ kind: 'user', text } as EventBody, { kind: 'turnStart', turnId: turn } as EventBody], at, turn)
     this.#tell({ live: true })
+  }
+
+  /** Nexus looks for work: what it saw so far, and what it does now. Undefined: it answers a question. */
+  #look: { seen: Seen[]; now?: string } | undefined
+  #looks(more: { seen?: Seen[]; now?: string }, at: string) {
+    if (!this.turn || !this.#look) return
+    const { now } = this.#look
+    this.#look = { seen: more.seen ?? this.#look.seen, now: more.now }
+    if (more.seen || now !== more.now) this.add([cardEvent(seenId(this.turn.id), { type: 'seen', ...this.#look })], at, this.turn.id)
+  }
+  /** It has read, and a model thinks about it. */
+  thinks(at: string) {
+    if (this.#look?.now) this.#looks({ now: 'Looking for what needs you…' }, at)
+  }
+  saw(seen: unknown, at: string) {
+    const [one] = seenOf([seen])
+    if (one && this.#look) this.#looks({ seen: [...this.#look.seen, one].slice(0, 4), now: 'Looking for what needs you…' }, at)
   }
 
   #steps = 0
@@ -106,6 +124,7 @@ export class Conversation {
   #step: string | undefined
   step(line: string, at: string) {
     if (!this.turn || !line.trim()) return
+    if (this.#look) return this.#looks({ now: `${line.trim()}…` }, at)
     this.#endStep(at)
     this.#step = `${this.turn.id}:s${this.#steps++}`
     this.add([{ kind: 'tool', id: this.#step, name: STEP, input: { description: line.trim() }, parent: null } as EventBody], at, this.turn.id)
@@ -118,6 +137,7 @@ export class Conversation {
   stream(delta: string, at: string) {
     if (!this.turn) return
     this.#endStep(at)
+    if (this.#look?.now) this.#looks({ now: 'Choosing what I can take on…' }, at)
     this.streamed ??= { id: `${this.turn.id}:0`, text: '' }
     const offset = this.streamed.text.length
     this.streamed.text += delta
@@ -154,6 +174,8 @@ export class Conversation {
     const { turn } = this
     if (!turn) return
     this.#endStep(at)
+    if (this.#look?.now) this.#looks({}, at)
+    this.#look = undefined
     const partial = this.streamed
     this.streamed = undefined
     if (partial?.text.trim() && !this.events.some(({ event }) => event.kind === 'text' && event.id === partial.id)) this.add([{ kind: 'text', id: partial.id, text: partial.text, parent: null } as EventBody], at, turn.id)
@@ -237,7 +259,7 @@ export class Conversation {
         else this.#strangers.add(place)
         open = mine?.turn ?? id
         if (!this.title) this.title = title(str(turn.text))
-        this.add([{ kind: 'user', text: str(turn.text) } as EventBody, { kind: 'turnStart', turnId: open } as EventBody], at, open)
+        this.add([{ kind: 'user', text: asFind(str(turn.text), this.#before + place === 0) } as EventBody, { kind: 'turnStart', turnId: open } as EventBody], at, open)
         return
       }
       if (turn.role !== 'assistant' || stopped) return

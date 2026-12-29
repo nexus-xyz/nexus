@@ -48,7 +48,7 @@ export function UpdateRows({ state: { update, prefs, channels, updatesByHand: by
         }
         label={
           <span className="flex flex-wrap items-center gap-2 font-medium">
-            Nexus {info.data?.version ?? '…'} <Badge>Experimental</Badge>
+            Nexus {info.data?.version ?? '…'} {info.data?.version.includes('-') && <Badge>Beta</Badge>}
           </span>
         }
         hint={
