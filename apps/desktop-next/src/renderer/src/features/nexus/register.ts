@@ -5,7 +5,8 @@ import { defineCommand, part } from '@/models/registry'
 
 declare module '@/models/navigation/route' {
   interface Routes {
-    nexus: object
+    /** `routine`: one of its schedules, with what each run said. */
+    nexus: { routine?: string }
   }
 }
 defineRoute({ id: 'nexus', path: '/nexus', title: 'Nexus', component: part(() => import('./NexusPage').then((m) => m.NexusPage)) })

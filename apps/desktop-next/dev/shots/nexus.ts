@@ -262,6 +262,42 @@ export default {
   },
   page: { world: 'nexus-many', path: '/nexus', run: async (page) => (await page.getByText('Kim still waits').waitFor(), await page.locator('main').getByRole('button', { name: /^Find a train/ }).waitFor()) },
   'page-narrow': { world: 'nexus-many', path: '/nexus', size: [560, 800], run: async (page) => (await page.getByText('Kim still waits').waitFor(), await page.getByRole('button', { name: 'More for Nexus' }).click(), await page.getByRole('menuitem', { name: 'Memory' }).waitFor()) },
+  schedules: { world: 'nexus-routines', path: '/nexus', run: (page) => page.getByRole('region', { name: 'Schedules' }).getByText('Last run failed').waitFor() },
+  'schedules-phone': { world: 'nexus-routines', path: '/nexus', size: [390, 844], run: (page) => page.getByRole('region', { name: 'Schedules' }).getByText('Last run failed').waitFor() },
+  schedule: { world: 'nexus-routines', path: '/nexus?routine=r2', run: (page) => page.getByText('Kim left one comment').waitFor() },
+  'schedule-phone': { world: 'nexus-routines', path: '/nexus?routine=r2', size: [390, 844], run: (page) => page.getByText('Kim left one comment').waitFor() },
+  // Offered, kept once, and its first run comes in by itself. Then it goes for good.
+  'schedule-offer': { world: 'nexus-routines', run: async (page) => (await ask(page, 'every morning, summarize what my PRs need'), await page.getByRole('button', { name: 'Keep', exact: true }).waitFor()) },
+  'schedule-kept': {
+    world: 'nexus-routines',
+    run: async (page) => {
+      await ask(page, 'every morning, summarize what my PRs need')
+      await page.getByRole('button', { name: 'Keep', exact: true }).click()
+      await page.getByText('Schedule on').waitFor()
+      assert.equal(await page.getByRole('button', { name: 'Keep', exact: true }).count(), 0, 'it can be kept twice')
+    },
+  },
+  'schedule-first-run': {
+    world: 'nexus-routines',
+    run: async (page) => {
+      await ask(page, 'every morning, summarize what my PRs need')
+      await page.getByRole('button', { name: 'Keep', exact: true }).click()
+      await page.getByRole('button', { name: 'Open', exact: true }).click()
+      await page.getByText('The first run is in progress').waitFor()
+      await page.getByText('one open comment').waitFor()
+    },
+  },
+  'schedule-deleted': {
+    world: 'nexus-routines',
+    path: '/nexus?routine=r2',
+    run: async (page) => {
+      await page.getByRole('button', { name: 'Delete', exact: true }).click()
+      await page.getByRole('dialog').getByRole('button', { name: 'Delete', exact: true }).click()
+      const rows = page.getByRole('region', { name: 'Schedules' })
+      await rows.getByText('List new customer emails').waitFor()
+      assert.equal(await rows.getByText('Summarize what my PRs need').count(), 0, 'the deleted schedule is still listed')
+    },
+  },
   'page-no-brief': {
     ...one,
     world: 'nexus-met',
