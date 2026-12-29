@@ -124,7 +124,7 @@ export function guardContents() {
       event.preventDefault()
     })
     contents.setWindowOpenHandler(({ url, frameName }) => {
-      if (mayOpen(contents, url, frameName)) return { action: 'allow', overrideBrowserWindowOptions: { title: 'Presenter', autoHideMenuBar: true, webPreferences: { preload: undefined } } }
+      if (mayOpen(contents, url, frameName)) return { action: 'allow', overrideBrowserWindowOptions: { title: 'Presenter', autoHideMenuBar: true, webPreferences: { preload: undefined, sandbox: true, contextIsolation: true, nodeIntegration: false } } }
       if (trusted.has(contents.id)) void openOutside(url)
       return { action: 'deny' }
     })
