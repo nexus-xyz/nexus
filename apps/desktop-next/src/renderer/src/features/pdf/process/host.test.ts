@@ -27,7 +27,7 @@ class ElementFake extends EventTarget {
   focus() {}
 }
 
-class Port {
+class Port extends EventTarget {
   onmessage?: (event: { data: unknown }) => void
   receive(data: unknown) { this.onmessage?.({ data }) }
   postMessage = vi.fn((message: ToReader) => {
@@ -189,6 +189,16 @@ it('tells the frame once that the pointer left it, and drops keys of a frame wit
     clientX: 0, clientY: 0, button: 0, buttons: 0, deltaMode: 0, deltaX: 0, deltaY: 0, pointerId: 0,
   } })
   expect(key).not.toHaveBeenCalled()
+  pane.close()
+})
+
+it('opens again as soon as the process of the frame ends', () => {
+  const { pane, ports, frames } = setup()
+  ports[0]!.dispatchEvent(new Event('close'))
+  expect(frames).toHaveLength(2)
+  // The port of the frame that is gone says nothing more.
+  ports[0]!.dispatchEvent(new Event('close'))
+  expect(frames).toHaveLength(2)
   pane.close()
 })
 

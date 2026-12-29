@@ -62,10 +62,24 @@ it('reopens a dead frame once and reports the second failure', () => {
   const { pane, actions } = frame()
   actions.ping.mockReset()
   vi.advanceTimersByTime(10_000)
+  expect(actions.open).toHaveBeenCalledOnce()
+  vi.advanceTimersByTime(5_000)
   expect(actions.open).toHaveBeenCalledTimes(2)
   pane.died()
   expect(actions.failed).toHaveBeenCalledOnce()
   expect(actions.open).toHaveBeenCalledTimes(2)
+})
+
+it('opens again each time when it lasted for a while in between', () => {
+  const { pane, actions } = frame()
+  for (let n = 2; n < 5; n++) {
+    vi.setSystemTime(Date.now() + 61_000)
+    pane.died()
+    expect(actions.open).toHaveBeenCalledTimes(n)
+    pane.drawn()
+  }
+  expect(actions.failed).not.toHaveBeenCalled()
+  pane.close()
 })
 
 it('falls back after ten seconds without drawn and cancels timers on close', () => {

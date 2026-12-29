@@ -169,6 +169,8 @@ export class Pane {
         } else this.receive(data)
       }
       port1.onmessageerror = () => this.life.died()
+      // The browser closes the port when the frame's process ends.
+      port1.addEventListener('close', () => { if (this.port === port1) this.life.died() })
       frame.contentWindow.postMessage({
         kind: 'open', source: { bytes, size, sha256, width, cut, mediaType }, path, forAgent, ask: !!onAsk,
         outside: !!openOutside, os: platform().os, look: this.look(), visit: this.visit, password: this.#password,
