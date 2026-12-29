@@ -99,6 +99,13 @@ impl Setup {
         self.inner().began = repos;
     }
 
+    /// The sessions that follow a setup that was cut off and may run again: none when it does not.
+    pub(crate) fn runs_again_for(&self) -> Vec<String> {
+        let inner = self.inner();
+        let behind = inner.behind.as_ref().filter(|_| !inner.began.is_empty());
+        behind.map(|behind| behind.sessions.clone()).unwrap_or_default()
+    }
+
     /// What the script that was cut off began with, once: from then on, it does not run again. Nothing when that cannot
     /// be saved.
     pub(super) fn take_began(&self) -> Vec<Began> {

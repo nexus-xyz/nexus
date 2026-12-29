@@ -2349,6 +2349,14 @@ impl Api {
         let (Some(repo), Some(source)) = (self.setup.repo(), self.setup.token_source()) else {
             return;
         };
+        if matches!(start, cloud_setup::Start::CutOff(_)) {
+            // The host's start closed the row as failed (`Workbench::recover`). The setup runs again now.
+            for thread_id in self.setup.runs_again_for() {
+                if let Err(error) = self.wb.append(&thread_id, cloud_setup::behind::running_row(&thread_id)) {
+                    eprintln!("nexus-workbench: {thread_id}: {error}");
+                }
+            }
+        }
         let siblings = self.setup.siblings();
         let sibling_auths = match start {
             cloud_setup::Start::SetupAt(_) | cloud_setup::Start::CutOff(_) => Vec::new(),
