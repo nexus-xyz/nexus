@@ -26,7 +26,6 @@ const notSent = (results: Result[]) => results.filter((one) => one.status === 'f
 
 /** One send at a time: a dry run first, then the question where there is one to ask, then the send. */
 function useInviting() {
-  const access = useAccess()
   const client = useQueryClient()
   const granted = useQuery({ queryKey: ['members', 'granted'], queryFn: () => call('members.seatsGranted') })
   const [report, setReport] = useState<Report>()
