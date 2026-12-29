@@ -3978,7 +3978,7 @@ impl Workbench {
             let text = format!("Nexus could not continue this session after its plan's limit reset: {error}");
             let said = self
                 .append(thread_id, WbEvent::notice(text))
-                .and_then(|_| self.key_ended(thread_id, &error, false));
+                .and_then(|_| plan_then_key::key_ended(self, thread_id, &error, false));
             if let Err(error) = said {
                 eprintln!("nexus-workbench: {thread_id}: {error}");
             }
@@ -5729,7 +5729,7 @@ impl Workbench {
             self.send_step(thread_id, send_step::Step::Starting);
         }
         let _sending = Sending::hold(self, thread_id, creating).await;
-        self.back_on_plan(thread_id, self.live(thread_id).as_deref())?;
+        plan_then_key::back_on_plan(self, thread_id, self.live(thread_id).as_deref())?;
         // A new account or launch settings take effect between turns. The message resumes the conversation.
         if let Some(live) = self.live(thread_id) {
             let summary = self.record(thread_id)?.summary;
@@ -7043,7 +7043,7 @@ impl Workbench {
             })();
             let written = written.and_then(|()| match stopped {
                 true => Ok(()),
-                false => this.key_ended(&thread_id, &said, false),
+                false => plan_then_key::key_ended(this, &thread_id, &said, false),
             });
             // Nothing could be saved (a full disk): the screen still learns the session failed.
             if written.is_err()
@@ -8729,10 +8729,10 @@ impl Workbench {
                     }
                     if let Some(resets_at) = waits {
                         let ran = live.state().connection.model.clone();
-                        self.go_on_with_key(thread_id, resets_at, ran);
+                        plan_then_key::go_on_with_key(self, thread_id, resets_at, ran);
                     }
                     if let Some(said) = &ended_in
-                        && let Err(error) = self.key_ended(thread_id, said, true)
+                        && let Err(error) = plan_then_key::key_ended(self, thread_id, said, true)
                     {
                         eprintln!("nexus-workbench: {thread_id}: {error}");
                     }

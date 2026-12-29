@@ -97,7 +97,7 @@ impl Workbench {
             } else {
                 effort_across(agent, None, summary.effort)
             },
-            via: child_via(agent, self.lasting_payer(&summary).0),
+            via: child_via(agent, crate::plan_then_key::lasting_payer(self, &summary).0),
             worktree: true,
             // In a folder of repositories: a worktree of the one the agent names ([`Self::save_schedule`] refuses
             // a name that is not one of them), or none, and each run starts in the folder. Never guessed.

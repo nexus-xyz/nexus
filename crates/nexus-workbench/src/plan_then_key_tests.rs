@@ -67,18 +67,16 @@ async fn a_crash_before_the_continue_sends_it_once() {
         .change(&id, |record| record.summary.limited = Some(stop))
         .expect("the stop");
     let ran = || Some("claude-opus-5-6".to_string());
-    assert!(!workbench.pay_with_key(&id, resets_at - 1, ran()).expect("another stop"));
-    assert!(!workbench.pay_with_key(&id, resets_at, None).expect("no known model"));
-    assert!(workbench.pay_with_key(&id, resets_at, ran()).expect("the key"));
+    assert!(!pay_with_key(&workbench, &id, resets_at - 1, ran()).expect("another stop"));
+    assert!(!pay_with_key(&workbench, &id, resets_at, None).expect("no known model"));
+    assert!(pay_with_key(&workbench, &id, resets_at, ran()).expect("the key"));
     // A second answer finds the session moved.
-    assert!(!workbench.pay_with_key(&id, resets_at, ran()).expect("again"));
+    assert!(!pay_with_key(&workbench, &id, resets_at, ran()).expect("again"));
     let moved = workbench.record(&id).expect("record").summary;
     assert_eq!((moved.via, moved.model), (Via::Nexus, ran()));
     // What it starts meanwhile is the plan's.
     assert_eq!(
-        workbench
-            .lasting_payer(&workbench.record(&id).expect("record").summary)
-            .0,
+        lasting_payer(&workbench, &workbench.record(&id).expect("record").summary).0,
         Via::Subscription
     );
     workbench.shutdown().await;
@@ -120,7 +118,7 @@ async fn only_an_agent_that_keeps_its_conversation_goes_on_with_the_key() {
         workbench
             .change(&id, |record| record.summary.limited = Some(stop))
             .expect("the stop");
-        workbench.go_on_with_key(&id, stop.resets_at.expect("reset"), Some("a-model".into()));
+        go_on_with_key(&workbench, &id, stop.resets_at.expect("reset"), Some("a-model".into()));
         ids.push(id);
     }
     let noticed = |id: &str| {
