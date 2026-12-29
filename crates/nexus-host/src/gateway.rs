@@ -779,6 +779,48 @@ impl HeadlessHost {
         kept.cloned().unwrap_or(current)
     }
 
+    /// The sign-in of `scope` only: the current one when it is `scope`'s, else the newest background one kept for it.
+    /// None for any other organization: unlike [`HeadlessHost::sign_in_for`], never the current one in its place, so
+    /// a call for a run of one organization never goes with another organization's token.
+    fn sign_in_of(&self, scope: &str) -> Option<SignIn> {
+        // A wake writes a fresh token: read it before the call, as `client` does.
+        self.reload_credentials();
+        let current = self.current();
+        if current.scope.as_str() == scope {
+            return Some(current);
+        }
+        let background = self.background.read().unwrap_or_else(|poisoned| poisoned.into_inner());
+        background
+            .iter()
+            .rev()
+            .find(|kept| kept.scope.as_str() == scope)
+            .cloned()
+    }
+
+    /// Gateway's session routes with `machine`, a sign-in's client at `gateway`. On a cloud machine, the owner key of
+    /// its session, never the machine's token ([`crate::owner_key`]).
+    fn cloud_sessions_with(
+        &self,
+        machine: Client,
+        gateway: String,
+    ) -> Arc<dyn nexus_workbench::linked::cloud::CloudSessions> {
+        use nexus_workbench::linked::cloud::{CloudSessions, GatewaySessions};
+        let sessions: Arc<dyn CloudSessions> = match self.runners.get().filter(|runners| runners.is_cloud_machine()) {
+            Some(runners) => Arc::new(crate::owner_key::OwnerSessions {
+                keys: self.owner_keys.clone(),
+                machine,
+                gateway,
+                runners: runners.clone(),
+                secrets: self.history_secrets.clone(),
+            }),
+            None => Arc::new(GatewaySessions::new(machine)),
+        };
+        match self.upload_secrets() {
+            Some(secrets) => Arc::new(CloudChildren(sessions, secrets)),
+            None => sessions,
+        }
+    }
+
     /// The scope and identity of each background sign-in, oldest first.
     pub fn background_signed_in(&self) -> Vec<(String, String)> {
         let background = self.background.read().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -1073,28 +1115,30 @@ impl Host for HeadlessHost {
     fn bots_gateway(&self) -> Option<nexus_client::Client> {
         self.client()
     }
+    /// The client of `scope`'s own sign-in ([`HeadlessHost::sign_in_of`]): the organization shown or not, never
+    /// another one's.
+    fn bots_gateway_for(&self, scope: &str, _shown: bool) -> Option<nexus_client::Client> {
+        self.sign_in_of(scope)?.client
+    }
     fn on_cloud_machine(&self) -> bool {
         self.is_cloud_machine()
     }
     /// Gateway's session routes with this host's sign-in, read at each call: none while signed out. On a cloud
     /// machine, the owner key of its session, never the machine's token ([`crate::owner_key`]).
     fn cloud_sessions(&self) -> Option<Arc<dyn nexus_workbench::linked::cloud::CloudSessions>> {
-        use nexus_workbench::linked::cloud::{CloudSessions, GatewaySessions};
-        let machine = self.client()?;
-        let sessions: Arc<dyn CloudSessions> = match self.runners.get().filter(|runners| runners.is_cloud_machine()) {
-            Some(runners) => Arc::new(crate::owner_key::OwnerSessions {
-                keys: self.owner_keys.clone(),
-                machine,
-                gateway: self.current().gateway,
-                runners: runners.clone(),
-                secrets: self.history_secrets.clone(),
-            }),
-            None => Arc::new(GatewaySessions::new(machine)),
-        };
-        Some(match self.upload_secrets() {
-            Some(secrets) => Arc::new(CloudChildren(sessions, secrets)),
-            None => sessions,
-        })
+        let current = self.current();
+        Some(self.cloud_sessions_with(self.client()?, current.gateway))
+    }
+    /// [`Host::cloud_sessions`] with the sign-in of `scope` ([`HeadlessHost::sign_in_of`]): a run of an organization
+    /// the person switched away from starts and reads its cloud children with that organization's kept token, so
+    /// Gateway files them there. None for an organization with no sign-in here.
+    fn cloud_sessions_for(
+        &self,
+        scope: &str,
+        _shown: bool,
+    ) -> Option<Arc<dyn nexus_workbench::linked::cloud::CloudSessions>> {
+        let sign_in = self.sign_in_of(scope)?;
+        Some(self.cloud_sessions_with(sign_in.client?, sign_in.gateway))
     }
     /// Gateway's routes for the local children this computer runs, with the same sign-in: none while signed out.
     fn local_children(&self) -> Option<Arc<dyn nexus_workbench::linked::local_child::LocalChildren>> {

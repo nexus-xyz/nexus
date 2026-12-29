@@ -62,6 +62,35 @@ fn a_sign_out_drops_every_kept_sign_in() {
     assert!(!host.holds_sign_in(ORG_A, &identity("nxc_a")));
 }
 
+/// A run's Gateway calls (its cloud children, its bot tools) go with its own organization's token: the current one
+/// for the organization shown, the kept one for the organization left, and none for any other, never the shown one's.
+#[test]
+fn a_runs_gateway_calls_go_with_its_own_organizations_sign_in_only() {
+    let host = switched();
+    let token = |scope: &str| host.sign_in_of(scope).and_then(|sign_in| sign_in.token);
+    assert_eq!(token(ORG_A).as_deref(), Some("nxc_a"));
+    assert_eq!(token(ORG_B).as_deref(), Some("nxc_b"));
+    let elsewhere = "https://gateway.invalid|org_c";
+    assert_eq!(token(elsewhere), None);
+    for scope in [ORG_A, ORG_B] {
+        assert!(host.bots_gateway_for(scope, scope == ORG_B).is_some(), "{scope}");
+        assert!(host.cloud_sessions_for(scope, scope == ORG_B).is_some(), "{scope}");
+    }
+    // Even when the workbench takes it for the organization shown, another organization gets no client.
+    assert!(host.bots_gateway_for(elsewhere, true).is_none());
+    assert!(host.cloud_sessions_for(elsewhere, true).is_none());
+}
+
+/// A sign-out leaves the organization left no client: its runs' Gateway calls stop with it.
+#[test]
+fn a_sign_out_leaves_the_organization_left_no_gateway_client() {
+    let host = switched();
+    host.sign_out();
+    assert!(host.sign_in_of(ORG_A).is_none());
+    assert!(host.bots_gateway_for(ORG_A, false).is_none());
+    assert!(host.cloud_sessions_for(ORG_A, false).is_none());
+}
+
 #[test]
 fn a_kept_sign_in_goes_once_no_run_holds_it() {
     let host = switched();
