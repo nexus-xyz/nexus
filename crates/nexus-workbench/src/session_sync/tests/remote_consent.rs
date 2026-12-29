@@ -197,7 +197,7 @@ impl crate::api::Machine for NoMachine {
             problem: None,
         }
     }
-    fn subscriptions_allowed(&self) -> futures_util::future::BoxFuture<'static, bool> {
+    fn subscriptions_allowed(&self) -> futures::future::BoxFuture<'static, bool> {
         Box::pin(async { false })
     }
 }
