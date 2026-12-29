@@ -25,6 +25,8 @@ export interface Account {
   limits: readonly PlanLimit[]
   /** The organization's own key, for a session whose plan pays again later. */
   ownKey?: true
+  /** It pays for this session only until a time, which `about` says. */
+  ends?: true
   /** Why nothing can be picked on it. */
   why?: string
 }

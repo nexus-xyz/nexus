@@ -340,6 +340,7 @@ export class Hub {
       const said = this.lacks.includes('terminalList') ? old : old.replace('"terminals"', '"terminals","terminalList"')
       this.#hello = this.pushed || this.clones ? said.replace('"features":[', `"features":["${this.pushed ? 'machines' : 'projects","cloudClones'}",`) : said
       if (this.plans?.ownKey) this.#hello = this.#hello.replace('"features":[', '"features":["ownKey",')
+      if (this.plans?.nexusGoesOn) this.#hello = this.#hello.replace('"features":[', '"features":["nexusGoesOn",')
       this.before.forEach(({ call, args }, at) => void this.#ask(call, { ...args, idempotencyKey: `before:${at}` }))
       return [...this.#clients].forEach((client) => this.#welcome(client))
     }

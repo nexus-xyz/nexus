@@ -19,6 +19,12 @@ describe('Timeline', () => {
     expect(rows[1]).toMatchObject({ card: { state: 'declined' } })
   })
 
+  it('says who pays and until when, when Nexus goes on for the agent of a used-up plan', () => {
+    const until = 'On Nexus credits until your plan resets at 3:40 PM.'
+    const { rows } = read({ kind: 'agentSwitched', from: 'claude', to: 'nexus', text: until }, { kind: 'agentSwitched', from: 'claude', to: 'codex', text: 'Switched to Codex at turn 2. Its next message starts anew.' })
+    expect(rows).toMatchObject([{ text: until }, { text: 'Switched to codex' }])
+  })
+
   it('leaves the command out of a message that the app sent for the person', () => {
     const { rows } = read({ kind: 'user', text: '/find Look again' }, { kind: 'user', text: '/find my keys' })
     expect(rows).toMatchObject([{ text: 'Look again', finds: '/find Look again' }, { text: '/find my keys' }])
