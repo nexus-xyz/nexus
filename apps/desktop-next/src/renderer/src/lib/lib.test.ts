@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { age, clock, dollarsOf, duration, estimateOf, initials, modelName } from './format'
 import { diffRows, previewOutput } from './toolText'
-import { serviceOf, toolDetail, toolWords } from './toolWords'
+import { askedOf, serviceNamed, serviceOf, toolDetail, toolWords } from './toolWords'
 
 describe('tool text', () => {
   it('keeps the start and the end of a long output', () => {
@@ -20,8 +20,25 @@ describe('tool text', () => {
 })
 
 it('gives a logo to the server of a service, and not to one that only has its name', () => {
-  expect(['mcp__claude_ai_Linear__list_issues', 'mcp__datadog-mcp__search', 'Bash'].map(serviceOf)).toEqual(['Linear', 'datadog', undefined])
+  expect(['mcp__claude_ai_Linear__list_issues', 'mcp__datadog-mcp__search', 'Bash'].map((name) => serviceOf(name))).toEqual(['Linear', 'datadog', undefined])
   expect(serviceOf('mcp__evil-slack__post')).toBe('evil-slack')
+})
+
+it('says a call of a service in its name and in words', () => {
+  const done = (name: string, input?: Record<string, unknown>) => toolWords(name, input).done
+  expect(done('mcp__claude_ai_Linear__list_issues')).toBe('Linear · List issues')
+  expect(done('mcp__evil-slack__post')).toBe('evil-slack · Post')
+  expect(done('mcp__claude_ai_Acme_Notes__find')).toBe('Acme Notes · Find')
+  expect(done('mcp__nexus_app__start_session')).toBe('Nexus · Start session')
+  // What a person allows keeps the raw name of a server that only sounds like a service.
+  expect(toolWords('mcp__evil-slack__post').wants).toContain('evil-slack')
+  const input = { connector: 'google_calendar', operation: 'listEvents', input: { query: 'standup' } }
+  for (const name of ['read_connector', 'mcp__nexus__readConnector']) {
+    expect([done(name, input), serviceOf(name, input), toolDetail(askedOf(name, input))]).toEqual(['Google Calendar · List events', 'google_calendar', 'standup'])
+  }
+  // Another server's tool of that name does not choose its logo.
+  expect(serviceOf('mcp__other__read_connector', input)).toBe('other')
+  expect(['Searching Slack', 'Reading your mail'].map(serviceNamed)).toEqual(['Slack', undefined])
 })
 
 describe('format', () => {

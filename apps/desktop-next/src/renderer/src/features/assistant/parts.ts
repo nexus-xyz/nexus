@@ -46,6 +46,7 @@ export const useRunsOn = () => useNexus('runs-on', () => call('nexus.runsOn'))
 export const useMeetings = () => useNexus('meetings', () => call('nexus.meetings'))
 export const useVoice = () => useNexus('voice', () => call('nexus.voice'))
 export const useWatches = () => useNexus('watches', () => call('nexus.watches'))
+export const useLook = () => useNexus('look', () => call('nexus.look'))
 /** What waits there waits for the person, so it looks again while the page is open. Nothing of it is kept for later. */
 export function useVault() {
   const epoch = useScopeEpoch()

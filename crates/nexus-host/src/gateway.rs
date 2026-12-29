@@ -1041,6 +1041,25 @@ impl Host for HeadlessHost {
         })
     }
 
+    /// On a person's own computer only, as [`Self::own_key_pays`].
+    fn nexus_goes_on(&self, model: Option<String>) -> BoxFuture<'static, Result<Option<String>, String>> {
+        let (client, known) = (self.client(), self.prices.clone());
+        let cloud = self.is_cloud_machine();
+        Box::pin(async move {
+            if cloud {
+                return Err("A cloud session keeps the agent and the payer it started with.".into());
+            }
+            let client = client.ok_or("Sign in to Nexus first.")?;
+            let empty = known.read().map_or(true, |known| known.is_empty());
+            if empty {
+                refresh_catalog(&client, &known).await;
+            }
+            // The same model where Nexus has it.
+            let id = model.and_then(|model| known.read().ok()?.id(&model));
+            Ok(id.map(|id| id.as_str().to_string()))
+        })
+    }
+
     fn agent_context(&self, _agent: SessionAgent) -> BoxFuture<'static, Option<String>> {
         // On a cloud machine, the person's instructions and skills from their account (`crate::agent_context`); a
         // host with no `cloud.json` asks nothing.

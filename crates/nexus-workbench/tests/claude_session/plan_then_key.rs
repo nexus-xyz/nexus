@@ -6,7 +6,7 @@ use nexus_workbench::session_commands::Refusal;
 const BUDGET: &str = r#"API Error: 402 {"error":{"message":"The organization's budget is used up."}}"#;
 
 /// A session on the person's plan whose limit resets in an hour. Returns the reset, in milliseconds.
-async fn limited(s: &Setup, text: &str, model: Option<&str>) -> (String, i64) {
+pub(super) async fn limited(s: &Setup, text: &str, model: Option<&str>) -> (String, i64) {
     let resets = nexus_workbench::now_ms() / 1000 + 3600;
     let resets_at = ("FAKE_CLAUDE_RESETS_AT".into(), resets.to_string());
     s.host.extra.lock().expect("extra").extend([resets_at]);
@@ -35,12 +35,12 @@ fn payers(s: &Setup) -> Vec<Via> {
         .collect()
 }
 
-fn said(events: &[StoredEvent], words: &str) -> usize {
+pub(super) fn said(events: &[StoredEvent], words: &str) -> usize {
     notices(events).iter().filter(|text| text.contains(words)).count()
 }
 
 /// The press on "Continue on Acme's API key", or back on the plan, as the app sends it.
-async fn press(s: &Setup, id: &str, via: &str) -> Result<(), Refusal> {
+pub(super) async fn press(s: &Setup, id: &str, via: &str) -> Result<(), Refusal> {
     let args = serde_json::json!({ "session": id, "via": via, "idempotencyKey": "k" });
     let api = crate::api::api_for(s.workbench.clone(), s.root.clone());
     api.configure_session(serde_json::from_value(args).expect("the call"))
@@ -51,10 +51,11 @@ fn waits_until(resets: i64) -> Option<LimitStop> {
     Some(LimitStop {
         resets_at: Some(resets),
         scheduled: true,
+        credits: false,
     })
 }
 
-async fn settled(workbench: &Workbench, id: &str) {
+pub(super) async fn settled(workbench: &Workbench, id: &str) {
     tokio::time::sleep(Duration::from_millis(400)).await;
     assert!(thread(workbench, id).status != nexus_workbench::event::ThreadStatus::Running);
 }
@@ -79,7 +80,7 @@ async fn a_used_up_plan_waits_although_there_is_a_key() {
     s.workbench.continue_at_resets(resets + 60_000).await;
     let events = wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 3).await;
     assert_eq!(turn_ends(&events)[2], TurnStatus::Completed);
-    assert_eq!((continues(&events), said(&events, "key pays")), (1, 0));
+    assert_eq!((continues(&events), said(&events, "organization's key")), (1, 0));
     assert!(
         payers(&s).iter().all(|via| *via == Via::Subscription),
         "{:?}",
@@ -103,7 +104,10 @@ async fn a_press_goes_on_with_the_key_until_the_reset() {
     let events = wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 2).await;
     assert_eq!(turn_ends(&events), [TurnStatus::Error, TurnStatus::Completed]);
     assert_eq!(
-        (continues(&events), said(&events, "Your organization's key pays until")),
+        (
+            continues(&events),
+            said(&events, "On your organization's key until your plan resets")
+        ),
         (1, 1)
     );
     assert_eq!(payers(&s), [Via::Subscription, Via::Nexus]);
@@ -133,7 +137,7 @@ async fn a_press_goes_on_with_the_key_until_the_reset() {
     s.workbench.send(&id, "hello again").await.expect("send");
     let events = wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 4).await;
     assert_eq!(payers(&s), [Via::Subscription, Via::Nexus, Via::Subscription]);
-    assert_eq!(said(&events, "Your Claude plan pays again."), 1);
+    assert_eq!(said(&events, "Back on your Claude plan."), 1);
     let back = thread(&s.workbench, &id);
     // The default model is the default again.
     assert_eq!((back.via, back.model), (Via::Subscription, None));
@@ -178,7 +182,7 @@ async fn a_budget_that_refuses_leaves_the_session_waiting_for_the_reset() {
     wait_stopped(&s.workbench, &id, 1).await;
     settled(&s.workbench, &id).await;
     press(&s, &id, "nexus").await.expect("the press");
-    let events = wait_for(&s.workbench, &id, |e| said(e, "waits for your Claude plan") == 1).await;
+    let events = wait_for(&s.workbench, &id, |e| said(e, "Waiting for your Claude plan") == 1).await;
     settled(&s.workbench, &id).await;
     let waits = thread(&s.workbench, &id);
     assert_eq!(

@@ -1,5 +1,6 @@
 import { showHidden } from '@shared/links'
 import type { Prompt } from '@/models/sessions'
+import { toolKind, toolWords } from '@/lib/toolWords'
 
 // When an answer to a permission counts. A card can come up under a press that was meant for something else, so a key
 // allows only after a moment, and only once the whole request was in view (GPUI: approval_keys.rs, card_input.rs).
@@ -85,6 +86,8 @@ export function folderOf(input: Record<string, unknown>): string | undefined {
 export function lineOf(agent: string | null | undefined, { ask, summary }: Prompt): { line: string; whole: boolean } {
   if (!ask) return { line: summary, whole: false }
   const command = commandOf(agent, ask.tool, ask.input)
+  // The raw name of a server stays, unless it is the service's own: `evil-slack` must not read as Slack.
+  if (command === undefined && toolKind(ask.tool) === 'mcp' && (!summary || summary === ask.tool)) return { line: showHidden(toolWords(ask.tool).wants.replace(/^use /, '')), whole: false }
   if (command === undefined) return { line: summary || ask.tool, whole: false }
   const line = command.split('\n').find((one) => one.trim()) ?? ''
   return { line: showHidden(line), whole: !!command.trim() && !/[\n\r]/.test(command) && showHidden(command) === command && showHidden(folderOf(ask.input) ?? '') === (folderOf(ask.input) ?? '') }

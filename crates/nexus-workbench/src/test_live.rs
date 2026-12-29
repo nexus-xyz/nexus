@@ -128,7 +128,7 @@ pub(crate) fn live_of(
             steered_notices: Default::default(),
             notice_due: None,
             grant: Some(orchestra::Grant::new()),
-            refused: None,
+            limit: Default::default(),
             faults: Default::default(),
             busy_retries: 0,
             browser: Default::default(),

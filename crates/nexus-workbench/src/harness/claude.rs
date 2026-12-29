@@ -178,6 +178,10 @@ impl Harness for Claude {
         args
     }
 
+    fn titler(&self) -> crate::titler::Titler {
+        crate::titler::Titler::ClaudeCli
+    }
+
     fn protocol(&self, start: &Start) -> Box<dyn Protocol> {
         Box::new(crate::claude::Translator::new(start.on_subscription))
     }

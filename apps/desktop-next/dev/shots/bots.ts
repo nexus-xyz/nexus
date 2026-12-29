@@ -23,9 +23,24 @@ const made = async (on: Page) => {
 const named = async (on: Page) => {
   await on.getByLabel('Name', { exact: true }).fill('Changelog')
   await on.getByRole('button', { name: 'Create bot' }).click()
+  // With no plan here, the person says that the budget pays.
+  const greeting = on.getByText("Hey, I'm Changelog. What do you want me to do?")
+  const budget = on.getByRole('dialog').getByRole('button', { name: /^Use .* budget$/ })
+  await greeting.or(budget).waitFor()
+  if (await budget.isVisible()) await budget.click()
   await on.getByText("Hey, I'm Changelog. What do you want me to do?").waitFor()
   await on.getByRole('group', { name: 'Examples' }).waitFor()
   return on.getByRole('textbox', { name: 'Message Changelog' })
+}
+/** Creates it where nobody pays for it yet: the dialog stays, and says what is missing. */
+const nobody = async (on: Page) => {
+  await on.getByLabel('Name', { exact: true }).fill('Changelog')
+  await on.getByRole('button', { name: 'Create bot' }).click()
+  await on.getByRole('dialog').getByText('Nobody pays for this bot yet.').waitFor()
+}
+const unpaid = async (on: Page) => {
+  await newBot(on)
+  await nobody(on)
 }
 /** Says what the new bot is for, and waits for its card. */
 const tell = async (on: Page, box: Awaited<ReturnType<typeof named>>) => {
@@ -462,6 +477,17 @@ export default {
       await on.getByLabel('Name', { exact: true }).fill('triage')
       await on.getByRole('button', { name: 'Create bot' }).click()
       await on.getByText('You have a bot with this name. Pick another.').waitFor()
+    },
+  },
+  // No plan can pay here, so it is not created before the person says who pays.
+  'new-bot-unpaid': { world, path: '/', run: unpaid },
+  'new-bot-unpaid-phone': {
+    world,
+    path: '/settings?section=bots',
+    size: [390, 844],
+    run: async (on) => {
+      await on.getByRole('button', { name: 'New bot', exact: true }).last().click()
+      await nobody(on)
     },
   },
   'new-bot-phone': {

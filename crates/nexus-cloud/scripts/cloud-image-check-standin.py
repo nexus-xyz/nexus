@@ -11,6 +11,7 @@
   the real GitHub, without the made-up credential. Nothing can be pushed there.
 
 FOLDER/credential is the made-up credential, made here. FOLDER/standin.log has one line per request: never its body.
+For a command whose last word names the work, it also has what the host told that agent of the project's setup.
 """
 
 import base64
@@ -32,6 +33,13 @@ FOLDER = os.path.abspath(sys.argv[1])
 GATEWAY, GITHUB = (0, 0) if sys.argv[2:] == ["any"] else (47800, 47801)
 TERMINAL = "mcp__nexus_app__terminal_run"
 REPOSITORY = "mcp__nexus_app__get_repository"
+# What the host tells an agent of the project's setup (nexus-workbench's `behind.rs`), and the word for it in the log.
+SETUP = [
+    ("runs", "The project's setup still runs in the background."),
+    ("ended", "The project's setup ended."),
+    ("failed", "The project's setup failed."),
+    ("cut", "so the setup was cut off."),
+]
 
 
 def at(name):
@@ -153,6 +161,9 @@ class Gateway(Handler):
             log("model: get_repository is offered")
         if fetch and answered and tools:
             log("model: fetch answered:", json.dumps(answered))
+        told = [word for word, text in SETUP if text in json.dumps(messages)]
+        if command and told and tools:
+            log("model:", command.split()[-1], "was told of the setup:", *told)
         wanted = fetch is not None and answered is None and tools > 0
         run = command is not None and tools > 0 and not done and steps < 400
         log(f"model: {len(messages)} messages, {tools} tools, answers", f"with step {steps + 1}" if run else "with text")

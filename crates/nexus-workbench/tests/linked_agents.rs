@@ -7,6 +7,9 @@ use crate::support;
 use std::time::Duration;
 
 use nexus_workbench::event::{SessionAgent, TurnStatus, Via};
+use nexus_workbench::linked::cloud::ChildTransport;
+use nexus_workbench::schedules::When;
+use nexus_workbench::schedules::agents::AgentSchedule;
 use nexus_workbench::{
     HandOff, Limits, NewThread, OrchCode, ResultStatus, SubsessionAgents, Subsessions, Wait, WaitMode,
 };
@@ -86,22 +89,51 @@ async fn an_antigravity_subsession_of_a_gateway_lead_runs_on_the_persons_own_sig
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
+/// The built-in agent has no plan to run on. In a session on the person's plan an agent can't start it in any way.
 #[tokio::test]
-async fn a_nexus_subsession_of_a_subscription_lead_runs_through_gateway() {
-    let s = setup("agents-nexus-gateway", Limits::default());
-    let lead = root_at_work(
-        &s,
-        NewThread {
-            via: Via::Subscription,
-            ..new_root(&s.project, "relay Plan the release")
-        },
-    )
-    .await;
-    let done = finished_child(&s, &lead.id, child(SessionAgent::Nexus, "Review the changelog")).await;
-    assert_eq!((done.agent, done.via), (SessionAgent::Nexus, Via::Nexus));
-    let launch = launches_of(&s, &done.id).pop().unwrap_or_else(|| panic!("a launch"));
-    assert_eq!((launch.agent, launch.via), (SessionAgent::Nexus, Via::Nexus));
-    assert_eq!(result_of(&s, &lead.id, &done.id).await.status, ResultStatus::Completed);
+async fn an_agent_on_the_persons_plan_starts_nothing_that_costs_credits() {
+    let s = setup("agents-nexus-credits", Limits::default());
+    let on_plan = NewThread {
+        via: Via::Subscription,
+        ..new_root(&s.project, "relay Plan the release")
+    };
+    let lead = root_at_work(&s, on_plan).await;
+    let nexus = || child(SessionAgent::Nexus, "Review the changelog");
+    let hand_off = HandOff {
+        agent: SessionAgent::Nexus,
+        ..antigravity_handoff()
+    };
+    let schedule = AgentSchedule {
+        prompt: "Check the build".into(),
+        title: None,
+        when: When::Interval { minutes: 30 },
+        agent: Some(SessionAgent::Nexus),
+        model: None,
+        permission_mode: None,
+        max_runs_per_day: None,
+        catch_up: None,
+        overlap: None,
+        timeout_minutes: None,
+        repo: None,
+    };
+    let refusals = [
+        s.workbench.start_child(&lead.id, nexus()).await.map(drop),
+        s.workbench
+            .start_child_on(&lead.id, nexus(), ChildTransport::Gateway)
+            .await
+            .map(drop),
+        s.workbench.hand_off(&lead.id, hand_off).await.map(drop),
+        s.workbench.schedule_for(&lead.id, schedule).await.map(drop),
+    ];
+    for (way, refused) in refusals.into_iter().enumerate() {
+        let refused = refused.expect_err("it costs credits");
+        assert_eq!(refused.code, OrchCode::AgentNotAllowed, "{way}: {}", refused.message);
+        assert!(refused.message.contains("credits"), "{way}: {}", refused.message);
+    }
+    assert_eq!(s.workbench.threads().expect("sessions").len(), 1);
+    // An agent with a plan of its own starts as before.
+    let done = finished_child(&s, &lead.id, child(SessionAgent::Codex, "Review the changelog")).await;
+    assert_eq!(done.via, Via::Subscription);
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }

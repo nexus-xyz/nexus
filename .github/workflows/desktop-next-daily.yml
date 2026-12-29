@@ -163,7 +163,7 @@ jobs:
           - { name: 'nothing flickers, dark', run: 'npm run flicker dark' }
           - { name: 'nothing flickers, dark see-through', run: 'npm run flicker dark-glass' }
           - { name: 'long sessions', run: 'npm run long && GLIDES=1 npm run long "who scrolls up"' }
-          - { name: 'how much an idle app asks', run: 'npx tsx dev/quiet.ts' }
+          - { name: 'how much an idle app asks, and what it keeps', run: 'npx tsx dev/quiet.ts && npx tsx dev/memory.ts check' }
           - { name: 'the website on a slow phone', run: 'npm run phone' }
           # Ten rounds a day, since a rare failure shows only then.
           - { name: 'snooze, ten times', run: 'npx tsx dev/core-shell.ts x10 renames pins marks snoozes' }

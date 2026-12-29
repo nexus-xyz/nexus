@@ -66,6 +66,10 @@ impl Harness for Codex {
         crate::codex::args(start.model, start.effort)
     }
 
+    fn titler(&self) -> crate::titler::Titler {
+        crate::titler::Titler::CodexAppServer
+    }
+
     fn protocol(&self, start: &Start) -> Box<dyn Protocol> {
         Box::new(crate::codex::Driver::new(start))
     }
