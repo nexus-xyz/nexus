@@ -69,7 +69,7 @@ fn a_cut_off_setup_does_not_run_again_when_that_cannot_be_saved() {
     setup.began_with(vec![c1()]);
     std::fs::remove_file(&file).unwrap_or_else(|e| panic!("{e}"));
     std::fs::create_dir(&file).unwrap_or_else(|e| panic!("{e}"));
-    assert!(setup.take_began().is_empty());
+    assert!(!setup.begins_again());
     let _ = std::fs::remove_dir_all(&home);
 }
 
@@ -89,7 +89,7 @@ fn the_state_is_saved_in_a_new_file() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
-/// The host stopped in the middle, twice: the script may run again after the first stop only.
+/// The script may run again once. A host that stops before it began again still owes it, however often.
 #[test]
 fn a_cut_off_setup_may_run_again_once() {
     let home = dir("behind-again");
@@ -105,15 +105,20 @@ fn a_cut_off_setup_may_run_again_once() {
     first.setting_up(&repo);
     first.began_with(vec![c1()]);
     first.ready_early("p1".into());
-    assert_eq!(host().take_began(), [c1()]);
+    // Two hosts that stop while they prepare the run.
+    assert_eq!(host().began(), [c1()]);
+    let second = host();
+    assert_eq!(second.began(), [c1()]);
+    assert!(second.begins_again());
+    // That one stopped in the middle of the script.
     let third = host();
     assert!(third.running(), "its sessions wait on");
-    assert!(third.take_began().is_empty());
+    assert!(third.began().is_empty());
     // One that ended does not run again, also while its last process holds the sign-ins back.
     let ended = host();
     ended.began_with(vec![c1()]);
     ended.ended_behind_held(Some("it could not be stopped".into()), String::new(), true);
-    assert!(host().take_began().is_empty());
+    assert!(host().began().is_empty());
     let _ = std::fs::remove_dir_all(&home);
 }
 
