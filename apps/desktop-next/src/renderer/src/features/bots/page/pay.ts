@@ -9,7 +9,7 @@ import { useLists } from '@/models/sessions'
 import { core } from '@/services/core'
 import { call, platform } from '@/services/platform'
 import { keep, startBots } from '../api'
-import { agentOf, BOT_AGENTS, refusalLine } from '../rules/bots'
+import { agentOf, BOT_AGENTS, PLAN_CANT_PAY, refusalLine } from '../rules/bots'
 import { firstPays, nobodyPays, paysFor, type PaysFor, planRow } from '../rules/pays'
 
 // What a bot runs on: its model and who pays.
@@ -47,8 +47,8 @@ export const planLocked = (pays: PaysFor | undefined): string | undefined => {
   return row ? (row.off ? row.detail : undefined) : "A bot can't run on a plan here."
 }
 
-/** Shows at once, and goes back if Gateway refuses. */
-export async function changeBot(bot: Bot, change: BotChange): Promise<boolean> {
+/** Shows at once, and goes back if Gateway refuses. `budget`: what the person can choose when a plan can't pay for it. */
+export async function changeBot(bot: Bot, change: BotChange, budget = 'the budget'): Promise<boolean> {
   const same = samePerson()
   const { model, effort, ...rest } = change
   keep({ ...bot, ...rest, ...('model' in change && { model: model ?? undefined }), ...('effort' in change && { effort: effort ?? undefined }) })
@@ -61,7 +61,7 @@ export async function changeBot(bot: Bot, change: BotChange): Promise<boolean> {
     if (!same()) return false
     keep(bot)
     const refusal = error as { status?: number; code?: string | null; message: string }
-    if (refusal.status) notify(`${bot.name} didn't change`, { tone: 'error', description: refusalLine(refusal, change.agent ?? bot.agent, change.model ?? undefined) })
+    if (refusal.status) notify(`${bot.name} didn't change`, { tone: 'error', description: refusalLine(refusal, change.agent ?? bot.agent, change.model ?? undefined), ...(refusal.code === PLAN_CANT_PAY && { stays: true, action: { label: `Use ${budget}`, run: () => void changeBot(bot, { ...change, pays: 'credits' }, budget) } }) })
     else failed(`Couldn't change ${bot.name}`)(error)
     return false
   }

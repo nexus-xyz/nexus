@@ -59,6 +59,16 @@ const withPlan = async (on: Page) => {
   await row(on, 'Shepherd').waitFor()
 }
 
+/** The bot's runs wait for `code`. */
+const because = async (on: Page, code: string) => {
+  await on.route('**/v1/bots/bot_docs/**', async (route) => route.fulfill({ body: (await (await route.fetch()).text()).replaceAll('waiting_for_computer', code), contentType: 'application/json' }))
+  await on.reload()
+}
+const CANT_PAY = "Your plan can't pay for this agent in the cloud. Choose who pays."
+/** Gateway takes no bot that a plan pays for. */
+const cantPay = (on: Page) =>
+  on.route('**/v1/bots{,/bot_shepherd}', (route) => (route.request().postData()?.includes('"pays":"plan"') ? route.fulfill({ status: 422, json: { error: { code: 'plan_agent_unsupported', message: "Your plan can't pay for this bot. Set pays to credits." } } }) : route.fallback()))
+
 export default {
   sidebar: { world, path: '/', run: (on) => row(on, 'Shepherd, needs input').waitFor() },
   'sidebar-all': {
@@ -213,6 +223,53 @@ export default {
       await on.getByText('Waiting for your computer').waitFor()
       await on.getByRole('button', { name: /^Billed to/ }).click()
       await on.getByText('Connect your Claude plan in Settings first.').waitFor()
+    },
+  },
+  // Gateway says that no plan can run this bot's agent on a machine.
+  'plan-cant-run': {
+    world: 'bots-plan',
+    path: page('bot_docs'),
+    run: async (on) => {
+      await because(on, 'plan_unsupported')
+      await on.getByText('No plan can run this agent in the cloud').waitFor()
+      await on.getByRole('button', { name: 'Change billing' }).waitFor()
+    },
+  },
+  'plan-not-heard': {
+    world: 'bots-plan',
+    path: page('bot_docs'),
+    run: async (on) => {
+      await because(on, 'no_plan')
+      await on.getByText('Waiting for your Claude plan').waitFor()
+    },
+  },
+  // Gateway refuses the plan for this agent, and the person says who pays instead.
+  'plan-refused-new': {
+    world: 'bots-plan',
+    refused: '422',
+    path: page('bot_shepherd'),
+    run: async (on) => {
+      await withPlan(on)
+      await cantPay(on)
+      await newBot(on)
+      await on.getByLabel('Name', { exact: true }).fill('Changelog')
+      await on.getByRole('button', { name: 'Create bot' }).click()
+      await on.getByRole('dialog').getByText(CANT_PAY).waitFor()
+      await on.getByRole('dialog').getByRole('button', { name: /^Use .* budget$/ }).waitFor()
+    },
+  },
+  'plan-refused-change': {
+    world: 'bots-plan',
+    refused: '422',
+    path: page('bot_shepherd'),
+    run: async (on) => {
+      await withPlan(on)
+      await cantPay(on)
+      await on.getByRole('button', { name: /^Billed to/ }).click()
+      await on.getByRole('radio', { name: /^Claude plan/ }).click()
+      await on.getByText(CANT_PAY).waitFor()
+      await on.keyboard.press('Escape')
+      await on.getByRole('button', { name: /^Use .* budget$/ }).waitFor()
     },
   },
   menu: {

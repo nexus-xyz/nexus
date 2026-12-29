@@ -2349,6 +2349,14 @@ impl Api {
         let (Some(repo), Some(source)) = (self.setup.repo(), self.setup.token_source()) else {
             return;
         };
+        if matches!(start, cloud_setup::Start::CutOff(_)) {
+            // The host's start closed the row as failed (`Workbench::recover`). The setup runs again now.
+            for thread_id in self.setup.runs_again_for() {
+                if let Err(error) = self.wb.append(&thread_id, cloud_setup::behind::running_row(&thread_id)) {
+                    eprintln!("nexus-workbench: {thread_id}: {error}");
+                }
+            }
+        }
         let siblings = self.setup.siblings();
         let sibling_auths = match start {
             cloud_setup::Start::SetupAt(_) | cloud_setup::Start::CutOff(_) => Vec::new(),
@@ -2867,6 +2875,13 @@ impl Api {
         let gateway = self.gateway_start(&args)?;
         // A bot's conversation starts no subsessions; its bot tools do not need them (`orchestra::bots`).
         let orchestration = !gateway && args.orchestration.unwrap_or(self.wb.config().subsessions);
+        // A repository of the project that the first message names is fetched beside the first one.
+        let named = self
+            .wb
+            .later_repositories()
+            .filter(|later| later.is_project(Path::new(&project.path)))
+            .map(|later| later.fetch_named(&args.text))
+            .unwrap_or_default();
         // Mentions come from the text as typed, not the file references prepare_files adds to `text`.
         let local_provider = args.provider.is_some();
         if local_provider {
@@ -2893,6 +2908,10 @@ impl Api {
         let alone = crate::commands::goes_alone(&text);
         let context = match &told {
             Some(told) if !alone => nexus_note::after(&context, &nexus_note::note(told)),
+            _ => context,
+        };
+        let context = match cloud_setup::fetching_note(&named) {
+            Some(note) if !alone => nexus_note::after(&context, &nexus_note::note(&note)),
             _ => context,
         };
         crate::start_timing::mark("mentions");

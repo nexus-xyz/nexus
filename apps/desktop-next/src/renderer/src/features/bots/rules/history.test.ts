@@ -48,7 +48,7 @@ describe('a row', () => {
   })
   it('says what came of it, or why nothing did', () => {
     expect(outcomeOf(run({ outcomeLine: 'Fixed 2 tests' }))).toEqual({ text: 'Fixed 2 tests', tone: 'plain', why: false })
-    expect(outcomeOf(run({ status: 'queued', reason: { code: 'no_plan' } }))).toMatchObject({ text: 'Connect your Claude plan to start this', why: true })
+    expect(outcomeOf(run({ status: 'queued', reason: { code: 'no_plan' } }))).toMatchObject({ text: 'Waiting for your Claude plan', why: true })
     expect(outcomeOf(run({ status: 'expired', attempt: 2 }))).toMatchObject({ text: "It didn't start. It tried 2 times.", tone: 'faint' })
     expect(outcomeOf(run({ status: 'failed', reason: { code: 'budget_limit' }, outcomeLine: 'x' }))).toMatchObject({ text: "You've reached your monthly limit", tone: 'error' })
     expect(outcomeOf(run({ status: 'needs_decision' }))).toMatchObject({ text: 'Needs your input', tone: 'strong' })
