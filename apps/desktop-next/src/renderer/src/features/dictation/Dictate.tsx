@@ -66,7 +66,8 @@ export function Dictate({ field, disabled, starts }: { field: string; disabled?:
             <Listening onStop={toggle} />
           </Suspense>
         ) : (
-          <span className={cn('flex items-center gap-0.5 rounded-control', open && 'bg-pressed')}>
+          // The arrow sits right after the microphone, 2 px clear of the fill the microphone has under the pointer.
+          <span className={cn('flex items-center rounded-control', open && 'bg-pressed')}>
             <IconButton
               data-morph
               icon={refused ? MicOff : Mic}
@@ -79,7 +80,7 @@ export function Dictate({ field, disabled, starts }: { field: string; disabled?:
             <Menu open={open} onOpenChange={(menu) => useDictation.setState({ menu: menu ? field : undefined })}>
               <Tooltip label="Choose a microphone">
                 <MenuTrigger asChild>
-                  <button type="button" aria-label="Choose a microphone" disabled={disabled} className="transition-state flex h-7 w-6 shrink-0 items-center justify-center rounded-sm text-faint hover:text-strong disabled:opacity-40 data-[state=open]:text-foreground">
+                  <button type="button" aria-label="Choose a microphone" disabled={disabled} className="transition-state flex h-7 w-4 shrink-0 items-center justify-center rounded-sm text-faint hover:text-strong disabled:opacity-40 data-[state=open]:text-foreground">
                     <Icon icon={ChevronDown} size={12} className={cn('transition-state', open && 'rotate-180')} />
                   </button>
                 </MenuTrigger>
