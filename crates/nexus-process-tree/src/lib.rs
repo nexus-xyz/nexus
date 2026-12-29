@@ -1,5 +1,7 @@
 //! What an agent run left behind, found by its mark, and the ties that end a run with its owner.
 //!
+//! CI rehearsal for ENG-33843, do not merge.
+//!
 //! A harness (Claude Code, Codex, OpenCode) starts MCP servers and shells. Some of them leave the harness's process
 //! group (Codex gives each MCP server a group of its own, OpenCode a session of its own), so a signal to the group
 //! misses them, and they outlive the run. Every process inherits its parent's environment, though: the app puts a
