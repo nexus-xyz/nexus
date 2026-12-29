@@ -33,6 +33,7 @@ import { openOutside, surfaceOf, type Surface } from './security'
 import { called } from './stoodStill'
 import { hasTray } from './tray'
 import { checkForUpdates, downloadUpdate, restartToUpdate, updateChannels, updatesByHand, updateState } from './updates'
+import { filmHandlers } from './film'
 import { webHandlers } from './web'
 import { ask, bringForward, held, newWindow, pageReady, sendAll, setGlass, showing, titleBarSymbols, unsaved } from './windows'
 
@@ -50,8 +51,8 @@ export const tellState = () => sendAll('app.desktop.changed', desktopState())
 /** An address inside the page, such as `/session/th_1`. */
 const isPath = (path: unknown): path is string => typeof path === 'string' && path.length < 2_000 && /^\/(?![/\\])[^\t\r\n]*$/.test(path)
 
-/** The pill has four buttons and the way back, and Ask Nexus has no Browser. */
-const allowed = (surface: Surface, method: string) => (surface === 'pill' ? method === 'app.web.say' : surface !== 'panel' || !method.startsWith('app.web.'))
+/** The pill has four buttons and the way back, and Ask Nexus has no Browser and no Video. */
+const allowed = (surface: Surface, method: string) => (surface === 'pill' ? method === 'app.web.say' : surface !== 'panel' || !/^app\.(web|film)\./.test(method))
 
 /** Today's app has its folder beside ours. */
 let pdfFolder: ReturnType<typeof pdfFiles> | undefined
@@ -62,6 +63,7 @@ const drafts = () => draftFiles(join(app.getPath('userData'), 'draft-files'))
 
 const handlers: Handlers = {
   ...webHandlers,
+  ...filmHandlers,
   ...microphoneHandlers,
   ...contactsHandlers,
   'app.keepStorage': (_params, { sender }) => sender.session.flushStorageData(),

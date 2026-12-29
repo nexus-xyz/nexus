@@ -17,8 +17,8 @@ export default defineConfig({
     resolve: { alias: { '@shared': shared } },
     build: {
       externalizeDeps: true,
-      // Main and the host are two processes. The host has every socket, so main only does windows.
-      rollupOptions: { input: { index: resolve(import.meta.dirname, 'src/main/index.ts'), host: resolve(import.meta.dirname, 'src/host/index.ts'), carry: resolve(import.meta.dirname, 'src/host/carry/worker.ts') } },
+      // Main and the host are two processes. The host has every socket, so main only does windows. `film` builds a project's film.
+      rollupOptions: { input: { index: resolve(import.meta.dirname, 'src/main/index.ts'), host: resolve(import.meta.dirname, 'src/host/index.ts'), carry: resolve(import.meta.dirname, 'src/host/carry/worker.ts'), film: resolve(import.meta.dirname, 'src/film/worker/index.ts') } },
     },
   },
   preload: {
@@ -26,8 +26,11 @@ export default defineConfig({
     resolve: { alias: { '@shared': shared } },
     build: {
       externalizeDeps: false,
+      // A sandboxed preload cannot load a second file, so none may share one.
+      isolatedEntries: true,
       rollupOptions: {
-        input: { index: resolve(import.meta.dirname, 'src/preload/index.ts') },
+        // `film-page` is no preload: it is the script of the film's page, which too must be one file.
+        input: { index: resolve(import.meta.dirname, 'src/preload/index.ts'), film: resolve(import.meta.dirname, 'src/preload/film.ts'), 'film-page': resolve(import.meta.dirname, 'src/film/page/index.ts') },
         // A sandboxed preload must be CommonJS.
         output: { format: 'cjs', entryFileNames: '[name].cjs' },
       },

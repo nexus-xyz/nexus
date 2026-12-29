@@ -48,7 +48,12 @@ export async function openOutside(text: unknown) {
 }
 
 /** Before `ready`. */
-export const claimScheme = () => protocol.registerSchemesAsPrivileged([{ scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, codeCache: true } }])
+export const claimScheme = () =>
+  protocol.registerSchemesAsPrivileged([
+    { scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, codeCache: true } },
+    // A film's page (src/main/film). `stream`: its sounds and videos start before they are read whole.
+    { scheme: 'film', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, codeCache: true } },
+  ])
 
 const root = join(__dirname, '../renderer')
 const TYPES = { html: 'text/html', js: 'text/javascript', css: 'text/css' }

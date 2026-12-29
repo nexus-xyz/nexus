@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer, webFrame } from 'electron'
 import { isAppMethod, type AppEventName, type HostMethod } from '@shared/contract'
 import { canBlur } from '@shared/blur'
 import { isCoreConnect } from '@shared/core'
+import type { FilmPort } from '@shared/film/port'
 import type { FromHost, Refusal, RpcCore, RpcRequest, RpcSpeech } from '@shared/ipc'
 import { isSpeechConnect } from '@shared/speech'
 import type { NexusBridge } from './api'
@@ -72,6 +73,11 @@ window.addEventListener('message', (event) => {
   const send = () => port?.postMessage(what, [end])
   if (port) send()
   else queuedPorts.push(send)
+})
+
+ipcRenderer.on('film-port', (event, session: string) => {
+  const [end] = event.ports
+  if (end) window.postMessage({ kind: 'nexus:film-port', session } satisfies FilmPort, window.location.origin, [end])
 })
 
 ipcRenderer.on('app:event', (_e, event: AppEventName, payload: unknown) => emit(event, payload))
