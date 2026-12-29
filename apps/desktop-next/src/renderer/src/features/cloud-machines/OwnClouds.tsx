@@ -4,7 +4,6 @@ import { useEffect, useState } from 'react'
 import { confirm, FormRow, Row, Section, useFailure, useSave } from '@/features/settings'
 import { useAccess } from '@/models/access'
 import { plain } from '@/models/desktop'
-import { navigate } from '@/models/navigation'
 import { call } from '@/services/platform'
 import { Badge, Button, Input, Spinner } from '@/ui'
 import { ServiceMark } from '@/ui/ServiceMark'
@@ -21,11 +20,11 @@ const WAIT = 5 * 60_000
 const EVERY = 3_000
 
 const readOf = <T,>(query: UseQueryResult<T | null>) => ({ data: query.data, failed: query.data === undefined && query.isError })
-const placement = () => navigate('settings', { section: 'cloud-policy', row: 'placement' })
 
 export function OwnClouds() {
   const access = useAccess()
   const may = access.can('org.settings')
+  const client = useQueryClient()
   // A sign-in at boat.dev is under way: its answer is read until it comes, the person cancels, or the wait is over.
   const [waiting, setWaiting] = useState(false)
   useEffect(() => {
@@ -38,6 +37,9 @@ export function OwnClouds() {
   // The person approved it at boat.dev: the row says so, and the wait is over.
   const connected = !!boat.data?.connection && !boat.data.broken
   if (waiting && connected) setWaiting(false)
+  // "Where machines run" above lists the connected clouds: it reads them again when one comes or goes.
+  const daytonaConnected = !!daytona.data?.connected
+  useEffect(() => void client.invalidateQueries({ queryKey: ['org', 'placement'] }), [client, connected, daytonaConnected])
   if (!may || !sectionShows(readOf(boat), readOf(daytona))) return null
   return (
     <Section title="Your own cloud" anchor="own-cloud">
@@ -108,7 +110,6 @@ function Boat({ query, waiting, wait, stop }: { query: UseQueryResult<BoatCloud 
           {account && <span className={boat.broken ? 'block text-warning' : 'block'}>{account}</span>}
         </>
       }
-      open={placement}
     >
       {save.status}
       {boat.connection && !boat.broken && <Badge tone="success">Connected</Badge>}
@@ -158,7 +159,6 @@ function Daytona({ query }: { query: UseQueryResult<DaytonaCloud | null> }) {
             {account && <span className="block">{account}</span>}
           </>
         }
-        open={placement}
       >
         {daytona.connected ? (
           <>

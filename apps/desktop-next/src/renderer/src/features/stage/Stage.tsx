@@ -29,8 +29,8 @@ export function Stage({ children }: { children: ReactNode }) {
         <div aria-hidden className="drag h-11 shrink-0" />
         {/* Without a bar: it would push the mark aside as a card grows. The card keeps its buttons in reach. */}
         <div className="scroll-y drag flex min-h-0 flex-1 flex-col [scrollbar-width:none]">
-          {/* From a fixed height down, so that the mark never moves while the cards below it change size. */}
-          <div className="no-drag mx-auto flex w-full max-w-128 flex-col items-center px-6 pt-[clamp(0px,min(50vh-22rem,100vh-51rem),20vh)] pb-1">
+          {/* In the middle, whatever its height. Its size changes smoothly (Frame), so the mark rides along and never jumps. */}
+          <div className="no-drag m-auto flex w-full max-w-118 flex-col items-center px-6 pb-1">
             <Mark />
             {children}
           </div>

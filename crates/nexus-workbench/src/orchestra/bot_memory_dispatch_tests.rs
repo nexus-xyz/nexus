@@ -258,3 +258,31 @@ async fn a_tool_call_reaches_gateway_with_the_machine_key_only_on_a_served_cloud
         server.abort();
     }
 }
+
+/// The setup tools travel the same way under their own switch: a machine with bot memory alone lists none of them.
+#[tokio::test]
+async fn a_bot_reaches_its_setup_only_where_gateway_serves_it() {
+    for (features, served) in [
+        (json!({"bots": true, "botMemory": true, "botSetup": true}), true),
+        (json!({"bots": true, "botMemory": true}), false),
+    ] {
+        let (url, seen, server) = gateway(features.clone()).await;
+        let (_wb, _root, mcp, token) = armed(&url, true).await;
+        let listed = rpc(&mcp, &token, "tools/list", json!({})).await;
+        let listed = listed["result"]["tools"].as_array().expect("tools");
+        for name in super::bot_setup::NAMES {
+            assert_eq!(
+                listed.iter().any(|tool| tool["name"] == name),
+                served,
+                "{features}: {name}"
+            );
+        }
+        let call = json!({"name": "read_bot_setup", "arguments": {"bot_id": "bot_ci"}});
+        rpc(&mcp, &token, "tools/call", call).await;
+        let asked = seen.lock().expect("log").iter().any(|(method, path, auth)| {
+            method == "GET" && path == "/v1/bots/bot_ci/setup" && auth.contains(MACHINE_KEY)
+        });
+        assert_eq!(asked, served, "{features}");
+        server.abort();
+    }
+}

@@ -968,6 +968,8 @@ export default {
       await ask.waitFor({ state: 'hidden' })
     },
   },
+  'billing-price-change': { ...at('billing', 'Nexus pricing and the Customer Terms change on', { world: 'price-change' }) },
+  'billing-price-change-phone': { ...at('billing', 'Nexus pricing and the Customer Terms change on', { world: 'price-change', size: [390, 844] }) },
   /** A new card saved on Stripe's page shows by itself, with no reload and no click. */
   'billing-after-stripe': {
     world: 'stripe-later',
@@ -1009,6 +1011,52 @@ export default {
       await page.getByRole('dialog').or(page.getByRole('alertdialog')).waitFor()
     },
   },
+  'plan-cancel': { path: '/settings?section=billing', run: async (page) => page.getByRole('button', { name: 'Cancel plan' }).scrollIntoViewIfNeeded() },
+  'plan-cancel-phone': { path: '/settings?section=billing', size: [390, 844], run: async (page) => page.getByRole('button', { name: 'Cancel plan' }).scrollIntoViewIfNeeded() },
+  /** The day comes from the preview, and nothing is cancelled yet. */
+  'plan-cancel-asks': {
+    path: '/settings?section=billing',
+    run: async (page) => {
+      await page.getByRole('button', { name: 'Cancel plan' }).click()
+      await page.getByText('Your plan ends on', { exact: false }).waitFor()
+      await page.getByRole('button', { name: 'Keep plan' }).waitFor()
+    },
+  },
+  'plan-cancelled': {
+    path: '/settings?section=billing',
+    run: async (page) => {
+      await page.getByRole('button', { name: 'Cancel plan' }).click()
+      await page.getByRole('dialog').or(page.getByRole('alertdialog')).getByRole('button', { name: 'Cancel plan' }).click()
+      await page.getByRole('button', { name: 'Keep my plan' }).scrollIntoViewIfNeeded()
+      await page.getByRole('button', { name: 'Cancel plan' }).waitFor({ state: 'hidden' })
+    },
+  },
+  'plan-contract': {
+    world: 'plan-contract',
+    path: '/settings?section=billing',
+    run: async (page) => {
+      await page.getByRole('button', { name: 'Switch to Teams Max' }).scrollIntoViewIfNeeded()
+      if (await page.getByRole('button', { name: 'Cancel plan' }).count()) throw new Error('A plan under contract has no Cancel plan.')
+    },
+  },
+  /** A discount is named beside the plan, and the prices say they are before it. */
+  'plan-discount': {
+    world: 'plan-discount',
+    path: '/settings?section=billing',
+    run: async (page) => page.getByText('Your plan: 20% off until', { exact: false }).scrollIntoViewIfNeeded(),
+  },
+  /** While a change settles, no plan can be bought, switched or cancelled. */
+  'plan-settling': {
+    world: 'plan-settling',
+    path: '/settings?section=billing',
+    run: async (page) => {
+      await page.getByText('Your plan is still updating.', { exact: false }).scrollIntoViewIfNeeded()
+      for (const name of ['Switch to Teams Max', 'Cancel plan']) {
+        if (await page.getByRole('button', { name }).isEnabled()) throw new Error(`${name} must wait while the plan settles.`)
+      }
+    },
+  },
+  'plan-settling-phone': { world: 'plan-settling', path: '/settings?section=billing', size: [390, 844], run: async (page) => page.getByText('Your plan is still updating.', { exact: false }).scrollIntoViewIfNeeded() },
   plans: {
     path: '/settings?section=billing',
     run: async (page) => {

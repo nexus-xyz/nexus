@@ -36,6 +36,8 @@ const LISTEN_WAIT_MS = 10_000
 const LOCK_WAIT_MS = 3_000
 /** How often an engine is started again because another one still had the lock. */
 const LOCK_TRIES = 5
+/** The app that started an engine writes its note a moment after the engine answers. One with no note by then has none. */
+const NOTE_WAIT_MS = 1_000
 /** An engine of this computer takes a connection at once, or it is stuck. */
 const ANSWER_WAIT_MS = 2_000
 const IDLE_EXIT_SECS = 900
@@ -412,6 +414,12 @@ export class LocalService {
     return engine && (process.platform === 'win32' ? pidAlive(engine.pid) : lockPid(servicePaths().hostLock) === engine.pid) ? engine : undefined
   }
 
+  /** The same, for an engine that another app may have started this moment: it has no note yet. */
+  async #notedEngine(): Promise<KeptEngine | undefined> {
+    for (const until = Date.now() + NOTE_WAIT_MS; !this.#runningEngine() && serviceRunning() && Date.now() < until; ) await new Promise((r) => setTimeout(r, POLL_MS))
+    return this.#runningEngine()
+  }
+
   /** What may hold an update in the organizations that the engine does not show now. */
   #elsewhere(): Holding[] {
     const left = this.#runningEngine()?.left
@@ -458,7 +466,7 @@ export class LocalService {
   }
   /** The engine first stops the account's agents, if it says so (`stopsAgents`). For any other one `#endSignedIn` ends it. */
   async #signOut(client: Client): Promise<void> {
-    const engine = this.#runningEngine()
+    const engine = await this.#notedEngine()
     // An engine that keeps none signs in with nothing that another one kept, so nobody is signed in to it unless we did
     // that. The note stays for the next one that can.
     if (!has(client, 'keepSignIn')) {
@@ -498,12 +506,17 @@ export class LocalService {
   async #endSignedIn(): Promise<void> {
     const p = servicePaths()
     if (!serviceRunning(p)) return
-    const engine = this.#runningEngine()
-    if (engine?.free) return
+    const engine = await this.#notedEngine()
+    if (engine?.free || !serviceRunning(p)) return
+    const old = lockPid(p.hostLock)
+    // Windows does not show whose the lock is, but the note says which one ran.
+    const gone = () => (process.platform === 'win32' ? !!engine && !pidAlive(engine.pid) : lockPid(p.hostLock) !== old)
     if (engine && !this.#child) process.kill(engine.pid, 'SIGTERM')
     else this.#stopEngine()
     for (const deadline = Date.now() + STOP_WAIT_MS; Date.now() < deadline; ) {
-      if (!lockHeld(p.hostLock)) return
+      // Another app of this person may start the next engine at once. That one has the lock then, and the old one is gone:
+      // it is signed out like any other, before it is shown (`#signIn`).
+      if (!lockHeld(p.hostLock) || gone()) return
       await new Promise((r) => setTimeout(r, POLL_MS))
     }
     throw new EngineFailed(problemOf('no-answer', p.log, "Nexus couldn't close the background service of your last sign-in."))

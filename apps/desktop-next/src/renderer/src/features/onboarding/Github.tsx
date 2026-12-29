@@ -5,10 +5,10 @@ import { accountsOf, countOf } from './githubAccounts'
 import { on, settled, StepFrame } from './StepFrame'
 import { useGithubTrip } from './useGithubTrip'
 
-const REASONS: { icon: LucideIcon; text: string }[] = [
-  { icon: ListChecks, text: 'Nexus can only access the repositories you choose.' },
-  { icon: GitPullRequestArrow, text: 'Review changes before you open a pull request.' },
-  { icon: KeyRound, text: 'Your GitHub token is never saved on cloud machines.' },
+const REASONS: { icon: LucideIcon; title: string; about: string }[] = [
+  { icon: ListChecks, title: 'Only the repositories you choose', about: 'Change the list on GitHub any time' },
+  { icon: GitPullRequestArrow, title: 'You review every change', about: 'Before it becomes a pull request' },
+  { icon: KeyRound, title: 'Your token stays off cloud machines', about: 'It is never saved there' },
 ]
 /** One button and one way through the browser: which repositories, and who the person is there. */
 export function Github() {
@@ -55,11 +55,16 @@ export function Github() {
               </ul>
             )}
             {!done && (
-              <ul aria-label="What this does" className="flex flex-col gap-3 rounded-md px-4 py-3.5 bg-sunk shadow-sunk">
-                {REASONS.map(({ icon, text }) => (
-                  <li key={text} className="flex gap-3 text-sm text-pretty text-secondary">
-                    <Icon icon={icon} size={18} className="mt-px shrink-0 text-icon" />
-                    {text}
+              <ul aria-label="What this does" className="flex flex-col gap-3.5">
+                {REASONS.map(({ icon, title, about }) => (
+                  <li key={title} className="flex items-center gap-3">
+                    <span aria-hidden className="flex size-8 shrink-0 items-center justify-center rounded-control bg-control text-icon shadow-raised">
+                      <Icon icon={icon} size={16} />
+                    </span>
+                    <span className="flex min-w-0 flex-col">
+                      <span className="text-sm font-medium text-foreground">{title}</span>
+                      <span className="text-xs text-pretty text-muted-foreground">{about}</span>
+                    </span>
                   </li>
                 ))}
               </ul>

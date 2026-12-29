@@ -1,0 +1,57 @@
+// npm run pdf:bench dev/pdf-bench/jobs/udl.json [out.jsonl]
+import { spawnSync } from 'node:child_process'
+import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { bundleBench } from './bundle'
+import type { Job } from './job'
+
+const [, , input, output] = process.argv
+if (!input) throw new Error('Usage: npm run pdf:bench <jobs.json> [out.jsonl]')
+const { PDF_SAMPLE, PDF_CORPUS } = process.env
+const manifest = PDF_CORPUS && join(PDF_CORPUS, 'manifest.json')
+const jobs: Job[] = []
+
+function add(job: Job, file?: string) {
+  if (job.kind !== 'baseline' && (!file || !statSync(file, { throwIfNoEntry: false })?.isFile())) {
+    console.log('skip', job.kind, job.label ?? job.path, 'missing file')
+    return
+  }
+  const path = file ? resolve(file) : ''
+  if (job.kind === 'book' && job.reopen) {
+    jobs.push({ ...job, path, pass: 'cold' }, { ...job, path, pass: 'warm' })
+  } else jobs.push({ ...job, path })
+}
+
+for (const job of JSON.parse(readFileSync(input, 'utf8')) as Job[]) {
+  if (job.path === 'PDF_CORPUS') {
+    if (!manifest || !existsSync(manifest)) {
+      console.log('skip', job.kind, 'missing PDF_CORPUS/manifest.json')
+      continue
+    }
+    const entries: { id: string; path: string }[] = JSON.parse(readFileSync(manifest, 'utf8'))
+    for (const entry of entries) add({ ...job, label: entry.id }, resolve(PDF_CORPUS!, entry.path))
+  } else if (job.path.startsWith('PDF_CORPUS/')) {
+    add(job, PDF_CORPUS && join(PDF_CORPUS, job.path.slice('PDF_CORPUS/'.length)))
+  } else add(job, job.path === 'PDF_SAMPLE' ? PDF_SAMPLE : job.path)
+}
+
+if (!jobs.length) process.exit(0)
+if (!existsSync('node_modules/electron/dist')) {
+  throw new Error('Missing Electron binary. Run node node_modules/electron/install.js')
+}
+
+// Separate concurrent runs and keep local paths private.
+const dir = mkdtempSync(join(tmpdir(), 'pdf-bench-'))
+const bundle = join(dir, 'bench.js')
+const list = join(dir, 'jobs.json')
+const out = output ? resolve(output) : join(dir, 'out.jsonl')
+await bundleBench(dir)
+writeFileSync(list, JSON.stringify(jobs))
+console.log('Results', out)
+const child = spawnSync('node_modules/.bin/electron', ['dev/pdf-bench/main.cjs', list, out], {
+  env: { ...process.env, PDF_BENCH_JS: bundle },
+  stdio: 'inherit',
+})
+if (child.error) throw child.error
+process.exitCode = child.status ?? 1
