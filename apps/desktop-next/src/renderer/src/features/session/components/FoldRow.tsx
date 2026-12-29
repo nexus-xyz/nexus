@@ -1,6 +1,7 @@
 import { cn } from '@/lib/cn'
 import { setFold, showEarlier } from '../foldState'
 import type { Item } from '../folds'
+import { CallLogo } from './CallLogo'
 import { StepRow } from './StepRow'
 
 /** The line that heads a card or a fold of steps, and the one that brings back a long card's earlier steps. */
@@ -13,6 +14,13 @@ export function FoldRow({ session, item }: { session: string; item: Exclude<Item
     )
   return (
     <StepRow open={item.open} onPress={() => setFold(session, item.key, !item.open)}>
+      {item.marks && (
+        <span className="flex shrink-0 gap-1">
+          {item.marks.split('\n').map((service) => (
+            <CallLogo key={service} service={service} />
+          ))}
+        </span>
+      )}
       <span className="min-w-0 truncate">{item.label}</span>
       {item.facts && <span className={cn('ml-auto shrink-0 text-xs', item.failed ? 'text-destructive' : 'text-faint')}>{item.facts}</span>}
     </StepRow>

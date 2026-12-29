@@ -1,3 +1,4 @@
+import { paidThroughNexus } from '@/lib/payers'
 import { CircleStop, Play } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { hasEnded, stopTurn, useLive, useLost, useServerOf, useSessionRow } from '@/models/sessions'
@@ -24,7 +25,7 @@ export function ContinueBar({ session }: { session: string }) {
     <>
       {/* The cut turn goes on first, and what waits follows it. */}
       {cut && (
-        <Bar says={['Paused when Nexus closed', pays && (pays.startsWith('subscription') ? 'Your plan' : 'Nexus credits')].filter(Boolean).join(' · ')}>
+        <Bar says={['Paused when Nexus closed', pays && (pays.startsWith('subscription') ? 'Your plan' : paidThroughNexus(row.agent))].filter(Boolean).join(' · ')}>
           <Button size="sm" icon={Play} onClick={() => resumeTurn(session)}>
             Resume
           </Button>

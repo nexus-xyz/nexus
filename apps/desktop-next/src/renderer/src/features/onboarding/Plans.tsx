@@ -6,9 +6,10 @@ import { useOffline } from '@/features/safety'
 import { signOut, useSignedIn } from '@/models/account'
 import { useConnection } from '@/models/connection'
 import { plain } from '@/models/desktop'
-import { useOwnCloud } from '@/models/cloudPlans'
+import { useKept, useOwnCloud } from '@/models/cloudPlans'
 import { type PlanMaker, usePlans } from '@/models/plans'
-import { call } from '@/services/platform'
+import { call, platform } from '@/services/platform'
+import { keepsLogins } from '@shared/planLogins'
 import { toPlans, without } from './plansStep'
 import { on, settled, StepFrame } from './StepFrame'
 
@@ -30,7 +31,11 @@ export function Plans() {
   const [had, setHad] = useState<readonly string[]>()
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string>()
-  const makers = plans && inOrder(plans)
+  // In a browser there is no computer to sign in on: only what the server keeps for cloud sessions.
+  const computer = platform().has.localEngine
+  const kept = useKept((s) => s.view)
+  const known = computer || (!!kept && !kept.reading)
+  const makers = known ? plans && inOrder(plans).filter(({ agent }) => computer || keepsLogins(kept?.offers[agent])) : undefined
   const connects = useConnecting(makers)
   const allowed = access.data?.plansAllowed !== false
 
@@ -51,9 +56,9 @@ export function Plans() {
       if (changes.length) void client.invalidateQueries({ queryKey: ['agents-access'] })
     }
   }
-  const up = engine === 'ready' || engine === 'starting'
+  const up = !computer || engine === 'ready' || engine === 'starting'
   const some = !!makers?.some(isConnected)
-  const under = some || (up && !makers && allowed) ? undefined : !signedIn ? 'No subscription? Nexus credits and cloud machines come with an account.' : offline ? "You're offline. You can do this later." : access.error ? "Couldn't check billing for your agents. You can set it later in Settings › Agents and plans." : without(access.data)
+  const under = some || (up && !makers && allowed) ? undefined : !signedIn ? 'No subscription? With an account you can add a provider key, or work with Nexus.' : offline ? "You're offline. You can do this later." : access.error ? "Couldn't check billing for your agents. You can set it later in Settings › Agents and plans." : without(access.data)
   return (
     <StepFrame
       step="plan"
@@ -73,16 +78,16 @@ export function Plans() {
             <p className="rounded-md px-4 py-3 text-sm text-pretty text-muted-foreground bg-sunk shadow-sunk">Your organization doesn&apos;t allow personal subscriptions, so it pays for your agents.</p>
           ) : (
             up && (
-              <ul aria-label="Your subscriptions" className="scroll-y max-h-[max(9rem,min(24rem,calc(100vh-32rem)))] divide-y divide-border rounded-md bg-sunk px-4 shadow-sunk">
-                {makers ? makers.map((maker) => <PlanRow key={maker.agent} maker={maker} connects={connects} locked={maker.forbidden} />) : WAITING.map((one) => <PlanWaiting key={one} />)}
+              <ul aria-label="Your subscriptions" className="scroll-y max-h-[max(9rem,min(24rem,calc(100vh-25rem)))] divide-y divide-border rounded-md bg-sunk px-4 shadow-sunk">
+                {makers ? makers.map((maker) => <PlanRow key={maker.agent} maker={maker} connects={connects} locked={maker.forbidden} />) : WAITING.slice(computer ? 0 : 2).map((one) => <PlanWaiting key={one} />)}
               </ul>
             )
           )}
-          {allowed && under && !connects.agent && <p className="-mt-1 px-1 text-sm text-pretty text-muted-foreground">{under}</p>}
+          {allowed && under && !connects.agent && <p className="-mt-2 text-sm text-pretty text-muted-foreground">{under}</p>}
         </>
       }
     >
-      {signedIn && !ownCloud && makers?.every(({ onlyHere }) => !onlyHere) ? 'Use the plans you already pay for, on this computer and in the cloud.' : 'Use the plans you already pay for, on this computer.'}
+      {!computer ? 'Use the plans you already pay for in your cloud sessions.' : signedIn && !ownCloud && makers?.every(({ onlyHere }) => !onlyHere) ? 'Use the plans you already pay for, here and in the cloud.' : 'Use the plans you already pay for, on this computer.'}
     </StepFrame>
   )
 }

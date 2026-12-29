@@ -1,10 +1,11 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Building2, ChevronDown, Globe, Lock, Users } from 'lucide-react'
 import { type ReactNode, useState } from 'react'
+import { PersonAvatar } from '@/features/faces'
 import { useWeb, Waiting } from '@/features/settings'
 import { notify } from '@/models/notices'
 import { call } from '@/services/platform'
-import { Avatar, Button, Dialog, Icon, Input, Menu, MenuCheckItem, MenuContent, MenuItem, MenuSeparator, MenuTrigger, Select, Switch, Tabs, TabsContent, TabsList, TabsTrigger } from '@/ui'
+import { Button, Dialog, Icon, Input, Menu, MenuCheckItem, MenuContent, MenuItem, MenuSeparator, MenuTrigger, Select, Switch, Tabs, TabsContent, TabsList, TabsTrigger } from '@/ui'
 import type { Sharing } from '@shared/rest/pages'
 import { type Access, type Expiry, type General, expiries, generalName, linkOf, type Member, type MemberKind, planOf, readAccess, type Role, ROLE, rolesOf, suggest, whoIs, whoOpens, withMember } from './access'
 import { Export, type Exported } from './Export'
@@ -108,19 +109,19 @@ function People({ page: { id, version }, sharing }: { page: Exported; sharing: S
       />
       {suggest(typed, sharing, access).map(({ kind, id: who, label }) => (
         <button key={`${kind}:${who}`} type="button" className="transition-state -mx-2 rounded-control px-2 text-left hover:bg-hover active:bg-pressed" onClick={() => add(kind, who)}>
-          <Person team={kind === 'teams'} name={label} detail={kind === 'teams' ? 'Team' : who} />
+          <Person team={kind === 'teams'} name={label} detail={kind === 'teams' ? 'Team' : who} email={kind === 'teams' ? undefined : who} />
         </button>
       ))}
       <h3 className="pt-3 text-xs text-muted-foreground">People with access</h3>
       <ul aria-label="People with access" className="flex flex-col">
         <li>
-          <Person name={`${me.name} (you)`} detail={me.email}>
+          <Person name={`${me.name} (you)`} detail={me.email} email={me.email}>
             <span className="px-2 text-sm text-muted-foreground">Owner</span>
           </Person>
         </li>
         {members.map((member) => (
           <li key={`${member.kind}:${member.id}`}>
-            <Person team={member.kind === 'teams'} name={nameOf(member)} detail={member.kind === 'teams' ? 'Team' : member.kind === 'external' ? (org ? `Outside ${org}` : '') : member.id}>
+            <Person team={member.kind === 'teams'} name={nameOf(member)} detail={member.kind === 'teams' ? 'Team' : member.kind === 'external' ? (org ? `Outside ${org}` : '') : member.id} email={member.kind === 'teams' ? undefined : member.id}>
               <RoleMenu who={nameOf(member)} role={member.role} roles={rolesOf(member.kind)} disabled={busy} onPick={(role) => void save(withMember(access, member.kind, member.id, role))} onRemove={() => void save(withMember(access, member.kind, member.id, undefined))} />
             </Person>
           </li>
@@ -195,9 +196,9 @@ const Round = ({ icon }: { icon: typeof Users }) => (
   </span>
 )
 
-const Person = ({ name, detail, team, children }: { name: string; detail: string; team?: boolean; children?: ReactNode }) => (
+const Person = ({ name, detail, email, team, children }: { name: string; detail: string; email?: string; team?: boolean; children?: ReactNode }) => (
   <span className="flex min-h-12 items-center gap-2.5">
-    {team ? <Round icon={Users} /> : <Avatar name={name} size={32} />}
+    {team ? <Round icon={Users} /> : <PersonAvatar person={email} name={name} size={32} />}
     <span className="flex min-w-0 flex-1 flex-col">
       <span className="truncate text-sm text-foreground">{name}</span>
       {detail && <span className="truncate text-xs text-muted-foreground">{detail}</span>}

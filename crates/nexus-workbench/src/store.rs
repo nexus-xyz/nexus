@@ -928,7 +928,7 @@ pub type RowCleaner = Arc<dyn Fn(&str) -> Result<Option<String>> + Send + Sync>;
 
 impl Store {
     /// The connection, for a test that counts what a read does.
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
     pub(crate) fn db_mut(&mut self) -> &mut Connection {
         &mut self.db
     }
@@ -2032,7 +2032,7 @@ impl Store {
     pub(crate) fn clear_answered_seed(&self, thread_id: &str, seed: &str) -> Result<()> {
         self.db
             .execute(
-                "update threads set seed = null where id = ?1 and seed = ?2",
+                "update threads set seed = null, fork_from = null where id = ?1 and seed = ?2",
                 params![thread_id, seed],
             )
             .map_err(sql)?;

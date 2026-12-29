@@ -1,3 +1,4 @@
+import { throughNexus } from '@/lib/payers'
 import { useEffect, useRef, useState } from 'react'
 import { Zap } from 'lucide-react'
 import { Chip } from '@/features/composer'
@@ -53,7 +54,7 @@ export function ModelPicker(props: PickerProps) {
   const known = choices?.model.find(({ value }) => value === model)?.name ?? (model ? modelName(model) : agentName(agent))
   const level = effortWord(choices?.effort, effort)
   const { provider } = props
-  const pays = provider?.startsWith('subscription') ? `On your ${planOf(agent)} plan` : provider === 'nexus' ? 'On Nexus credits' : 'Model and effort'
+  const pays = provider?.startsWith('subscription') ? `On your ${planOf(agent)} plan` : provider === 'nexus' ? `On ${throughNexus(agent)}` : 'Model and effort'
   return (
     <>
       <Popover open={open} onOpenChange={setOpen}>

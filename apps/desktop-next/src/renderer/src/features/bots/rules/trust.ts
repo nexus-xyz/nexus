@@ -11,7 +11,7 @@ export const TRUST: readonly { value: Exclude<Trust, 'unknown'>; label: string; 
 
 const rank = (trust: Trust) => TRUST.findIndex(({ value }) => value === trust)
 
-/** The question before a bot may do more without asking. `from` undefined: a new bot, which asks first until it is raised. */
+/** The question before a bot may do more without asking. `from` undefined: it is not known. */
 export function raiseAsks(name: string, from: Trust | undefined, to: Trust | undefined): string | undefined {
   if (!to || rank(to) <= rank(from ?? 'ask_first')) return undefined
   return `Let ${name.trim() || 'this bot'} ${to === 'trusted' ? 'send without asking' : to === 'replies' ? 'send replies without asking' : 'ask you to send'}?`

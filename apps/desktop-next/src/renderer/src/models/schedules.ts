@@ -61,14 +61,8 @@ onScopeReset(start)
 /** A schedule that a call answered, before the watch brings it. */
 const take = (schedule: Schedule) => useSchedules.setState(({ list }) => ({ list: changed(list, { schedules: [schedule] }) }))
 
-export type NewSchedule = Omit<Parameters<typeof ask<'addSchedule'>>[2], 'idempotencyKey'>
 export type ScheduleChange = Omit<Parameters<typeof ask<'updateSchedule'>>[2], 'idempotencyKey' | 'schedule'>
 
-export async function addSchedule(schedule: NewSchedule) {
-  const answer = await ask('local', 'addSchedule', schedule)
-  take(answer.schedule)
-  return answer.schedule
-}
 export async function updateSchedule(schedule: string, change: ScheduleChange) {
   take((await ask('local', 'updateSchedule', { schedule, ...change })).schedule)
 }

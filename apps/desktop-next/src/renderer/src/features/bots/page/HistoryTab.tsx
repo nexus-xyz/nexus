@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Ban, Bot as BotIcon, CalendarClock, Check, ChevronLeft, ChevronRight, CircleX, Clock, GitBranch, Hand, Lock, MessageCircle, type LucideIcon, Zap } from 'lucide-react'
+import { Ban, Bot as BotIcon, CalendarClock, Check, ChevronLeft, ChevronRight, CircleX, Clock, Hand, Lock, MessageCircle, Zap } from 'lucide-react'
 import type { Bot, Run, Trigger } from '@shared/rest/bots'
 import { navigate } from '@/models/navigation'
 import { failed } from '@/models/notices'
@@ -8,7 +8,8 @@ import { now } from '@/services/core'
 import { call } from '@/services/platform'
 import { queryClient } from '@/services/query'
 import { cn } from '@/lib/cn'
-import { Button, Collapse, EmptyState, Icon, IconButton, Loaded, StatusMark } from '@/ui'
+import { Button, Collapse, EmptyState, Icon, IconButton, type IconType, Loaded, StatusMark } from '@/ui'
+import { KIND_ICONS } from '../KindMenu'
 import { WaitingLines } from '@/features/settings'
 import { triggersQuery } from './triggers'
 import { askOlder, canOlder, costOf, firstPage, type History, isCapped, markOf, metaOf, outcomeOf, PAGE, rangeOf, type RunMark, sessionLabel, shownOf, takeHead, takeOlder, tookOf, whenOf, type Woke, wokeBy } from '../rules/history'
@@ -105,7 +106,7 @@ function sessionsOf(run: Run, runs: readonly Run[]) {
   return [...own, ...workers.filter(({ session }) => !own.some(({ id }) => id === session)).map(({ session, title }) => ({ id: session, label: title ?? 'Worker' }))]
 }
 
-const WOKE: Record<Woke['icon'], LucideIcon> = { schedule: CalendarClock, github: GitBranch, chat: MessageCircle, bot: BotIcon, hand: Hand, event: Zap }
+const WOKE: Record<Woke['icon'], IconType> = { schedule: CalendarClock, github: KIND_ICONS.github!, slack: KIND_ICONS.slack!, linear: KIND_ICONS.linear!, chat: MessageCircle, bot: BotIcon, hand: Hand, event: Zap }
 const TONES = { plain: 'text-foreground', faint: 'text-muted-foreground', strong: 'font-medium text-foreground', error: 'text-destructive' }
 
 function RunRow({ run, sessions, trigger, open, toggle }: { run: Run; sessions: { id: string; label: string }[]; trigger: Trigger | undefined; open: boolean; toggle(): void }) {

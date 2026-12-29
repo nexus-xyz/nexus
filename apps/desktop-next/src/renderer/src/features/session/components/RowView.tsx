@@ -9,7 +9,7 @@ import { useFoundAt } from '../find'
 import { setFold, useOpened } from '../foldState'
 import { splitSent } from '../sent'
 import { SentFiles, StartFiles } from './SentFiles'
-import { discardMessage, readBack, retryMessage, type Row, sendMessage, takeBack } from '@/models/sessions'
+import { discardMessage, readBack, retryMessage, type Row, sendMessage, takeBack, useLive } from '@/models/sessions'
 import { navigate } from '@/models/navigation'
 import { openTool } from '@/models/pane'
 import { failureOf } from '../failure'
@@ -18,6 +18,7 @@ import { questionOf } from '../conversation'
 import { useCanGoBack } from './States'
 import { plainError } from '@/lib/errorWords'
 import { useAccess } from '@/models/access'
+import { useSignedIn } from '@/models/account'
 import { part, type ToolRow } from '@/models/registry'
 import { openPicker } from '@/features/model-picker'
 import { StopLine, stopOf } from '@/features/pay'
@@ -28,8 +29,10 @@ import { compact, duration, estimateOf, exactTime, modelName, timeOfDay } from '
 import { Button, Collapse, Details } from '@/ui'
 import { FileChip, Markdown } from '@/ui/Markdown'
 import { mentions } from '@/lib/fileLinks'
-import { STEP } from '@shared/nexus-agent/words'
+import { GETS_STARTED, STEP } from '@shared/nexus-agent/words'
 import { CitedAnswer, quotesPages } from '@/features/pdf'
+import { serviceNamed } from '@/lib/toolWords'
+import { CallLogo } from './CallLogo'
 import { StepRow } from './StepRow'
 import { ToolCall } from './ToolCall'
 import { startedOf } from '../subsessions'
@@ -43,6 +46,14 @@ const NexusCards = part(() => import('./NexusCards').then((m) => m.NexusCards))
 const StartedRow = part<{ row: ToolRow; session: string }>(() => import('./Subsession').then((m) => m.StartedRow))
 const EditMessage = part(() => import('./EditMessage').then((m) => m.EditMessage))
 const TrustNote = part<{ session: string; text: string }>(() => import('./TrustNote').then((m) => m.TrustNote))
+
+const AfterResult = part(() => import('./Work').then((m) => m.AfterResult))
+
+/** Under the last turn of a session in which Nexus offered work. */
+function Offered({ session }: { session: string }) {
+  const offered = useLive(session, ({ settled }) => settled.some((row) => row.kind === 'nexus' && row.card.type === 'offers'))
+  return offered ? <Suspense><AfterResult session={session} /></Suspense> : null
+}
 
 /** One row of the transcript. A row that did not change is the same object, so it does not draw again. */
 export const RowView = memo(function RowView({ row, session, latest }: { row: Row; session: string; latest?: boolean }) {
@@ -76,7 +87,12 @@ export const RowView = memo(function RowView({ row, session, latest }: { row: Ro
     case 'inbox':
       return <Inbox row={row} />
     case 'end':
-      return <TurnEnd row={row} session={session} latest={latest ?? false} />
+      return (
+        <>
+          <TurnEnd row={row} session={session} latest={latest ?? false} />
+          {latest && <Offered session={session} />}
+        </>
+      )
     case 'call':
       return (
         <Suspense fallback={<div className="h-32" />}>
@@ -103,7 +119,20 @@ export const RowView = memo(function RowView({ row, session, latest }: { row: Ro
 })
 
 /** One line of what Nexus did. There is nothing more of it to open. */
-const Step = ({ row }: { row: Extract<Row, { kind: 'tool' }> }) => <p className={cn('py-0.5 text-muted-foreground', row.state === 'running' && 'shimmer')}>{showHidden(String(row.input.description ?? ''))}</p>
+function Step({ row }: { row: Extract<Row, { kind: 'tool' }> }) {
+  const line = String(row.input.description ?? '')
+  const service = serviceNamed(line)
+  return (
+    <p className="flex items-start gap-2 py-0.5 text-muted-foreground">
+      {service && (
+        <span className="flex h-[1lh] items-center">
+          <CallLogo service={service} />
+        </span>
+      )}
+      <span className={cn('min-w-0', row.state === 'running' && 'shimmer')}>{showHidden(line)}</span>
+    </p>
+  )
+}
 
 /** A tool call, and under it the page that it published. */
 function Call({ row, session }: { row: Extract<Row, { kind: 'tool' }>; session: string }) {
@@ -162,6 +191,13 @@ function Problem({ text, detail }: { text: string; detail?: string }) {
 /** The first message of a session that has not begun. */
 const FIRST = 'sent:first'
 
+/** In place of the words that the app sent for the person. */
+function Greeting() {
+  const name = useSignedIn()?.userName?.trim().split(/\s+/)[0]
+  return <p className="selectable self-start text-foreground">{name ? `Hi ${showHidden(name)}, I’m Nexus.` : 'Hi, I’m Nexus.'}</p>
+}
+
+
 function UserMessage({ row, session }: { row: Extract<Row, { kind: 'user' }>; session: string }) {
   const { key, text, images, from, sending, error } = row
   const editing = useEditing((all) => all[session]?.seq)
@@ -182,10 +218,10 @@ function UserMessage({ row, session }: { row: Extract<Row, { kind: 'user' }>; se
           <Refs refs={said.refs} />
         </div>
       )}
-      {said.body && <Said body={said.body} session={session} id={key} />}
+      {row.finds === GETS_STARTED ? <Greeting /> : said.body && <Said body={said.body} session={session} id={key} />}
       {row.earlier && <Versions earlier={row.earlier} />}
       {sending === 'sending' && <OnItsWay id={key.slice(5)} session={session} />}
-      {!sending && <div className="-mb-0.5 h-[22px]"><Late><MessageActions session={session} text={text} images={images} seq={row.seq} at={row.at} /></Late></div>}
+      {!sending && row.finds !== GETS_STARTED && <div className="-mb-0.5 h-[22px]"><Late><MessageActions session={session} text={text} images={images} seq={row.seq} at={row.at} /></Late></div>}
       {(sending === 'failed' || sending === 'unanswered') && (
         <div role="alert" className={cn('flex items-center gap-2 text-xs', sending === 'failed' ? 'text-destructive' : 'text-muted-foreground')}>
           {sending === 'failed' ? `Not sent. ${error}` : "No reply from Nexus yet, so your message may have been sent. You can safely try again: it won't be sent twice."}

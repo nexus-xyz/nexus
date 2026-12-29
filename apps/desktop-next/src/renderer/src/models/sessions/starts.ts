@@ -1,4 +1,5 @@
 import type { SessionRow } from '@shared/nexus-kit/protocol/types'
+import { findOf } from '@shared/nexus-agent/words'
 import { type CoreServerName, newKey } from '@/services/core'
 import { bySession, kept } from '../kept'
 import { swapParam } from '../navigation'
@@ -71,7 +72,7 @@ export function keepBegun(one: Omit<Begun, 'by' | 'at'>, goesOn?: string): strin
 }
 
 /** The first line of a message, as the name of a session that has none yet. */
-export const nameOf = (text: string) => text.trim().split('\n', 1)[0]!.slice(0, 120)
+export const nameOf = (text: string) => (findOf(text) ?? text).trim().split('\n', 1)[0]!.slice(0, 120)
 /** Whether `row` is what a start on its way makes: a list can have it before the start is answered. */
 export const isOnItsWay = (row: SessionRow, server: CoreServerName) =>
   Object.values(useStarts.getState()).some((one) => one?.sent && !one.failed && !one.session && one.server === server && (!one.project || one.project === row.project) && nameOf(one.text).startsWith(row.title.trim().replace(/(…|\.{3})$/, '')))

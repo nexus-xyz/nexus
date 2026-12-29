@@ -5,6 +5,7 @@ import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
 import type { Page } from 'playwright-core'
+import { asker } from './coreAsk'
 import { hashOf } from './hash'
 
 // The steps of `npm run core:check` for sessions: folder trust, a question, a plan and subsessions. The words the
@@ -41,25 +42,7 @@ export function sessionSteps({ page, home, project, say, until, worktree }: Cont
     await add(folder)
     return mark
   }
-  /** One call to the engine on a connection of the page's own. */
-  const ask = (call: string, args: object) =>
-    page.evaluate(
-      ({ call, args }) =>
-        new Promise<unknown>((resolve, reject) => {
-          const { port1, port2 } = new MessageChannel()
-          port1.onmessage = ({ data }) => {
-            const frame = JSON.parse(data as string) as { hello?: unknown; id?: number; ok?: unknown; error?: unknown }
-            if (frame.hello) return port1.postMessage(JSON.stringify({ id: 1, call, args }))
-            if (frame.id !== 1) return
-            port1.close()
-            if (frame.error) reject(new Error(JSON.stringify(frame.error)))
-            else resolve(frame.ok)
-          }
-          window.postMessage({ kind: 'nexus:core-connect', server: 'local' }, '*', [port2])
-          port1.postMessage(JSON.stringify({ hello: { protocol: 2, client: { name: 'core-check', version: '1' }, features: [] } }))
-        }),
-      { call, args },
-    )
+  const ask = asker(page)
   // The app's button always says that the person picked the folder. Without that, the folder is one an agent named.
   const add = (folder: string) => ask('addProject', { folder, idempotencyKey: folder })
   async function newSession(name: string) {

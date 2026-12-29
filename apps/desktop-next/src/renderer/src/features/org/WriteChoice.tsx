@@ -4,6 +4,7 @@ import { call } from '@/services/platform'
 import { actionName, useAbilities } from '@/features/connector-actions'
 import { Waiting } from '@/features/settings'
 import { Button, Checkbox, Chevron, Collapse, Dialog, SearchField } from '@/ui'
+import { ServiceGlyph } from '@/ui/ServiceMark'
 import type { ChatPolicy, Connector } from '@shared/rest/connections'
 import { choose, foundGroups, foundIds, foundWrites, pick, unlisted, writeGroups } from './connectorWrites'
 
@@ -76,6 +77,7 @@ export function WriteChoice({ connector, base: now, add, close }: { connector: C
       open
       onOpenChange={(open) => !open && close()}
       title={reviewing ? `Save write permissions of ${connector.name}?` : `Write permissions of ${connector.name}`}
+      mark={<ServiceGlyph id={connector.id} name={connector.name} drawn={connector.drawn} />}
       description={reviewing ? `For everyone in your organization. ${mine.length} allowed now, ${mine.length + added.length - removed.length} after.` : 'What Nexus can change in sessions. It asks the person before each change.'}
       footer={
         <>

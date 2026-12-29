@@ -1417,7 +1417,7 @@ fn run_setup(
     }
     #[cfg(not(target_os = "linux"))]
     let (in_clones, hidden) = {
-        let _ = copied;
+        let _ = (copied, run.early);
         (true, false)
     };
     if began.is_some() && !hidden {

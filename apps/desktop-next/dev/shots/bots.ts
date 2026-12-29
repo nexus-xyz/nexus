@@ -14,6 +14,29 @@ const newBot = async (on: Page) => {
   await on.getByRole('region', { name: 'Bots' }).getByRole('button', { name: 'New bot' }).click()
   await on.getByRole('dialog', { name: 'New bot' }).waitFor()
 }
+/** A new bot, in its chat. */
+const made = async (on: Page) => {
+  await newBot(on)
+  return named(on)
+}
+/** Names the bot in the open dialog, creates it, and waits for its greeting. */
+const named = async (on: Page) => {
+  await on.getByLabel('Name', { exact: true }).fill('Changelog')
+  await on.getByRole('button', { name: 'Create bot' }).click()
+  await on.getByText("Hey, I'm Changelog. What do you want me to do?").waitFor()
+  await on.getByRole('group', { name: 'Examples' }).waitFor()
+  return on.getByRole('textbox', { name: 'Message Changelog' })
+}
+/** Says what the new bot is for, and waits for its card. */
+const tell = async (on: Page, box: Awaited<ReturnType<typeof named>>) => {
+  await box.fill('Every weekday at 9, sum up what happened in #engineering')
+  await box.press('Enter')
+  const card = on.getByRole('region', { name: 'Setup of Changelog' })
+  await card.getByRole('button', { name: 'Yes, set it up' }).waitFor()
+  assert.equal(await on.getByText('Saved as its instructions').count(), 0, 'the app saved it before the yes')
+  return card
+}
+const proposed = async (on: Page) => tell(on, await made(on))
 /** A Claude plan is connected on this computer. */
 const withPlan = async (on: Page) => {
   await on.addInitScript(() => Object.assign(globalThis, { samplePlans: { bots: true, approvals: [{ id: 'c_1', agent: 'claude', account: '', email: 'sam@acme.com', plan: 'Claude Max', kept: 'computer' }] } }))
@@ -89,6 +112,15 @@ export default {
       await on.getByRole('dialog', { name: 'Edit Triage' }).getByLabel('Instructions').fill('Sort new issues twice a day, and label each one.')
     },
   },
+  'edit-phone': {
+    world,
+    path: page('bot_triage', 'overview'),
+    size: [390, 844],
+    run: async (on) => {
+      await on.getByRole('button', { name: 'Edit', exact: true }).click()
+      await on.getByRole('dialog', { name: 'Edit Triage' }).getByRole('combobox', { name: 'Visibility' }).scrollIntoViewIfNeeded()
+    },
+  },
   // A step up in what it may send asks first.
   'edit-trust': {
     world,
@@ -136,17 +168,15 @@ export default {
       await on.getByRole('radio', { name: /^Claude plan/, checked: true }).waitFor()
     },
   },
-  // Nobody picked who pays: the plan does, as it does for a session.
+  // Nobody picked who pays: the plan does, as it does for a session, and the dialog has no billing choice.
   'plan-first': {
     world: 'bots-plan',
     path: page('bot_shepherd'),
     run: async (on) => {
       await withPlan(on)
       await newBot(on)
-      await on.getByLabel('Name', { exact: true }).fill('Changelog')
-      await on.getByLabel('Instructions', { exact: true }).fill('Write the changelog each Friday.')
-      await on.getByRole('button', { name: 'Create bot' }).click()
-      await on.getByRole('heading', { name: 'Changelog' }).first().waitFor()
+      assert.equal(await on.getByRole('dialog').getByRole('button', { name: /^Billed to/ }).count(), 0, 'the dialog asks who pays')
+      await named(on)
       await on.getByRole('button', { name: 'Billed to: Claude plan' }).waitFor()
     },
   },
@@ -168,16 +198,6 @@ export default {
       await on.getByText('Waiting for your computer').waitFor()
       await on.getByRole('button', { name: /^Billed to/ }).click()
       await on.getByText('Connect your Claude plan in Settings first.').waitFor()
-    },
-  },
-  'plan-new': {
-    world: 'bots-plan',
-    path: '/',
-    run: async (on) => {
-      await withPlan(on)
-      await newBot(on)
-      await on.getByRole('button', { name: /^Billed to/ }).click()
-      await on.getByText('Runs start while Nexus is open on your computer.').waitFor()
     },
   },
   menu: {
@@ -444,21 +464,86 @@ export default {
       await on.getByText('You have a bot with this name. Pick another.').waitFor()
     },
   },
-  'new-bot-made': {
+  'new-bot-phone': {
+    world,
+    path: '/settings?section=bots',
+    size: [390, 844],
+    run: async (on) => {
+      await on.getByRole('button', { name: 'New bot', exact: true }).last().click()
+      await on.getByRole('dialog', { name: 'New bot' }).waitFor()
+    },
+  },
+  'new-bot-made-phone': {
+    world,
+    path: '/settings?section=bots',
+    size: [390, 844],
+    run: async (on) => {
+      await on.getByRole('button', { name: 'New bot', exact: true }).last().click()
+      await named(on)
+    },
+  },
+  'new-bot-company': {
+    world,
+    path: '/settings?section=bots',
+    run: async (on) => {
+      await on.getByRole('button', { name: 'New company bot' }).click()
+      await on.getByRole('dialog', { name: /^New bot for/ }).waitFor()
+    },
+  },
+  // It speaks first, with examples for what is connected.
+  'new-bot-made': { world, path: '/', run: async (on) => void (await made(on)) },
+  // The answer is what it does from now on.
+  'new-bot-told': {
     world,
     path: '/',
     run: async (on) => {
-      await newBot(on)
-      await on.getByLabel('Name', { exact: true }).fill('Changelog')
-      await on.getByLabel('Instructions', { exact: true }).fill('Write the changelog each Friday.')
-      await add(on, 'Schedule')
-      await on.getByLabel('Trigger instructions').fill('Write the changelog.')
-      await on.getByRole('button', { name: 'Add trigger' }).click()
-      await on.getByRole('button', { name: 'Remove Weekdays' }).or(on.getByRole('button', { name: /^Remove / })).first().waitFor()
-      await on.getByRole('button', { name: 'Create bot' }).click()
-      await on.getByRole('heading', { name: 'Changelog' }).first().waitFor()
+      const box = await made(on)
+      await box.fill('Write the changelog each Friday, from the pull requests that were merged.')
+      await box.press('Enter')
+      // It ran, and it says that Fridays need a trigger, whatever its answer was.
+      await on.getByRole('article', { name: 'Message and run' }).getByText('All five checks pass').waitFor()
+      await on.getByRole('note').getByRole('button', { name: 'Add trigger' }).waitFor()
+      assert.equal(await on.getByText("Hey, I'm Changelog.").count(), 1, 'the greeting left the chat')
+    },
+  },
+  // Told in words, it shows what it understood. Nothing changes before the yes.
+  setup: { world: 'bots-setup', path: '/', run: async (on) => void (await proposed(on)) },
+  'setup-phone': {
+    world: 'bots-setup',
+    path: '/settings?section=bots',
+    size: [390, 844],
+    run: async (on) => {
+      await on.getByRole('button', { name: 'New bot', exact: true }).last().click()
+      await tell(on, await named(on))
+    },
+  },
+  'setup-accepted': {
+    world: 'bots-setup',
+    path: '/',
+    run: async (on) => {
+      const card = await proposed(on)
+      // A press right after the card came up may have been meant for something else.
+      await on.waitForTimeout(700)
+      await card.getByRole('button', { name: 'Yes, set it up' }).click()
+      await card.getByText('Set up', { exact: true }).waitFor()
       await on.getByRole('tab', { name: 'Overview' }).click()
-      await on.getByRole('article').waitFor()
+      await on.getByText('Weekdays at 09:00').or(on.getByText(/09:00/)).first().waitFor()
+      await on.getByRole('tab', { name: 'Chat' }).click()
+      await card.getByText('Set up', { exact: true }).waitFor()
+    },
+  },
+  // Its owner changed it on its page since.
+  'setup-outdated': { world: 'bots-setup', path: page('bot_docs'), run: (on) => on.getByText('Docs checker changed since. Ask it again.').waitFor() },
+  'new-bot-told-phone': {
+    world,
+    path: '/settings?section=bots',
+    size: [390, 844],
+    run: async (on) => {
+      await on.getByRole('button', { name: 'New bot', exact: true }).last().click()
+      const box = await named(on)
+      await box.fill('Write the changelog each Friday.')
+      await box.press('Enter')
+      await on.getByRole('note').getByRole('button', { name: 'Add trigger' }).waitFor()
     },
   },
 } satisfies Shots

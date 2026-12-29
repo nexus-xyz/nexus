@@ -3,7 +3,8 @@ import { goesWithout, standingOf, useAccount } from '@/models/account'
 import { setPrefs, useDesktop } from '@/models/desktop'
 import { defineMenuItem } from '@/models/registry'
 import { surface } from '@/models/surface'
-import { goTo, stepsNow } from './state'
+import { orgPath, site } from '@/services/site'
+import { goTo, stepsNow, useHere } from './state'
 import { firstRun } from './steps'
 
 defineMenuItem({ id: 'person.setup', menu: 'person', label: 'Set up Nexus', icon: ListChecks, order: 40, when: () => useAccount.getState().auth.status === 'signed-in' || goesWithout(), run: () => goTo(stepsNow()[0]!) })
@@ -21,4 +22,9 @@ function look() {
 if (surface === 'app') {
   useAccount.subscribe(look)
   useDesktop.subscribe(look)
+  // On the website, whether they are new is asked. Only on the way to New session: a link to something else opens that.
+  if (site?.fresh && site.agent && useHere.getState().step === null && location.pathname.replace(/\/$/, '') === orgPath(site.org)) {
+    useHere.setState({ deciding: true })
+    void import('./onWeb').then((m) => m.decideOnWeb()).catch(() => useHere.setState({ deciding: false }))
+  }
 }

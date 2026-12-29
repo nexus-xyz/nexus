@@ -42,6 +42,8 @@ const may = (client: QueryClient, scope: AccountScope) => {
 
 export interface Consent extends Omit<Asked, 'connector'> {
   connector: { id: string; name: string }
+  /** Other connectors that the same approval brings. Any of them says that the person is back. */
+  with?: readonly string[]
   /** The person sees that it is connected where they are, so no notice says it. */
   shown?(): boolean
 }
@@ -61,7 +63,7 @@ export async function connect(client: QueryClient, connector: Consent['connector
   void watchConsent(client, { connector, scope, reconnect, before, shown })
 }
 
-export async function watchConsent(client: QueryClient, { connector, scope, reconnect, before, shown }: Consent) {
+export async function watchConsent(client: QueryClient, { connector, with: others = [], scope, reconnect, before, shown }: Consent) {
   const key = keyOf(connector.id, scope)
   const about = aboutOf(key)
   const org = orgNow()
@@ -75,12 +77,17 @@ export async function watchConsent(client: QueryClient, { connector, scope, reco
     if (!on()) return ended()
     const now = await call('connections.verified').catch(() => undefined)
     if (!on()) return ended()
-    const came = now && returned({ connector: connector.id, scope, reconnect, before }, now)
+    const one = now && returned({ connector: connector.id, scope, reconnect, before }, now)
+    const other = now && others.map((id) => returned({ connector: id, scope, before }, now)).find(Boolean)
+    // An account of theirs that works again is as good as a new one here.
+    const came = one ?? (other && { ...other, is: 'right' as const })
     if (!came) continue
     waiting.delete(key)
     // A list that was asked for before may answer after this one.
     await client.cancelQueries({ queryKey: MINE })
     client.setQueryData<Connection[]>(MINE, now)
+    // They are saved one after the other, and this list may be from in between.
+    if (others.length) setTimeout(() => void client.invalidateQueries({ queryKey: MINE }), EVERY)
     // GitHub gives the cloud its repositories, too.
     if (connector.id === 'github') void client.invalidateQueries({ queryKey: ['repositories'] })
     const { label } = came.account

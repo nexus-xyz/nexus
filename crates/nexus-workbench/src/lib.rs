@@ -4518,11 +4518,14 @@ impl Workbench {
         let repo = PathBuf::from(&project.path);
         let prefix = wanted.branch_prefix.unwrap_or(config.branch_prefix);
         git::check_branch_prefix(&prefix)?;
+        let made_up = branch_for(&prefix, text, id);
         let branch = wanted
             .branch
             .map(|branch| branch.trim().to_string())
             .filter(|branch| !branch.is_empty())
-            .unwrap_or_else(|| branch_for(&prefix, text, id));
+            .unwrap_or_else(|| made_up.clone());
+        // A linked session's start names it before, the same way (linked.rs).
+        let chosen = branch != made_up;
         let session = id.to_owned();
         let worktree = nexus_task::spawn_blocking(move || {
             let repo = worktree_source(
@@ -4535,7 +4538,7 @@ impl Workbench {
                 .or_else(|| git::default_base(&repo))
                 .ok_or_else(|| format!("{} has no branch to start a worktree from.", repo.display()))?;
             let parent = root.join(repo.file_name().unwrap_or_default());
-            let (path, branch) = git::add_session_worktree(&repo, &parent, &branch, &base, &session)?;
+            let (path, branch) = git::add_session_worktree(&repo, &parent, &branch, chosen, &base, &session)?;
             Ok::<_, String>(Worktree {
                 path: path.to_string_lossy().into_owned(),
                 branch,
@@ -4924,12 +4927,7 @@ impl Workbench {
             let base = base
                 .or_else(|| git::default_base(&repo))
                 .ok_or_else(|| format!("{} has no branch to start a worktree from.", repo.display()))?;
-            let parent = root.join(repo.file_name().unwrap_or_default());
-            let name = branch.replace('/', "-");
-            let path = (1..)
-                .map(|n| parent.join(if n == 1 { name.clone() } else { format!("{name}-{n}") }))
-                .find(|path| !path.exists())
-                .unwrap_or_else(|| parent.join(&name));
+            let (path, branch) = moving::free_place(&root, &repo, &branch);
             git::fork_worktree(&repo, &path, &branch, &refname, &base)?;
             Ok::<_, String>(Worktree {
                 path: path.to_string_lossy().into_owned(),
@@ -5468,6 +5466,7 @@ impl Workbench {
         let files = back.files;
         self.store().disarm_result_resume(thread_id)?;
         let logged = self.append(thread_id, WbEvent::Revert { turn, files })?;
+        self.reseed_after_revert(thread_id, files)?;
         // The agent forgets the results it read in the reverted turns: they are pending again.
         if let Err(error) = self.reset_cursors(thread_id) {
             eprintln!("nexus-workbench: {thread_id}: {error}");
@@ -6042,8 +6041,9 @@ impl Workbench {
                     && let Some(seed) = &mut state.seed
                 {
                     match &mut input.say {
-                        // A driver can hold a steer and run it after the current prompt ends.
-                        Say::Steer { text, .. } => seed.prepend(text),
+                        // A steer joins the turn whose prompt already carries the saved text. It carries the text only
+                        // when no earlier input did.
+                        Say::Steer { text, .. } if !seed.prompted => seed.prepend(text),
                         Say::User { text, .. } if state.turns.front().is_some_and(|turn| turn.seed_prompt) => {
                             seed.prepend(text);
                         }
@@ -8236,8 +8236,11 @@ impl Workbench {
                     startup_memory::record_grok_open(self, thread_id, &native_id, live);
                     self.change(thread_id, |record| {
                         record.native_started = true;
-                        // A fork now has a conversation of its own.
-                        record.fork_from = None;
+                        // A fork now has a conversation of its own. Until its agent answers the saved text, the
+                        // conversation it forked from stays the way back (`agent_switch`).
+                        if record.seed.is_none() {
+                            record.fork_from = None;
+                        }
                         // The agent may run the conversation under another id than the one asked for (a Claude Code
                         // fork, any Codex thread): the next start resumes the one it reports, or nothing is found.
                         if !native_id.is_empty() {
