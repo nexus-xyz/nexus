@@ -1,187 +1,155 @@
-import { useQueryClient } from '@tanstack/react-query'
-import { AlertTriangle, BellDot, Check, CheckCircle2, CircleAlert, CreditCard, KeyRound, Plug, Shield, Users } from 'lucide-react'
-import { useState } from 'react'
-import { Page, pageRow, useWeb, WaitingLines } from '@/features/settings'
+import { AlertTriangle, Check, ChevronRight } from 'lucide-react'
+import { type ReactNode, useEffect, useState } from 'react'
+import { Page, WaitingLines } from '@/features/settings'
 import { navigate } from '@/models/navigation'
+import { useLists } from '@/models/sessions'
 import { useSidebarShown } from '@/models/settings'
-import { now } from '@/services/core'
-import { call } from '@/services/platform'
-import { cn } from '@/lib/cn'
-import { age } from '@/lib/format'
-import { Button, Chevron, EmptyState, Icon, IconButton, Tabs, TabsList, TabsTrigger } from '@/ui'
-import { ServiceGlyph } from '@/ui/ServiceMark'
-import { useSessionEntries } from './data'
-import { actionsOf, emptyOf, entriesOf, type Entry, type Group, groupsOf, type Kind, VIEWS, viewOf } from './items'
+import { AnimatedList, Button, Icon, Swap, Tabs, TabsList, TabsTrigger } from '@/ui'
+import { Away } from './Away'
+import { largeOf } from './cards'
+import { clearedAt, looked, useCards } from './data'
+import { Empty } from './Empty'
+import { type Entry, groupsOf, VIEWS, viewOf } from './items'
+import { SessionCard } from './Needs'
 import { useInbox } from './pages'
+import { ReadyCard } from './Ready'
+import { Review } from './Review'
+import { useTeamAsks } from './team'
+import { TeamCard } from './TeamCard'
+import { EntryMark, Updates, useUpdates } from './Updates'
 
-const ICONS: Record<Kind, typeof Users> = { approval: BellDot, error: CircleAlert, finished: CheckCircle2, security: Shield, billing: CreditCard, request: KeyRound, integration: Plug, activity: Users }
+/** The most cards at once. A longer list is no overview, and each one reads its session. */
+const MOST = 8
 
-export function InboxPage({ view: asked }: { view?: string }) {
+export function InboxPage({ view: asked, open }: { view?: string; open?: string }) {
   const view = viewOf(asked)
-  const inbox = useInbox(view === 'unread')
-  const client = useQueryClient()
-  const sessions = useSessionEntries()
-  const [error, setError] = useState('')
+  const cards = useCards()
+  const inbox = useInbox()
+  const updates = useUpdates(inbox)
   const listed = useSidebarShown()
-  const entries = entriesOf(inbox.data?.pages.flatMap((p) => p.items) ?? [], view, sessions.entries)
-  const unavailable = inbox.data?.pages[0]?.unavailable === true
-  const unread = entries.filter((e) => !e.read)
+  // Each card that comes while the person looks is seen too.
+  const newest = Math.max(0, ...[...cards.needs, ...cards.ready].map(({ at }) => at))
+  useEffect(() => {
+    const look = () => document.hidden || looked()
+    look()
+    document.addEventListener('visibilitychange', look)
+    return () => document.removeEventListener('visibilitychange', look)
+  }, [newest])
 
-  const mark = async (rows: Entry[], what: 'read' | 'done') => {
-    setError('')
-    const local = rows.filter((e) => !e.remote).map((e) => e.id)
-    if (local.length) sessions.mark(local, what)
-    try {
-      for (const { id } of rows.filter((e) => e.remote)) await call('inbox.mark', { id, mark: what })
-    } catch (e) {
-      setError(`Couldn't save the change: ${(e as Error).message}`)
-    }
-    await client.invalidateQueries({ queryKey: ['inbox'] })
-  }
-
-  const groups = groupsOf(entries)
-  const sections = [
-    { title: 'Requests from your organization', groups: groups.filter((g) => g.items[0]!.needsYou), count: entries.filter((e) => e.needsYou).length },
-    { title: 'Ready and recent', groups: groups.filter((g) => !g.items[0]!.needsYou) },
-  ].filter((section) => section.groups.length > 0)
+  const opened = open ? [...cards.ready, ...cards.later, ...cards.done].find(({ session }) => session === open) : undefined
+  if (opened) return <Review card={opened} cards={cards.ready} />
   return (
     <Page
       title="Inbox"
+      wide={view === 'you'}
       actions={
-        <Button size="sm" variant="ghost" icon={Check} disabled={unread.length === 0} onClick={() => void mark(unread, 'read')}>
-          Read all
-        </Button>
+        view === 'updates' && (
+          <Button size="sm" variant="ghost" icon={Check} disabled={updates.unread.length === 0} onClick={() => void updates.mark(updates.unread, 'read')}>
+            Read all
+          </Button>
+        )
       }
     >
-      <p className="mb-4 text-sm text-muted-foreground">Sessions that need your input are under Needs input in Work.</p>
       {/* The sidebar has the same ones, when it is there. */}
       {!listed && (
-      <div className="scroll-x">
-      <Tabs value={view} onValueChange={(next) => navigate('inbox', { view: next })}>
-        <TabsList>
-          {VIEWS.map((v) => (
-            <TabsTrigger key={v.id} value={v.id}>
-              {v.label}
-            </TabsTrigger>
-          ))}
-        </TabsList>
-      </Tabs>
-      </div>
-      )}
-      {error && (
-        <p role="alert" className="mt-3 text-sm text-destructive">
-          {error}
-        </p>
-      )}
-      {unavailable && <p className="mt-4 text-sm text-muted-foreground">This Nexus server doesn&apos;t support the Inbox yet. Your finished and failed sessions still show here.</p>}
-      {inbox.error && !inbox.data && entries.length === 0 && (
-        <EmptyState icon={AlertTriangle} title="Couldn't load the Inbox" description={inbox.error.message} action={<Button onClick={() => void inbox.refetch()}>Try again</Button>} />
-      )}
-      {/* The sessions of this device still show: the failure is one line over them. */}
-      {inbox.error && !inbox.data && entries.length > 0 && (
-        <div role="alert" className="mt-5 flex items-center gap-3 rounded-md bg-well px-4 py-2 text-sm text-secondary ring-1 ring-ring-panel ring-inset">
-          <Icon icon={AlertTriangle} className="text-waiting" />
-          <span className="min-w-0 flex-1">Couldn&apos;t load updates from your organization. {inbox.error.message}</span>
-          <Button size="sm" loading={inbox.isFetching} onClick={() => void inbox.refetch()}>
-            Try again
-          </Button>
+        <div className="scroll-x mb-5">
+          <Tabs value={view} onValueChange={(next) => navigate('inbox', { view: next })}>
+            <TabsList>
+              {VIEWS.map(({ id, label }) => (
+                <TabsTrigger key={id} value={id}>
+                  {label}
+                </TabsTrigger>
+              ))}
+            </TabsList>
+          </Tabs>
         </div>
       )}
-      {sections.map((section) => (
-        <section key={section.title} aria-label={section.title} className="animate-fade mt-5">
-          <h2 className="mb-1 text-sm font-medium text-foreground">
-            {section.title}
-            {section.count !== undefined && <span className="ml-1.5 font-normal text-faint tabular-nums">{section.count}</span>}
-          </h2>
-          <ul className="flex flex-col gap-px">
-            {section.groups.map((group) => (group.items.length === 1 ? <One key={group.key} entry={group.items[0]!} mark={mark} /> : <Many key={group.key} group={group} mark={mark} />))}
-          </ul>
-        </section>
-      ))}
-      {inbox.isPending ? (
-        <div className="mt-5">
-          <WaitingLines what="the Inbox" />
-        </div>
-      ) : (
-        entries.length === 0 && !unavailable && !(inbox.error && !inbox.data) && <EmptyState {...emptyOf(view)} />
-      )}
-      {inbox.hasNextPage && (
-        <div className="flex justify-center py-4">
-          <Button loading={inbox.isFetchingNextPage} onClick={() => void inbox.fetchNextPage()}>
-            Load more
-          </Button>
-          {inbox.isFetchNextPageError && <span className="ml-3 text-sm text-destructive">Couldn't load more: {inbox.error?.message}</span>}
-        </div>
-      )}
+      {view === 'you' ? <ForYou cards={cards} inbox={inbox} unread={updates.unread} /> : view === 'updates' ? <Updates inbox={inbox} entries={updates.entries} mark={updates.mark} /> : <Away view={view} cards={cards[view]} />}
     </Page>
   )
 }
 
-const Mark = ({ entry: { service, kind, needsYou } }: { entry: Entry }) => (service ? <ServiceGlyph id={service} name={service} size="size-4" /> : <Icon icon={ICONS[kind]} className={needsYou ? 'text-waiting' : 'text-icon'} />)
+const Head = ({ children, count }: { children: ReactNode; count: number }) => (
+  <h2 className="mb-3 text-md font-semibold text-foreground">
+    {children}
+    <span className="ml-2 font-normal text-faint tabular-nums">
+      <Swap of={count}>{count}</Swap>
+    </span>
+  </h2>
+)
 
-type Marking = (rows: Entry[], what: 'read' | 'done') => Promise<void>
-
-function Many({ group, mark }: { group: Group; mark: Marking }) {
-  const [open, setOpen] = useState(false)
-  const head = group.items[0]!
-  const unread = group.items.some((e) => !e.read)
+function ForYou({ cards: { needs, ready, done }, inbox, unread }: { cards: ReturnType<typeof useCards>; inbox: ReturnType<typeof useInbox>; unread: readonly Entry[] }) {
+  const { asks, put } = useTeamAsks(inbox.data?.pages[0]?.items ?? [])
+  const [all, setAll] = useState(false)
+  const loading = useLists((s) => s.sessions.size === 0) && inbox.isPending
+  if (loading) return <WaitingLines what="the Inbox" />
+  const count = needs.length + asks.length
+  const shown = all ? ready : ready.slice(0, MOST)
+  const large = largeOf(shown.length)
+  const failure = inbox.error && !inbox.data && (
+    <div role="alert" className="mb-6 flex items-center gap-3 rounded-md bg-well px-4 py-2 text-sm text-secondary">
+      <Icon icon={AlertTriangle} className="text-waiting" />
+      <span className="min-w-0 flex-1">Couldn&apos;t load what your team needs. {inbox.error.message}</span>
+      <Button size="sm" loading={inbox.isFetching} onClick={() => void inbox.refetch()}>
+        Try again
+      </Button>
+    </div>
+  )
+  if (count + ready.length === 0)
+    return (
+      <>
+        {failure}
+        <Empty done={done} clearedAt={clearedAt} />
+        <News unread={unread} />
+      </>
+    )
   return (
-    <li>
-      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className={cn(pageRow, 'w-[calc(100%+16px)] py-1.5 text-left')}>
-        <span aria-hidden className={`size-1.5 shrink-0 rounded-full ${unread ? 'bg-info' : ''}`} />
-        <Mark entry={head} />
-        <span className="min-w-0 flex-1">
-          <span className={`block truncate text-sm ${unread ? 'font-medium text-foreground' : 'text-secondary'}`}>{group.title}</span>
-          <span className="block truncate text-xs text-faint">{head.context}</span>
-        </span>
-        <Chevron open={open} className="text-faint" />
-      </button>
-      {open && (
-        <ul className="animate-fade ml-7 flex flex-col gap-px">
-          {group.items.map((entry) => (
-            <One key={entry.id} entry={entry} mark={mark} />
-          ))}
-        </ul>
+    <div className="@container">
+      {failure}
+      {count > 0 && (
+        <section aria-label="Needs you" className="mb-9">
+          <Head count={count}>Needs you</Head>
+          <AnimatedList as="ul" className="grid grid-cols-1 gap-3 @xl:grid-cols-2">
+            {needs.map((card) => (
+              <SessionCard key={card.session} card={card} />
+            ))}
+            {asks.map((ask) => (
+              <TeamCard key={ask.key} ask={ask} put={put} />
+            ))}
+          </AnimatedList>
+        </section>
       )}
-    </li>
+      {ready.length > 0 && (
+        <section aria-label="Ready for you">
+          <Head count={ready.length}>Ready for you</Head>
+          <AnimatedList as="ul" className="grid grid-cols-1 gap-x-5 gap-y-7 @xl:grid-cols-6">
+            {shown.map((card, at) => (
+              <ReadyCard key={card.session} card={card} large={at < large} />
+            ))}
+          </AnimatedList>
+          {ready.length > shown.length && (
+            <div className="mt-7 flex justify-center">
+              <Button onClick={() => setAll(true)}>Show {ready.length - shown.length} more</Button>
+            </div>
+          )}
+        </section>
+      )}
+      <News unread={unread} />
+    </div>
   )
 }
 
-function One({ entry, mark }: { entry: Entry; mark: Marking }) {
-  const web = useWeb()
-  const open = () => {
-    if (!entry.read) void mark([entry], 'read')
-    const to = entry.target
-    if (!to) return
-    if ('session' in to) navigate('session', { session: to.session })
-    else if ('settings' in to) navigate('settings', { section: to.settings, ...(to.row && { row: to.row }) })
-    else if ('artifact' in to) navigate('library', { open: to.artifact })
-    else if ('site' in to) web.openSite(to.site)
-    else web.open(to.web)
-  }
+/** The news of the organization in one line. It is one press away, and never in the way of what waits. */
+function News({ unread }: { unread: readonly Entry[] }) {
+  const groups = groupsOf(unread)
+  if (groups.length === 0) return null
+  const [first, second, ...more] = groups
+  const words = !second ? first!.title : more.length === 0 ? `${first!.title}, and ${second.title}` : `${first!.title}, ${second.title}, and ${more.length} more`
   return (
-    <li className={cn(pageRow, 'group/item')}>
-      <span aria-hidden className={`size-1.5 shrink-0 rounded-full ${entry.read ? '' : 'bg-info'}`} />
-      <Mark entry={entry} />
-      <button type="button" onClick={open} className="min-w-0 flex-1 py-1.5 text-left">
-        <span className={`block truncate text-sm ${entry.read ? 'text-secondary' : 'font-medium text-foreground'}`}>
-          {entry.title}
-          {entry.count > 1 && ` (${entry.count})`}
-          {!entry.read && <span className="sr-only">, unread</span>}
-        </span>
-        <span className="block truncate text-xs text-faint">{entry.context}</span>
-      </button>
-      <span className="transition-state flex opacity-0 group-focus-within/item:opacity-100 group-hover/item:opacity-100">
-        {actionsOf(entry).read && <IconButton size="sm" icon={Check} label="Mark read" onClick={() => void mark([entry], 'read')} />}
-        {actionsOf(entry).done && (
-          <Button size="sm" variant="ghost" onClick={() => void mark([entry], 'done')}>
-            Done
-          </Button>
-        )}
-      </span>
-      <time dateTime={entry.at} className="w-10 shrink-0 text-right text-xs tabular-nums text-faint">
-        {entry.at && age(Date.parse(entry.at), now())}
-      </time>
-    </li>
+    <button type="button" onClick={() => navigate('inbox', { view: 'updates' })} className="transition-state focus-ring animate-fade mt-10 flex h-12 w-full items-center gap-3 rounded-lg bg-well px-4 text-left text-sm text-secondary hover:bg-hover hover:text-foreground">
+      <EntryMark entry={first!.items[0]!} />
+      <span className="min-w-0 flex-1 truncate">{words}</span>
+      <Icon icon={ChevronRight} size={16} className="text-faint" />
+    </button>
   )
 }

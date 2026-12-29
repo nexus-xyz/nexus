@@ -202,14 +202,10 @@ impl Projects {
         })
     }
 
-    /// The person's answer to "Enable Remote control on this computer?". `signed_in_at`: the app's last sign-in.
-    pub fn answer_remote_control(
-        &self,
-        accept: bool,
-        signed_in_at: Option<i64>,
-    ) -> Answer<nexus_workbench::session_sync::control::Settings> {
+    /// The person's answer to "Enable Remote control on this computer?".
+    pub fn answer_remote_control(&self, accept: bool) -> Answer<nexus_workbench::session_sync::control::Settings> {
         ask(&self.api, &self.runtime, move |api| async move {
-            api.answer_remote_control(accept, signed_in_at).await
+            api.answer_remote_control(accept).await
         })
     }
 

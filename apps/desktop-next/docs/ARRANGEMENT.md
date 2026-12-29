@@ -54,7 +54,7 @@ Other ids are internal and may change. `features.test.ts` fails when an id of th
 | Commands `settings.open`, `palette.open` | Settings, and the palette that finds everything a layout hides |
 | Command `account.switch`; person menu (Settings, Sign out, Set up Nexus…) | The account, and the way to Settings |
 | Commands `session.allow`, `session.stop` | Answering the agent, and stopping it |
-| Command `inbox.open`, rail tabs `inbox` and `work` | Notifications and approvals; the sessions that wait for an answer |
+| Command `inbox.open`, rail tabs `inbox` and `work` | What waits for the person, with the answers, and what their agents finished; the sessions that wait for an answer |
 | Every slot in `session.tray` and `home.setup` | Cards that need an answer: held requests, payment, the Browser asking to open a page, folder trust |
 | Slots `session.folder-trust`, `pay.home` | Folder trust in the title bar; Billing on the home screen |
 | Slots `follow`, `cloud.panel`, `library.answers`, `pull`, `pull.agents`, `session.crew-pill`, `links.notes`, `bots.nexus`, `voice` | Nothing else opens them |

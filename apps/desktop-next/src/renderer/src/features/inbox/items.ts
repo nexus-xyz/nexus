@@ -1,20 +1,18 @@
-import type { SessionRow } from '@shared/nexus-kit/protocol/types'
 import type { Notification } from '@shared/rest/inbox'
-import { movedAt, statusOf } from '@shared/view-models/attention'
-import { millis } from '@shared/view-models/time'
 
-// How a row reads and where it leads, as GPUI does it (crates/nexus-desktop-inbox/src/rules.rs and
-// crates/nexus-workbench/src/session_notices.rs). Rows are Gateway's notifications and the person's Code sessions.
+// How an update reads and where it leads, as GPUI does it (crates/nexus-desktop-inbox/src/rules.rs). Updates are Gateway's
+// notifications. The person's sessions are cards (./cards.ts).
 
-export type View = 'all' | 'needs' | 'agents' | 'system' | 'unread'
+export type View = 'you' | 'later' | 'updates' | 'done'
 export const VIEWS: { id: View; label: string }[] = [
-  { id: 'all', label: 'All' },
-  { id: 'needs', label: 'Requests' },
-  { id: 'agents', label: 'Agents' },
-  { id: 'system', label: 'System' },
-  { id: 'unread', label: 'Unread' },
+  { id: 'you', label: 'For you' },
+  { id: 'later', label: 'Later' },
+  { id: 'updates', label: 'Updates' },
+  { id: 'done', label: 'Done' },
 ]
-export const viewOf = (text: string | undefined): View => (VIEWS.some((v) => v.id === text) ? (text as View) : 'all')
+/** The views of earlier versions, in links that were kept. */
+const WAS: Record<string, View> = { system: 'updates', unread: 'updates' }
+export const viewOf = (text: string | undefined): View => VIEWS.find((v) => v.id === text)?.id ?? WAS[text ?? ''] ?? 'you'
 
 const NEEDS = new Set([
   'usage.hard_stop_reached',
@@ -26,6 +24,11 @@ const NEEDS = new Set([
   'requests.connector_requested',
   'requests.approval_waiting',
 ])
+
+/** A call that a limit stopped is an hour's trouble: after two days it is history. */
+const STOPPED = 2 * 24 * 60 * 60 * 1000
+/** Whether it waits for this person, so that it is a card and not one of the updates. */
+export const needsPerson = ({ kind, at }: Notification, now: number) => NEEDS.has(kind) && (kind !== 'usage.hard_stop_reached' || now - Date.parse(at) < STOPPED)
 
 const SECURITY: Record<string, string> = {
   'key.created': 'An API key was created',
@@ -49,24 +52,21 @@ const GROUPS: Record<string, string> = {
   account_and_security: 'Account and security',
 }
 
-export type Kind = 'approval' | 'error' | 'security' | 'billing' | 'request' | 'integration' | 'activity' | 'finished'
+export type Kind = 'approval' | 'security' | 'billing' | 'request' | 'integration' | 'activity'
 /** A settings section of this app, an artifact of the Library, or a path of the web app. */
-export type Target = { settings: string; row?: string } | { artifact: string } | { web: string } | { site: string } | { session: string }
+export type Target = { settings: string; row?: string } | { artifact: string } | { web: string } | { site: string }
 
 export interface Entry {
   id: string
   kind: Kind
   title: string
   context: string
-  needsYou: boolean
   read: boolean
   count: number
   at: string
   target?: Target
   /** The service that it is about, for its logo. */
   service?: string
-  /** Gateway's. False: one of the person's sessions, marked on this device. */
-  remote: boolean
 }
 
 function securityTarget(action: string): Target {
@@ -127,70 +127,13 @@ export function entryOf(item: Notification): Entry {
     kind,
     title: (kind === 'security' && SECURITY[source?.action ?? '']) || item.text,
     context: GROUPS[item.group] ?? 'Notifications',
-    needsYou: NEEDS.has(item.kind),
     read: item.read,
     count: item.count,
     at: item.at,
     target: targetOf(item),
     service: source?.type === 'github_installation' ? 'github' : undefined,
-    remote: true,
   }
 }
-
-/** Read and Done of the session rows. Gateway keeps its own for notifications. */
-export interface Marks {
-  /** When this device first looked: what finished before that is read. */
-  baseline: number
-  items: Record<string, { readAt: number; doneAt?: number }>
-}
-
-const KEPT = 500
-
-export function markedRows(marks: Marks, ids: readonly string[], what: 'read' | 'done', now: number): Marks {
-  const items = { ...marks.items }
-  for (const id of ids) items[id] = { readAt: now, doneAt: what === 'done' ? now : items[id]?.doneAt }
-  const newest = Object.entries(items).sort(([, a], [, b]) => Math.max(b.readAt, b.doneAt ?? 0) - Math.max(a.readAt, a.doneAt ?? 0))
-  return { baseline: marks.baseline, items: Object.fromEntries(newest.slice(0, KEPT)) }
-}
-
-const RECENT = 7 * 24 * 60 * 60 * 1000
-const RECENT_ROWS = 50
-
-/** The sessions that failed or finished this week. One that waits for an answer is under Needs you in Work, not here. */
-export function sessionEntries(rows: readonly SessionRow[], projects: ReadonlyMap<string, string>, marks: Marks, now: number): Entry[] {
-  const all = rows.flatMap((row): Entry[] => {
-    if (row.kind === 'chat' || row.archived) return []
-    const status = statusOf(row)
-    const at = movedAt(row)
-    const failed = status === 'error'
-    if (!failed && !(status === 'idle' && at > millis(row.createdAt) && now - at <= RECENT)) return []
-    // Each turn makes a new notice, so the time is part of the id.
-    const id = `code:${row.where.kind}:${row.id}:${failed ? 'error' : 'finished'}:${at}`
-    const mark = marks.items[id]
-    if (mark?.doneAt !== undefined) return []
-    const title = row.title || 'Untitled session'
-    const place = `${projects.get(row.project ?? '') ?? 'No project'} · ${row.where.kind === 'server' ? 'A server' : row.where.kind === 'cloud' ? 'Cloud' : (row.where.name ?? 'This computer')}`
-    return [
-      {
-        id,
-        kind: failed ? 'error' : 'finished',
-        title: failed ? title : `${row.title || 'Your session'} is ready to review`,
-        context: failed ? `Stopped with an error · ${place}` : place,
-        needsYou: false,
-        read: mark !== undefined || (!failed && at <= marks.baseline),
-        count: 1,
-        at: new Date(at).toISOString(),
-        target: { session: row.id },
-        remote: false,
-      },
-    ]
-  })
-  let finished = 0
-  return all.sort((a, b) => b.at.localeCompare(a.at)).filter((e) => e.kind !== 'finished' || ++finished <= RECENT_ROWS)
-}
-
-/** Which buttons a row offers. */
-export const actionsOf = (entry: Entry) => ({ read: !entry.read, done: true })
 
 /** Rows shown as one: a day's account changes, or the same thing again and again. Each keeps its own target and marks. */
 export interface Group {
@@ -204,7 +147,7 @@ export function groupsOf(entries: readonly Entry[]): Group[] {
   const days = new Map<string, Group>()
   for (let i = 0; i < entries.length; i++) {
     const head = entries[i]!
-    const day = head.kind === 'security' && !head.needsYou ? head.at.slice(0, 10) : ''
+    const day = head.kind === 'security' ? head.at.slice(0, 10) : ''
     const held = day ? days.get(day) : undefined
     if (held) {
       held.items.push(head)
@@ -214,7 +157,7 @@ export function groupsOf(entries: readonly Entry[]): Group[] {
     const group = { key: day ? `account:${day}` : head.id, title: head.title, items: [head] }
     if (day) days.set(day, group)
     if (head.kind !== 'security') {
-      for (let next = entries[i + 1]; next && next.needsYou === head.needsYou && next.remote === head.remote && next.title === head.title && next.context === head.context && next.kind === head.kind; next = entries[i + 1]) {
+      for (let next = entries[i + 1]; next && next.title === head.title && next.context === head.context && next.kind === head.kind; next = entries[i + 1]) {
         group.items.push(next)
         i++
       }
@@ -228,28 +171,9 @@ export function groupsOf(entries: readonly Entry[]): Group[] {
   return groups
 }
 
-const AGENTS: ReadonlySet<Kind> = new Set(['approval', 'error', 'finished'])
-/** Which rows a view has, as on the website. A bill that needs the person is under Requests and under System. */
-const HAS: Record<View, (entry: Entry) => boolean> = {
-  all: () => true,
-  needs: ({ needsYou, kind }) => needsYou || kind === 'request',
-  agents: ({ kind }) => AGENTS.has(kind),
-  system: ({ kind }) => kind !== 'request' && !AGENTS.has(kind),
-  unread: ({ read }) => !read,
-}
-
-/** The rows of a view: what needs the person first, then newest first. */
-export function entriesOf(items: readonly Notification[], view: View, sessions: readonly Entry[] = []): Entry[] {
-  return [...new Map(items.map((i) => [i.id, entryOf(i)])).values(), ...sessions]
-    .filter(HAS[view])
-    .sort((a, b) => Number(b.needsYou) - Number(a.needsYou) || b.at.localeCompare(a.at))
-}
-
-const EMPTY: Record<View, { title: string; description: string }> = {
-  all: { title: "You're all caught up", description: 'Sessions that finish or fail, and updates from your organization, show here.' },
-  needs: { title: 'No requests', description: 'Requests from your organization show here. Approvals and questions from your sessions are under Needs input in Work.' },
-  agents: { title: 'Nothing from your agents', description: 'Sessions that finish or fail show here.' },
-  system: { title: 'No updates', description: 'Billing, security, connections and members show here.' },
-  unread: { title: 'No unread items', description: "You've read everything in your Inbox." },
-}
-export const emptyOf = (view: View) => EMPTY[view]
+/** The updates, the newest first: all that is no card. */
+export const entriesOf = (items: readonly Notification[], now: number): Entry[] =>
+  [...new Map(items.map((item) => [item.id, item])).values()]
+    .filter((item) => !needsPerson(item, now))
+    .map(entryOf)
+    .sort((a, b) => b.at.localeCompare(a.at))

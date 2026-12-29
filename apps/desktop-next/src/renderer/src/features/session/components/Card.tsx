@@ -1,8 +1,9 @@
-import { type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createContext, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { Decision } from '@shared/nexus-kit/protocol/types'
 import { type Answer, answerPrompt } from '@/models/sessions/answers'
 import type { Prompt } from '@/models/sessions'
-import { AgentMark, Button, Input } from '@/ui'
+import { keyCaps } from '@/models/keys'
+import { AgentMark, AgentTile, Button, Input, Keys } from '@/ui'
 import { mayAllow, mayClick, type Shown, show, typing } from '../approval'
 import { useSending } from '../sending'
 
@@ -31,8 +32,42 @@ interface Props {
   onKeyDown?(event: KeyboardEvent): void
 }
 
+/**
+ * The cards under it are part of a page that holds many (./Answer.tsx), with the ground of their own there. None takes
+ * the focus as it comes, and what stands in the context goes under its title: where the question is from.
+ */
+export const OnPage = createContext<{ about: ReactNode } | undefined>(undefined)
+
+/** The key that says yes, on the button for it. On a page with many cards it is for none of them. */
+export const YesKeys = () => (useContext(OnPage) ? null : <Keys quiet caps={keyCaps('Mod+Enter')} className="text-current! opacity-80" />)
+
 /** A question over the composer. Its middle scrolls, so the answers stay in view however long it is. */
 export function Card({ title, agent, logo, place, note, error, more = 0, children, footer, element, onKeyDown }: Props) {
+  const page = useContext(OnPage)
+  if (page)
+    return (
+      <section ref={element} role="group" tabIndex={-1} aria-label={title} onKeyDown={onKeyDown} className="flex min-h-0 flex-1 flex-col gap-3 outline-none">
+        <header className="flex items-start gap-3">
+          <AgentTile of={agent} />
+          <div className="min-w-0 flex-1">
+            <h3 className="line-clamp-3 text-base font-medium text-pretty break-words text-foreground">{title}</h3>
+            {page.about}
+          </div>
+          {logo}
+          {more > 0 && <span className="mt-0.5 shrink-0 text-xs text-faint tabular-nums">1 of {more + 1}</span>}
+        </header>
+        <div className="flex max-h-96 min-h-0 flex-col gap-3 pl-11 empty:hidden">{children}</div>
+        {error && (
+          <p role="alert" className="pl-11 text-sm text-destructive">
+            {error}
+          </p>
+        )}
+        <footer className="mt-auto flex flex-row-reverse flex-wrap-reverse items-center justify-end gap-2 pl-11">
+          {note && <span className="mr-auto min-w-0 truncate text-xs text-muted-foreground">{note}</span>}
+          {footer}
+        </footer>
+      </section>
+    )
   return (
     <section ref={element} role="group" tabIndex={-1} aria-label={title} onKeyDown={onKeyDown} className="animate-arrive outline-none flex max-h-[55vh] min-h-0 flex-col gap-3 rounded-lg bg-card p-3.5 shadow-asks">
       <header className="flex items-center gap-2">
@@ -82,7 +117,9 @@ export function useAnswer(session: string, request: string) {
  * is meant for what the person was in.
  */
 export function useArrive(element: RefObject<HTMLElement | null>, first: () => HTMLElement | null | undefined) {
+  const page = useContext(OnPage)
   useEffect(() => {
+    if (page) return
     // After the composer, which takes the focus when a session opens.
     const timer = setTimeout(() => {
       const focus = document.activeElement

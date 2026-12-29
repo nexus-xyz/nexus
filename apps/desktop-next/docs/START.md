@@ -19,7 +19,7 @@ GitHub built them, and they come through your `gh` sign-in. They are replaced by
 `npm run get` does only that, and says in plain words what is missing.
 All commands here run in `apps/desktop-next`.
 
-Only want to click around? Each merge to main that changes this app makes one to install, kept for a week: open the newest green run of [build](https://github.com/nexus-xyz/nexus/actions/workflows/desktop-next-build.yml) and take your system under Artifacts. It is not signed, so your Mac or Windows warns you. On a Mac, "Apple menu › About This Mac" says whether you need `mac-arm64` (Apple chip) or `mac-x64` (Intel).
+Only want to click around? Each night main makes one to install, kept for a week: open the newest green run of [build](https://github.com/nexus-xyz/nexus/actions/workflows/desktop-next-build.yml) and take your system under Artifacts. It is not signed, so your Mac or Windows warns you. On a Mac, "Apple menu › About This Mac" says whether you need `mac-arm64` (Apple chip) or `mac-x64` (Intel).
 
 ## 2. The daily loop
 

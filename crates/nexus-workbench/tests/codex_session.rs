@@ -16,6 +16,7 @@ use nexus_workbench::store::Store;
 use nexus_workbench::{Config, Emit, Host, Launch, LaunchRequest, NewThread, ProcessEnd, Workbench};
 
 mod early_stop;
+mod late_answer;
 
 #[derive(Default)]
 struct TestHost {

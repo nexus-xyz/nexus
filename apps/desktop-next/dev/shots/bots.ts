@@ -608,15 +608,79 @@ export default {
       // A press right after the card came up may have been meant for something else.
       await on.waitForTimeout(700)
       await card.getByRole('button', { name: 'Yes, set it up' }).click()
-      await card.getByText('Set up', { exact: true }).waitFor()
+      await card.getByText('Done', { exact: true }).waitFor()
       await on.getByRole('tab', { name: 'Overview' }).click()
       await on.getByText('Weekdays at 09:00').or(on.getByText(/09:00/)).first().waitFor()
       await on.getByRole('tab', { name: 'Chat' }).click()
-      await card.getByText('Set up', { exact: true }).waitFor()
+      await card.getByText('Done', { exact: true }).waitFor()
+    },
+  },
+  // When its triggers would fire: the next runs of a schedule, the recent events of a GitHub trigger, and none for Slack.
+  'setup-preview': {
+    world: 'bots-self-setup',
+    path: page('bot_docs'),
+    run: async (on) => {
+      const card = on.getByRole('region', { name: 'Setup of Docs checker' }).filter({ has: on.getByRole('button', { name: 'Yes, set it up' }) })
+      await card.getByText(/^Next: /).waitFor()
+      await card.getByText('Push to main: Fix the quick start').waitFor()
+      await card.scrollIntoViewIfNeeded()
+    },
+  },
+  // It set itself up without asking, and it can be undone for a while. A no and an undo say so.
+  'setup-applied': {
+    world: 'bots-self-setup',
+    path: page('bot_docs'),
+    run: async (on) => {
+      const card = on.getByRole('region', { name: 'Setup of Docs checker' }).filter({ hasText: 'Check every link' })
+      await card.getByRole('button', { name: 'Undo' }).waitFor()
+      await card.scrollIntoViewIfNeeded()
+    },
+  },
+  'setup-undo': {
+    world: 'bots-self-setup',
+    path: page('bot_docs'),
+    run: async (on) => {
+      const card = on.getByRole('region', { name: 'Setup of Docs checker' }).filter({ hasText: 'Check every link' })
+      await card.getByRole('button', { name: 'Undo' }).click()
+      await card.getByText('Undone', { exact: true }).waitFor()
+      await on.getByRole('tab', { name: 'Overview' }).click()
+      await on.getByText('No triggers yet.').waitFor()
+    },
+  },
+  'setup-declined': {
+    world: 'bots-self-setup',
+    path: page('bot_docs'),
+    run: async (on) => {
+      await on.getByText('Declined', { exact: true }).waitFor()
+      await on.getByText('Undone', { exact: true }).scrollIntoViewIfNeeded()
+    },
+  },
+  'setup-no': {
+    world: 'bots-self-setup',
+    path: page('bot_docs'),
+    run: async (on) => {
+      const card = on.getByRole('region', { name: 'Setup of Docs checker' }).filter({ has: on.getByRole('button', { name: 'Yes, set it up' }) })
+      await card.getByRole('button', { name: 'No', exact: true }).click()
+      await on.getByText('Declined', { exact: true }).nth(1).waitFor()
+    },
+  },
+  // Nexus proposes a bot in its chat. The yes makes it, and opens it.
+  'new-bot-proposed': { world: 'bots-self-setup', refused: '503', path: '/nexus', run: (on) => on.getByRole('region', { name: 'New bot: Friday notes' }).getByRole('button', { name: 'Yes, create it' }).waitFor() },
+  'new-bot-yes': {
+    world: 'bots-self-setup',
+    refused: '503',
+    path: '/nexus',
+    run: async (on) => {
+      const card = on.getByRole('region', { name: 'New bot: Friday notes' })
+      await card.getByRole('button', { name: 'Yes, create it' }).waitFor()
+      // A press right after the card came up may have been meant for something else.
+      await on.waitForTimeout(700)
+      await card.getByRole('button', { name: 'Yes, create it' }).click()
+      await on.getByRole('heading', { name: 'Friday notes' }).waitFor()
     },
   },
   // Its owner changed it on its page since.
-  'setup-outdated': { world: 'bots-setup', path: page('bot_docs'), run: (on) => on.getByText('Docs checker changed since. Ask it again.').waitFor() },
+  'setup-outdated': { world: 'bots-setup', path: page('bot_docs'), run: (on) => on.getByText('The setup of Docs checker changed since. Ask it again.').waitFor() },
   'new-bot-told-phone': {
     world,
     path: '/settings?section=bots',

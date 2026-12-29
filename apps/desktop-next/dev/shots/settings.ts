@@ -223,7 +223,7 @@ export default {
       const wide = await bars.evaluateAll((all) => all.filter((one) => one.parentElement!.scrollWidth > one.parentElement!.clientWidth).length)
       if (wide) throw new Error(`${wide} lines are wider than their place`)
       const says = await bars.nth(4).getAttribute('aria-valuetext')
-      if (!says?.startsWith('6% left, resets ')) throw new Error(`A screen reader hears "${says}"`)
+      if (!says?.startsWith('94% used, resets ')) throw new Error(`A screen reader hears "${says}"`)
     },
   },
   'agents-default': {

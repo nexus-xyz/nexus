@@ -1,17 +1,16 @@
 import { type ReactNode, useState } from 'react'
 import { showHidden } from '@shared/links'
 import { modeDoes } from '@/features/model-picker'
-import { keyCaps } from '@/models/keys'
 import { configureSession, knownSession, useSessionRow } from '@/models/sessions'
 import { createSession } from '@/models/sessions/create'
 import { startWords } from '@/models/sessions/starting'
 import { navigate } from '@/models/navigation'
 import { modeName } from '@/lib/agentWords'
 import { agentName } from '@/lib/format'
-import { Button, Keys } from '@/ui'
+import { Button } from '@/ui'
 import { Markdown } from '@/ui/Markdown'
 import { planOf } from '../prompts'
-import { Card, type CardProps, Reason, useAnswer, useGuard } from './Card'
+import { Card, type CardProps, Reason, useAnswer, useGuard, YesKeys } from './Card'
 import { useChoices } from './SessionPickers'
 
 /** The yeses of a plan: the mode that the agent goes on in. The first is the one a key gives. */
@@ -95,7 +94,7 @@ export function PlanCard({ session, prompt, more, agent }: CardProps) {
             )}
             <Button variant="primary" className="h-auto" disabled={sent} {...allowing}>
               <Choice label={modeName(GO[0])} does={modeDoes(agent, GO[0]) ?? ''}>
-                <Keys quiet caps={keyCaps('Mod+Enter')} className="text-current! opacity-80" />
+                <YesKeys />
               </Choice>
             </Button>
           </div>

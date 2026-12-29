@@ -1,5 +1,4 @@
 import type { ServerConsent } from "@nexus/kit/session-server-protocol";
-import type { Provider } from "./app-sign-in";
 
 /**
  * The person's one "Enable Remote control on this phone?" consent. It is the gate for Gateway's session server: before
@@ -7,77 +6,20 @@ import type { Provider } from "./app-sign-in";
  * server. It is kept on this phone only, and only the person's own tap sets it. Nothing Gateway answers sets or clears
  * it: signing out on this phone clears it, with the device key. "Not now" is kept too, so the prompt does not come back
  * on launch; the Remote control row in Settings turns it on or off.
- *
- * The consent needs a recent sign-in: within {@link FRESH_SIGN_IN_MS}. Past that, the phone asks the person to sign in
- * again first. Consent already given stays given.
  */
-export const FRESH_SIGN_IN_MS = 18 * 60 * 60 * 1000;
-
-/** `on`: consent given. `ask`: ask now. `sign_in_again`: the sign-in is too old to consent with. */
-export type ConsentStep = "on" | "ask" | "sign_in_again";
-
-/** What the phone does about consent, from the stored consent and when the person last signed in (RFC 3339). */
-export function consentStep(consented: boolean, signedInAt: string | undefined, now: number): ConsentStep {
-  if (consented) return "on";
-  const at = signedInAt ? Date.parse(signedInAt) : NaN;
-  // A sign-in from before the phone kept its time, or one from the future, counts as old.
-  return Number.isFinite(at) && at <= now && now - at < FRESH_SIGN_IN_MS ? "ask" : "sign_in_again";
-}
-
-const CONTINUE: Record<Provider, string> = { apple: "Continue with Apple", google: "Continue with Google", email: "Continue with email" };
-
 export interface ConsentAlert {
   title: string;
   body: string;
   buttons: { text: string; style?: "cancel"; onPress?: () => void }[];
 }
 
-/**
- * The one prompt, for a step that is not `on`. `ask`: Enable grants. `sign_in_again`: the same person signs in again,
- * with the way they signed in (`provider`), else with one of `methods` (a sign-in from before the phone kept it). That
- * renews the sign-in in place and never signs out, so this phone keeps its device.
- */
-export function consentAlert(step: Exclude<ConsentStep, "on">, provider: Provider | undefined, methods: Provider[], actions: {
-  enable(): void;
-  signInAgain(provider: Provider): void;
-}): ConsentAlert {
-  const notNow = { text: "Not now", style: "cancel" as const };
-  if (step === "ask") {
-    return {
-      title: "Enable Remote control on this phone?",
-      body: "Nexus servers store your sessions, encrypted at rest and in transit, so any device you sign in on can show and control them. Nexus staff can't read them except to keep the service running or when the law requires it.",
-      buttons: [notNow, { text: "Enable", onPress: actions.enable }],
-    };
-  }
-  const ways = provider ? [{ text: "Sign in again", onPress: () => actions.signInAgain(provider) }]
-    : methods.map((method) => ({ text: CONTINUE[method], onPress: () => actions.signInAgain(method) }));
+/** The one prompt, with the storage disclosure. Consent is given only with Enable. */
+export function consentAlert(enable: () => void): ConsentAlert {
   return {
-    title: "Sign in again to turn on Remote control",
-    body: "Remote control needs a sign-in from the last 18 hours on this phone. You stay signed in, and this phone keeps its place in your devices.",
-    buttons: [notNow, ...ways],
+    title: "Enable Remote control on this phone?",
+    body: "Nexus servers store your sessions, encrypted at rest and in transit, so any device you sign in on can show and control them. Nexus staff can't read them except to keep the service running or when the law requires it.",
+    buttons: [{ text: "Not now", style: "cancel" }, { text: "Enable", onPress: enable }],
   };
-}
-
-/**
- * Shows the prompt for `step`. After "Sign in again" renews the sign-in, the prompt with the storage disclosure shows
- * next: consent is given only with Enable, never by the sign-in alone.
- */
-export function promptConsent(step: Exclude<ConsentStep, "on">, signedInAt: string | undefined, deps: {
-  provider: Provider | undefined;
-  methods: Provider[];
-  show(alert: ConsentAlert): void;
-  grant(signedInAt: string | undefined): void;
-  /** Resolves `true` once the sign-in is renewed. */
-  signInAgain(provider: Provider): Promise<boolean>;
-  failed(error: unknown): void;
-  now(): string;
-}): void {
-  deps.show(consentAlert(step, deps.provider, deps.methods, {
-    enable: () => deps.grant(signedInAt),
-    signInAgain: (chosen) => {
-      deps.signInAgain(chosen).then((renewed) => { if (renewed) promptConsent("ask", deps.now(), deps); }, deps.failed);
-    },
-  }));
 }
 
 /**
@@ -150,8 +92,8 @@ export interface ConsentStore {
   /** The signed-in account (`consentAccount`); `undefined` signed out, or before the account is known. */
   setAccount(account: string | undefined): void;
   load(): Promise<void>;
-  /** The person tapped Enable. Refused with a sign-in older than {@link FRESH_SIGN_IN_MS}, or with no account. */
-  grant(signedInAt: string | undefined, now: number): Promise<boolean>;
+  /** The person tapped Enable. Refused with no account. */
+  grant(): Promise<boolean>;
   /** "Not now", or Off in Settings: no consent, and no prompt on launch. */
   decline(): Promise<void>;
   /** Sign-out on this phone: the next person is asked. */
@@ -204,9 +146,9 @@ export function consentStore(storage: ConsentStorage): ConsentStore {
       void load();
     },
     load,
-    async grant(signedInAt, now) {
+    async grant() {
       const at = account;
-      if (!at || consentStep(false, signedInAt, now) !== "ask") return false;
+      if (!at) return false;
       await storage.write(at, "on");
       // The account changed while it was written: the answer stays with the account it was given for.
       if (at !== account) return false;

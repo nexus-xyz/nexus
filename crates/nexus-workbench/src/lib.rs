@@ -184,6 +184,7 @@ mod queue_races;
 pub use nexus_session_types::queued_delivery;
 mod kept_line;
 pub mod key_shapes;
+mod late_answer;
 mod launch_failure;
 mod line_owner;
 mod queued_turns;
@@ -9375,27 +9376,6 @@ impl Workbench {
             _ => None,
         };
         self.answer_approval(thread_id, request_id, decision, message, remember, answers)
-    }
-
-    /// [`Self::approve`], from an async caller. An agent whose answer to an ask carries no text (ACP) gets the reason
-    /// given with a denial as the person's own queued message ([`Self::queue_denial_reason`]).
-    pub async fn answer(
-        &self,
-        thread_id: &str,
-        request_id: &str,
-        decision: Decision,
-        message: Option<String>,
-        suggestion: Option<usize>,
-        answers: Option<Map<String, Value>>,
-    ) -> Result<()> {
-        self.queue_denial_reason(thread_id, request_id, decision, message.as_deref())
-            .await?;
-        let (this, thread_id, request_id) = (self.clone(), thread_id.to_string(), request_id.to_string());
-        nexus_task::spawn_blocking(move || {
-            this.approve(&thread_id, &request_id, decision, message, suggestion, answers)
-        })
-        .await
-        .map_err(|error| error.to_string())?
     }
 
     /// Queues `message`, the reason given with denying `request_id`, as the person's own message

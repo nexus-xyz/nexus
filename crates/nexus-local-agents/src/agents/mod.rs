@@ -163,13 +163,6 @@ pub trait LocalAgentT: Sync {
     fn tool_wait_limit(&self) -> Option<Duration> {
         None
     }
-
-    /// How long the agent waits on the person's approval of a tool call, when it then gives up on the call without
-    /// telling Nexus. Nexus withdraws the approval by this time, so a late answer runs nothing. `None`: the agent
-    /// waits until the person answers, or says when it stops waiting.
-    fn approval_deadline(&self) -> Option<Duration> {
-        None
-    }
 }
 
 /// `agent`'s [`LocalAgentT`].

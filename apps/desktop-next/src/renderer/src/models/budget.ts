@@ -8,12 +8,12 @@ import { useAccess } from './access'
 // and admins read in Usage.
 
 export interface Budget {
-  /** "$37.50" */
+  /** "$12.50": what is used, never what is left. */
   figure: string
-  /** "left of your $50" */
+  /** "used of your $50" */
   rest: string
-  /** The share that is left, 0 to 100. Undefined: there is no limit to take a share of. */
-  left?: number
+  /** The share that is used, 0 to 100. Undefined: there is no limit to take a share of. */
+  used?: number
   caption: string
   /** Nothing is left: every call is refused. */
   spent?: true
@@ -28,10 +28,10 @@ const limitText = (usd: number) => (Number.isInteger(usd) ? `$${usd}` : dollarsO
 /** Undefined while a part of it is still read: it never says a number it does not have. */
 export function budgetOf(spend: Spend | undefined, own: PersonBudget | undefined, now = new Date()): Budget | undefined {
   if (!spend) return undefined
-  // A member is told only what is left for them.
+  // A member is told what they spent, and whether the tightest cap on them stops calls.
   if (spend.budgetUsd === null) {
     if (spend.remainingUsd === null) return { figure: dollarsOf(spend.spentUsd), rest: 'spent this month', caption: 'No personal limit' }
-    return { figure: limitText(Math.max(0, spend.remainingUsd)), rest: 'left for you', ...(spend.remainingUsd <= 0 && { spent: true as const }), caption: `Your budget${spend.resetsAt ? ` · resets ${day(spend.resetsAt)}` : ''}`, ...(spend.resetsAt && { resets: day(spend.resetsAt) }) }
+    return { figure: dollarsOf(spend.spentUsd), rest: 'spent this month', ...(spend.remainingUsd <= 0 && { spent: true as const }), caption: `Your budget${spend.resetsAt ? ` · resets ${day(spend.resetsAt)}` : ''}`, ...(spend.resetsAt && { resets: day(spend.resetsAt) }) }
   }
   if (!own) return undefined
   const next = day(new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1)))
@@ -39,10 +39,10 @@ export function budgetOf(spend: Spend | undefined, own: PersonBudget | undefined
   if (own.limitUsd === null) return { figure: dollarsOf(own.spentUsd), rest: 'spent this month', caption: `No personal limit · ${resets}` }
   const left = Math.max(0, own.limitUsd - own.spentUsd - own.reservedUsd)
   return {
-    figure: limitText(left),
-    rest: `left of your ${limitText(own.limitUsd)}`,
+    figure: limitText(Math.min(own.limitUsd, own.spentUsd + own.reservedUsd)),
+    rest: `used of your ${limitText(own.limitUsd)}`,
     ...(left === 0 && { spent: true as const }),
-    left: own.limitUsd > 0 ? Math.round((left / own.limitUsd) * 100) : 0,
+    used: own.limitUsd > 0 ? 100 - Math.round((left / own.limitUsd) * 100) : 100,
     caption: `Your budget · ${resets}`,
     resets: next,
   }

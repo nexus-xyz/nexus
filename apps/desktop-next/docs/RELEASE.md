@@ -11,7 +11,7 @@ Publishing an `installed` version offers it to nobody who has today's app. That 
 
 | Workflow | What it makes | Signed | Updates itself |
 | --- | --- | --- | --- |
-| [desktop-next-build](../../../.github/workflows/desktop-next-build.yml) | The app after every push to main, for trying it, kept a week | No | No, and its settings say so |
+| [desktop-next-build](../../../.github/workflows/desktop-next-build.yml) | The app each night, and after a push that changes how it is packed. For trying it, kept a week | No | No, and its settings say so |
 | [desktop-next-release](../../../.github/workflows/desktop-next-release.yml) | A release | Yes | Yes |
 | [desktop-next-switch](../../../.github/workflows/desktop-next-switch.yml) | Nothing to keep. It proves the switch, from published packages of today's app | With a made-up key | From the same computer |
 
