@@ -65,11 +65,14 @@ struct TestMachine {
     calls: std::sync::atomic::AtomicUsize,
     discoveries: std::sync::atomic::AtomicUsize,
     list_models: bool,
+    /// The `PATH` of git, when a test stands in for GitHub.
+    path: Mutex<Option<String>>,
 }
 
 impl Machine for TestMachine {
     fn tool_path(&self) -> String {
-        std::env::var("PATH").unwrap_or_default()
+        let path = self.path.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        path.unwrap_or_else(|| std::env::var("PATH").unwrap_or_default())
     }
 
     fn home(&self) -> Result<PathBuf, String> {
@@ -118,6 +121,7 @@ pub(super) fn api_for(workbench: Workbench, home: PathBuf) -> Api {
             calls: Default::default(),
             discoveries: Default::default(),
             list_models: false,
+            path: Default::default(),
         }),
     )
 }
@@ -149,6 +153,7 @@ fn setup_with_models(name: &str, list_models: bool) -> Setup {
         calls: Default::default(),
         discoveries: Default::default(),
         list_models,
+        path: Default::default(),
     });
     Setup {
         host,
@@ -3009,6 +3014,116 @@ async fn a_read_of_a_session_this_host_does_not_have_says_so() {
         let error = s.api.call(name, args).await.expect_err(name).to_string();
         assert!(error.contains("No such session: cs_1."), "{name}: {error}");
     }
+    s.api.workbench().shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// A git that reads every GitHub repository from `github`.
+#[cfg(unix)]
+fn stand_in_git(github: &Path) -> String {
+    let bin = github.join("bin");
+    std::fs::create_dir_all(&bin).unwrap_or_else(|e| panic!("{e}"));
+    let real = std::env::var_os("PATH")
+        .and_then(|path| {
+            std::env::split_paths(&path)
+                .map(|dir| dir.join("git"))
+                .find(|git| git.is_file())
+        })
+        .unwrap_or_else(|| panic!("no git"));
+    let script = format!(
+        "#!/bin/sh\nexec '{}' -c 'url.file://{}/.insteadOf=https://github.com/' \"$@\"\n",
+        real.display(),
+        github.display()
+    );
+    // Written by another process, so no handle of this one is open when it runs.
+    let written = nexus_workbench::process::command("sh")
+        .args(["-c", "printf '%s' \"$1\" > \"$2\" && chmod 755 \"$2\"", "sh", &script])
+        .arg(bin.join("git"))
+        .status()
+        .is_ok_and(|status| status.success());
+    assert!(written);
+    format!("{}:/usr/bin:/bin", bin.display())
+}
+
+/// A machine that fetches its project's other repositories later fetches the one that a new session's first message
+/// names with "@", without a call from the agent, and tells the agent so. One that is not named stays away.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_new_sessions_first_message_fetches_the_repository_it_names() {
+    let s = setup("named-repository");
+    let github = s.root.join("github");
+    let origin = github.join("acme/api.git");
+    let git = |args: &[&str]| {
+        let done = nexus_workbench::process::command("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args)
+            .arg(&origin)
+            .status()
+            .is_ok_and(|status| status.success());
+        assert!(done, "git {args:?}");
+    };
+    std::fs::create_dir_all(&origin).unwrap_or_else(|e| panic!("{e}"));
+    git(&["init", "-q", "--bare", "-b", "main"]);
+    let seed = s.root.join("seed");
+    let in_seed = |args: &[&str]| {
+        let done = nexus_workbench::process::command("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args)
+            .current_dir(&seed)
+            .status()
+            .is_ok_and(|status| status.success());
+        assert!(done, "git {args:?}");
+    };
+    std::fs::create_dir_all(&seed).unwrap_or_else(|e| panic!("{e}"));
+    in_seed(&["init", "-q", "-b", "main"]);
+    in_seed(&["commit", "-q", "--allow-empty", "-m", "first"]);
+    in_seed(&["push", "-q", origin.to_str().unwrap_or_default(), "main"]);
+    *s.machine.path.lock().unwrap_or_else(|p| p.into_inner()) = Some(stand_in_git(&github));
+
+    let folder = s.machine.home.join("Acme");
+    std::fs::create_dir_all(folder.join("web/.git")).unwrap_or_else(|e| panic!("{e}"));
+    let project = call(&s.api, "wb_project_add", json!({ "path": folder })).await;
+    let file = s.root.join("host/setup.json");
+    std::fs::create_dir_all(s.root.join("host")).unwrap_or_else(|e| panic!("{e}"));
+    let saved = json!({ "repo": "acme/web", "state": "ready", "path": folder, "projectId": project["id"],
+        "cloned": true });
+    std::fs::write(&file, saved.to_string()).unwrap_or_else(|e| panic!("{e}"));
+    let token = Arc::new(Withdrawn(Default::default()));
+    let siblings = ["api", "docs"]
+        .map(|name| nexus_workbench::cloud_setup::Sibling {
+            repo: format!("acme/{name}"),
+            token: token.clone(),
+            checkout: nexus_workbench::cloud_setup::Checkout {
+                folder: Some(name.into()),
+                branch: None,
+            },
+        })
+        .into();
+    s.api.set_cloud_project_folder(Some("Acme".into()));
+    s.api.set_cloud_setup_fetch_later(true);
+    s.api.begin_cloud_setup("acme/web".into(), siblings, file, token);
+
+    let thread = create_on(&s, &project, "Fix the route in @api/src", false).await;
+    let id = thread["id"].as_str().unwrap_or_default().to_string();
+    wait_for(&s.api, &id, |events| turn_ends(events).len() == 1).await;
+    for _ in 0..200 {
+        if folder.join("api/.git").is_dir() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(folder.join("api/.git").is_dir(), "the named repository did not arrive");
+    assert!(!folder.join("docs").exists(), "one that is not named stays away");
+    let prompts: String = std::fs::read_dir(&s.host.memory)
+        .unwrap_or_else(|e| panic!("{e}"))
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().ends_with(".prompts"))
+        .map(|entry| std::fs::read_to_string(entry.path()).unwrap_or_default())
+        .collect();
+    assert!(
+        prompts.contains("Nexus fetches `api/` now"),
+        "the agent is told: {prompts}"
+    );
     s.api.workbench().shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }
