@@ -1762,6 +1762,14 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for WriteDeadline<S> {
     }
 }
 
+/// One frame may be as large as a message: a client sends each call in one frame. Gateway takes a page of 16 MiB, whose
+/// JSON is larger than the 16 MiB that a frame has otherwise.
+pub(crate) fn socket_config() -> tokio_tungstenite::tungstenite::protocol::WebSocketConfig {
+    let config = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default();
+    let message = config.max_message_size;
+    config.max_frame_size(message)
+}
+
 /// One client, from the upgrade until it leaves (or the host stops, or it stops reading for [`WRITE_STALL`]).
 pub async fn connection<S>(stream: S, server: Arc<Server>, stop: watch::Receiver<bool>)
 where
@@ -1780,7 +1788,7 @@ where
     // (in `--port` mode any local user can connect).
     let Ok(Ok(ws)) = tokio::time::timeout(
         HELLO_TIMEOUT,
-        tokio_tungstenite::accept_hdr_async(stream, refuse_browsers),
+        tokio_tungstenite::accept_hdr_async_with_config(stream, refuse_browsers, Some(socket_config())),
     )
     .await
     else {

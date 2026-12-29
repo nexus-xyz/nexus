@@ -56,6 +56,7 @@ use nexus_workbench::ui_prompts::UiAsk;
 use serde_json::{Value, json};
 
 use crate::project_memory::service::{Handled, ProjectMemory};
+use crate::secrets::HistorySecrets;
 use crate::server::{Hub, Server};
 use crate::v2::ui::Unanswered;
 
@@ -144,6 +145,8 @@ pub struct AppRelay {
     /// The store owner creates and expires files, even while no window is connected.
     secret_files: std::sync::OnceLock<(FileLocation, tokio::runtime::Handle)>,
     written: Arc<secret_files::Grants>,
+    /// On a server or a cloud machine: the values the host takes out of what it sends.
+    known: std::sync::OnceLock<HistorySecrets>,
     /// The Gateway calls of a session Gateway owns, sent here with its turn token ([`bot_turn`]).
     bot_turns: bot_turn::BotTurns,
     /// The host whose sessions the calls belong to, for the calls that version 2 apps answer ([`AppRelay::serves`]).
@@ -199,6 +202,7 @@ impl AppRelay {
             memory: std::sync::OnceLock::new(),
             project_memory: std::sync::OnceLock::new(),
             written: Arc::default(),
+            known: std::sync::OnceLock::new(),
             bot_turns: bot_turn::BotTurns::default(),
             server: std::sync::OnceLock::new(),
         });
@@ -731,6 +735,9 @@ impl AppRelay {
         let Some((base, runtime)) = self.secret_files.get() else {
             return secret_error(&reply, "This Nexus host keeps no secret files.");
         };
+        if let Some(known) = self.known.get() {
+            known.remember_given([value.as_str()]);
+        }
         let result = match base {
             FileLocation::Desktop(base) => self.written.issue(base, owner, &name, &value, false),
             FileLocation::Server(path) => self.written.issue(path, owner, &name, &value, true),
@@ -769,6 +776,8 @@ pub struct AppTools {
     /// A cloud machine only: the read-only copy of the person's notes (`crate::files::Paths::memory_copy`).
     memory_copy: Option<PathBuf>,
     redaction_dir: Option<PathBuf>,
+    /// As [`AppRelay::known`].
+    known: Option<HistorySecrets>,
     pub program: PathBuf,
     pub relay: Option<Arc<AppRelay>>,
     servers: Mutex<Handed>,
@@ -799,6 +808,7 @@ impl AppTools {
             local_memory: false,
             memory_copy: None,
             redaction_dir: None,
+            known: None,
             program,
             relay,
             servers: Mutex::default(),
@@ -823,6 +833,19 @@ impl AppTools {
         self
     }
 
+    /// The host learns what an app gives through these tools: Settings' servers, those saved here too, and the answers to
+    /// `request_secret`.
+    pub(crate) fn with_known_secrets(mut self, known: Option<HistorySecrets>) -> Self {
+        if let Some(known) = &known {
+            known.remember_handed(&lock(&self.servers));
+            if let Some(relay) = &self.relay {
+                let _ = relay.known.set(known.clone());
+            }
+        }
+        self.known = known;
+        self
+    }
+
     /// On a server or a cloud machine: Settings' servers are saved at `path` on each hand-over, and the ones saved
     /// there before are used until the app hands them again ([`crate::saved_mcp`]).
     pub(crate) fn with_saved_servers(mut self, path: Option<PathBuf>) -> Self {
@@ -836,6 +859,9 @@ impl AppTools {
     /// Settings' servers and their values, as the app hands them in its sign-in and when Settings saves the list. Runs
     /// started from now on get them; a running agent keeps its own until it starts again, as in the app.
     pub fn set_servers(&self, servers: Handed) {
+        if let Some(known) = &self.known {
+            known.remember_handed(&servers);
+        }
         if let Some(path) = &self.saved_servers
             && let Err(error) = crate::saved_mcp::save(path, &servers)
         {
