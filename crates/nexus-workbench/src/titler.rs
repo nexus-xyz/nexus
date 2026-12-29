@@ -22,7 +22,7 @@ use tokio::sync::watch;
 use crate::event::WbEvent;
 use crate::process::{self, Spawn};
 use crate::store::{ThreadRecord, read_events, sql};
-use crate::{Workbench, harness, run_mark, tied_spawn, title};
+use crate::{Workbench, harness, key_shapes, run_mark, tied_spawn, title};
 
 /// How a new session gets its title.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -168,7 +168,8 @@ fn message(text: &str) -> Option<String> {
     if crate::commands::native_name(text).is_some() {
         return None;
     }
-    let (typed, files) = text.split_once(FILES).unwrap_or((text, ""));
+    let text = key_shapes::without_keys(text);
+    let (typed, files) = text.split_once(FILES).unwrap_or((&text, ""));
     let typed = crate::mentions::plain(typed);
     let typed = typed.trim();
     let mut read: String = typed.chars().take(MAX_MESSAGE).collect();
@@ -181,7 +182,7 @@ fn message(text: &str) -> Option<String> {
     for name in names {
         read.push_str(&format!("\nAttached file: {name}"));
     }
-    (!read.trim().is_empty()).then(|| format!("The first message:\n<message>\n{read}\n</message>"))
+    key_shapes::says_something(&read).then(|| format!("The first message:\n<message>\n{read}\n</message>"))
 }
 
 /// The title in a model's answer.

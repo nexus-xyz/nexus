@@ -180,6 +180,7 @@ mod queue_hold;
 mod queue_races;
 pub use nexus_session_types::queued_delivery;
 mod kept_line;
+pub mod key_shapes;
 mod launch_failure;
 mod line_owner;
 mod queued_turns;
@@ -1932,8 +1933,9 @@ fn short_id() -> String {
     uuid::Uuid::new_v4().simple().to_string()[..12].to_string()
 }
 
-/// A session's title from its first message: the first line, at most 60 characters.
+/// A session's title from its first message: the first line without keys, at most 60 characters.
 fn title_of(text: &str) -> String {
+    let text = key_shapes::without_keys(text);
     let line = text
         .lines()
         .map(str::trim)
@@ -2457,9 +2459,9 @@ fn review_place(root: &Path, repo: &Path, number: u64) -> (PathBuf, String) {
 }
 
 /// A worktree's branch when none is named: `prefix` (`nexus/`) and the first message's first words, then a piece of the
-/// session id so two alike sessions don't collide.
+/// session id so two alike sessions don't collide. Without keys: a branch gets pushed.
 fn branch_for(prefix: &str, text: &str, id: &str) -> String {
-    let words: Vec<String> = text
+    let words: Vec<String> = key_shapes::without_keys(text)
         .split(|c: char| !c.is_ascii_alphanumeric())
         .filter(|word| !word.is_empty())
         .take(5)

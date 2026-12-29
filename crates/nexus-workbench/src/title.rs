@@ -7,6 +7,7 @@
 
 use crate::driver::{Out, Protocol, Say};
 use crate::event::WbEvent;
+use crate::key_shapes;
 
 const MAX_HEADER_BYTES: usize = 256;
 
@@ -17,8 +18,9 @@ const NONCE_LEN: usize = 12;
 
 /// A single navigation title, bounded independently of the model's instruction.
 pub(crate) fn clean(text: &str) -> Option<String> {
+    let text = key_shapes::without_keys(text);
     let title = text.trim().trim_matches(['"', '\'']).trim();
-    if title.is_empty()
+    if !key_shapes::says_something(title)
         || title.chars().count() > 60
         || title.split_whitespace().count() > 10
         || title.chars().any(char::is_control)
@@ -58,6 +60,7 @@ const MAX_TAG: usize = 32;
 
 /// `title` with the person's leading `tags`, unless the model already wrote them.
 pub(crate) fn tagged(title: String, tags: Option<&str>) -> String {
+    let tags = tags.map(key_shapes::without_keys);
     match tags {
         Some(tags) if !title.to_lowercase().starts_with(&tags.to_lowercase()) => format!("{tags} {title}"),
         _ => title,
