@@ -129,7 +129,9 @@ export function guardContents() {
       return { action: 'deny' }
     })
     // The window for a speaker is the app's page writing into an empty one. It goes nowhere, and it is not trusted: it cannot call main.
-    contents.on('did-create-window', (win) => {
+    contents.on('did-create-window', (win, { url, frameName }) => {
+      // A website's own popup, such as a sign-in, has the rules of the Browser.
+      if (!mayOpen(contents, url, frameName)) return
       win.webContents.on('will-navigate', (event) => event.preventDefault())
       contents.once('destroyed', () => win.isDestroyed() || win.close())
     })

@@ -25,10 +25,19 @@ it('opens one empty window, for the speaker, and only from a page of the app', (
 it("goes nowhere, and closes with the app's window", () => {
   const own = contents(3, true)
   const win = { webContents: new EventEmitter(), isDestroyed: () => false, close: vi.fn() }
-  own.made.emit('did-create-window', win)
+  own.made.emit('did-create-window', win, { url: 'about:blank', frameName: 'nexus-presenter' })
   const event = { preventDefault: vi.fn() }
   win.webContents.emit('will-navigate', event)
   expect(event.preventDefault).toHaveBeenCalledOnce()
   own.made.emit('destroyed')
   expect(win.close).toHaveBeenCalledOnce()
+})
+
+it("leaves a website's popup alone, also one with the same name", () => {
+  const site = contents(4, false)
+  const win = { webContents: new EventEmitter(), isDestroyed: () => false, close: vi.fn() }
+  site.made.emit('did-create-window', win, { url: 'https://example.com/sign-in', frameName: 'nexus-presenter' })
+  const event = { preventDefault: vi.fn() }
+  win.webContents.emit('will-navigate', event)
+  expect(event.preventDefault).not.toHaveBeenCalled()
 })
