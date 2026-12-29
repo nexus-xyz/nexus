@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { targetSpot, changedFraction, delta, footprint, passes } from './parkData'
+import { targetSpot, delta, footprint, passes } from './parkData'
 
 it('counts both renderers and the GPU separately from the whole app', () => {
   const samples = [
@@ -21,13 +21,6 @@ it('keeps missing process measurements out of the decision', () => {
   const partial = footprint([...samples, { pid: 3, type: 'GPU', mb: null }])
   expect(delta(40, partial.readerMB)).toBeNull()
   expect(passes(null, 10, 0, true)).toBe(false)
-})
-
-it('counts changed pixels once and rejects empty or mismatched captures', () => {
-  const pane = new Uint8Array(8)
-  expect(changedFraction(pane, Uint8Array.of(1, 2, 3, 4, 0, 0, 0, 0))).toBe(0.5)
-  expect(() => changedFraction(pane, pane.slice(4))).toThrow()
-  expect(() => changedFraction(new Uint8Array(), new Uint8Array())).toThrow()
 })
 
 it('requires host exit and all three parking targets', () => {

@@ -1,9 +1,13 @@
 import { execFileSync } from 'node:child_process'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { app, nativeImage, WebContentsView, type BrowserWindow, type Rectangle } from 'electron'
+import { app, type BrowserWindow } from 'electron'
 import type { Job } from './job'
 import { footprintMB } from './measure'
-import { targetSpot, changedFraction, delta, footprint, passes } from './parkData'
+import { targetSpot, delta, footprint, passes } from './parkData'
+
+// The reader in a frame of another site, so in a process of its own: read, hand its view to the page around it as one
+// picture, end, and come back. Nothing here takes a screenshot: after one, Chromium gives a frame that is made later in
+// a window that is not shown one animation frame a second, and each wake would seem to take three.
 
 const REST_MS = 2000
 const PARK_MS = 8000
@@ -23,67 +27,46 @@ function sample() {
   }))
 }
 
-export async function runPark(win: BrowserWindow, base: string, job: Job, pane: Rectangle) {
-  if (job.host !== 'iframe' && job.host !== 'view') throw new Error('Unknown park host')
+export async function runPark(win: BrowserWindow, base: string, job: Job) {
   const shell = win.webContents
   const run = (script: string) => shell.executeJavaScript(script)
-  const origin = new URL(base.replace('127.0.0.1', 'localhost')).origin
-  let view: WebContentsView | undefined
-  function closeView() {
-    if (!view) return
-    if (!win.isDestroyed()) win.contentView.removeChildView(view)
-    if (!view.webContents.isDestroyed()) view.webContents.close()
-    view = undefined
-  }
-  win.once('closed', closeView)
+  const other = new URL(base)
+  other.hostname = 'localhost'
 
   async function open(resume?: Job['resume']) {
-    const url = new URL(base)
-    if (job.host === 'iframe') url.hostname = 'localhost'
+    const url = new URL(other)
     url.searchParams.set('job', JSON.stringify({ ...job, resume }))
-    if (job.host === 'iframe') {
-      await run(`new Promise(resolve => {
-        const frame = document.createElement('iframe')
-        frame.onload = () => resolve(true)
-        frame.src = ${JSON.stringify(url.href)}
-        document.body.prepend(frame)
-      })`)
-    } else {
-      view = new WebContentsView({ webPreferences: { sandbox: true, contextIsolation: true, backgroundThrottling: false } })
-      view.setBounds(pane)
-      if (resume) view.setVisible(false)
-      win.contentView.addChildView(view)
-      await view.webContents.loadURL(url.href)
-    }
-    const frame = view?.webContents.mainFrame ?? shell.mainFrame.frames[0]
+    await run(`new Promise(resolve => {
+      const frame = document.createElement('iframe')
+      frame.onload = () => resolve(true)
+      frame.src = ${JSON.stringify(url.href)}
+      document.body.prepend(frame)
+    })`)
+    const frame = shell.mainFrame.frames[0]
     if (!frame || frame.osProcessId === shell.getOSProcessId()) throw new Error('Reader did not get its own process')
     targetSpot(await frame.executeJavaScript('window.ready'))
     return frame
   }
+  type Host = Awaited<ReturnType<typeof open>>
 
-  // `capturePage` never answers for a view of a window that is not shown. The protocol does.
-  async function capture() {
-    const { debugger: devtools } = view?.webContents ?? shell
-    if (!devtools.isAttached()) devtools.attach('1.3')
-    const { data } = await devtools.sendCommand('Page.captureScreenshot', { format: 'png', ...(!view && { clip: { ...pane, scale: 1 } }) }) as { data: string }
-    const image = nativeImage.createFromBuffer(Buffer.from(data, 'base64'))
-    if (image.isEmpty()) throw new Error('Empty pane capture')
-    return image
+  /** The frame's view as a picture, kept in the page around it as `window[name]`. */
+  async function snapshot(host: Host, name: string) {
+    await run(`window.received = new Promise(resolve => {
+      const frame = document.querySelector('iframe')
+      window.addEventListener('message', function receive(event) {
+        if (event.origin !== ${JSON.stringify(other.origin)} || event.source !== frame.contentWindow || !(event.data instanceof ImageBitmap)) return
+        window.removeEventListener('message', receive)
+        window.${name} = event.data
+        resolve(true)
+      })
+    }); true`)
+    await host.executeJavaScript('snapshot()')
+    await run('received')
   }
 
   await win.loadURL(base + 'shell')
-  const ratio = await run(`
-    window.showBitmap = bitmap => {
-      const canvas = document.querySelector('canvas')
-      canvas.width = bitmap.width
-      canvas.height = bitmap.height
-      canvas.getContext('bitmaprenderer').transferFromImageBitmap(bitmap)
-    }
-    devicePixelRatio
-  `)
+  const ratio = await run('devicePixelRatio')
   await run(painted)
-  // Force the blank pane through the compositor before taking the baseline.
-  await capture()
   await sleep(REST_MS)
   const blank = sample()
   const host = await open()
@@ -93,23 +76,14 @@ export async function runPark(win: BrowserWindow, base: string, job: Job, pane: 
   const firstSteps = await host.executeJavaScript('steps()')
   const live = sample()
   const spot = targetSpot(await host.executeJavaScript('currentSpot()'))
-  if (view) {
-    const png = (await capture()).toPNG().toString('base64')
-    await run(`fetch('data:image/png;base64,${png}').then(r => r.blob()).then(b => createImageBitmap(b)).then(showBitmap)`)
-    closeView()
-  } else {
-    await run(`window.received = new Promise(resolve => {
-      const frame = document.querySelector('iframe')
-      window.addEventListener('message', function receive(event) {
-        if (event.origin !== ${JSON.stringify(origin)} || event.source !== frame.contentWindow || !(event.data instanceof ImageBitmap)) return
-        window.removeEventListener('message', receive)
-        showBitmap(event.data)
-        resolve(true)
-      })
-    }); true`)
-    await host.executeJavaScript('snapshot()')
-    await run("received.then(() => document.querySelector('iframe').remove())")
-  }
+  await snapshot(host, 'parkedView')
+  await run(`{
+    const canvas = document.querySelector('canvas')
+    canvas.width = parkedView.width
+    canvas.height = parkedView.height
+    canvas.getContext('bitmaprenderer').transferFromImageBitmap(parkedView)
+    document.querySelector('iframe').remove()
+  }`)
   await run(painted)
   const left = performance.now()
   const here = () => app.getAppMetrics().some(p => p.pid === pid)
@@ -118,21 +92,30 @@ export async function runPark(win: BrowserWindow, base: string, job: Job, pane: 
   await sleep(PARK_MS)
   const parked = sample()
   const exited = !here()
-  const before = (await capture()).toBitmap()
   const start = await run(`new Promise(resolve => {
     const canvas = document.querySelector('canvas')
     canvas.addEventListener('pointerenter', () => resolve(performance.now()), { once: true })
     canvas.dispatchEvent(new PointerEvent('pointerenter'))
   })`)
   const again = await open(spot)
-  view?.setVisible(true)
   const wakeMs = await run(`new Promise(resolve => {
-    document.querySelector('canvas').remove()
+    document.querySelector('canvas').style.visibility = 'hidden'
     requestAnimationFrame(() => requestAnimationFrame(() => resolve(performance.now())))
   })`) - start
   const wakeSteps = await again.executeJavaScript('steps()')
-  const changed = changedFraction(before, (await capture()).toBitmap())
-  closeView()
+  await snapshot(again, 'wokenView')
+  // Pixels of the parked picture that the live pages do not have.
+  const changed = await run(`(async () => {
+    const read = source => {
+      const canvas = new OffscreenCanvas(source.width, source.height)
+      const context = canvas.getContext('2d')
+      context.drawImage(source, 0, 0)
+      return new Uint32Array(context.getImageData(0, 0, canvas.width, canvas.height).data.buffer)
+    }
+    const a = read(await createImageBitmap(document.querySelector('canvas'))), b = read(wokenView)
+    if (!a.length || a.length !== b.length || a.every(pixel => pixel === a[0])) throw new Error('No views to compare')
+    return a.reduce((sum, pixel, n) => sum + (pixel !== b[n]), 0) / a.length
+  })()`)
   const parkedMB = delta(blank.readerMB, parked.readerMB)
   return {
     blank, live, parked, ratio, spot, exited, exitMs, wakeMs, firstSteps, wakeSteps, changed, parkedMB,

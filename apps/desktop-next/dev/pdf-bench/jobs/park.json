@@ -1,5 +1,4 @@
 [
-  {"kind":"park","path":"PDF_SAMPLE","host":"iframe"},
-  {"kind":"park","path":"PDF_SAMPLE","host":"iframe","fling":true},
-  {"kind":"park","path":"PDF_SAMPLE","host":"view"}
+  {"kind": "park", "path": "PDF_SAMPLE"},
+  {"kind": "park", "path": "PDF_SAMPLE", "fling": true}
 ]

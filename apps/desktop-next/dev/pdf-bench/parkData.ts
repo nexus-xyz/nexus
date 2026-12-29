@@ -19,15 +19,6 @@ export function delta(before: number | null, after: number | null) {
   return before === null || after === null ? null : after - before
 }
 
-export function changedFraction(a: Uint8Array, b: Uint8Array) {
-  if (!a.length || a.length !== b.length || a.length % 4) throw new Error('Invalid pane captures')
-  let changed = 0
-  for (let i = 0; i < a.length; i += 4) {
-    if (a[i] !== b[i] || a[i + 1] !== b[i + 1] || a[i + 2] !== b[i + 2] || a[i + 3] !== b[i + 3]) changed++
-  }
-  return changed / (a.length / 4)
-}
-
 export function passes(parkedMB: number | null, wakeMs: number, changed: number, exited: boolean) {
   return exited && parkedMB !== null && parkedMB <= MAX_PARKED_MB && wakeMs <= MAX_WAKE_MS && changed < MAX_CHANGED_FRACTION
 }

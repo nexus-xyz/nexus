@@ -3,7 +3,8 @@ import { Notebook } from '@/features/pdf/notebook'
 import { readingOf } from '@/features/pdf/reading'
 import { PAPER } from '@/features/pdf/read/theme'
 import '@/features/pdf/pages.css'
-import { assemble } from '@/models/workbench/files'
+import { PdfSource } from '@/features/pdf/source'
+import { assemble, prefetchPdfSource } from '@/models/workbench/files'
 import type { Job } from './job'
 import { footprintMB, overlap } from './measure'
 import { call, prime, release } from './platform'
@@ -201,12 +202,14 @@ export async function runBook(job: Job, metrics: () => Promise<{ mainHeap: numbe
 }
 
 // Both hosts use the same Book and the same light, fit-width reading.
-export async function openHost(bytes: Uint8Array, resume: Job['resume']) {
+export async function openHost(path: string, resume: Job['resume']) {
+  const source = new PdfSource(await prefetchPdfSource('bench', path))
+  performance.mark('host-bytes')
   const pane = document.querySelector<HTMLDivElement>('#pane')!
   pane.replaceChildren()
   pane.dataset.paper = 'light'
   pane.style.setProperty('--color-page', 'white')
-  const book = new Book(pane, bytes, readingOf({ spot: resume }))
+  const book = new Book(pane, source, readingOf({ spot: resume }))
   void book.opened.then(() => performance.mark('host-opened'))
   void firstPixels(book, 0).then(() => performance.mark('host-pixels'))
   const target = resume ?? { page: 30, down: 0 }

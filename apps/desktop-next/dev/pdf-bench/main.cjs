@@ -337,7 +337,7 @@ async function next() {
     if (job.kind === 'park') {
       const { runPark } = require(path.join(path.dirname(process.env.PDF_BENCH_JS), 'park.cjs'))
       const base = `http://127.0.0.1:${server.address().port}${current}`
-      const result = await runPark(win, base, job, { x: 0, y: 0, width: W, height: H })
+      const result = await runPark(win, base, job)
       finish(current, { result })
       return
     }

@@ -213,9 +213,7 @@ const jobs: Record<Job['kind'], () => Promise<object>> = {
   async park() {
     const ready = import('./book').then(async ({ openHost }) => {
       performance.mark('host-script')
-      const bytes = await bytesOf(job.path)
-      performance.mark('host-bytes')
-      return openHost(bytes, job.resume)
+      return openHost(job.path, job.resume)
     })
     Object.assign(window, { ready })
     // The shell owns reporting and ends this host by destroying its renderer.
