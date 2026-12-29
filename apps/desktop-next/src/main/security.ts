@@ -26,8 +26,8 @@ const CSP = [
   "connect-src 'self'",
   "font-src 'self' data:",
   "object-src 'none'",
-  // Artifacts only, each in a sandboxed frame without this app's origin (features/library).
-  "frame-src https:",
+  // Artifacts and XFA forms, each in a sandboxed frame without this app's origin (features/library).
+  "frame-src https: app://xfa",
   "form-action 'none'",
   "base-uri 'none'",
   "frame-ancestors 'none'",
@@ -48,7 +48,7 @@ export async function openOutside(text: unknown) {
 }
 
 /** Before `ready`. */
-export const claimScheme = () => protocol.registerSchemesAsPrivileged([{ scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, codeCache: true } }])
+export const claimScheme = () => protocol.registerSchemesAsPrivileged([{ scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, codeCache: true, corsEnabled: true } }])
 
 const root = join(__dirname, '../renderer')
 const TYPES = { html: 'text/html', js: 'text/javascript', css: 'text/css' }
@@ -69,7 +69,27 @@ export function readPageEarly() {
   )
 }
 
+const XFA_PAGE = 'app://xfa/pdf-xfa.html'
+const XFA_CSP = "default-src 'none'; script-src app://xfa 'wasm-unsafe-eval'; style-src app://xfa 'unsafe-inline'; img-src blob: data:; font-src blob: data:; form-action 'none'; base-uri 'none'; frame-ancestors app://nexus"
+const isXfa = (url?: string) => !!url && URL.canParse(url) && new URL(url).protocol === 'app:' && new URL(url).host === 'xfa'
+
+// Follow only the frame entry's imports. Other renderer chunks must stay on the app's origin.
+async function frameFiles() {
+  const manifest: Record<string, { file: string; imports?: string[]; dynamicImports?: string[]; css?: string[] }> = JSON.parse(await readFile(join(root, 'renderer-manifest.json'), 'utf8'))
+  const files = new Set(['/pdf-xfa.html'])
+  const visit = (key: string) => {
+    const chunk = manifest[key]
+    if (!chunk || files.has('/' + chunk.file)) return
+    files.add('/' + chunk.file)
+    for (const css of chunk.css ?? []) files.add('/' + css)
+    for (const child of [...(chunk.imports ?? []), ...(chunk.dynamicImports ?? [])]) visit(child)
+  }
+  visit('pdf-xfa.html')
+  return files
+}
+
 export function serveRenderer() {
+  let allowed: Promise<Set<string>> | undefined
   protocol.handle('app', async (request) => {
     let file: string
     const { host, pathname } = new URL(request.url)
@@ -78,7 +98,19 @@ export function serveRenderer() {
     } catch {
       return new Response('not found', { status: 404 })
     }
-    if (host !== 'nexus' || !file.startsWith(root + sep)) return new Response('not found', { status: 404 })
+    if (host === 'xfa' && file.startsWith(root + sep)) {
+      allowed ??= frameFiles().catch(() => new Set<string>())
+      if ((await allowed).has(pathname)) {
+        const body = await readFile(file).catch(() => null)
+        if (body) return new Response(new Uint8Array(body), { headers: {
+          'Content-Type': TYPES[pathname.split('.').pop() as keyof typeof TYPES],
+          'Content-Security-Policy': XFA_CSP,
+          'Access-Control-Allow-Origin': '*',
+          'X-Content-Type-Options': 'nosniff',
+        } })
+      }
+    }
+    if (host !== 'nexus' || !file.startsWith(root + sep) || file === join(root, 'pdf-xfa.html')) return new Response('not found', { status: 404 })
     const ahead = early.get(file)
     early.delete(file)
     const res = (await ahead) ?? (await net.fetch(pathToFileURL(file).toString()).catch(() => null))
@@ -111,7 +143,7 @@ export function surfaceOf({ sender, senderFrame }: IpcMainEvent | IpcMainInvokeE
   if (!surface || !senderFrame || senderFrame.parent !== null) return null
   return isOwn(senderFrame.url) ? surface : null
 }
-const isOwn = (url: string) => (URL.canParse(url) ? `${new URL(url).protocol}//${new URL(url).host}` : '') === ORIGIN
+export const isOwn = (url: string) => (URL.canParse(url) ? `${new URL(url).protocol}//${new URL(url).host}` : '') === ORIGIN
 
 /** Every page starts with no way out: no new window, no other address, no embedded browser. The Browser's tabs get their own rules after (src/main/web). */
 export function guardContents() {
@@ -125,7 +157,10 @@ export function guardContents() {
       return { action: 'deny' }
     })
     const stay = (event: Electron.Event<Electron.WebContentsWillNavigateEventParams>) => {
-      if (!trusted.has(contents.id) || isOwn(event.url)) return
+      if (!trusted.has(contents.id)) return
+      if (isXfa(event.frame?.url) || isXfa(event.initiator?.url)) return event.preventDefault()
+      if (isOwn(event.url)) return
+      if (!event.isMainFrame && event.url === XFA_PAGE && isOwn(event.frame?.parent?.url ?? '')) return
       // A sandboxed artifact frame: another origin, no preload, and it cannot move the window.
       if (!event.isMainFrame && event.url.startsWith('https://')) return
       event.preventDefault()
@@ -148,6 +183,7 @@ export interface Asked {
 
 /** The app's own pages may copy text, show an artifact on the whole screen, and hear the person while they dictate or call (./microphone.ts). Nothing else. */
 export function permits(contents: Pick<WebContents, 'id'> | null, permission: string, asked: Asked): boolean {
+  if (isXfa(asked.requestingUrl)) return false
   if (permission === 'clipboard-sanitized-write') return true
   // Presenting a deck. A frame cannot ask for it itself: it has no `allow`.
   if (permission === 'fullscreen') return contents !== null && trusted.has(contents.id) && asked.isMainFrame && isOwn(asked.requestingUrl ?? '')

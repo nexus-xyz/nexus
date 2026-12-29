@@ -6,7 +6,7 @@ import { FRESH } from './reading'
 import { cachedIndex, saveIndex } from './cache'
 
 const fake = vi.hoisted(() => ({
-  viewer: vi.fn(), links: vi.fn(), cleanup: vi.fn(), close: vi.fn(), page: vi.fn(),
+  metadata: vi.fn(async () => ({ info: {} })), viewer: vi.fn(), links: vi.fn(), cleanup: vi.fn(), close: vi.fn(), page: vi.fn(),
 }))
 vi.mock('pdfjs-dist', () => ({ AnnotationMode: { ENABLE_STORAGE: 1 } }))
 vi.mock('pdfjs-dist/web/pdf_viewer.mjs', () => ({
@@ -31,7 +31,7 @@ vi.mock('./file', () => ({
     pdf: Promise.resolve({
       numPages: 11, getPage: vi.fn(() => { throw new Error('Unexpected render document read') }),
       getPageLabels: async () => Array(11).fill('i'),
-      getMetadata: async () => ({ info: {} }),
+      getMetadata: fake.metadata,
       getOutline: async () => null,
     }),
   }),
@@ -118,4 +118,30 @@ it('discards a page that finishes indexing after close', async () => {
   await reading
   expect(book.index).toHaveLength(0)
   expect(saveIndex).not.toHaveBeenCalled()
+})
+
+it('transfers a copy and releases the form password after the first send', async () => {
+  vi.stubGlobal('location', { protocol: 'app:' })
+  fake.metadata.mockResolvedValueOnce({ info: { IsXFAPresent: true, IsAcroFormPresent: false } })
+  book.store.setState({ failure: 'password' })
+  book.unlock('example')
+  await vi.waitFor(() => expect(book.state.failure).toBe('xfa'))
+  expect(JSON.stringify(book.state)).not.toContain('example')
+  const postMessage = vi.fn((value, transfer) => structuredClone(value, { transfer }))
+  const port = { postMessage } as unknown as MessagePort
+  book.sendForm(port)
+  expect(postMessage.mock.results[0]!.value).toEqual({ data: Uint8Array.of(1), password: 'example' })
+  expect(postMessage.mock.calls[0]![0].data.byteLength).toBe(0)
+  book.sendForm(port)
+  expect(postMessage.mock.results[1]!.value).toEqual({ data: Uint8Array.of(1), password: undefined })
+})
+
+it('keeps the regular reader when both form types are present', async () => {
+  book.close()
+  fake.metadata.mockResolvedValueOnce({ info: { IsXFAPresent: true, IsAcroFormPresent: true } })
+  book = new Book(document.createElement('div'), Uint8Array.of(1), FRESH)
+  await book.opened
+  await Promise.resolve()
+  expect(book.state.failure).toBeUndefined()
+  expect(book.state.pages).toBe(11)
 })
