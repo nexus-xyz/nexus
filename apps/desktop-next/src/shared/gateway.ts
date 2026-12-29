@@ -59,7 +59,7 @@ const openTo = (method: string, path: string) => OPEN.includes(`${method} ${path
 /** How long a call may take. A connector run (`POST /v1/connectors/{name}/{operation}`, or its `…/read` twin) may
  *  take Gateway up to 125 s, so it waits a little longer: the person then reads Gateway's own answer, not this abort. */
 function waitOf(method: string, path: string): number {
-  const [, v1, connectors, ...rest] = path.split('?')[0].split('/')
+  const [, v1, connectors, ...rest] = path.replace(/\?.*/, '').split('/')
   const run = method === 'POST' && v1 === 'v1' && connectors === 'connectors' && (rest.length === 2 || (rest.length === 3 && rest[2] === 'read'))
   return run ? 130_000 : 20_000
 }
