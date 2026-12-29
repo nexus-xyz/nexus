@@ -2,7 +2,6 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { chosenPalette } from '@/features/appearance'
-import { contrast } from '@/lib/themeRules'
 import { PreviewCard, secondsLeft } from './InterfacePreview'
 import { check, discard, forget, keep, propose, read, showing, undo, WAIT_MS } from './preview'
 import { useShown } from './shown'
@@ -90,29 +89,30 @@ describe('a proposed interface', () => {
   })
 })
 
-describe('the theme rules', () => {
-  it('pass a change of known tokens and readable colours', () => {
-    expect(check(night)).toEqual([])
-    expect(check({ light: { hover: '#00000014' } })).toEqual([])
+describe('the kit’s theme rules for a catalog manifest', () => {
+  it('pass a change of known tokens and readable colours, in lower-case hex', () => {
+    expect(check(night)).toEqual({ colours: night })
+    expect(check({ light: { primary: '#0047AB' } })).toEqual({ colours: { light: { primary: '#0047ab' } } })
   })
 
-  it('refuse all of a change for one thing wrong, with the codes of the rules', () => {
-    const codes = (change: unknown) => check(change).map(({ code, at }) => [code, at])
-    expect(codes(null)).toEqual([['not_object', '']])
-    expect(codes({ colours: {} })).toEqual([['unknown_field', 'colours']])
-    expect(codes({})).toEqual([['no_mode', '']])
-    expect(codes({ dark: {} })).toEqual([['empty_mode', 'dark']])
-    expect(codes({ dark: 'black' })).toEqual([['not_object', 'dark']])
-    expect(codes({ dark: { 'nx-bg': '#000000', main: 'black', text: '#fff' } })).toEqual([['unknown_token', 'dark.nx-bg'], ['bad_colour', 'dark.main'], ['bad_colour', 'dark.text']])
-    expect(codes({ light: { text: '#000000ff' } })).toEqual([['translucent_text', 'light.text']])
-    expect(codes({ light: { text: '#cccccc' } })[0]).toEqual(['low_contrast', expect.stringMatching(/^light\.text on main \(1\.\d\d:1\)$/)])
-    expect(codes({ dark: { main: '#101014' }, layout: { focus: { tool: 'browser' } } })).toEqual([['unsupported', 'layout']])
-    for (const one of check({ dark: {} })) expect(one.message).toBeTruthy()
+  it('refuse all of a change for one thing wrong, with the codes of the rules and words for the agent', () => {
+    const code = (change: unknown) => {
+      const checked = check(change)
+      return 'refusals' in checked ? checked.refusals.map(({ code, message }) => (message ? code : 'no words')) : []
+    }
+    expect(code(null)).toEqual(['not_object'])
+    expect(code({ colours: {} })).toEqual(['unknown_field'])
+    expect(code({})).toEqual(['no_mode'])
+    expect(code({ dark: {} })).toEqual(['empty_mode'])
+    expect(code({ dark: { 'nx-bg': '#000000' } })).toEqual(['unknown_token'])
+    expect(code({ dark: { main: 'black' } })).toEqual(['bad_colour'])
+    expect(code({ light: { text: '#000000ff' } })).toEqual(['translucent_text'])
+    expect(code({ light: { text: '#cccccc' } })).toEqual(['low_contrast'])
   })
 
-  it('measure contrast as WCAG does', () => {
-    expect(contrast('#000000', '#ffffff')).toBeCloseTo(21)
-    expect(contrast('#777777', '#ffffff')).toBeCloseTo(4.48, 2)
+  it('refuse a layout, which this app does not arrange from yet, and a broken one as the rules do', () => {
+    expect(check({ dark: { main: '#101014' }, layout: { focus: { tool: 'browser' } } })).toEqual({ refusals: [{ code: 'unsupported', at: 'layout', message: expect.any(String) }] })
+    expect(check({ dark: { main: '#101014' }, layout: { focus: { tool: 'nowhere' } } })).toMatchObject({ refusals: [{ at: expect.stringMatching(/^layout/) }] })
   })
 })
 

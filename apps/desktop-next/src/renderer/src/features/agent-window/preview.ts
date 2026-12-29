@@ -1,5 +1,5 @@
+import { check as checkTheme } from '@shared/nexus-kit/theme-rules'
 import { catalogColours, chosenPalette, manifest } from '@/features/appearance'
-import { checkColours, type Colours, type Refusal } from '@/lib/themeRules'
 import { useShown } from './shown'
 
 // An agent's interface change (`propose_interface`): the window checks it, shows it at once as a preview, and the person
@@ -10,13 +10,45 @@ import { useShown } from './shown'
 /** How long a preview waits for the person before it goes back. */
 export const WAIT_MS = 30_000
 
-/** Each reason this window does not show `change`: none, and it does. */
-export function check(change: unknown): Refusal[] {
-  const refusals = checkColours(change)
+type Mode = Record<string, string>
+/** A theme's colours, by the catalog's token names (`main`, `text`…), in lower-case hex. */
+export interface Colours {
+  light?: Mode
+  dark?: Mode
+}
+/** Why a change is not shown: the theme rules' stable `code`, where (`dark.main`), and words for the agent. */
+export interface Refusal {
+  code: string
+  at: string
+  message: string
+}
+
+/** Words for the agent; the codes are the theme rules' (nexus-kit/theme-rules/refusal.ts). */
+const WORDS: Record<string, string> = {
+  not_object: 'Give an object.',
+  unknown_field: 'A change holds light, dark and layout, and nothing else.',
+  no_mode: 'The change sets no colours: give light, dark or both.',
+  empty_mode: 'A mode sets no token.',
+  unknown_token: 'That is no token of a catalog theme.',
+  bad_colour: 'Write a colour #rrggbb (or #rrggbbaa where no text sits).',
+  translucent_text: 'Text, and what lies under text, is written #rrggbb, with no alpha.',
+  low_contrast: 'Text would be too hard to read on its background.',
+  unsupported: 'The Nexus app for Electron does not arrange the window from a layout yet: propose colours alone.',
+}
+
+/**
+ * The colours `change` shows, or why this window does not show it. The kit's rules for a catalog manifest decide
+ * (`@shared/nexus-kit/theme-rules`, shared with crates/nexus-theme-rules); they refuse at the first thing wrong.
+ */
+export function check(change: unknown): { colours: Colours } | { refusals: Refusal[] } {
+  const answer = checkTheme('catalog_manifest', change)
+  const refuse = (code: string, at: string) => ({ refusals: [{ code, at, message: WORDS[code] ?? 'The theme rules refuse this change.' }] })
+  if (!answer.ok) return refuse(answer.code, answer.at)
   // Nothing here arranges from a theme's layout yet (docs/ARRANGEMENT.md), and a part of a change never shows alone.
-  if (typeof change === 'object' && change !== null && 'layout' in change)
-    refusals.push({ code: 'unsupported', at: 'layout', message: 'The Nexus app for Electron does not arrange the window from a layout yet: propose colours alone.' })
-  return refusals
+  if (answer.layout === true) return refuse('unsupported', 'layout')
+  const mode = (value: unknown) => (value && typeof value === 'object' ? (value as Mode) : undefined)
+  const [light, dark] = [mode(answer.light), mode(answer.dark)]
+  return { colours: { ...(light && { light }), ...(dark && { dark }) } }
 }
 
 /** A change the person kept, over the one before it. */
@@ -43,12 +75,15 @@ function paint(change: Colours | undefined) {
   if (!change) return
   const now = getComputedStyle(document.documentElement)
   const lines: string[] = []
-  for (const [token, target] of Object.entries(catalogColours)) {
+  for (const [token, targets] of Object.entries(catalogColours)) {
     const [light, dark] = [change.light?.[token], change.dark?.[token]]
     if (!light && !dark) continue
-    const property = `--color-${target}`
-    const base = now.getPropertyValue(property).trim()
-    lines.push(`${property}: light-dark(${light ?? base}, ${dark ?? base}) !important;`)
+    for (const target of targets) {
+      const property = `--color-${target}`
+      const base = now.getPropertyValue(property).trim()
+      if ((!light || !dark) && !base) continue
+      lines.push(`${property}: light-dark(${light ?? base}, ${dark ?? base}) !important;`)
+    }
   }
   if (!lines.length) return
   const style = document.createElement('style')
@@ -69,12 +104,12 @@ function settle() {
 
 /** Shows `change` as a preview, in place of one that waits (that one goes back). Answers what `propose_interface` does. */
 export function propose(change: unknown, why: string): { shown: boolean; refusals: Refusal[]; change_id?: string } {
-  const refusals = check(change)
-  if (refusals.length) return { shown: false, refusals }
+  const checked = check(change)
+  if ('refusals' in checked) return { shown: false, refusals: checked.refusals }
   if (preview) settle()
   const id = `ic_${crypto.randomUUID().slice(0, 8)}`
   const timer = setTimeout(() => discard(id), WAIT_MS)
-  preview = { id, change: merge(kept?.change, change as Colours), timer }
+  preview = { id, change: merge(kept?.change, checked.colours), timer }
   useShown.setState({ shown: { id, why, until: Date.now() + WAIT_MS } })
   paint(preview.change)
   return { shown: true, refusals: [], change_id: id }

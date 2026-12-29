@@ -56,8 +56,8 @@ An agent's app actions that change the window (`do_app_action`: `window.read`, `
 - A setting changes only when it is on the engine's allowlist and this app keeps it. Any other one, and each command
   that this app does not do yet (`theme_layout`, `fold_projects`, the project ones, a command it does not know), is
   refused at once with `unsupported: …`, by name. The engine never waits for this page.
-- `propose_interface` answers at once (`features/agent-window/preview.ts`). The page checks the colours by the theme
-  rules of a catalog manifest (`lib/themeRules.ts`, after `crates/nexus-theme-rules`) and shows them as a preview, with
+- `propose_interface` answers at once (`features/agent-window/preview.ts`). The page checks the change with the kit's theme
+  rules for a catalog manifest (`shared/nexus-kit/theme-rules`, as `palette.ts` does) and shows it as a preview, with
   the agent's reason and **Keep** and **Discard**. Left alone, the preview goes back after 30 seconds. A new proposal
   takes the place of one that waits. A change with a `layout` is refused, `unsupported` at `layout`, because nothing
   here arranges from a theme's layout yet. The person's choice stays in the page: a kept change lasts in this window
