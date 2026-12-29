@@ -12,16 +12,13 @@
 use std::path::Path;
 
 use nexus_client::config::Config;
-use nexus_workbench::device_link::consent::{ASK, SIGN_IN_AGAIN, TITLE};
+use nexus_workbench::device_link::consent::{ASK, TITLE};
 use nexus_workbench::device_link::consent_answer::{Answerer, Standing};
 use nexus_workbench::session_sync::{Backend, GatewayBackend};
 use nexus_workbench::store::Store;
-use serde_json::Value;
 
 use crate::Context;
 
-/// Where the config keeps the last browser sign-in, in Unix ms: a yes needs one within the last 18 hours.
-pub const SIGNED_IN_AT: &str = "signedInAt";
 /// The flag of `nexus devices control on` that answers yes where nobody can be asked.
 pub const YES_FLAG: &str = "yes";
 
@@ -29,16 +26,6 @@ const ON: &str = "Remote control is on: Nexus servers hold this computer's sessi
 const OFF: &str = "Nexus servers do not hold this computer's sessions. `nexus devices control on` asks again.";
 const NOT_NOW: &str = "Not answered. `nexus devices control on` asks again.";
 const HOW: &str = "Nexus servers hold this computer's sessions only after you agree. Run `nexus devices control on --yes` to agree, or run it on a terminal to be asked.";
-
-/// When the person last signed in with the browser on this CLI, from `config`.
-pub fn signed_in_at(config: &Config) -> Option<i64> {
-    config.extra.get(SIGNED_IN_AT).and_then(Value::as_i64)
-}
-
-/// Keeps `at` as the last browser sign-in in `config`, before the CLI saves it.
-pub fn mark_signed_in(config: &mut Config, at: i64) {
-    config.extra.insert(SIGNED_IN_AT.into(), at.into());
-}
 
 /// How this call settles the question.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,7 +71,6 @@ fn prompt(ctx: &Context) -> Option<bool> {
 /// that `--yes` turns a no into a yes. The answer, or None when the question stays open or is not for this account.
 pub async fn settle(
     ctx: &Context,
-    config: &Config,
     log: &Store,
     backend: &dyn Backend,
     how: How,
@@ -110,13 +96,7 @@ pub async fn settle(
             }
         },
     };
-    answerer
-        .answer(accept, signed_in_at(config))
-        .await
-        .map_err(|error| match error.as_str() {
-            SIGN_IN_AGAIN => format!("{SIGN_IN_AGAIN} Run `nexus auth login`."),
-            _ => error,
-        })?;
+    answerer.answer(accept).await?;
     say(if accept { ON } else { OFF });
     Ok(Some(accept))
 }
@@ -170,7 +150,7 @@ pub fn after_sign_in(ctx: &Context, config: &Config, say: &dyn Fn(&str)) {
     };
     let answer = on_runtime(async {
         let backend = backend(ctx, &config.url, token).await?;
-        settle(ctx, config, &log, &backend, How::Ask, say)
+        settle(ctx, &log, &backend, How::Ask, say)
             .await
             .inspect_err(|error| say(error))
             .ok()
@@ -195,7 +175,7 @@ pub fn switched(ctx: &Context, config: &Config, on: bool, how: How, say: &dyn Fn
             return Ok(None);
         };
         if on {
-            return settle(ctx, config, &log, &backend, how, say).await;
+            return settle(ctx, &log, &backend, how, say).await;
         }
         if Answerer::new(&log, &backend).withdraw().await? {
             say("Nexus servers no longer hold this computer's sessions.");

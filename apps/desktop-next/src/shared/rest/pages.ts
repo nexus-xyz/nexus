@@ -1,4 +1,5 @@
 import { defineLater } from './api'
+import type { Readers } from './share'
 
 // One page of your own, and the comments on a page: the shapes of GPUI's library_share.rs and page_comment_rules.rs.
 
@@ -13,6 +14,8 @@ export interface PageShare {
   version: number
   link: string
   expiresAt: string
+  /** Of a link that goes outside the organization. Null: they could not be read. */
+  readers?: Readers | null
 }
 export interface Sharing {
   latestVersion: number
@@ -43,6 +46,12 @@ export interface ShareBody {
   expiresIn?: string
   /** Keeps the open public link's own expiry. */
   expiresAt?: string
+}
+/** People who come to, or leave, a link for named people outside. The link and its history stay. */
+export interface PeopleChange {
+  id: string
+  grant: string[]
+  remove: string[]
 }
 /** A page as a file, as Gateway makes it. */
 export type ExportFormat = 'png' | 'svg' | 'pdf' | 'pptx' | 'html' | 'zip'
@@ -104,8 +113,8 @@ declare module './api' {
   interface RestApi {
     'pages.page': { params: { id: string }; result: { title: string; format: string; version: number } }
     'pages.sharing': { params: { id: string }; result: Sharing }
-    /** Makes the new links, then ends the ones they replace. If one can't be made, all the old ones stay. */
-    'pages.setAccess': { params: { id: string; create: ShareBody[]; end: string[] }; result: void }
+    /** Makes the new links, then changes the one for people outside, then ends the ones they replace. If one can't be made, all the old ones stay. */
+    'pages.setAccess': { params: { id: string; create: ShareBody[]; end: string[]; people?: PeopleChange }; result: void }
     'pages.versions': { params: { id: string }; result: PageVersion[] }
     /** Of a design or a deck, `board` is one of its boards by name, or a slide by its number. */
     'pages.export': { params: { id: string; format: ExportFormat; version?: number; board?: string; scale?: 1 | 2 }; result: ExportedFile }

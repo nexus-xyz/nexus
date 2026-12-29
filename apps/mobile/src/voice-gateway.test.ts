@@ -44,7 +44,9 @@ function harness(options: { phoneOnly?: boolean } = {}) {
     stop: () => phone.push("stop"),
   };
   let tick: () => void = () => undefined;
+  const counts = { usedUp: 0 };
   const speaker = gatewaySpeaker({
+    usedUp: () => (counts.usedUp += 1),
     say: (ask, signal) =>
       new Promise<Speech>((resolve, reject) => {
         asked.push({
@@ -72,7 +74,20 @@ function harness(options: { phoneOnly?: boolean } = {}) {
     // A first answer the Gateway refuses with 503 leaves the phone's voice for the call.
     speaker.speak("Hi.", { words: () => undefined, done: () => undefined });
   }
-  return { speaker, asked, sounds, phone, heard, events, speech, tick: () => tick(), settle };
+  return {
+    speaker,
+    asked,
+    sounds,
+    phone,
+    heard,
+    events,
+    speech,
+    tick: () => tick(),
+    settle,
+    get usedUp() {
+      return counts.usedUp;
+    },
+  };
 }
 
 describe("gatewaySpeaker on the phone", () => {
@@ -202,6 +217,17 @@ describe("gatewaySpeaker on the phone", () => {
     await h.settle();
     expect(h.asked).toHaveLength(later);
     expect(h.phone.at(-1)).toBe("speak:Next answer.");
+    expect(h.usedUp, "a 503 is no voice key, not used-up minutes").toBe(0);
+  });
+
+  it("says once that the voice minutes are used up, on the Gateway's 402", async () => {
+    const h = harness();
+    h.speaker.speak("One. Two. Three.", h.events);
+    await h.settle();
+    h.asked[0].refuse(402);
+    await h.settle();
+    expect(h.usedUp).toBe(1);
+    expect(h.phone).toContain("speak:One. Two. Three.");
   });
 
   it("after a passing failure, says the rest of this answer with the phone's voice, then tries the Gateway again", async () => {

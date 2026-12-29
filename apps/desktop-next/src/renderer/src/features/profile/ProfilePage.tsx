@@ -8,6 +8,7 @@ import { openOverlay } from '@/models/overlay'
 import { call } from '@/services/platform'
 import { Button, EmptyState, Input, Switch } from '@/ui'
 import type { Profile } from '@shared/rest/profile'
+import { PublishedItems } from './PublishedItems'
 
 const queryKey = ['public-profile']
 
@@ -76,6 +77,7 @@ function Editor({ data, handle }: { data: Profile; handle?: string }) {
           <Button disabled={save.busy || (title === undefined && !links)} onClick={() => void details()}>Save</Button>
         </div>
       </Section>
+      <PublishedItems />
     </>
   )
 }

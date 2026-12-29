@@ -72,7 +72,8 @@ function Jump({ session }: { session: string }) {
   return (
     <Menu open={open} onOpenChange={setOpen}>
       <MenuTrigger asChild>
-        <IconButton icon={ListTree} label="Jump to a message" />
+        {/* Very narrow, the title needs the room more: Ctrl+F still finds a message. */}
+        <IconButton icon={ListTree} label="Jump to a message" className="@max-[400px]:hidden" />
       </MenuTrigger>
       <MenuContent align="end">{open && <Messages session={session} />}</MenuContent>
     </Menu>

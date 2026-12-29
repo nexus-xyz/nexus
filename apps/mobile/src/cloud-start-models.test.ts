@@ -23,6 +23,7 @@ vi.mock("./sheet", () => ({
 vi.mock("./haptics", () => ({ haptic: vi.fn() }));
 vi.mock("./provider-mark", () => ({ ProviderMark: () => null }));
 vi.mock("./cloud-attachment-controls", () => ({ CloudAttachButton: () => null, CloudAttachmentTray: () => null, useCloudAttachments: () => ({ items: [] }) }));
+vi.mock("./cloud-start-record", () => ({ useStartRecords: () => stored }));
 vi.mock("./cloud-repo-picker-row", () => ({ CloudRepoPickerRow: () => null }));
 vi.mock("./cloud-project-picker-row", () => ({ useCloudProjectPicker: () => ({}), CloudProjectPickerRow: () => null }));
 vi.mock("./consent-sheet", () => ({ keptConsent: stored, useConsentQuestion: () => ({ ask }) }));

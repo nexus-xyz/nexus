@@ -98,6 +98,7 @@ type Who = keyof typeof PEOPLE
 
 interface Person {
   who: Who
+  visit?: string
   /** Where the fake keeps what is theirs: `default@ab12`. */
   world: string
   token: string
@@ -162,15 +163,16 @@ const policy = (nonce: string) =>
   ].join('; ')
 
 /** What the website calls a person to their own page: no id of Gateway's, and the same at every sign-in. */
-const nameOf = ({ who }: Person) => `p_${Buffer.from(who).toString('hex')}`
+const nameOf = ({ who, visit }: Person) => `p_${Buffer.from(visit ?? who).toString('hex')}`
 
 const escaped = (text: string) => text.replace(/[<>&"]/g, (char) => `&#${char.charCodeAt(0)};`)
 const plain = (title: string, body: string) =>
   `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark"><title>${escaped(title)}</title><body style="font:14px/1.6 system-ui;padding:32px"><h1>${escaped(title)}</h1>${body}</body></html>`
 
-const document = (boot: SiteBoot) => `<!doctype html>
+const document = (boot: SiteBoot, nonce?: string) => `<!doctype html>
 <html lang="en">
 <head>
+${nonce ? `<script nonce="${nonce}">window.open = () => null</script>` : ''}
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
 <meta name="robots" content="noindex">
@@ -204,11 +206,11 @@ const bodyOf = async (request: IncomingMessage) => {
   return Buffer.concat(chunks)
 }
 
-export async function startSite({ fake, files, world = 'default', port = 0, owns = OWNS }: { fake: Fake; files: string; world?: string; port?: number; owns?: readonly Owned[] }): Promise<Site> {
+export async function startSite({ fake, files, world = 'default', onboarding = false, port = 0, owns = OWNS }: { fake: Fake; files: string; world?: string; onboarding?: boolean; port?: number; owns?: readonly Owned[] }): Promise<Site> {
   const people = new Map<string, Person>()
   const live = new Set<WebSocket>()
   const asked: string[] = []
-  const state = { broken: false, late: 0, cut: 0, still: 0, rest: 0, off: new Set<string>(), stuck: false, away: false, noFiles: false, mute: false, fresh: false }
+  const state = { broken: false, late: 0, cut: 0, still: 0, rest: 0, off: new Set<string>(), stuck: false, away: false, noFiles: false, mute: false, fresh: onboarding }
 
   const personOf = (request: IncomingMessage) => people.get(new RegExp(`(?:^|; )${COOKIE}=([^;]+)`).exec(request.headers.cookie ?? '')?.[1] ?? '')
 
@@ -238,7 +240,7 @@ export async function startSite({ fake, files, world = 'default', port = 0, owns
       if (request.method !== 'POST') return html(200, plain('Sign in to the website', `<form method="post">${Object.entries(PEOPLE).map(([who, { name }]) => `<button name="who" value="${who}">Continue as ${name.split(' ')[0]}</button>`).join(' ')}</form>`))
       const id = randomUUID()
       const who: Who = String(await bodyOf(request)) === 'who=bo' ? 'bo' : 'sam'
-      people.set(id, { who, world: `${world}@${id.slice(0, 6)}`, token: `tok_${randomUUID()}` })
+      people.set(id, { who, ...(onboarding && { visit: randomUUID().slice(0, 12) }), world: `${world}@${id.slice(0, 6)}`, token: `tok_${randomUUID()}` })
       return void response.writeHead(303, { location: inside(back) ?? '/app/acme', 'set-cookie': `${COOKIE}=${id}; HttpOnly; SameSite=Lax; Path=/` }).end()
     }
     if (pathname === '/app/sign-out') return go('/app/sign-in', { 'set-cookie': `${COOKIE}=; Path=/; Max-Age=0` })
@@ -283,7 +285,9 @@ export async function startSite({ fake, files, world = 'default', port = 0, owns
     const theWebsites = !state.stuck && (state.off.has(org) || searchParams.get('view') === 'website')
     if (theWebsites || !owned(below, owns)) return html(200, plain("The website's own page", `<p id="page">${escaped(below)}<p><a href="/app/${org}">Back to the app</a>`))
     const boot: SiteBoot = { v: 1, person: nameOf(person), org, base: '/app', gateway: `/app/api/gateway/${org}`, core: `/app/api/core/${org}`, agent: `/app/api/gateway/${org}`, ...(org !== 'sam' && { board: `/app/api/board/org_${org}` }), ...(state.fresh && { fresh: true as const }), links: LINKS.map((one) => ({ ...one, path: `/app/${org}${one.path}` })), signIn: '/app/sign-in', signOut: '/app/sign-out', owns }
-    html(200, document(boot), { 'content-security-policy': policy(randomUUID()), 'cache-control': 'private, no-cache', 'x-content-type-options': 'nosniff', 'referrer-policy': 'strict-origin-when-cross-origin' })
+    const nonce = randomUUID()
+    // Approval comes from the fake. Keep the person's own browser away from external sign-ins.
+    html(200, document(boot, onboarding ? nonce : undefined), { 'content-security-policy': policy(nonce), 'cache-control': 'private, no-cache', 'x-content-type-options': 'nosniff', 'referrer-policy': 'strict-origin-when-cross-origin' })
   }
 
   /** From the relay through the gate. */

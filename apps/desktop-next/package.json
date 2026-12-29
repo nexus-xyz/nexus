@@ -24,6 +24,8 @@
     "site:check": "tsx dev/site/proof.ts",
     "prephone": "node scripts/get.mjs --before fake",
     "phone": "tsx dev/site/phone.ts",
+    "predev:onboarding": "node scripts/get.mjs --before fake",
+    "dev:onboarding": "tsx dev/onboarding.ts",
     "predev:fake": "node scripts/get.mjs --before fake",
     "dev:fake": "tsx dev/electron.ts",
     "build": "electron-vite build",

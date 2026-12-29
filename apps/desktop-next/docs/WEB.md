@@ -102,10 +102,12 @@ Older addresses open the same thing: `/sessions/cloud/<id>`, `/inbox`, `/artifac
 
 ## Settings
 
-Each page of Settings opens in the app, at the address in `SETTINGS`. A page that lacks something that the website's page has says it in a row at its foot, which ends in "Website" and an arrow (`features/settings/onWebsite.ts`). The row goes when the part is built.
+Each page of Settings opens in the app, at the address in `SETTINGS`.
 Project setup opens GitHub in Connectors. Inbox opens connector requests in the organization’s Connectors page. The Nexus command opens the assistant, so the website’s extra Assistant command is skipped. Agent session exports use the same download control as other usage reports.
 
 Three things stay on the website: billing, because the payment service returns to it; API keys, because an answer has a token in it; and each page that finishes an install or a connection. After a connection the website sends the person to `/settings/connectors?open=…&notice=…` or `/repositories?notice=…`, and Settings says it.
+
+Push in this browser (Settings, Notifications) uses the website's worker, `/push-worker.js`. The browser's subscription is the state (`services/webPush.ts`). At each start the app gives it to Nexus again, for the person and the organization that are open. The website's sign-out ends it.
 
 ## Sign-in
 

@@ -50,6 +50,10 @@ describe('who can use a connector', () => {
     const g = gateway({ connectors: [raw()] }, () => raw({ availability: 'enabled_for_all', teams: null }))
     await expect(g.run('connections.setRule', change)).rejects.toThrow("didn't confirm")
   })
+  it('knows what it can be set to, when Gateway says', () => {
+    expect(ruleOf(raw({ choices: ['enabled_for_all', 'later', 'disabled'] })).choices).toEqual(['disabled', 'enabled_for_all'])
+    for (const choices of [undefined, null, 'disabled']) expect(ruleOf(raw({ choices })).choices).toBeUndefined()
+  })
   it('never reads teams it does not understand as every team', () => {
     expect(ruleOf(raw({ teams: null })).teams).toEqual([])
     for (const teams of [undefined, 'core', [3], ['']]) expect(() => ruleOf(raw({ teams }))).toThrow('incomplete')

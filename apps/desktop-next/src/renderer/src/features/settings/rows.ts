@@ -1,4 +1,4 @@
-import { AudioLines, Bell, Blocks, BookMarked, Bot, Building2, CalendarClock, ChartColumn, CircleUser, Cloud, Hexagon, Info, Keyboard, Laptop, LayoutDashboard, Lock, type LucideIcon, NotebookPen, Palette, Plug, ScrollText, ShieldCheck, Sparkles, SquareStack, SwatchBook, Users, Wrench, Video } from 'lucide-react'
+import { AudioLines, Bell, Blocks, BookMarked, Bot, Building2, CalendarClock, ChartColumn, CircleUser, Cloud, Hexagon, Info, Keyboard, Laptop, LayoutDashboard, Lock, type LucideIcon, NotebookPen, Palette, Plug, ScrollText, ShieldCheck, Smartphone, Sparkles, SquareStack, SwatchBook, Users, Wrench, Video } from 'lucide-react'
 import { ProjectIcon } from '@/ui/ProjectIcon'
 import type { Access } from '@/models/access'
 
@@ -56,6 +56,7 @@ export const ROWS: readonly NavRow[] = [
   { id: 'projects', label: 'Projects', icon: ProjectIcon, scope: 'you', group: WORK },
   { id: 'schedules', label: 'Schedules', icon: CalendarClock, scope: 'you', group: WORK },
   { id: 'computer', label: 'This computer', icon: Laptop, scope: 'you', group: WORK },
+  { id: 'remote', label: 'Remote control', icon: Smartphone, scope: 'you', group: WORK },
   { id: 'cloud', label: 'Cloud machines', icon: Cloud, scope: 'you', group: WORK },
 
   { id: 'privacy', label: 'Privacy', icon: Lock, scope: 'you', group: '', web: [{ id: 'devices', label: 'Trusted devices', path: '/settings/devices', words: 'devices computers phones sync approve reset', listed: false }] },

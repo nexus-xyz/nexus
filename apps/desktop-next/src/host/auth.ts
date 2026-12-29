@@ -7,7 +7,7 @@ import { isInPlace } from './paths'
 import { getToken, setToken, deleteToken } from './tokens'
 import { log, toMain } from './log'
 import { type Answer, browserPage, listen, type Listener } from './browserSignIn'
-import { forgetAccount, keepAccount, keepLastOrg, keepSignedIn, keepWithout, keptAccount, keptWithout, lastOrg, type Without } from './lastAccount'
+import { forgetAccount, keepAccount, keepLastOrg, keepWithout, keptAccount, keptWithout, lastOrg, type Without } from './lastAccount'
 
 // Sign-in in the browser (browserSignIn.ts). A server that does not have it yet gives a code to type there, as for
 // `nexus auth login` and GPUI (crates/nexus-client/src/device.rs).
@@ -223,9 +223,7 @@ export class Auth {
       void next.post('/v1/auth/logout', {}).catch(() => {})
       throw new Error('Sign-in cancelled.')
     }
-    const state = await this.take(next, account)
-    keepSignedIn(next.base)
-    return state
+    return this.take(next, account)
   }
 
   private async inBrowser(anon: Gateway, listener: Listener, mine: number): Promise<AuthState> {
@@ -327,9 +325,7 @@ export class Auth {
       throw error
     })
     if (mine !== this.attempt) throw new Error('Sign-in cancelled.')
-    const state = await this.take(next, account)
-    keepSignedIn(next.base)
-    return state
+    return this.take(next, account)
   }
 
   device?: (d: DeviceCode) => void
