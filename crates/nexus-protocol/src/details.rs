@@ -30,6 +30,9 @@ pub struct SessionDetails {
     /// the first message after this time. Absent: `provider` is who pays until the person changes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan_pays_from: Option<Time>,
+    /// The person picked the paid credits of their plan for this session. They pay past the plan's limit until this time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_credits_until: Option<Time>,
     /// What it cost so far, as the agent reports it. On the person's plan, an estimate at API prices.
     pub cost_usd: f64,
     /// How full the agent's context is, and its size.

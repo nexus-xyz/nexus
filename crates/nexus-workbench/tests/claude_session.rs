@@ -24,6 +24,7 @@ use nexus_workbench::{Config, Emit, Host, Launch, LaunchRequest, NewThread, NewW
 
 mod cut_between_turns;
 mod held;
+mod past_plan;
 mod plan_then_key;
 mod start_account;
 mod waiting;
@@ -6361,7 +6362,8 @@ async fn a_session_its_plan_stopped_continues_once_at_the_reset_even_after_a_res
         stopped.limited,
         Some(LimitStop {
             resets_at: Some(RESET),
-            scheduled: true
+            scheduled: true,
+            credits: false
         })
     );
     // The app's own service stays up for it.

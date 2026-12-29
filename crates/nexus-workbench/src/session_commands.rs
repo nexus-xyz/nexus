@@ -37,6 +37,9 @@ use crate::{
     session_name,
 };
 
+/// `configureSession`'s `via` for the paid credits of the person's own plan ([`crate::past_plan`]).
+const PLAN_CREDITS: &str = "planCredits";
+
 /// Why a command was not done.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refusal {
@@ -407,7 +410,14 @@ impl Api {
                 .ok_or_else(|| Refusal::Argument("agent", "This host does not know this agent.".into()))?,
             None => now.agent,
         };
+        // The plan still pays, and past it the person's own credits: no other payer to parse.
+        let picks_credits = args.via.as_deref() == Some(PLAN_CREDITS);
+        if picks_credits && (args.agent.is_some() || now.via != Via::Subscription) {
+            let reason = "Only a session on the person's plan can use its credits.";
+            return Err(Refusal::Argument("via", reason.into()));
+        }
         let via = match &args.via {
+            Some(_) if picks_credits => now.via,
             Some(via) => {
                 Via::parse(via).ok_or_else(|| Refusal::Argument("via", "This host does not know this payer.".into()))?
             }
@@ -428,7 +438,8 @@ impl Api {
         // here: it would spend for the person.
         let press = args.via.is_some().then_some(via).filter(|_| args.agent.is_none());
         let unpaid = |reason: String| Refusal::Argument("via", reason);
-        if press == Some(Via::Subscription) && now.via != Via::Subscription {
+        let on_credits = crate::past_plan::picked(&self.wb, &now).is_some();
+        if press == Some(Via::Subscription) && !picks_credits && (now.via != Via::Subscription || on_credits) {
             crate::plan_then_key::person_picks_plan(&self.wb, &args.session).map_err(unpaid)?;
         }
         let picks_key = press == Some(Via::Nexus) && now.via != Via::Nexus;
@@ -460,6 +471,9 @@ impl Api {
         }
         let own = model.is_some() || effort.is_some() || args.mode.is_some() || fast.is_some();
         if !own && account.is_none() && args.orchestration.is_none() {
+            if picks_credits {
+                crate::past_plan::person_picks_credits(&self.wb, &args.session).map_err(unpaid)?;
+            }
             if picks_key {
                 crate::plan_then_key::person_picks_key(&self.wb, &args.session)
                     .await
@@ -488,6 +502,9 @@ impl Api {
         // A change stops waiting a moment before it is saved, under this lock.
         if let Some(live) = self.wb.live(&args.session) {
             drop(live.status_lock());
+        }
+        if picks_credits {
+            crate::past_plan::person_picks_credits(&self.wb, &args.session).map_err(unpaid)?;
         }
         if picks_key {
             crate::plan_then_key::person_picks_key(&self.wb, &args.session)

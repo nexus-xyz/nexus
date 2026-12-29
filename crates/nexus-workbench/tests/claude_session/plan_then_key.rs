@@ -6,7 +6,7 @@ use nexus_workbench::session_commands::Refusal;
 const BUDGET: &str = r#"API Error: 402 {"error":{"message":"The organization's budget is used up."}}"#;
 
 /// A session on the person's plan whose limit resets in an hour. Returns the reset, in milliseconds.
-async fn limited(s: &Setup, text: &str, model: Option<&str>) -> (String, i64) {
+pub(super) async fn limited(s: &Setup, text: &str, model: Option<&str>) -> (String, i64) {
     let resets = nexus_workbench::now_ms() / 1000 + 3600;
     let resets_at = ("FAKE_CLAUDE_RESETS_AT".into(), resets.to_string());
     s.host.extra.lock().expect("extra").extend([resets_at]);
@@ -35,12 +35,12 @@ fn payers(s: &Setup) -> Vec<Via> {
         .collect()
 }
 
-fn said(events: &[StoredEvent], words: &str) -> usize {
+pub(super) fn said(events: &[StoredEvent], words: &str) -> usize {
     notices(events).iter().filter(|text| text.contains(words)).count()
 }
 
 /// The press on "Continue on Acme's API key", or back on the plan, as the app sends it.
-async fn press(s: &Setup, id: &str, via: &str) -> Result<(), Refusal> {
+pub(super) async fn press(s: &Setup, id: &str, via: &str) -> Result<(), Refusal> {
     let args = serde_json::json!({ "session": id, "via": via, "idempotencyKey": "k" });
     let api = crate::api::api_for(s.workbench.clone(), s.root.clone());
     api.configure_session(serde_json::from_value(args).expect("the call"))
@@ -51,10 +51,11 @@ fn waits_until(resets: i64) -> Option<LimitStop> {
     Some(LimitStop {
         resets_at: Some(resets),
         scheduled: true,
+        credits: false,
     })
 }
 
-async fn settled(workbench: &Workbench, id: &str) {
+pub(super) async fn settled(workbench: &Workbench, id: &str) {
     tokio::time::sleep(Duration::from_millis(400)).await;
     assert!(thread(workbench, id).status != nexus_workbench::event::ThreadStatus::Running);
 }

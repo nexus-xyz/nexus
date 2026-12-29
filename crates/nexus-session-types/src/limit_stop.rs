@@ -17,6 +17,7 @@ pub fn after(elsewhere: bool, resets_at: Option<i64>) -> Option<LimitStop> {
     (!elsewhere).then_some(LimitStop {
         resets_at,
         scheduled: resets_at.is_some(),
+        credits: false,
     })
 }
 
@@ -97,7 +98,8 @@ mod tests {
             text(
                 LimitStop {
                     resets_at,
-                    scheduled: false
+                    scheduled: false,
+                    credits: false
                 },
                 now,
                 &zone()
@@ -108,7 +110,8 @@ mod tests {
             text(
                 LimitStop {
                     resets_at,
-                    scheduled: true
+                    scheduled: true,
+                    credits: false
                 },
                 now,
                 &zone()
@@ -119,7 +122,8 @@ mod tests {
             text(
                 LimitStop {
                     resets_at: None,
-                    scheduled: false
+                    scheduled: false,
+                    credits: false
                 },
                 now,
                 &zone()
@@ -137,14 +141,16 @@ mod tests {
             after(false, resets_at),
             Some(LimitStop {
                 resets_at,
-                scheduled: true
+                scheduled: true,
+                credits: false
             })
         );
         assert_eq!(
             after(false, None),
             Some(LimitStop {
                 resets_at: None,
-                scheduled: false
+                scheduled: false,
+                credits: false
             })
         );
     }
@@ -169,6 +175,7 @@ mod tests {
         let limited = Some(LimitStop {
             resets_at: Some(at(28, 15, 40)),
             scheduled: true,
+            credits: false,
         });
         assert_eq!(shown(limited, ThreadStatus::Idle), limited);
         assert_eq!(shown(limited, ThreadStatus::Error), limited);

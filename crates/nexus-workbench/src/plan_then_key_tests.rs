@@ -45,6 +45,7 @@ fn stop_at(resets_at: i64) -> LimitStop {
     LimitStop {
         resets_at: Some(resets_at),
         scheduled: true,
+        credits: false,
     }
 }
 

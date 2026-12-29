@@ -625,7 +625,9 @@ A row holds facts. Words such as "Needs you" come from the apps, not from the se
   An app sends it only when the person presses for it. A server never does it by itself.
   - `nexus`: the organization's own key pays for a session on the person's plan, until the plan resets. A session that
     waits for the reset goes on now. `details.planPaysFrom` is when the plan pays again.
-  - `subscription`: the plan pays again now.
+  - `planCredits`: the credits that the person bought from the plan's maker pay past the plan's limit, until it resets.
+    A session whose `limited` has `credits` waits for this press or for the reset. Its messages wait with it. `details.planCreditsUntil` is until when they pay.
+  - `subscription`: the plan alone pays again now.
   - Refused with `invalid_request` and `via` in `param`: the organization has no key of its own for the agent, or the
     agent keeps its payer.
 - `name` is a short name to call the session by, such as `login-fix`. The title stays what people read.

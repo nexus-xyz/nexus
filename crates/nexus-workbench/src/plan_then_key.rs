@@ -78,7 +78,11 @@ pub(crate) fn helpers_payer(workbench: &Workbench, summary: &ThreadSummary, agen
             account: None,
             back: Some(back),
         },
-        _ => lasting_payer(workbench, summary),
+        _ => Payer {
+            // The credits that the person let this session use go to its helpers as well, and end with them.
+            back: crate::past_plan::picked(workbench, summary).filter(|_| agent == summary.agent),
+            ..lasting_payer(workbench, summary)
+        },
     }
 }
 
@@ -130,7 +134,7 @@ pub(crate) async fn person_picks_key(workbench: &Workbench, thread_id: &str) -> 
 
 /// When the plan of a session resets: at the limit that stopped it, else at the end of its 5-hour window, as last read.
 /// Nobody knows: five hours from now, so the key never pays for longer than one window.
-fn resets_at(workbench: &Workbench, summary: &ThreadSummary) -> i64 {
+pub(crate) fn resets_at(workbench: &Workbench, summary: &ThreadSummary) -> i64 {
     let now = now_ms();
     let later = |at: &i64| *at > now;
     summary
@@ -195,7 +199,7 @@ fn pay_with_key(workbench: &Workbench, thread_id: &str, resets_at: i64) -> Resul
         summary.model = named.or(summary.model.take());
         summary.via = Via::Nexus;
         summary.fast &= driver::fast_allowed(summary.agent, Via::Nexus);
-        summary.limited = summary.limited.map(|_| goes_on_now());
+        summary.limited = summary.limited.map(goes_on_now);
         let goes_on = summary.limited.is_some();
         let said = WbEvent::notice(format!(
             "Your organization's key pays until your {} plan resets {}.",
@@ -209,22 +213,25 @@ fn pay_with_key(workbench: &Workbench, thread_id: &str, resets_at: i64) -> Resul
 }
 
 /// A stop whose Continue is due at once.
-fn goes_on_now() -> LimitStop {
+pub(crate) fn goes_on_now(stop: LimitStop) -> LimitStop {
     LimitStop {
         // The grace after a reset is for the plan's own clock.
         resets_at: Some(now_ms() - RESET_GRACE_MS),
         scheduled: true,
+        ..stop
     }
 }
 
-/// The plan's last turn ended at its limit, and the person had picked the key while it ran: the key takes it on.
-pub(crate) fn key_was_picked(workbench: &Workbench, thread_id: &str) -> Result<()> {
-    if way_back(workbench, &workbench.record(thread_id)?.summary).is_none() || works_in_background(workbench, thread_id)
-    {
+/// The plan's last turn ended at its limit, and the person had picked another payer while it ran: that one takes it on.
+pub(crate) fn payer_was_picked(workbench: &Workbench, thread_id: &str) -> Result<()> {
+    let summary = workbench.record(thread_id)?.summary;
+    // The person's own credits go on in the same agent, so its background work does not matter.
+    let key = way_back(workbench, &summary).is_some() && !works_in_background(workbench, thread_id);
+    if !key && crate::past_plan::picked(workbench, &summary).is_none() {
         return Ok(());
     }
     workbench.change_at(thread_id, false, |record| {
-        record.summary.limited = record.summary.limited.map(|_| goes_on_now());
+        record.summary.limited = record.summary.limited.map(goes_on_now);
     })?;
     let (this, id) = (workbench.clone(), thread_id.to_string());
     nexus_task::spawn(async move { this.continue_scheduled(&id).await });
@@ -233,8 +240,10 @@ pub(crate) fn key_was_picked(workbench: &Workbench, thread_id: &str) -> Result<(
 
 /// The person's own press back: the plan pays from the next message on.
 pub(crate) fn person_picks_plan(workbench: &Workbench, thread_id: &str) -> Result<()> {
-    match way_back(workbench, &workbench.record(thread_id)?.summary) {
+    let summary = workbench.record(thread_id)?.summary;
+    match way_back(workbench, &summary) {
         Some(_) => pay_with_plan(workbench, thread_id, None),
+        None if summary.via == Via::Subscription => crate::past_plan::person_stops_credits(workbench, thread_id),
         None => Err("This session did not start on your plan. Start a new one to use it.".into()),
     }
 }
@@ -244,7 +253,7 @@ fn works_in_background(workbench: &Workbench, thread_id: &str) -> bool {
     live.is_some_and(|live| !live.state().background.is_empty())
 }
 
-fn is_due(back: &PlanBack) -> bool {
+pub(crate) fn is_due(back: &PlanBack) -> bool {
     now_ms() >= back.resets_at.saturating_add(RESET_GRACE_MS)
 }
 
@@ -300,6 +309,7 @@ fn pay_with_plan(workbench: &Workbench, thread_id: &str, waits_for: Option<i64>)
             summary.limited = Some(LimitStop {
                 resets_at: waits_for,
                 scheduled: true,
+                credits: false,
             });
         }
         let plan = crate::accounts::plan(back.agent);
@@ -315,7 +325,7 @@ fn pay_with_plan(workbench: &Workbench, thread_id: &str, waits_for: Option<i64>)
     Ok(())
 }
 
-fn payer_saved(workbench: &Workbench, thread_id: &str, stored: crate::event::StoredEvent) {
+pub(crate) fn payer_saved(workbench: &Workbench, thread_id: &str, stored: crate::event::StoredEvent) {
     if workbench.shown(thread_id) {
         workbench.inner.host.emit(Emit::Event(stored));
     }

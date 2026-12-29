@@ -435,7 +435,8 @@ pub struct ConfigureSessionArgs {
     pub expected_agent: Option<String>,
     /// Who pays for the new `agent`, such as `subscription` or `nexus`. Without it, the same as before. Without `agent`, and
     /// only for a server with the `ownKey` feature: who pays for this session from now on. `nexus` is the
-    /// organization's own key, for a session on the person's plan, until the plan resets. `subscription` is back to it.
+    /// organization's own key, for a session on the person's plan, until the plan resets. `planCredits` is the credits
+    /// that the person bought from the plan's maker, until then too. `subscription` is back to the plan alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via: Option<String>,
     /// The plan account that pays from the next turn on. Empty: the agent's own sign-in.

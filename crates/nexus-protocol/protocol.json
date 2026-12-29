@@ -5202,7 +5202,7 @@
             "string",
             "null"
           ],
-          "description": "Who pays for the new `agent`, such as `subscription` or `nexus`. Without it, the same as before. Without `agent`, and\nonly for a server with the `ownKey` feature: who pays for this session from now on. `nexus` is the\norganization's own key, for a session on the person's plan, until the plan resets. `subscription` is back to it."
+          "description": "Who pays for the new `agent`, such as `subscription` or `nexus`. Without it, the same as before. Without `agent`, and\nonly for a server with the `ownKey` feature: who pays for this session from now on. `nexus` is the\norganization's own key, for a session on the person's plan, until the plan resets. `planCredits` is the credits\nthat the person bought from the plan's maker, until then too. `subscription` is back to the plan alone."
         },
         "account": {
           "type": [
@@ -6980,6 +6980,10 @@
         "scheduled": {
           "type": "boolean",
           "description": "The session goes on by itself at `resetsAt`. `updateSession` changes it with `continueAtReset`."
+        },
+        "credits": {
+          "type": "boolean",
+          "description": "The plan's maker would take the next call from the person's paid credits. So messages wait for the reset, until\nthe person picks the credits: `configureSession` with `via` `planCredits`."
         }
       },
       "required": [
@@ -12151,6 +12155,17 @@
             }
           ],
           "description": "The person picked the organization's own key for this session, which started on their plan. The plan pays again from\nthe first message after this time. Absent: `provider` is who pays until the person changes it."
+        },
+        "planCreditsUntil": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The person picked the paid credits of their plan for this session. They pay past the plan's limit until this time."
         },
         "costUsd": {
           "type": "number",

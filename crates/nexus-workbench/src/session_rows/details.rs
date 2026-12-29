@@ -26,6 +26,7 @@ impl Workbench {
     pub(super) fn details_of(&self, mut summary: ThreadSummary, side_chats: Vec<ThreadSummary>) -> SessionDetails {
         self.fill_live_fields(&mut summary);
         let plan_pays_from = crate::plan_then_key::way_back(self, &summary).map(|back| wire_time(back.resets_at));
+        let plan_credits_until = crate::past_plan::picked(self, &summary).map(|back| wire_time(back.resets_at));
         let worktree = summary.worktree.as_ref();
         SessionDetails {
             machine_session: None,
@@ -35,6 +36,7 @@ impl Workbench {
                 None => route_id(summary.via, summary.agent).as_str().to_owned(),
             },
             plan_pays_from,
+            plan_credits_until,
             cost_usd: summary.cost_usd,
             context_tokens: summary.context_tokens,
             context_window: summary.context_window,

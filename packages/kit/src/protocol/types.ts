@@ -702,7 +702,8 @@ export type ConfigureSessionArgs = {
   /**
    * Who pays for the new `agent`, such as `subscription` or `nexus`. Without it, the same as before. Without `agent`, and
    * only for a server with the `ownKey` feature: who pays for this session from now on. `nexus` is the
-   * organization's own key, for a session on the person's plan, until the plan resets. `subscription` is back to it.
+   * organization's own key, for a session on the person's plan, until the plan resets. `planCredits` is the credits
+   * that the person bought from the plan's maker, until then too. `subscription` is back to the plan alone.
    */
   via?: string | null;
   /** The plan account that pays from the next turn on. Empty: the agent's own sign-in. */
@@ -1295,6 +1296,11 @@ export type Limited = {
   resetsAt?: Time | null;
   /** The session goes on by itself at `resetsAt`. `updateSession` changes it with `continueAtReset`. */
   scheduled: boolean;
+  /**
+   * The plan's maker would take the next call from the person's paid credits. So messages wait for the reset, until
+   * the person picks the credits: `configureSession` with `via` `planCredits`.
+   */
+  credits?: boolean;
 };
 
 /** The limits and timings the server applies to this connection. Each server picks its own values. */
@@ -2916,6 +2922,8 @@ export type SessionDetails = {
    * the first message after this time. Absent: `provider` is who pays until the person changes it.
    */
   planPaysFrom?: Time | null;
+  /** The person picked the paid credits of their plan for this session. They pay past the plan's limit until this time. */
+  planCreditsUntil?: Time | null;
   /** What it cost so far, as the agent reports it. On the person's plan, an estimate at API prices. */
   costUsd: number;
   /** How full the agent's context is, and its size. */

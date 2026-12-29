@@ -59,6 +59,8 @@
 //! - `nearlimit`: reports the plan's five-hour limit 95% used (a `rate_limit_event`), as a call near the limit does.
 //! - `hitlimit`: the plan refuses the call at its five-hour limit, as Claude Code 2.1 reports it: a rejected
 //!   `rate_limit_event` that resets at `FAKE_CLAUDE_RESETS_AT` (epoch seconds), and a failed result.
+//! - `paidcredits`: the plan is used up, and the call is paid with the person's usage credits (`isUsingOverage`). The
+//!   turn goes on, as Claude Code's does.
 //!   With `FAKE_CLAUDE_REFUSAL`, every turn fails with its text, as a call that Gateway refuses does.
 //! - `write`: writes the message to `msg-<n>.txt` in its folder as soon as it reads it, as a command would: no call names
 //!   the file. With `write-call`, a `Write` call does.
@@ -767,6 +769,16 @@ fn main() {
                         "result": refusal, "session_id": session}),
                     );
                     continue;
+                }
+                if text.contains("paidcredits") {
+                    let resets_at = std::env::var("FAKE_CLAUDE_RESETS_AT")
+                        .ok()
+                        .and_then(|at| at.parse::<i64>().ok());
+                    out(
+                        json!({"type": "rate_limit_event", "rate_limit_info": {"status": "allowed", "resetsAt": resets_at,
+                        "rateLimitType": "five_hour", "overageStatus": "allowed", "overageResetsAt": 1_893_456_000, "isUsingOverage": true,
+                        "unifiedWindows": {"five_hour": {"utilization": 1.0, "resetsAt": resets_at}}}}),
+                    );
                 }
                 if text.contains("hitlimit") {
                     let resets_at: i64 = std::env::var("FAKE_CLAUDE_RESETS_AT")

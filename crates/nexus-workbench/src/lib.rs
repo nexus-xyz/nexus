@@ -150,6 +150,7 @@ mod next_login_line;
 mod nexus_note;
 mod no_project;
 mod own_sandbox;
+mod past_plan;
 pub mod plan_book;
 pub mod plan_rule;
 pub mod plan_steps;
@@ -1156,6 +1157,8 @@ enum InterruptSource {
     Halt,
     Spend(String),
     Child,
+    /// The plan is used up, and the next call would cost the person's credits ([`past_plan`]).
+    PastPlan,
 }
 
 struct DeferredInterrupt {
@@ -1186,7 +1189,7 @@ impl InterruptSource {
         match self {
             Self::Spend(id) => turn.is_some_and(|turn| !turn.person && turn.id == *id),
             Self::Child => turn.is_some_and(|turn| !turn.person),
-            Self::Person | Self::Halt => true,
+            Self::Person | Self::Halt | Self::PastPlan => true,
         }
     }
 }
@@ -1518,10 +1521,8 @@ struct LiveState {
     /// This run's grant on the agents' MCP server ([`orchestra`]): made with the run, and cleared first when it stops,
     /// when its agent exits, and when it ends, so a call from an older run is refused.
     grant: Option<orchestra::Grant>,
-    /// The person's plan refused this run's last call at its usage limit, which resets then (epoch milliseconds, when
-    /// the agent said); None once a call goes through or the turn ends. A turn that fails meanwhile stopped at the
-    /// limit.
-    refused: Option<Option<i64>>,
+    /// What the person's plan said about this run's last call.
+    limit: past_plan::AtLimit,
     /// What the turn about to end failed on (`provider_retry::Faults`).
     faults: provider_retry::Faults,
     /// The turns run again after a passing provider fault since the person's last turn (`provider_retry`).
@@ -3925,7 +3926,7 @@ impl Workbench {
             if this.shutting_down() || this.is_dormant(&id) {
                 return;
             }
-            if let Err(error) = this.resume(&id).await {
+            if let Err(error) = past_plan::go_on(&this, &id).await {
                 let text = format!("{COULD_NOT_MOVE}{error}");
                 if let Err(error) = this.append(&id, WbEvent::notice(text)) {
                     eprintln!("nexus-workbench: {id}: {error}");
@@ -3964,8 +3965,10 @@ impl Workbench {
         }
         // Taken under the store's lock: of two calls, only the first finds it scheduled.
         let mut taken = false;
+        let mut credits = false;
         let cleared = self.change_at(thread_id, false, |record| {
-            if record.summary.limited.is_some_and(|stop| stop.scheduled) {
+            if let Some(stop) = record.summary.limited.filter(|stop| stop.scheduled) {
+                credits = stop.credits;
                 record.summary.limited = None;
                 // A dormant session never continues by itself (`snooze.rs`): its stop just goes.
                 taken = !record.summary.dormant();
@@ -3974,7 +3977,12 @@ impl Workbench {
         if cleared.is_err() || !taken {
             return;
         }
-        if let Err(error) = self.resume(thread_id).await {
+        let went = if credits {
+            past_plan::go_on(self, thread_id).await
+        } else {
+            self.resume(thread_id).await
+        };
+        if let Err(error) = went {
             let text = format!("Nexus could not continue this session after its plan's limit reset: {error}");
             let said = self
                 .append(thread_id, WbEvent::notice(text))
@@ -5694,7 +5702,14 @@ impl Workbench {
         }
         check_images(&images)?;
         self.check_saved_provider_launch(thread_id)?;
-        self.clear_limit_stop(thread_id)?;
+        let waits_for_plan = past_plan::waits(self, thread_id);
+        if !waits_for_plan {
+            self.clear_limit_stop(thread_id)?;
+        } else if by_nexus.is_some() || kept.is_some() {
+            return Err(next_login_line::HELD.into());
+        } else if let Some(no) = past_plan::refusal(!person || from.is_some() || gateway || creating, text) {
+            return Err(no.into());
+        }
         // A discovered command stays bound to its live process: never rotate that process to run a stale name. With no
         // process, the message launches or resumes the agent as any prompt does, and Claude Code runs the command
         // itself, as `claude "/name"` does. An agent that reports no commands gets the text as typed. Nexus's own turn
@@ -5875,6 +5890,14 @@ impl Workbench {
                 record.summary.archived = false;
                 record.summary.aside.settled_at = None;
             })?;
+        }
+        if waits_for_plan {
+            self.keep_sent(thread_id, user_seq, say)?;
+            if let Some(batch) = batch {
+                batch.keep();
+            }
+            past_plan::goes_at_reset(self, thread_id)?;
+            return Ok(Some(user_seq));
         }
         if person && let Some(live) = self.live(thread_id) {
             self.arm_live_result_resume(thread_id, &live);
@@ -6878,7 +6901,7 @@ impl Workbench {
                 notice_due: None,
                 login: Default::default(),
                 grant: Some(orchestra::Grant::new()),
-                refused: None,
+                limit: Default::default(),
                 faults: Default::default(),
                 busy_retries: 0,
                 browser: Default::default(),
@@ -8431,6 +8454,7 @@ impl Workbench {
                 let interrupted = interrupted
                     || (automatic && (self.message_refusal(thread_id).is_some() || self.tripped(thread_id)));
                 let mut cleared_halt = false;
+                let past_plan;
                 let runs_late = live.protocol().can_run_unreserved_steer();
                 let (
                     turn,
@@ -8473,12 +8497,19 @@ impl Workbench {
                         state.steered_notices.turn_stopped(&turn.id, Instant::now());
                     }
                     let interrupted = interrupted || turn.stopping;
+                    // Nexus cut the turn before a call that would cost credits: it ended at the plan's limit.
+                    past_plan = std::mem::take(&mut state.limit.past_plan);
+                    let cut = past_plan && interrupted && !turn.stopped_by_person;
+                    if cut {
+                        error = Some(past_plan::error(live.agent, state.limit.refused.flatten()));
+                    }
+                    let interrupted = interrupted && !cut;
                     if interrupted && state.stop.is_some() {
                         state.cut_short = true;
                     }
                     let cursor = state.cursor.take();
                     // The turn failed: what waits behind it would fail too, or go on from work that is not there.
-                    let kept = if error.is_some() && !interrupted {
+                    let kept = if past_plan || (error.is_some() && !interrupted) {
                         self.take_line(thread_id, &mut state)
                     } else {
                         Vec::new()
@@ -8581,7 +8612,7 @@ impl Workbench {
                 let settles = next.is_none() && !moves_login;
                 // The plan refused the turn at its usage limit, and no message waits to run next: it stops there. Taken:
                 // a refused call says so again in the next turn, so a later failure is not read as this limit.
-                let refused = live.state().refused.take();
+                let refused = live.state().limit.refused.take();
                 // A passing provider fault ended the turn, and nothing else runs next: it runs again by itself, a few
                 // times, and says so in one line (`provider_retry`). Not after a Stop, or at the plan's limit.
                 let busy_retry = {
@@ -8618,6 +8649,11 @@ impl Workbench {
                 let recorded = (|| -> Result<_> {
                     // Another account with room takes the turn on now; else the session waits for the reset.
                     let (limited, moves) = match refused {
+                        // Nothing to go on with when the turn had ended well, or the person stopped it.
+                        Some(resets_at) if past_plan => {
+                            let owes = status == TurnStatus::Error || !kept.is_empty();
+                            past_plan::ended(self, thread_id, resets_at, owes, turn.stopped_by_person)?
+                        }
                         Some(resets_at) if error.is_some() && !interrupted && next.is_none() => {
                             let stop = self.limit_stop(thread_id, resets_at)?;
                             (stop, stop.is_none())
@@ -8726,7 +8762,7 @@ impl Workbench {
                         self.continue_elsewhere(thread_id);
                     }
                     let paid = match (&ended_in, live.via) {
-                        _ if waits => plan_then_key::key_was_picked(self, thread_id),
+                        _ if waits => plan_then_key::payer_was_picked(self, thread_id),
                         (Some(said), Via::Nexus) => plan_then_key::key_ended(self, thread_id, said, true),
                         _ => Ok(()),
                     };
@@ -8862,6 +8898,7 @@ impl Workbench {
                 weekly_resets,
                 refused,
                 resets_at,
+                past_plan,
             } => {
                 let mut summary = self.record(thread_id)?.summary;
                 // The limits are the login the process started on. A pick for the session (`ThreadPatch::account`)
@@ -8872,7 +8909,12 @@ impl Workbench {
                     && summary.via == Via::Subscription
                     && let Some(mut rotation) = self.rotation_of(summary.agent)
                 {
-                    rotation.saw(&summary.account, session, weekly, refused);
+                    rotation.saw(
+                        &summary.account,
+                        session,
+                        weekly,
+                        refused || past_plan.is_some_and(|past| past.used_up),
+                    );
                     drop(rotation);
                     let limits: Vec<plans::Limit> =
                         [("Session", session, session_resets), ("Weekly", weekly, weekly_resets)]
@@ -8901,7 +8943,8 @@ impl Workbench {
                         let model = live.state().connection.model.clone().or_else(|| summary.model.clone());
                         self.record_plan_refusal(&summary, model, at, resets_at);
                     }
-                    live.state().refused = refused.then_some(resets_at);
+                    live.state().limit.answered(refused.then_some(resets_at));
+                    past_plan::reported(self, &summary, live, past_plan, at)?;
                 }
             }
         }
@@ -10139,6 +10182,12 @@ impl Workbench {
                 record.summary.name = name;
             }
             if let Some(account) = patch.account {
+                // The stop is the other account's: here a message costs nothing before the plan says so.
+                if account != record.summary.account
+                    && let Some(stop) = record.summary.limited.as_mut()
+                {
+                    stop.credits = false;
+                }
                 record.summary.account = account;
             }
         })?;

@@ -2928,6 +2928,7 @@ mod tests {
         old.summary.limited = Some(LimitStop {
             resets_at: Some(1_792_605_600_000),
             scheduled: true,
+            credits: false,
         });
         old.summary.spawned_by = Some("agent".into());
         old.summary.group_id = Some("g".into());
@@ -3248,6 +3249,7 @@ mod tests {
         session.summary.limited = Some(LimitStop {
             resets_at: Some(1_792_605_600_000),
             scheduled: true,
+            credits: false,
         });
         session.summary.aside = crate::snooze::Aside {
             snoozed_until: Some(9_000),
@@ -3261,6 +3263,7 @@ mod tests {
         session.summary.limited = Some(LimitStop {
             resets_at: Some(1_792_700_000_000),
             scheduled: false,
+            credits: false,
         });
         session.summary.aside = crate::snooze::Aside {
             snoozed_until: Some(7_000),
