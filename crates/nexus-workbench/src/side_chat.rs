@@ -102,6 +102,7 @@ impl Workbench {
 
         let now = now_ms();
         let s = &session.summary;
+        let payer = crate::plan_then_key::helpers_payer(self, s, s.agent);
         let record = ThreadRecord {
             summary: ThreadSummary {
                 name: None,
@@ -113,9 +114,9 @@ impl Workbench {
                 permission_mode: MODE,
                 effort: s.effort,
                 fast: false,
-                via: s.via,
+                via: payer.via,
                 provider: None,
-                account: s.account.clone(),
+                account: payer.account,
                 status: ThreadStatus::Idle,
                 cost_usd: 0.0,
                 nexus_sessions: vec![],
@@ -181,6 +182,7 @@ impl Workbench {
         let copied = events.iter().map(|stored| (stored.at, &stored.event));
         let sync_identity =
             sync_identity.filter(|identity| self.session_sync_identity(&session.scope).as_ref() == Some(identity));
+        crate::plan_then_key::keep_way_back(self, &record.summary.id, record.summary.model.as_deref(), payer.back)?;
         self.store()
             .insert_thread_copy(&record, copied, (now, &notice), sync_identity.as_ref())?;
         if self.in_scope(&record.scope) {

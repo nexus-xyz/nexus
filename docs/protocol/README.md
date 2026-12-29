@@ -152,6 +152,7 @@ The server answers:
 - A server lists `noProject` when `resolveSessionStart` and `createSession` take an intent with no `project`.
 - A server lists `planAccount` when a start takes `planAccount`. A server without it ignores the field, and the session
   runs on whatever account new sessions start on. So an app sends it only to a server that lists it.
+- An engine lists `ownKey` when `configureSession` takes `via` without `agent`. See [Session rows](#session-rows).
 - A server lists `machines` when it offers `watchMachines` and `changeMachine`.
 - An engine lists `engineSettings` when it offers `getEngineSettings` and `updateEngineSettings`. It lists it only to an
   app on the same computer, and only when it knows where the person's settings are.
@@ -620,6 +621,13 @@ A row holds facts. Words such as "Needs you" come from the apps, not from the se
   - `expectedAgent` is the agent that the person saw. When the session has a third one now, nothing changes, and the
     answer is `invalid_request`.
   - `via` and `account` say who pays. Without `account`, the new agent's own sign-in pays.
+- `configureSession` with `via` and no `agent` changes who pays for this one session, under the `ownKey` feature.
+  An app sends it only when the person presses for it. A server never does it by itself.
+  - `nexus`: the organization's own key pays for a session on the person's plan, until the plan resets. A session that
+    waits for the reset goes on now. `details.planPaysFrom` is when the plan pays again.
+  - `subscription`: the plan pays again now.
+  - Refused with `invalid_request` and `via` in `param`: the organization has no key of its own for the agent, or the
+    agent keeps its payer.
 - `name` is a short name to call the session by, such as `login-fix`. The title stays what people read.
   - A name has 1 to 40 letters, digits, dots, dashes and underscores.
     It starts with a letter or a digit, and not with `t_`.

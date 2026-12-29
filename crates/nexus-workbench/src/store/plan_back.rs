@@ -40,6 +40,16 @@ pub(super) fn forget(db: &Connection, id: &str) -> Result<()> {
     Ok(())
 }
 
+fn write(db: &Connection, id: &str, back: &PlanBack) -> Result<()> {
+    let body = serde_json::to_string(back).map_err(sql)?;
+    db.execute(
+        "insert or replace into plan_back (thread_id, body) values (?1, ?2)",
+        params![id, body],
+    )
+    .map_err(sql)?;
+    Ok(())
+}
+
 impl Reader {
     pub(crate) fn plan_back(&self, id: &str) -> Result<Option<PlanBack>> {
         self.with(|db| read(db, id))
@@ -73,14 +83,7 @@ impl Store {
         self.save_thread(record)?;
         forget(&tx, id)?;
         match back {
-            Some(back) => {
-                let body = serde_json::to_string(&PlanBack { pinned, ..back.clone() }).map_err(sql)?;
-                tx.execute(
-                    "insert into plan_back (thread_id, body) values (?1, ?2)",
-                    params![id, body],
-                )
-                .map_err(sql)?;
-            }
+            Some(back) => write(&tx, id, &PlanBack { pinned, ..back.clone() })?,
             None => {
                 tx.execute(
                     "update threads set account_pinned = ?2 where id = ?1",
@@ -92,6 +95,10 @@ impl Store {
         let stored = self.append(id, record.summary.updated_at, said)?;
         tx.commit().map_err(sql)?;
         Ok(stored)
+    }
+
+    pub(crate) fn save_plan_back(&self, id: &str, back: &PlanBack) -> Result<()> {
+        write(&self.db, id, back)
     }
 
     pub(crate) fn forget_plan_back(&self, id: &str) -> Result<()> {

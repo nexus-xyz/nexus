@@ -225,6 +225,7 @@ fn server_hello(server: &Server, limits: Limits) -> ServerHello {
         Feature::Projects,
         Feature::NoProject,
         Feature::PlanAccount,
+        Feature::OwnKey,
         Feature::Agents,
         Feature::DeleteFile,
         Feature::RewindFiles,

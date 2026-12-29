@@ -562,8 +562,8 @@ pub trait Host: Send + Sync + 'static {
     fn cloud_instructions(&self, _: &str, _: &str) -> BoxFuture<'static, project_links::CloudInstructions> {
         Box::pin(async { Default::default() })
     }
-    /// Whether the organization has a provider key of its own that `agent` runs on through Gateway, asked now. False: a
-    /// session whose plan is used up waits for the reset ([`plan_then_key`]).
+    /// Whether the organization has a provider key of its own that `agent` runs on through Gateway, asked now: only then
+    /// the person can pick it for a session on their plan ([`plan_then_key`]).
     fn own_key_pays(&self, _agent: SessionAgent) -> BoxFuture<'static, bool> {
         Box::pin(async { false })
     }
@@ -4943,6 +4943,7 @@ impl Workbench {
 
         let now = now_ms();
         let s = &source.summary;
+        let payer = plan_then_key::lasting_payer(self, s);
         let record = ThreadRecord {
             summary: ThreadSummary {
                 name: None,
@@ -4965,12 +4966,10 @@ impl Workbench {
                 via: if subscription.is_some() {
                     Via::Subscription
                 } else {
-                    s.via
+                    payer.via
                 },
                 provider: None,
-                account: subscription
-                    .as_ref()
-                    .map_or_else(|| s.account.clone(), |plan| plan.account.clone()),
+                account: subscription.as_ref().map_or(payer.account, |plan| plan.account.clone()),
                 status: ThreadStatus::Idle,
                 cost_usd: 0.0,
                 nexus_sessions: vec![],
@@ -8612,8 +8611,7 @@ impl Workbench {
                 // Recorded apart from the send below: a failed log write must not leave the next message at the front
                 // of the line, unsent, holding every later one back.
                 let recorded = (|| -> Result<_> {
-                    // Another account with room takes the turn on now; else the session waits for the reset, unless the
-                    // organization's key takes it on (`plan_then_key`).
+                    // Another account with room takes the turn on now; else the session waits for the reset.
                     let (limited, moves) = match refused {
                         Some(resets_at) if error.is_some() && !interrupted && next.is_none() => {
                             let stop = self.limit_stop(thread_id, resets_at)?;
@@ -8695,10 +8693,7 @@ impl Workbench {
                 })();
                 drop(turn_order);
                 let moves = recorded.as_ref().is_ok_and(|(_, moves)| *moves);
-                let waits = recorded
-                    .as_ref()
-                    .ok()
-                    .and_then(|(limited, _)| limited.and_then(|stop| stop.resets_at));
+                let waits = recorded.as_ref().is_ok_and(|(limited, _)| limited.is_some());
                 let recorded = recorded.and_then(|(limited, _)| {
                     let _status = live.status_lock();
                     let status = live_status(&live.state());
@@ -8725,13 +8720,12 @@ impl Workbench {
                     if moves {
                         self.continue_elsewhere(thread_id);
                     }
-                    if let Some(resets_at) = waits {
-                        let ran = live.state().connection.model.clone();
-                        plan_then_key::go_on_with_key(self, thread_id, resets_at, ran);
-                    }
-                    if let Some(said) = &ended_in
-                        && let Err(error) = plan_then_key::key_ended(self, thread_id, said, true)
-                    {
+                    let paid = match (&ended_in, live.via) {
+                        _ if waits => plan_then_key::key_was_picked(self, thread_id),
+                        (Some(said), Via::Nexus) => plan_then_key::key_ended(self, thread_id, said, true),
+                        _ => Ok(()),
+                    };
+                    if let Err(error) = paid {
                         eprintln!("nexus-workbench: {thread_id}: {error}");
                     }
                     self.turn_ended(thread_id, live, row, status);

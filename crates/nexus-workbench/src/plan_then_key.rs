@@ -1,6 +1,7 @@
-//! A plan at its usage limit: the session goes on with the organization's own provider key, and back on the plan at the
-//! reset. The agent, its conversation and its model stay. Without a key, a known reset and a known model the session
-//! waits for the reset, as [`crate::limit_stop::after`] set it.
+//! A session on the person's plan goes on with the organization's own provider key: only when the person says so, for this
+//! session, until the plan resets. Then the plan pays again. The agent, its conversation and its model stay. Nothing
+//! here is ever done for the person: without their press a used-up plan waits for its reset
+//! ([`crate::usage::limit_stop::after`]).
 //!
 //! The new payer and the Continue it owes are saved in one write: the Continue as a scheduled stop that is due. So a
 //! crash before it is sent leaves it to [`Workbench::continue_at_resets`], and whoever takes it first sends it once.
@@ -10,6 +11,9 @@ use serde::{Deserialize, Serialize};
 use crate::event::{LimitStop, SessionAgent, ThreadSummary, Via, WbEvent};
 use crate::limit_stop::resets_on;
 use crate::{Emit, Live, RESET_GRACE_MS, Result, Workbench, driver, now_ms};
+
+/// How long a plan's session window lasts.
+const WINDOW_MS: i64 = 5 * 60 * 60 * 1000;
 
 /// How a session on the organization's key gets back on the person's plan.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -43,97 +47,204 @@ pub(crate) fn way_back(workbench: &Workbench, summary: &ThreadSummary) -> Option
     (summary.via == Via::Nexus && summary.agent == back.agent).then_some(back)
 }
 
-/// Who pays for what the session starts, a subsession or a schedule: the plan it goes back to, never the key that
-/// stands in for it.
-pub(crate) fn lasting_payer(workbench: &Workbench, summary: &ThreadSummary) -> (Via, Option<String>) {
-    match way_back(workbench, summary) {
+/// Who pays for a session that comes from another one.
+pub(crate) struct Payer {
+    pub via: Via,
+    pub account: Option<String>,
+    /// The key pays there too, and only as long as in the session it comes from.
+    pub back: Option<PlanBack>,
+}
+
+/// Who pays for what stays after the session or apart from it, such as a schedule or a fork: the plan it goes back to,
+/// never the key that stands in for it.
+pub(crate) fn lasting_payer(workbench: &Workbench, summary: &ThreadSummary) -> Payer {
+    let (via, account) = match way_back(workbench, summary) {
         Some(back) => (Via::Subscription, back.account),
         None => (summary.via, summary.account.clone()),
+    };
+    Payer {
+        via,
+        account,
+        back: None,
     }
 }
 
-/// After a turn that the plan refused, and that waits for the reset at `resets_at`: goes on with the organization's
-/// key when it has one. `ran`: the model of the refused turn.
-pub(crate) fn go_on_with_key(workbench: &Workbench, thread_id: &str, resets_at: i64, ran: Option<String>) {
-    let (this, id) = (workbench.clone(), thread_id.to_string());
-    nexus_task::spawn(async move {
-        let Ok(record) = this.record(&id) else { return };
-        // Only an agent whose conversation goes on under another login.
-        let keeps = Workbench::plan_accounts(&record.summary).is_some_and(|folders| folders.moves_running_session);
-        if !keeps || this.shutting_down() || !this.inner.host.own_key_pays(record.summary.agent).await {
-            return;
-        }
-        match pay_with_key(&this, &id, resets_at, ran) {
-            Ok(true) => this.continue_scheduled(&id).await,
-            Ok(false) => {}
-            // It still waits for the reset.
-            Err(error) => eprintln!("nexus-workbench: {id}: {error}"),
-        }
-    });
+/// Who pays for a session of `agent` that works for this one: a subsession, a side chat, the one it hands off to. The
+/// key too, while the person has this session on it. Another agent has its own plan, and nobody switched that.
+pub(crate) fn helpers_payer(workbench: &Workbench, summary: &ThreadSummary, agent: SessionAgent) -> Payer {
+    match way_back(workbench, summary) {
+        Some(back) if agent == summary.agent && !is_due(&back) => Payer {
+            via: Via::Nexus,
+            account: None,
+            back: Some(back),
+        },
+        _ => lasting_payer(workbench, summary),
+    }
 }
 
-fn pay_with_key(workbench: &Workbench, thread_id: &str, resets_at: i64, ran: Option<String>) -> Result<bool> {
+/// Before session `id` is saved, which [`helpers_payer`] put on the key: its own way back to the plan. A crash between
+/// the two leaves a way back that no session reads, never a session that stays on the key.
+pub(crate) fn keep_way_back(
+    workbench: &Workbench,
+    id: &str,
+    model: Option<&str>,
+    back: Option<PlanBack>,
+) -> Result<()> {
+    let Some(mut back) = back else { return Ok(()) };
+    if model != Some(back.named.as_str()) {
+        back.model = model.map(str::to_string);
+        back.named = model.unwrap_or_default().to_string();
+    }
+    workbench.store().save_plan_back(id, &back)
+}
+
+/// The person's press: the organization's key pays for this session until the plan resets. One that waits for the reset
+/// goes on now.
+pub(crate) async fn person_picks_key(workbench: &Workbench, thread_id: &str) -> Result<()> {
+    let summary = workbench.record(thread_id)?.summary;
+    if way_back(workbench, &summary).is_some() {
+        return Ok(());
+    }
+    let agent = crate::driver::label(summary.agent);
+    // Only an agent whose conversation goes on under another login.
+    if !Workbench::plan_accounts(&summary).is_some_and(|folders| folders.moves_running_session) {
+        return Err(format!(
+            "A {agent} session keeps the payer it started with. Start a new session to use your organization's key."
+        ));
+    }
+    // The Continue would go to the agent that still runs on the plan: it can't stop before its background work ends.
+    if summary.limited.is_some() && works_in_background(workbench, thread_id) {
+        return Err("You can continue once the background tasks of this session end.".into());
+    }
+    if !workbench.inner.host.own_key_pays(summary.agent).await {
+        return Err(format!(
+            "Your organization has no API key of its own that {agent} can use."
+        ));
+    }
+    if pay_with_key(workbench, thread_id, resets_at(workbench, &summary))? {
+        let (this, id) = (workbench.clone(), thread_id.to_string());
+        nexus_task::spawn(async move { this.continue_scheduled(&id).await });
+    }
+    Ok(())
+}
+
+/// When the plan of a session resets: at the limit that stopped it, else at the end of its 5-hour window, as last read.
+/// Nobody knows: five hours from now, so the key never pays for longer than one window.
+fn resets_at(workbench: &Workbench, summary: &ThreadSummary) -> i64 {
+    let now = now_ms();
+    let later = |at: &i64| *at > now;
+    summary
+        .limited
+        .and_then(|stop| stop.resets_at)
+        .filter(later)
+        .or_else(|| {
+            workbench
+                .session_window_resets(summary.agent, &summary.account)
+                .filter(later)
+        })
+        .unwrap_or(now + WINDOW_MS)
+}
+
+/// The model that answered last, as the agent named it.
+fn ran(workbench: &Workbench, thread_id: &str) -> Result<Option<String>> {
+    let events = workbench.reader().events_after(thread_id, 0)?;
+    Ok(events.into_iter().rev().find_map(|stored| match stored.event {
+        WbEvent::Session { model, .. } => model,
+        _ => None,
+    }))
+}
+
+/// Saves the key as the payer. Whether a Continue is owed.
+fn pay_with_key(workbench: &Workbench, thread_id: &str, resets_at: i64) -> Result<bool> {
+    let ran = ran(workbench, thread_id)?;
     let gate = workbench.settings_gate(thread_id);
     let _held = gate.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let waits = LimitStop {
-        resets_at: Some(resets_at),
-        scheduled: true,
-    };
-    let stored = {
+    let (stored, goes_on) = {
         let store = workbench.store();
-        let Some(mut record) = store.thread(thread_id)? else {
-            return Ok(false);
-        };
+        let mut record = store.thread(thread_id)?.ok_or("This session was deleted.")?;
         let summary = &mut record.summary;
-        // The person wrote, turned the Continue off, archived it or changed the payer meanwhile.
-        if resets_at <= now_ms()
-            || summary.limited != Some(waits)
-            || summary.via != Via::Subscription
-            || summary.dormant()
-        {
-            return Ok(false);
+        if summary.via != Via::Subscription || summary.provider.is_some() || summary.dormant() {
+            return Err("The session changed. Try again.".into());
         }
+        if !store.keeps_plan_back()? {
+            return Err("Update Nexus to use your organization's key in this session.".into());
+        }
+        // Named, so that the key's default cannot stand in for the plan's.
         let named = summary
             .model
             .clone()
             .filter(|model| !nexus_client::agents::is_auto_name(Some(model)))
             .or(ran);
-        let (Some(named), true) = (named, store.keeps_plan_back()?) else {
-            return Ok(false);
-        };
         let back = PlanBack {
             resets_at,
             agent: summary.agent,
             account: summary.account.take(),
             // `save_payer` reads it in the same write.
             pinned: false,
-            model: summary.model.replace(named.clone()),
-            named,
+            model: summary.model.clone(),
+            named: named.clone().unwrap_or_default(),
             fast: summary.fast,
         };
+        summary.model = named.or(summary.model.take());
         summary.via = Via::Nexus;
         summary.fast &= driver::fast_allowed(summary.agent, Via::Nexus);
-        summary.limited = Some(LimitStop {
-            resets_at: Some(now_ms()),
-            scheduled: true,
-        });
+        summary.limited = summary.limited.map(|_| goes_on_now());
+        let goes_on = summary.limited.is_some();
         let said = WbEvent::notice(format!(
             "Your organization's key pays until your {} plan resets {}.",
             crate::accounts::plan(back.agent),
             resets_on(resets_at, now_ms(), &chrono::Local)
         ));
-        store.save_payer(&record, Some(&back), &said)?
+        (store.save_payer(&record, Some(&back), &said)?, goes_on)
     };
     payer_saved(workbench, thread_id, stored);
-    Ok(true)
+    Ok(goes_on)
+}
+
+/// A stop whose Continue is due at once.
+fn goes_on_now() -> LimitStop {
+    LimitStop {
+        // The grace after a reset is for the plan's own clock.
+        resets_at: Some(now_ms() - RESET_GRACE_MS),
+        scheduled: true,
+    }
+}
+
+/// The plan's last turn ended at its limit, and the person had picked the key while it ran: the key takes it on.
+pub(crate) fn key_was_picked(workbench: &Workbench, thread_id: &str) -> Result<()> {
+    if way_back(workbench, &workbench.record(thread_id)?.summary).is_none() || works_in_background(workbench, thread_id) {
+        return Ok(());
+    }
+    workbench.change_at(thread_id, false, |record| {
+        record.summary.limited = record.summary.limited.map(|_| goes_on_now());
+    })?;
+    let (this, id) = (workbench.clone(), thread_id.to_string());
+    nexus_task::spawn(async move { this.continue_scheduled(&id).await });
+    Ok(())
+}
+
+/// The person's own press back: the plan pays from the next message on.
+pub(crate) fn person_picks_plan(workbench: &Workbench, thread_id: &str) -> Result<()> {
+    match way_back(workbench, &workbench.record(thread_id)?.summary) {
+        Some(_) => pay_with_plan(workbench, thread_id, None),
+        None => Err("This session did not start on your plan. Start a new one to use it.".into()),
+    }
+}
+
+fn works_in_background(workbench: &Workbench, thread_id: &str) -> bool {
+    let live = workbench.live(thread_id);
+    live.is_some_and(|live| !live.state().background.is_empty())
+}
+
+fn is_due(back: &PlanBack) -> bool {
+    now_ms() >= back.resets_at.saturating_add(RESET_GRACE_MS)
 }
 
 /// Before a message: a session whose plan has reset goes back on it. Not while its agent works.
 pub(crate) fn back_on_plan(workbench: &Workbench, thread_id: &str, live: Option<&Live>) -> Result<()> {
     let summary = workbench.record(thread_id)?.summary;
-    let due = |back: &PlanBack| now_ms() >= back.resets_at.saturating_add(RESET_GRACE_MS);
     if live.is_some_and(|live| !Workbench::between_turns(live))
-        || !way_back(workbench, &summary).as_ref().is_some_and(due)
+        || !way_back(workbench, &summary).as_ref().is_some_and(is_due)
     {
         return Ok(());
     }

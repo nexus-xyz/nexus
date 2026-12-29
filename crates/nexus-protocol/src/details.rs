@@ -26,6 +26,10 @@ pub struct SessionDetails {
     /// The person's other sign-in of the agent, when the session runs on one. Absent: the agent's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
+    /// The person picked the organization's own key for this session, which started on their plan. The plan pays again from
+    /// the first message after this time. Absent: `provider` is who pays until the person changes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_pays_from: Option<Time>,
     /// What it cost so far, as the agent reports it. On the person's plan, an estimate at API prices.
     pub cost_usd: f64,
     /// How full the agent's context is, and its size.

@@ -433,7 +433,9 @@ pub struct ConfigureSessionArgs {
     /// This field and the ones below are only for a server with the `sessionLifecycle` feature.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_agent: Option<String>,
-    /// Who pays for the new `agent`, such as `subscription` or `nexus`. Without it, the same as before.
+    /// Who pays for the new `agent`, such as `subscription` or `nexus`. Without it, the same as before. Without `agent`, and
+    /// only for a server with the `ownKey` feature: who pays for this session from now on. `nexus` is the
+    /// organization's own key, for a session on the person's plan, until the plan resets. `subscription` is back to it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via: Option<String>,
     /// The plan account that pays from the next turn on. Empty: the agent's own sign-in.

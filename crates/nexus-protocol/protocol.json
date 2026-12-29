@@ -5202,7 +5202,7 @@
             "string",
             "null"
           ],
-          "description": "Who pays for the new `agent`, such as `subscription` or `nexus`. Without it, the same as before."
+          "description": "Who pays for the new `agent`, such as `subscription` or `nexus`. Without it, the same as before. Without `agent`, and\nonly for a server with the `ownKey` feature: who pays for this session from now on. `nexus` is the\norganization's own key, for a session on the person's plan, until the plan resets. `subscription` is back to it."
         },
         "account": {
           "type": [
@@ -5863,6 +5863,7 @@
         "customAgents",
         "agentInstalls",
         "planAccount",
+        "ownKey",
         "rewindFiles",
         "messageDelivery",
         "sharedMemory",
@@ -12139,6 +12140,17 @@
             "null"
           ],
           "description": "The person's other sign-in of the agent, when the session runs on one. Absent: the agent's own."
+        },
+        "planPaysFrom": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The person picked the organization's own key for this session, which started on their plan. The plan pays again from\nthe first message after this time. Absent: `provider` is who pays until the person changes it."
         },
         "costUsd": {
           "type": "number",

@@ -408,10 +408,6 @@ impl Api {
             None => now.agent,
         };
         let via = match &args.via {
-            Some(_) if args.agent.is_none() => {
-                let reason = "Who pays changes only with the agent.";
-                return Err(Refusal::Argument("via", reason.into()));
-            }
             Some(via) => {
                 Via::parse(via).ok_or_else(|| Refusal::Argument("via", "This host does not know this payer.".into()))?
             }
@@ -427,6 +423,20 @@ impl Api {
         if expected.is_some_and(|expected| expected != now.agent) && agent != now.agent {
             let reason = "The session's agent changed. Choose the model again.";
             return Err(Refusal::Argument("expectedAgent", reason.into()));
+        }
+        // Without an agent: the person's own press, for this session ([`crate::plan_then_key`]). No tool of an agent gets
+        // here: it would spend for the person.
+        let press = args.via.is_some().then_some(via).filter(|_| args.agent.is_none());
+        let unpaid = |reason: String| Refusal::Argument("via", reason);
+        if press == Some(Via::Subscription) && now.via != Via::Subscription {
+            crate::plan_then_key::person_picks_plan(&self.wb, &args.session).map_err(unpaid)?;
+        }
+        let picks_key = press == Some(Via::Nexus) && now.via != Via::Nexus;
+        if picks_key && args.account.is_some() {
+            return Err(Refusal::Argument(
+                "account",
+                "An account can only pay through its own plan.".into(),
+            ));
         }
         let can_be_fast = driver::fast_allowed(agent, via);
         if args.fast == Some(true) && !can_be_fast {
@@ -450,6 +460,11 @@ impl Api {
         }
         let own = model.is_some() || effort.is_some() || args.mode.is_some() || fast.is_some();
         if !own && account.is_none() && args.orchestration.is_none() {
+            if picks_key {
+                crate::plan_then_key::person_picks_key(&self.wb, &args.session)
+                    .await
+                    .map_err(unpaid)?;
+            }
             return Ok(());
         }
         let changes = UpdateArgs {
@@ -473,6 +488,11 @@ impl Api {
         // A change stops waiting a moment before it is saved, under this lock.
         if let Some(live) = self.wb.live(&args.session) {
             drop(live.status_lock());
+        }
+        if picks_key {
+            crate::plan_then_key::person_picks_key(&self.wb, &args.session)
+                .await
+                .map_err(unpaid)?;
         }
         Ok(())
     }

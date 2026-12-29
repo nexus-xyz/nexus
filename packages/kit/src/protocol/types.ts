@@ -699,7 +699,11 @@ export type ConfigureSessionArgs = {
    * This field and the ones below are only for a server with the `sessionLifecycle` feature.
    */
   expectedAgent?: string | null;
-  /** Who pays for the new `agent`, such as `subscription` or `nexus`. Without it, the same as before. */
+  /**
+   * Who pays for the new `agent`, such as `subscription` or `nexus`. Without it, the same as before. Without `agent`, and
+   * only for a server with the `ownKey` feature: who pays for this session from now on. `nexus` is the
+   * organization's own key, for a session on the person's plan, until the plan resets. `subscription` is back to it.
+   */
   via?: string | null;
   /** The plan account that pays from the next turn on. Empty: the agent's own sign-in. */
   account?: string | null;
@@ -937,7 +941,7 @@ export type ExportNotesArgs = {
   idempotencyKey: string;
 };
 
-export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "cloudProjects" | "cloudClones" | "folders" | "schedules" | "nestedSessions" | "projects" | "noProject" | "pullRequests" | "pullRequestWatch" | "deleteFile" | "machines" | "gitSetup" | "terminalList" | "commitFiles" | "engineSettings" | "mcpServers" | "mergeBack" | "cancelStart" | "agents" | "agentAccounts" | "customAgents" | "agentInstalls" | "planAccount" | "rewindFiles" | "messageDelivery" | "sharedMemory" | "startNotes" | "keepSignIn" | "freshStore" | "fixedGateway" | "ownWorktrees" | "queueHeldBy" | "signOutStopsAgents" | "engineUpdate" | "sessionsByPerson" | "schedulesByPerson" | (string & {});
+export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "cloudProjects" | "cloudClones" | "folders" | "schedules" | "nestedSessions" | "projects" | "noProject" | "pullRequests" | "pullRequestWatch" | "deleteFile" | "machines" | "gitSetup" | "terminalList" | "commitFiles" | "engineSettings" | "mcpServers" | "mergeBack" | "cancelStart" | "agents" | "agentAccounts" | "customAgents" | "agentInstalls" | "planAccount" | "ownKey" | "rewindFiles" | "messageDelivery" | "sharedMemory" | "startNotes" | "keepSignIn" | "freshStore" | "fixedGateway" | "ownWorktrees" | "queueHeldBy" | "signOutStopsAgents" | "engineUpdate" | "sessionsByPerson" | "schedulesByPerson" | (string & {});
 
 /** One changed file with its hunks. */
 export type FileDiff = {
@@ -2907,6 +2911,11 @@ export type SessionDetails = {
   provider: string;
   /** The person's other sign-in of the agent, when the session runs on one. Absent: the agent's own. */
   account?: string | null;
+  /**
+   * The person picked the organization's own key for this session, which started on their plan. The plan pays again from
+   * the first message after this time. Absent: `provider` is who pays until the person changes it.
+   */
+  planPaysFrom?: Time | null;
   /** What it cost so far, as the agent reports it. On the person's plan, an estimate at API prices. */
   costUsd: number;
   /** How full the agent's context is, and its size. */

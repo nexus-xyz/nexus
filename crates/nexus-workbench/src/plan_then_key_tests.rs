@@ -41,7 +41,59 @@ fn open(file: &std::path::Path, host: &std::sync::Arc<NoStarts>) -> Workbench {
     Workbench::attach(Store::open(file).expect("store"), host.clone(), Config::default()).expect("workbench")
 }
 
-/// The app ends after the key was saved as the payer and before the Continue went. The next app sends it once. The key's
+fn stop_at(resets_at: i64) -> LimitStop {
+    LimitStop {
+        resets_at: Some(resets_at),
+        scheduled: true,
+    }
+}
+
+/// A session of `agent` on the plan that waits for its reset at `resets_at`.
+async fn waiting(workbench: &Workbench, project: &str, agent: SessionAgent, resets_at: i64) -> String {
+    let started = workbench.create_thread(new_thread(project, agent)).await;
+    let id = started.expect("session").id;
+    until(|| workbench.record(&id).is_ok_and(|record| !record.summary.status.busy())).await;
+    workbench
+        .change(&id, |record| record.summary.limited = Some(stop_at(resets_at)))
+        .expect("the stop");
+    id
+}
+
+fn starts(host: &NoStarts) -> Vec<Via> {
+    host.0.lock().expect("starts").clone()
+}
+
+/// The organization has a key, and nobody pressed: a restart, a message and the reset all stay on the plan.
+#[tokio::test]
+async fn a_restart_while_it_waits_never_changes_who_pays() {
+    let folder = tempfile::tempdir().expect("folder");
+    let (file, host) = (
+        folder.path().join("workbench.sqlite3"),
+        std::sync::Arc::new(NoStarts::default()),
+    );
+    let resets_at = now_ms() + 3_600_000;
+    let workbench = open(&file, &host);
+    let project = workbench.add_project(folder.path()).expect("project");
+    let id = waiting(&workbench, &project.id, SessionAgent::Claude, resets_at).await;
+    workbench.shutdown().await;
+    drop(workbench);
+
+    let again = open(&file, &host);
+    again.continue_at_resets(now_ms()).await;
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    let summary = again.record(&id).expect("record").summary;
+    assert_eq!(
+        (summary.via, summary.limited),
+        (Via::Subscription, Some(stop_at(resets_at)))
+    );
+    assert_eq!(starts(&host), [Via::Subscription]);
+
+    again.continue_at_resets(resets_at + RESET_GRACE_MS).await;
+    until(|| starts(&host).len() == 2).await;
+    assert_eq!(starts(&host), [Via::Subscription; 2]);
+}
+
+/// The app ends after the person's press was saved and before the Continue went. The next app sends it once. The key's
 /// start fails there, so the session waits for its plan again, with its own account and model.
 #[tokio::test]
 async fn a_crash_before_the_continue_sends_it_once() {
@@ -53,84 +105,87 @@ async fn a_crash_before_the_continue_sends_it_once() {
     let resets_at = now_ms() + 3_600_000;
     let workbench = open(&file, &host);
     let project = workbench.add_project(folder.path()).expect("project");
-    let id = workbench
-        .create_thread(new_thread(&project.id, SessionAgent::Claude))
-        .await
-        .expect("session")
-        .id;
-    until(|| workbench.record(&id).is_ok_and(|record| !record.summary.status.busy())).await;
-    let stop = LimitStop {
-        resets_at: Some(resets_at),
-        scheduled: true,
+    let id = waiting(&workbench, &project.id, SessionAgent::Claude, resets_at).await;
+    let ran = WbEvent::Session {
+        nexus_session_id: None,
+        native_id: None,
+        model: Some("claude-opus-5-6".into()),
+        via: Via::Subscription,
+        resumed: false,
     };
-    workbench
-        .change(&id, |record| record.summary.limited = Some(stop))
-        .expect("the stop");
-    let ran = || Some("claude-opus-5-6".to_string());
-    assert!(!pay_with_key(&workbench, &id, resets_at - 1, ran()).expect("another stop"));
-    assert!(!pay_with_key(&workbench, &id, resets_at, None).expect("no known model"));
-    assert!(pay_with_key(&workbench, &id, resets_at, ran()).expect("the key"));
-    // A second answer finds the session moved.
-    assert!(!pay_with_key(&workbench, &id, resets_at, ran()).expect("again"));
+    workbench.append(&id, ran).expect("the model that ran");
+    assert!(pay_with_key(&workbench, &id, resets_at).expect("the key"));
     let moved = workbench.record(&id).expect("record").summary;
-    assert_eq!((moved.via, moved.model), (Via::Nexus, ran()));
-    // What it starts meanwhile is the plan's.
     assert_eq!(
-        lasting_payer(&workbench, &workbench.record(&id).expect("record").summary).0,
-        Via::Subscription
+        (moved.via, moved.model.as_deref()),
+        (Via::Nexus, Some("claude-opus-5-6"))
     );
     workbench.shutdown().await;
     drop(workbench);
 
     let again = open(&file, &host);
-    let soon = now_ms() + 60_000;
+    let soon = now_ms() + 1_000;
     tokio::join!(again.continue_at_resets(soon), again.continue_at_resets(soon));
     until(|| {
         again
             .record(&id)
-            .is_ok_and(|record| record.summary.limited == Some(stop))
+            .is_ok_and(|record| record.summary.limited == Some(stop_at(resets_at)))
     })
     .await;
     again.continue_at_resets(soon).await;
     let events = again.events(&id, 0).expect("events");
     let continues = |e: &&crate::event::StoredEvent| matches!(&e.event, WbEvent::User { text, .. } if text == CONTINUE);
     assert_eq!(events.iter().filter(continues).count(), 1);
-    assert_eq!(*host.0.lock().expect("starts"), [Via::Subscription, Via::Nexus]);
+    assert_eq!(starts(&host), [Via::Subscription, Via::Nexus]);
     let back = again.record(&id).expect("record").summary;
     assert_eq!((back.via, back.model), (Via::Subscription, None));
 }
 
-/// Codex keeps a conversation with the provider it began on, so its session waits for the plan. Claude Code's goes on.
+/// What works for a session has the key only while the person has that session on it, and goes back when it does. What
+/// outlives it, and another agent, are on the plan.
 #[tokio::test]
-async fn only_an_agent_that_keeps_its_conversation_goes_on_with_the_key() {
+async fn only_helpers_of_a_switched_session_get_the_key() {
     let folder = tempfile::tempdir().expect("folder");
     let workbench = open(&folder.path().join("workbench.sqlite3"), &Default::default());
     let project = workbench.add_project(folder.path()).expect("project");
-    let stop = LimitStop {
-        resets_at: Some(now_ms() + 3_600_000),
-        scheduled: true,
-    };
-    let mut ids = Vec::new();
-    for agent in [SessionAgent::Codex, SessionAgent::Claude] {
-        let started = workbench.create_thread(new_thread(&project.id, agent)).await;
-        let id = started.expect("session").id;
-        until(|| workbench.record(&id).is_ok_and(|record| !record.summary.status.busy())).await;
-        workbench
-            .change(&id, |record| record.summary.limited = Some(stop))
-            .expect("the stop");
-        go_on_with_key(&workbench, &id, stop.resets_at.expect("reset"), Some("a-model".into()));
-        ids.push(id);
-    }
-    let noticed = |id: &str| {
-        let events = workbench.events(id, 0).expect("events");
-        events
-            .iter()
-            .any(|e| format!("{:?}", e.event).contains("key pays until"))
-    };
-    until(|| noticed(&ids[1])).await;
-    let codex = workbench.record(&ids[0]).expect("record").summary;
-    assert_eq!((codex.via, codex.limited), (Via::Subscription, Some(stop)));
-    assert!(!noticed(&ids[0]));
+    let resets_at = now_ms() + 3_600_000;
+    let id = waiting(&workbench, &project.id, SessionAgent::Claude, resets_at).await;
+    let summary = || workbench.record(&id).expect("record").summary;
+    let of = |agent| helpers_payer(&workbench, &summary(), agent).via;
+    assert_eq!(of(SessionAgent::Claude), Via::Subscription);
+
+    pay_with_key(&workbench, &id, resets_at).expect("the key");
+    assert_eq!(of(SessionAgent::Claude), Via::Nexus);
+    assert_eq!(of(SessionAgent::Codex), Via::Subscription);
+    assert_eq!(lasting_payer(&workbench, &summary()).via, Via::Subscription);
+    let side = workbench.side_chat(&id).await.expect("a side chat");
+    assert_eq!(side.via, Via::Nexus);
+    assert_eq!(way_back(&workbench, &side).expect("its way back").resets_at, resets_at);
+
+    // The plan has reset, and the session's agent still works on the key.
+    let mut due = way_back(&workbench, &summary()).expect("the way back");
+    due.resets_at = 1;
+    workbench.store().save_plan_back(&id, &due).expect("saved");
+    assert_eq!(of(SessionAgent::Claude), Via::Subscription);
+}
+
+/// Codex keeps a conversation with the provider it began on, so its session refuses the press and waits for the plan.
+#[tokio::test]
+async fn only_an_agent_that_keeps_its_conversation_takes_the_key() {
+    let folder = tempfile::tempdir().expect("folder");
+    let workbench = open(&folder.path().join("workbench.sqlite3"), &Default::default());
+    let project = workbench.add_project(folder.path()).expect("project");
+    let resets_at = now_ms() + 3_600_000;
+    let codex = waiting(&workbench, &project.id, SessionAgent::Codex, resets_at).await;
+    let refusal = person_picks_key(&workbench, &codex).await.expect_err("refused");
+    assert!(refusal.contains("keeps the payer"), "{refusal}");
+    let summary = workbench.record(&codex).expect("record").summary;
+    assert_eq!(
+        (summary.via, summary.limited),
+        (Via::Subscription, Some(stop_at(resets_at)))
+    );
+    let claude = waiting(&workbench, &project.id, SessionAgent::Claude, resets_at).await;
+    person_picks_key(&workbench, &claude).await.expect("the key");
 }
 
 async fn until(met: impl Fn() -> bool) {
