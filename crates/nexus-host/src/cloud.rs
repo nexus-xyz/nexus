@@ -264,6 +264,13 @@ impl CloudFile {
         self
     }
 
+    /// Whether the machine may clone only the project's first repository at boot: the agent can fetch the others with
+    /// the push grant's credential, and no script of the project's own, which might reach into any of them, runs. A
+    /// setup check clones them all.
+    pub fn fetches_later(&self) -> bool {
+        self.push.is_some() && self.check.is_none() && self.setup_script().is_none()
+    }
+
     /// The project's saved setup script, if any. A setup check runs the script it checks. Else a project session runs
     /// its project's saved script. A blank script is none, and none runs the Nexus default.
     pub fn setup_script(&self) -> Option<String> {
@@ -489,6 +496,7 @@ fn set_up(
         })
         .collect();
     server.api.set_cloud_setup_checkout(primary.checkout());
+    server.api.set_cloud_setup_fetch_later(file.fetches_later());
     if file.plan_login {
         server.api.never_resume_cloud(NO_RESUME);
     }
@@ -1067,6 +1075,25 @@ mod tests {
             .unwrap_or_else(|e| panic!("{e}"));
         let setup = file.setup.unwrap_or_else(|| panic!("no setup"));
         assert_eq!(names(&setup), Some(vec![("acme/web".into(), "g-web".into())]));
+    }
+
+    #[test]
+    fn only_a_machine_that_can_fetch_and_runs_no_script_of_the_projects_fetches_later() {
+        let fetches = |more: &str| {
+            let text = format!(r#"{{"machineId":"m1"{more}}}"#);
+            serde_json::from_str::<CloudFile>(&text)
+                .unwrap_or_else(|e| panic!("{e}"))
+                .fetches_later()
+        };
+        let push = r#","push":{"grant":"sealed"}"#;
+        let project = |script: &str| format!(r#","project":{{"projectId":"prj_1","script":{script}}}"#);
+        assert!(fetches(push));
+        assert!(fetches(&format!("{push}{}", project("null"))));
+        assert!(fetches(&format!("{push}{}", project(r#"" ""#))));
+        assert!(!fetches(&project("null")), "nothing to fetch with");
+        assert!(!fetches(&format!("{push}{}", project(r#""cd api && make""#))));
+        let check = r#","check":{"projectId":"prj_1","version":1}"#;
+        assert!(!fetches(&format!("{push}{check}")), "a check clones them all");
     }
 
     #[test]

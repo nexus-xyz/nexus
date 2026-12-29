@@ -53,6 +53,10 @@ export class Hub {
   readonly #clients = new Set<Client>()
   readonly #calls = new Map<number, { client: Client; id: number; call: string; terminal?: string; session?: string; args?: Record<string, unknown> }>()
   readonly #subs = new Map<number, Client>()
+  /** For `npm run memory`: what is watched and who is there. */
+  get held() {
+    return { subscriptions: this.#subs.size, clients: this.#clients.size }
+  }
   readonly #early = new Map<number, string[]>()
   /** Requests to an app that nobody answered. */
   readonly #asked = new Map<string, { text: string; feature: string }>()
@@ -102,7 +106,10 @@ export class Hub {
   ) {
     if (pushed && startStep !== undefined) this.#starts = new SlowStarts(startStep, pushed, (frame) => this.#late(frame), keepsWaiting)
     this.#mergeBack = new MergeBack(branches, (session, text) => this.agent.emit(session, { kind: 'notice', text }))
-    if (plans) plans.send = (call, args) => void this.#ask(call, args)
+    if (plans) {
+      plans.send = (call, args) => void this.#ask(call, args)
+      plans.notice = async (session, text) => void (await this.agent.emit(session, { kind: 'notice', text }))
+    }
   }
 
   join(socket: WebSocket) {
@@ -332,6 +339,8 @@ export class Hub {
       const old = hello.replace(/"(machines|projects)",|,"(machines|projects)"(?=[,\]])/g, '')
       const said = this.lacks.includes('terminalList') ? old : old.replace('"terminals"', '"terminals","terminalList"')
       this.#hello = this.pushed || this.clones ? said.replace('"features":[', `"features":["${this.pushed ? 'machines' : 'projects","cloudClones'}",`) : said
+      if (this.plans?.ownKey) this.#hello = this.#hello.replace('"features":[', '"features":["ownKey",')
+      if (this.plans?.nexusGoesOn) this.#hello = this.#hello.replace('"features":[', '"features":["nexusGoesOn",')
       this.before.forEach(({ call, args }, at) => void this.#ask(call, { ...args, idempotencyKey: `before:${at}` }))
       return [...this.#clients].forEach((client) => this.#welcome(client))
     }

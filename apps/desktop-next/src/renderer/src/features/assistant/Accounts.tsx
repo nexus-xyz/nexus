@@ -5,7 +5,7 @@ import { connectorName } from '@/lib/names'
 import { notify } from '@/models/notices'
 import { call } from '@/services/platform'
 import { Sheet } from '@/ui'
-import { ServiceMark } from '@/ui/ServiceMark'
+import { ServiceGlyph, ServiceMark } from '@/ui/ServiceMark'
 import type { Account, PrivacyView } from '@shared/nexus-agent/settings'
 import { byService, revokeBody, revokedText } from './words'
 
@@ -58,7 +58,7 @@ function Details({ account, close }: { account: Account; close(): void }) {
   // Only the names come from here. Without them each action still has the words of the service.
   const abilities = useAbilities(account.connector)
   return (
-    <Sheet open onOpenChange={(open) => !open && close()} title={connectorName(account.connector)} description={`${account.account} · ${whose(account)}`} className="w-[min(460px,calc(100vw-32px))]">
+    <Sheet open onOpenChange={(open) => !open && close()} title={connectorName(account.connector)} mark={<ServiceGlyph id={account.connector} name={connectorName(account.connector)} />} description={`${account.account} · ${whose(account)}`} className="w-[min(460px,calc(100vw-32px))]">
       {account.error ? <Note tone="warning">{account.error}</Note> : <Section title="Actions">{abilities.isPending ? <Waiting what="the actions" /> : <Actions actions={accountActions(account, abilities.data ?? [])} />}</Section>}
     </Sheet>
   )

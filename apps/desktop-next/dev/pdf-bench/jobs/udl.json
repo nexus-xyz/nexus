@@ -1,0 +1,14 @@
+[
+  {"kind": "baseline", "path": ""},
+  {"kind": "micro", "path": "PDF_SAMPLE"},
+  {"kind": "transport", "path": "PDF_SAMPLE"},
+  {"kind": "open", "path": "PDF_SAMPLE", "runs": 7},
+  {"kind": "text", "path": "PDF_SAMPLE"},
+  {"kind": "render", "path": "PDF_SAMPLE", "step": 1, "zoomStep": 5},
+  {"kind": "render", "path": "PDF_SAMPLE", "step": 5, "zoomStep": 25, "hwa": true, "label": "hwa"},
+  {"kind": "render", "path": "PDF_SAMPLE", "step": 5, "zoomStep": 25, "rw": true, "label": "rendererWorker"},
+  {"kind": "compute", "path": "PDF_SAMPLE", "step": 5},
+  {"kind": "parallel", "path": "PDF_SAMPLE"},
+  {"kind": "viewer", "path": "PDF_SAMPLE", "theme": "light", "footprint": true},
+  {"kind": "baseline", "path": "", "label": "after"}
+]

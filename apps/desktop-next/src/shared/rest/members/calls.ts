@@ -5,8 +5,18 @@ import { bool, list, num, obj, seg, str } from '../read'
 export default defineRest<'members'>({
   'members.list': async (_p, rest) =>
     list(await rest.get('/v1/orgs/members'), 'members', 'data').flatMap((one) =>
-      str(one.userId) ? [{ userId: str(one.userId), name: str(one.name), email: str(one.email), role: str(one.role) || 'member', spentUsd: num(one.spentUsd) ?? null }] : [],
+      str(one.userId) ? [{ userId: str(one.userId), name: str(one.name), email: str(one.email), role: str(one.role) || 'member', spentUsd: num(one.spentUsd) ?? null, photo: str(one.photo) || null }] : [],
     ),
+  'members.photo': async ({ photo }, rest) => {
+    try {
+      const file = await rest.file(`/v1/orgs/photos/${seg(photo)}`, 20_000)
+      const type = /^image\/(png|jpeg|webp)/.exec(file.headers.get('content-type') ?? '')?.[0]
+      return type ? `data:${type};base64,${file.data}` : null
+    } catch (error) {
+      if (error instanceof GatewayError && error.status === 404) return null
+      throw error
+    }
+  },
   'members.invite': async (body, rest) => {
     const nothing = { results: [], toSend: null, seats: null, seatsAdded: 0 }
     try {

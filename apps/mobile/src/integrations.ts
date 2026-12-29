@@ -9,6 +9,16 @@ export function connectorRow(entry: Pick<ConnectorSummary, "displayName" | "purp
   };
 }
 
+/**
+ * A catalog mark's brand colour, or undefined for the theme's ink: when the Gateway leaves out `hex`, sends a malformed
+ * one, or sends a near-black or near-white one.
+ */
+export function markTint(hex: string | undefined): string | undefined {
+  const channels = hex?.match(/^[a-f0-9]{6}$/i)?.[0].match(/../g)?.map((c) => parseInt(c, 16));
+  if (!channels || channels.every((c) => c < 64) || channels.every((c) => c > 224)) return undefined;
+  return `#${hex}`;
+}
+
 // Integrations on the phone (brand v5's P11·C): each connector's line, who may use it, and what it waits on from you.
 
 /**

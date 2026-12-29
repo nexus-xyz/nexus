@@ -137,6 +137,7 @@ fn stopped(scheduled: bool) -> PlanLimit {
         stop: Some(LimitStop {
             resets_at: Some(1_792_605_600_000),
             scheduled,
+            credits: false,
         }),
     }
 }

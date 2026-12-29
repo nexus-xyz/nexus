@@ -26,6 +26,7 @@ HOST = os.environ.get("NEXUS_HOST_DIR") or HOME + "/.nexus/host"
 PROJECT = HOME + "/nexus-image-check-session"
 STATE = FOLDER + "/session.json"
 RELEASE = FOLDER + "/release"
+STAND_IN = "nexus-image-check-standin.service"
 GRACE = int(os.environ.get("CHECK_GRACE_S") or 60)
 # A command boat runs may not have it, and systemctl needs it.
 os.environ.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
@@ -391,13 +392,12 @@ def host_process():
 def stand_in():
     """Starts the stand-in and leaves it to start with the machine, before the host."""
     units = HOME + "/.config/systemd/user"
-    unit = "nexus-image-check-standin.service"
     os.makedirs(units, exist_ok=True)
-    with open(f"{units}/{unit}", "w") as file:
+    with open(f"{units}/{STAND_IN}", "w") as file:
         program = os.path.dirname(os.path.abspath(__file__)) + "/standin.py"
         file.write(f"[Unit]\nBefore=nexus-host.service\n[Service]\nWorkingDirectory=/\nExecStart=/usr/bin/python3 {program} {FOLDER}\n[Install]\nWantedBy=default.target\n")
     subprocess.run(["systemctl", "--user", "daemon-reload"], check=True)
-    subprocess.run(["systemctl", "--user", "enable", "--now", unit], check=True, capture_output=True)
+    subprocess.run(["systemctl", "--user", "enable", "--now", STAND_IN], check=True, capture_output=True)
 
 
 def main():

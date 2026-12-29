@@ -40,6 +40,7 @@ describe("the inbox", () => {
     expect(itemTarget(item({ sources: [{ type: "skill_promotion", promotionId: "p" }] }))).toBeUndefined();
     expect(itemTarget(item({}))).toBeUndefined();
     expect(itemTarget(item({ sources: [{ type: "approval", approvalId: "apr_1" }] }))).toEqual({ web: "/app/approvals/apr_1" });
+    expect(itemTarget(item({ sources: [{ type: "bot", botId: "bot_1", notice: "run_failed", runId: "brun_2" }] }))).toEqual({ pathname: "/bot-overview/[id]", params: { id: "bot_1" } });
     expect(itemTarget(item({ sources: [{ type: "connector_request", requestId: "cnr_1" }] }))).toBe("/integrations");
   });
 

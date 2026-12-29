@@ -185,7 +185,7 @@ describe.skipIf(process.platform === 'win32')('the bucket', () => {
     const { next, ...rest } = feed()
     expect(rest).toEqual(todays)
     expect(Object.keys(next!)).toEqual(['darwin-aarch64-dmg', 'windows-x86_64-exe'])
-    expect(next!['darwin-aarch64-dmg']).toMatchObject({ version, url: `${base}/nexus-desktop-${version}-macos-arm64.dmg`, minimumSystem: '13.0' })
+    expect(next!['darwin-aarch64-dmg']).toMatchObject({ version, url: `${base}/nexus-desktop-${version}-macos-arm64.dmg`, minimumSystem: '13.0', size: files[0]!.length, sha256: expect.stringMatching(/^[0-9a-f]{64}$/) })
     expect(order().at(-1)).toBe('latest.json private, no-store, max-age=0')
     // Only the systems of the last time.
     expect(run(['offer', FOLDER, version, 'linux']).ok).toBe(true)

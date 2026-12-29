@@ -267,7 +267,12 @@ fn an_app_too_old_for_the_file_changes_nothing_and_says_so() {
         min_writer: newest(STEPS) + 1,
         ..BREAKS
     };
-    const NEWER: &[Step] = &[crate::store::person::STEP, crate::store::schedule_person::STEP, NEXT];
+    const NEWER: &[Step] = &[
+        crate::store::person::STEP,
+        crate::store::schedule_person::STEP,
+        crate::store::plan_back::STEP,
+        NEXT,
+    ];
     let newer = open(&dir.path().join("first.sqlite3"), NEWER);
     newer.insert_thread(&test_record("a", "org")).expect("session");
     // As a stopped newer app leaves it: its last writes only in the write-ahead log, and nobody has it open.

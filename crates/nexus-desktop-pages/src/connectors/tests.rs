@@ -362,9 +362,9 @@ fn the_filter_matches_a_name_an_id_or_a_line() {
 
 #[test]
 fn unknown_connector_uses_catalog_metadata() {
-    let rows = parse_connectors(
-        &json!({"connectors":[{"name":"weather-db","displayName":"SkyDB","purpose":"Read forecasts","category":"Weather","icon":{"path":"M0 0L1 1Z","hex":"123456"}}]}),
-    );
+    let answer = json!({"connectors":[{"name":"weather-db","displayName":"SkyDB","purpose":"Read forecasts","category":"Weather","icon":{"path":"M0 0L1 1Z","hex":"123456"}}]});
+    nexus_desktop_core::agent_cards::remember_catalog(&answer);
+    let rows = parse_connectors(&answer);
     let groups = group_cards(&rows, &[], None, Rights::default());
     let row = &groups[0].1[0];
     assert_eq!(row.name, "SkyDB");
@@ -379,10 +379,12 @@ fn unknown_connector_uses_catalog_metadata() {
 fn catalog_fields_can_arrive_independently() {
     use nexus_desktop_core::agent_cards::{connector_presentation, remember_connector};
 
-    let rows = parse_connectors(&json!({ "connectors": [{
+    let answer = json!({ "connectors": [{
         "name": "github", "purpose": "Check pull request status", "category": "Code",
         "icon": { "path": "M0 0L1 1Z", "hex": "181818" }
-    }] }));
+    }] });
+    nexus_desktop_core::agent_cards::remember_catalog(&answer);
+    let rows = parse_connectors(&answer);
     assert_eq!(rows[0].presentation.purpose, "Check pull request status");
     assert!(matches!(crate::assets::connector("github"), Some((_, None))));
 
@@ -393,6 +395,67 @@ fn catalog_fields_can_arrive_independently() {
     assert_eq!(detail.category, "Code");
     assert!(detail.icon.is_none());
     nexus_desktop_core::agent_cards::clear_connector_catalog();
+}
+
+#[test]
+fn every_known_connector_has_a_logo_with_or_without_the_catalog() {
+    use nexus_desktop_core::agent_cards::{clear_connector_catalog, remember_catalog};
+
+    // The Gateway's connectors, by their catalog ids. simple-icons has no mark for salesforce, teams or outlook.
+    let ids = [
+        "airtable",
+        "asana",
+        "bitbucket",
+        "cloudflare",
+        "confluence",
+        "datadog",
+        "dropbox",
+        "figma",
+        "github",
+        "gitlab",
+        "gmail",
+        "google-calendar",
+        "google-drive",
+        "google-sheets",
+        "hubspot",
+        "intercom",
+        "jira",
+        "linear",
+        "notion",
+        "okta",
+        "pagerduty",
+        "postgres",
+        "quickbooks",
+        "sentry",
+        "shopify",
+        "slack",
+        "snowflake",
+        "stripe",
+        "zendesk",
+        "zoom",
+        "context7",
+        "firecrawl",
+    ];
+    // Before the first fetch, or after a failed one.
+    clear_connector_catalog();
+    for id in ids {
+        assert!(view::service_mark(id).is_some(), "{id} has no mark without the catalog");
+    }
+    // An older Gateway sends no icons.
+    let without_icons: Vec<Value> = ids.iter().map(|id| json!({ "name": id, "icon": null })).collect();
+    remember_catalog(&json!({ "connectors": without_icons }));
+    for id in ids {
+        assert!(
+            view::service_mark(id).is_some(),
+            "{id} has no mark from a catalog without icons"
+        );
+    }
+    // The catalog's icon wins, even without a `hex`.
+    remember_catalog(&json!({ "connectors": [{ "name": "github", "icon": { "path": "M0 0L1 1Z" } }] }));
+    let (path, tint) = view::service_mark("github").expect("catalog icon");
+    assert_eq!(path.as_ref(), "connector-path/M0 0L1 1Z.svg");
+    assert!(tint.is_none(), "a missing hex draws in the theme's ink");
+    clear_connector_catalog();
 }
 
 #[test]

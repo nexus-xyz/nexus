@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { X } from 'lucide-react'
-import { useState } from 'react'
+import { Suspense, useState } from 'react'
 import { useAccess } from '@/models/access'
 import { navigate } from '@/models/navigation'
 import { part } from '@/models/registry'
@@ -16,7 +16,11 @@ export function Starters({ inProject }: { inProject: boolean }) {
   // Archived ones count too. Every list that is to come is in first: rows that show and go again would be a jump.
   const none = useLists((s) => s.sessions.size === 0 && !s.unsure && (s.loaded.cloud || !!s.failed.cloud) && (!platform().has.localEngine || s.loaded.local || !!s.failed.local))
   if (!none) return null
-  return <Examples inProject={inProject} />
+  return (
+    <Suspense>
+      <Examples inProject={inProject} />
+    </Suspense>
+  )
 }
 
 const HIDDEN = 'home.plan-hint.hidden'

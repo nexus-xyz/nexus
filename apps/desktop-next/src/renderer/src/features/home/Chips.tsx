@@ -46,7 +46,7 @@ const FIRST = 8
 
 /** `goes`: repositories on GitHub are listed too, and where one that is picked goes. `repo`: the one that is, and has no
  *  project yet. `unnamed`: nobody knows yet which project it is. */
-export function ProjectChip({ project, unnamed, projects, onPick, onRepo, goes, repo: on }: { project: Pick<Project, 'id' | 'name'> | undefined; unnamed?: boolean; projects: readonly Project[]; onPick(id: string): void; onRepo(repo: LinkedRepo): void; goes?: 'here' | 'cloud'; repo?: LinkedRepo }) {
+export function ProjectChip({ project, unnamed, projects, onPick, onRepo, goes, repo: on, must }: { /** A session with no project makes no sense there. */ must?: boolean; project: Pick<Project, 'id' | 'name'> | undefined; unnamed?: boolean; projects: readonly Project[]; onPick(id: string): void; onRepo?(repo: LinkedRepo): void; goes?: 'here' | 'cloud'; repo?: LinkedRepo }) {
   const names = projects.map(({ name }) => name)
   // Projects of both kinds in one list: then the ones in the cloud say so.
   const mixed = projects.some(inCloud) && !projects.every(inCloud)
@@ -62,7 +62,7 @@ export function ProjectChip({ project, unnamed, projects, onPick, onRepo, goes, 
   if (unnamed) return <Skeleton width={96} className="mx-2" />
   return (
     <SearchMenu
-      chip={<Chip icon={on || project ? ProjectIcon : Folder} onPointerEnter={() => setOpened(true)}>{on?.name ?? project?.name ?? 'No project'}</Chip>}
+      chip={<Chip icon={on || project ? ProjectIcon : Folder} onPointerEnter={() => setOpened(true)}>{on?.name ?? project?.name ?? (must ? 'Choose a project' : 'No project')}</Chip>}
       onOpen={() => (setOpened(true), setAll(false), opened && goes && void linked.refetch())}
       label={goes ? 'Search projects and repositories' : 'Search projects'}
       empty="No projects yet"
@@ -81,10 +81,10 @@ export function ProjectChip({ project, unnamed, projects, onPick, onRepo, goes, 
         ) : undefined
       }
       rows={[
-        { key: 'none', name: 'No project', icon: FolderX, checked: !project && !on, run: () => onPick('none') },
+        ...(must ? [] : [{ key: 'none', name: 'No project', icon: FolderX, checked: !project && !on, run: () => onPick('none') }]),
         // Two projects can have one name: then the server that has each says which is which.
         ...projects.map((one) => ({ key: one.id, name: one.name, icon: ProjectIcon, hint: inCloud(one) ? (mixed ? 'Cloud' : undefined) : names.indexOf(one.name) !== names.lastIndexOf(one.name) ? LOCAL : undefined, checked: one.id === project?.id, run: () => onPick(one.id) })),
-        ...repos.map((repo, at) => ({ key: repo.key, name: repo.name, mark: <AgentMark of="github" size={15} />, group, hidden: hides && at >= FIRST && repo.key !== on?.key, checked: repo.key === on?.key, run: () => (goes === 'here' ? clone(repo.name) : onRepo(repo)) })),
+        ...repos.map((repo, at) => ({ key: repo.key, name: repo.name, mark: <AgentMark of="github" size={15} />, group, hidden: hides && at >= FIRST && repo.key !== on?.key, checked: repo.key === on?.key, run: () => (goes === 'here' ? clone(repo.name) : onRepo?.(repo)) })),
         ...(hides ? [{ key: 'all', name: `Show all ${repos.length} repositories`, more: true, group, run: () => setAll(true) }] : []),
         ...(goes && linked.linked === 0 ? [{ key: 'github', name: 'Connect GitHub…', mark: <AgentMark of="github" size={15} />, always: true, run: () => navigate('settings', { section: 'repositories' }) }] : []),
         ...(platform().has.folderPicker ? [{ key: '+', name: 'Open a folder…', icon: FolderPlus, always: true, run: () => void pickProject().then((id) => id && onPick(id)) }, { key: 'clone', name: 'Clone a repository…', icon: Download, always: true, run: () => clone() }] : []),

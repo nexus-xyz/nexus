@@ -18,7 +18,7 @@ vi.mock('electron', async () => {
     getVersion: () => '0.1.0',
     quit: () => ['before-quit', 'will-quit'].forEach((step) => app.emit(step, { preventDefault: () => {} })),
   })
-  return { app, autoUpdater: new EventEmitter(), dialog: { showMessageBox: () => Promise.resolve({ response: now.answer }) }, powerMonitor: { on: vi.fn() }, BrowserWindow: { getAllWindows: () => [] } }
+  return { app, autoUpdater: new EventEmitter(), dialog: { showMessageBox: () => Promise.resolve({ response: now.answer }) }, powerMonitor: { on: vi.fn() }, BrowserWindow: { getAllWindows: () => [] }, net: { fetch: () => Promise.reject(new Error('offline')) } }
 })
 vi.mock('electron-updater', async () => {
   const { EventEmitter } = await import('node:events')

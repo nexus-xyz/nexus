@@ -42,6 +42,7 @@
     "smoke": "tsx dev/smoke.ts",
     "faults": "tsx dev/faults.ts",
     "long": "tsx dev/long.ts",
+    "pdf:bench": "tsx dev/pdf-bench/run.ts",
     "perf": "tsx dev/perf.ts",
     "memory": "tsx dev/memory.ts",
     "fake:build": "tsx dev/fake/build.ts",

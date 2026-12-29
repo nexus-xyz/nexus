@@ -42,7 +42,8 @@ static COPILOT: AgentEntry = AgentEntry {
         configured_provider: None,
         gateway: None,
         accepts_subscription_usage: true,
-        estimates_call_cost: true,
+        // Copilot reports no cost of its own, and Nexus shows only the cost an agent reports.
+        estimates_call_cost: false,
         plan_overrides: &[
             "COPILOT_PROVIDER_BASE_URL",
             "COPILOT_PROVIDER_API_KEY",
@@ -63,7 +64,7 @@ static COPILOT: AgentEntry = AgentEntry {
     session: Session {
         permission_settings: None,
         platforms: if cfg!(feature = "copilot") {
-            &[Platform::Linux, Platform::MacOs]
+            &[Platform::Linux, Platform::MacOs, Platform::Windows]
         } else {
             &[]
         },

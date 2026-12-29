@@ -20,6 +20,7 @@ fn session(id: &str, updated_at: i64, waiting: bool) -> CodeSession {
         session.limited = Some(nexus_workbench::event::LimitStop {
             resets_at: None,
             scheduled: false,
+            credits: false,
         });
     }
     session

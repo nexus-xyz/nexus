@@ -5,7 +5,7 @@ import { navigate, useNavigation } from '@/models/navigation'
 import { openOverlay } from '@/models/overlay'
 import { commands, defineCommand, defineOverlay, part } from '@/models/registry'
 import { deletes } from '@/models/fullDelete'
-import { knownSession, sessionOf, updateSession, useSidebar } from '@/models/sessions'
+import { knownSession, sessionOf, updateSession, listsOf, useSidebar } from '@/models/sessions'
 import { now } from '@/services/core'
 import { platform } from '@/services/platform'
 
@@ -21,7 +21,7 @@ defineOverlay({ id: 'shortcuts', component: part(() => import('./CheatSheet').th
 
 const open = () => sessionOf(useNavigation.getState().route)
 /** The sessions of the sidebar, from the top. */
-const listed = () => useSidebar.getState().rail.work.groups.flatMap((group) => group.rows.map((row) => row.id))
+const listed = () => listsOf(useSidebar.getState().rail.work).flatMap((group) => group.rows.map((row) => row.id))
 const go = (session: string | undefined) => session && navigate('session', { session })
 const step = (by: 1 | -1) => {
   const all = listed()

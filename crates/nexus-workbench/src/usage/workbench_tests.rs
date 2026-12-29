@@ -451,6 +451,7 @@ async fn a_refusal_keeps_its_reset_when_rotation_offers_an_alternate_account() {
                 weekly_resets: None,
                 refused: true,
                 resets_at: Some(resets_at),
+                past_plan: None,
             },
         )
         .expect("handle the rate-limit refusal");
@@ -500,6 +501,7 @@ async fn a_refusal_binds_to_the_window_in_the_refusing_event() {
                 weekly_resets: resets_at,
                 refused: true,
                 resets_at,
+                past_plan: None,
             },
         )
         .expect("handle the provider refusal");
@@ -540,6 +542,7 @@ async fn an_undated_codex_probe_cannot_clear_an_unknown_window_refusal() {
                 weekly_resets: None,
                 refused: true,
                 resets_at: None,
+                past_plan: None,
             },
         )
         .expect("handle the refusal with no window");
@@ -648,6 +651,7 @@ async fn a_reset_ends_the_old_stop_and_a_later_refusal_can_stop_the_login_again(
     thread.summary.limited = Some(LimitStop {
         resets_at: Some(at + 3_600_000),
         scheduled: false,
+        credits: false,
     });
     let id = &thread.summary.id;
     let turn = |turn_id: &str| WbEvent::TurnEnd {

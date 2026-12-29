@@ -83,5 +83,6 @@ describe('what a person may do', () => {
 it('says plainly why a save was refused', () => {
   expect(refusalLine({ status: 422, code: 'agent_model_mismatch', message: 'no' }, 'claude-code', 'gpt-5')).toBe("Claude Code can't run gpt-5.")
   expect(refusalLine({ status: 400, message: 'unknown field `effort`' }, 'codex', undefined)).toBe("Nexus can't change a bot's reasoning yet.")
+  expect(refusalLine({ status: 422, code: 'plan_agent_unsupported', message: 'Set pays to credits.' }, 'codex', undefined)).toBe("Your plan can't pay for this agent in the cloud. Choose who pays.")
   expect(refusalLine({ status: 409, message: 'Busy.' }, 'codex', undefined)).toBe('Busy.')
 })

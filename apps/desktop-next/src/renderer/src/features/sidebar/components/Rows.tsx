@@ -2,8 +2,20 @@ import { type ReactNode, type RefObject, useEffect, useRef, useState } from 'rea
 import { flushSync } from 'react-dom'
 import type { SidebarRow } from '@shared/view-models'
 import { useDrag } from '../drag'
+import { toggleShowAll, useArrangement } from '@/models/sessions'
 import { AnimatedList } from '@/ui'
 import { asksYou } from '../rows'
+
+/** Under a list that is cut, or was: the rest of it. */
+export const ShowMore = ({ group, hidden }: { group: string; hidden: number }) => {
+  const all = useArrangement((s) => s.showAll.includes(group))
+  if (hidden === 0 && !all) return null
+  return (
+    <button type="button" onClick={() => toggleShowAll(group)} className="transition-state flex h-line w-full items-center rounded-control pl-8 text-sm text-faint hover:bg-hover hover:text-foreground">
+      {hidden > 0 ? `Show ${hidden} more` : 'Show less'}
+    </button>
+  )
+}
 
 /** Rows in a block: about a screen. */
 const BLOCK = 25

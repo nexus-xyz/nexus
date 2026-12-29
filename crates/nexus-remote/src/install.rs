@@ -433,7 +433,8 @@ rm -f "$part"
 "#;
 
 /// `update <dir>`: stop the running host, copy its database aside, start `<dir>`'s; roll back when it does not start;
-/// keep the two newest versions.
+/// keep the two newest versions. A database that cannot be copied whole (a full disk) stops the update: a rollback
+/// would put a cut copy over the good one.
 const UPDATE: &str = r#"
 # Waits up to 5 s for the process `$1` of the binary `$2` to exit, then ends it. Its unit is stopped first: systemd
 # would start a killed host again.
@@ -459,7 +460,12 @@ old=""
 touch "$bin"
 rm -f "$root"/workbench.sqlite3*.before-*
 for f in workbench.sqlite3 workbench.sqlite3-wal workbench.sqlite3-shm; do
-  if [ -f "$root/$f" ]; then cp -p "$root/$f" "$root/$f.before-$dir"; fi
+  [ -f "$root/$f" ] || continue
+  cp -p "$root/$f" "$root/$f.before-$dir" 2>/dev/null && continue
+  rm -f "$root"/workbench.sqlite3*.before-*
+  if [ -n "$old" ] && [ -x "$old" ]; then touch "$old"; start "$old" 9>&- >/dev/null; fi
+  echo "error=Could not copy the Nexus host's database before the update. The machine's disk may be full."
+  exit 0
 done
 if start "$bin" 9>&-; then
   echo "updated=yes"
@@ -1688,6 +1694,49 @@ mod tests {
                 lingering.try_wait().is_ok_and(|ended| ended.is_some()),
                 "the old host still runs"
             );
+            let _ = std::fs::remove_dir_all(&home);
+        }
+
+        /// A disk with no room for a copy of the database: the update stops, and the database stays as it was.
+        #[tokio::test]
+        async fn an_update_that_cannot_copy_the_database_leaves_it_alone() {
+            let home = home("full-disk");
+            let root = home.join(".nexus/host");
+            let database = "every session and its messages";
+            assert!(std::fs::write(root.join("workbench.sqlite3"), database).is_ok());
+            // `cp` as on a full disk: it writes a part of a backup, then fails. Every other copy works.
+            let bin = home.join("bin");
+            assert!(std::fs::create_dir_all(&bin).is_ok());
+            write_script(
+                &bin.join("cp"),
+                "#!/bin/sh\nfor to in \"$@\"; do :; done\ncase \"$to\" in *.before-*) printf every > \"$to\"; exit 1 ;; esac\nPATH=\"${PATH#*:}\" exec cp \"$@\"\n",
+                "700",
+            );
+            // The new host answers when it is installed. Once stopped for the update, it never runs again.
+            let local = home.join("nexus-host-local");
+            write_script(
+                &local,
+                "#!/bin/sh\ncase \"$1\" in\n  version) echo 'nexus-host 0.15.2' ;;\n  stop) : > \"$HOME/stopped\" ;;\n  status) [ -f \"$HOME/stopped\" ] || echo '{\"running\":true}' ;;\nesac\n",
+                "700",
+            );
+            let path = std::env::var("PATH").unwrap_or_default();
+            let installer = Installer {
+                target: Target::Local {
+                    env: vec![
+                        ("HOME".into(), home.to_string_lossy().into_owned()),
+                        ("PATH".into(), format!("{}:{path}", bin.display())),
+                    ],
+                },
+                source: Source::Local { path: local },
+                fetch: None,
+            };
+            let error = installer.update().await.err().unwrap_or_default();
+            assert_eq!(
+                std::fs::read_to_string(root.join("workbench.sqlite3")).unwrap_or_default(),
+                database,
+                "{error}"
+            );
+            assert!(error.contains("Could not copy"), "{error}");
             let _ = std::fs::remove_dir_all(&home);
         }
 

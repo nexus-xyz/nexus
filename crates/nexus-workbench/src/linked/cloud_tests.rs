@@ -640,6 +640,36 @@ async fn a_cloud_wait_names_only_its_own_children() {
     assert_eq!(refused.code, OrchCode::NotYourSession);
 }
 
+#[tokio::test]
+async fn a_failed_mixed_wait_leaves_the_cloud_result_for_the_next_wait() {
+    let s = setup("failed-mixed-wait", true, &["ns_1"], "acceptEdits");
+    running_child(&s).await;
+    s.gateway.history.lock().expect("history").insert(
+        "t_cloud".into(),
+        json!({"enabled": true, "events": turn_end(3, "Built.")}),
+    );
+    // The cloud wait reads cs_1's result; the local wait then refuses cs_other.
+    let mixed = Wait {
+        session_ids: Some(vec!["cs_1".into(), "cs_other".into()]),
+        timeout: Duration::from_secs(1),
+        mode: WaitMode::All,
+    };
+    let refused = s
+        .workbench
+        .wait_with_cloud("t_parent", mixed)
+        .await
+        .expect_err("not yours");
+    assert_eq!(refused.code, OrchCode::NotYourSession);
+    let wait = Wait {
+        session_ids: Some(vec!["cs_1".into()]),
+        timeout: Duration::from_secs(1),
+        mode: WaitMode::All,
+    };
+    let answer = s.workbench.wait_with_cloud("t_parent", wait).await.expect("wait");
+    assert_eq!(answer.results.len(), 1, "{answer:?}");
+    assert_eq!(answer.results[0].last_message, "Built.");
+}
+
 /// An agent stops a cloud child and never archives one: the archive deletes the conversation.
 #[tokio::test]
 async fn archive_session_refuses_a_cloud_child_and_its_conversation_stays() {

@@ -1,5 +1,6 @@
 import { strict as assert } from 'node:assert'
 import { createHash } from 'node:crypto'
+import { existsSync } from 'node:fs'
 import { chmod, readFile, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -66,7 +67,7 @@ export async function updateFeed(home: string, { damaged = false } = {}) {
   const yml = `version: 0.2.0\nfiles:\n  - url: ${file}\n    sha512: ${sha512}\n    size: ${next.length}\n    signature: ${signWith(key.secret, statement('0.2.0', file, sum))}\npath: ${file}\nsha512: ${sha512}\nreleaseDate: '2026-12-23T10:00:00.000Z'\nreleaseNotes: |\n  ## Faster lists\n\n  The sidebar draws **ten thousand** sessions without a pause.\n\n  - Notifications open the right session\n  - The Browser remembers closed tabs\n`
   const server = createServer((request, response) => {
     const path = request.url!.split('?')[0]!
-    if (path === '/stable/latest-linux.yml') response.end(yml)
+    if (path === '/stable/latest-linux.yml' && !existsSync(join(home, 'no-release'))) response.end(yml)
     else if (path === `/stable/${file}`) response.end(next)
     else response.writeHead(404).end()
   })
@@ -259,7 +260,7 @@ export const desktop: Checks = {
   'updates: found, downloaded, told once with its notes, and installed on restart': {
     env: async (home, base) => ({ ...engine(base), ...(await updateFeed(home)) }),
     async run({ app, page, home }) {
-      await go(page, '/settings?section=computer')
+      await go(page, '/settings?section=about')
       await page.getByText('Not checked yet.').waitFor()
       await page.getByRole('button', { name: 'Check for updates' }).click()
       await page.getByText('Nexus 0.2.0 is ready', { exact: true }).waitFor()
@@ -279,7 +280,7 @@ export const desktop: Checks = {
       await call(page, 'app.desktop.setPrefs', { keepAgents: false })
       await say(page, 'stream a lot')
       await page.getByRole('heading', { name: 'Part 1', exact: true }).waitFor()
-      await go(page, '/settings?section=computer')
+      await go(page, '/settings?section=about')
       await page.getByRole('button', { name: 'Check for updates' }).click()
       await page.getByText('Nexus 0.2.0 is ready', { exact: true }).waitFor()
       await answerDialogs(app, 2)
@@ -293,11 +294,12 @@ export const desktop: Checks = {
   'updates: a download that does not match its hash is thrown away, and nothing installs': {
     env: async (home, base) => ({ ...engine(base), ...(await updateFeed(home, { damaged: true })) }),
     async run({ page, home }) {
-      await go(page, '/settings?section=computer')
+      await go(page, '/settings?section=about')
       await page.getByRole('button', { name: 'Check for updates' }).click()
       await page.getByText('so it was deleted').waitFor()
       assert.match(await readFile(join(home, APPIMAGE), 'utf8'), /exit 0/)
-      // The beta channel of this feed has nothing.
+      // Beta takes the newer release of both channels, so neither may have one.
+      await writeFile(join(home, 'no-release'), '')
       await call(page, 'app.desktop.setPrefs', { updates: { channel: 'beta' } })
       await page.getByText('This update channel has no version for this computer.').waitFor()
     },
@@ -403,17 +405,14 @@ export const desktop: Checks = {
       await page.getByRole('button', { name: 'Continue' }).focus()
       await page.keyboard.press('Enter')
 
-      await title('Choose a project')
-      const answer = page.getByRole('radio', { checked: true })
-      await page.locator('input:checked:enabled').waitFor({ state: 'attached' })
-      assert.match(await page.locator('label', { has: answer }).innerText(), /^acme\//)
-      await answer.focus()
-      // A folder is above the repositories, and up from the first one is the last.
-      await page.keyboard.press('ArrowUp')
-      await page.locator('label', { has: page.locator(':checked') }).getByText('Open a folder').waitFor()
-      await page.keyboard.press('ArrowUp')
-      await page.locator('label', { has: page.locator(':checked') }).getByText('No project').waitFor()
+      await title('Connect your work')
+      await page.getByRole('button', { name: 'Connect Google' }).focus()
       await page.keyboard.press('Enter')
+      await page.getByRole('listitem', { name: 'Google' }).getByText('Connected as sam@acme.example').waitFor()
+      await page.locator('[data-joined=google]').waitFor()
+      await page.getByRole('button', { name: 'Continue' }).focus()
+      await page.keyboard.press('Enter')
+
       await firstMessage(page)
       assert.equal((await call(page, 'app.desktop.state')).prefs.onboarding, 'done')
       assert.equal(await page.getByRole('region', { name: 'Finish setup' }).count(), 0)
@@ -439,23 +438,13 @@ export const desktop: Checks = {
       await title('Connect your subscriptions')
       await page.getByRole('button', { name: 'Continue', exact: true }).click()
       // No step for GitHub: their own git is there.
-      await title('Choose a project')
-      assert.equal(await page.getByRole('list', { name: 'Steps' }).getByRole('listitem').count(), 2)
-      // A clone comes back to this step, and is the project that is picked.
-      await page.getByRole('button', { name: 'Clone a repository…' }).click()
-      await page.getByRole('textbox', { name: 'Repository' }).fill('acme/handbook')
-      await page.getByRole('button', { name: 'Clone', exact: true }).click()
-      await page.getByRole('radio', { name: /^handbook/, checked: true }).waitFor({ state: 'attached' })
-      await title('Choose a project')
-      await page.getByText('No project', { exact: true }).click()
-      await page.getByRole('button', { name: 'Start', exact: true }).click()
       await firstMessage(page)
       const { approvals } = await call(page, 'plans.state')
       assert.deepEqual(approvals, [])
     },
   },
 
-  'first run: skipped, it waits in the sidebar, and a folder that nobody picked keeps the step': {
+  'first run: skipped, it waits in the sidebar': {
     world: 'newcomer',
     env: newcomer,
     async run({ app, page }) {
@@ -469,32 +458,12 @@ export const desktop: Checks = {
       await page.getByRole('button', { name: 'Skip' }).click()
       await title('Connect GitHub')
       await page.getByRole('button', { name: 'Skip' }).click()
-      await title('Choose a project')
-      await app.evaluate(({ dialog }) => void (dialog.showOpenDialog = (() => Promise.resolve({ canceled: true, filePaths: [] })) as never))
-      await page.getByRole('button', { name: 'Open folder…' }).click()
-      await page.getByRole('button', { name: 'Open folder…' }).waitFor()
-      await title('Choose a project')
-      await page.getByText('No project', { exact: true }).click()
-      await page.getByRole('button', { name: 'Start', exact: true }).click()
+      await title('Connect your work')
+      await page.getByRole('button', { name: 'Continue' }).click()
       const left = page.getByRole('region', { name: 'Finish setup' })
       await left.getByText('Connect your subscriptions').waitFor()
       await left.getByText('Connect GitHub').click()
       await title('Connect GitHub')
-    },
-  },
-
-  'first run: a repository on GitHub is what the next session is for, and nothing is made yet': {
-    world: 'first-day',
-    env: saved({ onboarding: 'project' }),
-    async run({ page, base }) {
-      await fetch(`${base}/test/github`, { method: 'POST' })
-      await page.reload()
-      await page.getByRole('heading', { name: 'Choose a project' }).waitFor()
-      await page.getByRole('main').getByText('acme/website').click()
-      await page.getByRole('button', { name: 'Start', exact: true }).click()
-      await page.getByText('What should we build?').waitFor()
-      await page.getByRole('main').getByRole('button', { name: 'acme/website', exact: true }).waitFor()
-      assert.deepEqual(await call(page, 'projects.all'), [])
     },
   },
 

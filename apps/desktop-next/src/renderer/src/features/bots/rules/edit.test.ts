@@ -1,11 +1,15 @@
 import { expect, test } from 'vitest'
 import { changesOf, meet } from './edit'
 
-const opened = { name: 'Triage', job: 'Sort issues.', projects: ['pr_a', 'pr_b'], trust: 'ask_first' as const }
+const opened = { name: 'Triage', job: 'Sort issues.', projects: ['pr_a', 'pr_b'], trust: 'ask_first' as const, audience: 'private' as const }
 
 test('only what was changed is sent, so that where a bot runs stays', () => {
   expect(changesOf(opened, { ...opened, projects: ['pr_b', 'pr_a'] })).toEqual({})
   expect(changesOf(opened, { ...opened, job: ' Label issues. ' })).toEqual({ job: 'Label issues.' })
+})
+
+test('sharing a bot sends only that', () => {
+  expect(changesOf(opened, { ...opened, audience: 'projects' })).toEqual({ audience: 'projects' })
 })
 
 test('a field that two people changed is said, and what was typed stays', () => {

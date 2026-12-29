@@ -24,9 +24,13 @@ pub(crate) fn refusal(halt: Halt) -> &'static str {
     }
 }
 
-/// Whether `start`'s error is a halt's refusal, or a dormant session's (archived or settled, `snooze.rs`).
+/// Whether `start`'s error is a halt's refusal, a dormant session's (archived or settled, `snooze.rs`), or that of one
+/// that waits for its plan.
 pub(crate) fn is_refusal(error: &str) -> bool {
-    error == HALTED_BY_PERSON || error == HALTED_ABOVE || crate::snooze::is_dormant_refusal(error)
+    error == HALTED_BY_PERSON
+        || error == HALTED_ABOVE
+        || error == crate::past_plan::WAITS
+        || crate::snooze::is_dormant_refusal(error)
 }
 
 /// `start_session`'s refusal under a halt above the parent.
@@ -305,7 +309,9 @@ impl Workbench {
     pub(crate) fn message_refusal(&self, thread_id: &str) -> Option<&'static str> {
         match self.reader().thread(thread_id) {
             Ok(record) => record.as_ref().and_then(|record| {
-                crate::snooze::dormant_refusal(&record.summary).or_else(|| Halt::of(record).map(refusal))
+                crate::snooze::dormant_refusal(&record.summary)
+                    .or_else(|| Halt::of(record).map(refusal))
+                    .or_else(|| crate::past_plan::holds(self, &record.summary).then_some(crate::past_plan::WAITS))
             }),
             Err(_) => Some(refusal(Halt::Fault)),
         }

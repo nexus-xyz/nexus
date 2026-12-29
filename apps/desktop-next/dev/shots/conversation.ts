@@ -77,7 +77,7 @@ export default {
     world: 'conversation',
     path: '/session/cs_cut',
     run: async (page) => {
-      await page.getByText('Paused when Nexus closed · Nexus credits').waitFor()
+      await page.getByText('Paused when Nexus closed · Your organization\'s key').waitFor()
       await page.getByRole('button', { name: 'Resume', exact: true }).waitFor()
       if (await page.getByRole('button', { name: 'Continue', exact: true }).count()) throw new Error('Continue shows beside Resume')
     },
@@ -133,6 +133,34 @@ export default {
       assert.doesNotMatch(starts[0]!, /projectId/)
     },
   },
+  // Their plan is not connected for the cloud yet: said before they send, as in a project. Nothing asks for GitHub, for it opens no code.
+  'no-project-connect': {
+    world: 'cloud-needs',
+    run: async (page) => {
+      await inCloud(page)
+      await page.getByRole('main').getByRole('button', { name: 'Connect Claude' }).waitFor()
+      assert.equal(await page.getByRole('button', { name: 'Connect GitHub' }).count(), 0)
+    },
+  },
+  // A project with no repository is one like any other: the same picker, their plan pays, and the session is in that project.
+  'bare-project-plan': {
+    world: 'bare-project',
+    path: '/?project=pr_docs',
+    run: async (page) => {
+      const starts: string[] = []
+      page.on('request', (request) => request.method() === 'POST' && request.url().endsWith('/v1/sessions') && starts.push(request.postData() ?? ''))
+      await page.getByRole('main').getByRole('button', { name: /^Model: / }).click()
+      await page.getByRole('tab', { name: /ana@acme.com/ }).first().click()
+      await page.getByRole('option', { name: /Sonnet/ }).first().click()
+      await page.keyboard.press('Escape')
+      assert.equal(await page.getByRole('button', { name: 'Connect GitHub' }).count(), 0)
+      await page.locator('main textarea:not([inert] *)').fill('Compare three hotels')
+      await page.locator('main textarea:not([inert] *)').press('Enter')
+      await page.waitForURL(/#\/session\/(?!new_)/)
+      assert.match(starts[0]!, /"payer":"plan"/)
+      assert.match(starts[0]!, /"projectId":"pr_docs"/)
+    },
+  },
   // Every maker has its mark.
   'model-makers': {
     world: 'all-makers',
@@ -151,7 +179,7 @@ export default {
       await page.locator('main textarea:not([inert] *)').fill('Where should we go in summer?')
       await page.locator('main textarea:not([inert] *)').press('Enter')
       // Their plan is not connected yet: the same question as in a project.
-      await page.getByRole('button', { name: 'Use Nexus credits this time' }).click()
+      await page.getByRole('button', { name: "Use your organization's key this time" }).click()
       await page.getByRole('log').getByText('Where should we go in summer?').waitFor()
       await page.waitForURL(/#\/session\/(?!new_)/)
     },

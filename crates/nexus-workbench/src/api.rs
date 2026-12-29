@@ -127,6 +127,9 @@ pub struct SessionsOverview {
     pub run_facts: crate::harness::RunFacts,
 }
 
+/// How long an agent whose turn a restart cut may take to work again, before a notice waits for its next message.
+const AGENT_BACK: Duration = Duration::from_secs(60);
+
 /// How long `wb_overview` waits for the organization's agent-subscriptions setting.
 pub const OVERVIEW_ORG_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -2056,6 +2059,12 @@ impl Api {
             .unwrap_or(false)
     }
 
+    /// The same, but None when nobody said in time.
+    pub(crate) async fn subscriptions_heard(&self) -> Option<bool> {
+        let check = self.machine.subscriptions_check();
+        tokio::time::timeout(OVERVIEW_ORG_TIMEOUT, check).await.ok()?.ok()
+    }
+
     /// The sessions and the projects, for a caller that needs nothing of the agents.
     pub async fn sessions_overview(&self) -> Result<SessionsOverview> {
         let wb = self.wb.clone();
@@ -2206,18 +2215,35 @@ impl Api {
         // While it clones or runs the setup script, the setup holds the machine ([`crate::lease::Work::Setup`]).
         let setup = self.setup.clone();
         self.wb.add_lease_source(Box::new(move || {
-            setup
-                .running()
-                .then(|| crate::lease::Claim::new("", crate::lease::Work::Setup))
+            (setup.running() || setup.installing()).then(|| crate::lease::Claim::new("", crate::lease::Work::Setup))
         }));
         self.setup.set_siblings(siblings);
-        let Some(start) = self.setup.claim(&repo, file, token, &home) else {
+        // Offered also after a wake: what was fetched is there, and the rest still can be.
+        let later = cloud_setup::Later::new(self.setup.clone(), home.clone(), self.machine.tool_path());
+        self.wb.set_later_repositories(later.clone());
+        let start = self.setup.claim(&repo, file, token, &home);
+        // An install that the last host left unfinished. It waits for the setup, when that runs again too.
+        for (folder, dest) in later.cut_off() {
+            let (api, later) = (self.clone(), later.clone());
+            nexus_task::spawn(async move {
+                if let Some(why) = later.install_again(&folder, dest).await {
+                    api.tell_not_installed(&folder, &why).await;
+                }
+            });
+        }
+        let Some(start) = start else {
             // Ready already (a wake, a restart): the repository is there, so its `.agents/resume` runs.
             self.resume_cloud();
             return;
         };
         let api = self.clone();
         nexus_task::spawn(async move { api.run_cloud_setup(start).await });
+    }
+
+    /// Whether the machine clones only the project's first repository at boot, and the agent fetches the others when it
+    /// needs them ([`cloud_setup::Setup::set_fetch_later`]). nexus-host sets it before [`Api::begin_cloud_setup`].
+    pub fn set_cloud_setup_fetch_later(&self, later: bool) {
+        self.setup.set_fetch_later(later);
     }
 
     /// The project's saved setup script, run in the project's folder; none runs the Nexus default.
@@ -2271,7 +2297,7 @@ impl Api {
             let Ok(home) = home else {
                 return;
             };
-            let Some((path, env)) = setup.take_resume() else {
+            let Some((path, _)) = setup.take_resume() else {
                 return;
             };
             let secrets = if clone::has_agents_resume(&path) {
@@ -2284,6 +2310,10 @@ impl Api {
                     })
             } else {
                 project_env::Secrets::default()
+            };
+            // Read after that wait: a sign-in may have been replaced or removed meanwhile.
+            let Some(env) = setup.resume_env_now() else {
+                return;
             };
             let ran = blocking({
                 let setup = setup.clone();
@@ -2333,6 +2363,14 @@ impl Api {
         let (Some(repo), Some(source)) = (self.setup.repo(), self.setup.token_source()) else {
             return;
         };
+        if matches!(start, cloud_setup::Start::CutOff(_)) {
+            // The host's start closed the row as failed (`Workbench::recover`). The setup runs again now.
+            for thread_id in self.setup.runs_again_for() {
+                if let Err(error) = self.wb.append(&thread_id, cloud_setup::behind::running_row(&thread_id)) {
+                    eprintln!("nexus-workbench: {thread_id}: {error}");
+                }
+            }
+        }
         let siblings = self.setup.siblings();
         let sibling_auths = match start {
             cloud_setup::Start::SetupAt(_) | cloud_setup::Start::CutOff(_) => Vec::new(),
@@ -2468,6 +2506,41 @@ impl Api {
         }
         self.wb.hold_notice(thread_id, text);
         false
+    }
+
+    /// Tells the sessions of the machine's project that the dependencies of its repository in `folder` are not
+    /// installed, after a restart in the middle of their install: each session's row, and its agent.
+    async fn tell_not_installed(&self, folder: &str, why: &str) {
+        eprintln!("nexus-workbench: the install of {folder} did not end well after a restart: {why}");
+        let Some(project) = self.setup.ready_project() else {
+            return;
+        };
+        // A linked session hears it from its parent, and works in a worktree of its own.
+        let sessions = self.wb.store().project_sessions(&project);
+        let mut untold = sessions.unwrap_or_else(|error| {
+            eprintln!("nexus-workbench: no session hears of the install of {folder}: {error}");
+            Vec::new()
+        });
+        for thread_id in &untold {
+            let row = cloud_setup::not_installed_row(thread_id, folder, why);
+            if let Err(error) = self.wb.append(thread_id, row) {
+                eprintln!("nexus-workbench: {thread_id}: {error}");
+            }
+        }
+        let text = cloud_setup::not_installed_note(folder);
+        let note = nexus_note::note(&text);
+        // An agent whose turn the restart cut takes a while to be back. Any other hears it with its next message.
+        let asked = std::time::Instant::now();
+        loop {
+            untold.retain(|thread_id| self.wb.steer_notice(thread_id, &note).is_err());
+            if untold.is_empty() || asked.elapsed() >= AGENT_BACK {
+                break;
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        for thread_id in &untold {
+            self.wb.hold_notice(thread_id, &text);
+        }
     }
 
     /// The setup that ran behind the machine's sessions ended: its result for the command that waits for it, then each
@@ -2851,6 +2924,13 @@ impl Api {
         let gateway = self.gateway_start(&args)?;
         // A bot's conversation starts no subsessions; its bot tools do not need them (`orchestra::bots`).
         let orchestration = !gateway && args.orchestration.unwrap_or(self.wb.config().subsessions);
+        // A repository of the project that the first message names is fetched beside the first one.
+        let named = self
+            .wb
+            .later_repositories()
+            .filter(|later| later.is_project(Path::new(&project.path)))
+            .map(|later| later.fetch_named(&args.text))
+            .unwrap_or_default();
         // Mentions come from the text as typed, not the file references prepare_files adds to `text`.
         let local_provider = args.provider.is_some();
         if local_provider {
@@ -2877,6 +2957,10 @@ impl Api {
         let alone = crate::commands::goes_alone(&text);
         let context = match &told {
             Some(told) if !alone => nexus_note::after(&context, &nexus_note::note(told)),
+            _ => context,
+        };
+        let context = match cloud_setup::fetching_note(&named) {
+            Some(note) if !alone => nexus_note::after(&context, &nexus_note::note(&note)),
             _ => context,
         };
         crate::start_timing::mark("mentions");

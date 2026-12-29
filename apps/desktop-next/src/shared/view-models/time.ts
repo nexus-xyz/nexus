@@ -23,3 +23,6 @@ export function resetsOn(at: number, now: number, timeZone?: string): string {
   if (days < 7) return `${part(at, { weekday: 'short' })} at ${time}`
   return `${part(at, { month: 'short', day: 'numeric' })} at ${time}`
 }
+
+/** The same in one short line, which names the day only when it is not today: "at 3:40 PM", "tomorrow at 9:00 AM". */
+export const resetsSoon = (at: number, now: number, timeZone?: string): string => resetsOn(at, now, timeZone).replace(/^today /, '')

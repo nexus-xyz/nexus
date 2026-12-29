@@ -231,7 +231,7 @@ export class Gateway implements Rest {
   /** Who the token is for. */
   async account(): Promise<Account> {
     type Named = { id?: string; slug?: string; name?: string; displayName?: string }
-    type User = Named & { email?: string; avatarUrl?: string; imageUrl?: string; avatar?: string }
+    type User = Named & { email?: string }
     type Me = { tenant?: Named; org?: Named; user?: User; person?: User; tenantId?: string; name?: string; email?: string }
     // It says whether the sign-in still counts, so it is never an answer from before.
     const me = await this.shared<Me | null>('/v1/tenants/me', 0)
@@ -245,7 +245,6 @@ export class Gateway implements Rest {
       orgName: tenant?.name ?? tenant?.displayName ?? null,
       userName: user?.name ?? user?.displayName ?? me?.name ?? null,
       email: user?.email ?? me?.email ?? null,
-      avatar: user?.avatarUrl ?? user?.imageUrl ?? user?.avatar ?? null,
     }
   }
 }

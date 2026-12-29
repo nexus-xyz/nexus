@@ -28,7 +28,7 @@ export type BotPauseReason = "owner" | "admin" | "quota" | "kill_switch" | "owne
 export type BotRunStatus = "queued" | "running" | "done" | "failed" | "needs_decision" | "cancelled" | "expired" | "unknown";
 /** What woke a run: its trigger's kind, a message in a chat, another bot, or a person by hand. */
 export type RunSource = "time" | "github" | "slack" | "linear" | "webhook" | "mention" | "chat" | "bot" | "manual" | "unknown";
-export type RunReasonCode = "waiting_for_computer" | "no_plan" | "plan_used_up" | "budget_limit" | "cloud_unavailable" | "start_failed" | "unknown";
+export type RunReasonCode = "waiting_for_computer" | "no_plan" | "plan_unsupported" | "plan_used_up" | "budget_limit" | "cloud_unavailable" | "start_failed" | "unknown";
 export type CardRole = "run" | "worker" | "unknown";
 export type TriggerKind = "time" | "github" | "slack" | "linear" | "manual" | "webhook" | "mention" | "unknown";
 
@@ -270,7 +270,7 @@ const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 const PAUSES = ["owner", "admin", "quota", "kill_switch", "owner_left", "source_removed"] as const;
 const STATUSES = ["queued", "running", "done", "failed", "needs_decision", "cancelled", "expired"] as const;
 const SOURCES = ["time", "github", "slack", "linear", "webhook", "mention", "chat", "bot", "manual"] as const;
-const REASONS = ["waiting_for_computer", "no_plan", "plan_used_up", "budget_limit", "cloud_unavailable", "start_failed"] as const;
+const REASONS = ["waiting_for_computer", "no_plan", "plan_unsupported", "plan_used_up", "budget_limit", "cloud_unavailable", "start_failed"] as const;
 const ROLES = ["run", "worker"] as const;
 const TRIGGERS = ["time", "github", "slack", "linear", "manual", "webhook", "mention"] as const;
 

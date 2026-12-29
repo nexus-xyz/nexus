@@ -9,8 +9,8 @@ import { useLists } from '@/models/sessions'
 import { core } from '@/services/core'
 import { call, platform } from '@/services/platform'
 import { keep, startBots } from '../api'
-import { agentOf, BOT_AGENTS, refusalLine } from '../rules/bots'
-import { paysFor, type PaysFor, planRow } from '../rules/pays'
+import { agentOf, BOT_AGENTS, PLAN_CANT_PAY, refusalLine } from '../rules/bots'
+import { firstPays, nobodyPays, paysFor, type PaysFor, planRow } from '../rules/pays'
 
 // What a bot runs on: its model and who pays.
 
@@ -20,8 +20,8 @@ export const useGauge = scopedStore(() => ({ open: false }))
 /** Whose budget it is, and whether a plan may pay there. */
 export function usePayer() {
   const { signedIn, personal, orgName } = useAccess()
-  const plansAllowed = useQuery({ queryKey: ['agents-access'], queryFn: () => call('agents.access'), enabled: signedIn, retry: false }).data?.plansAllowed
-  return { org: personal ? '' : orgName, plansAllowed }
+  const access = useQuery({ queryKey: ['agents-access'], queryFn: () => call('agents.access'), enabled: signedIn, retry: false }).data
+  return { org: personal ? '' : orgName, plansAllowed: access?.plansAllowed }
 }
 export function usePays(bot: Pick<Bot, 'runsOn' | 'owner' | 'agent' | 'pays'>) {
   const { org, plansAllowed } = usePayer()
@@ -33,14 +33,22 @@ export function usePlanRow(pays: PaysFor | undefined) {
   const view = usePlansView()
   return pays && planRow(pays, canStart(view))
 }
+/** Who pays for a new bot. `missing`: nobody yet, and what is needed. */
+export function useNewPays(bot: Pick<Bot, 'runsOn' | 'owner' | 'agent' | 'pays'>): { pays: 'plan' | 'credits'; budget: string; missing?: string } {
+  const { org, plansAllowed } = usePayer()
+  const can = canStart(usePlansView())
+  const pays = paysFor({ ...bot, pays: bot.pays ?? firstPays({ starts: can.starts, plansAllowed }) }, org, plansAllowed)!
+  const nobody = !bot.pays && pays.payer !== 'plan' && !pays.locked
+  return { pays: pays.payer === 'plan' ? 'plan' : 'credits', budget: pays.budget, missing: nobody ? nobodyPays(pays, can) : undefined }
+}
 /** Why this plan cannot pay for the bot, for a pick among models. */
 export const planLocked = (pays: PaysFor | undefined): string | undefined => {
   const row = pays && planRow(pays, canStart(useKept.getState().view))
   return row ? (row.off ? row.detail : undefined) : "A bot can't run on a plan here."
 }
 
-/** Shows at once, and goes back if Gateway refuses. */
-export async function changeBot(bot: Bot, change: BotChange): Promise<boolean> {
+/** Shows at once, and goes back if Gateway refuses. `budget`: what the person can choose when a plan can't pay for it. */
+export async function changeBot(bot: Bot, change: BotChange, budget = 'the budget'): Promise<boolean> {
   const same = samePerson()
   const { model, effort, ...rest } = change
   keep({ ...bot, ...rest, ...('model' in change && { model: model ?? undefined }), ...('effort' in change && { effort: effort ?? undefined }) })
@@ -53,7 +61,7 @@ export async function changeBot(bot: Bot, change: BotChange): Promise<boolean> {
     if (!same()) return false
     keep(bot)
     const refusal = error as { status?: number; code?: string | null; message: string }
-    if (refusal.status) notify(`${bot.name} didn't change`, { tone: 'error', description: refusalLine(refusal, change.agent ?? bot.agent, change.model ?? undefined) })
+    if (refusal.status) notify(`${bot.name} didn't change`, { tone: 'error', description: refusalLine(refusal, change.agent ?? bot.agent, change.model ?? undefined), ...(refusal.code === PLAN_CANT_PAY && { stays: true, action: { label: `Use ${budget}`, run: () => void changeBot(bot, { ...change, pays: 'credits' }, budget) } }) })
     else failed(`Couldn't change ${bot.name}`)(error)
     return false
   }

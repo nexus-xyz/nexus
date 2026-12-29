@@ -98,12 +98,17 @@ export default {
     needScope(body)
     const { scope } = body as { scope: string }
     const all = part(world, 'connections', accounts)
+    const names = [params.name!, ...((body as { with?: string[] }).with ?? [])]
+    if (names.length > 1 && (scope !== 'user' || names.some((name) => !name.startsWith('g')))) throw new Refused(400, 'invalid_request', 'these connectors do not share one approval: connect each by itself')
+    if (names.length > 1 && world.rest?.oneApproval === false) throw new Refused(400, 'invalid_request', 'an OAuth connection takes only scope, not with')
     if (world.approves)
       setTimeout(() => {
-        const who = part(world, 'browser', browser)
-        const old = all.find((one) => one.connector === params.name && one.scope === scope && one.account === who.account)
-        if (old) old.status = 'active'
-        else all.push({ connector: params.name!, ...who, scope, status: 'active' })
+        for (const connector of names) {
+          const who = (world.rest?.approvedAs as Record<string, ReturnType<typeof browser>> | undefined)?.[connector] ?? part(world, 'browser', browser)
+          const old = all.find((one) => one.connector === connector && one.scope === scope && one.account === who.account)
+          if (old) old.status = 'active'
+          else all.push({ connector, ...who, scope, status: 'active' })
+        }
       }, world.approves)
     return { authorizeUrl: `https://auth.example/${params.name}` }
   },

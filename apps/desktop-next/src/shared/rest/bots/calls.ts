@@ -1,7 +1,7 @@
 import { GatewayError } from '../../gateway'
 import { optionalMillis } from '../../view-models/time'
 import { defineRest, type Rest } from '../api'
-import type { Bot, Conversation, Named, Run, RunEvent, RunSteps, Trigger, Turn } from '../bots'
+import type { Bot, Conversation, Named, Proposal, Run, RunEvent, RunSteps, Trigger, Turn } from '../bots'
 import { bool, list, num, obj, query, seg, str, strings } from '../read'
 
 // Bots, as crates/nexus-client/src/{bots,bot_sessions,bot_triggers,bot_work,connector_reads}.rs names the routes and
@@ -25,6 +25,7 @@ export function readBot(answer: unknown): Bot | null {
     nexus: b.kind === 'nexus',
     name: str(b.name),
     job: str(b.job),
+    greeting: words(b.greeting),
     avatar: str(b.avatar),
     owner: oneOf(b.ownerKind, 'person', 'company'),
     agent: str(b.agent),
@@ -34,6 +35,7 @@ export function readBot(answer: unknown): Bot | null {
     pays: b.pays === undefined || b.pays === null ? undefined : oneOf(b.pays, 'plan', 'credits', 'api_key'),
     runsOn: oneOf(b.runsOn, 'cloud', 'byoc'),
     projects: strings(b.projects),
+    audience: words(b.audience) === undefined ? undefined : oneOf(b.audience, 'projects', 'private'),
     trust: oneOf(b.trust, 'never', 'ask_first', 'replies', 'trusted'),
     runsPerHour: num(obj(b.limits).runsPerHour),
     paused: bool(b.paused),
@@ -103,7 +105,7 @@ export function readRun(answer: unknown): Run | null {
     sessions: list(r.sessions).flatMap((s) => (str(s.id) ? [{ id: str(s.id), role: oneOf(s.role, 'run', 'worker'), attempt: num(s.attempt) }] : [])),
     reason: str(reason.code)
       ? {
-          code: oneOf(reason.code, 'waiting_for_computer', 'no_plan', 'plan_used_up', 'budget_limit', 'cloud_unavailable', 'start_failed', 'delivery_uncertain', 'history_off'),
+          code: oneOf(reason.code, 'waiting_for_computer', 'no_plan', 'plan_unsupported', 'plan_used_up', 'budget_limit', 'cloud_unavailable', 'start_failed', 'delivery_uncertain', 'history_off'),
           until: num(reason.untilMs),
           level: words(reason.level),
           limitMicros: num(reason.limitMicros),
@@ -136,6 +138,31 @@ export function readTrigger(answer: unknown): Trigger | null {
     nextRunAt: at(t.nextRunAt),
   }
 }
+
+const CHANGES = ['instructions', 'projects', 'addTriggers', 'removeTriggers', 'connect']
+export function readProposal(answer: unknown): Proposal | null {
+  const p = obj(answer)
+  const change = obj(p.change)
+  if (!str(p.id)) return null
+  const asked = list(change.addTriggers)
+  // A trigger that is not there yet has no id. Its place in the list is one.
+  const add = asked.flatMap((raw, i) => readTrigger({ enabled: true, ...raw, id: `new${i}` }) ?? [])
+  return {
+    id: str(p.id),
+    run: str(p.runId),
+    state: oneOf(p.state, 'open', 'accepted', 'replaced'),
+    outdated: bool(p.outdated),
+    change: {
+      instructions: words(change.instructions),
+      projects: change.projects === undefined ? undefined : strings(change.projects),
+      add,
+      remove: strings(change.removeTriggers),
+      connect: strings(change.connect),
+      more: Object.keys(change).some((key) => !CHANGES.includes(key)) || asked.some((raw) => Object.keys(raw).some((key) => !['kind', 'prompt', 'schedule', 'filter'].includes(key))),
+    },
+  }
+}
+const proposalsOf = (answer: unknown) => list(obj(answer).proposals).flatMap((raw) => readProposal(raw) ?? [])
 
 const had = (bot: Bot | null): Bot => {
   if (!bot) throw new GatewayError("Couldn't load the bot. Try again.", 502, null, null)
@@ -264,6 +291,8 @@ export default defineRest<'bots'>({
   'bots.addTrigger': async ({ bot, trigger, key }, rest) => void (await rest.post(`${one(bot)}/triggers`, trigger, { 'Idempotency-Key': key })),
   'bots.setTrigger': async ({ bot, id, trigger }, rest) => void (await rest.put(`${one(bot)}/triggers/${seg(id)}`, trigger)),
   'bots.removeTrigger': async ({ bot, id }, rest) => void (await rest.delete(`${one(bot)}/triggers/${seg(id)}`)),
+  'bots.proposals': async ({ bot }, rest) => proposalsOf(await rest.get(`${one(bot)}/setup`)),
+  'bots.acceptProposal': async ({ bot, id, zone }, rest) => proposalsOf(await rest.post(`${one(bot)}/setup/proposals/${seg(id)}/accept`, { timezone: zone })),
   'bots.slackChannels': (_p, rest) =>
     everyPage(async (after) => {
       const page = obj(await rest.post('/v1/connectors/slack/channels/read', { limit: 200, ...(after ? { after } : {}) }))

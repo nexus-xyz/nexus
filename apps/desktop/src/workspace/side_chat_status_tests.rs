@@ -56,6 +56,7 @@ fn a_turn_stopped_at_the_usage_limit_says_limited_until_it_is_seen() {
     stopped.limited = Some(LimitStop {
         resets_at: None,
         scheduled: false,
+        credits: false,
     });
     assert_eq!(state_of(&stopped, Some(10), false), Some(Attention::Limited));
     assert_eq!(state_of(&stopped, Some(20), false), None);

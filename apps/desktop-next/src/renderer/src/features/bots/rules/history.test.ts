@@ -48,7 +48,7 @@ describe('a row', () => {
   })
   it('says what came of it, or why nothing did', () => {
     expect(outcomeOf(run({ outcomeLine: 'Fixed 2 tests' }))).toEqual({ text: 'Fixed 2 tests', tone: 'plain', why: false })
-    expect(outcomeOf(run({ status: 'queued', reason: { code: 'no_plan' } }))).toMatchObject({ text: 'Connect your Claude plan to start this', why: true })
+    expect(outcomeOf(run({ status: 'queued', reason: { code: 'no_plan' } }))).toMatchObject({ text: 'Waiting for your Claude plan', why: true })
     expect(outcomeOf(run({ status: 'expired', attempt: 2 }))).toMatchObject({ text: "It didn't start. It tried 2 times.", tone: 'faint' })
     expect(outcomeOf(run({ status: 'failed', reason: { code: 'budget_limit' }, outcomeLine: 'x' }))).toMatchObject({ text: "You've reached your monthly limit", tone: 'error' })
     expect(outcomeOf(run({ status: 'needs_decision' }))).toMatchObject({ text: 'Needs your input', tone: 'strong' })
@@ -62,7 +62,7 @@ describe('a row', () => {
     const took = (seconds: number) => tookOf(run({ startedAt: '2026-12-18T09:00:00Z', endedAt: new Date(Date.parse('2026-12-18T09:00:00Z') + seconds * 1000).toISOString() }), 0)
     expect([40, 185, 3600, 3900].map(took)).toEqual(['40 s', '3 min', '1 h', '1 h 5 min'])
     expect(tookOf(run(), 0)).toBe('—')
-    expect([0, 9_000, 90_000].map(costOf)).toEqual(['—', '<$0.01', '$0.09'])
+    expect([0, 2_814, 9_000, 10_000, 90_000].map(costOf)).toEqual(['—', '$0.002814', '$0.009000', '$0.01', '$0.09'])
     expect(metaOf(run({ attempt: 0, spendMicros: 90_000 }))).toMatch(/^Queued \d\d:\d\d:\d\d · Attempt 1 · \$0\.09$/)
   })
   it('names each of its sessions', () => {

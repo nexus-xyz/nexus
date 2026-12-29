@@ -19,6 +19,7 @@ export function held(was: Sidebar, next: Sidebar): Sidebar {
   return {
     ...next,
     groups: still(was.groups, next.groups, (group: SidebarGroup) => group.key).map((group) => ({ ...group, rows: rows(groups.get(group.key)?.rows, group.rows) })),
+    ...(next.apart && { apart: { ...next.apart, rows: rows(was.apart?.rows, next.apart.rows) } }),
     snoozed: rows(was.snoozed, next.snoozed),
     settled: rows(was.settled, next.settled),
     archived: rows(was.archived, next.archived),

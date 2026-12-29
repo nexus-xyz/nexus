@@ -4,19 +4,22 @@ import type { Bot, Run } from '@shared/rest/bots'
 import { Box, SendButton, Shell, Stash, StopButton, Tools, Tray } from '@/features/composer'
 import { Dictate, useInvite } from '@/features/dictation'
 import { LANE } from '@/features/session'
+import { useAccess } from '@/models/access'
 import { addToDraft, keepDraft, onDraft, readDraft, restoreStashed, stash, stashed, takeSent } from '@/models/drafts'
+import { call } from '@/services/platform'
 import { plainError } from '@/lib/errorWords'
 import { cn } from '@/lib/cn'
 import { Collapse, IconButton, StatusMark, TextBox } from '@/ui'
-import { answeredWith, useAdmin } from '../api'
+import { answeredWith, keep, useAdmin } from '../api'
 import { canChange } from '../rules/bots'
+import { asksForJob, isJob } from '../rules/hello'
 import { badMessage, holdLine, live, refuses, sentOf } from '../rules/runs'
 import { canStop, queueOf } from '../rules/turns'
 import { BotModel, BotPays } from './BotChips'
 import { sendTo, type Steps, skipEvents, stopRun, takeBack, useSkipping, useStopping, useTakingBack } from './chatRuns'
 import { useModelMarks } from './marks'
 import { SourceIcon } from './Turns'
-import { changeBot, useGauge } from './pay'
+import { changeBot, useGauge, usePays } from './pay'
 
 /** The bot's message box. A message is words only: Gateway takes nothing else for a bot. */
 export function Composer({ bot, chat, runs, queued, steps }: { bot: Bot; chat: string | undefined; runs: readonly Run[]; queued: readonly Run[]; steps: Steps }) {
@@ -30,7 +33,9 @@ export function Composer({ bot, chat, runs, queued, steps }: { bot: Bot; chat: s
   /** Which of the sent messages is in the box, from the newest, and what was typed before. */
   const recalled = useRef({ at: -1, own: '' })
   const admin = useAdmin()
+  const { features } = useAccess()
   const gauge = useGauge((s) => s.open)
+  const budget = usePays(bot)?.budget
   const mine = canChange(bot, admin)
   const no = refuses(bot)
   const working = runs.find(({ status }) => status === 'running')
@@ -66,6 +71,11 @@ export function Composer({ bot, chat, runs, queued, steps }: { bot: Bot; chat: s
     setProblem(undefined)
     recalled.current = { at: -1, own: '' }
     try {
+      // The answer to the bot's own question is what it does from now on. It is saved first, so that the first run has it.
+      // A bot that sets itself up proposes it in its own answer.
+      if (!features.botSetup && mine && asksForJob(bot) && isJob(text)) {
+        keep(await call('bots.change', { bot: bot.id, change: { job: text.trim() } }))
+      }
       await sendTo(bot.id, chat, text.trim())
       takeSent(draft, readDraft(draft).startsWith(text) ? text : '')
     } catch (error) {
@@ -158,7 +168,7 @@ export function Composer({ bot, chat, runs, queued, steps }: { bot: Bot; chat: s
                 bot={bot}
                 words="The bot's model. A change applies from the next run."
                 onPick={(picked, offered) =>
-                  void changeBot(bot, picked).then((ok) => {
+                  void changeBot(bot, picked, budget).then((ok) => {
                     const newest = runs.find(({ status }) => status !== 'cancelled')
                     if (!ok || !newest) return
                     const now = { model: bot.model, effort: bot.effort, ...picked }
@@ -168,7 +178,7 @@ export function Composer({ bot, chat, runs, queued, steps }: { bot: Bot; chat: s
                   })
                 }
               />
-              <BotPays bot={bot} title="Billing" open={gauge} onOpenChange={(open) => useGauge.setState({ open })} onPick={(pays) => void changeBot(bot, { pays })} />
+              <BotPays bot={bot} title="Billing" open={gauge} onOpenChange={(open) => useGauge.setState({ open })} onPick={(pays) => void changeBot(bot, { pays }, budget)} />
             </>
           )}
           {!no && <Stash draft={draft} open={drafts} onOpenChange={setDrafts} />}

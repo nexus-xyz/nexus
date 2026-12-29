@@ -96,13 +96,14 @@ let timer: ReturnType<typeof setTimeout> | undefined
 export function flushKept() {
   clearTimeout(timer)
   timer = undefined
-  let wrote = false
+  let any = false
   for (const [key, { value, words }] of waiting) {
     // Nobody said yet whether words may be kept here.
     if (words && allowed === undefined) continue
     waiting.delete(key)
-    wrote = true
+    any = true
     unwritten.delete(key)
+    if (words) wroteWords.set(key, Date.now())
     if (value === undefined || (words && !allowed)) forget(key)
     else {
       const written = writeJson(key, value)
@@ -110,8 +111,16 @@ export function flushKept() {
       if (words && !written) unwritten.set(key, value)
     }
   }
-  if (wrote) toDisk()
+  if (any) toDisk()
 }
+/** When this window last wrote the person's words, by key. */
+const wroteWords = new Map<string, number>()
+/**
+ * This long after that, the window the person is in keeps its own words over another window's. That window can write an
+ * older copy before it heard of the newer one, and the letters typed in between would be gone.
+ */
+const STILL_TYPING = 1_000
+const typingHere = (key: string) => Date.now() - (wroteWords.get(key) ?? -Infinity) < STILL_TYPING && typeof document !== 'undefined' && document.hasFocus()
 
 let resting = false
 let more = false
@@ -252,7 +261,11 @@ onOtherWindow((key) => {
   for (const [name, store] of stores) {
     const at = folder(name)
     if (at === undefined || !key.startsWith(at)) continue
-    take(store, { [key.slice(at.length)]: readJson<unknown>(key, null) ?? undefined })
+    const id = key.slice(at.length)
+    if (!typingHere(key)) take(store, { [id]: readJson<unknown>(key, null) ?? undefined })
+    // Only one window has the person, so two never write back at each other.
+    else if (store.getState()[id] === undefined) forget(key)
+    else writeJson(key, store.getState()[id])
   }
 })
 

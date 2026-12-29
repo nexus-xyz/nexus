@@ -203,10 +203,23 @@ it('from an installed app of layout 1, names the people that its next version wo
 })
 
 it('a layout from after this app comes only when it says that this app may read it', () => {
-  old(FIRST + layout(4, 4))
+  old(FIRST + layout(5, 5))
   session('one')
   expect(() => carry(from, to, { spare: 0 })).toThrow(UnknownStore)
   expect(inside(to, (db) => db.prepare("select name from sqlite_master where type = 'table'").all())).toEqual([])
-  old(layout(4, 3))
-  expect(carry(from, to, { spare: 0 })).toMatchObject({ added: 1, newer: 4 })
+  old(layout(5, 4))
+  expect(carry(from, to, { spare: 0 })).toMatchObject({ added: 1, newer: 5 })
+})
+
+it('a session that the key pays for until the plan resets comes over as the plan’s', () => {
+  old(FIRST + 'create table plan_back (thread_id text primary key, body text not null);')
+  for (const id of ['stands in', 'picked another', 'chose the key']) session(id, { via: 'nexus', model: id === 'picked another' ? 'claude-haiku-5-5' : 'claude-opus-5-6' })
+  const back = (id: string) => inside(from, (db) => db.prepare('insert into plan_back values (?, ?)').run(id, JSON.stringify({ resetsAt: 1, agent: 'claude', account: null, model: null, named: 'claude-opus-5-6', fast: false })))
+  back('stands in')
+  back('picked another')
+  bring()
+  const pays = (id: string) => inside(to, (db) => ({ ...db.prepare('select via, model from threads where id = ?').get(idHere(id)) }))
+  expect(pays('stands in')).toEqual({ via: 'subscription', model: null })
+  expect(pays('picked another')).toEqual({ via: 'subscription', model: 'claude-haiku-5-5' })
+  expect(pays('chose the key')).toEqual({ via: 'nexus', model: 'claude-opus-5-6' })
 })
