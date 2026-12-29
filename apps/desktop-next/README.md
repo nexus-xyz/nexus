@@ -16,7 +16,7 @@ npm run check         # types, lint, tests and speed
 ```
 
 [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md) has the other commands and says how to add a feature.
-Built apps to install, also for Intel Macs, are on each run of [build](https://github.com/nexus-xyz/nexus/actions/workflows/desktop-next-build.yml) for a week. They are not signed.
+Built apps to install, also for Intel Macs, are on each nightly run of [build](https://github.com/nexus-xyz/nexus/actions/workflows/desktop-next-build.yml) for a week. They are not signed.
 
 ## The engine
 
