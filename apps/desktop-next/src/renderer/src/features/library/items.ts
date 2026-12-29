@@ -66,6 +66,12 @@ export function everyRow({ pages, withMe, byMe }: LibraryData): LibraryRow[] {
     .sort(newer)
 }
 
+/** What an address opens. A share of your own page is that page: there you can share it and see its versions. */
+export function foundAt({ pages, withMe, byMe }: LibraryData, open: string): LibraryRow | undefined {
+  const row = [...pages.rows, ...withMe.rows, ...byMe.rows].find((one) => one.key === open || one.id === open)
+  return (row?.mine && !row.own && pages.rows.find((one) => one.id === row.pageId)) || row
+}
+
 type Records = Readonly<Record<string, Opened | undefined>>
 const openedAt = (row: LibraryRow, opened: Records) => opened[pageOf(row)]?.at ?? 0
 
