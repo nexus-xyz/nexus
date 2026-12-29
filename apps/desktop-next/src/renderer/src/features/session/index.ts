@@ -1,4 +1,5 @@
 export { SessionView } from './SessionView'
+export { ConnectLine } from './components/NexusCards'
 export { SessionHeader } from './components/SessionHeader'
 export { commandOf, folderOf } from './approval'
 export { forPerson } from './prompts'

@@ -1039,6 +1039,24 @@ export default {
       if (await page.getByRole('button', { name: 'Cancel plan' }).count()) throw new Error('A plan under contract has no Cancel plan.')
     },
   },
+  /** A discount is named beside the plan, and the prices say they are before it. */
+  'plan-discount': {
+    world: 'plan-discount',
+    path: '/settings?section=billing',
+    run: async (page) => page.getByText('Your plan: 20% off until', { exact: false }).scrollIntoViewIfNeeded(),
+  },
+  /** While a change settles, no plan can be bought, switched or cancelled. */
+  'plan-settling': {
+    world: 'plan-settling',
+    path: '/settings?section=billing',
+    run: async (page) => {
+      await page.getByText('Your plan is still updating.', { exact: false }).scrollIntoViewIfNeeded()
+      for (const name of ['Switch to Teams Max', 'Cancel plan']) {
+        if (await page.getByRole('button', { name }).isEnabled()) throw new Error(`${name} must wait while the plan settles.`)
+      }
+    },
+  },
+  'plan-settling-phone': { world: 'plan-settling', path: '/settings?section=billing', size: [390, 844], run: async (page) => page.getByText('Your plan is still updating.', { exact: false }).scrollIntoViewIfNeeded() },
   plans: {
     path: '/settings?section=billing',
     run: async (page) => {

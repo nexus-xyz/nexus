@@ -69,6 +69,12 @@ export class Plans {
     return this.#payers(agent).includes(wants) ? wants : NEXUS
   }
 
+  /** Whether the person said who pays for it. A world that does not tell stands for one who did. */
+  #picked(agent: string) {
+    const { agents = [] } = (this.world.rest?.agents ?? {}) as { agents?: { agent: string; from?: string }[] }
+    return agents.find((one) => one.agent === agent)?.from !== 'default'
+  }
+
   /** The call as the engine's fake takes it, or the refusal of a real engine. */
   asked(frame: Frame): Frame | { error: object } {
     // Gateway passes these on to the machine's engine, which has only its own agents. So has the engine's fake.
@@ -114,7 +120,7 @@ export class Plans {
       if (args.provider && !this.#payers(agent).includes(String(args.provider))) return { ...frame, ok: undefined, ...refused('provider', `${String(args.provider)} cannot pay for this session.`) }
       const named = args.planAccount as string | undefined
       const asked = (args.provider as string | undefined) ?? (named === undefined ? undefined : plan(agent))
-      start.provider = { value: asked ?? this.#usual(agent), from: asked ? 'asked' : 'person' }
+      start.provider = { value: asked ?? this.#usual(agent), from: asked ? 'asked' : this.#picked(agent) ? 'person' : 'default' }
       const starts = named ?? this.#agents.find((one) => one.agent === agent)?.accounts?.find(({ starts }) => starts)?.id
       if (start.planAccount) start.planAccount = { value: start.provider.value === NEXUS ? null : (starts ?? null), from: named === undefined ? 'default' : 'asked' }
       if (choices) choices.provider = this.#payers(agent).map((value) => ({ value, name: value === NEXUS ? 'Nexus' : 'Your plan' }))

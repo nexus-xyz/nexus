@@ -1,6 +1,7 @@
 import { strict as assert } from 'node:assert'
 import { execFileSync } from 'node:child_process'
 import type { Page } from 'playwright-core'
+import { asker } from './coreAsk'
 
 // The steps of `npm run core:check` for Settings › Schedules: the engine keeps and runs them.
 
@@ -11,6 +12,7 @@ interface Context {
 
 export function scheduleSteps({ page, until }: Context): Record<string, () => Promise<unknown>> {
   const main = page.getByRole('main')
+  const ask = asker(page)
   const dialog = page.getByRole('dialog')
   const region = (name: string) => main.getByRole('region', { name, exact: true })
   const open = async (title?: string) => {
@@ -25,16 +27,13 @@ export function scheduleSteps({ page, until }: Context): Record<string, () => Pr
   }
   return {
     'schedules: adds one, and has it after a reload': async () => {
+      // By talking: its page opens in a project of this computer. The agent here is made up, so a call adds what a real one would.
       await open()
       await main.getByRole('button', { name: 'New schedule' }).click()
-      // The form starts on the first project. After the other steps that is an empty folder, where no worktree can start.
-      await dialog.getByRole('combobox', { name: 'Project' }).click()
-      await page.getByRole('option', { name: 'bakery', exact: true }).click()
-      await dialog.getByRole('textbox', { name: /^Message/ }).fill('count the loaves')
-      await dialog.getByRole('textbox', { name: 'Name' }).fill('Loaves')
-      const add = dialog.getByRole('button', { name: 'Add schedule' }).and(page.locator(':enabled'))
-      await add.click()
-      await dialog.waitFor({ state: 'detached' })
+      await main.getByRole('heading', { name: 'What should I do, and when?' }).waitFor()
+      const { projects } = (await ask('listProjects', {})) as { projects: { id: string; name: string }[] }
+      await ask('addSchedule', { project: projects.find(({ name }) => name === 'bakery')!.id, title: 'Loaves', prompt: 'count the loaves', when: { kind: 'weekly', days: [1, 2, 3, 4, 5], minute: 540 }, idempotencyKey: 'loaves' })
+      await open('Loaves')
       await main.getByRole('heading', { name: 'Loaves' }).waitFor()
       await region('Message').getByText('count the loaves').waitFor()
       await main.getByText(/^Next: /).first().waitFor()

@@ -75,6 +75,18 @@ pub trait LocalAgentT: Sync {
     /// only its check can tell.
     fn settled_login(&self, home: Option<&str>) -> Option<Login>;
 
+    /// [`LocalAgentT::settled_login`] for a caller that also knows the environment `env`, for an agent whose
+    /// variables move its profile folder or replace its saved sign-in.
+    fn settled_login_in(&self, home: Option<&str>, env: &dyn Fn(&str) -> Option<String>) -> Option<Login> {
+        let _ = env;
+        self.settled_login(home)
+    }
+
+    /// Variables its version and sign-in checks drop, besides the entry's plan overrides.
+    fn check_env_removed(&self) -> &'static [&'static str] {
+        &[]
+    }
+
     /// What its sign-in check printed, read: how it is signed in, and the plan's name when it gives one. The caller
     /// has already read the entry's sign-in prompt as signed out.
     fn read_status(&self, stdout: &str, stderr: &str) -> (Login, Option<String>);
@@ -144,6 +156,13 @@ pub trait LocalAgentT: Sync {
     /// The transcript of its conversation `id`, run in `cwd`, under its profile folder `home`. `None` until it has
     /// written one, or when it keeps no transcript.
     fn transcript(&self, home: &Path, cwd: &Path, id: &str) -> Option<PathBuf>;
+
+    /// The longest a Nexus tool call may wait before it answers, when the agent drops a tool call that runs longer.
+    /// A waiting tool (`terminal_run`, `terminal_read`, `wait_sessions`) then answers by this time with what it has,
+    /// and the agent calls again. `None`: the tools' own limits apply.
+    fn tool_wait_limit(&self) -> Option<Duration> {
+        None
+    }
 }
 
 /// `agent`'s [`LocalAgentT`].

@@ -4,15 +4,26 @@ import { messagePortTransport } from '@shared/nexus-kit/protocol/client'
 import type { SpeechAsk, SpeechConnect, SpeechLine, SpeechNews } from '@shared/speech'
 import type { Platform } from './types'
 
-/** The page's end of each connection. */
+/** The page's end of each open connection. */
 const ends = new Set<MessagePort>()
+export const openEnds = () => ends.size
+
+/** Held until either end closes. A port does not say `close` to the side that closed it. */
+function keep(port: MessagePort) {
+  ends.add(port)
+  port.addEventListener('close', () => ends.delete(port))
+  const close = port.close.bind(port)
+  port.close = () => {
+    ends.delete(port)
+    close()
+  }
+}
 
 /** A new connection, through the preload script and the host process (docs/CORE-PROTOCOL.md). */
 function connect(server: CoreServerName): MessagePort {
   const { port1, port2 } = new MessageChannel()
   window.postMessage({ kind: 'nexus:core-connect', server } satisfies CoreConnect, window.location.origin, [port2])
-  ends.add(port1)
-  port1.addEventListener('close', () => ends.delete(port1))
+  keep(port1)
   return port1
 }
 
@@ -27,7 +38,6 @@ async function speech(tell: (news: SpeechNews) => void): Promise<SpeechLine> {
   let over = false
   const end = () => {
     over = true
-    ends.delete(port1)
     port1.close()
   }
   port1.onmessage = ({ data }: MessageEvent<SpeechNews>) => {
@@ -41,7 +51,7 @@ async function speech(tell: (news: SpeechNews) => void): Promise<SpeechLine> {
     end()
     tell({ kind: 'closed', over: false, heard: false, problem: 'failed' })
   })
-  ends.add(port1)
+  keep(port1)
   window.postMessage({ kind: 'nexus:speech-connect' } satisfies SpeechConnect, window.location.origin, [port2])
   const ask = (what: SpeechAsk) => !over && port1.postMessage(what)
   return {
