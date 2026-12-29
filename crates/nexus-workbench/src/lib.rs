@@ -5475,13 +5475,9 @@ impl Workbench {
             let refname = format!("{}{:010}r", checkpoint_prefix(thread_id), logged.seq);
             let _ = nexus_task::spawn_blocking(move || git::checkpoint(&dir, &refname)).await;
         }
-        // A saved text the agent has not answered keeps only what the revert kept. The agent forgets the results it read
-        // in the reverted turns: they are pending again.
-        let after = [
-            self.reseed_after_revert(thread_id, files),
-            self.reset_cursors(thread_id),
-        ];
-        for error in after.into_iter().filter_map(Result::err) {
+        // An unanswered saved text keeps what the revert kept; results read in reverted turns are pending again.
+        let reseeded = self.reseed_after_revert(thread_id, files);
+        for error in [reseeded, self.reset_cursors(thread_id)].into_iter().filter_map(Result::err) {
             eprintln!("nexus-workbench: {thread_id}: after a revert: {error}");
         }
         Ok(back)
