@@ -365,13 +365,16 @@ function horizon(grid: Grid): Parts {
   }
 }
 
-function meadow(grid: Grid): Parts {
+function meadow(grid: Grid, coloured = false): Parts {
   const { cols, rows, step } = grid
   // The near edge of the far hills, and the far edge of the grass.
   const hills = (x: number) => H * 0.53 + 34 * sin(x / 760 + 2.4) + 16 * sin(x / 330)
   const edge = (x: number) => H * 0.6 + 22 * sin(x / 520 + 0.8) + 12 * sin(x / 230 + 2.1)
-  // The sky is deepest overhead and clears toward the hills. Under the blades, a light ground.
-  const base = perCell(grid, (x, y) => (y < hills(x) ? 0.09 - 0.07 * smoothstep(H * 0.05, H * 0.5, y) : y < edge(x) ? 0.07 : 0.11))
+  // The sky is deepest overhead and clears toward the hills. Under the blades, a light ground. Coloured, the sky and the
+  // hills have more dots, and the clouds more than the sky round them: in one ink they are shades of it, in colour they
+  // must be seen as sky, clouds and hills.
+  const [sky, clears, far, puffed] = coloured ? [0.19, 0.08, 0.3, 0.26] : [0.09, 0.07, 0.07, 0.15]
+  const base = perCell(grid, (x, y) => (y < hills(x) ? sky - clears * smoothstep(H * 0.05, H * 0.5, y) : y < edge(x) ? far : 0.11))
   const ground = Uint8Array.from(perCell(grid, (x, y) => (y < hills(x) ? SKY : y < edge(x) ? HILLS : GRASS)))
   const parts = new Uint8Array(ground.length)
 
@@ -395,7 +398,7 @@ function meadow(grid: Grid): Parts {
       const dy = y - py
       if (abs(dx) < 3 * r && abs(dy) < 3 * r) sum += exp(-(dx * dx + dy * dy) / (r * r)) * smoothstep(foot + 10, foot - 25, y)
     }
-    return smoothstep(0.35, 0.8, sum) * 0.15
+    return smoothstep(0.35, 0.8, sum) * puffed
   }
   const span = ceil(PERIOD / step)
   const pitch = PERIOD / span
@@ -470,15 +473,15 @@ function meadow(grid: Grid): Parts {
   }
 }
 
-const ARTS: Record<Art, (grid: Grid) => Parts> = { eclipse, lattice, orbits, convergence, moire, horizon, meadow }
+const ARTS: Record<Art, (grid: Grid, coloured: boolean) => Parts> = { eclipse, lattice, orbits, convergence, moire, horizon, meadow }
 
 /** How much ink each dot has at `seconds`, 0 to 255, and for an art with colours, which of them (`parts`, of the same frame). */
 export type Levels = ((seconds: number) => Uint8Array) & { parts?: Uint8Array }
 
-/** Draws `art` over `grid`. The answer is written over by the next. */
-export function drawer(art: Art, grid: Grid): Levels {
+/** Draws `art` over `grid`, `coloured` if it has colours. The answer is written over by the next. */
+export function drawer(art: Art, grid: Grid, coloured = false): Levels {
   if (!Object.hasOwn(ARTS, art)) throw new Error('There is no such picture.')
-  const { base, move, stars, parts } = ARTS[art](grid)
+  const { base, move, stars, parts } = ARTS[art](grid, coloured)
   const count = base.length
   const field = new Float32Array(count)
   const grains = new Float32Array(count)

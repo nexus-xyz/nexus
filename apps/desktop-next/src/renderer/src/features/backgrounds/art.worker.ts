@@ -24,11 +24,13 @@ let timer: ReturnType<typeof setInterval> | undefined
 let seconds = 0
 let last = 0
 
+let grid: ReturnType<typeof gridOf>
+
 function size(width: number, height: number) {
-  const grid = gridOf(width, height)
+  grid = gridOf(width, height)
   canvas.width = grid.cols
   canvas.height = grid.rows
-  levels = drawer(art, grid)
+  levels = drawer(art, grid, !!colours)
   picture = new ImageData(grid.cols, grid.rows)
   tint()
   paint()
@@ -82,7 +84,10 @@ self.onmessage = ({ data }: MessageEvent<Say>) => {
   } else if (data.kind === 'size') size(data.width, data.height)
   else if (data.kind === 'moving') move(data.moving)
   else {
+    const was = !!colours
     ;({ ink, colours } = data)
+    // Coloured, an art may draw more of some parts: it is worked out again.
+    if (was !== !!colours) levels = drawer(art, grid, !!colours)
     tint()
     paint()
   }

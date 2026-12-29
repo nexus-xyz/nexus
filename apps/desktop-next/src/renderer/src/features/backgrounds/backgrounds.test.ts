@@ -64,6 +64,16 @@ test('in Meadow the clouds drift and the grass sways', () => {
   expect(changed(Math.floor(grid.rows * 0.75), grid.rows)).toBe(true)
 })
 
+test('coloured Meadow has more dots in its sky and hills, and stays quiet', () => {
+  const grid = gridOf(640, 400)
+  const lit = (levels: Uint8Array, from: number, to: number) => levels.slice(from * grid.cols, to * grid.cols).reduce((sum, v) => sum + (v > 5 ? 1 : 0), 0)
+  const sky = Math.floor(grid.rows * 0.4)
+  const plain = drawer('meadow', grid)(0).slice()
+  const coloured = drawer('meadow', grid, true)(0)
+  expect(lit(coloured, 0, sky)).toBeGreaterThan(1.5 * lit(plain, 0, sky))
+  expect(lit(coloured, 0, grid.rows) / coloured.length).toBeLessThan(0.35)
+})
+
 test.each(ARTS)('%s lights some dots, moves, and draws the same time the same way', (art) => {
   const levels = drawer(art, gridOf(640, 400))
   const first = levels(0).slice()
