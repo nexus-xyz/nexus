@@ -18,7 +18,7 @@ export interface Suggestion {
   service?: string
 }
 
-/** A line under the list: how the skills stand. */
+/** A line above the list: how the skills stand. */
 export interface Note {
   text: string
   retry?(): void
