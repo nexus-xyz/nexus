@@ -32,6 +32,7 @@ const OLD: readonly (readonly [site: string, app: string])[] = [
   ['/inbox', '/inbox'],
   ['/artifacts', '/library'],
   ['/pages', '/library?tab=yours'],
+  ['/artifacts/external', '/settings?section=external-shares'],
   ['/artifacts/:id', '/library?open=:id'],
   // `?v=` stays: an old version opens too.
   ['/pages/:id', '/library?open=page%3A:id'],

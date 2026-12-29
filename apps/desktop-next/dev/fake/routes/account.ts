@@ -39,7 +39,7 @@ export default {
       tenant: org,
       user,
       role: org.role,
-      permissions: member ? ['connections.manage_own'] : ['org.billing', 'org.settings', 'org.transfer', 'spend.read_all', 'referrals.read', 'provider_keys.manage', 'repositories.manage', 'policy.manage', 'members.manage', 'members.invite', 'teams.manage', 'chat_apps.manage', 'connections.manage_own', 'skills.promote', 'skills.approve_org', 'audit.export', 'artifacts.manage_all', 'synced_sessions.manage_policy'],
+      permissions: member ? ['connections.manage_own'] : ['org.billing', 'org.settings', 'org.transfer', 'spend.read_all', 'referrals.read', 'provider_keys.manage', 'repositories.manage', 'policy.manage', 'members.manage', 'members.invite', 'teams.manage', 'chat_apps.manage', 'connections.manage_own', 'skills.promote', 'skills.approve_org', 'audit.export', 'artifacts.manage_all', 'artifacts.manage_external', 'synced_sessions.manage_policy'],
       features: part(world, 'features', () => ({ bots: true, agentSessionAudit: true })),
       teams: [{ id: 't_platform', slug: 'platform', name: 'Platform', role: 'lead' }, { id: 't_core', slug: 'core', name: 'Core', role: 'member', parentId: 't_platform' }],
       team: { slug: 'core' },

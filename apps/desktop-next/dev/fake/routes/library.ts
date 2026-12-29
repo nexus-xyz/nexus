@@ -11,7 +11,9 @@ const share = (id: string, title: string, hours: number, extra: object = {}) => 
 const withMe = () => [share('art_1', 'Launch plan', 3, { pageFormat: 'md', pageVersion: 2 }), share('art_2', 'Why sign-up is slow', 40, { kind: 'chat', version: 3, pageId: undefined, pageFormat: undefined })]
 const byMe = () => [share('art_3', 'Spend dashboard', 8, { mine: true, author: { name: 'Sam Example' }, publicUrl: 'https://nexus.example/a/tok', audience: { kind: 'public' } })]
 /** A colleague's link for people outside: Gateway reads it by its id and lists it for nobody else. */
-const unlisted = share('art_9', 'Press kit', 30, { variant: 'member', author: { name: 'Jonas Weber' }, audience: { kind: 'external' } })
+const unlisted = (world: World) => part(world, 'unlisted', () => [share('art_9', 'Press kit', 30, { variant: 'member', author: { name: 'Jonas Weber' }, audience: { kind: 'external', people: ['kim@partner.example'] } })])
+/** The shares of pages that go somewhere: the person's own, and a colleague's. */
+export const pageShares = (world: World) => [...part(world, 'sharedByMe', byMe), ...unlisted(world)]
 interface FakePage {
   id: string
   title: string
@@ -172,18 +174,18 @@ export default {
     const page = insideOf(world, params.id)
     return frame(page.title, params.version === 'latest' ? page.latestVersion : Number(params.version), page.format)
   },
-  'GET /v1/artifacts/:id/frame': ({ world, params }) => frame(part(world, 'sharedWithMe', withMe).concat(unlisted).find((a) => a.id === params.id)?.title ?? 'Page'),
+  'GET /v1/artifacts/:id/frame': ({ world, params }) => frame(part(world, 'sharedWithMe', withMe).concat(unlisted(world)).find((a) => a.id === params.id)?.title ?? 'Page'),
   'GET /v1/artifacts/:id': ({ world, params }) => {
     const chat = chatShare(world, params.id)
     if (chat) return { ...chat, messages: [] }
-    const known = [unlisted, ...part(world, 'sharedWithMe', withMe), ...part(world, 'sharedByMe', byMe)].find((one) => one.id === params.id)
+    const known = [...unlisted(world), ...part(world, 'sharedWithMe', withMe), ...part(world, 'sharedByMe', byMe)].find((one) => one.id === params.id)
     if (known) return known
     if (!params.id?.endsWith('.md')) throw new Refused(404, 'not_found', 'Not found.')
     return '# Why sign-up is slow\n\n**You:** why does sign-up take 8 seconds?\n\n**Nexus:** the welcome email is sent before the reply. Send it after.\n\n```ts\nawait reply(res)\nvoid send(email)\n```'
   },
   'DELETE /v1/artifacts/:id': ({ world, params }) => {
     endChatShare(world, params.id)
-    for (const a of part(world, 'sharedByMe', byMe)) if (a.id === params.id) a.status = 'revoked'
+    for (const a of pageShares(world)) if (a.id === params.id) a.status = 'revoked'
   },
   'DELETE /v1/pages/:id': ({ world, params }) => {
     const all = part(world, 'pages', pages)
