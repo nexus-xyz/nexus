@@ -119,6 +119,23 @@ export const BUBBLE = {
   arrive: { duration: 280, dampingRatio: 1 },
 } as const;
 
+/**
+ * A voice call in the composer (`voice-composer.tsx`, the Motion board MO1). Voice and End share one slot and cross-fade
+ * from 0.97; the mic and Talk cross-fade the same way. The state word leaves up 4 pt on a quiet ease-in and the next
+ * rises 4 pt into place, each held at least 300 ms. A notice rises 8 pt and leaves faster, sinking 4 pt. The dots follow
+ * the voice's level (attack 60 ms, release 220 ms, up to 1.7 times) or pulse every 1.2 s, each 0.2 s after the last.
+ */
+export const CALL = {
+  enter: 200,
+  exit: 150,
+  from: 0.97,
+  easing: Easing.bezier(0.32, 0.72, 0, 1),
+  quiet: Easing.bezier(0.4, 0, 1, 1),
+  word: { in: 180, out: 120, rise: 4, hold: 300 },
+  notice: { in: 220, out: 160, rise: 8, sink: 4 },
+  dots: { attack: 60, release: 220, grow: 0.7, pulse: 1200, stagger: 200, low: 0.3 },
+} as const;
+
 /** Timing options for Reanimated, following the system's Reduce Motion. */
 export const timing = (duration: number, easing = EASE) => ({ duration, easing, reduceMotion: ReduceMotion.System });
 
