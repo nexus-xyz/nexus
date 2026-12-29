@@ -193,16 +193,9 @@ fn thread(workbench: &Workbench, id: &str) -> ThreadSummary {
         .unwrap_or_else(|| panic!("no thread {id}"))
 }
 
-/// Waits (up to ten seconds) until the session's stored events satisfy `done`.
+/// Waits (up to [`crate::support::WAIT`]) until the session's stored events satisfy `done`.
 async fn wait_for(workbench: &Workbench, id: &str, done: impl Fn(&[StoredEvent]) -> bool) -> Vec<StoredEvent> {
-    for _ in 0..400 {
-        let events = workbench.events(id, 0).unwrap_or_default();
-        if done(&events) {
-            return events;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-    panic!("timed out; events: {:#?}", workbench.events(id, 0).unwrap_or_default());
+    crate::support::wait_for(workbench, id, done).await
 }
 
 fn turn_ends(events: &[StoredEvent]) -> Vec<TurnStatus> {
@@ -1642,13 +1635,7 @@ async fn a_child_after_the_turn_keeps_its_work_and_bills_no_turn() {
 }
 
 async fn until_stopped(workbench: &Workbench, id: &str) {
-    for _ in 0..400 {
-        if !workbench.is_live(id) {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-    panic!("the agent of {id} is still running");
+    crate::support::until_stopped(workbench, id).await;
 }
 
 /// The task rows the core wrote when the agent's process ended, by task id.

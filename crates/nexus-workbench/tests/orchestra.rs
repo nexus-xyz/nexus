@@ -182,7 +182,7 @@ fn record_launches(s: &Setup) {
 
 /// The launch recorded last, once `ready` holds for it.
 async fn launched(s: &Setup, ready: impl Fn(&Launched) -> bool) -> Launched {
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + WAIT;
     loop {
         let found = std::fs::read_to_string(record(s))
             .ok()
@@ -981,10 +981,10 @@ async fn open_wait(at: &Endpoint, ids: &[&str], progress: Option<&str>) -> TcpSt
     stream
 }
 
-/// Reads until what was read holds `text`, for up to ten seconds.
+/// Reads until what was read holds `text`, for up to [`WAIT`].
 async fn read_until(stream: &mut TcpStream, text: &str) -> String {
     let mut got = Vec::new();
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + WAIT;
     while !String::from_utf8_lossy(&got).contains(text) {
         let mut buffer = [0u8; 4096];
         let left = deadline.saturating_duration_since(Instant::now());
@@ -1040,6 +1040,12 @@ async fn a_long_wait_keeps_its_stream_alive() {
     let lead = lead_with("keep-alive", timing(), "relay Plan the release").await;
     let s = &lead.s;
     let b = start(s, &lead.id, SessionAgent::Claude, "Holder", "slow Hold on").await;
+    // The interrupt below must cut a turn under way: one that comes before the turn starts halts the child, and the
+    // wait answers that it is blocked instead of with its result.
+    wait_for(&s.workbench, &b.id, |e| {
+        e.iter().any(|e| matches!(e.event, WbEvent::TurnStart { .. }))
+    })
+    .await;
     // With the call's progress token, each keep-alive is a progress notification.
     let mut stream = open_wait(&lead.at, &[&b.id], Some("p-1")).await;
     let read = read_until(&mut stream, "notifications/progress").await;

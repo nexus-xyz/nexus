@@ -716,7 +716,8 @@ fn main() {
                 }
                 if text.contains("relay") && !interrupted {
                     let relay = memory.as_ref().map(|dir| dir.join("relay"));
-                    let deadline = Instant::now() + Duration::from_secs(30);
+                    // Only a safety net for a test that never ends its lead (see fake-claude's `relay`, #3571).
+                    let deadline = Instant::now() + Duration::from_secs(600);
                     let mut calls = 0;
                     while Instant::now() < deadline {
                         match rx.recv_timeout(Duration::from_millis(20)) {

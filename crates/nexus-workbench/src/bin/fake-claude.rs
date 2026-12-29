@@ -1471,7 +1471,9 @@ fn main() {
                     let relay = std::env::var("FAKE_CLAUDE_DIR")
                         .ok()
                         .map(|dir| std::path::Path::new(&dir).join("relay"));
-                    let deadline = Instant::now() + Duration::from_secs(30);
+                    // Only a safety net for a test that never ends its lead. A shorter one ended a lead's turn, and so
+                    // its wait, in the middle of a slow parallel run (#3571).
+                    let deadline = Instant::now() + Duration::from_secs(600);
                     let mut calls = 0;
                     while Instant::now() < deadline {
                         match rx.recv_timeout(Duration::from_millis(20)) {
