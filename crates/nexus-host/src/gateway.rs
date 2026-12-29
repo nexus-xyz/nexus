@@ -715,6 +715,11 @@ impl HeadlessHost {
         self.current().token
     }
 
+    /// The Gateway of the sign-in now, without a trailing `/`.
+    pub(crate) fn gateway(&self) -> String {
+        self.current().gateway
+    }
+
     /// The scope of the sessions this host runs: its Gateway and organization, as the desktop app scopes them.
     pub fn scope(&self) -> String {
         self.session_scope().into_text()

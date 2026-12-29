@@ -1075,10 +1075,11 @@ impl Server {
     }
 
     /// An app's sign-in that brings no settings (`signInEngine`): the settings an app or this service handed over
-    /// before stay. A new account ends the session sync, which goes on once an app hands its device key over again.
+    /// before stay. Another person's account ends the session sync, which goes on once an app hands its device key over
+    /// again.
     ///
     /// `same_person`: the sign-in before is the same person's, so the runs started on it go on with their tools while
-    /// it waits in the background ([`crate::gateway::HeadlessHost::sign_in_keeping`]).
+    /// it waits in the background ([`crate::gateway::HeadlessHost::sign_in_keeping`]), and session sync goes on.
     pub(crate) fn sign_in_account(
         &self,
         gateway: &str,
@@ -1097,8 +1098,12 @@ impl Server {
             branch_prefix: None,
         };
         host.own_account().apply_from_app(|| {
+            // The device key is this computer's at the Gateway, for the person (their devices are theirs at Gateway, in
+            // every organization): the same person keeps syncing with it at once, each organization with its own sign-in
+            // (`LocalSync::current`). Another person, or another Gateway, syncs nothing until the app hands its key over.
+            let same_gateway = host.gateway() == gateway.trim_end_matches('/');
             let changed = self.apply_account_keeping(host, &body, same_person)?;
-            if changed {
+            if changed && !(same_person && same_gateway) {
                 host.local_sync().set_device(None);
             }
             let workbench = self.api.workbench();
@@ -2330,6 +2335,40 @@ pub(crate) mod tests {
             ask(DEVICE_APPROVE_CALL, json!({}), Peer::Local).await,
             Answer::Error("Name the code.".into())
         );
+    }
+
+    #[tokio::test]
+    async fn session_sync_goes_on_for_the_same_person_only() {
+        let server = local_service(false);
+        let host = server.local.as_ref().expect("the app's service");
+        let device = nexus_client::e2e::DeviceKey::generate();
+        let key = json!({ "deviceKey": nexus_client::e2e::b64u(&device.secret_bytes()[..]) });
+        let gateway = "https://gateway.invalid";
+        server
+            .sign_in_account(gateway, "nxc_acme", "acme", false)
+            .expect("signed in");
+        server.take_device_key(&key, Peer::Local).expect("handed");
+        // The same person in another of their organizations, with the new token Gateway's switch made, and back.
+        server
+            .sign_in_account(gateway, "nxc_beta", "beta", true)
+            .expect("moved");
+        assert!(host.local_sync().on());
+        server.sign_in_account(gateway, "nxc_acme", "acme", true).expect("back");
+        assert!(host.local_sync().on());
+        // The same person at another Gateway: the key is the one Gateway's.
+        server
+            .sign_in_account("https://other.invalid", "nxc_other", "acme", true)
+            .expect("elsewhere");
+        assert!(!host.local_sync().on());
+        // Another person: the key was handed over for the one before.
+        server.sign_in_account(gateway, "nxc_ada", "acme", false).expect("ada");
+        server.take_device_key(&key, Peer::Local).expect("handed");
+        server.sign_in_account(gateway, "nxc_bob", "acme", false).expect("bob");
+        assert!(!host.local_sync().on());
+        // A sign-out ends it too.
+        server.take_device_key(&key, Peer::Local).expect("handed");
+        server.sign_out_account().expect("signed out");
+        assert!(!host.local_sync().on());
     }
 
     #[tokio::test]
