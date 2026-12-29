@@ -30,7 +30,7 @@ export function CloudRules() {
         </Loaded>
       )}
       <Suspense>
-        <OwnClouds />
+        <OwnClouds scope="org" />
       </Suspense>
       <Loaded query={settings} what="the machine rules">
         {(s) => (

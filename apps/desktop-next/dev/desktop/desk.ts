@@ -259,7 +259,7 @@ export const desktop: Checks = {
   'updates: found, downloaded, told once with its notes, and installed on restart': {
     env: async (home, base) => ({ ...engine(base), ...(await updateFeed(home)) }),
     async run({ app, page, home }) {
-      await go(page, '/settings?section=computer')
+      await go(page, '/settings?section=about')
       await page.getByText('Not checked yet.').waitFor()
       await page.getByRole('button', { name: 'Check for updates' }).click()
       await page.getByText('Nexus 0.2.0 is ready', { exact: true }).waitFor()
@@ -279,7 +279,7 @@ export const desktop: Checks = {
       await call(page, 'app.desktop.setPrefs', { keepAgents: false })
       await say(page, 'stream a lot')
       await page.getByRole('heading', { name: 'Part 1', exact: true }).waitFor()
-      await go(page, '/settings?section=computer')
+      await go(page, '/settings?section=about')
       await page.getByRole('button', { name: 'Check for updates' }).click()
       await page.getByText('Nexus 0.2.0 is ready', { exact: true }).waitFor()
       await answerDialogs(app, 2)
@@ -293,7 +293,7 @@ export const desktop: Checks = {
   'updates: a download that does not match its hash is thrown away, and nothing installs': {
     env: async (home, base) => ({ ...engine(base), ...(await updateFeed(home, { damaged: true })) }),
     async run({ page, home }) {
-      await go(page, '/settings?section=computer')
+      await go(page, '/settings?section=about')
       await page.getByRole('button', { name: 'Check for updates' }).click()
       await page.getByText('so it was deleted').waitFor()
       assert.match(await readFile(join(home, APPIMAGE), 'utf8'), /exit 0/)

@@ -11,7 +11,8 @@ const open =
   (path: string): Check =>
   async ({ page }) => {
     await page.evaluate((to) => void (location.hash = to), path)
-    await page.getByRole('heading', { level: 2 }).waitFor()
+    // The sidebar has headings of its own, also before the page is there.
+    await page.locator('main').getByRole('heading', { level: 2 }).first().waitFor()
   }
 
 /** The art behind the step comes in when its worker has the first frame. */
@@ -125,7 +126,8 @@ export const pictures: Record<string, { size?: [number, number]; world?: string;
       await page.waitForTimeout(500)
     }),
   },
-  'settings-app': { env: async (home, base) => ({ ...engine(base), ...(await updateFeed(home)) }), scene: open('/settings?section=computer') },
+  'settings-app': { env: async (home, base) => ({ ...engine(base), ...(await updateFeed(home)) }), scene: open('/settings?section=about') },
+  'settings-computer': { scene: open('/settings?section=computer') },
   'settings-app-narrow': { size: [900, 700], scene: open('/settings?section=computer&row=links') },
   // It writes the git settings of the test's own home.
   'settings-co-author': {

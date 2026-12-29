@@ -11,7 +11,8 @@
 // - A message with `long shift <n> of <steps>` does that many steps first: a sentence, a command and its output each.
 // - The MCP servers of its start are written to `agent-servers.json` in the home folder.
 // - With `browse-next` in the home folder, an address, the next turn opens it with the agent's browser tool at once. What
-//   the tool said is then in `browsed.json`. `heard` is there once an agent has a message.
+//   the tool said is then in `browsed.json`.
+// - One that begins with `stay at <words>` is answered with `Still at <words>.`, and its turn does not end.
 // - One with `add my agent` proposes what is in `proposal.json` in the home folder as an agent of the person's own, with the
 //   engine's own tool, before the turn ends. What the tool said is then in `proposed.json`.
 // - A message with `signed out` fails as a Claude Code with no sign-in does (nexus-workbench `rotate.rs`).
@@ -109,6 +110,7 @@ const PLAN = { plan: '# Open the bakery\n\n1. Proof the dough.\n2. Bake it.' }
 /** What the turn under way ends with, and what waits for the person's answer. */
 let next
 let asked
+let stays
 let count = 0
 
 createInterface({ input: process.stdin })
@@ -131,8 +133,9 @@ createInterface({ input: process.stdin })
       }
       if (url) void browse(url)
       const content = message.message?.content
-      writeWhole(join(homedir(), 'heard'), String(process.pid))
       const text = typeof content === 'string' ? content : (content ?? []).map((block) => block.text ?? '').join('\n')
+      // At its start only: an agent that goes on for another gets the whole conversation as words.
+      stays = /^stay at (.+)/.exec(text)?.[1]
       if (text.includes('ask me which')) next = ['AskUserQuestion', QUESTION]
       else if (text.includes('make a plan')) next = ['ExitPlanMode', PLAN]
       else if (text.includes('ask to save a rule')) next = ['Bash', { command: 'echo bread' }, RULE]
@@ -150,6 +153,12 @@ createInterface({ input: process.stdin })
 
 createInterface({ input: child.stdout }).on('line', (line) => {
   if (proposes && line.startsWith('{') && JSON.parse(line).type === 'result') return void proposes.then(() => ((proposes = undefined), process.stdout.write(`${line}\n`)))
+  if (stays && line.startsWith('{') && JSON.parse(line).type === 'result') {
+    // An id of its own: `fake-claude` counts from one again in each process.
+    out({ type: 'assistant', parent_tool_use_id: null, message: { id: `stays-${process.pid}-${++count}`, content: [{ type: 'text', text: `Still at ${stays}.` }] } })
+    stays = undefined
+    return
+  }
   if (!next || !line.startsWith('{') || JSON.parse(line).type !== 'result') return void process.stdout.write(`${line}\n`)
   const [name, input, rules] = next
   next = undefined
