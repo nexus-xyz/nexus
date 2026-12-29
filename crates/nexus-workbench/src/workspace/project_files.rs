@@ -108,26 +108,19 @@ pub(super) fn search(root: &Path, args: &SearchProjectFilesArgs, size: usize) ->
     Ok(SearchProjectFilesAnswer { matches, next })
 }
 
-impl Workbench {
-    /// `searchProjectFiles`. `most`: the most matches in a page.
-    pub async fn search_project_files(
-        &self,
-        args: SearchProjectFilesArgs,
-        most: u32,
-    ) -> Found<SearchProjectFilesAnswer> {
-        let size = page_size(args.limit, most);
-        self.off_thread(move |workbench| {
-            let project = workbench.store().project(&args.project);
-            let project = project.map_err(Problem::failed)?;
-            let project = project.ok_or_else(|| Problem::argument("project", "This computer has no such project."))?;
-            let root = Path::new(&project.path);
-            if !root.is_dir() {
-                return Err(Problem::new("file_not_found", "This project's folder is gone."));
-            }
-            search(root, &args, size)
-        })
-        .await
+/// `searchProjectFiles` in the folder of the project that `args` names. `most`: the most matches in a page.
+pub(super) fn search_project(
+    workbench: &Workbench,
+    args: &SearchProjectFilesArgs,
+    most: u32,
+) -> Found<SearchProjectFilesAnswer> {
+    let project = workbench.store().project(&args.project).map_err(Problem::failed)?;
+    let project = project.ok_or_else(|| Problem::argument("project", "This computer has no such project."))?;
+    let root = Path::new(&project.path);
+    if !root.is_dir() {
+        return Err(Problem::new("file_not_found", "This project's folder is gone."));
     }
+    search(root, args, page_size(args.limit, most))
 }
 
 #[cfg(test)]
