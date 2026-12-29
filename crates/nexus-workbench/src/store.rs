@@ -2371,6 +2371,21 @@ impl Store {
         rows.collect::<std::result::Result<Vec<_>, _>>().map_err(sql)
     }
 
+    /// The sessions of project `project_id` that a person sees in it, in any scope: not archived, and no session's
+    /// linked session or side chat.
+    pub(crate) fn project_sessions(&self, project_id: &str) -> Result<Vec<String>> {
+        let mut statement = self
+            .db
+            .prepare(
+                "select id from known_threads
+                 where project_id = ?1 and archived = 0 and side_chat = 0 and parent_thread_id is null
+                 order by created_at",
+            )
+            .map_err(sql)?;
+        let rows = statement.query_map([project_id], |row| row.get(0)).map_err(sql)?;
+        rows.collect::<std::result::Result<Vec<_>, _>>().map_err(sql)
+    }
+
     /// Every session that was busy when the app last stopped, in any scope.
     pub fn busy_threads(&self) -> Result<Vec<ThreadRecord>> {
         let mut statement = self

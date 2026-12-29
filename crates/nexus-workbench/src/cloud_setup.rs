@@ -63,8 +63,8 @@ mod later;
 mod siblings;
 
 use history::ClonedBy;
-pub(crate) use later::fetching_note;
 pub use later::{Got, Later, Listed};
+pub(crate) use later::{fetching_note, not_installed_note, not_installed_row};
 
 /// Where the repository goes on the machine without a project folder: the home folder, as the apps' cloud clone
 /// (`CLONE_PARENT`).
@@ -264,6 +264,9 @@ struct Saved {
     /// What the script that runs behind the sessions began with, until it ran again.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     began: Vec<clone::Began>,
+    /// The installs of the repositories that were fetched later, until each ended well ([`later`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    installs: Vec<later::Owed>,
 }
 
 #[derive(Default)]
@@ -295,6 +298,8 @@ struct Inner {
     fetch_later: bool,
     /// The installs of those that arrived, by folder.
     installs: std::collections::HashMap<String, later::Install>,
+    /// What a host that starts again needs to know of them.
+    owed: Vec<later::Owed>,
     /// One late clone at a time, and one late install: installs share the setup's user.
     fetch_lock: Arc<Mutex<()>>,
     install_lock: Arc<Mutex<()>>,
@@ -391,6 +396,9 @@ impl Setup {
             inner.changes = saved.changes.clone();
             inner.changes_told = saved.changes_told;
             inner.end = saved.end.clone();
+            // Before any agent asks for one: it waits for an install that runs again.
+            inner.installs = saved.installs.iter().map(later::Owed::known).collect();
+            inner.owed = saved.installs.clone();
         }
         let start = match saved {
             // Cut off behind its sessions, which go on. The clone holds their work now.
@@ -639,6 +647,15 @@ impl Setup {
         let env = env?;
         inner.resuming = true;
         Some((path, env))
+    }
+
+    /// The environment for a hook that was taken ([`Setup::take_resume`]), as it is now. None when the host supplies none
+    /// any more: the hook does not run then, and may be taken again.
+    pub(crate) fn resume_env_now(&self) -> Option<Vec<(String, String)>> {
+        let mut inner = self.inner();
+        let env = inner.resume_env.clone().and_then(|env| env());
+        inner.resuming = env.is_some();
+        env
     }
 
     pub(crate) fn resumed(&self, outcome: Result<(), String>) {
@@ -1044,6 +1061,7 @@ fn save(inner: &Inner, state: &str) -> bool {
             .unwrap_or_default(),
         end: inner.end.clone().filter(|_| !inner.changes_told),
         began: inner.began.clone(),
+        installs: inner.owed.clone(),
     };
     let text = serde_json::to_string_pretty(&saved).unwrap_or_default();
     if let Some(folder) = file.parent() {
@@ -2849,6 +2867,31 @@ mod tests {
         assert!(!resume(&running, &other, limit));
         let _ = std::fs::remove_dir_all(&home);
         let _ = std::fs::remove_dir_all(&other);
+    }
+
+    /// The hook waits for the project's secrets once it is taken: it runs with the credentials that are there then, and
+    /// not at all when they are gone.
+    #[cfg(unix)]
+    #[test]
+    fn a_taken_resume_reads_its_environment_again() {
+        let home = dir("resume-again");
+        let (setup, _) = ready_with(&home, Some(vec![("GH_TOKEN".into(), "first".into())]));
+        assert!(setup.take_resume().is_some());
+        let second = vec![("GH_TOKEN".to_string(), "second".to_string())];
+        setup.set_resume_env(Arc::new({
+            let second = second.clone();
+            move || Some(second.clone())
+        }));
+        assert_eq!(setup.resume_env_now(), Some(second.clone()));
+        assert!(setup.take_resume().is_none(), "it still runs");
+        setup.set_resume_env(Arc::new(|| None));
+        assert_eq!(setup.resume_env_now(), None);
+        setup.set_resume_env(Arc::new(move || Some(second.clone())));
+        assert!(
+            setup.take_resume().is_some(),
+            "it runs once there are credentials again"
+        );
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     /// On a machine that never runs it, the hook stays off with every credential in, and only a repository that has one
