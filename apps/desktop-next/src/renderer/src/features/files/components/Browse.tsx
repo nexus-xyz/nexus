@@ -132,7 +132,7 @@ function TextMatches({ session, query }: { session: string; query: string }) {
       {matches.map((match, i) => (
         <li key={`${match.path}:${match.line}`}>
           {matches[i - 1]?.path !== match.path && <p className="truncate px-3 pt-2 pb-0.5 text-xs font-medium" title={match.path}>{match.path}</p>}
-          <button type="button" onClick={() => openFile(session, match.path, { line: match.line ?? undefined })} className={cn(line, 'truncate font-mono text-xs')}>
+          <button type="button" title={match.text ? (match.line ? `${match.line}: ${match.text}` : match.text) : undefined} onClick={() => openFile(session, match.path, { line: match.line ?? undefined })} className={cn(line, 'truncate font-mono text-xs')}>
             <span className="mr-2 inline-block text-right text-muted-foreground" style={{ width: `${digits}ch` }}>
               {match.line}
             </span>

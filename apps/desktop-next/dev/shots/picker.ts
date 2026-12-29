@@ -123,6 +123,19 @@ export default {
       assert.equal(await row(page, /Opus/).count(), 6)
     },
   },
+  sixSearch: {
+    world: 'accounts-six',
+    run: async (page) => {
+      await open(page)
+      await search(page).fill('opus')
+      const long = page.getByText('di.with.a.long.name@studio-somewhere.dev', { exact: true }).first()
+      await long.waitFor()
+      await long.hover()
+      await page.mouse.move(0, 0)
+      await long.hover()
+      await page.getByRole('tooltip').filter({ hasText: 'di.with.a.long.name@studio-somewhere.dev' }).waitFor()
+    },
+  },
   nothing: {
     ...four,
     run: async (page) => {

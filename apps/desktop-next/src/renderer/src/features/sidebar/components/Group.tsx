@@ -137,7 +137,7 @@ function Whole({ group, letters }: Props) {
       ) : (
         <button type="button" aria-expanded={!folded} onClick={() => toggleGroup(key)} className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-control px-2 text-left text-row font-medium text-foreground active:bg-pressed">
           {!selecting && <Icon icon={icon} size={18} className="-mx-px text-icon" />}
-          <span className="fade-end min-w-0 flex-1">{name}</span>
+          <span title={name} className="fade-end min-w-0 flex-1">{name}</span>
           {/* Its buttons take the place of its marks while the pointer or the focus is on it. */}
           <span className={cn('flex shrink-0 items-center justify-end gap-1.5', !selecting && 'group-focus-within/head:invisible group-hover/head:invisible group-has-data-[state=open]/head:invisible', !selecting && (kind === 'project' ? 'group-focus-within/head:min-w-11 group-hover/head:min-w-11 group-has-data-[state=open]/head:min-w-11' : 'group-focus-within/head:min-w-5 group-hover/head:min-w-5'))}>
             {planned && (

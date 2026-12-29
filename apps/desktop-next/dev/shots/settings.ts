@@ -1108,6 +1108,10 @@ export default {
       await page.getByRole('heading', { name: 'Appearance' }).waitFor()
       await page.keyboard.type('claude')
       await page.getByRole('navigation', { name: 'Settings' }).getByRole('button').first().getByText('Claude account').waitFor()
+      const cut = await page.getByRole('navigation', { name: 'Settings' }).locator('button').evaluateAll((rows) =>
+        rows.flatMap((row) => Array.from(row.querySelectorAll('span.truncate'))).filter((one) => one.scrollWidth > one.clientWidth + 1 && !one.getAttribute('title')).length,
+      )
+      if (cut) throw new Error(`${cut} cut search results have no tooltip`)
     },
   },
   'search-lands': {
