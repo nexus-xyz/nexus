@@ -10,7 +10,7 @@ import { core } from '@/services/core'
 import { call, platform } from '@/services/platform'
 import { keep, startBots } from '../api'
 import { agentOf, BOT_AGENTS, refusalLine } from '../rules/bots'
-import { firstPays, paysFor, type PaysFor, planRow } from '../rules/pays'
+import { firstPays, nobodyPays, paysFor, type PaysFor, planRow } from '../rules/pays'
 
 // What a bot runs on: its model and who pays.
 
@@ -21,13 +21,7 @@ export const useGauge = scopedStore(() => ({ open: false }))
 export function usePayer() {
   const { signedIn, personal, orgName } = useAccess()
   const access = useQuery({ queryKey: ['agents-access'], queryFn: () => call('agents.access'), enabled: signedIn, retry: false }).data
-  return { org: personal ? '' : orgName, plansAllowed: access?.plansAllowed, agents: access?.agents }
-}
-/** Who pays for a new bot of `agentKey` while the person picked nobody. */
-export function useFirstPays(agentKey: string) {
-  const { plansAllowed, agents } = usePayer()
-  const starts = !!usePlansView()?.bots
-  return firstPays({ starts, plansAllowed, route: agents?.find(({ agent }) => agent === agentOf(agentKey))?.route })
+  return { org: personal ? '' : orgName, plansAllowed: access?.plansAllowed }
 }
 export function usePays(bot: Pick<Bot, 'runsOn' | 'owner' | 'agent' | 'pays'>) {
   const { org, plansAllowed } = usePayer()
@@ -38,6 +32,14 @@ const canStart = (view: ReturnType<typeof usePlansView>) => ({ starts: !!view?.b
 export function usePlanRow(pays: PaysFor | undefined) {
   const view = usePlansView()
   return pays && planRow(pays, canStart(view))
+}
+/** Who pays for a new bot. `missing`: nobody yet, and what is needed. */
+export function useNewPays(bot: Pick<Bot, 'runsOn' | 'owner' | 'agent' | 'pays'>): { pays: 'plan' | 'credits'; budget: string; missing?: string } {
+  const { org, plansAllowed } = usePayer()
+  const can = canStart(usePlansView())
+  const pays = paysFor({ ...bot, pays: bot.pays ?? firstPays({ starts: can.starts, plansAllowed }) }, org, plansAllowed)!
+  const nobody = !bot.pays && pays.payer !== 'plan' && !pays.locked
+  return { pays: pays.payer === 'plan' ? 'plan' : 'credits', budget: pays.budget, missing: nobody ? nobodyPays(pays, can) : undefined }
 }
 /** Why this plan cannot pay for the bot, for a pick among models. */
 export const planLocked = (pays: PaysFor | undefined): string | undefined => {
