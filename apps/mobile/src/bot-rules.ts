@@ -73,8 +73,20 @@ export interface NewBotDraft {
   audience: "projects" | "private";
 }
 
-/** `pays`: only when the person said it. The request to send, with its text trimmed, or the line that names the one field to fix. */
-export function newBotRequest(draft: NewBotDraft, pays?: CreateBotRequest["pays"]): { request: CreateBotRequest } | { error: string } {
+/** A payer the person can name when their plan can't pay. */
+export type BotBudget = "credits" | "api_key";
+
+/** Who can pay for a bot in the cloud that no plan can run. Both cost money, so none is chosen for the person. */
+export const BUDGETS: { id: BotBudget; label: string }[] = [
+  { id: "credits", label: "Nexus credits" },
+  { id: "api_key", label: "Your organization's API key" },
+];
+
+/** The person's plan can't pay for this bot, so they name who does. */
+export const needsPayer = (error: unknown): boolean => error instanceof CoreError && error.code === "plan_agent_unsupported";
+
+/** The request to send, with its text trimmed, or the line that names the one field to fix. `pays`: the payer the person named. */
+export function newBotRequest(draft: NewBotDraft, pays?: BotBudget): { request: CreateBotRequest } | { error: string } {
   const name = draft.name.trim();
   const job = draft.job.trim();
   const agent = draft.agent.trim();
@@ -83,9 +95,6 @@ export function newBotRequest(draft: NewBotDraft, pays?: CreateBotRequest["pays"
   if (!agent) return { error: "Pick a coding agent." };
   return { request: { name: name.slice(0, BOT_NAME_MAX), job, agent, ownerKind: draft.ownerKind, runsOn: "cloud", audience: draft.audience, ...(pays && { pays }) } };
 }
-
-/** Whether Gateway refuses a bot because no plan can pay for its agent. The person then says who pays. */
-export const planCantPay = (error: unknown): boolean => error instanceof CoreError && error.code === "plan_agent_unsupported";
 
 /** A message's text to send, or the line to show instead. */
 export function botMessage(text: string): { text: string } | { error: string } {

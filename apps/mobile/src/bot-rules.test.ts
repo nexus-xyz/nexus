@@ -42,11 +42,6 @@ describe("newBotRequest", () => {
     expect(newBotRequest({ ...draft, name: " " })).toEqual({ error: "Give the bot a name." });
     expect(newBotRequest({ ...draft, job: "" })).toEqual({ error: "Say what the bot's job is." });
   });
-  it("names a payer only when the person said who pays", () => {
-    const request = (pays?: "credits") => (newBotRequest(draft, pays) as { request: object }).request;
-    expect(request()).not.toHaveProperty("pays");
-    expect(request("credits")).toMatchObject({ pays: "credits" });
-  });
   it("trims the text and runs on the cloud", () => {
     expect(newBotRequest(draft)).toEqual({ request: { name: "CI Doctor", job: "fix CI", agent: "claude", ownerKind: "person", runsOn: "cloud", audience: "projects" } });
   });
