@@ -9,6 +9,8 @@
 mod check_usage;
 #[path = "orchestra/model_alias.rs"]
 mod model_alias;
+#[path = "orchestra/org_left.rs"]
+mod org_left;
 #[path = "orchestra/read_session_result.rs"]
 mod read_session_result;
 #[path = "orchestra/schedule_enable.rs"]

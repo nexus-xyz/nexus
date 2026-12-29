@@ -21,6 +21,11 @@ pub const INSTRUCTIONS: &str = "To change the Nexus app for the person (archive,
     create, pin, archive or fold projects; open or change Settings), find the action with find_app_action, then run it \
     with do_app_action.";
 
+/// Why an app action of a run in an organization the person switched away from waits.
+pub(crate) const SWITCHED_AWAY: &str = "The person switched to another organization, so the Nexus app shows that one \
+    now. App actions change what the person sees there, so none runs for this session until they are back in its \
+    organization. Go on with the rest of the task, and ask for the action again then.";
+
 /// Keep proposal payloads out of the transcript, even if validation refuses them.
 pub(crate) fn redact_arguments(event: &mut crate::event::WbEvent) {
     use crate::event::WbEvent;
@@ -148,6 +153,14 @@ fn run(
             format!("No action has the id {id}. Call find_app_action."),
         ));
     };
+    // Every action, setup ones too, changes the app the person sees now, in the organization shown: a run of an
+    // organization they switched away from never acts there.
+    if let Ok(record) = workbench.record(caller)
+        && workbench.in_run_scope(&record.scope)
+        && !workbench.in_scope(&record.scope)
+    {
+        return Err(OrchError::new(OrchCode::OrgMismatch, SWITCHED_AWAY));
+    }
     if let Runs::AcpSetup(action) = action.runs {
         return action.run(workbench, caller, grant, args.get("args"), acp_turn);
     }

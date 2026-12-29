@@ -598,7 +598,8 @@ async fn answer(checked: Checked) -> Response<Body> {
                 return json_response(&rpc_result(&id, result));
             }
             if grant.toolsets.bot_memory && super::bot_memory::NAMES.contains(&name) {
-                let gateway = workbench.inner.host.bots_gateway();
+                // The caller's own organization's sign-in, which may not be the one shown.
+                let gateway = workbench.gateway_of(&caller);
                 let gateway =
                     super::bot_turn::client(&workbench, Some(caller.as_str()), name, arguments, gateway).await;
                 let result = match gateway {
@@ -613,7 +614,7 @@ async fn answer(checked: Checked) -> Response<Body> {
                 return json_response(&rpc_result(&id, result));
             }
             if grant.toolsets.bot_setup && super::bot_setup::NAMES.contains(&name) {
-                let gateway = workbench.inner.host.bots_gateway();
+                let gateway = workbench.gateway_of(&caller);
                 let gateway =
                     super::bot_turn::client(&workbench, Some(caller.as_str()), name, arguments, gateway).await;
                 let result = match gateway {

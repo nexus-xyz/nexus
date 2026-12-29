@@ -38,6 +38,52 @@ async fn a_crash_after_the_press_sends_the_continue_once() {
     assert_eq!((back.via, back.limited), (Via::Subscription, Some(stop_at(resets_at))));
 }
 
+/// Starts no agent. The person switched to another organization, and it keeps the sign-ins these name for the runs of
+/// the ones left, by scope and identity.
+#[derive(Default)]
+struct Switched(std::sync::Mutex<Vec<(String, String)>>);
+
+impl crate::Host for Switched {
+    fn launch(&self, _: crate::LaunchRequest) -> futures::future::BoxFuture<'static, Result<crate::Launch>> {
+        Box::pin(async { Err("The stand-in starts nothing.".into()) })
+    }
+    fn ended(&self, _: String, _: crate::ProcessEnd) -> futures::future::BoxFuture<'static, bool> {
+        Box::pin(async { true })
+    }
+    fn price(&self, _: &str, _: &crate::Usage) -> Option<f64> {
+        None
+    }
+    fn emit(&self, _: crate::Emit) {}
+    fn own_key_pays(&self, _: SessionAgent) -> futures::future::BoxFuture<'static, bool> {
+        Box::pin(async { true })
+    }
+    fn background_sign_ins(&self) -> Vec<(String, String)> {
+        self.0.lock().expect("kept").clone()
+    }
+}
+
+/// A session Nexus took over in `gw|a` gets its own agent back while the person is in `gw|b` and the host keeps their
+/// sign-in to `gw|a`: the switch back is this computer's, and its next run starts on that organization's sign-in.
+#[tokio::test]
+async fn a_session_of_the_organization_left_gets_its_agent_back() {
+    let folder = tempfile::tempdir().expect("folder");
+    let host = std::sync::Arc::new(Switched::default());
+    let config = crate::Config {
+        scope: "gw|a".into(),
+        ..crate::Config::default()
+    };
+    let store = crate::Store::open(&folder.path().join("workbench.sqlite3")).expect("store");
+    let workbench = Workbench::attach(store, host.clone(), config).expect("workbench");
+    let project = workbench.add_project(folder.path()).expect("project");
+    let id = waiting(&workbench, &project.id, SessionAgent::Claude, now_ms() + 3_600_000).await;
+    take_over(&workbench, &id, None).await.expect("the press");
+    *host.0.lock().expect("kept") = vec![("gw|a".into(), "a1".into())];
+    workbench.set_scope("gw|b");
+    hand_back(&workbench, &id, false).await.expect("back on the plan");
+    let back = workbench.record(&id).expect("record").summary;
+    assert_eq!((back.agent, back.via), (SessionAgent::Claude, Via::Subscription));
+}
+
 /// Nexus may start its own helpers on the credits. They hand over at the same reset. Another agent, and what outlives
 /// the session, are on the plan.
 #[tokio::test]
