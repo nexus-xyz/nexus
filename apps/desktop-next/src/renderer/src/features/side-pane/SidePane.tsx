@@ -81,7 +81,8 @@ export function SidePane({ session, tool, drawer }: { session: string; tool: str
         <ViewBar border className={cn('pl-2!', ide && !max && 'h-head! pt-0!')}>
           <TabStrip session={session} tool={tool} onPick={takeOver} />
           {platform().has.newWindow && DETACHABLE.has(tool) && !away && <IconButton icon={ExternalLink} label="Move to window" onClick={() => void detach(session, tool).catch(failed("Couldn't open the window"))} />}
-          <ResumeButton session={session} />
+          {/* The IDE's files have the row (Ide.tsx); a maximized pane covers them. */}
+          {(!ide || max) && <ResumeButton session={session} />}
           <IconButton icon={max ? Minimize2 : Maximize2} label={max ? 'Collapse' : 'Expand'} shortcut={max ? keyCaps('Escape') : undefined} onClick={() => setMaximized(session, !max)} />
           <IconButton icon={X} label="Close the pane" onClick={() => closePane(session)} />
         </ViewBar>
