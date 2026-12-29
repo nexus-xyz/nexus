@@ -34,8 +34,8 @@ function Places({ of }: { of: readonly string[] }) {
 }
 
 const Row = ({ children, of }: { of: ReactNode; children: ReactNode }) => (
-  <li className="animate-arrive flex min-h-10 items-center gap-3 px-3.5 py-1.5">
-    <span className="flex w-[74px] shrink-0">{of}</span>
+  <li className="animate-arrive col-span-2 grid min-h-10 grid-cols-subgrid items-center px-3.5 py-1.5">
+    <span className="flex">{of}</span>
     {children}
   </li>
 )
@@ -46,15 +46,15 @@ export function SeenCard({ card: { seen, now }, session, at }: { card: Of<'seen'
     <div className="flex flex-col gap-3">
       {first && <p className="selectable text-foreground">{now ? 'I’m reading across what you connected to see where you could use a hand. You can start typing any time.' : 'I read across what you connected to see where you could use a hand.'}</p>}
       <Panel>
-        <ul aria-label="What Nexus saw" className="flex flex-col py-1.5">
+        <ul aria-label="What Nexus saw" className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 py-1.5">
           {seen.map((one: Seen) => (
             <Row key={one.text} of={<Places of={one.connectors.slice(0, 3)} />}>
-              <span className="selectable min-w-0 flex-1 text-row text-pretty text-foreground">{showHidden(one.text)}</span>
+              <span className="selectable text-row text-pretty text-foreground">{showHidden(one.text)}</span>
             </Row>
           ))}
           {now && (
             <Row of={<span className="pl-1"><Spinner size={14} /></span>}>
-              <span role="status" className="min-w-0 flex-1 text-row text-muted-foreground">
+              <span role="status" className="text-row text-muted-foreground">
                 {showHidden(now)}
               </span>
             </Row>
