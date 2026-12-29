@@ -74,11 +74,11 @@ export function ExternalShares() {
   return (
     <div className="@container">
       <PageSearch label="Search titles" value={typed} onChange={(e) => setTyped(e.target.value)} />
-      <div className="mb-5 flex flex-wrap items-center gap-2">
-        <Select label="Access" value={audience} onValueChange={setAudience} options={AUDIENCES} />
-        <Select label="Status" value={status} onValueChange={setStatus} options={STATES} />
-        {!!members.data?.length && <Select label="Shared by" value={author} onValueChange={setAuthor} options={[{ value: ANY, label: 'Anyone' }, ...members.data.filter(({ email }) => email).map((one) => ({ value: one.email, label: one.name || one.email }))]} />}
-        {!!teams.data?.length && <Select label="Team" value={team} onValueChange={setTeam} options={[{ value: ANY, label: 'Any team' }, ...teams.data.map((one) => ({ value: one.slug, label: one.name }))]} />}
+      <div className="mb-5 grid grid-cols-4 gap-2 @max-[640px]:grid-cols-2 @max-[320px]:grid-cols-1">
+        <Select className="w-full min-w-0!" label="Access" value={audience} onValueChange={setAudience} options={AUDIENCES} />
+        <Select className="w-full min-w-0!" label="Status" value={status} onValueChange={setStatus} options={STATES} />
+        {!!members.data?.length && <Select className="w-full min-w-0!" label="Shared by" value={author} onValueChange={setAuthor} options={[{ value: ANY, label: 'Anyone' }, ...members.data.filter(({ email }) => email).map((one) => ({ value: one.email, label: one.name || one.email }))]} />}
+        {!!teams.data?.length && <Select className="w-full min-w-0!" label="Team" value={team} onValueChange={setTeam} options={[{ value: ANY, label: 'Any team' }, ...teams.data.map((one) => ({ value: one.slug, label: one.name }))]} />}
       </div>
       <Loaded query={shares} what="what is shared outside">
         {(data) => {

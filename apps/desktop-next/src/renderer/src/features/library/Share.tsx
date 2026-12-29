@@ -111,7 +111,7 @@ function People({ page: { id, version }, sharing }: { page: Exported; sharing: S
   const levels: (General | undefined)[] = [undefined, ...(org ? (['org'] as const) : []), 'public']
   const used = (email: string) => {
     const reader = known(email)
-    return reader && readerLine(reader)
+    return reader && usedFor({ opens: reader.opens, reports: 0 })
   }
   const nameOf = ({ kind, id: who }: Member) => (kind === 'teams' ? sharing.teams : sharing.people).find((one) => one.id === who)?.label ?? who
 
@@ -162,7 +162,7 @@ function People({ page: { id, version }, sharing }: { page: Exported; sharing: S
         </li>
         {members.map((member) => (
           <li key={`${member.kind}:${member.id}`}>
-            <Person team={member.kind === 'teams'} name={nameOf(member)} detail={member.kind === 'teams' ? 'Team' : member.kind === 'external' ? [org && `Outside ${org}`, used(member.id)].filter(Boolean).join(' · ') : member.id} email={member.kind === 'teams' ? undefined : member.id}>
+            <Person team={member.kind === 'teams'} name={nameOf(member)} detail={member.kind === 'teams' ? 'Team' : member.kind === 'external' ? [org && 'External', used(member.id)].filter(Boolean).join(' · ') : member.id} email={member.kind === 'teams' ? undefined : member.id}>
               <RoleMenu who={nameOf(member)} role={member.role} roles={rolesOf(member.kind)} disabled={busy} onPick={(role) => void save(withMember(access, member.kind, member.id, role))} onRemove={() => void save(withMember(access, member.kind, member.id, undefined))} />
             </Person>
           </li>

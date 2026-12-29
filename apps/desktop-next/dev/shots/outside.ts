@@ -13,7 +13,7 @@ const menu = async (page: Page, name: string, item: string) => {
 const share = async (page: Page) => {
   await menu(page, 'Spend dashboard', 'Share…')
   await box(page, 'Spend dashboard').getByText('Opened 31 times · Reported once').waitFor()
-  await box(page, 'Spend dashboard').getByText(/Outside Acme · Opened 4 times/).waitFor()
+  await box(page, 'Spend dashboard').getByText(/External · Opened 4 times/).waitFor()
 }
 const yours = (run: (page: Page) => Promise<unknown>, more: object = {}) => ({ world: 'external-shares', path: '/library?tab=yours', run, ...more })
 const reported = async (page: Page) => {
