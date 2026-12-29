@@ -62,6 +62,56 @@ export default {
       await page.getByText('Controlled from iPhone · 2 min ago').waitFor()
     },
   },
+  // Its own row in the settings' list, after This computer (a row the desktop app alone shows) and before Cloud
+  // machines.
+  row: {
+    path,
+    run: async (page) => {
+      const nav = page.getByRole('navigation', { name: 'Settings' })
+      await nav.getByText('Remote control', { exact: true }).waitFor()
+      const rows = await nav.innerText()
+      const at = rows.indexOf('Remote control')
+      assert.ok(rows.indexOf('Schedules') < at && at < rows.indexOf('Cloud machines'), 'between Schedules and Cloud machines')
+    },
+  },
+  // Under approvals, nothing reaches this computer until the person confirms its approver's code. The line says so,
+  // not "Nexus can't be reached", with the code and the press right below it.
+  approver: {
+    path,
+    search: '&remote=approver',
+    run: async (page) => {
+      await main(page).getByText("Can't be reached: confirm this computer's approver by its code").waitFor()
+      await main(page).getByText('K7QH 2MZP 4XWD JRTA').waitFor()
+      await main(page).getByRole('button', { name: 'Confirm', exact: true }).waitFor()
+    },
+  },
+  'approver-confirmed': {
+    path,
+    search: '&remote=approver',
+    run: async (page) => {
+      await main(page).getByRole('button', { name: 'Confirm', exact: true }).click()
+      await main(page).getByText('Ready · 1 phone connected').waitFor()
+      assert.equal(await main(page).getByText('K7QH 2MZP 4XWD JRTA').count(), 0)
+    },
+  },
+  // Gateway offers to vouch for the person's devices: it takes their yes here.
+  'gateway-offer': {
+    path,
+    search: '&remote=gateway',
+    run: async (page) => {
+      await main(page).getByRole('button', { name: 'Trust signed-in devices' }).waitFor()
+    },
+  },
+  // A new phone waits: the person types the code it shows.
+  'approve-device': {
+    path,
+    search: '&remote=on',
+    run: async (page) => {
+      await main(page).getByLabel('Code of the new device').fill('b3vn 6yqk tde2 hwla')
+      await main(page).getByRole('button', { name: 'Approve', exact: true }).click()
+      await main(page).getByText('Pixel is approved.').waitFor()
+    },
+  },
   pending: {
     path,
     search: '&remote=pending',

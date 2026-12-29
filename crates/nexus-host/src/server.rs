@@ -879,6 +879,13 @@ impl Server {
                     Err(error) => Answer::Error(error),
                 },
             },
+            call if DEVICE_SETUP_CALLS.contains(&call) => Reply {
+                id: request.id,
+                answer: match self.device_setup(call, &request.args, peer).await {
+                    Ok(value) => Answer::Ok(value),
+                    Err(error) => Answer::Error(error),
+                },
+            },
             "host_folder" => Reply {
                 id: request.id,
                 answer: match self.folder(&request.args) {
@@ -1112,6 +1119,43 @@ impl Server {
         }
         host.local_sync().set_device(text);
         Ok(())
+    }
+
+    /// A `host_device_*` call ([`DEVICE_SETUP_CALLS`]): the person's app on this computer sets this computer up as one of
+    /// their devices, with the key store this service keeps (`nexus_workbench::session_sync::device_setup`). Only that
+    /// app may: a client Gateway relays cannot confirm an approver, trust Gateway's list or approve a device.
+    async fn device_setup(&self, call: &str, args: &Value, peer: Peer) -> Result<Value, String> {
+        if peer != Peer::Local {
+            return Err(DEVICE_SETUP_REFUSED.into());
+        }
+        self.own_service()?;
+        let text = |name: &str| {
+            args.get(name)
+                .and_then(Value::as_str)
+                .filter(|text| !text.is_empty())
+                .ok_or_else(|| format!("Name the {name}."))
+        };
+        let workbench = self.api.workbench();
+        fn json<T: serde::Serialize>(value: Result<T, String>) -> Result<Value, String> {
+            value.and_then(|value| serde_json::to_value(value).map_err(|error| error.to_string()))
+        }
+        match call {
+            DEVICE_STANDING_CALL => json(workbench.device_standing().await),
+            DEVICE_CONFIRM_APPROVER_CALL => json(workbench.confirm_device_approver(text("approverId")?).await),
+            DEVICE_CARRY_APPROVER_CALL => json(
+                workbench
+                    .carry_device_approver(std::path::Path::new(text("from")?))
+                    .await,
+            ),
+            DEVICE_TRUST_GATEWAY_CALL => json(workbench.trust_gateway_devices().await),
+            DEVICE_APPROVE_CALL => json(
+                workbench
+                    .approve_device(text("code")?)
+                    .await
+                    .map(|name| json!({ "name": name })),
+            ),
+            _ => Err(DEVICE_SETUP_REFUSED.into()),
+        }
     }
 
     /// An app signs the service out (`signOutEngine`), and the service keeps running.
@@ -1548,6 +1592,27 @@ pub const DEVICE_KEY_CALL: &str = "host_device_key";
 const DEVICE_KEY_REFUSED: &str = "Only the Nexus app on this computer hands this host a device key.";
 const NOT_A_DEVICE_KEY: &str = "Not a device key.";
 const SIGNED_OUT_KEY: &str = "Sign the Nexus service in before handing it a device key.";
+
+/// This computer's standing as one of the person's devices: the trust Gateway offers and this computer follows, and
+/// whether its approver is confirmed.
+pub const DEVICE_STANDING_CALL: &str = "host_device_standing";
+/// The person compared the approver's code (`approverId`) with that device's own screen.
+pub const DEVICE_CONFIRM_APPROVER_CALL: &str = "host_device_confirm_approver";
+/// The confirmation of this computer's approver, from another app's key store on this computer (`from`), when it is
+/// this person's, for this device and for the approver Gateway lists now.
+pub const DEVICE_CARRY_APPROVER_CALL: &str = "host_device_carry_approver";
+/// The person opted in to Gateway's own device trust on this computer.
+pub const DEVICE_TRUST_GATEWAY_CALL: &str = "host_device_trust_gateway";
+/// Approve the device that waits with the code it shows (`code`).
+pub const DEVICE_APPROVE_CALL: &str = "host_device_approve";
+const DEVICE_SETUP_CALLS: [&str; 5] = [
+    DEVICE_STANDING_CALL,
+    DEVICE_CONFIRM_APPROVER_CALL,
+    DEVICE_CARRY_APPROVER_CALL,
+    DEVICE_TRUST_GATEWAY_CALL,
+    DEVICE_APPROVE_CALL,
+];
+const DEVICE_SETUP_REFUSED: &str = "Only the Nexus app on this computer sets this computer up as one of your devices.";
 
 /// Who is at the other end of a connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2203,6 +2268,42 @@ pub(crate) mod tests {
             .take_device_key(&json!({ "deviceKey": null }), Peer::Local)
             .expect("taken back");
         assert!(!host.local_sync().on());
+    }
+
+    #[tokio::test]
+    async fn only_the_apps_own_connection_sets_this_computer_up_as_a_device() {
+        let server = local_service(false);
+        let host = server.local.as_ref().expect("the app's service");
+        host.sign_in("https://gateway.invalid", "nxc_first", "https://gateway.invalid|acme");
+        let ask = |call: &str, args: Value, peer: Peer| {
+            let request = Request {
+                id: 1,
+                call: call.into(),
+                args,
+            };
+            let server = &server;
+            async move { server.answer(request, peer).await.answer }
+        };
+        for call in DEVICE_SETUP_CALLS {
+            let args = json!({ "approverId": "dev_a", "from": "/nowhere", "code": "ABCD" });
+            for peer in [Peer::Relayed, Peer::Gateway] {
+                assert_eq!(
+                    ask(call, args.clone(), peer).await,
+                    Answer::Error(DEVICE_SETUP_REFUSED.into()),
+                    "{call}"
+                );
+            }
+            // The app's own connection reaches the engine, which has no session sync without a device key.
+            assert_eq!(
+                ask(call, args, Peer::Local).await,
+                Answer::Error(nexus_workbench::session_sync::device_setup::NOT_READY.into()),
+                "{call}"
+            );
+        }
+        assert_eq!(
+            ask(DEVICE_APPROVE_CALL, json!({}), Peer::Local).await,
+            Answer::Error("Name the code.".into())
+        );
     }
 
     #[tokio::test]
