@@ -458,6 +458,27 @@ export default {
       assert.deepEqual(starts, [])
     },
   },
+  // A cloud that takes them: they go up first, and the start names them.
+  filesGo: {
+    world: 'cloud-plan-files',
+    path: '/?project=pr_docs',
+    run: async (page) => {
+      const starts: string[] = []
+      page.on('request', (request) => request.method() === 'POST' && request.url().includes('/v1/sessions') && starts.push(request.postData() ?? ''))
+      await page.locator('main').getByRole('button', { name: /Opus/ }).last().waitFor()
+      await page.getByRole('textbox').fill('Make the quick start shorter')
+      await page.locator('main input[type=file]').setInputFiles({ name: 'log.txt', mimeType: 'text/plain', buffer: Buffer.from('x') })
+      await page.waitForTimeout(500)
+      assert.equal(await page.getByText("A cloud session on your own plan can't take files yet.").count(), 0)
+      const start = page.getByRole('button', { name: 'Start', exact: true })
+      await page.getByRole('textbox').press('Enter')
+      await start.or(page.locator('#root')).first().waitFor()
+      if (await start.isVisible()) await start.click()
+      await page.waitForURL(/#\/session\/(?!new_)/)
+      assert.equal(starts.length, 1)
+      assert.match(starts[0]!, /"attachments":\["[^"]+"\]/)
+    },
+  },
   // At the limit in the cloud: the account can change, and nothing goes on before its agent starts again.
   sessionLimit: {
     world: 'cloud-session-limit',

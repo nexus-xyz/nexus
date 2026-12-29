@@ -7,12 +7,13 @@ use uuid::Uuid;
 use super::wire::{self, Id, Message, RpcError};
 use super::{ProjectCheck, Redactor, initialize, session};
 use crate::driver::{InputOrigin, Out, Protocol, QueuedTurn, Say, Start, check_mode};
-use crate::event::{PermissionMode, SessionAgent, WbEvent};
+use crate::event::{Effort, PermissionMode, SessionAgent, WbEvent};
 use crate::harness::muse::permission_profile;
 
 mod cards;
 mod items;
 mod turns;
+mod usage;
 
 use turns::{Prompt, RunningTurn, SentSteer, Steer, Submitted};
 
@@ -21,6 +22,8 @@ pub(crate) struct Driver {
     resume: Option<String>,
     history_refusal: Option<&'static str>,
     model: Option<String>,
+    /// The reasoning effort each new turn asks for. None: Muse Code's default.
+    effort: Option<Effort>,
     mode: PermissionMode,
     session: Option<String>,
     closed: bool,
@@ -67,6 +70,7 @@ impl Driver {
             resume: start.resume.then(|| start.native_id.into()),
             history_refusal: super::native_history_refusal(start),
             model: start.model.map(str::to_owned),
+            effort: start.effort,
             mode: start.mode,
             session: None,
             closed: false,
@@ -105,7 +109,7 @@ impl Driver {
             let params = json!({"sessionId": id, "excludeItems": true});
             self.request(Request::ResumePath(version), "session/read", params)
         } else {
-            self.send_open(version, false)?
+            self.send_open(version, false)
         };
         Ok(vec![send(wire::notification("initialized", None)), request])
     }
@@ -114,8 +118,8 @@ impl Driver {
         self.project.get().is_some_and(|check| check.trust.is_trusted())
     }
 
-    fn send_open(&mut self, version: String, moved: bool) -> Result<Out, String> {
-        let profile = permission_profile(self.mode).ok_or("Muse Code could not select a permission profile.")?;
+    fn send_open(&mut self, version: String, moved: bool) -> Out {
+        let profile = permission_profile(self.mode);
         let mut params = json!({"permissionProfile": profile, "config": self.setup.config(self.trusted())});
         if let Some(model) = &self.model {
             params["modelId"] = json!(model);
@@ -132,7 +136,7 @@ impl Driver {
             params["workspaceRoot"] = json!(self.cwd);
             "session/start"
         };
-        Ok(self.command(Request::Session(version, profile), method, params))
+        self.command(Request::Session(version, profile), method, params)
     }
 
     fn opened(&mut self, version: String, profile: &str, result: &Value) -> Result<Vec<Out>, String> {
@@ -212,7 +216,7 @@ impl Driver {
             (Request::Initialize, Ok(info)) => self.open_session(&info),
             (Request::Initialize, Err(error)) => Err(format!("Muse Code could not initialize. {}", error.message)),
             (Request::ResumePath(version), Ok(result)) => match string(&result["session"], "workspaceRoot") {
-                Some(folder) => self.send_open(version, folder != self.cwd).map(|request| vec![request]),
+                Some(folder) => Ok(vec![self.send_open(version, folder != self.cwd)]),
                 None => Err("Muse Code could not report the saved session folder.".into()),
             },
             (Request::ResumePath(_), Err(error)) => Err(format!(
@@ -307,6 +311,9 @@ impl Driver {
                 self.items.item(method, item)
             }
             "item/delta" => self.items.delta(params),
+            // Only the running turn's calls, so a replayed record cannot count twice.
+            "session/tokenUsage" if owns_turn(params) => usage::call(params).into_iter().collect(),
+            "session/contextUsage" => usage::context(params).into_iter().collect(),
             _ => self.cards.notified(method, params),
         }
     }
@@ -332,6 +339,10 @@ impl Driver {
 }
 
 impl Protocol for Driver {
+    fn context_from_usage_update(&self) -> bool {
+        true
+    }
+
     fn open(&mut self) -> Vec<Out> {
         if let Err(error) = check_mode(SessionAgent::Muse, self.mode, None) {
             return self.close(error);
@@ -406,16 +417,10 @@ impl Protocol for Driver {
                 seq,
             )),
             Say::Interrupt { request } => self.interrupt(request),
-            Say::Mode { request, mode } => match permission_profile(mode) {
-                Some(profile) => {
-                    self.modes.push_back((request, profile));
-                    self.next_turn()
-                }
-                None => vec![ack(
-                    request,
-                    Some("Muse Code does not offer this permission mode.".into()),
-                )],
-            },
+            Say::Mode { request, mode } => {
+                self.modes.push_back((request, permission_profile(mode)));
+                self.next_turn()
+            }
             Say::Inspect { request, field, .. } if field == "mcp" && self.session.is_some() => {
                 let params = json!({"sessionId": self.session});
                 vec![self.request(Request::Inventory(Some(request)), session::INVENTORY, params)]
@@ -433,7 +438,12 @@ impl Protocol for Driver {
                 request_id: request,
                 result: Err("Muse Code does not offer this action in Nexus.".into()),
             }],
-            Say::Model { request, .. } | Say::Effort { request, .. } | Say::Fast { request, .. } => vec![ack(
+            // `turn/start` carries the effort, so the next turn uses it.
+            Say::Effort { request, effort } => {
+                self.effort = effort;
+                vec![ack(request, None)]
+            }
+            Say::Model { request, .. } | Say::Fast { request, .. } => vec![ack(
                 request,
                 Some("Start a new Muse Code session to change this setting.".into()),
             )],

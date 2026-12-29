@@ -76,7 +76,7 @@ export function PullView({ session, number }: { session: string; number: string 
         <Button size="sm" variant="ghost" icon={ArrowLeft} onClick={back}>
           Back
         </Button>
-        <h1 className="min-w-0 flex-1 truncate text-sm font-medium">
+        <h1 className="min-w-0 flex-1 truncate text-sm font-medium" title={`#${number}${title ? ` · ${title}` : ''}`}>
           #{number} {title && <>· {title}</>}
         </h1>
         {state && state in STATES && <Badge tone={STATES[state as keyof typeof STATES][1]}>{STATES[state as keyof typeof STATES][0]}</Badge>}

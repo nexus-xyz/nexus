@@ -262,7 +262,10 @@ mod implicit_mode_tests {
 
     #[cfg(feature = "muse")]
     #[test]
-    fn muse_starts_in_plan_when_nobody_chose_a_mode() {
-        assert_eq!(unchosen_mode(SessionAgent::Muse), Ok(PermissionMode::Plan));
+    fn muse_starts_in_manual_or_the_saved_mode() {
+        assert_eq!(unchosen_mode(SessionAgent::Muse), Ok(PermissionMode::Default));
+        let picks = serde_json::json!({"mode": "default"});
+        let (mode, _) = saved_mode(&picks, &ProjectDefaults::default(), SessionAgent::Muse);
+        assert_eq!(mode, PermissionMode::Default);
     }
 }

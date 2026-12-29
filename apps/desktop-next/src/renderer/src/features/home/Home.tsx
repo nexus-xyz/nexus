@@ -42,6 +42,7 @@ import { ACCESS, NotSeen, ownMachine, sawPayer, usePay, usePlanQuestion, useStar
 import type { begin as Begin } from './begin'
 import { readBegin } from './index'
 import { OWN } from '@/models/ownAgents'
+import { planTakesFiles } from './planFiles'
 import { NO_BRANCH, NO_FILES, SEE_FILES } from './words'
 import { startWords, useRefused } from '@/models/sessions/starting'
 
@@ -208,7 +209,7 @@ export function Home({ project: asked }: { project?: string }) {
   const plans = pay?.kind === 'plan' || pay?.kind === 'connect'
   const own = chosen.own
   const keyed = hasKey(useQuery({ ...ACCESS, enabled: plans && attached, retry: false }).data, start.data?.start.agent.value ?? '') !== false
-  const cannot = own && attached ? OWN_NO_FILES : plans && (chosen.base || chosen.review) ? NO_BRANCH : attached && plans ? `${NO_FILES} ${takesFiles() && keyed ? 'Remove them, or pick Nexus next to the model.' : 'Remove them to send.'}` : attached && byPlan && ownMachine(start.data) && !takesFiles() ? "A new cloud session can't take files yet. Remove them to send." : undefined
+  const cannot = own && attached ? OWN_NO_FILES : plans && (chosen.base || chosen.review) ? NO_BRANCH : attached && plans && !planTakesFiles() ? `${NO_FILES} ${takesFiles() && keyed ? 'Remove them, or pick Nexus next to the model.' : 'Remove them to send.'}` : attached && byPlan && ownMachine(start.data) && !takesFiles() ? "A new cloud session can't take files yet. Remove them to send." : undefined
   /** Its first message goes to the cloud, wherever the project is. */
   const toCloud = !askCopy && !own && (inCloud || !!repo || (start.data ? start.data.start.where.value.kind !== 'local' : project?.server === 'cloud'))
   const { personal } = useAccess()

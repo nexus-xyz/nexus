@@ -82,7 +82,7 @@ function Waiting({ session, waiting }: { session: string; waiting: readonly Term
       <header className="flex flex-wrap items-center gap-2 py-1.5 pr-1.5 pl-3">
         <button type="button" aria-expanded={!folded} onClick={() => setFolded(!folded)} className="flex min-w-52 flex-1 items-center gap-1.5 rounded-sm text-left text-sm font-medium">
           <Chevron open={!folded} className="text-faint" />
-          <span className="truncate">{waiting.length === 1 ? '1 command needs your approval to run' : `${waiting.length} commands need your approval to run`}</span>
+          <span className="min-w-0 text-pretty">{waiting.length === 1 ? '1 command needs your approval to run' : `${waiting.length} commands need your approval to run`}</span>
         </button>
         {busy ? (
           <span role="status" className="text-xs text-muted-foreground">

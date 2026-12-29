@@ -84,6 +84,8 @@ export interface World {
   ownKey?: true
   /** The engine lets Nexus's own agent go on with a session that waits for the plan (./plans.ts). */
   nexusGoesOn?: true
+  /** The cloud takes files on a start that the person's plan pays for. */
+  planAttachments?: true
   /** What the cloud can already do that an older one cannot. */
   cloudCan?: ('startNotes' | 'cancelStart' | 'terminalList')[]
   /** Cloud sessions whose machine is older than their server: it refuses some calls with `unknown_call`. */

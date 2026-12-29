@@ -113,7 +113,7 @@ export function sessionSteps({ page, home, project, say, until, worktree }: Cont
       await say('make a plan')
       await card.waitFor()
       await page.waitForTimeout(1000)
-      await card.getByRole('button', { name: 'Yes, auto-accept edits' }).click()
+      await card.getByRole('button', { name: 'Edit files' }).click()
       await card.waitFor({ state: 'detached' })
       await log.getByText('Accepted: the plan').last().waitFor()
       await main.getByRole('button', { name: /Edit files/ }).waitFor()

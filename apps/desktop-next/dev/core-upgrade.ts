@@ -54,7 +54,8 @@ const { env, home, remove } = await fakeEnv(GATEWAY, async (home) => {
   // It also writes down the MCP servers that it gets. The values are made up.
   const agent = join(bin, 'agent.mjs')
   await writeFile(agent, `import { appendFileSync } from 'node:fs'
-process.stdin.on('data', (data) => appendFileSync(${JSON.stringify(join(home, 'got.txt'))}, data))
+// A run that keeps no session is no agent of one: the engine has a new session named that way, and gives it the words too.
+if (!process.argv.includes('--no-session-persistence')) process.stdin.on('data', (data) => appendFileSync(${JSON.stringify(join(home, 'got.txt'))}, data))
 if (process.argv.join(' ').includes('--mcp-config')) appendFileSync(${JSON.stringify(join(home, 'servers.txt'))}, JSON.stringify([process.argv, Object.values(process.env).filter((value) => value.includes(${JSON.stringify(SECRET)}))]) + '\\n')
 await import(${JSON.stringify(new URL('steps-agent.mjs', import.meta.url).href)})
 `)

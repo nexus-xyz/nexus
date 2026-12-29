@@ -95,7 +95,9 @@ export default {
   // What the organization does not allow stays in sight, with the reason.
   rules: at('ch_trip', async (page) => {
     await box(page).getByText('Your organization has turned off public links. You can share with specific people.').waitFor()
-    if (await box(page).getByRole('radio', { name: /^Anyone with the link/ }).isEnabled()) throw new Error('A public link can be chosen')
+    const off = box(page).getByRole('radio', { name: /^Anyone with the link/ })
+    if (await off.isEnabled()) throw new Error('A public link can be chosen')
+    if ((await off.evaluate((one) => getComputedStyle(one).opacity)) !== '1') throw new Error('The reason a choice is off is dimmed')
     await pick(page, /^People outside Acme/)
     await box(page).getByText('Allowed: partner.example').waitFor()
     if (await box(page).getByRole('switch', { name: 'Readers can continue in a copy' }).isEnabled()) throw new Error('Readers outside can continue')

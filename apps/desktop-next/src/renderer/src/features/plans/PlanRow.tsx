@@ -73,7 +73,7 @@ export function PlanRow({ maker, connects, locked, cloudToo, manage }: { maker: 
             const text = (
               <span className="min-w-0 flex-1 py-1.5">
                 <span className="flex items-center gap-1.5 text-sm text-foreground">
-                  <span className="truncate">{nameOf(maker, one)}</span>
+                  <span title={nameOf(maker, one)} className="truncate">{nameOf(maker, one)}</span>
                   {one.connected && <Yes />}
                 </span>
                 <About words={[one.email && one.plan, words]} ended={endedWords(maker, one)} />

@@ -199,8 +199,11 @@ function Log({ channel, re, count, to, children }: { channel: string; re?: strin
 function Thread({ info, channel, id, wanted }: { info: BoardInfo; channel: string; id: string; wanted?: string }) {
   const { data, isPending, isError, error, refetch } = useThread(id)
   const [width, setWidth] = useThreadWidth()
+  // In a narrow window it covers the conversation, and the focus would stay on what is under it.
+  const place = useRef<HTMLElement>(null)
+  useEffect(() => place.current?.focus({ preventScroll: true }), [])
   return (
-    <aside aria-label="Thread" style={{ '--thread': `${width}px` } as React.CSSProperties} className="animate-arrive absolute inset-0 z-10 flex flex-col border-l border-border bg-cover @3xl:relative @3xl:bg-transparent @3xl:w-(--thread) @3xl:shrink-0">
+    <aside ref={place} tabIndex={-1} aria-label="Thread" style={{ '--thread': `${width}px` } as React.CSSProperties} className="outline-none animate-arrive absolute inset-0 z-10 flex flex-col border-l border-border bg-cover @3xl:relative @3xl:bg-transparent @3xl:w-(--thread) @3xl:shrink-0">
       <Splitter side="right" value={width} min={THREAD.min} max={THREAD.max} onChange={setWidth} onReset={() => setWidth(THREAD.usual)} className="absolute inset-y-0 -left-0.5 z-10 hidden @3xl:block" />
       <div className="flex h-10 shrink-0 items-center gap-2 border-b border-border pr-2 pl-4">
         <h2 className="flex-1 text-sm font-semibold">Thread</h2>

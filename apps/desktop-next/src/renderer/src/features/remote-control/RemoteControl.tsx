@@ -6,7 +6,7 @@ import { setPrefs, useDesktop } from '@/models/desktop'
 import { platform } from '@/services/platform'
 import { Button, Spinner, Switch } from '@/ui'
 import { answerDevice, requestApproval, sameNetwork, turnOff, turnOn } from './act'
-import { ago, nameOf } from './questions'
+import { ago, nameOf, STORED } from './questions'
 import { useRemote } from './state'
 
 // Settings › This computer › Remote control: the GPUI app's Settings › Devices, "Phone control"
@@ -33,6 +33,11 @@ export function linkLine(link: RemoteLink | undefined): { tone: 'good' | 'waitin
 
 /** The switch's line: other devices connect only while it is on (devices/gateway_trust.rs `control_detail`). */
 function detail(view: RemoteView, on: boolean): string {
+  const words = whatItDoes(view, on)
+  // An organization that keeps sessions end-to-end encrypted gives its servers nothing to read.
+  return on || view.control?.endToEnd === true ? words : `${words} ${STORED}`
+}
+function whatItDoes(view: RemoteView, on: boolean): string {
   if (view.device.trust === 'gateway') return on ? 'Devices signed in to your account can start and continue sessions on this computer. Turn off to stop them.' : 'Turn on to let devices signed in to your account start and continue sessions on this computer.'
   return on ? 'Your trusted devices can start and continue sessions on this computer. Commands stay encrypted.' : 'Turn on to let all your trusted devices start and continue sessions on this computer. Commands stay encrypted.'
 }
@@ -102,6 +107,8 @@ function Switches({ view }: { view: RemoteView }) {
   const control = view.control
   const on = !!control?.enabled
   const link = linkLine(control?.link)
+  // On since before servers kept sessions: phones reach this computer only once the person agrees to that.
+  const older = on && control?.consent !== true && control?.endToEnd === false
   // Until this computer is one of the person's devices, there is no Remote control to turn on.
   const setUp = view.device.state !== 'trusted' && !control?.available
   return (
@@ -113,7 +120,14 @@ function Switches({ view }: { view: RemoteView }) {
         {busy === 'switch' && <Spinner size={14} />}
         <Switch label="Remote control" checked={on} disabled={!control?.available || !!busy} onCheckedChange={(next) => void act('switch', () => (next ? turnOn(view) : turnOff()))()} />
       </Row>
-      {on && (
+      {older && (
+        <Row label="Your phone can't reach this computer yet" hint={STORED}>
+          <Button loading={busy === 'older'} disabled={!!busy} onClick={() => void act('older', () => turnOn(view))()}>
+            Finish turning on
+          </Button>
+        </Row>
+      )}
+      {on && !older && (
         <Row label="Connection" hint={control?.presence ?? control?.pairing}>
           <Status tone={link.tone}>{link.text}</Status>
         </Row>

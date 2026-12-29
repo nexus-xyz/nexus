@@ -21,3 +21,5 @@ export const after = (steps: readonly Step[], step: Step): Step | 'done' => step
 export const before = (steps: readonly Step[], step: Step): Step | undefined => steps[steps.indexOf(step) - 1]
 /** What "Set up later" leaves for the sidebar. */
 export const owed = (steps: readonly Step[], step: Step, saved: readonly string[]) => [...new Set([...saved, ...steps.slice(steps.indexOf(step))])]
+/** What "Finish setup" lists: what was put off, is for this person, and is not known to be done. */
+export const leftOf = (steps: readonly Step[], saved: readonly string[], done: readonly Step[]) => steps.filter((step) => saved.includes(step) && !done.includes(step))

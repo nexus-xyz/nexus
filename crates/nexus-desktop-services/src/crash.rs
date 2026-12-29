@@ -37,12 +37,20 @@ pub fn install() {
     }
 }
 
-/// The crash the last run left, once.
-pub fn take() -> Option<SeenCrash> {
-    nexus_desktop_core::crash::take_installed()
+/// The crash the last run left, once, with the OS version its report sends ([`report_os_version`]). Blocking: run it
+/// off the UI thread.
+pub fn take() -> Option<(SeenCrash, String)> {
+    nexus_desktop_core::crash::take_installed().map(|seen| (seen, report_os_version()))
 }
 
-/// The operating system and its version (`Fedora Linux 44`), read once. Blocking: run it off the UI thread.
+/// A crash report's `osVersion`: the OS version's major and minor parts only (`15.1`), as the usage signals send it and
+/// PRIVACY.md says, or `unknown`. Blocking the first time.
+fn report_os_version() -> String {
+    nexus_desktop_core::signals::sent_os_version().unwrap_or_else(|| "unknown".into())
+}
+
+/// The operating system and its version (`Fedora Linux 44`), read once, for feedback. Not for a crash report: see
+/// [`take`]. Blocking: run it off the UI thread.
 pub fn os_version() -> String {
     static VERSION: OnceLock<String> = OnceLock::new();
     VERSION
@@ -219,6 +227,26 @@ mod tests {
         assert_eq!(sent["osVersion"], "unknown");
         assert_eq!(sent["crash"]["appVersion"], "0.1.2");
         assert!(summary(&sent["crash"]).starts_with("panic in nexus-code: called [quoted]"));
+    }
+
+    /// A crash report sends the OS version's major and minor parts only (`10.0`), never the build (`10.0.22631`) or a
+    /// Linux distribution's name.
+    #[test]
+    fn a_report_sends_only_the_os_versions_major_and_minor() {
+        let os_version = report_os_version();
+        let expected = nexus_desktop_core::signals::sent_os_version();
+        assert_eq!(os_version, expected.as_deref().unwrap_or("unknown"));
+        let sent = feedback(&crash(None), &os_version, "");
+        for field in [&sent["osVersion"], &sent["crash"]["osVersion"]] {
+            let field = field.as_str().expect("osVersion is text");
+            assert_eq!(field, os_version);
+            if field != "unknown" {
+                assert!(field.split('.').count() <= 2, "{field}");
+                assert!(!field.contains(' '), "{field}");
+                let raw = nexus_desktop_core::signals::os_version().expect("a sent version has a raw one");
+                assert!(raw.starts_with(field), "{field} is not a prefix of {raw}");
+            }
+        }
     }
 
     /// The real capture: a child copy of this test binary panics with the hook installed (`NEXUS_GPUI_TEST_PANIC`, set

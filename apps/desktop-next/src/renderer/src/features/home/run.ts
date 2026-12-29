@@ -29,6 +29,7 @@ import { notSeen, payNow } from './payNow'
 import { countStart } from './Starters'
 import { wishOf } from './start'
 import { NotSeen, ownMachine, sawPayer, type Start, usePlanQuestion } from './startWith'
+import { planTakesFiles } from './planFiles'
 import { NO_BRANCH, NO_FILES } from './words'
 
 // What a start asks for, behind its page (./begin.ts). Each step looks first whether the person still wants it.
@@ -211,11 +212,13 @@ async function inProject(id: string, one: Begun, spec: Extract<Spec, { way: 'pro
   const plan = byPlan ? await payer(id, spec, shown, { start: seen, pay: tray, said }) : null
   on()
   const files = filesOf(box).length > 0
-  if (plan && (files || chosen.base || chosen.review)) throw new Error(files ? NO_FILES : NO_BRANCH)
+  if (plan && (chosen.base || chosen.review)) throw new Error(NO_BRANCH)
+  if (plan && files && !planTakesFiles()) throw new Error(NO_FILES)
   // Said, so that a server that would now take another one starts nothing.
   const provider = ownMachine(shown) ? 'nexus' : (wish.provider ?? (at.server === 'local' ? shown.start.provider.value : undefined))
   if (files) step('Uploading your files')
-  const { ids: attachments } = await upload(box, at.server, null)
+  // A start on the person's plan is a cloud session, wherever its project is.
+  const { ids: attachments } = await upload(box, plan ? 'cloud' : at.server, null)
   on()
   if (repo) at.id = (await making())!
   step()
@@ -223,7 +226,7 @@ async function inProject(id: string, one: Begun, spec: Extract<Spec, { way: 'pro
   const shows = repo && { agent, ...(shown.start.model.from === 'project' && { model: shown.start.model.value }) }
   const text = one.text
   const own: StartArgs = plan
-    ? { by: 'plan', args: { project: at.id, agent: agent!, login: plan, model: shown.start.model.value ?? undefined, effort: shown.start.effort.value ?? undefined, mode: shown.start.mode.value ?? undefined, text } }
+    ? { by: 'plan', args: { project: at.id, agent: agent!, login: plan, model: shown.start.model.value ?? undefined, effort: shown.start.effort.value ?? undefined, mode: shown.start.mode.value ?? undefined, text, ...(attachments.length > 0 && { attachments }) } }
     : { by: 'core', args: { project: at.id, text, ...autoOf(shown), ...shows, ...shown.usual, ...wish, ...(provider && { provider }), attachments, account: shown.account }, ...(spec.notes && at.server === 'cloud' && { notes: spec.notes }) }
   // A failed session that was started again, and nobody answered: the same words are that one.
   const again: Again | undefined = at.server === 'cloud' ? repeats(text, own) : undefined

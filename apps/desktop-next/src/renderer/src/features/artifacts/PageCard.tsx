@@ -17,7 +17,7 @@ export function PageCard({ session, id, title }: { session: string; id: string; 
   const name = title ?? 'Page'
   return (
     <div className="mt-1 flex h-9 w-full items-center rounded-control border border-border pr-1">
-      <button type="button" onClick={() => openPage(session, id)} className="transition-state flex h-full min-w-0 flex-1 items-center gap-2 rounded-control px-3 text-left text-sm hover:bg-hover active:bg-pressed">
+      <button type="button" title={name} onClick={() => openPage(session, id)} className="transition-state flex h-full min-w-0 flex-1 items-center gap-2 rounded-control px-3 text-left text-sm hover:bg-hover active:bg-pressed">
         <Icon icon={FileText} size={14} className="shrink-0 text-icon" />
         <span className="min-w-0 flex-1 truncate text-foreground">{name}</span>
         <span className="text-xs text-muted-foreground">{opened ? 'Opened' : 'Open'}</span>

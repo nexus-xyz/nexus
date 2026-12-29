@@ -122,6 +122,8 @@ impl Agent {
             (Self::Vibe, Some(Platform::Windows)) if cfg!(feature = "vibe") => {
                 r#"powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://astral.sh/uv/install.ps1 | iex; & (Join-Path ([Environment]::GetFolderPath('UserProfile')) '.local\bin\uv.exe') tool install --python 3.14 mistral-vibe""#
             }
+            // https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/install-copilot-cli
+            (Self::Copilot, Some(Platform::Windows)) => "winget install GitHub.Copilot",
             _ => self.install_command_on(platform),
         }
     }
@@ -131,7 +133,12 @@ impl Agent {
             // Grok 1.0.92, Getting Started, "Windows (PowerShell)": https://docs.x.ai/build/overview
             (Self::Grok, Some(Platform::Windows)) => "irm https://x.ai/cli/install.ps1 | iex",
             // https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/install-copilot-cli
-            (Self::Copilot, Some(Platform::Windows)) => "winget install GitHub.Copilot",
+            // The app runs it with no input, where WinGet would stop at its first-run question about source terms.
+            // These flags are WinGet's own: https://learn.microsoft.com/windows/package-manager/winget/install
+            (Self::Copilot, Some(Platform::Windows)) => concat!(
+                "winget install --id GitHub.Copilot --exact --accept-source-agreements --accept-package-agreements ",
+                "--disable-interactivity"
+            ),
             // Windows runs a command in `cmd.exe` (`/C`), where `|` pipes to a program, not to PowerShell: each
             // command below starts `powershell` itself and escapes the pipe (`^|`) for `cmd.exe`.
             // Claude Code, "Install on native Windows", "Windows PowerShell": https://code.claude.com/docs/en/setup
@@ -251,10 +258,26 @@ mod tests {
 
     #[test]
     fn grok_and_copilot_installers_match_the_local_shell() {
+        // The person copies GitHub's documented line. The app runs it with no input, so WinGet must not ask.
         assert_eq!(
-            Agent::Copilot.install_command_on(Some(Platform::Windows)),
+            Agent::Copilot.copy_install_command_on(Some(Platform::Windows)),
             "winget install GitHub.Copilot"
         );
+        let run = Agent::Copilot.install_command_on(Some(Platform::Windows));
+        assert!(run.starts_with("winget install --id GitHub.Copilot --exact "), "{run}");
+        for flag in [
+            "--accept-source-agreements",
+            "--accept-package-agreements",
+            "--disable-interactivity",
+        ] {
+            assert!(run.contains(flag), "{run}");
+        }
+        for platform in [Platform::MacOs, Platform::Linux] {
+            assert_eq!(
+                Agent::Copilot.install_command_on(Some(platform)),
+                "curl -fsSL https://gh.io/copilot-install | bash"
+            );
+        }
         assert_eq!(
             Agent::Grok.install_command_on(Some(Platform::Windows)),
             "irm https://x.ai/cli/install.ps1 | iex"

@@ -138,6 +138,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     lists_every_change: false,
     mcp_result_wrapper: None,
     own_turn_quiet: Duration::from_secs(30),
+    approval_deadline: None,
 };
 
 /// Auto uses Grok's base `ask` mode. Confirming `ask` leaves the opening Auto-review setting in effect.

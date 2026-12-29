@@ -188,7 +188,7 @@ export function Panel({ at, agent, model, effort, fast, provider, account, sessi
                         label={
                           <span className="flex min-w-0 items-baseline gap-2">
                             <CutName>{row.name}</CutName>
-                            {whose && <span className="fade-end min-w-0 text-xs text-muted-foreground">{whose}</span>}
+                            {whose && <CutName className="text-xs text-muted-foreground">{whose}</CutName>}
                           </span>
                         }
                         detail={(why !== whole && why) || spent}
@@ -273,10 +273,10 @@ function CutName({ children, className }: { children: string; className?: string
   const [cut, setCut] = useState(false)
   useLayoutEffect(() => {
     const one = name.current!
-    const watch = new ResizeObserver(() => setCut(one.scrollWidth > one.clientWidth))
+    const watch = new ResizeObserver(() => one.isConnected && setCut(one.scrollWidth > one.clientWidth))
     watch.observe(one)
     return () => watch.disconnect()
-  }, [children])
+  }, [children, cut])
   const text = (
     <span ref={name} className={cn('fade-end min-w-0', className)}>
       {children}

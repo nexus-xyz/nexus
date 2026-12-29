@@ -203,11 +203,11 @@ An error that nothing handled in the page, in main or in the host goes from the 
 
 ### Remote control
 
-A phone signed in to the same account starts and steers sessions on this computer. The engine does all of it (`crates/nexus-workbench/src/device_link`): the link that phones reach, the consent, the devices that may control the computer. The app gives it one thing and asks the person three things.
+A phone signed in to the same account starts and steers sessions on this computer. The engine does all of it (`crates/nexus-workbench/src/device_link`): the link that phones reach, the consent, the devices that may control the computer. The app gives it one thing and asks the person two things.
 
 - **The device key.** The engine syncs as this computer only with its device key: an X25519 and an Ed25519 key in 64 bytes (`src/host/deviceKey.ts`). The host keeps it beside the sign-in, as `<gateway>#e2e-device` (`src/host/tokens.ts`), and hands it to the engine after each sign-in of the engine (`host_device_key`, only on the app's own connection). It never reaches the page. An app that took the place of the GPUI app takes that app's key, so the person's devices still know this computer.
 - **Joining the person's devices** (`src/host/remote.ts`). The computer registers its public keys by itself when Gateway trusts a sign-in alone, or when it is the person's first device. Otherwise Settings offers "Request approval", and a trusted device says yes. An engine without `host_device_key` makes the page say to update Nexus.
-- **The questions** (`features/remote-control`). After a sign-in the window asks once to turn Remote control on: a yes needs a sign-in in the last 18 hours, so a later one signs in again first. A phone that asks to control the computer, and a phone that asks to turn Remote control on, are a dialog each. The window reads the engine every 3 s while the person looks at it, and once a minute otherwise.
+- **The questions** (`features/remote-control`). The app never offers Remote control by itself. The person turns it on in Settings, or when their phone asks for it, and both places say what Nexus servers keep. The first time, the engine takes only a sign-in of the last 18 hours, so an older one signs in again first. A phone that asks to control the computer, and a phone that asks to turn Remote control on, are a dialog each. The window reads the engine every 3 s while the person looks at it, and once a minute otherwise.
 - **A sign-out** first asks the engine to take this computer's yes back from Gateway, for at most 5 s (`beforeSignOut` in `src/host/auth.ts`).
 
 ## 8. Numbers

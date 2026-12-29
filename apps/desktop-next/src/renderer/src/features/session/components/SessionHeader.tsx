@@ -39,7 +39,7 @@ export function SessionHeader({ session }: { session: string }) {
         {renaming ? (
           <Title session={session} title={row.title} />
         ) : (
-          <h1 className="min-w-0 truncate font-medium text-foreground" onDoubleClick={() => !begins && useRenaming.setState(session, true)}>
+          <h1 className="min-w-0 truncate font-medium text-foreground" title={row.title} onDoubleClick={() => !begins && useRenaming.setState(session, true)}>
             {row.title}
           </h1>
         )}
