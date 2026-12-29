@@ -546,11 +546,12 @@ fn a_restart_is_told_apart_from_a_stop() {
 }
 
 #[test]
-fn a_session_changes_who_pays_only_with_its_agent() {
+fn a_session_refuses_a_payer_or_an_agent_it_cannot_have() {
     on_a_still_clock(async {
         let mut host = host(&["a"], json!({})).await;
         for (args, param) in [
-            (json!({"via": "nexus"}), json!("via")),
+            // It did not start on a plan, so there is none to go back to.
+            (json!({"via": "subscription"}), json!("via")),
             (json!({"agent": "codex", "via": "a friend"}), json!("via")),
             (
                 json!({"agent": "codex", "expectedAgent": "nobody"}),
