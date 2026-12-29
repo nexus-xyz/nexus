@@ -9,7 +9,7 @@ import { useServerOf, useSessionRow } from './sessions'
 // person: they press, for this one session, and the plan pays again once it resets.
 
 export interface OwnKey {
-  /** "Acme's API key" */
+  /** "your organization's key" */
   name: string
   /** It pays now, and the plan again from then on. */
   until?: string
@@ -22,7 +22,7 @@ export function useOwnKey(session: string): OwnKey | undefined {
   const { signedIn, personal, orgName } = useAccess()
   const offered = useOffered('ownKey')
   const onPlan = !!row?.details?.provider?.startsWith('subscription')
-  const until = row?.details?.planPaysFrom ?? undefined
+  const until = row?.details?.planAgent ? undefined : (row?.details?.planPaysFrom ?? undefined)
   // The engine moves a running conversation to another login only for these agents.
   const moves = useAgents((s) => !!s.agents?.find(({ agent }) => agent === row?.agent)?.can?.includes('moveSession'))
   const asks = here && !!offered && signedIn && (until !== undefined || (onPlan && moves))
@@ -30,5 +30,5 @@ export function useOwnKey(session: string): OwnKey | undefined {
   if (!asks) return undefined
   const pays = access?.agents.find(({ agent }) => agent === row?.agent)?.routes.some(({ route, available, access }) => route === 'gateway' && available && access === 'byok')
   if (!until && !pays) return undefined
-  return { name: personal || !orgName ? 'your own API key' : `${orgName}'s API key`, until }
+  return { name: personal || !orgName ? 'your own key' : "your organization's key", until }
 }

@@ -1,6 +1,7 @@
 import { useQueries, useQuery } from '@tanstack/react-query'
 import type { Choice, Place } from '@shared/nexus-kit/protocol/types'
-import { resetsOn } from '@shared/view-models'
+import { resetsSoon } from '@shared/view-models'
+import { planOf } from '@/lib/format'
 import { useAccess } from '@/models/access'
 import { useAgents } from '@/models/agents'
 import type { SessionLogin } from '@shared/rest/sessionLogin'
@@ -33,6 +34,7 @@ interface From {
   session?: boolean
   login?: SessionLogin
   ownKey?: OwnKey
+  nexusCan?: boolean
   creditsUntil?: string
   choices: { agent: readonly Choice[]; model: readonly Choice[] } | undefined
   /** The account whose models show. */
@@ -40,6 +42,9 @@ interface From {
   /** False: only what is known already. Nothing is asked for a closed picker. */
   open: boolean
 }
+
+/** "Until 3:40 PM", "Until tomorrow at 9:00 AM" */
+const untilReset = (at: string) => `Until ${resetsSoon(Date.parse(at), now()).replace(/^at /, '')}`
 
 interface Answer {
   providers: string[]
@@ -60,7 +65,7 @@ const asks = ({ server, project, where }: PickerPlace, agent: string, provider?:
 })
 
 /** Who can pay here and what each of them runs, as the servers say it. */
-export function useOffers({ at, agent, provider, account, session, login, ownKey, creditsUntil, choices, view, open }: From) {
+export function useOffers({ at, agent, provider, account, session, login, ownKey, nexusCan, creditsUntil, choices, view, open }: From) {
   const access = useAccess()
   const { signedIn, personal, orgName } = access
   const here = at?.server === 'local' && at.where?.kind !== 'cloud' && platform().has.localEngine
@@ -87,11 +92,11 @@ export function useOffers({ at, agent, provider, account, session, login, ownKey
     cloud: at?.server !== 'cloud' || at.where?.kind !== 'cloud' ? undefined : session ? login && { offered: [], logins: loginsOf(kept ?? [], agent, login) } : at.where.machine ? undefined : cloud,
   }
   const all = accountsOf(from)
-  const paid = ownKey ? all.map((one) => (one.key === NEXUS ? { ...one, name: ownKey.name.replace(/^y/, 'Y'), about: ownKey.until ? `Until ${resetsOn(Date.parse(ownKey.until), now())}` : 'Until your plan resets', ownKey: true as const } : one)) : all
+  const paid = ownKey ? all.map((one) => (one.key === NEXUS ? { ...one, name: ownKey.name.replace(/^y/, 'Y'), about: ownKey.until ? untilReset(ownKey.until) : 'Until your plan resets', ownKey: true as const } : one)) : nexusCan ? all.map((one) => (one.key === NEXUS ? { ...one, name: 'Nexus credits' } : one)) : all
   // What the server left open is the agent's usual payer on this computer. In the cloud that is Nexus.
   const usual = provider ?? (agent && (answerOf(agent)?.payer ?? (here && (!signedIn || rules?.agents.find((one) => one.agent === agent)?.route === 'subscription') ? 'subscription' : NEXUS)))
   const current = agent === OWN ? MINE.key : login && agent ? accountKey(agent, login.id) : keyOf(paid, agent, usual, account)
-  const payers = creditsUntil ? paid.map((one) => (one.key === current ? { ...one, about: `Credits until ${resetsOn(Date.parse(creditsUntil), now())}`, limits: [] } : one)) : paid
+  const payers = creditsUntil ? paid.map((one) => (one.key === current ? { ...one, name: one.key === NEXUS ? 'Nexus credits' : `${planOf(one.agent)} usage credits`, about: untilReset(creditsUntil), limits: [], ends: true as const } : one)) : paid
   const accounts = mine.length ? [...payers, MINE] : payers
   const viewed = accounts.find(({ key }) => key === (view ?? current))
 

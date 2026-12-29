@@ -193,15 +193,15 @@ export default {
     world: 'accounts-limit',
     path: '/session/cs_limit',
     run: async (page) => {
-      await page.getByText('Or continue on ana@personal.dev, 64% left this week').waitFor()
-      await button(page, /^Switch and continue$/).waitFor()
+      await page.getByText(/^Claude plan used up\. /).waitFor()
+      await button(page, /^Continue on ana@personal\.dev$/).waitFor()
     },
   },
   limitGone: {
     world: 'accounts-limit',
     path: '/session/cs_limit',
     run: async (page) => {
-      await button(page, /^Switch and continue$/).click()
+      await button(page, /^Continue on ana@personal\.dev$/).click()
       await page.getByText('Continue where you left off.').first().waitFor()
       await open(page)
       assert.equal(await account(page, /personal\.dev · Claude Pro/).getAttribute('aria-current'), 'true')
@@ -211,15 +211,15 @@ export default {
     world: 'accounts-limit',
     path: '/session/cs_waits',
     run: async (page) => {
-      await page.getByText('once the background tasks of this session end').waitFor()
-      assert.equal(await button(page, /^Switch/).count(), 0)
+      await page.getByText(/^Claude plan used up\. /).waitFor()
+      assert.equal(await button(page, /^Continue on/).count(), 0)
     },
   },
   limitTwo: {
     world: 'accounts-limits',
     path: '/session/cs_limit',
     run: async (page) => {
-      await button(page, /^Switch account$/).click()
+      await button(page, /^Continue now$/).click()
       await page.getByRole('menuitem', { name: /studio\.dev/ }).waitFor()
     },
   },
@@ -228,17 +228,17 @@ export default {
     world: 'accounts-limit-off',
     path: '/session/cs_limit',
     run: async (page) => {
-      await page.getByText(/^ana@acme\.com is used up, so this session waits\. The limit resets /).waitFor()
+      await page.getByText(/^Claude plan used up\. Resets /).waitFor()
       await page.getByText('Stopped · The usage limit of your Claude plan is reached.').waitFor()
-      await button(page, /^Pick another account$/).waitFor()
-      for (const name of [/^Continue now$/, /^Try again$/]) assert.equal(await button(page, name).count(), 0)
+      await button(page, /^Continue now$/).waitFor()
+      assert.equal(await button(page, /^Try again$/).count(), 0)
     },
   },
   limitOffPick: {
     world: 'accounts-limit-off',
     path: '/session/cs_limit',
     run: async (page) => {
-      await button(page, /^Pick another account$/).click()
+      await button(page, /^Continue now$/).click()
       await page.getByRole('menuitem', { name: /studio\.dev/ }).waitFor()
     },
   },

@@ -3,6 +3,7 @@ import type { SessionRow } from '@shared/nexus-kit/protocol/types'
 import { Gauge, type Paying } from '@/features/gauge'
 import { ModelPicker } from '@/features/model-picker'
 import { configureSession, useIsSideChat, useKeeps, useServerOf, useSessionRow } from '@/models/sessions'
+import { letNexusGoOn, useNexusGoesOn } from '@/models/nexusGoesOn'
 import { useOwnKey } from '@/models/ownKey'
 import { openOverlay } from '@/models/overlay'
 import { projectOrNone } from '@/models/sessions/place'
@@ -74,12 +75,15 @@ export function SessionPickers({ session }: { session: string }) {
   const login = useSessionLogin(session)
   const keeps = useKeeps(session)
   const ownKey = useOwnKey(session)
+  const nexus = useNexusGoesOn(session)
   if (!row) return null
   const { agent, model, effort, mode, fast, details } = row
   const provider = details?.provider
   const set = (change: Parameters<typeof configureSession>[1]) => void configureSession(session, change)
   const switchTo = (to: string, { via = lastHandoff().via, ...rest }: { via?: string; model?: string; account?: string }) => (lastHandoff().skip ? set({ agent: to, expectedAgent: agent, via, ...rest }) : openOverlay('handoff', { session, to, via, ...rest }))
-  const refuses = (to: string) => (side || !canSwitch(agent, to) ? `You can't change the agent of a session. Start a new session to use ${agentName(to)}.` : undefined)
+  /** Nexus's own agent for a session that waits for its plan, and the plan's agent again. */
+  const takes = (to: string) => !side && ((to === 'nexus' && nexus.can) || to === nexus.back)
+  const refuses = (to: string) => (takes(to) ? undefined : side || !canSwitch(agent, to) ? `You can't change the agent of a session. Start a new session to use ${agentName(to)}.` : undefined)
   /** In the cloud the account is the server's, and the rest the session's. */
   const setOnLogin = async ({ account, ...rest }: { account?: string; model?: string }) => {
     if (account !== login!.id && !(await changeLogin(session, agent ?? '', account!))) return
@@ -105,10 +109,11 @@ export function SessionPickers({ session }: { session: string }) {
         login={login}
         provider={provider}
         account={details?.account ?? ''}
-        creditsUntil={details?.planCreditsUntil ?? undefined}
-        ownKey={ownKey && { ...ownKey, says: row.limited ? 'This session goes on with it now.' : 'It pays for this session from your next message.' }}
+        creditsUntil={details?.planCreditsUntil ?? nexus.until}
+        nexusCan={!side && nexus.can}
+        ownKey={ownKey}
         // Nexus credits or a plan: that changes only with the agent, or for a while with the organization's own key.
-        onPick={({ agent: to, payer: pays, provider: _, ...change }) => (ownKey && !to && pays && (pays === 'gateway') !== onKey ? setPayer(pays, change) : to ? switchTo(to, { via: pays && (pays === 'subscription' ? 'subscription' : 'nexus'), model: change.model, account: change.account }) : login && change.account !== undefined ? void setOnLogin(change) : set(change))}
+        onPick={({ agent: to, payer: pays, provider: _, ...change }) => (to && takes(to) ? void (to === nexus.back ? set({ via: 'subscription' }) : letNexusGoOn(session, change.model)) : ownKey && !to && pays && (pays === 'gateway') !== onKey ? setPayer(pays, change) : to ? switchTo(to, { via: pays && (pays === 'subscription' ? 'subscription' : 'nexus'), model: change.model, account: change.account }) : login && change.account !== undefined ? void setOnLogin(change) : set(change))}
       />
       {paid && <Gauge {...paid} />}
     </>

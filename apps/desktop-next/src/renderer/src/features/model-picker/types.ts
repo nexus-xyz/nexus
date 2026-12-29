@@ -34,10 +34,12 @@ export interface PickerProps {
   session?: boolean
   /** When an open session goes to that account, and what it keeps there. Said before the pick. */
   moving?(account: string): string
-  /** The organization's own key can pay for this open session until its plan resets, or does (`until`). `says`: what comes of the pick. */
-  ownKey?: OwnKey & { says: string }
+  /** The organization's own key can pay for this open session until its plan resets, or does (`until`). */
+  ownKey?: OwnKey
   /** The credits of the session's own plan pay past its limit until then: the person said so. */
   creditsUntil?: string
+  /** Nexus's own agent can go on with this open session, on credits, until its plan resets. */
+  nexusCan?: boolean
   /** The plan login that an open cloud session runs on. Undefined: none, and it can get none. */
   login?: SessionLogin
   /** Absent: this model has one speed. */

@@ -32,7 +32,7 @@ const MORE = 'more'
 export type PanelProps = PickerProps & { onClose(): void }
 
 /** What the button opens: the accounts, the models of the one that is looked at, and how hard the model thinks. One size, always. */
-export function Panel({ at, agent, model, effort, fast, provider, account, session, moving, login, ownKey, creditsUntil, choices, refuses, main, onPick, onClose }: PanelProps) {
+export function Panel({ at, agent, model, effort, fast, provider, account, session, moving, login, ownKey, creditsUntil, nexusCan, choices, refuses, main, onPick, onClose }: PanelProps) {
   const id = useId()
   const body = useRef<HTMLDivElement>(null)
   const pins = usePins((s) => s.pins)
@@ -43,9 +43,10 @@ export function Panel({ at, agent, model, effort, fast, provider, account, sessi
   const [on, setOn] = useState<string>()
   const [all, setAll] = useState(false)
   useTick(60_000)
-  const { accounts, moves, connect, current, offers: every, named, reading } = useOffers({ at, agent, provider, account, session, login, ownKey, creditsUntil, choices, view: viewed, open: true })
+  const { accounts, moves, connect, current, offers: every, named, reading } = useOffers({ at, agent, provider, account, session, login, ownKey, nexusCan, creditsUntil, choices, view: viewed, open: true })
   // The key pays for the agent of this session. The others show only where the session can go to them.
-  const offers = ownKey ? every.filter((one) => !one.account.ownKey || one.agent === agent || !refuses?.(one.agent)) : every
+  // Nexus credits that end at a reset pay for Nexus's own agent alone. The plan's agent goes on with the plan, at its account.
+  const offers = every.filter(({ account, agent: runs }) => runs === agent || (account.ownKey ? !refuses?.(runs) : !(account.key === NEXUS && account.ends)))
   const now = serverNow()
   const without = useStanding() === 'none'
   const ownCloud = useOwnCloud()
@@ -137,7 +138,7 @@ export function Panel({ at, agent, model, effort, fast, provider, account, sessi
     onPick({ ...(bare.agent !== agent && { agent: bare.agent }), payer: 'subscription', provider: named(bare, bare.agent!), account: bare.id })
     return true
   }
-  const goes = ownKey && view === NEXUS && current !== NEXUS ? ownKey.says : session && !whole && agent && shown?.agent === agent && shown.key !== current ? moving?.(shown.id ?? '') : ownCloud && !session && at?.server === 'cloud' && view === NEXUS ? OWN_CLOUD : undefined
+  const goes = session && view !== NEXUS && !whole && agent && shown?.agent === agent && shown.key !== current ? moving?.(shown.id ?? '') : ownCloud && !session && at?.server === 'cloud' && view === NEXUS ? OWN_CLOUD : undefined
   /** Rows of several agents, or of several accounts, each say whose they are. */
   const marked = !!search || !shown?.agent
   const rowId = (key: string) => `${id}-row-${key}`
@@ -247,8 +248,10 @@ const hintOf = (account: Account, now: number) => [account.name, account.about, 
 
 /** Whose models these are, and what is left to pay with. Without an account: the pins. */
 function Head({ account, spent, says }: { account: Account | undefined; spent: boolean; /** Why nothing can be picked, or what comes of a pick. */ says: string }): ReactNode {
-  const budget = useBudget(account?.key === NEXUS && !account.why && !account.ownKey)
-  const about = account?.key === NEXUS && budget ? `${budget.figure} ${budget.rest}` : account?.about
+  const onBudget = account?.key === NEXUS && !account.why && !account.ownKey && !account.ends
+  const budget = useBudget(onBudget)
+  // Another part of the page may have read it already.
+  const about = onBudget && budget ? `${budget.figure} ${budget.rest}` : account?.about
   return (
     <div className="flex shrink-0 flex-col gap-1 px-3.5 pt-2.5 pb-1.5 text-xs text-muted-foreground">
       <p className="flex h-5 min-w-0 items-center gap-2.5">

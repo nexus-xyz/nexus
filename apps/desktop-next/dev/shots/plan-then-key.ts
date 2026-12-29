@@ -3,30 +3,31 @@ import type { Shots } from './shots'
 
 const PHONE: [number, number] = [390, 844]
 const waits = async (page: Page) => {
-  await page.getByText('It continues by itself').waitFor()
-  await page.getByRole('button', { name: "Continue on Acme's API key" }).waitFor()
+  await page.getByText(/^Claude plan used up\. Continues /).waitFor()
+  await page.getByRole('button', { name: "Continue on your organization's key" }).waitFor()
 }
 /** The picker, at the one place that says who pays. */
 const picks = async (page: Page) => {
   await waits(page)
   await page.getByRole('button', { name: /^Model:/ }).click()
-  await page.getByRole('tab', { name: /Acme's API key/ }).click()
-  await page.getByText('This session goes on with it now.').waitFor()
+  await page.getByRole('tab', { name: /Your organization's key/ }).click()
   await page.getByRole('option').first().waitFor()
+  // Not the Nexus budget, which this key does not touch.
+  await page.getByText('Until your plan resets', { exact: true }).waitFor()
 }
 const onKey = async (page: Page) => {
-  await page.getByText("Your organization's key pays until").waitFor()
+  await page.getByText(/^On your organization's key until your plan resets /).waitFor()
   // The session did not stop, so nothing asks the person to do anything.
-  await page.getByRole('button', { name: "Continue on Acme's API key" }).waitFor({ state: 'detached' })
+  await page.getByRole('button', { name: "Continue on your organization's key" }).waitFor({ state: 'detached' })
 }
-const back = async (page: Page) => void (await page.getByText('Your Claude plan pays again.').waitFor())
+const back = async (page: Page) => void (await page.getByText('Back on your Claude plan.').waitFor())
 
 /** The press, from the row and from the picker: the session goes on, and the row is gone. */
 const press = async (page: Page) => {
   await waits(page)
-  await page.getByRole('button', { name: "Continue on Acme's API key" }).click()
+  await page.getByRole('button', { name: "Continue on your organization's key" }).click()
   await onKey(page)
-  await page.getByText('It continues by itself').waitFor({ state: 'detached' })
+  await page.getByText(/^Claude plan used up\. Continues /).waitFor({ state: 'detached' })
 }
 const pickPress = async (page: Page) => {
   await picks(page)
