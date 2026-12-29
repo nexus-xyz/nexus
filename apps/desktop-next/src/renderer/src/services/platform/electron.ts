@@ -1,7 +1,9 @@
 import type { CoreConnect, CoreServerName } from '@shared/core'
+import { isFilmPort } from '@shared/film/port'
 import { refused } from '@shared/ipc'
 import { messagePortTransport } from '@shared/nexus-kit/protocol/client'
 import type { SpeechAsk, SpeechConnect, SpeechLine, SpeechNews } from '@shared/speech'
+import type { NexusBridge } from '../../../../preload/api'
 import type { Platform } from './types'
 
 /** The page's end of each open connection. */
@@ -64,6 +66,23 @@ async function speech(tell: (news: SpeechNews) => void): Promise<SpeechLine> {
   }
 }
 
+/** Main sends the port to the preload script, which posts it to this window. */
+async function film(bridge: NexusBridge, session: string): Promise<MessagePort | null> {
+  let take: (event: MessageEvent) => void = () => {}
+  const port = new Promise<MessagePort>((resolve) => {
+    take = ({ source, data, ports: [end] }) => {
+      if (source === window && end && isFilmPort(data) && data.session === session) resolve(end)
+    }
+    window.addEventListener('message', take)
+  })
+  const late = new Promise<null>((resolve) => setTimeout(resolve, 5_000, null))
+  try {
+    return (await bridge.call('app.film.connect', { session })) ? await Promise.race([port, late]) : null
+  } finally {
+    window.removeEventListener('message', take)
+  }
+}
+
 export function electronPlatform(): Platform {
   const bridge = window.nexus!
   let first = true
@@ -75,7 +94,7 @@ export function electronPlatform(): Platform {
   return {
     kind: 'electron',
     os,
-    has: { localEngine: true, folderPicker: true, revealInFolder: true, newWindow: true, ownTitleBar: true, glass: bridge.glass, signIn: true, withoutAccount: true, nexus: true, allowLogins: true, pointing: true, desktop: true },
+    has: { localEngine: true, folderPicker: true, revealInFolder: true, newWindow: true, ownTitleBar: true, glass: bridge.glass, signIn: true, withoutAccount: true, nexus: true, allowLogins: true, pointing: true, film: true, desktop: true },
     call: (method, ...args) =>
       bridge.call(method, ...args).catch((refusal) => {
         throw refused(refusal)
@@ -84,6 +103,7 @@ export function electronPlatform(): Platform {
     onConnected: (listener) => bridge.onConnected(listener),
     core: (server) => messagePortTransport(() => connect(server)),
     speech,
+    film: (session) => film(bridge, session),
     setZoom: (factor) => bridge.setZoom(factor),
   }
 }

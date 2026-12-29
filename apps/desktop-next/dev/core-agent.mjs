@@ -15,6 +15,8 @@
 // - One that begins with `stay at <words>` is answered with `Still at <words>.`, and its turn does not end.
 // - One with `add my agent` proposes what is in `proposal.json` in the home folder as an agent of the person's own, with the
 //   engine's own tool, before the turn ends. What the tool said is then in `proposed.json`.
+// - One that begins with `video <tool> <arguments>` calls that Video tool before the turn ends. What it said is then in
+//   `video.json`.
 // - A message with `signed out` fails as a Claude Code with no sign-in does (nexus-workbench `rotate.rs`).
 import { execFileSync, spawn } from 'node:child_process'
 import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
@@ -93,6 +95,33 @@ async function propose() {
   await post('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'claude-code', version: '2.1.0' } })
   return post('tools/call', { name: 'do_app_action', arguments: { id: 'acp.setup.propose', args: { profile: readFileSync(join(homedir(), 'proposal.json'), 'utf8') } } })
 }
+
+/** The Video server that the engine gave. As in Claude Code it starts once: its launch key works one time. */
+let films
+async function filmServer() {
+  const lists = args.filter((arg) => arg.startsWith('--mcp-config=')).map((arg) => JSON.parse(arg.slice('--mcp-config='.length)).mcpServers ?? {})
+  const { command, args: flags = [], env = {} } = lists.find((list) => list.nexus_video)?.nexus_video ?? {}
+  if (!command) throw new Error(`the engine gave no Video tools, only ${lists.flatMap((list) => Object.keys(list)).join(', ')}`)
+  const filled = Object.fromEntries(Object.entries(env).map(([key, value]) => [key, value.replace(/\$\{(\w+)\}/g, (_, one) => process.env[one] ?? '')]))
+  const server = spawn(command, flags, { stdio: ['pipe', 'pipe', 'inherit'], env: { ...process.env, ...filled } })
+  const answers = new Map()
+  createInterface({ input: server.stdout }).on('line', (line) => {
+    const answer = JSON.parse(line)
+    answers.get(answer.id)?.(answer.result ?? answer)
+  })
+  const ended = new Promise((_, fail) => server.on('exit', (code) => fail(new Error(`the Video server ended with ${code}`))))
+  ended.catch(() => {})
+  process.on('exit', () => server.kill())
+  let id = 0
+  const call = (method, params) => Promise.race([ended, new Promise((done) => {
+    answers.set(++id, done)
+    server.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`)
+  })])
+  await call('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'claude-code', version: '2.1.0' } })
+  server.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`)
+  return call
+}
+const video = async (name, words) => (await (films ??= filmServer()))('tools/call', { name, arguments: JSON.parse(words) })
 /** The turn ends after it. */
 let proposes
 
@@ -141,6 +170,8 @@ createInterface({ input: process.stdin })
       else if (text.includes('ask to save a rule')) next = ['Bash', { command: 'echo bread' }, RULE]
       else if (text.includes('End with a Tests: line')) commit()
       else if (text.includes('add my agent')) proposes = propose().catch((error) => String(error)).then((said) => writeWhole(join(homedir(), 'proposed.json'), JSON.stringify(said)))
+      const film = /^video (\w+) (\{.*\})$/m.exec(text)
+      if (film) proposes = video(film[1], film[2]).catch((error) => ({ error: String(error) })).then((said) => writeWhole(join(homedir(), 'video.json'), JSON.stringify(said)))
       const shift = /long shift (\d+) of (\d+)/.exec(text)
       if (shift) work(out, shift[1], Number(shift[2]))
       const serves = /serve at (\S+)/.exec(text)?.[1]

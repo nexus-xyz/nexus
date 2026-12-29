@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "composition": "Orbit",
+  "scenes": [
+    { "id": "start", "name": "First half", "from": 0, "to": 90 },
+    { "id": "end", "name": "Second half", "from": 90, "to": 180 }
+  ],
+  "sounds": [
+    { "id": "a", "name": "Pulse 1", "track": "effects", "from": 90, "to": 105, "volume": 0.2 },
+    { "id": "b", "name": "Pulse 2", "track": "effects", "from": 90, "to": 105, "volume": 0.2 },
+    { "id": "c", "name": "Pulse 3", "track": "effects", "from": 90, "to": 105, "volume": 0.2 },
+    { "id": "d", "name": "Pulse 4", "track": "effects", "from": 90, "to": 105, "volume": 0.2 },
+    { "id": "e", "name": "Pulse 5", "track": "effects", "from": 90, "to": 105, "volume": 0.2 },
+    { "id": "f", "name": "Pulse 6", "track": "effects", "from": 90, "to": 105, "volume": 0.2 }
+  ]
+}

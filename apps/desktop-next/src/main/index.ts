@@ -23,6 +23,8 @@ import { startStoodStill } from './stoodStill'
 import { hasTray, redrawTray, startTray, type TrayActions } from './tray'
 import { expectAgents, rememberCrash } from './leftovers'
 import { checkForUpdates, replaces, restartToUpdate, signed, startUpdates, updateState } from './updates'
+import { endFilms, endFilmTool, runFilmTool, startFilms } from './film'
+import { takePlace } from './film/place'
 import { endBrowsers, endTool, runTool, startBrowsers } from './web'
 import { ask, frontWindow, newWindow, pageWindows, sendAll, showApp, startWindows } from './windows'
 
@@ -104,11 +106,17 @@ function start() {
         if (message.kind === 'news') takeNews(message.news)
         else if (message.kind === 'agents-stopped') agentsStopped()
         else if (message.kind === 'at-work') atWorkSaid(message.count)
+        else if (message.kind === 'film-place') takePlace(message.id, message.place)
+        else if (message.kind === 'tool' && message.feature === 'video') void runFilmTool(message).then((answer) => tell({ kind: 'tool-answer', id: message.id, answer }), () => tell({ kind: 'tool-answer', id: message.id, answer: { error: 'Video could not do that.' } }))
         else if (message.kind === 'tool') runTool(message)
-        else if (message.kind === 'tool-over') endTool(message.id)
+        else if (message.kind === 'tool-over') {
+          endTool(message.id)
+          endFilmTool(message.id)
+        }
         else if (message.kind === 'account') {
           // Their websites close first, while they still are this person's.
           endBrowsers()
+          endFilms()
           setPerson(message.scope)
           // Another person's chat must not wait in the panel.
           dropPanel()
@@ -133,6 +141,7 @@ function start() {
     startAwake()
     startLogin()
     startBrowsers()
+    startFilms()
     registerAppHandlers()
 
     const restart = () =>

@@ -6,6 +6,7 @@ import type { ServerNotice } from '../serverNotice'
 import type { ContactsApi } from './contacts'
 import type { MicrophoneApi } from './microphone'
 import type { DesktopApi, DesktopEvents } from './desktop'
+import type { FilmApi, FilmEvents } from './film'
 import type { WebApi, WebEvents } from './web'
 
 // Calls that only touch the OS. They go to the main process over ipcRenderer.invoke, never to the host. Every
@@ -49,7 +50,7 @@ export interface Resumable {
 /** How the app looked whose place this one took. Only what the person had set. */
 export type EarlierLook = Partial<{ theme: 'light' | 'dark'; zoom: number; reduceMotion: boolean; pinPrompt: boolean; team: boolean }>
 
-export interface AppApi extends DesktopApi, ContactsApi, MicrophoneApi, WebApi {
+export interface AppApi extends DesktopApi, ContactsApi, MicrophoneApi, WebApi, FilmApi {
   'app.info': { params: void; result: AppInfo }
   /** Null: the person picked nothing. Empty: the folder is not one of these repositories. */
   'app.pickProjectFolder': { params: { repositories: string[] }; result: string | null }
@@ -125,7 +126,7 @@ export interface AppApi extends DesktopApi, ContactsApi, MicrophoneApi, WebApi {
   'app.draftFile.sweep': { params: { scope: string; keep: string[] }; result: void }
 }
 
-export interface AppEvents extends DesktopEvents, WebEvents {
+export interface AppEvents extends DesktopEvents, WebEvents, FilmEvents {
   /** Something broke in main or in the host: `app.takeErrors` has it. */
   'app.errorSeen': null
   /** The computer woke from sleep. */
