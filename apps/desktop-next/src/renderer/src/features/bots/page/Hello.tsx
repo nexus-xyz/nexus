@@ -5,8 +5,9 @@ import { writeDraft } from '@/models/drafts'
 import { navigate } from '@/models/navigation'
 import { call } from '@/services/platform'
 import { showHidden } from '@shared/links'
-import { Button } from '@/ui'
+import { Button, Icon } from '@/ui'
 import { BotMark } from '../Facet'
+import { KIND_ICONS } from '../KindMenu'
 import { examplesFor } from '../rules/hello'
 
 /** What a bot said when it was made: the first line of its chat. `examples`: it waits for the person to say what it does. */
@@ -29,8 +30,9 @@ function Examples({ draft }: { draft: string }) {
   if (own && accounts.isPending) return null
   return (
     <div role="group" aria-label="Examples" className="-mx-2 flex max-w-full animate-fade flex-col items-start">
-      {examplesFor(accounts.data ?? [], !!features.botSetup).map((line) => (
-        <button key={line} type="button" onClick={() => writeDraft(draft, line)} className="focus-ring transition-state min-h-8 rounded-control px-2 py-1 text-left text-sm text-pretty text-muted-foreground hover:bg-hover hover:text-foreground">
+      {examplesFor(accounts.data ?? [], !!features.botSetup).map(({ line, connector }) => (
+        <button key={line} type="button" onClick={() => writeDraft(draft, line)} className="focus-ring transition-state min-h-8 rounded-control px-2 py-1 flex items-center gap-2 text-left text-sm text-pretty text-muted-foreground hover:bg-hover hover:text-foreground">
+          {KIND_ICONS[connector ?? ''] && <Icon icon={KIND_ICONS[connector ?? '']!} size={14} />}
           {line}
         </button>
       ))}

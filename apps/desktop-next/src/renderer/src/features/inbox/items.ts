@@ -63,6 +63,8 @@ export interface Entry {
   count: number
   at: string
   target?: Target
+  /** The service that it is about, for its logo. */
+  service?: string
   /** Gateway's. False: one of the person's sessions, marked on this device. */
   remote: boolean
 }
@@ -130,6 +132,7 @@ export function entryOf(item: Notification): Entry {
     count: item.count,
     at: item.at,
     target: targetOf(item),
+    service: source?.type === 'github_installation' ? 'github' : undefined,
     remote: true,
   }
 }

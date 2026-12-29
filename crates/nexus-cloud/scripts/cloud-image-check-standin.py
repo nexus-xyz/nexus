@@ -31,6 +31,7 @@ FOLDER = os.path.abspath(sys.argv[1])
 # `any` as the second argument: free ports, for a computer that runs other programs too. Both go to the file `ports`.
 GATEWAY, GITHUB = (0, 0) if sys.argv[2:] == ["any"] else (47800, 47801)
 TERMINAL = "mcp__nexus_app__terminal_run"
+REPOSITORY = "mcp__nexus_app__get_repository"
 
 
 def at(name):
@@ -101,7 +102,14 @@ class Gateway(Handler):
         path = self.path.split("?")[0]
         body = self.body()
         if re.fullmatch(r"/v1/cloud/machines/[^/]+/git-credential", path):
-            log("gateway: a credential for", json.loads(body).get("repo"))
+            repo = json.loads(body).get("repo")
+            log("gateway: a credential for", repo)
+            try:
+                with open(at("refused")) as file:
+                    if repo in file.read().split():
+                        return self.json(403, {"error": {"type": "permission_error", "code": "forbidden", "message": "you cannot reach this repository"}})
+            except OSError:
+                pass
             return self.json(200, {"repo": "check/project", "username": "x-access-token", "password": CREDENTIAL})
         if re.fullmatch(r"/v1/cloud/machines/[^/]+/setup-token", path):
             log("gateway: a token for the clone")
@@ -125,17 +133,35 @@ class Gateway(Handler):
         # What the person last asked to run, again and again until its output says it is done. The host may add words of its
         # own right behind the person's.
         command, steps, done = None, 0, False
+        # The repository the person last asked to fetch, and what the tool answered.
+        fetch, answered = None, None
         for message in messages:
             content = message["content"]
             if message["role"] != "user":
                 continue
-            if found := re.search(r"run: `([^`]*)`", words(content)):
-                command, steps, done = found.group(1).strip(), 0, False
+            if found := re.search(r"fetch: `([^`]*)`", words(content)):
+                command, fetch, answered = None, found.group(1), None
+            elif found := re.search(r"run: `([^`]*)`", words(content)):
+                command, fetch, steps, done = found.group(1).strip(), None, 0, False
+            elif fetch and isinstance(content, list) and (results := [b for b in content if b.get("type") == "tool_result"]):
+                text = results[-1].get("content") or ""
+                answered = {"text": text if isinstance(text, str) else words(text), "error": bool(results[-1].get("is_error"))}
             elif isinstance(content, list) and any(b.get("type") == "tool_result" for b in content):
                 steps, done = steps + 1, "WORK DONE" in json.dumps(content)
+        # Claude Code may name a tool in its prompt and load its schema only when the agent asks for it.
+        if REPOSITORY in json.dumps(ask):
+            log("model: get_repository is offered")
+        if fetch and answered and tools:
+            log("model: fetch answered:", json.dumps(answered))
+        wanted = fetch is not None and answered is None and tools > 0
         run = command is not None and tools > 0 and not done and steps < 400
         log(f"model: {len(messages)} messages, {tools} tools, answers", f"with step {steps + 1}" if run else "with text")
-        if run:
+        if wanted:
+            run = True
+            arguments = {"repository": fetch}
+            block = {"type": "tool_use", "id": "toolu_" + secrets.token_hex(8), "name": REPOSITORY, "input": {}}
+            delta = {"type": "input_json_delta", "partial_json": json.dumps(arguments)}
+        elif run:
             # The host gives its agents this tool in place of their own shell.
             arguments = {"command": f"{command} {steps + 1}", "request_id": "rq-" + secrets.token_hex(4)}
             block = {"type": "tool_use", "id": "toolu_" + secrets.token_hex(8), "name": TERMINAL, "input": {}}

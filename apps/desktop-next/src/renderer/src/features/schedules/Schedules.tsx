@@ -164,7 +164,7 @@ function Facts({ schedule }: { schedule: Schedule }) {
     ['Runs', timesOf(schedule.when)],
     ['Agent', [agentName(agent), model ? modelName(model) : 'Default model', effort && `${effort} effort`].filter(Boolean).join(', ')],
     ['Permissions', never ? <span className="font-medium text-warning">{modeWords(mode)}</span> : modeWords(mode)],
-    ['Billed to', payWords(provider)],
+    ['Billed to', payWords(provider, agent)],
     ['Folder', worktree ? `A new worktree for each run${repo ? `, from ${repo}` : ''}` : 'The project folder'],
     ['Maximum runs per day', String(runsPerDay)],
     ['Run late if missed', catchUp ? 'Yes' : 'No'],

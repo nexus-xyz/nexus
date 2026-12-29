@@ -73,7 +73,7 @@ function ByCode({ machine, agent, plan }: { machine: string; agent: string; plan
   if (old)
     return (
       <Box label={plan}>
-        <Line words={`${OLDER} Start a new session with Nexus credits.`} alert />
+        <Line words={`${OLDER} Start a new session on your organization's key.`} alert />
       </Box>
     )
   if (!status) return null

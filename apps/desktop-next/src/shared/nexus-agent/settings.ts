@@ -392,6 +392,7 @@ const calls: Record<string, Handler> = {
   'nexus.brief': async (_p, ask) => briefOf(await ask('GET', '/agent/brief/today')),
   'nexus.intro': async (_p, ask) => introOf(await ask('GET', '/agent/intro')),
   'nexus.firstOpen': async (_p, ask) => obj(await ask('GET', '/agent/intro')).firstOpen === true,
+  'nexus.finds': async (_p, ask) => obj(await ask('GET', '/agent/intro')).find === true,
   'nexus.introSeen': async (_p, ask) => void (await ask('POST', '/agent/intro/seen', {})),
 
   'nexus.memory': async (_p, ask) => memoryOf(await ask('GET', '/agent/memory')),

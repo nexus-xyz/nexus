@@ -115,7 +115,11 @@ impl ConnectorsPage {
             refreshed(
                 &mut this.catalog,
                 answer
-                    .map(|answer| parse_connectors(&answer))
+                    .map(|answer| {
+                        // Chat cards and connector marks read this cache, and `parse_connectors` reads it back.
+                        nexus_desktop_core::agent_cards::remember_catalog(&answer);
+                        parse_connectors(&answer)
+                    })
                     .map_err(|error| plain(&error)),
                 &mut this.refresh_errors,
                 "catalog",

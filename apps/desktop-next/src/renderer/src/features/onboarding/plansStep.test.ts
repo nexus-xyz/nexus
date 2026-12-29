@@ -21,8 +21,7 @@ test('a connected plan pays, and who pays by choice stays', () => {
 })
 test('the line under the list says only what is so', () => {
   const access = (kind: string, available = true) => ({ plansAllowed: true, agents: [{ ...agent('claude', 'default'), routes: [route('gateway', { access: kind, available })] }] })
-  expect(without(access('nexus'))).toContain('Nexus credits')
   expect(without(access('byok'))).toContain('organization')
-  expect(without(access('nexus', false))).toBeUndefined()
+  expect(without(access('byok', false))).toBeUndefined()
   expect(without(undefined)).toBeUndefined()
 })

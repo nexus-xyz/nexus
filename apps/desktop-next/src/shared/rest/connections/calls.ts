@@ -92,7 +92,14 @@ export default defineRest<'connections'>({
   'connections.decide': async ({ id, approve }, rest) => void (await rest.post(`/v1/connector-requests/${seg(id)}/${approve ? 'approve' : 'decline'}`, {}).catch(refusal)),
   'connections.list': async (_p, rest) => list(await rest.get('/v1/connections'), 'connections').map(connectionOf),
   'connections.verified': async (_p, rest) => wholeList(await rest.get('/v1/connections')).map(connectionOf),
-  'connections.oauth': async ({ connector, scope, write }, rest) => ({ url: str(obj(await rest.post(`/v1/connections/${seg(connector)}/oauth`, { scope: scope ?? 'user', ...(write && { access: 'write' }) })).authorizeUrl) }),
+  'connections.oauth': async ({ connector, scope, write, with: others }, rest) => {
+    const ask = (more: object) => rest.post(`/v1/connections/${seg(connector)}/oauth`, { scope: scope ?? 'user', ...(write && { access: 'write' }), ...more })
+    // An older Gateway takes one connector at a time, and says so with a 400 before anything starts.
+    const answer = await (others?.length ? ask({ with: others }).catch((error: unknown) => (error instanceof GatewayError && error.status === 400 ? ask({}) : Promise.reject(error))) : ask({})).catch((error: unknown) => {
+      throw error instanceof GatewayError && error.code === 'not_configured' ? new Error("It isn't available on this Nexus server yet.", { cause: error }) : error
+    })
+    return { url: str(obj(answer).authorizeUrl) }
+  },
   'connections.connect': async ({ connector, fields, scope }, rest) => void (await rest.post(`/v1/connections/${seg(connector)}`, { ...fields, scope: scope ?? 'user' })),
   'connections.disconnect': async ({ connector, account, org }, rest) => void (await rest.delete(`/v1/connections/${seg(connector)}/${seg(account)}${org ? '?scope=org' : ''}`)),
   'connections.rules': async (_p, rest) => {

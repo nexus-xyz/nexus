@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { ExternalLink, Hash, MessageSquare, Search, Sparkles, Users, X } from 'lucide-react'
+import { Hash, MessageSquare, Search, Sparkles, Users, X } from 'lucide-react'
+import { serviceIcon } from '@/features/service-icon'
 import { useQuery } from '@tanstack/react-query'
 import type { BoardInfo, BoardRoom } from '@shared/rest/board'
 import { PersonAvatar } from '@/features/faces'
@@ -20,6 +21,8 @@ import { Message } from './Message'
 import { PrivateAsk } from './PrivateAsk'
 import { Rows } from './Rows'
 import { userOf } from '../people'
+
+const SLACK = serviceIcon('slack')
 
 /** A channel or a direct message, and the thread open beside it. */
 export function ChannelView({ channel, thread, message }: { channel: string; thread?: string; message?: string }) {
@@ -90,7 +93,7 @@ function Conversation({ info, channel, thread, wanted }: { info: BoardInfo; chan
         <h1 className="min-w-0 flex-1 truncate text-base font-semibold">{title}</h1>
         <IconButton icon={Search} label="Search messages" shortcut={keyCaps('Mod+F')} size="sm" className="no-drag" onClick={() => setSearching(true)} />
         {room?.synced && <span className="shrink-0 text-xs text-faint">Direct message synced with Slack</span>}
-        {inSlack && <IconButton icon={ExternalLink} label="Open history in Slack" size="sm" className="no-drag" onClick={() => void call('app.openExternal', { url: inSlack })} />}
+        {inSlack && <IconButton icon={SLACK} label="Open history in Slack" size="sm" className="no-drag" onClick={() => void call('app.openExternal', { url: inSlack })} />}
         {agent && <IconButton icon={Sparkles} label="Ask Nexus privately" shortcut={keyCaps('Mod+J')} size="sm" className="no-drag" aria-pressed={asking} onClick={() => setAsking(!asking)} />}
         <Members info={info} room={room} writers={(roots ?? []).map(({ message, last }) => (last ?? message).actor)} />
       </ViewBar>

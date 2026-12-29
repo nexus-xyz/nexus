@@ -1,4 +1,5 @@
 import { cn } from '@/lib/cn'
+import google from './assets/google.svg?url&no-inline'
 
 // The marks of the services that connectors reach. One of a single colour is a shape from the GPUI app
 // (apps/desktop/assets/connectors in this repository), and one of many is drawn as it is. Each is a trademark of its owner: see NOTICE. A service without
@@ -6,10 +7,10 @@ import { cn } from '@/lib/cn'
 
 const FILES = import.meta.glob<string>('./assets/services/*.svg', { query: '?url&no-inline', import: 'default', eager: true })
 const plain = (name: string) => name.toLowerCase().replace(/[^a-z0-9]/g, '')
-const SRC: Record<string, string> = Object.fromEntries(Object.entries(FILES).map(([path, src]) => [plain(path.split('/').at(-1)!.replace('.svg', '')), src]))
+const SRC: Record<string, string> = { google, ...Object.fromEntries(Object.entries(FILES).map(([path, src]) => [plain(path.split('/').at(-1)!.replace('.svg', '')), src])) }
 
 /** Marks with colours of their own. */
-const WHOLE = new Set(['slack', 'figma', 'googledrive', 'gmail', 'googlecalendar', 'chrome', 'gitlab', 'airtable', 'postgres', 'shopify', 'cloudflare', 'posthog', 'googlecontacts', 'googletasks', 'microsofttodo', 'onedrive', 'outlook', 'salesforce', 'teams'])
+const WHOLE = new Set(['google', 'slack', 'figma', 'googledrive', 'gmail', 'googlecalendar', 'chrome', 'gitlab', 'airtable', 'postgres', 'shopify', 'cloudflare', 'posthog', 'googlecontacts', 'googletasks', 'microsofttodo', 'onedrive', 'outlook', 'salesforce', 'teams'])
 /** The colour of each other mark. Without one: the text's. */
 const COLORS: Record<string, string> = {
   linear: '#5e6ad2',

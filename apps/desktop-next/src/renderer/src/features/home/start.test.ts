@@ -69,6 +69,13 @@ it('in the cloud the usual payer pays, and never another one without a word', ()
   // A connected one that cannot be used now: the person is asked.
   expect(payOf('claude', plans, access('subscription', false), undefined)).toEqual({ kind: 'off' })
   // Nothing is said to pay before it is known.
+  // The organization has no key: only a plan can pay, whatever was picked or is usual.
+  const keyless = (route: string, plansAllowed = true) => ({ plansAllowed, agents: [{ agent: 'claude', route, routes: [{ route: 'gateway', available: false }] }] }) as unknown as AgentAccess
+  expect(payOf('claude', view([]), keyless('gateway'), undefined)).toEqual({ kind: 'connect' })
+  expect(payOf('claude', view([]), keyless('subscription'), null)).toEqual({ kind: 'connect' })
+  expect(payOf('claude', plans, keyless('gateway'), undefined)).toEqual({ kind: 'plan', login: 'pln_1' })
+  // No plan can pay either: the start is sent, and the server says what is missing.
+  expect(payOf('claude', plans, keyless('gateway', false), undefined)).toEqual({ kind: 'nexus', untaken: true })
   expect(payOf('claude', undefined, undefined, undefined)).toEqual({ kind: 'reading' })
   expect(payOf('claude', view([], { reading: true }), access('subscription'), undefined)).toEqual({ kind: 'reading' })
   expect(payOf('claude', view([], { unread: true }), access('subscription'), undefined)).toEqual({ kind: 'unknown' })

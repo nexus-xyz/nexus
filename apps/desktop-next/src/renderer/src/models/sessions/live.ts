@@ -18,7 +18,7 @@ import { OpenQuestions } from './questions'
 import { rowSaying } from './saying'
 import { type Begun, isFresh, isStart, useStarts } from './starts'
 import { dropWaited, seesQueue } from './waited'
-import { type Ask, type Lost, type Row, Timeline } from './timeline'
+import { type Ask, type Lost, type Row, Timeline, wordsOf } from './timeline'
 
 // The sessions on screen, live. Each has the shared SessionStore, fed by one watch. What arrives between two frames
 // becomes one snapshot, so a fast stream costs one draw a frame. A closed session stays warm for a while: it takes what
@@ -127,7 +127,7 @@ function keepTail(session: string, server: CoreServerName, events: readonly Stor
 }
 
 /** A message of a start, as this device has it. */
-const said = (key: string, text: string, files = 0): Row => ({ kind: 'user', key: `sent:${key}`, text, images: Array.from({ length: files }, () => ({ type: '' })), sending: 'sending' })
+const said = (key: string, text: string, files = 0): Row => ({ kind: 'user', key: `sent:${key}`, ...wordsOf(text), images: Array.from({ length: files }, () => ({ type: '' })), sending: 'sending' })
 
 /** What the agent does. */
 const AT_WORK = new Set(['text', 'thinking', 'tool', 'turnEnd'])
@@ -591,7 +591,7 @@ class Live {
     for (const [id, { text, state, error, attachments, files, queues }] of this.#sending) {
       // It is in the list of what waits (features/session/components/Queue.tsx).
       if (state === 'held' || state === 'back' || (queues && state === 'sending')) continue
-      next.push({ kind: 'user', key: `sent:${id}`, text, images: attachments.map((_, at) => ({ type: files?.[at]?.type ?? '', name: files?.[at]?.name })), sending: state === 'sent' ? 'sending' : state, error })
+      next.push({ kind: 'user', key: `sent:${id}`, ...wordsOf(text), images: attachments.map((_, at) => ({ type: files?.[at]?.type ?? '', name: files?.[at]?.name })), sending: state === 'sent' ? 'sending' : state, error })
     }
     const was = this.snapshot.getState()
     // An ended session makes its rows anew, each the same as before.

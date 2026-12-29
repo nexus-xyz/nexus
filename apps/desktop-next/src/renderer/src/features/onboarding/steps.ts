@@ -1,11 +1,11 @@
 import type { AuthState, DesktopPrefs } from '@shared/contract'
 
-/** After the first card: the person's subscriptions and GitHub. */
-export const STEPS = ['plan', 'github'] as const
+/** After the first card: the person's subscriptions, GitHub, and where their work is. */
+export const STEPS = ['plan', 'github', 'work'] as const
 export type Step = (typeof STEPS)[number]
-export const NAMES: Record<Step, string> = { plan: 'Subscriptions', github: 'GitHub' }
+export const NAMES: Record<Step, string> = { plan: 'Subscriptions', github: 'GitHub', work: 'Your work' }
 
-/** Which of them this person gets. Without an account their own git does what GitHub's step is for. `plans`: some plan can be
+/** Which of them this person gets. Without an account their own git does what GitHub's step is for, and there is no Nexus to find work. `plans`: some plan can be
  *  connected here, which in a browser is for the server to say. */
 export const stepsFor = ({ account, plans }: { account: boolean; plans: boolean }): Step[] => STEPS.filter((step) => (step === 'plan' ? plans : account))
 

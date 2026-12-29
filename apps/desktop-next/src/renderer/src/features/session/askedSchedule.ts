@@ -42,7 +42,7 @@ export function askedSchedule(action: AskedAction & { schedule: AskedSchedule },
   const first = schedule.nextRun ? inZone(schedule.nextRun, zone) : schedule.nextRunAt
   const place = worktree ? `A new worktree${repo ? ` of ${repo}` : ''} for each run` : `In the project's folder${repo ? `, in ${repo}` : ''}`
   const allowed = `Permissions: ${modeWords(schedule.mode)}.`
-  const billed = `Billed to ${payWords(schedule.provider).replace(/^Your /, 'your ')}.`
+  const billed = `Billed to ${payWords(schedule.provider, schedule.agent).replace(/^Your /, 'your ')}.`
   return {
     lines: [
       // The question names it. One that does not must not hide what it is called.
