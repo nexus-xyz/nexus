@@ -38,6 +38,11 @@ pub fn read(event: &str, payload: &Value) -> Option<Pushed> {
 
 /// The arguments of `host_app_reply` for `call`: `answer`'s reply while the app is signed in to the call's
 /// organization (`scope`, `<gateway>|<org>`), else a refusal. `answer` runs the call as the app's own socket does.
+///
+/// Only the shown organization counts here, unlike nexus-host's `app_relay`, which also takes a sign-in the service
+/// keeps for runs of an organization the same person switched away from. This build signs the service in with
+/// `host_sign_in`, which keeps no such sign-in (`HeadlessHost::sign_in_keeping` with `same_person` false clears them),
+/// so the service relays no call of another organization to it, and the two rules agree.
 pub fn reply(call: &Relayed, scope: &str, answer: impl FnOnce(&Grant, &Value) -> Value) -> Value {
     let reply = if call.grant.scope == scope {
         answer(&call.grant, &call.input)
