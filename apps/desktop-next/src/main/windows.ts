@@ -3,6 +3,7 @@ import { release } from 'node:os'
 import { join } from 'node:path'
 import type { AppEventName, AppEvents, OpenRequest } from '@shared/contract'
 import { canBlur } from '@shared/blur'
+import { DEFAULT_INTERFACE_SEARCH } from '@shared/defaultInterface'
 import { MAX_WAITING } from '@shared/links'
 import { barHeight, lightsAt } from '@shared/titleBar'
 import { contextMenu } from './context-menu'
@@ -116,8 +117,8 @@ export function pageWindow(surface: Surface, options: Electron.BrowserWindowCons
   return win
 }
 
-/** `address`: the view it opens on, as in the page's own links. */
-export function newWindow({ address, hidden = false }: { address?: string; hidden?: boolean } = {}): BrowserWindow {
+/** `address`: the view it opens on, as in the page's own links. `plain`: with the default interface (src/shared/defaultInterface.ts). */
+export function newWindow({ address, hidden = false, plain = false }: { address?: string; hidden?: boolean; plain?: boolean } = {}): BrowserWindow {
   const { bounds, maximized } = windowState.load()
   const front = frontWindow()
   // A second window does not hide the first one.
@@ -136,7 +137,7 @@ export function newWindow({ address, hidden = false }: { address?: string; hidde
       ...(mac && glass ? MATERIAL : {}),
       ...(!mac && glass ? { backgroundMaterial: 'acrylic' as const } : {}),
     },
-    address ? `#${address}` : '',
+    `${plain ? DEFAULT_INTERFACE_SEARCH : ''}${address ? `#${address}` : ''}`,
   )
   // The page's bar grows and shrinks with its zoom, and the system's buttons stay in the middle of it.
   win.webContents.ipc.on('zoom', (_event, zoom: unknown) => {

@@ -13,4 +13,4 @@ const appearance = {
     await page.getByRole('switch', { name: 'Agent logos' }).click()
   },
 }
-export default { wide: appearance, phone: { ...appearance, size: [390, 844] } } satisfies Shots
+export default { wide: appearance, phone: { ...appearance, size: [390, 844] }, restore: { path: '/settings?section=appearance&row=default-interface', run: (page: Page) => page.getByRole('button', { name: 'Restore', exact: true }).waitFor() } } satisfies Shots
