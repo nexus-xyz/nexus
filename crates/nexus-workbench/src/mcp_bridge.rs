@@ -45,27 +45,10 @@ pub fn serve_browser() -> Option<i32> {
     if !std::env::args().any(|arg| arg == BROWSER_ARG) {
         return None;
     }
-    let (Ok(address), Ok(token)) = (std::env::var(BROWSER_ADDRESS_VAR), std::env::var(BROWSER_TOKEN_VAR)) else {
+    let Some((address, token)) = socket_env(BROWSER_ADDRESS_VAR, BROWSER_TOKEN_VAR) else {
         return Some(1);
     };
-    let address: SocketAddr = match address.parse::<SocketAddr>() {
-        Ok(address) if address.ip().is_loopback() => address,
-        _ => return Some(1),
-    };
-    let mut input = BufReader::new(std::io::stdin());
-    loop {
-        let mut line = String::new();
-        let count = match (&mut input).take(crate::app_socket::LIMIT + 1).read_line(&mut line) {
-            Ok(0) => return Some(0),
-            Ok(count) => count,
-            Err(_) => return Some(1),
-        };
-        if count as u64 > crate::app_socket::LIMIT || !line.ends_with('\n') {
-            return Some(1);
-        }
-        let Ok(mut message) = serde_json::from_str::<Value>(&line) else {
-            return Some(1);
-        };
+    Some(screen_messages(|mut message| {
         let save = match screenshot_file(&mut message) {
             Ok(save) => save,
             Err(error) => {
@@ -73,16 +56,13 @@ pub fn serve_browser() -> Option<i32> {
                     "{}",
                     json!({"jsonrpc":"2.0","id":message["id"],"result":{"content":[{"type":"text","text":json!({"error":error}).to_string()}],"isError":true}})
                 );
-                continue;
+                return;
             }
         };
-        let reply = crate::app_socket::relay(
-            &address,
-            &json!({"token":token,"message":message}),
-            BROWSER_WAIT + Duration::from_secs(30),
-        );
+        let request = json!({"token":token,"message":message});
+        let reply = crate::app_socket::relay(&address, &request, BROWSER_WAIT + Duration::from_secs(30));
         if message.get("id").is_none() {
-            continue;
+            return;
         }
         match reply {
             Ok(reply) => match (&save, std::env::current_dir()) {
@@ -94,6 +74,88 @@ pub fn serve_browser() -> Option<i32> {
                 json!({"jsonrpc":"2.0","id":message["id"],"error":{"code":-32000,"message":"The session browser is unavailable."}})
             ),
         }
+    }))
+}
+
+/// Video keeps reading stdin while a build or a sheet is pending. Each call owns one connection.
+pub fn serve_video() -> i32 {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct Pending<'a> {
+        socket: Arc<std::net::TcpStream>,
+        cancelled: Arc<AtomicBool>,
+        reader: std::thread::ScopedJoinHandle<'a, ()>,
+    }
+
+    let Some((address, token)) = app_socket_env() else {
+        return 1;
+    };
+    let wait = crate::video_routing::WAIT + Duration::from_secs(10);
+    std::thread::scope(|scope| {
+        let mut pending = std::collections::HashMap::<String, Pending>::new();
+        screen_messages(|message| {
+            pending.retain(|_, call| !call.reader.is_finished());
+            if message["method"] == "notifications/cancelled" {
+                if let Some(call) = pending.get(&message["params"]["requestId"].to_string()) {
+                    call.cancelled.store(true, Ordering::Release);
+                    let _ = call.socket.shutdown(std::net::Shutdown::Both);
+                }
+                return;
+            }
+            let Some(id) = message.get("id") else { return };
+            let key = id.to_string();
+            let failure = json!({"jsonrpc":"2.0","id":id,"error":{"code":-32000,"message":"Open Nexus on this computer and retry the Video tool."}});
+            if pending.len() >= 32 || pending.contains_key(&key) {
+                println!("{failure}");
+                return;
+            }
+            let request = json!({"token":token, "tools":crate::video_routing::FEATURE, "message":message});
+            let Ok(socket) = crate::app_socket::send_request(&address, &request, wait) else {
+                println!("{failure}");
+                return;
+            };
+            let socket = Arc::new(socket);
+            let cancelled = Arc::new(AtomicBool::new(false));
+            let stream = socket.clone();
+            let stop = cancelled.clone();
+            let reader = scope.spawn(move || {
+                let reply = crate::app_socket::read_reply(&stream);
+                if !stop.load(Ordering::Acquire) {
+                    match reply {
+                        Ok(line) => println!("{}", line.trim()),
+                        Err(_) => println!("{failure}"),
+                    }
+                }
+            });
+            pending.insert(
+                key,
+                Pending {
+                    socket,
+                    cancelled,
+                    reader,
+                },
+            );
+        })
+    })
+}
+
+fn screen_messages(mut receive: impl FnMut(Value)) -> i32 {
+    let mut input = BufReader::new(std::io::stdin());
+    loop {
+        let mut line = String::new();
+        let count = match (&mut input).take(crate::app_socket::LIMIT + 1).read_line(&mut line) {
+            Ok(0) => return 0,
+            Ok(count) => count,
+            Err(_) => return 1,
+        };
+        if count as u64 > crate::app_socket::LIMIT || !line.ends_with('\n') {
+            return 1;
+        }
+        let Ok(message) = serde_json::from_str::<Value>(&line) else {
+            return 1;
+        };
+        receive(message);
     }
 }
 

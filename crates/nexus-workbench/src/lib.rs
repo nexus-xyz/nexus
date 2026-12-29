@@ -44,6 +44,7 @@ pub mod bot_turns;
 pub mod branch_changes;
 pub mod browser_routing;
 pub mod changes_source;
+pub mod video_routing;
 pub use nexus_session_types::chat_queue;
 mod checkpoint_scope;
 pub use nexus_session_types::cite;
