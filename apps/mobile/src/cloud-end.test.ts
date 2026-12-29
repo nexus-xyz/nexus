@@ -63,7 +63,6 @@ it("checks a sleeping machine, then deletes it before asking Gateway to stop its
 it.each([
   ["ready", true],
   ["gone", false],
-  ["failed", false],
 ] as const)("skips the check for a %s machine when force is %s", async (machineState, force) => {
   const { core, check, flow } = setup();
   await expect(flow.end({ ...target, machineState, sessionId: null }, { force })).resolves.toEqual({ kind: "ended" });
@@ -80,9 +79,9 @@ it("ends nothing when checking unpushed work fails", async () => {
   expect(core.stopCloudSession).not.toHaveBeenCalled();
 });
 
-it("asks before ending when no unpushed check is available", async () => {
+it.each(["ready", "sleeping", "failed"] as const)("asks before ending a %s machine when no unpushed check is available", async (machineState) => {
   const { core } = setup();
-  await expect(cloudEnd(core).end(target, { force: false })).resolves.toEqual({ kind: "unchecked" });
+  await expect(cloudEnd(core).end({ ...target, machineState }, { force: false })).resolves.toEqual({ kind: "unchecked" });
   expect(core.deleteCloudMachine).not.toHaveBeenCalled();
   expect(core.stopCloudSession).not.toHaveBeenCalled();
 });
