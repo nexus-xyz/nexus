@@ -167,7 +167,8 @@ function works(answer: Awaited<ReturnType<typeof probe>>, when: string) {
   assert.doesNotMatch(answer.terminals ?? '', /"(exited|stopped|killed)"/, `${when}: the long command ended: ${answer.terminals}`)
   assert.doesNotMatch(answer.browser ?? '', /invalid or expired/i, `${when}: the browser's credential was refused: ${answer.browser}`)
 }
-const agents = () => execFileSync('ps', ['-eo', 'args='], { encoding: 'utf8' }).split('\n').filter((line) => line.includes('probe-agent.mjs') && line.includes('--input-format')).length
+// This check's own agents: another copy of the repository may run its check at the same time.
+const agents = () => execFileSync('ps', ['-eo', 'args='], { encoding: 'utf8' }).split('\n').filter((line) => line.includes(new URL('probe-agent.mjs', import.meta.url).pathname) && line.includes('--input-format')).length
 
 async function working() {
   // A new agent, with no probe of the one before.
