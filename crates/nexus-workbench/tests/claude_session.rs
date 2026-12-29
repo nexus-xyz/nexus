@@ -310,7 +310,7 @@ async fn titled(workbench: &Workbench, id: &str, title: &str) {
 
 async fn appears(file: &str) {
     for _ in 0..400 {
-        if Path::new(file).exists() {
+        if std::path::Path::new(file).exists() {
             return;
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
