@@ -1,8 +1,9 @@
 import { ExternalLink, GitPullRequestArrow, KeyRound, ListChecks, type LucideIcon } from 'lucide-react'
 import { plain } from '@/models/desktop'
 import { AgentMark, Button, Icon, Spinner } from '@/ui'
-import { accountsOf, countOf, useGithubTrip } from '@/features/github-trip'
+import { accountsOf, countOf } from './githubAccounts'
 import { on, settled, StepFrame } from './StepFrame'
+import { useGithubTrip } from './useGithubTrip'
 
 const REASONS: { icon: LucideIcon; title: string; about: string }[] = [
   { icon: ListChecks, title: 'Only the repositories you choose', about: 'Change the list on GitHub any time' },

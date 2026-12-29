@@ -1,5 +1,5 @@
 import { ExternalLink } from 'lucide-react'
-import { accountsOf, countOf, useGithubTrip } from '@/features/github-trip'
+import { accountsOf, countOf, useGithubTrip } from '@/features/onboarding'
 import { Row, useFailure } from '@/features/settings'
 import { plain } from '@/models/desktop'
 import { Button, Spinner } from '@/ui'
