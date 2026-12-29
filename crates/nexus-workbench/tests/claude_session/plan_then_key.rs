@@ -80,7 +80,7 @@ async fn a_used_up_plan_waits_although_there_is_a_key() {
     s.workbench.continue_at_resets(resets + 60_000).await;
     let events = wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 3).await;
     assert_eq!(turn_ends(&events)[2], TurnStatus::Completed);
-    assert_eq!((continues(&events), said(&events, "key pays")), (1, 0));
+    assert_eq!((continues(&events), said(&events, "organization's key")), (1, 0));
     assert!(
         payers(&s).iter().all(|via| *via == Via::Subscription),
         "{:?}",
@@ -104,7 +104,10 @@ async fn a_press_goes_on_with_the_key_until_the_reset() {
     let events = wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 2).await;
     assert_eq!(turn_ends(&events), [TurnStatus::Error, TurnStatus::Completed]);
     assert_eq!(
-        (continues(&events), said(&events, "Your organization's key pays until")),
+        (
+            continues(&events),
+            said(&events, "On your organization's key until your plan resets")
+        ),
         (1, 1)
     );
     assert_eq!(payers(&s), [Via::Subscription, Via::Nexus]);
@@ -134,7 +137,7 @@ async fn a_press_goes_on_with_the_key_until_the_reset() {
     s.workbench.send(&id, "hello again").await.expect("send");
     let events = wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 4).await;
     assert_eq!(payers(&s), [Via::Subscription, Via::Nexus, Via::Subscription]);
-    assert_eq!(said(&events, "Your Claude plan pays again."), 1);
+    assert_eq!(said(&events, "Back on your Claude plan."), 1);
     let back = thread(&s.workbench, &id);
     // The default model is the default again.
     assert_eq!((back.via, back.model), (Via::Subscription, None));
@@ -179,7 +182,7 @@ async fn a_budget_that_refuses_leaves_the_session_waiting_for_the_reset() {
     wait_stopped(&s.workbench, &id, 1).await;
     settled(&s.workbench, &id).await;
     press(&s, &id, "nexus").await.expect("the press");
-    let events = wait_for(&s.workbench, &id, |e| said(e, "waits for your Claude plan") == 1).await;
+    let events = wait_for(&s.workbench, &id, |e| said(e, "Waiting for your Claude plan") == 1).await;
     settled(&s.workbench, &id).await;
     let waits = thread(&s.workbench, &id);
     assert_eq!(

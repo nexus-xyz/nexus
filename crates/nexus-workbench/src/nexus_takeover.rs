@@ -10,9 +10,9 @@ use std::time::Duration;
 
 use crate::agent_switch::{AgentSwitch, replace_agent};
 use crate::event::{LimitStop, SessionAgent, ThreadSummary, Via, WbEvent};
-use crate::limit_stop::resets_on;
+use crate::limit_stop::resets_soon;
 use crate::plan_then_key::{self, PlanBack, is_due, payer_saved};
-use crate::{Result, Reverting, SEND_GATE_POLL, StopReason, UpdateActivity, Workbench, driver, now_ms};
+use crate::{Result, Reverting, SEND_GATE_POLL, StopReason, UpdateActivity, Workbench, now_ms};
 
 const WORKS: &str = "Nexus still works in this session. Stop it first, or wait until it ends.";
 /// How long a press waits for the turn that the limit ended.
@@ -94,9 +94,8 @@ async fn take_over(workbench: &Workbench, thread_id: &str, model: Option<String>
         fast: false,
     };
     let said = format!(
-        "Nexus goes on with this on credits until your {} plan resets {}.",
-        crate::accounts::plan(back.agent),
-        resets_on(resets_at, now_ms(), &chrono::Local)
+        "On Nexus credits until your plan resets {}.",
+        resets_soon(resets_at, now_ms(), &chrono::Local)
     );
     let owed = summary.limited.map(plan_then_key::goes_on_now);
     change(workbench, thread_id, target, Some(&back), owed, said).await
@@ -142,10 +141,10 @@ pub(crate) async fn hand_back(workbench: &Workbench, thread_id: &str, waits: boo
             Err(_) => tokio::time::sleep(SEND_GATE_POLL).await,
         }
     };
-    let (plan, label) = (crate::accounts::plan(back.agent), driver::label(back.agent));
+    let plan = crate::accounts::plan(back.agent);
     let said = match waits {
-        true => format!("Nexus could not go on with this. The session waits for your {plan} plan."),
-        false => format!("Your {plan} plan pays again, and {label} goes on from here."),
+        true => format!("Nexus couldn't go on. Waiting for your {plan} plan."),
+        false => format!("Back on your {plan} plan."),
     };
     let stop = waits.then_some(LimitStop {
         resets_at: Some(back.resets_at),

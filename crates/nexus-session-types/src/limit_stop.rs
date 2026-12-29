@@ -65,6 +65,15 @@ where
     }
 }
 
+/// [`resets_on`] for one short line, which names the day only when it is not today: "at 3:40 PM", "tomorrow at 9:00 AM".
+pub fn resets_soon<Tz: TimeZone>(at: i64, now: i64, zone: &Tz) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
+    let when = resets_on(at, now, zone);
+    when.strip_prefix("today ").map(str::to_string).unwrap_or(when)
+}
+
 /// A local time as shown in plan usage notes, such as "3:40 PM".
 pub fn plan_time<Tz: TimeZone>(at: &DateTime<Tz>) -> impl std::fmt::Display + '_
 where
@@ -161,6 +170,8 @@ mod tests {
         let now = at(28, 12, 0);
         assert_eq!(resets_on(at(28, 9, 5), now, &zone()), "today at 9:05 AM");
         assert_eq!(resets_on(at(29, 0, 30), now, &zone()), "tomorrow at 12:30 AM");
+        assert_eq!(resets_soon(at(28, 9, 5), now, &zone()), "at 9:05 AM");
+        assert_eq!(resets_soon(at(29, 0, 30), now, &zone()), "tomorrow at 12:30 AM");
         assert_eq!(resets_on(at(30, 21, 0), now, &zone()), "Fri at 9:00 PM");
         assert_eq!(resets_on(at(31, 13, 0), now, &zone()), "Sat at 1:00 PM");
         let later = zone()

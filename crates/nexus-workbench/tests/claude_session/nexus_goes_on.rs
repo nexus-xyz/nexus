@@ -41,7 +41,7 @@ async fn a_press_lets_nexus_go_on_until_the_reset() {
     assert_eq!(
         (
             continues(&events),
-            switches(&events, "on credits until your Claude plan resets")
+            switches(&events, "On Nexus credits until your plan resets")
         ),
         (1, 1)
     );
@@ -67,7 +67,7 @@ async fn a_press_lets_nexus_go_on_until_the_reset() {
     let events = wait_for(&s.workbench, &id, |e| turn_ends(e).len() >= 4).await;
     settled(&s.workbench, &id).await;
     assert_eq!(runs(&s), [CLAUDE, NEXUS, CLAUDE]);
-    assert_eq!(switches(&events, "Your Claude plan pays again"), 1);
+    assert_eq!(switches(&events, "Back on your Claude plan"), 1);
     let back = thread(&s.workbench, &id);
     assert_eq!((back.agent, back.via), CLAUDE);
     assert_eq!(back.model.as_deref(), Some("claude-opus-5-6"));
@@ -96,7 +96,7 @@ async fn credits_that_refuse_leave_the_session_waiting_for_the_reset() {
     wait_stopped(&s.workbench, &id, 1).await;
     settled(&s.workbench, &id).await;
     press(&s, &id, "nexusAgent").await.expect("the press");
-    wait_for(&s.workbench, &id, |e| switches(e, "waits for your Claude plan") == 1).await;
+    wait_for(&s.workbench, &id, |e| switches(e, "Waiting for your Claude plan") == 1).await;
     settled(&s.workbench, &id).await;
     let waits = thread(&s.workbench, &id);
     assert_eq!((waits.agent, waits.via), CLAUDE);

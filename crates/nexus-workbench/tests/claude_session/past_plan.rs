@@ -35,7 +35,7 @@ async fn paid_credits_stop_the_session_until_the_reset() {
     workbench.continue_at_resets(resets + 60_000).await;
     let events = wait_for(&workbench, &id, |e| turn_ends(e).len() == 4).await;
     assert_eq!(turn_ends(&events)[1..], [TurnStatus::Completed; 3]);
-    assert_eq!((continues(&events), said(&events, "credits pay")), (1, 0));
+    assert_eq!((continues(&events), said(&events, "usage credits")), (1, 0));
     workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }
@@ -51,7 +51,7 @@ async fn a_press_lets_the_credits_pay_until_the_reset() {
     press(&s, &id, "planCredits").await.expect("the press");
     let events = wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 2).await;
     assert_eq!(turn_ends(&events)[1], TurnStatus::Completed);
-    assert_eq!(said(&events, "Your Claude usage credits pay until"), 1);
+    assert_eq!(said(&events, "On Claude usage credits until your plan resets"), 1);
     s.workbench.send(&id, "paidcredits").await.expect("send");
     let events = wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 3).await;
     settled(&s.workbench, &id).await;

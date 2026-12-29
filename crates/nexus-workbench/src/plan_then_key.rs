@@ -9,7 +9,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::event::{Effort, LimitStop, SessionAgent, ThreadSummary, Via, WbEvent};
-use crate::limit_stop::resets_on;
+use crate::limit_stop::resets_soon;
 use crate::nexus_takeover::{self, taken_over};
 use crate::{Emit, Live, RESET_GRACE_MS, Result, Workbench, driver, now_ms};
 
@@ -222,9 +222,8 @@ fn pay_with_key(workbench: &Workbench, thread_id: &str, resets_at: i64) -> Resul
         summary.limited = summary.limited.map(goes_on_now);
         let goes_on = summary.limited.is_some();
         let said = WbEvent::notice(format!(
-            "Your organization's key pays until your {} plan resets {}.",
-            crate::accounts::plan(back.agent),
-            resets_on(resets_at, now_ms(), &chrono::Local)
+            "On your organization's key until your plan resets {}.",
+            resets_soon(resets_at, now_ms(), &chrono::Local)
         ));
         (store.save_payer(&record, Some(&back), &said)?, goes_on)
     };
@@ -341,10 +340,8 @@ fn pay_with_plan(workbench: &Workbench, thread_id: &str, waits_for: Option<i64>)
         }
         let plan = crate::accounts::plan(back.agent);
         let said = WbEvent::notice(match waits_for {
-            Some(_) => {
-                format!("Your organization's key didn't pay for this. The session waits for your {plan} plan.")
-            }
-            None => format!("Your {plan} plan pays again."),
+            Some(_) => format!("Your organization's key didn't pay. Waiting for your {plan} plan."),
+            None => format!("Back on your {plan} plan."),
         });
         store.save_payer(&record, None, &said)?
     };
