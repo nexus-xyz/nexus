@@ -35,7 +35,7 @@ export function MediaViewer({ session, paths, at, move, close }: ShownMedia) {
   const found = useQuery({ queryKey: ['workbench', session, 'peek', path], queryFn: () => findFile(session, path), staleTime: 2_000, gcTime: 60_000 }).data
   const step = (by: number) => move((at + by + paths.length) % paths.length)
   return (
-    <Modal title={name} onClose={close} className="top-8 flex h-[min(640px,calc(100vh-64px))] w-[min(900px,calc(100vw-48px))] flex-col">
+    <Modal title={name} onClose={close} className="top-1/2 flex h-[min(720px,calc(100vh-64px))] w-[min(960px,calc(100vw-48px))] -translate-y-1/2 flex-col">
       <div
         data-autofocus
         tabIndex={-1}
