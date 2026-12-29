@@ -80,6 +80,18 @@ const tools = (name: string, then: (page: Page, panel: Locator) => Promise<unkno
   },
 })
 
+const asksOwner = async (page: Page) => {
+  await page.getByText('You have a seat').waitFor()
+  await page.getByRole('button', { name: 'Ask an owner' }).click()
+  await page.getByText("Sent to the owners' inboxes.").waitFor()
+}
+const backs = (said: string) => async (page: Page) => {
+  await page.getByText(said, { exact: false }).waitFor()
+  await page.getByRole('region', { name: 'Balance' }).waitFor()
+  const left = await page.evaluate(() => location.href)
+  if (/checkout|session_id|secret|confirmed/.test(left)) throw new Error(`The address keeps ${left}`)
+}
+
 export default {
   // Gateway fails every read: each page says it once.
   ...Object.fromEntries(
@@ -950,6 +962,39 @@ export default {
   /** The whole page at once: the balance panel, pay as you go beside the cards, the receipts. */
   'billing-overview': at('billing', 'Receipts', { size: [1280, 1700] }),
   'billing-overview-narrow': at('billing', 'Receipts', { size: [760, 2100] }),
+  /** Who may not change billing: whose it is, the seats, and nothing that fails. */
+  'billing-member': { ...at('billing', "You have a seat"), world: 'member', refused: '403', run: asksOwner },
+  'billing-member-phone': { ...at('billing', "You have a seat"), world: 'member', refused: '403', size: [390, 780] },
+  'billing-member-free': { ...at('billing', 'You have a seat'), world: 'free-period-member' },
+  /** An admin gives seats out. */
+  'billing-admin': {
+    world: 'billing-admin',
+    path: '/settings?section=billing',
+    refused: '403',
+    run: async (page) => {
+      await page.getByRole('button', { name: 'Remove the seat of Ana Lima' }).click()
+      await page.getByRole('button', { name: 'Give a seat to Kim Park' }).click()
+      await page.getByRole('button', { name: 'Remove the seat of Kim Park' }).waitFor()
+      if (await page.getByRole('button', { name: /^Buy/ }).count()) throw new Error('An admin who may not pay sees Buy')
+    },
+  },
+  /** An admin whom an owner allowed has the whole page. */
+  'billing-manager': { ...at('billing', 'Receipts'), world: 'billing-manager', run: async (page) => page.getByRole('button', { name: 'Buy $25' }).waitFor() },
+  /** Back from Stripe: it says so, and nothing of it stays in the address. */
+  'billing-back': { path: '/settings?section=billing&checkout=credits&session_id=cs_1', run: backs('Back from Stripe. The credits show here') },
+  'billing-back-phone': { path: '/settings?section=billing&checkout=credits_cancelled', size: [390, 780], run: backs('You left without paying. Nothing was charged.') },
+  'billing-back-bank': { path: '/settings?section=billing&confirmed=1&redirect_status=failed&payment_intent_client_secret=x', run: backs("Your bank didn't confirm the payment.") },
+  /** The phone app of the App Store opened it: nothing to buy. */
+  'billing-phone-app': {
+    path: '/settings?section=usage',
+    run: async (page) => {
+      await page.evaluate(() => (document.cookie = 'nexus.app-client=ios'))
+      await page.getByRole('tab', { name: 'Billing', exact: true }).click()
+      await page.getByRole('region', { name: 'Receipts' }).waitFor()
+      if (await page.getByText('An owner changes').count()) throw new Error('An owner is sent to an owner')
+      for (const name of [/^Buy/, /Stripe/, /^Pay/]) if (await page.getByRole('button', { name }).count()) throw new Error(`Something to buy: ${name}`)
+    },
+  },
   /** The page of a server that takes no payments. */
   'billing-off': { ...at('billing', "Billing isn't on yet"), world: 'billing-off', refused: '503' },
   /** What pay as you go costs is said before it is on. */

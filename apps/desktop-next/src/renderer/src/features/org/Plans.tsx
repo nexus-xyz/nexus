@@ -211,7 +211,7 @@ export function SeatsSection({ data }: { data?: Billing }) {
         </Row>
       ) : access.role === 'member' ? (
         <Row label={mine?.holdsSeat ? 'You have a seat' : "You don't have a seat"} hint={mine?.holdsSeat ? undefined : 'The plan pays only for people with a seat. An admin can give you one.'} />
-      ) : (
+      ) : s.source === 'stripe' && access.can('org.billing') ? null : (
         <Row label={s.source === 'stripe' ? 'An owner changes the number of seats.' : 'Nexus sets your number of seats. Ask your Nexus contact to change it.'} />
       )}
       {access.role !== 'member' && [...s.members].sort((a, b) => Number(a.holdsSeat) - Number(b.holdsSeat) || a.name.localeCompare(b.name)).map((m) => (

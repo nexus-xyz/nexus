@@ -83,7 +83,7 @@ function Facts({ data }: { data: Summary }) {
   return (
     <>
       <Section title="Balance" anchor="balance">
-        <Figure value={usd(data.credits?.remainingUsd ?? 0)} of={data.credits ? `of ${usd(data.credits.purchasedUsd)} bought` : 'No credits'} />
+        <Figure label="Nexus credits" value={usd(data.credits?.remainingUsd ?? 0)} of={data.credits ? `of ${usd(data.credits.purchasedUsd)} bought` : 'No credits'} />
         <Row label="Plan" anchor="plan">
           {data.live ? planName(data.live.plan, []) : data.after?.enabled ? 'Pay as you go' : 'Credits'}
         </Row>
@@ -93,6 +93,7 @@ function Facts({ data }: { data: Summary }) {
         <Loaded query={receipts} what="receipts">
           {(all) => (
             <Table
+              figures
               label="Receipts"
               rows={all}
               rowKey={(r) => r.id}
