@@ -8,21 +8,23 @@
 //! - **Nexus's agent**: one chat completion on the cheapest allowed model of [`GATEWAY_FAMILIES`].
 //! - **Every other agent** writes the title in its first answer ([`crate::title::wrap`]).
 //!
+//! A CLI starts in the agent sandbox, like every other start of that agent. Without one that works, it does not start.
+//!
 //! One attempt. A failure of any kind keeps the first words as the title and says nothing.
 
 use std::path::Path;
-use std::process::ExitStatus;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader, Lines, Take};
-use tokio::process::{Child, ChildStdin, ChildStdout};
+use tokio::process::{ChildStdin, ChildStdout};
 use tokio::sync::watch;
 
-use crate::event::WbEvent;
-use crate::process::{self, Spawn};
+use crate::agent_sandbox::{ProbeChild, ProbeEnd, spawn_probe};
+use crate::event::{SessionAgent, WbEvent};
+use crate::process::Spawn;
 use crate::store::{ThreadRecord, read_events, sql};
-use crate::{Workbench, harness, key_shapes, run_mark, tied_spawn, title};
+use crate::{Workbench, harness, key_shapes, run_mark, title};
 
 /// How a new session gets its title.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -192,20 +194,12 @@ fn title_in(answer: &str) -> Option<String> {
     title::clean(line.strip_suffix('.').unwrap_or(line))
 }
 
-/// One call, and the CLI it runs. The CLI ends with it.
+/// One call, and the CLI it runs. The CLI ends with it ([`ProbeEnd::Immediate`]).
 #[derive(Default)]
 struct Run {
-    child: Option<Child>,
+    child: Option<ProbeChild>,
     /// The CLI's folder: empty, so it finds no project.
     folder: Option<tempfile::TempDir>,
-}
-
-impl Drop for Run {
-    fn drop(&mut self) {
-        if let Some(child) = &self.child {
-            process::kill(child.id());
-        }
-    }
 }
 
 impl Run {
@@ -221,28 +215,29 @@ impl Run {
     /// Ends the CLI. After an answer it may end by itself, to report what the call used.
     async fn end(mut self, answered: bool) {
         let Some(child) = &mut self.child else { return };
-        let ended = match answered {
-            true => tokio::time::timeout(LAST_WORDS, child.wait()).await.is_ok(),
-            false => false,
-        };
+        let ended = answered && tokio::time::timeout(LAST_WORDS, child.wait()).await.is_ok();
         if !ended {
-            process::kill(child.id());
-            let _: Result<std::io::Result<ExitStatus>, _> = tokio::time::timeout(LAST_WORDS, child.wait()).await;
+            let _ = tokio::time::timeout(LAST_WORDS, child.kill()).await;
         }
-        self.child = None;
     }
 
-    /// Starts the CLI in an empty folder.
-    fn start(&mut self, mut spawn: Spawn) -> Option<(ChildStdin, Lines<BufReader<Take<ChildStdout>>>)> {
+    /// Starts the CLI in an empty folder, in the agent's sandbox.
+    async fn start(
+        &mut self,
+        agent: SessionAgent,
+        mut spawn: Spawn,
+    ) -> Option<(ChildStdin, Lines<BufReader<Take<ChildStdout>>>)> {
         let folder = tempfile::Builder::new().prefix("nexus-title-").tempdir().ok()?;
         spawn.cwd = folder.path().to_path_buf();
         // The next launch's sweep ends it when this process was killed ([`run_mark`]).
         let mark = run_mark::RunMark::new();
         spawn.env.insert(run_mark::RUN_VAR.into(), mark.to_string());
         self.folder = Some(folder);
-        let child = self.child.insert(tied_spawn::spawn_tied(&spawn).ok()?);
-        let (input, output) = (child.stdin.take()?, child.stdout.take()?);
-        if let Some(mut errors) = child.stderr.take() {
+        let deadline = Instant::now() + DEADLINE;
+        let child = spawn_probe(&spawn, agent, deadline, ProbeEnd::Immediate).await.ok()?;
+        let child = self.child.insert(child);
+        let (input, output) = (child.take_stdin()?, child.take_stdout()?);
+        if let Some(mut errors) = child.take_stderr() {
             // Read, so the CLI never waits for room. Not kept: it can name the message or an account.
             nexus_task::spawn(async move {
                 drop(tokio::io::copy(&mut errors, &mut tokio::io::sink()).await);
@@ -267,7 +262,7 @@ impl Run {
         spawn
             .env
             .insert("CLAUDE_CODE_MAX_OUTPUT_TOKENS".into(), MAX_TOKENS.to_string());
-        let (mut input, mut output) = self.start(spawn)?;
+        let (mut input, mut output) = self.start(SessionAgent::Claude, spawn).await?;
         input.write_all(message.as_bytes()).await.ok()?;
         drop(input);
         while let Some(line) = output.next_line().await.ok()? {
@@ -285,7 +280,7 @@ impl Run {
 
     async fn codex(&mut self, mut spawn: Spawn, message: &str) -> Option<String> {
         spawn.args.extend(codex_args());
-        let (input, output) = self.start(spawn)?;
+        let (input, output) = self.start(SessionAgent::Codex, spawn).await?;
         let folder = self.folder.as_ref()?.path().to_path_buf();
         Codex { input, output, id: 0 }.ask(&folder, message).await
     }
