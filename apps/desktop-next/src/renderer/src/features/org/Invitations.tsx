@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { X } from 'lucide-react'
 import { useRef, useState } from 'react'
-import { confirm, Note, Row, Section, Status, useWeb } from '@/features/settings'
+import { confirm, Note, Row, Section, Status } from '@/features/settings'
 import { useAccess } from '@/models/access'
 import { navigate } from '@/models/navigation'
 import { failed, notify } from '@/models/notices'
@@ -168,14 +168,13 @@ const Unread = ({ title, error, again }: { title: string; error: Error; again():
 )
 
 export function PendingInvitations() {
-  const web = useWeb()
   const pending = usePending()
   const data = pending.data
   if (!data) return pending.isError ? <Unread title="Pending invitations" error={pending.error} again={() => void pending.refetch()} /> : null
   if (data.elsewhere)
     return (
       <Section>
-        <Row label="Pending invitations" hint="This server's invitations are listed on the website." open={() => web.open('/settings/members?view=website')} away />
+        <Row label="Pending invitations" hint="This server doesn't list its invitations here." />
       </Section>
     )
   if (!data.list.length) return null

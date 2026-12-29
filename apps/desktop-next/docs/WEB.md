@@ -98,7 +98,7 @@ The website gives each organization its own base, empty or `/app`. Switch throug
 
 Older addresses open the same thing: `/sessions/cloud/<id>`, `/inbox`, `/artifacts`, `/pages/<id>?v=<version>`, `/board?channel=…`.
 
-**What stays the website's opens in a new tab**, so the app's tab keeps its place. A link in the app to the website's own page always says `?view=website` (`asWebsite`): without it, an address that the app has would open the app again.
+**What stays the website's opens in a new tab**, so the app's tab keeps its place. The website has no second page for an address in `owns`: each opens the app.
 
 ## Settings
 
@@ -131,15 +131,15 @@ Leaving and expiring are two things:
 
 A sign-out on one of the website's own pages does the same. It says `{ person, out: true }` on the `nexus.person` channel, loads `forget.js` from this build and calls `forget(person)`, and only then ends the sign-in. The desktop is different: it keeps drafts after a sign-out.
 
-## The way back
+## When Nexus is paused
 
-An organization can lose the app while its pages are open. The next call then gets 403 `app_off`, and the live connection closes with 1008. Then (`services/appOff.ts`):
+The website can pause the app for an organization while its pages are open. The next call then gets 403 `app_off`, and the live connection closes with 1008. Then (`services/appOff.ts`):
 
 1. Everything that is not sent is written down in this browser, before anything else: words and files of every session with a draft, and messages on their way. Each entry has a key of its own, so tabs do not write over each other.
 2. If something can't be written down, such as a file that is too large for the browser's storage, the page names it and offers a copy. It leaves only when the person presses Continue.
-3. The same address opens with `view=website` added, which is the website's own page. A second time within a minute the person has to press a button, so there is no loop.
+3. The same address loads again. The website answers 503 there, with a page that says "Nexus is paused for a moment" and tries again by itself. There is no other version of the page to go to. A second time within a minute the person has to press "Try again", so there is no loop.
 
-When the organization has the app again, the words and files are there, for the same person only. A 502 (`gateway_unavailable`, `gateway_refused`) is no such no: the page waits and tries again.
+When Nexus is back, the words and files are there, for the same person only. A 502 (`gateway_unavailable`, `gateway_refused`) is no such no: the page waits and tries again.
 
 A part that holds words or files which are not sent calls `beforeLeaving` (`services/leaving.ts`). The installed app does none of this.
 

@@ -162,7 +162,7 @@ export async function settings(tools: Parameters<typeof eachOf>[0]) {
       await page.goto('/app/acme/usage')
       const billing = context.waitForEvent('page')
       await page.getByRole('tab', { name: 'Billing' }).click()
-      is('the tab', path(await billing), '/app/acme/settings/billing?view=website')
+      is('the tab', path(await billing), '/app/acme/settings/billing')
       is('this tab', path(page), '/app/acme/usage')
     }),
     () => each('settings: push in this browser is a switch on the page, also from its old address', async (_site, _context, page) => {
@@ -177,6 +177,15 @@ export async function settings(tools: Parameters<typeof eachOf>[0]) {
         await push.scrollIntoViewIfNeeded()
         await page.waitForTimeout(400)
         await page.screenshot({ path: join(out, `push-${colorScheme}.png`) })
+      }
+    }),
+    () => each('settings: a link to one skill and to one repository opens it, and Back leaves the list', async (_site, _context, page) => {
+      await opened(page, 'acme')
+      for (const [address, one, list] of [['/skills#skl_1', 'release-notes', 'Your skills'], ['/settings/repositories#acme%2Fwebsite', 'acme/website', 'Repositories']] as const) {
+        await page.goto(`/app/acme${address}`)
+        await page.getByRole('heading', { name: one }).waitFor()
+        await page.locator('main').getByRole('button', { name: list, exact: true }).click()
+        await page.getByRole('heading', { name: one }).waitFor({ state: 'detached' })
       }
     }),
     () => each('settings: the Dark theme is shown dark on a light page', async (_site, _context, page) => {

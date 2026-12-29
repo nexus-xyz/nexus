@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Ellipsis, Plus } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import { confirm, Loaded, Note, One, Row, Section, useSave, useWeb } from '@/features/settings'
+import { confirm, Loaded, Note, One, Row, Section, useLinked, useSave, useWeb } from '@/features/settings'
 import { brief } from '@/lib/brief'
 import { visible } from '@/lib/visible'
 import { useAccess } from '@/models/access'
@@ -44,6 +44,7 @@ function Yours({ onRequest }: { onRequest(id: string): void }) {
   // A Gateway without the catalog answers this with an error: there is then nothing to publish to.
   const published = useQuery({ queryKey: ['skills', 'published'], queryFn: () => call('catalog.published'), retry: false })
   const [open, setOpen] = useState<Open>(null)
+  useLinked(skills.data, (one) => one.id, ({ id, name }) => setOpen({ id, name }))
   const [problem, setProblem] = useState('')
   const file = useRef<HTMLInputElement>(null)
   const pick = async (picked: File | undefined) => {

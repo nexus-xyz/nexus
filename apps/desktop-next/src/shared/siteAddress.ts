@@ -206,13 +206,3 @@ export function owned(path: string, owns: readonly Owned[]): boolean {
     return !!named && !Object.values(named).some((value) => not.includes(value.toLowerCase()))
   })
 }
-
-/** The same address, as the website's own page: it leaves one it lists to the app, except with this (docs/WEB.md, "The way back"). */
-export function asWebsite(path: string): string {
-  const [, page = '', search = '', hash = ''] = /^([^?#]*)(\?[^#]*)?(#.*)?$/.exec(path) ?? []
-  const query = new URLSearchParams(search)
-  // Some pages of the website name a part of theirs so (`/agent?view=vault`).
-  if (query.has('view')) return path
-  query.set('view', 'website')
-  return `${page}?${query}${hash}`
-}

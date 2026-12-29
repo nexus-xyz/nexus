@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { asWebsite, fromSite, owned, toSite } from './siteAddress'
+import { fromSite, owned, toSite } from './siteAddress'
 
 test('a view has the address the website always had for it, and is read back from it', () => {
   for (const [app, site] of [
@@ -89,11 +89,4 @@ test('each page of Settings that the website has too is at its address', () => {
   expect(fromSite('/usage/breakdown', '?by=team')).toBe('/settings?by=team&section=usage')
   expect(fromSite('/repositories', '?notice=Linked')).toBe('/settings?notice=Linked&section=repositories')
   expect(fromSite('/settings/data', '', '#retention-days')).toBe('/settings?row=retention-days&section=data')
-})
-
-test("a link to the website's own page says so, and keeps the rest", () => {
-  expect(asWebsite('/settings/general')).toBe('/settings/general?view=website')
-  expect(asWebsite('/settings/preferences#web-push')).toBe('/settings/preferences?view=website#web-push')
-  expect(asWebsite('?view=website')).toBe('?view=website')
-  expect(asWebsite('/agent?view=vault')).toBe('/agent?view=vault')
 })
