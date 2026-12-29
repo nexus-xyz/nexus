@@ -1,7 +1,7 @@
 import { type BackgroundChoice, chooseBackground, useBackground } from '@/features/backgrounds'
 import { deviceStore } from '@/models/scope'
 import { type Arrangement, currentArrangement, setArrangement } from '@/models/registry'
-import { readJson, writeJson } from '@/services/persist'
+import { onOtherWindow, readJson, writeJson } from '@/services/persist'
 
 // Work modes: ready-made interfaces for a way of working, chosen in Settings › Appearance. A mode is a layout
 // (docs/ARRANGEMENT.md) and a background. It keeps Nexus's own colors. Choosing None puts back what the person had.
@@ -60,12 +60,15 @@ interface Saved {
   mode?: ModeId
   /** What the person had before the mode, to put back with None. */
   before?: { arrangement: Arrangement | null; background: BackgroundChoice['pick'] }
+  /** With no mode: the person's own layout that None put back, so other windows and the next start wear it too. */
+  layout?: Arrangement
 }
 
 const KEY = 'work-mode'
 const read = (): Saved => {
   const saved = readJson<Saved>(KEY, {}, (v): v is Saved => typeof v === 'object' && v !== null)
-  return isMode(saved.mode) ? saved : {}
+  if (isMode(saved.mode)) return saved
+  return typeof saved.layout === 'object' && saved.layout !== null ? { layout: saved.layout } : {}
 }
 export const useMode = deviceStore<Saved>(read)
 const save = (next: Saved) => {
@@ -90,7 +93,7 @@ export function chooseMode(id: ModeId | 'none') {
   if (id === 'none') {
     setArrangement(theirs.arrangement)
     if (theirs.background !== now.background) chooseBackground({ pick: theirs.background })
-    save({})
+    save(theirs.arrangement ? { layout: theirs.arrangement } : {})
     return
   }
   const next = MODES[id]
@@ -102,8 +105,20 @@ export function chooseMode(id: ModeId | 'none') {
 /** Restore default interface: no mode, and nothing to put back. */
 export const forgetMode = () => save({})
 
-/** At start: the layout of the mode this device wears. The background keeps itself. */
+/** The person's own layer that a choice leaves. */
+const layerOf = ({ mode, layout }: Saved): Arrangement | null => (mode ? MODES[mode].arrangement : (layout ?? null))
+
+/** At start: the layout of the mode this device wears, or the one None put back. The background keeps itself. */
 export function wearSavedMode() {
-  const { mode } = useMode.getState()
-  if (mode) setArrangement(MODES[mode].arrangement)
+  const saved = useMode.getState()
+  if (saved.mode || saved.layout) setArrangement(layerOf(saved))
 }
+
+// Every open window wears the same mode: another one hears the choice, None and Restore default interface at once, as
+// with the color theme. The background comes through its own key (features/backgrounds/choice.ts).
+onOtherWindow((key) => {
+  if (key !== KEY) return
+  const saved = read()
+  useMode.setState(saved, true)
+  setArrangement(layerOf(saved))
+})
