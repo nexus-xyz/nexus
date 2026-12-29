@@ -1,4 +1,4 @@
-"""Tests for notice.py. Run: python3 -m unittest apps/desktop/packaging/test_notice.py"""
+"""Tests for notice.py. Run: python3 -m unittest apps/desktop-next/packaging/notice/test_notice.py"""
 
 import json
 import sys

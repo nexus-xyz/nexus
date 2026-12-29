@@ -1,6 +1,6 @@
 // Tests of the public one-line installers (install.sh and install.ps1), with fake downloads and fake system tools.
 // The real script runs in a shell. Only the tools it calls (curl, uname, hdiutil and so on) and the paths are faked.
-// Run: node --test apps/desktop/packaging/install/install.test.mjs
+// Run: node --test apps/desktop-next/packaging/install/install.test.mjs
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -573,6 +573,21 @@ test("Linux: musl gets a glibc distribution recommendation", (t) => {
   assert.equal(result.status, 1);
   assert.match(result.stderr, /uses musl.*Ubuntu 22.04/);
   assert.doesNotMatch(result.calls, /^curl /m);
+});
+
+test("Linux: a launcher script needs no ldd check", (t) => {
+  const dir = linuxFixture(t);
+  const result = run(dir, {
+    args: ["--no-launch"],
+    env: {
+      FAKE_OS: "Linux",
+      FAKE_ARCH: "x86_64",
+      FAKE_LDD_STATUS: "1",
+      FAKE_LDD_OUTPUT: "$\tnot a dynamic executable",
+    },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /Installed /);
 });
 
 test("Linux: missing libraries are named with their packages before launch", (t) => {

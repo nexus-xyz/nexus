@@ -115,7 +115,7 @@ fn allowed_links_and_unknown_fields() {
 #[test]
 fn the_app_agrees_with_the_publisher_on_every_shared_case() {
     let cases: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../apps/desktop/packaging/testdata/notice-cases.json"
+        "../../../apps/desktop-next/packaging/notice/testdata/notice-cases.json"
     ))
     .expect("cases");
     let cases = cases["cases"].as_array().expect("a list");
