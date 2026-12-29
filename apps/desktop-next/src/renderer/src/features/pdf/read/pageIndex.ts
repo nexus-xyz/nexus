@@ -117,6 +117,12 @@ function upTo(starts: Uint32Array, at: number): number {
   return low
 }
 
+/** A word was joined there: its hyphen is drawn, and has no letter of its own in the text. */
+export function brokenAt({ starts }: PageIndex, at: number): boolean {
+  const next = upTo(starts, at)
+  return next > 1 && starts[next - 1] === at && starts[next - 2] === at
+}
+
 /** The places in the reading order that cover `from` to `to` of the folded text. */
 export function placesIn({ starts }: PageIndex, from: number, to: number): Span | undefined {
   if (from >= to || !starts.length) return

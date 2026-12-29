@@ -6,7 +6,7 @@ import { openSideChat } from '@/models/beside'
 import { messageBox } from '@/models/box'
 import { addToDraft, writeDraft } from '@/models/drafts'
 import { failed, notify } from '@/models/notices'
-import { useFollowed } from '@/models/pdf'
+import { leaveQuote, useFollowed } from '@/models/pdf'
 import { keepFilePlace, placeOf } from '@/models/places'
 import { closeFile, type Draft, openFile, PDF_LIMIT, setDraft, setFilesView, isPdfPath, usePdfSource, useFile, useFilesView, VIDEO, saveDraft } from '@/models/workbench/files'
 import { useServerOf } from '@/models/sessions'
@@ -64,6 +64,7 @@ function Preview({ session, path, onBack, outside, file }: ViewerProps & { file:
   const folder = useGit(session).data?.folder
   const whole = folder && !path.startsWith('/') ? `${folder}/${path}` : path
   const quote = useFollowed((all) => all[session])
+  useEffect(() => () => leaveQuote(session, quote), [session, path, quote])
   /** Beside the session, or in the box for a new one. */
   const onAsk = (words: string) => {
     if (!isProjectPlace(session)) return void openSideChat(session, undefined, (chat) => writeDraft(chat, words))

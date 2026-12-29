@@ -351,7 +351,12 @@ export function Reader({ openOutside, source, path, file, forAgent, onAsk, quote
     if (/^https?:\/\//.test(href)) showLink(href)
   }
 
-  const leave = () => floats && show({ ...contents, open: false })
+  // The row that was pressed is gone with the sidebar: the pages take the keyboard.
+  const leave = () => {
+    if (!floats) return
+    show({ ...contents, open: false })
+    focus()
+  }
   const list = open && notebook && book && (
     <div className={floats ? 'absolute inset-y-0 left-0 z-30 flex max-w-full bg-menu floats shadow-pop ring-1 ring-ring-menu' : 'flex shrink-0 border-r border-border'} style={{ width: contents.width }}>
       <div className="min-w-0 flex-1">

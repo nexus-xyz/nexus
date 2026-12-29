@@ -36,6 +36,8 @@ export const contrast = (a: Rgb, b: Rgb) => {
 /** From grey to a colour of its own, in OKLab's chroma. In between the two ways blend, so soft edges do not step. */
 export const COLOUR_FROM = 0.012
 export const COLOUR_FULL = 0.045
+/** On dark paper the soft edge of a letter is as strong as if it were drawn light on dark: small print is not dim. */
+export const INK_CURVE = 0.7
 export const LIFT_FLOOR = 0.35
 export const LIFT_RANGE = 0.5
 
@@ -44,7 +46,7 @@ export function themed(theme: PageTheme, rgb: Rgb): Rgb {
   if (theme === 'light') return rgb
   const [l, a, b] = oklab(rgb)
   const [paper, ink] = [oklab(rgbOf(PAPER[theme])), oklab(rgbOf(INK[theme]))]
-  const inked = clamp(1 - l)
+  const inked = theme === 'dark' ? clamp(1 - l) ** INK_CURVE : clamp(1 - l)
   const chroma = theme === 'dark' ? 0.85 : 1
   const out = [0, 1, 2].map((n) => paper[n]! + (ink[n]! - paper[n]!) * inked) as [number, number, number]
   out[1] += a * chroma

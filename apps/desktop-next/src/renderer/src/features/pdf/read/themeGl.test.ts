@@ -5,6 +5,6 @@ import { shader } from './themeGl'
 it('mixes each paper with its ink in OKLab', () => {
   const vector = (hex: number) => 'vec3(' + oklab(rgbOf(hex)).map((value) => value.toFixed(6)).join(', ') + ')'
   for (const theme of ['dark', 'sepia'] as const) {
-    expect(shader(theme)).toContain(`mix(${vector(PAPER[theme])}, ${vector(INK[theme])}, clamp(1.0 - l`)
+    expect(shader(theme)).toContain(`mix(${vector(PAPER[theme])}, ${vector(INK[theme])}, ${theme === 'dark' ? 'pow(' : ''}clamp(1.0 - l`)
   }
 })

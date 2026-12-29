@@ -488,6 +488,12 @@ export class Book {
     if (this.viewer?.pagesCount && typeof zoom === 'string') this.zoomTo(zoom)
     this.look()
   }
+  /** The person's choice. Fit page shows a page from its top; the others keep the line. */
+  chooseZoom(zoom: Zoom) {
+    const { page } = this.state
+    this.zoomTo(zoom)
+    if (zoom === 'fit_page') this.place({ page, down: 0 })
+  }
   zoomTo(zoom: Zoom) {
     this.set({ zoom })
     if (!this.viewer?.pagesCount) return
@@ -578,7 +584,8 @@ export class Book {
     if (typeof zoom === 'string') this.zoomTo(zoom)
   }
   layOutAs(layout: Layout) {
-    const at = this.state.spot
+    const { spot, page, zoom } = this.state
+    const at = zoom === 'fit_page' ? { page, down: 0 } : spot
     this.set({ layout })
     this.layOut()
     if (typeof this.state.zoom === 'string') this.zoomTo(this.state.zoom)

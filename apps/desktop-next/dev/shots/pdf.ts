@@ -177,6 +177,74 @@ export default {
       await page.locator('[data-flash]').first().waitFor()
     },
   },
+  /** Fit page and two pages show whole pages, from any place on the page that is read. */
+  wholePages: {
+    ...at,
+    ...slim,
+    run: async (page) => {
+      const pdf = await open(page)
+      const whole = async (number: number) => {
+        await page.waitForTimeout(300)
+        const [box, pane] = [await page.locator(`.page[data-page-number="${number}"]`).boundingBox(), (await pdf.boundingBox())!]
+        assert.ok(box && box.y > pane.y - 2 && box.y + box.height < pane.y + pane.height + 2, `page ${number} is not whole: ${JSON.stringify({ box, pane })}`)
+      }
+      for (const down of [0, 40, 120]) {
+        await view(page, 'Continuous scroll')
+        await view(page, 'Fit width')
+        await goTo(page, '2')
+        await pdf.evaluate((host, by) => void (host.scrollTop += by), down)
+        await page.waitForTimeout(200)
+        await view(page, 'Fit page')
+        await whole(4)
+        await pdf.evaluate((host) => void (host.scrollTop += 30))
+        await page.waitForTimeout(200)
+        await view(page, 'Two pages')
+        await whole(4)
+        await whole(5)
+        assert.equal(await page.getByRole('textbox', { name: 'Page' }).inputValue(), '2', `two pages, from ${down} down`)
+      }
+    },
+  },
+  /** Escape takes back a word that was chosen with two clicks. */
+  escapeWord: {
+    ...at,
+    ...slim,
+    run: async (page) => {
+      await open(page)
+      await goTo(page, '2')
+      const line = page.locator('.page[data-page-number="4"] .textLayer span', { hasText: 'work is large' }).first()
+      for (let n = 0; n < 3; n++) {
+        await line.dblclick({ position: { x: 12, y: 4 } })
+        await page.getByRole('toolbar', { name: 'Selection' }).waitFor()
+        await page.keyboard.press('Escape')
+        await page.getByRole('toolbar', { name: 'Selection' }).waitFor({ state: 'detached' })
+        assert.equal(await page.evaluate(() => String(document.getSelection())), '')
+      }
+    },
+  },
+  /** A quote is followed once: the file opens again where it was left. */
+  quoteOnce: {
+    ...at,
+    path: '/session/cs_book',
+    ...wide,
+    run: async (page) => {
+      await page.locator('[data-quote="verified"]').click({ timeout: 40_000 })
+      await page.getByRole('document', { name: 'PDF, page 2, 4 of 64' }).waitFor()
+      await page.locator('[data-flash]').first().waitFor()
+      await goTo(page, '20')
+      await page.getByRole('document', { name: 'PDF, page 20, 22 of 64' }).waitFor()
+      await page.waitForTimeout(1300)
+      await page.getByRole('button', { name: /^Close docs\/small-steps\.pdf/ }).click()
+      await page.getByRole('treeitem', { name: /^docs/ }).click()
+      await page.getByRole('treeitem', { name: /^small-steps/ }).click()
+      await page.getByRole('document', { name: /^PDF, page/ }).waitFor()
+      await page.waitForTimeout(1000)
+      await page.getByRole('document', { name: 'PDF, page 20, 22 of 64' }).waitFor()
+      // Pressed again, it is followed again.
+      await page.locator('[data-quote="verified"]').click()
+      await page.getByRole('document', { name: 'PDF, page 2, 4 of 64' }).waitFor()
+    },
+  },
   /** The question about a passage waits in a side chat, unsent. */
   ask: {
     ...at,
@@ -337,6 +405,8 @@ export default {
       await page.getByRole('treeitem', { name: /^3\.2/ }).click()
       await page.getByRole('tree', { name: 'Table of contents' }).waitFor({ state: 'detached' })
       await page.getByRole('document', { name: 'PDF, page 45, 47 of 64' }).waitFor()
+      // The list is gone, and the pages have the keyboard.
+      assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('role')), 'document')
       await page.getByRole('button', { name: 'Sidebar', exact: true }).click()
       await page.getByRole('treeitem', { name: /^3 Learning/, selected: true }).waitFor()
     },

@@ -17,6 +17,12 @@ it('finds a word whole that a hyphen broke at a line end, and does not join a na
   expect(find(page('the net-', 'work learns'), 'network')).toHaveLength(1)
   expect(find(page('by Jean-', 'Paul'), 'jeanpaul')).toHaveLength(0)
 })
+it('finds a word with its hyphen where a line end took it, and only there', () => {
+  const index = page('naked self-', 'interest and self-interest, selfinterest')
+  expect(find(index, 'self-interest').map(({ found }) => found)).toEqual(['selfinterest', 'self-interest'])
+  expect(find(index, 'naked self-interest')).toHaveLength(1)
+  expect(find(page('a selfinterest'), 'self-interest')).toHaveLength(0)
+})
 it('says what is around a match, cut at words', () => {
   const [hit] = find(page(`${'word '.repeat(20)}target ${'word '.repeat(20)}`), 'target')
   expect(hit!.found).toBe('target')

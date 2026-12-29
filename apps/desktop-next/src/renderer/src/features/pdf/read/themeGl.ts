@@ -1,4 +1,4 @@
-import { COLOUR_FROM, COLOUR_FULL, INK, LIFT_FLOOR, LIFT_RANGE, oklab, PAPER, type PageTheme, recolour, rgbOf } from './theme'
+import { COLOUR_FROM, COLOUR_FULL, INK, INK_CURVE, LIFT_FLOOR, LIFT_RANGE, oklab, PAPER, type PageTheme, recolour, rgbOf } from './theme'
 
 const three = (values: readonly number[]) => `vec3(${values.map((value) => value.toFixed(6)).join(', ')})`
 /** `themed` for the graphics card. */
@@ -14,7 +14,7 @@ void main() {
   vec3 lms = pow(max(vec3(dot(c, vec3(0.41222146, 0.53633255, 0.051445995)), dot(c, vec3(0.2119035, 0.6806995, 0.10739696)), dot(c, vec3(0.08830246, 0.28171885, 0.6299787))), vec3(0.0)), vec3(1.0 / 3.0));
   float l = dot(lms, vec3(0.21045426, 0.7936178, -0.004072047));
   vec2 ab = vec2(dot(lms, vec3(1.9779985, -2.4285922, 0.4505937)), dot(lms, vec3(0.025904037, 0.78277177, -0.80867577)));
-  vec3 o = mix(${three(oklab(rgbOf(PAPER[theme])))}, ${three(oklab(rgbOf(INK[theme])))}, clamp(1.0 - l, 0.0, 1.0));
+  vec3 o = mix(${three(oklab(rgbOf(PAPER[theme])))}, ${three(oklab(rgbOf(INK[theme])))}, ${theme === 'dark' ? `pow(clamp(1.0 - l, 0.0, 1.0), ${INK_CURVE})` : 'clamp(1.0 - l, 0.0, 1.0)'});
   ${
     theme === 'dark'
       ? `vec2 own = ab * 0.85;

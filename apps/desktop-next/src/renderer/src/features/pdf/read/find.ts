@@ -1,4 +1,4 @@
-import { fold, glyphAtPlace, type PageIndex, placesIn } from './pageIndex'
+import { brokenAt, fold, glyphAtPlace, type PageIndex, placesIn } from './pageIndex'
 
 // The matches of what is typed, over the pages read so far, in page order whatever order they come in.
 
@@ -35,10 +35,28 @@ function head(text: string) {
   return `${(space > 0 ? kept.slice(0, space) : kept).trimEnd()}…`
 }
 
+/** Where `wanted` is in the page's text, and how long it is there. A word broken at a line end is joined without its
+ * hyphen, also one that is written with it: "self-" over "interest" is found as "self-interest" too. */
+function placesOf(index: PageIndex, wanted: string, most: number): [at: number, length: number][] {
+  const places: [number, number][] = []
+  const look = (words: string, fits: (at: number) => boolean = () => true) => {
+    let found = 0
+    for (let at = index.folded.indexOf(words); at >= 0 && found < most; at = index.folded.indexOf(words, at + words.length)) {
+      if (!fits(at)) continue
+      places.push([at, words.length])
+      found++
+    }
+  }
+  look(wanted)
+  const before = places.length
+  for (const { index: hyphen } of wanted.matchAll(/(?<=\p{L})-(?=\p{L})/gu)) look(wanted.slice(0, hyphen) + wanted.slice(hyphen + 1), (at) => brokenAt(index, at + hyphen))
+  return places.length === before ? places : places.sort(([a], [b]) => a - b).slice(0, most)
+}
+
 export function findOn(page: number, index: PageIndex, wanted: string, most: number): Hit[] {
   const hits: Hit[] = []
-  for (let at = index.folded.indexOf(wanted); at >= 0 && hits.length < most; at = index.folded.indexOf(wanted, at + wanted.length)) {
-    const [first, last] = placesIn(index, at, at + wanted.length)!
+  for (const [at, length] of placesOf(index, wanted, most)) {
+    const [first, last] = placesIn(index, at, at + length)!
     const from = index.textStarts[first]!
     const found = index.text.slice(from, index.textStarts[last + 1] ?? index.text.length).trimEnd()
     hits.push({
