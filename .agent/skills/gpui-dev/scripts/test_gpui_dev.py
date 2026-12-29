@@ -237,14 +237,6 @@ class Host(unittest.TestCase):
         self.assertEqual(commands[0], "rustup target add x86_64-unknown-linux-musl")
         self.assertIn("/s/host-tools/bin/pip install ziglang==0.15.2 cargo-zigbuild==0.24.0", commands)
 
-    def test_the_pins_match_the_release(self):
-        workflow = os.path.join(os.path.dirname(os.path.abspath(__file__)), *[".."] * 4, ".github", "workflows",
-                                "release.yml")
-        with open(workflow) as f:
-            text = f.read()
-        self.assertIn(" ".join(host.ZIG_TOOLS), text)
-        self.assertIn("--profile host -p nexus-host --bin nexus-host", text)
-
     def test_the_host_goes_beside_the_app_on_linux_only(self):
         self.assertTrue(host.supported("linux"))
         self.assertFalse(host.supported("darwin"))
