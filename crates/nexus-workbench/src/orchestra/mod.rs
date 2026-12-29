@@ -729,11 +729,13 @@ mod tests {
         grant
     }
 
-    /// Whether a tool writes what outlasts the crew. A new tool fails here until it is sorted.
+    /// Whether a tool changes what outlasts the crew. A new tool fails here until it is sorted. `schedule_session` adds
+    /// only a draft that is off (`tests/orchestra/schedule_enable.rs` holds it to that).
     fn lasting(name: &str) -> bool {
         match name {
-            tools::SCHEDULE | tools::UNSCHEDULE => true,
+            tools::UNSCHEDULE => true,
             tools::START
+            | tools::SCHEDULE
             | tools::MESSAGE
             | tools::WAIT
             | tools::READ_SESSION_RESULT
@@ -902,7 +904,7 @@ mod tests {
                  mcp__nexus_app__wait_sessions,mcp__nexus_app__read_session_result,mcp__nexus_app__list_sessions,mcp__nexus_app__list_projects,mcp__nexus_app__stop_session,\
                  mcp__nexus_app__handoff_session,mcp__nexus_app__archive_session,mcp__nexus_app__subscribe_session,mcp__nexus_app__edit_message,mcp__nexus_app__message_status,\
                  mcp__nexus_app__inbox_send,mcp__nexus_app__inbox_status,mcp__nexus_app__inbox_edit,mcp__nexus_app__inbox_read,\
-                 mcp__nexus_app__list_schedules,mcp__nexus_app__request_schedule_enable,mcp__nexus_app__check_usage"
+                 mcp__nexus_app__schedule_session,mcp__nexus_app__list_schedules,mcp__nexus_app__request_schedule_enable,mcp__nexus_app__check_usage"
                     .to_string(),
             ]
         );
@@ -931,8 +933,7 @@ mod tests {
                 format!(
                     "mcp_servers.nexus_app={{url=\"http://127.0.0.1:4123/mcp/{id}\",bearer_token_env_var=\
                      \"NEXUS_APP_MCP_TOKEN\",tool_timeout_sec=660,startup_timeout_sec=10,\
-                     default_tools_approval_mode=\"approve\",tools={{schedule_session={{approval_mode=\"prompt\"}},\
-                     cancel_schedule={{approval_mode=\"prompt\"}}}}}}"
+                     default_tools_approval_mode=\"approve\",tools={{cancel_schedule={{approval_mode=\"prompt\"}}}}}}"
                 ),
                 "app-server".to_string(),
             ]

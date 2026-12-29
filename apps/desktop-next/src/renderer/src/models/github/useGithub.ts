@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { useAccess } from '@/models/access'
 import { call } from '@/services/platform'
-import { needOf, ownAccount } from './githubAccounts'
+import { needOf, ownAccount } from './accounts'
 
 const EVERY = 3_000
 

@@ -928,7 +928,7 @@ pub type RowCleaner = Arc<dyn Fn(&str) -> Result<Option<String>> + Send + Sync>;
 
 impl Store {
     /// The connection, for a test that counts what a read does.
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
     pub(crate) fn db_mut(&mut self) -> &mut Connection {
         &mut self.db
     }

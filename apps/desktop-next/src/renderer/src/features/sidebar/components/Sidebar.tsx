@@ -55,6 +55,7 @@ const Tabs = memo(function Tabs({ route, rail }: { route: RouteName; rail?: bool
   // Its rows say which cloud machines sleep.
   useMachines(useLists((s) => [...s.sessions.values()].some(({ row }) => row.where.kind === 'cloud' && row.kind !== 'chat')))
   const team = useSettings((s) => s.team)
+  const owed = useSettings((s) => s.setupLeft.length > 0)
   const { shown, marked, empty } = useTabs(route)
   const List = (marked ?? shown[0])?.list as ComponentType | undefined
   return (
@@ -64,7 +65,7 @@ const Tabs = memo(function Tabs({ route, rail }: { route: RouteName; rail?: bool
         <Suspense fallback={<RailList title={marked?.label ?? ''}><Loading /></RailList>}>{empty ? <RailList title={empty.label}>{null}</RailList> : List && <List />}</Suspense>
         {/* Who works on what belongs to Work. Under channels or the Inbox it reads as one of their rows. */}
         {team && marked?.id === 'work' && <Suspense><TeamSection /></Suspense>}
-        <SetupChecklist />
+        {owed && <Suspense><SetupChecklist /></Suspense>}
       </div>
     </div>
   )

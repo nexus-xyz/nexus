@@ -328,6 +328,7 @@ fn script_lives() -> bool {
 }
 
 /// How often the host tries to end what is left of a setup that is over.
+#[cfg(target_os = "linux")]
 const LET_GO: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The machine's setup: one per host. Cloned, it is the same.
@@ -803,6 +804,7 @@ impl Setup {
     }
 
     /// Whether nothing is held any more. `end` tries to end what is left; a setup that began again ends it itself.
+    #[cfg(any(target_os = "linux", test))]
     fn let_go(&self, end: &dyn Fn() -> bool) -> bool {
         // Locked meanwhile, so no setup begins again while `end` runs.
         let mut inner = self.inner();

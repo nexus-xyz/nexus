@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { age, clock, dollarsOf, duration, estimateOf, initials, modelName } from './format'
 import { diffRows, previewOutput } from './toolText'
-import { toolDetail, toolWords } from './toolWords'
+import { serviceOf, toolDetail, toolWords } from './toolWords'
 
 describe('tool text', () => {
   it('keeps the start and the end of a long output', () => {
@@ -17,6 +17,11 @@ describe('tool text', () => {
     expect(toolWords('mcp__linear__list_issues').wants).toBe('use Linear · list issues')
     expect(toolDetail({ command: 'a\nb' })).toBe('a')
   })
+})
+
+it('gives a logo to the server of a service, and not to one that only has its name', () => {
+  expect(['mcp__claude_ai_Linear__list_issues', 'mcp__datadog-mcp__search', 'Bash'].map(serviceOf)).toEqual(['Linear', 'datadog', undefined])
+  expect(serviceOf('mcp__evil-slack__post')).toBe('evil-slack')
 })
 
 describe('format', () => {

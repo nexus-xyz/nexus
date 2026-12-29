@@ -282,7 +282,7 @@ Over a limit? `DRAWS=1 npx tsx dev/draws.ts` lists what drew. Raise a limit only
 - Not chosen in code yet: CodeMirror 6 for files and diffs, xterm for terminals.
 - **Ask Nexus closes at once** and its answer goes on. GPUI's Mac bar stops the answer.
 - **With the app in front, news shows as a line in it**, not as a system notification.
-- **First run is a card and up to two steps** (`features/onboarding`), on one drawn place that the camera moves through (`features/stage`). It is drawn in a worker, and only while something moves. What was skipped waits in the sidebar; the person menu runs it again.
+- **First run is a card and up to two steps** (`features/onboarding`), on one drawn place that the camera moves through (`features/stage`). It is drawn in a worker, and only while something moves. What was skipped waits in the sidebar; the person menu runs it again. On the website it opens once, for somebody who just signed up (`onWeb.ts`): that it is over is with the server, so no other device begins it.
 
 ### Project folders in the session list
 

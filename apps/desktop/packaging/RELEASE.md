@@ -1,5 +1,9 @@
 # Releasing the desktop app
 
+**This app gets no more releases.** The Electron app takes its place, and people get it by updating. `release.yml` refuses
+`beta` and `stable`, except to move a feed back. To release the Electron app, read
+[its release page](../../desktop-next/docs/RELEASE.md). The rest of this page describes how the last versions were made.
+
 This page is for the people who release Nexus for desktop. It says how to cut a beta or a stable release, how to
 rehearse one, and what the release needs. The workflow is `.github/workflows/release.yml`.
 

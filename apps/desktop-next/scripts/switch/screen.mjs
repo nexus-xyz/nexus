@@ -90,7 +90,7 @@ export function picture(name) {
 }
 
 /** What the system calls the app, in each place where a person reads it. `shows` takes a picture of the About window. */
-export async function namesSeen({ pid, program, shows }) {
+export async function namesSeen({ pid, program, version, shows }) {
   const lines = (text) => Object.fromEntries(text.split(/\r?\n/).filter(Boolean).map((line) => line.split('=')))
   if (process.platform === 'darwin') {
     // The words of the About window, without the app's icon and its version. It is a window with no title of its own.
@@ -98,7 +98,7 @@ export async function namesSeen({ pid, program, shows }) {
       const menu = it.menuBars[0].menuBarItems[1]; const said = ['menu=' + menu.name(), 'dock=' + it.displayedName()]
       menu.click(); delay(0.5); menu.menus[0].menuItems[0].click(); delay(2)
       for (const one of it.windows()) { let texts = []; try { texts = one.staticTexts().map((text) => text.value()) } catch {}
-        if (texts.some((text) => /0\\.16\\.0/.test(text))) said.push('about=' + texts[0]) }
+        if (texts.some((text) => text.includes(${JSON.stringify(version)}))) said.push('about=' + texts[0]) }
       said.join('\\n')`))
     shows()
     if (!names.about) throw new Error(`The About window says nothing: ${JSON.stringify(names)}`)

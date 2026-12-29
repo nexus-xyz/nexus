@@ -16,13 +16,19 @@
 //   engine's own tool, before the turn ends. What the tool said is then in `proposed.json`.
 // - A message with `signed out` fails as a Claude Code with no sign-in does (nexus-workbench `rotate.rs`).
 import { execFileSync, spawn } from 'node:child_process'
-import { readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { work } from './steps.mjs'
 
 const [agent, ...args] = process.argv.slice(2)
+
+/** A check that waits for the file never reads half of it. */
+const writeWhole = (file, text) => {
+  writeFileSync(`${file}.part`, text)
+  renameSync(`${file}.part`, file)
+}
 
 const sources = args[args.indexOf('--setting-sources') + 1]
 if (args.includes('--input-format') && (!args.includes('--setting-sources') || sources.split(',').includes('project'))) {
@@ -39,12 +45,12 @@ if (args.includes('--input-format') && (!args.includes('--setting-sources') || s
 
 // What the agent got as MCP servers, for the check to read. Its values are made up.
 const servers = args.find((arg) => arg.startsWith('--mcp-config='))
-if (servers) writeFileSync(join(homedir(), 'agent-servers.json'), JSON.stringify({ servers: JSON.parse(servers.slice('--mcp-config='.length)).mcpServers, values: Object.values(process.env).filter((value) => value.includes('made-up')) }))
+if (servers) writeWhole(join(homedir(), 'agent-servers.json'), JSON.stringify({ servers: JSON.parse(servers.slice('--mcp-config='.length)).mcpServers, values: Object.values(process.env).filter((value) => value.includes('made-up')) }))
 
 async function browse(url) {
   const { mcpServers = {} } = JSON.parse(servers?.slice('--mcp-config='.length) ?? '{}')
   const said = []
-  const note = (...words) => writeFileSync(join(homedir(), 'browsed.json'), JSON.stringify((said.push(...words), said)))
+  const note = (...words) => writeWhole(join(homedir(), 'browsed.json'), JSON.stringify((said.push(...words), said)))
   note(`servers: ${Object.keys(mcpServers).join(', ')}`)
   const { command, args: words = [], env = {} } = mcpServers.nexus_browser
   const filled = Object.fromEntries(Object.entries(env).map(([key, value]) => [key, value.replace(/\$\{(\w+)\}/g, (_, one) => process.env[one] ?? '')]))
@@ -125,13 +131,13 @@ createInterface({ input: process.stdin })
       }
       if (url) void browse(url)
       const content = message.message?.content
-      writeFileSync(join(homedir(), 'heard'), String(process.pid))
+      writeWhole(join(homedir(), 'heard'), String(process.pid))
       const text = typeof content === 'string' ? content : (content ?? []).map((block) => block.text ?? '').join('\n')
       if (text.includes('ask me which')) next = ['AskUserQuestion', QUESTION]
       else if (text.includes('make a plan')) next = ['ExitPlanMode', PLAN]
       else if (text.includes('ask to save a rule')) next = ['Bash', { command: 'echo bread' }, RULE]
       else if (text.includes('End with a Tests: line')) commit()
-      else if (text.includes('add my agent')) proposes = propose().catch((error) => String(error)).then((said) => writeFileSync(join(homedir(), 'proposed.json'), JSON.stringify(said)))
+      else if (text.includes('add my agent')) proposes = propose().catch((error) => String(error)).then((said) => writeWhole(join(homedir(), 'proposed.json'), JSON.stringify(said)))
       const shift = /long shift (\d+) of (\d+)/.exec(text)
       if (shift) work(out, shift[1], Number(shift[2]))
       const serves = /serve at (\S+)/.exec(text)?.[1]

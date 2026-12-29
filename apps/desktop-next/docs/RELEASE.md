@@ -40,7 +40,7 @@ Today's app opens on macOS 11 and 12, and this one does not. So it goes in two s
 Its files have a signature that says `next` and for which system. Today's app takes nothing else from that entry, and refuses such a file as an update of its own.
 
 1. The feed of the channel has a version of today's app with `readsNext`.
-2. `desktop-next-switch`, run by hand for that **channel**, is green for every system that is switched. It starts from the version in the feed.
+2. `desktop-next-switch`, run by hand for that **channel**, is green for every system that is switched. It starts from the version in the feed, and tries stable twice: as it is, and for somebody who chose Beta there.
 3. Release a version of this app with **place** `installed`. Its files are opened on each system. Nobody hears of it yet. Install it on a computer that has today's app and look.
 4. Run the workflow with **place** `installed`, **switch_to** that version, **systems** that take part, and without the dry run tick. It builds nothing, and writes `next` for these systems and for no other. It stops if the feed's version does not look at the system first.
 5. Do beta first, and stable as a run of its own on another day.
@@ -77,6 +77,8 @@ https://downloads.nexus.inc/desktop-oss/beta/
 
 The downloads server serves only the folders of versions and a few names. So the feed is in the folder of a version that no app ever had. Today's app reads `latest.json` in the folder above, where this one is only under `next`, so neither app gets the other's update by accident.
 
+**Who reads which feed.** An `installed` build has both, and Settings › App has the choice, which comes over from today's app. Stable reads stable. Beta reads both and takes the newer release, so after stable 0.16.0 everybody on Beta gets it too, and then the next beta, which must be 0.16.1-beta.1 or later. No app installs an older version. `beside` has only its beta.
+
 **A folder with a proper name later.** The address is built into each app, so the old one must stay for as long as somebody has an app that reads it:
 
 1. The downloads server serves the new folder, and the publisher may write there.
@@ -98,6 +100,6 @@ It downloads by itself, and the person chooses when to restart. The engine is a 
 | Linux, AppImage, and the folder that today's app has | Our updater signature | By itself on restart |
 | Linux, `.deb` (only `beside`) | It installs nothing | The app shows Download. The person opens the file |
 
-The updater signature is made with the key that also signs today's app (minisign). It covers the version, the name and the hash of a file (`scripts/release/statement.mjs`), and is in the feed. The app has the public keys of its channel (`build/updater-keys*.txt`, the same lists as in `apps/desktop/packaging/`; the release stops when they differ). An `installed` file has a second signature beside it (`.sig`), of the whole file, which today's app reads. It asks before anything may be installed, and also before an install on quit (`src/main/signature.ts`). Without a signature that fits, the download is deleted. A build without a key has no updates at all.
+The updater signature is made with the key that also signs today's app (minisign). It covers the version, the name and the hash of a file (`scripts/release/statement.mjs`), and is in the feed. The app has the public keys of both channels (`build/updater-keys*.txt`, the same lists as in `apps/desktop/packaging/`; the release stops when they differ). An `installed` file has a second signature beside it (`.sig`), of the whole file, which today's app reads. It asks before anything may be installed, and also before an install on quit (`src/main/signature.ts`). Without a signature that fits, the download is deleted. A build without a key has no updates at all.
 
 Nexus has no certificate for Windows yet, so Windows warns when a person first opens the installer, as with today's app.

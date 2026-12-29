@@ -13,6 +13,7 @@ import { featureOf, serverOf } from '../prompts'
 import { CopyButton } from './Actions'
 import { Card, type CardProps, Reason, useAnswer, useGuard, useWhole } from './Card'
 import { Request, requestText } from './Request'
+import { ToolLogo } from './ServiceLogo'
 
 /** What the agent wants to do. Allow comes once the whole of it was in view. */
 export function Permission({ session, prompt, more, agent }: CardProps) {
@@ -41,6 +42,7 @@ export function Permission({ session, prompt, more, agent }: CardProps) {
       element={element}
       title={showHidden(title)}
       agent={agent}
+      logo={ask && !needsApp && <ToolLogo tool={ask.tool} />}
       place={placeLine(where)}
       note={sent ? sending : needsApp ? "This app can't do this. You can only deny it." : undefined}
       error={error}
@@ -182,7 +184,7 @@ function Line({ at, session, prompt, agent, open, onToggle }: { at: number; sess
     <div className="flex min-h-8 items-center gap-1 rounded-sm pr-1 hover:bg-hover">
       <button type="button" aria-expanded={open} onClick={onToggle} className="flex min-w-0 flex-1 items-center gap-2 rounded-sm py-1 pl-2 text-left text-sm">
         <Chevron open={open} />
-        {prompt.ask && <Icon icon={ICONS[toolKind(prompt.ask.tool)]} size={14} className="shrink-0 text-faint" />}
+        {prompt.ask && (toolKind(prompt.ask.tool) === 'mcp' ? <ToolLogo tool={prompt.ask.tool} /> : <Icon icon={ICONS[toolKind(prompt.ask.tool)]} size={14} className="shrink-0 text-faint" />)}
         <span className="flex min-w-0 flex-1 flex-col">
           <span ref={label} className="truncate font-mono whitespace-pre">
             {error ?? line}
