@@ -4,6 +4,7 @@ import type { Bot, Run } from '@shared/rest/bots'
 import { Box, SendButton, Shell, Stash, StopButton, Tools, Tray } from '@/features/composer'
 import { Dictate, useInvite } from '@/features/dictation'
 import { LANE } from '@/features/session'
+import { useAccess } from '@/models/access'
 import { addToDraft, keepDraft, onDraft, readDraft, restoreStashed, stash, stashed, takeSent } from '@/models/drafts'
 import { call } from '@/services/platform'
 import { plainError } from '@/lib/errorWords'
@@ -32,6 +33,7 @@ export function Composer({ bot, chat, runs, queued, steps }: { bot: Bot; chat: s
   /** Which of the sent messages is in the box, from the newest, and what was typed before. */
   const recalled = useRef({ at: -1, own: '' })
   const admin = useAdmin()
+  const { features } = useAccess()
   const gauge = useGauge((s) => s.open)
   const mine = canChange(bot, admin)
   const no = refuses(bot)
@@ -69,7 +71,8 @@ export function Composer({ bot, chat, runs, queued, steps }: { bot: Bot; chat: s
     recalled.current = { at: -1, own: '' }
     try {
       // The answer to the bot's own question is what it does from now on. It is saved first, so that the first run has it.
-      if (mine && asksForJob(bot) && isJob(text)) {
+      // A bot that sets itself up proposes it in its own answer.
+      if (!features.botSetup && mine && asksForJob(bot) && isJob(text)) {
         keep(await call('bots.change', { bot: bot.id, change: { job: text.trim() } }))
       }
       await sendTo(bot.id, chat, text.trim())

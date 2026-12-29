@@ -178,6 +178,29 @@ export interface BotChange {
   fast?: boolean
   pays?: 'plan' | 'credits'
 }
+/** What a bot proposes to change of itself, from what its owner told it. An absent field stays as it is. */
+export interface SetupChange {
+  instructions?: string
+  /** Every project it works in from then on. */
+  projects?: string[]
+  /** An empty `timezone`: the person's own. */
+  add: Trigger[]
+  /** The ids of triggers that go. */
+  remove: string[]
+  /** Services it needs that are not connected. */
+  connect: string[]
+  /** It holds something that this app can't show. */
+  more: boolean
+}
+export interface Proposal {
+  id: string
+  /** The run that made it. */
+  run: string
+  state: 'open' | 'accepted' | 'replaced' | 'unknown'
+  /** The bot changed since. */
+  outdated: boolean
+  change: SetupChange
+}
 /** A Slack channel or a Linear team that Nexus's connector sees. */
 export interface Named {
   id: string
@@ -229,6 +252,10 @@ declare module './api' {
     /** It replaces the whole trigger. */
     'bots.setTrigger': { params: One & { id: string; trigger: TriggerRequest }; result: void }
     'bots.removeTrigger': { params: One & { id: string }; result: void }
+    /** The newest first. */
+    'bots.proposals': { params: One; result: Proposal[] }
+    /** The person's yes to one. `zone`: theirs, for a schedule that names none. Again on an accepted one changes nothing. */
+    'bots.acceptProposal': { params: One & { id: string; zone: string }; result: Proposal[] }
     'bots.slackChannels': { params: void; result: Named[] }
     'bots.linearTeams': { params: void; result: Named[] }
   }
@@ -258,6 +285,8 @@ export default defineLater<'bots'>(
     'bots.addTrigger': true,
     'bots.setTrigger': true,
     'bots.removeTrigger': true,
+    'bots.proposals': true,
+    'bots.acceptProposal': true,
     'bots.slackChannels': true,
     'bots.linearTeams': true,
   },

@@ -16,11 +16,20 @@ const EXAMPLES: readonly (readonly [line: string, connector?: string])[] = [
   ['Help me write my weekly update'],
   ['Find good papers about a topic I give you'],
 ]
+/** The same for a bot that sets itself up from what it is told: it can also do it by itself, at a time or when something happens. */
+const BY_ITSELF: typeof EXAMPLES = [
+  ['Every weekday at 9, sum up what I missed in Slack', 'slack'],
+  ['Every Monday, list the Linear issues that are stuck', 'linear'],
+  ['When a check fails on main, tell me what broke', 'github'],
+  ['Every morning, tell me the news about our competitors'],
+  ['Every Friday, help me write my weekly update'],
+  ['Find good papers about a topic I give you'],
+]
 const SHOWN = 3
 
 /** Only what works with the accounts that are connected. */
-export const examplesFor = (accounts: readonly Pick<Connection, 'connector' | 'status'>[]) =>
-  EXAMPLES.filter(([, needs]) => !needs || accounts.some(({ connector, status }) => connector === needs && status === 'active'))
+export const examplesFor = (accounts: readonly Pick<Connection, 'connector' | 'status'>[], byItself = false) =>
+  (byItself ? BY_ITSELF : EXAMPLES).filter(([, needs]) => !needs || accounts.some(({ connector, status }) => connector === needs && status === 'active'))
     .slice(0, SHOWN)
     .map(([line]) => line)
 

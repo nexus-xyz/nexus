@@ -22,13 +22,14 @@ export function Hello({ bot, examples }: { bot: Bot; examples: boolean }) {
 
 /** A press puts one in the message box, to change and send. */
 function Examples({ draft }: { draft: string }) {
-  const own = useAccess().can('connections.manage_own')
+  const { can, features } = useAccess()
+  const own = can('connections.manage_own')
   const accounts = useQuery({ queryKey: ['connections', 'mine'], queryFn: () => call('connections.list'), enabled: own, retry: false })
   // They wait for the list, so that none changes under the pointer.
   if (own && accounts.isPending) return null
   return (
     <div role="group" aria-label="Examples" className="-mx-2 flex max-w-full animate-fade flex-col items-start">
-      {examplesFor(accounts.data ?? []).map((line) => (
+      {examplesFor(accounts.data ?? [], !!features.botSetup).map((line) => (
         <button key={line} type="button" onClick={() => writeDraft(draft, line)} className="focus-ring transition-state min-h-8 rounded-control px-2 py-1 text-left text-sm text-pretty text-muted-foreground hover:bg-hover hover:text-foreground">
           {line}
         </button>

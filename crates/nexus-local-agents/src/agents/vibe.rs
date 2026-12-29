@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use nexus_agents::{Agent, Vibe};
 use nexus_providers::{Credential, ProviderError};
@@ -192,5 +192,10 @@ impl LocalAgentT for Vibe {
 
     fn transcript(&self, _home: &Path, _cwd: &Path, _id: &str) -> Option<PathBuf> {
         None
+    }
+
+    /// Vibe ends each MCP call after 60 seconds and drops its answer. 50 seconds leaves time for the answer to reach it.
+    fn tool_wait_limit(&self) -> Option<Duration> {
+        Some(Duration::from_secs(50))
     }
 }
