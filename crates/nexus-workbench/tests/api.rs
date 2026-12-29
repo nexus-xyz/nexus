@@ -2105,7 +2105,7 @@ async fn a_session_shows_that_its_setup_runs_again_after_a_restart() {
         .ok()
         .and_then(|text| serde_json::from_slice(&text).ok())
         .unwrap_or_default();
-    // A commit that is not there: the second run begins, and ends at its first step.
+    // With this the setup may run once more. The project has nothing to install, so that run ends well at once.
     cut_off["began"] = json!([{ "commit": "0".repeat(40), "settings": "" }]);
     s.api.workbench().shutdown().await;
     std::fs::write(&file, cut_off.to_string()).unwrap_or_else(|e| panic!("{e}"));
@@ -2125,7 +2125,7 @@ async fn a_session_shows_that_its_setup_runs_again_after_a_restart() {
             .collect::<Vec<_>>()
     };
     let events = wait_for(&api, &id, |events| rows(events).len() >= 4).await;
-    assert_eq!(rows(&events), ["running", "failed", "running", "failed"], "{events:?}");
+    assert_eq!(rows(&events), ["running", "failed", "running", "done"], "{events:?}");
     api.workbench().shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }
