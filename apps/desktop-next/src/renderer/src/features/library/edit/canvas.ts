@@ -71,6 +71,8 @@ export class LiveCanvas implements Editor {
   /** The source as the canvas shows it by now. */
   #shown: Markup | undefined
   #tries = 0
+  /** What the person changed on a canvas that nobody knows is gone, and they should know. */
+  #lost = false
   /** The canvas's last change, and the last one it knows that we have. */
   #seq = 0
   #told = 0
@@ -110,10 +112,16 @@ export class LiveCanvas implements Editor {
     this.#canvas = canvas
     this.#made = this.#shown = undefined
     const { text } = draft
-    const source = canvas.source === undefined || (await shaOf(text)) === canvas.source ? text : textOf(canvas.source)
+    let source = canvas.source === undefined || (await shaOf(text)) === canvas.source ? text : textOf(canvas.source)
+    if (source === undefined) {
+      // Others can have typed since the version that it shows.
+      const last = await this.hands.source(draft.base).catch(() => '')
+      if ((await shaOf(last)) === canvas.source) source = last
+    }
     if (this.#over || canvas !== this.#canvas) return
     if (source === undefined) {
       if (++this.#tries > TRIES) return this.#say("Couldn't bring the page up to date here. Close it and open it again.")
+      this.#lost ||= !isNone(already())
       await draft.show().catch(() => {})
       if (!this.#over && canvas === this.#canvas) load()
       return
@@ -134,7 +142,8 @@ export class LiveCanvas implements Editor {
     this.#back.tweaks.clear()
     this.#seq = this.#told = 0
     canvas.send({ nexusDesign: 1, type: 'live', on: true })
-    this.#say(refused)
+    this.#say(refused ?? (this.#lost ? BEHIND : undefined))
+    this.#lost = false
     // The draft can be further by now.
     this.#show()
   }
@@ -293,6 +302,8 @@ export class ListedCanvas implements Editor {
   #made: { from: string; now: string } | undefined
   #edits = NONE
   #asked: number | undefined
+  /** What the person changed on a canvas that nobody knows is gone, and they should know. */
+  #lost = false
   #over = false
   readonly #unsubscribe: () => void
 
@@ -309,10 +320,15 @@ export class ListedCanvas implements Editor {
     const from = known ?? (canvas.version === undefined ? undefined : await source(canvas.version).catch(() => undefined))
     if (this.#over || canvas !== this.#canvas) return
     // Nobody can tell which text it shows.
-    if (from === undefined) return load((this.#asked = draft.base))
+    if (from === undefined) {
+      this.#lost ||= !isNone(already())
+      return load((this.#asked = draft.base))
+    }
     this.#edits = already()
     this.#made = { from, now: from }
     this.#take()
+    if (this.#lost) this.#say(this.note ?? BEHIND)
+    this.#lost = false
     void this.#follow()
   }
 

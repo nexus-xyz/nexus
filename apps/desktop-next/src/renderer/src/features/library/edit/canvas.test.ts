@@ -209,3 +209,24 @@ it('does not take what a page says by itself of a deck', async () => {
   await met(server, draft)
   expect([draft.text, server.versions.length, !!editor.note]).toEqual([DECK, 1, true])
 })
+
+it('keeps a change made before anybody listened, while others typed since that version', async () => {
+  const server = new Server([PAGE])
+  const other = await server.edit({ flush: 1 })
+  other.doc.getText('source').insert(PAGE.indexOf('Words'), 'More ')
+  await soon()
+  const at = PAGE.indexOf('<h1')
+  const one = await person(server, LiveCanvas, { ...nothing, parts: [{ at, tag: 'h1', text: { from: 'Title', to: 'Hello' } }] })
+  expect(one.draft.text).toBe(PAGE.replace('Title', 'Hello').replace('Words', 'More Words'))
+  expect(one.state.loads).toEqual([])
+})
+
+it('says so when a change was made on a canvas that nobody knows', async () => {
+  const server = new Server([PAGE])
+  const one = await person(server, LiveCanvas)
+  const strange = new Page(PAGE, 'f'.repeat(64))
+  await one.editor.shows(strange, () => ({ ...nothing, tweaks: { '--gap': '32px' } }))
+  await soon()
+  expect(one.state.loads).toEqual([undefined])
+  expect(one.editor.note).toMatch(/Make that change again/)
+})

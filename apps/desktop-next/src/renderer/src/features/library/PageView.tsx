@@ -31,7 +31,10 @@ export function PageView({ at, page, comments, session, open, onOpen, pointing, 
   // Who edits hears of it all with the draft.
   const [canvas, setCanvas] = useState<OpenCanvas>()
   const isCanvas = useOpened((all) => !!all[page || at.id]?.canvas)
-  const typed = usePageNews(latest && !editing ? page : undefined, at.latest, isCanvas)
+  const news = usePageNews(latest && !editing ? page : undefined, at.latest, isCanvas)
+  /** How often it was edited here. A share does not say its version, so after each time it loads what is there now. */
+  const [edits, setEdits] = useState(0)
+  const typed = !at.latest && edits ? `${edits} ${news ?? ''}` : news
   const [load, setLoad] = useState<Hand['load']>()
   const [beside, setBeside] = useState<HTMLElement | null>(null)
   const earsRef = useRef<Hand['onChange']>(undefined)
@@ -51,7 +54,7 @@ export function PageView({ at, page, comments, session, open, onOpen, pointing, 
       earsRef.current?.(from, said, some)
     },
   }
-  const close = () => (setLoad(undefined), edit?.set(false))
+  const close = () => (setLoad(undefined), setEdits(edits + 1), edit?.set(false))
   return (
     <div className="@container flex h-full flex-col">
       {asked && page && <BoardAsked page={page} asked={asked} done={() => setAsked(undefined)} />}
