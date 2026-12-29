@@ -6,7 +6,7 @@ import { useOffline } from '@/features/safety'
 import { signOut, useSignedIn } from '@/models/account'
 import { useConnection } from '@/models/connection'
 import { plain } from '@/models/desktop'
-import { useKept, useOwnCloud } from '@/models/cloudPlans'
+import { useKept } from '@/models/cloudPlans'
 import { type PlanMaker, usePlans } from '@/models/plans'
 import { call, platform } from '@/services/platform'
 import { keepsLogins } from '@shared/planLogins'
@@ -26,7 +26,6 @@ export function Plans() {
   const engine = useConnection((s) => s.state)
   const access = useQuery({ queryKey: ['agents-access'], queryFn: () => call('agents.access'), retry: false, enabled: signedIn })
   const plans = usePlans()
-  const ownCloud = useOwnCloud()
   /** What was connected when the step opened. */
   const [had, setHad] = useState<readonly string[]>()
   const [saving, setSaving] = useState(false)
@@ -86,8 +85,6 @@ export function Plans() {
           {allowed && under && !connects.agent && <p className="-mt-2 text-sm text-pretty text-muted-foreground">{under}</p>}
         </>
       }
-    >
-      {!computer ? 'Use the plans you already pay for in your cloud sessions.' : signedIn && !ownCloud && makers?.every(({ onlyHere }) => !onlyHere) ? 'Use the plans you already pay for, here and in the cloud.' : 'Use the plans you already pay for, on this computer.'}
-    </StepFrame>
+    />
   )
 }
