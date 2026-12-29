@@ -1,4 +1,5 @@
-# The desktop app (apps/desktop): clippy and tests on Linux, macOS and Windows. Unsigned, no secrets.
+# The desktop app (apps/desktop). Clippy and tests on Linux, macOS and Windows. Unsigned, no secrets.
+# Linux nextest runs in the merge queue, on main and on pull requests with the full-ci label.
 # The Electron app (apps/desktop-next) has its own checks, desktop-next.yml. This workflow calls them when that folder
 # changed, so that the one required check, desktop (all systems), covers both apps.
 # The tree carries every logo the app embeds, so the tests that check a real logo's drawing run here.
@@ -39,8 +40,8 @@ env:
     desktop (macos-latest)
     desktop (windows-latest)
   CARGO_TERM_COLOR: always
-  # The app and the desktop crates split out of it. macOS and Windows test all of them. Linux lints all of them and tests
-  # the app only: crates.yml tests the others there.
+  # The app and the desktop crates split out of it. macOS and Windows test all of them. Linux lints all of them.
+  # When Linux runs nextest, it tests the app and GPUI notifications. crates.yml tests the other desktop crates there.
   # nexus-host is here too: the desktop app's background service runs it on each system. So is nexus-desktop-core: its
   # stores of saved sign-ins differ on each system.
   DESKTOP_CRATES: >-
@@ -72,6 +73,10 @@ jobs:
     outputs:
       run: ${{ steps.paths.outputs.run }}
       draft: ${{ steps.paths.outputs.draft }}
+      # Whether the Linux leg runs nextest. A pull request leaves it to the merge queue, which runs the same leg on the
+      # final code, unless it has the `full-ci` label. This reads the event only, so a failed decision step does not
+      # change it. A new rule about the Linux tests goes here.
+      linux_tests: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') }}
       attempt: ${{ github.run_attempt }}
       next: ${{ steps.next.outputs.run }}
     steps:
@@ -155,7 +160,7 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@f7e5d7c961414b23f5b25b2da9294395d08513ad # v2.87.26
-        if: ${{ needs.changes.outputs.draft != 'true' }}
+        if: ${{ needs.changes.outputs.draft != 'true' && (runner.os != 'Linux' || needs.changes.outputs.linux_tests != 'false') }}
         with:
           tool: cargo-nextest@0.9.146
       # Reports warnings without failing: the app still has dead-code warnings, and only the shared crates are held to
@@ -171,13 +176,13 @@ jobs:
         run: cargo clippy --locked -p nexus-workbench --all-targets --all-features --no-deps -- -D warnings
       # Linux: the app only. A crate in both this list and crates.yml would run its tests twice on one push.
       - name: cargo nextest
-        if: ${{ needs.changes.outputs.draft != 'true' }}
+        if: ${{ needs.changes.outputs.draft != 'true' && (runner.os != 'Linux' || needs.changes.outputs.linux_tests != 'false') }}
         shell: bash # Windows defaults to PowerShell, which would not split $TEST_CRATES
         env:
           TEST_CRATES: ${{ runner.os == 'Linux' && '-p nexus-desktop-gpui' || env.DESKTOP_CRATES }}
         run: cargo nextest run --locked $TEST_CRATES
       - name: Linux GPUI notification tests
-        if: ${{ runner.os == 'Linux' && needs.changes.outputs.draft != 'true' }}
+        if: ${{ runner.os == 'Linux' && needs.changes.outputs.draft != 'true' && needs.changes.outputs.linux_tests != 'false' }}
         run: cargo nextest run --locked -p gpui_platform_linux -E 'test(system_notifications::)'
       # The version check of a beta build (packaging/above_stable.py), which release.yml's `plan` job runs.
       - name: Version script tests
@@ -208,6 +213,12 @@ jobs:
         if: ${{ needs.changes.outputs.run != 'false' && needs.changes.outputs.draft == 'true' }}
         run: |
           message='tests deferred: draft PR; mark ready or add the `full-ci` label'
+          echo "::notice title=desktop::$message"
+          echo "desktop: $message" >> "$GITHUB_STEP_SUMMARY"
+      - name: "Linux tests deferred: merge queue"
+        if: ${{ needs.changes.outputs.run != 'false' && needs.changes.outputs.draft != 'true' && needs.changes.outputs.linux_tests == 'false' }}
+        run: |
+          message='Linux tests deferred: the merge queue runs the app and GPUI notification tests; to run them here, add the `full-ci` label before a push'
           echo "::notice title=desktop::$message"
           echo "desktop: $message" >> "$GITHUB_STEP_SUMMARY"
       - name: Every system passed or was skipped
