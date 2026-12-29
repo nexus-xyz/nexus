@@ -739,7 +739,8 @@ async fn an_accepted_codex_steer_confirms_after_an_identical_successor_prompt() 
 
 #[tokio::test]
 async fn burst_followups_keep_order_images_and_one_read_receipt_each() {
-    let s = setup("steer-burst", &[]);
+    // The probe works on until the interrupt below: 20 sends can take longer than its usual 10 s on a busy machine.
+    let s = setup("steer-burst", &[("FAKE_CODEX_PROBE_MS", "600000")]);
     let id = create(&s, "queue-probe", None).await;
     wait_for(&s.workbench, &id, |events| {
         events.iter().any(|event| matches!(event.event, WbEvent::Tool { .. }))

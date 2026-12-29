@@ -3412,6 +3412,12 @@ async fn ordinary_followups_reach_claude_at_the_next_tool_boundary() {
 #[tokio::test]
 async fn claude_burst_followups_keep_order_duplicates_images_and_receipts() {
     let s = setup("auto-burst");
+    // The probe works on until the interrupt below: 20 sends can take longer than its usual 10 s on a busy machine.
+    s.host
+        .extra
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert("FAKE_CLAUDE_PROBE_MS".into(), "600000".into());
     let id = s
         .workbench
         .create_thread(new_thread(&s.project, "queue-probe"))

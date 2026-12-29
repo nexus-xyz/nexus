@@ -208,7 +208,12 @@ fn queue_probe(rx: &mpsc::Receiver<Value>, session: &str, replays: bool) -> bool
     let mut step = 0;
     let mut taken = 0;
     let mut boundary = Instant::now();
-    let deadline = Instant::now() + Duration::from_secs(10);
+    // `FAKE_CLAUDE_PROBE_MS`: how long the probe works on when nothing interrupts it (10 s unless set).
+    let probe_ms = std::env::var("FAKE_CLAUDE_PROBE_MS")
+        .ok()
+        .and_then(|ms| ms.parse().ok())
+        .unwrap_or(10_000);
+    let deadline = Instant::now() + Duration::from_millis(probe_ms);
     while Instant::now() < deadline {
         if Instant::now() >= boundary {
             if step > 0 {

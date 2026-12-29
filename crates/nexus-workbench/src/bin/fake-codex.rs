@@ -109,7 +109,12 @@ fn record_carried_steer(message: Value, thread: &str, turn: &str) {
 fn queue_probe(rx: &mpsc::Receiver<Value>, thread: &str, turn: &str, carried: &mut Option<Value>) -> bool {
     let mut waiting = Vec::new();
     let mut step = 0;
-    let deadline = Instant::now() + Duration::from_secs(10);
+    // `FAKE_CODEX_PROBE_MS`: how long the probe works on when nothing interrupts it (10 s unless set).
+    let probe_ms = std::env::var("FAKE_CODEX_PROBE_MS")
+        .ok()
+        .and_then(|ms| ms.parse().ok())
+        .unwrap_or(10_000);
+    let deadline = Instant::now() + Duration::from_millis(probe_ms);
     let mut boundary = Instant::now();
     while Instant::now() < deadline {
         if Instant::now() >= boundary {
