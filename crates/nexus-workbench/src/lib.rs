@@ -180,6 +180,7 @@ mod queue_hold;
 mod queue_races;
 pub use nexus_session_types::queued_delivery;
 mod kept_line;
+pub mod key_shapes;
 mod launch_failure;
 mod line_owner;
 mod queued_turns;
@@ -873,6 +874,9 @@ pub struct Config {
     /// A cloud machine's hold and keep-awake settings ([`machine_awake`]), which its heartbeat reads. None elsewhere, and
     /// by default.
     pub machine_awake: Option<Arc<machine_awake::MachineAwake>>,
+    /// A cloud machine's repositories that are fetched when the task needs them ([`cloud_setup::Later`]). None
+    /// elsewhere, and by default.
+    pub later_repositories: Option<cloud_setup::Later>,
     /// The desktop app's link folder on this machine, for `nexus devices serve`. While the desktop app does not run, a
     /// host vouched for on the desktop's computer hosts the link under that computer ([`device_link`]). None elsewhere,
     /// and by default.
@@ -919,6 +923,7 @@ impl Default for Config {
             control_records: Vec::new(),
             resume_cut_turns: false,
             machine_awake: None,
+            later_repositories: None,
             desktop_link: None,
             remote_control_asks: false,
         }
@@ -1928,8 +1933,9 @@ fn short_id() -> String {
     uuid::Uuid::new_v4().simple().to_string()[..12].to_string()
 }
 
-/// A session's title from its first message: the first line, at most 60 characters.
+/// A session's title from its first message: the first line without keys, at most 60 characters.
 fn title_of(text: &str) -> String {
+    let text = key_shapes::without_keys(text);
     let line = text
         .lines()
         .map(str::trim)
@@ -2453,9 +2459,9 @@ fn review_place(root: &Path, repo: &Path, number: u64) -> (PathBuf, String) {
 }
 
 /// A worktree's branch when none is named: `prefix` (`nexus/`) and the first message's first words, then a piece of the
-/// session id so two alike sessions don't collide.
+/// session id so two alike sessions don't collide. Without keys: a branch gets pushed.
 fn branch_for(prefix: &str, text: &str, id: &str) -> String {
-    let words: Vec<String> = text
+    let words: Vec<String> = key_shapes::without_keys(text)
         .split(|c: char| !c.is_ascii_alphanumeric())
         .filter(|word| !word.is_empty())
         .take(5)
@@ -2632,6 +2638,23 @@ fn conversation_block(mut lines: Vec<String>) -> String {
 }
 
 impl Workbench {
+    pub(crate) fn set_later_repositories(&self, later: cloud_setup::Later) {
+        let mut config = self
+            .inner
+            .config
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        config.later_repositories = Some(later);
+    }
+
+    /// The repositories of this machine's project that can be fetched; None when they were all cloned at boot.
+    pub(crate) fn later_repositories(&self) -> Option<cloud_setup::Later> {
+        self.config()
+            .later_repositories
+            .clone()
+            .filter(|later| !later.list().is_empty())
+    }
+
     /// Opens the workbench over `store`. Sessions that were busy when the app last stopped are marked interrupted.
     pub fn new(store: Store, host: Arc<dyn Host>, config: Config) -> Result<Workbench> {
         Self::new_with_catalog(store, host, config, None)
@@ -6653,7 +6676,11 @@ impl Workbench {
         // A folder that is no repository but holds the project's repositories: the agent is told what it has
         // (project_place.rs). Then the project's own instructions, when Claude Code won't load them itself.
         let place = matches!(instruction_channel, harness::Instructions::All { .. })
-            .then(|| project_place::note(&project.name, &cwd))
+            .then(|| {
+                let later = self.later_repositories().filter(|later| later.is_project(&cwd));
+                let later = later.map(|later| later.list()).unwrap_or_default();
+                project_place::note(&project.name, &cwd, &later)
+            })
             .flatten();
         // The Made with Nexus footer, decided for this folder (attribution.rs); its check runs the GitHub CLI.
         let footer = match instruction_channel {

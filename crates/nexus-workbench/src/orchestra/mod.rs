@@ -16,6 +16,7 @@ pub mod bot_memory;
 pub mod bot_setup;
 mod bot_turn;
 pub mod bots;
+pub mod get_repository;
 mod inbox_tools;
 pub mod keep_awake;
 mod list_projects;
@@ -214,6 +215,9 @@ pub(crate) fn definitions(
     }
     if toolsets.awake {
         listed.push(keep_awake::definition());
+    }
+    if toolsets.repositories {
+        listed.push(get_repository::definition());
     }
     if toolsets.memory {
         listed.extend(nexus_agent_memory::tools::definitions());
@@ -571,6 +575,7 @@ impl Workbench {
             bots: grants_app_actions(&tools) && self.bots_on().await,
             // Every agent on a cloud machine: the machine is the session's own.
             awake: on_cloud,
+            repositories: self.later_repositories().is_some(),
             bot_memory,
             bot_setup,
             ..Toolsets::default()
@@ -581,6 +586,7 @@ impl Workbench {
             && !toolsets.app_actions()
             && !toolsets.bots
             && !toolsets.bot_memory
+            && !toolsets.repositories
             && !toolsets.bot_setup
         {
             return;

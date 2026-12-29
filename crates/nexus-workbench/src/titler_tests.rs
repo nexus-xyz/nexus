@@ -111,3 +111,40 @@ async fn nexus_agents_session_is_named_through_gateway_with_its_own_sign_in() {
     assert!(sent[1].starts_with("post /v1/chat/completions"), "{}", sent[1]);
     assert!(sent[1].contains("deepseek/deepseek-v4-flash-0731"), "{}", sent[1]);
 }
+
+#[test]
+fn no_name_and_no_text_for_the_model_shows_a_key() {
+    // Made up. The last two are no `redact_shapes` shape.
+    let keys = [
+        "ghp_abcdefghijklmnopqrstu".to_string(),
+        "sk-abcdefghijklmnop".to_string(),
+        "AKIAIOSFODNN7EXAMPLE".to_string(),
+        format!("{}-0123456789-abc", "xoxb"),
+    ];
+    for key in keys {
+        let said = format!("Deploy fails with {key}, check why");
+        let clean = "Deploy fails with [redacted], check why";
+        assert_eq!(crate::title_of(&said), clean);
+        assert_eq!(title_in(&said).as_deref(), Some(clean));
+        let branch = crate::branch_for("nexus/", &said, "t_0123456789ab");
+        assert_eq!(branch, "nexus/deploy-fails-with-redacted-check-89ab");
+        let read = message(&said).expect("message");
+        assert!(read.contains(clean), "{read}");
+
+        // A cut must not leave a part of the key.
+        let start = &key[..12];
+        let late = format!("{} {key}", "a".repeat(MAX_MESSAGE - 14));
+        assert!(!message(&late).expect("message").contains(start), "{key}");
+        let late = format!("{} {key}", "a".repeat(45));
+        assert!(!crate::title_of(&late).contains(start), "{key}");
+
+        // Nothing is left to name: the cleaned first words stay.
+        assert_eq!(title_in(&key), None);
+        assert_eq!(message(&key), None);
+        assert_eq!(crate::title_of(&key), "[redacted]");
+    }
+    assert_eq!(
+        title_in("Fix the expired login token").as_deref(),
+        Some("Fix the expired login token")
+    );
+}

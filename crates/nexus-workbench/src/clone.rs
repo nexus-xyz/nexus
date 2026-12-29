@@ -2748,7 +2748,23 @@ fn executable(file: &Path) -> bool {
 /// Clones `plan` into `dest` (a [`destination`]), with `path` as git's `PATH`, telling `progress` where it stands. A
 /// failed attempt leaves nothing at `dest`.
 pub fn clone(plan: &Plan, dest: &Path, path: &str, progress: &dyn Fn(Progress)) -> Result<(), String> {
-    clone_within(plan, dest, path, STALL_LIMIT, None, &AtomicBool::new(false), progress)
+    clone_within(
+        plan,
+        dest,
+        path,
+        STALL_LIMIT,
+        None,
+        &AtomicBool::new(false),
+        None,
+        progress,
+    )
+}
+
+/// [`clone`] made in `staging` and moved to `dest` once whole, so nobody reads half a repository. It signs in through
+/// git's configured helper: a repository fetched after a cloud machine's setup, through its push grant.
+pub(crate) fn clone_into_place(plan: &Plan, staging: &Path, dest: &Path, path: &str) -> Result<(), String> {
+    let stop = AtomicBool::new(false);
+    clone_within(plan, staging, path, STALL_LIMIT, None, &stop, Some(dest), &|_| {})
 }
 
 /// [`clone`], signed in to GitHub with `auth` instead of the person's GitHub CLI: a cloud machine's own setup at boot.
@@ -2761,9 +2777,10 @@ pub fn clone_with(
     stop: &AtomicBool,
     progress: &dyn Fn(Progress),
 ) -> Result<(), String> {
-    clone_within(plan, dest, path, STALL_LIMIT, Some(auth), stop, progress)
+    clone_within(plan, dest, path, STALL_LIMIT, Some(auth), stop, None, progress)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn clone_within(
     plan: &Plan,
     dest: &Path,
@@ -2771,6 +2788,7 @@ fn clone_within(
     stall: Duration,
     auth: Option<&GithubAuth>,
     stop: &AtomicBool,
+    then: Option<&Path>,
     progress: &dyn Fn(Progress),
 ) -> Result<(), String> {
     let blobless = blobless();
@@ -2796,6 +2814,16 @@ fn clone_within(
             progress,
         ) {
             Outcome::Done => {
+                let dest = match then {
+                    Some(to) => {
+                        std::fs::rename(dest, to).map_err(|error| {
+                            remove_clone(dest);
+                            format!("Could not move the clone to {}: {error}", to.display())
+                        })?;
+                        to
+                    }
+                    None => dest,
+                };
                 // A new clone in the folder: a hold an earlier setup left on it is not this clone's.
                 release_history(dest);
                 if blobless {
@@ -3000,7 +3028,7 @@ fn ssh_refused(said: &str) -> bool {
 }
 
 /// What went wrong, for a person: git's `fatal:` and `error:` lines, with what to do when it could not sign in.
-fn failure(url: &str, said: &str) -> String {
+pub(crate) fn failure(url: &str, said: &str) -> String {
     if ssh_refused(said) {
         return format!(
             "The host refused this machine's SSH key, or its host key isn't known yet ({}). Add the key to the host, \
@@ -4404,6 +4432,7 @@ mod tests {
             Duration::from_millis(500),
             None,
             &AtomicBool::new(false),
+            None,
             &|_| {},
         )
         .err()

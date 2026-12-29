@@ -2206,11 +2206,15 @@ impl Api {
         // While it clones or runs the setup script, the setup holds the machine ([`crate::lease::Work::Setup`]).
         let setup = self.setup.clone();
         self.wb.add_lease_source(Box::new(move || {
-            setup
-                .running()
-                .then(|| crate::lease::Claim::new("", crate::lease::Work::Setup))
+            (setup.running() || setup.installing()).then(|| crate::lease::Claim::new("", crate::lease::Work::Setup))
         }));
         self.setup.set_siblings(siblings);
+        // Offered also after a wake: what was fetched is there, and the rest still can be.
+        self.wb.set_later_repositories(cloud_setup::Later::new(
+            self.setup.clone(),
+            home.clone(),
+            self.machine.tool_path(),
+        ));
         let Some(start) = self.setup.claim(&repo, file, token, &home) else {
             // Ready already (a wake, a restart): the repository is there, so its `.agents/resume` runs.
             self.resume_cloud();
@@ -2218,6 +2222,12 @@ impl Api {
         };
         let api = self.clone();
         nexus_task::spawn(async move { api.run_cloud_setup(start).await });
+    }
+
+    /// Whether the machine clones only the project's first repository at boot, and the agent fetches the others when it
+    /// needs them ([`cloud_setup::Setup::set_fetch_later`]). nexus-host sets it before [`Api::begin_cloud_setup`].
+    pub fn set_cloud_setup_fetch_later(&self, later: bool) {
+        self.setup.set_fetch_later(later);
     }
 
     /// The project's saved setup script, run in the project's folder; none runs the Nexus default.

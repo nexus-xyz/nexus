@@ -308,6 +308,12 @@ async fn titled(workbench: &Workbench, id: &str, title: &str) {
     panic!("the title stayed {:?}", thread(workbench, id).title);
 }
 
+/// The title that a cloud machine tells Gateway.
+fn told_title(workbench: &Workbench, id: &str) -> serde_json::Value {
+    let facts = workbench.session_facts(Some(&[id.to_string()])).expect("facts");
+    serde_json::to_value(&facts[0]).expect("facts")["title"].clone()
+}
+
 async fn appears(file: &str) {
     for _ in 0..400 {
         if std::path::Path::new(file).exists() {
@@ -354,6 +360,10 @@ async fn names_the_session_beside_its_first_turn_and_asks_the_agent_for_nothing(
         .unwrap_or_else(|e| panic!("{e}"));
     let events = wait_for(&s.workbench, &created.id, |events| turn_ends(events).len() == 1).await;
     titled(&s.workbench, &created.id, "Preserve unsent prompt drafts").await;
+    assert_eq!(
+        told_title(&s.workbench, &created.id),
+        serde_json::json!({"is": "Preserve unsent prompt drafts", "firstLine": prompt})
+    );
     assert!(
         events
             .iter()
@@ -410,6 +420,7 @@ async fn an_explicit_same_text_rename_wins_over_an_in_flight_generated_title() {
     let events = wait_for(&s.workbench, &created.id, |events| turn_ends(events).len() == 1).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(thread(&s.workbench, &created.id).title, "Keep this title");
+    assert!(told_title(&s.workbench, &created.id).is_null());
     assert_eq!(texts(&events), ["Message 1 of this session."]);
     s.workbench.shutdown().await;
     let saved = Store::open(&s.db)
