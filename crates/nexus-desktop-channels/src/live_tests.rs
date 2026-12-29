@@ -455,6 +455,7 @@ fn unsent_post_retries_in_place_without_replacing_the_next_draft(cx: &mut TestAp
 /// The real Board, with a device login held open until the test refuses it.
 struct LoginHost {
     checks: Cell<usize>,
+    configurations: Cell<usize>,
     sessions: RefCell<Vec<String>>,
     first: Cell<Option<futures::channel::oneshot::Receiver<()>>>,
 }
@@ -470,12 +471,34 @@ impl Host for LoginHost {
         true
     }
 
+    fn plan_models(&self, _: ThreadAgent, _: &gpui_kit::App) -> Vec<super::PlanModel> {
+        vec![
+            super::PlanModel {
+                id: None,
+                name: "Default model".into(),
+                efforts: vec![("low", "Low")],
+            },
+            super::PlanModel {
+                id: Some("test-model".into()),
+                name: "Test model".into(),
+                efforts: vec![("high", "High")],
+            },
+        ]
+    }
+
     fn run_plan(
         &self,
         action: PlanAction,
         cx: &mut gpui_kit::Context<Channels>,
     ) -> gpui_kit::Task<Result<(), &'static str>> {
         match action {
+            PlanAction::Configure { id, agent, choice, .. } => {
+                assert_eq!(agent, ThreadAgent::Codex);
+                assert_eq!(self.sessions.borrow().first(), Some(&id));
+                assert_eq!(choice.effort.as_deref(), Some("high"));
+                assert_eq!(choice.model.as_deref(), Some("test-model"));
+                self.configurations.set(self.configurations.get() + 1);
+            }
             PlanAction::Prepare { agent, .. } => {
                 assert_eq!(agent, ThreadAgent::Codex);
                 self.checks.set(self.checks.get() + 1);
@@ -519,6 +542,7 @@ fn tagging_nexus_starts_a_thread_and_routes_followups_to_the_same_session(cx: &m
     let (refuse, first) = futures::channel::oneshot::channel();
     let host = Rc::new(LoginHost {
         checks: Cell::new(0),
+        configurations: Cell::new(0),
         sessions: RefCell::new(Vec::new()),
         first: Cell::new(Some(first)),
     });
@@ -536,10 +560,18 @@ fn tagging_nexus_starts_a_thread_and_routes_followups_to_the_same_session(cx: &m
             cx,
         );
     });
+    assert!(view.read_with(cx, |v, _| v.sessions.target.model_controls));
     type_text(cx, &view, "Olá, @ne");
     click(cx, "board-pick-nexus");
     cx.simulate_input("please investigate");
     cx.run_until_parked();
+    click(cx, "board-model");
+    click(cx, "board-pick-m-1-0");
+    view.read_with(cx, |v, _| {
+        assert_eq!(v.draft_choice(Pane::Channel).model.as_deref(), Some("test-model"));
+        assert!(v.sessions.pending.is_empty());
+        assert_eq!(host.checks.get(), 0);
+    });
     view.read_with(cx, |v, cx| {
         assert_eq!(
             v.channel_box.input.read(cx).value().to_string(),
@@ -596,6 +628,16 @@ fn tagging_nexus_starts_a_thread_and_routes_followups_to_the_same_session(cx: &m
     cx.update(|w, cx| w.draw(cx).clear(cx));
     assert!(cx.debug_bounds("board-receipt-open").is_none());
     click(cx, "board-continue-session");
+    cx.simulate_input("/effort high");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    view.read_with(cx, |v, cx| {
+        assert_eq!(v.reply_box.input.read(cx).value().as_ref(), "@nexus ");
+        assert_eq!(v.draft_choice(Pane::Thread).effort.as_deref(), Some("high"));
+        assert_eq!(host.configurations.get(), 0, "choosing is local until sending");
+        assert_eq!(v.thread.len(), 2);
+    });
     cx.simulate_input("add a regression test");
     cx.run_until_parked();
     view.read_with(cx, |v, cx| {
@@ -631,6 +673,16 @@ fn tagging_nexus_starts_a_thread_and_routes_followups_to_the_same_session(cx: &m
         );
         assert!(v.sessions.answer_error.is_empty());
         assert_eq!(host.checks.get(), 2);
+        assert_eq!(host.configurations.get(), 1);
+        assert_eq!(
+            v.sessions.links[&root].choice.as_ref().unwrap().effort.as_deref(),
+            Some("high")
+        );
+        assert!(
+            v.thread
+                .iter()
+                .all(|m| !m.text.contains("/effort") && !m.text.contains("/model"))
+        );
         assert!(host.sessions.borrow().iter().all(|session| session == &id));
         assert!(v.sessions.feedback.is_empty());
         assert!(!v.nexus.open && v.nexus.chats.is_empty());

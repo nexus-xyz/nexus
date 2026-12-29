@@ -26,6 +26,53 @@ impl Host for Shown {
         true
     }
 
+    fn plan_models(&self, agent: nexus_board_client::ThreadAgent, cx: &App) -> Vec<nexus_desktop_channels::PlanModel> {
+        use crate::models::effort;
+        use nexus_board_client::ThreadAgent;
+        use nexus_desktop_channels::PlanModel;
+        use nexus_workbench::event::SessionAgent;
+        let Some(owner) = self.0.upgrade() else {
+            return Vec::new();
+        };
+        let agent = match agent {
+            ThreadAgent::Codex => SessionAgent::Codex,
+            ThreadAgent::Claude => SessionAgent::Claude,
+        };
+        let catalog = owner.read(cx).agent_catalog(agent);
+        let levels = |id| {
+            effort::options(agent, &catalog, id)
+                .into_iter()
+                .map(|(level, label)| (level.as_str(), label))
+                .filter(|(value, _)| *value != "persistent")
+                .collect()
+        };
+        let mut rows = vec![PlanModel {
+            id: None,
+            name: "Default model".into(),
+            efforts: levels(None),
+        }];
+        for entry in &catalog {
+            let id = effort::raw_id(&entry.id);
+            if crate::code::is_default_entry(entry)
+                || matches!(id, "" | "auto" | "default")
+                || !id.bytes().all(|c| c.is_ascii_alphanumeric() || b".-_".contains(&c))
+                || rows.iter().any(|m| m.id.as_deref() == Some(id))
+            {
+                continue;
+            }
+            rows.push(PlanModel {
+                id: Some(id.to_owned()),
+                name: if entry.name.is_empty() {
+                    id.to_owned()
+                } else {
+                    entry.name.clone()
+                },
+                efforts: levels(Some(&entry.id)),
+            });
+        }
+        rows
+    }
+
     fn run_plan(
         &self,
         action: nexus_desktop_channels::PlanAction,

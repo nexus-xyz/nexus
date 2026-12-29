@@ -15,14 +15,23 @@ pub enum ThreadAgent {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ThreadTarget {
     pub enabled: bool,
+    pub model_controls: bool,
     pub agent: Option<ThreadAgent>,
     pub repo: Option<String>,
     /// A local development Gateway can display its simulated state explicitly.
     pub sample: bool,
 }
 
+/// The starter's last requested model and reasoning level. None uses the provider default.
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub struct ThreadChoice {
+    pub model: Option<String>,
+    pub effort: Option<String>,
+}
+
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 pub struct ThreadSession {
+    pub choice: Option<ThreadChoice>,
     pub root: String,
     /// Only the starter can finish private sign-in and request more work.
     pub id: Option<String>,
@@ -63,6 +72,8 @@ impl Board {
         #[derive(Deserialize)]
         struct Capability {
             enabled: bool,
+            #[serde(default, rename = "modelControls")]
+            model_controls: bool,
             payer: Option<String>,
             agent: Option<ThreadAgent>,
             repo: Option<String>,
@@ -75,6 +86,7 @@ impl Board {
         }
         Ok(ThreadTarget {
             enabled: true,
+            model_controls: target.model_controls,
             agent: target.agent,
             repo: target.repo,
             sample: target.sample,
@@ -99,10 +111,22 @@ impl Board {
     /// Resolve the saved author's own message and its thread on the service.
     /// `agent` confirms the provider shown before sending. The service owns the target.
     pub async fn request_turn(&self, message: &str, agent: ThreadAgent) -> Result<ThreadSession> {
-        self.send(
-            PLAN,
-            &serde_json::json!({ "message": message, "payer": "plan", "agent": agent }),
-        )
-        .await
+        self.request_with_choice(message, agent, None, false).await
+    }
+
+    /// A configured continuation has already received the machine's acknowledgement.
+    pub async fn request_with_choice(
+        &self,
+        message: &str,
+        agent: ThreadAgent,
+        choice: Option<&ThreadChoice>,
+        configured: bool,
+    ) -> Result<ThreadSession> {
+        let mut data = serde_json::json!({ "message": message, "payer": "plan", "agent": agent });
+        if let Some(choice) = choice {
+            data["choice"] = serde_json::json!(choice);
+            data["configured"] = serde_json::json!(configured);
+        }
+        self.send(PLAN, &data).await
     }
 }

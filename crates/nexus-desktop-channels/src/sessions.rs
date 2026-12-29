@@ -1,7 +1,7 @@
 //! A public @nexus turn is tied to a successfully posted message. The private
 //! assistant, message edits and incoming events can never enter this path.
 use super::*;
-use nexus_board_client::{Error, ThreadAgent, ThreadSession, ThreadTarget};
+use nexus_board_client::{Error, ThreadAgent, ThreadChoice, ThreadSession, ThreadTarget};
 use regex::Regex;
 use std::sync::LazyLock;
 
@@ -25,6 +25,7 @@ pub(super) struct Sessions {
 pub(super) struct Feedback {
     pub message: String,
     pub agent: ThreadAgent,
+    pub choice: Option<ThreadChoice>,
     pub text: &'static str,
     pub retry: bool,
 }
@@ -92,6 +93,10 @@ fn failure(error: Error) -> (&'static str, bool) {
             ("Nexus declined the request. Check the workspace settings.", false)
         }
         Error::Api(e) if e.code == "sessions_busy" => ("Nexus is busy. Try again in a moment.", true),
+        Error::Conflict(e) if matches!(e.code.as_str(), "choice_changed" | "thread_changed") => (
+            "These settings no longer match this thread. Review them before asking again.",
+            false,
+        ),
         Error::Conflict(e) if e.code == "turn_pending" => (
             "The request may already be queued. Wait for its reply before trying again.",
             false,
@@ -246,6 +251,7 @@ impl Channels {
         &mut self,
         post: &Message,
         agent: ThreadAgent,
+        choice: Option<ThreadChoice>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -275,6 +281,7 @@ impl Channels {
                 root,
                 Feedback {
                     message: post.id.clone(),
+                    choice,
                     agent,
                     retry: false,
                     text: "Message posted. Session settings changed. Review your plan before sending a new request.",
@@ -283,10 +290,22 @@ impl Channels {
             cx.notify();
             return;
         }
-        self.request_turn(root, post.id.clone(), cx);
+        self.send_turn(root, post.id.clone(), choice, cx);
     }
 
     pub(super) fn request_turn(&mut self, root: String, message: String, cx: &mut Context<Self>) {
+        let Some(last) = self
+            .sessions
+            .feedback
+            .get(&root)
+            .filter(|f| f.retry && f.message == message)
+        else {
+            return;
+        };
+        self.send_turn(root, message, last.choice.clone(), cx);
+    }
+
+    fn send_turn(&mut self, root: String, message: String, choice: Option<ThreadChoice>, cx: &mut Context<Self>) {
         if !self.session_channel()
             || self.sessions.pending.contains_key(&root)
             || self.sessions.following.contains_key(&root)
@@ -305,11 +324,11 @@ impl Channels {
             return;
         }
         self.sessions.feedback.remove(&root);
-        let ready = self.prepare_plan(&root, agent, cx);
+        let ready = self.prepare_turn(&root, &message, agent, choice.clone(), cx);
         let key = root.clone();
         let task = cx.spawn(async move |this, cx| {
             let result = match ready.await {
-                Ok(()) => {
+                Ok(configured) => {
                     let board = this.read_with(cx, |this, _| {
                         (this.session_channel() && this.sessions.target.agent == Some(agent))
                             .then(|| this.board())
@@ -317,9 +336,14 @@ impl Channels {
                     });
                     if let Ok(Some(board)) = board {
                         let source = message.clone();
-                        start(async move { board.request_turn(&source, agent).await })
-                            .await
-                            .map_err(|_| "Couldn’t reach Channels.")
+                        let requested = choice.clone();
+                        start(async move {
+                            board
+                                .request_with_choice(&source, agent, requested.as_ref(), configured)
+                                .await
+                        })
+                        .await
+                        .map_err(|_| "Couldn’t reach Channels.")
                     } else {
                         Err("Message posted. Check the current account and plan before retrying.")
                     }
@@ -349,6 +373,7 @@ impl Channels {
                     root,
                     Feedback {
                         message,
+                        choice,
                         text,
                         retry,
                         agent,

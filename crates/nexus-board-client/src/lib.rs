@@ -28,7 +28,7 @@ pub use error::{ApiError, Error};
 pub use platform::{Ask, BoxFuture, Shared, sleep};
 pub use slack::{SlackChannel, SlackChannels};
 pub use slack_link::{SlackAttempt, SlackLink};
-pub use thread_sessions::{AnswerStatus, ThreadAgent, ThreadAnswers, ThreadSession, ThreadTarget};
+pub use thread_sessions::{AnswerStatus, ThreadAgent, ThreadAnswers, ThreadChoice, ThreadSession, ThreadTarget};
 pub use types::{
     Actor, Attachment, Author, Channel, ChannelPage, Event, File, Message, NewMessage, Place, Thread, ThreadPage,
     ThreadSummary,

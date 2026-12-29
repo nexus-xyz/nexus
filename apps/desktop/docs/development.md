@@ -120,6 +120,12 @@ Choose **Reply to Nexus** to prepare a follow-up. Send it to request the next tu
 Retrying answer delivery reuses the saved request. If you quit while waiting,
 reopen the thread as the person who started it to resume delivery.
 
+If model selection is available, type `/model` or `/effort` in the message box.
+Use the arrow keys and Enter to pick a value. Check that the command stays local.
+Send a request with `@nexus`. Reopen the thread and check the selected values.
+Change the model before a follow-up. Check that an unsupported effort clears.
+Choose **Default** to use the provider setting again.
+
 **Ask privately** opens a separate pane. Try **Add to draft** and **Replace draft**.
 Undo each change and check that attachments and teammate mentions survive.
 Neither action sends a message.

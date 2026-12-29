@@ -129,6 +129,7 @@ async fn requests_session_work_only_with_the_acknowledged_board_post() {
     .await;
     let target = board.thread_target().await.expect("workspace capability");
     assert!(target.enabled);
+    assert!(!target.model_controls);
     let run = board
         .request_turn("75", target.agent.expect("agent"))
         .await
@@ -144,6 +145,39 @@ async fn requests_session_work_only_with_the_acknowledged_board_post() {
     assert_eq!(calls[1].json(), json!({"message":"75","agent":"codex","payer":"plan"}));
     assert_eq!(calls[2].target, "/api/board/thread-sessions/plan?root=34");
     assert!(calls.iter().all(|r| r.header("authorization") == Some("Bearer t0k")));
+}
+
+#[tokio::test]
+async fn thread_choices_are_sent_as_settings_without_a_prompt_or_a_payer_change() {
+    let choice = ThreadChoice {
+        model: Some("test-model".into()),
+        effort: Some("high".into()),
+    };
+    let response = json!({"root":"34","id":"session","choice":choice});
+    let (server, board) = board(vec![
+        Answer::json(
+            200,
+            json!({"enabled":true,"payer":"plan","agent":"codex","modelControls":true}),
+        ),
+        Answer::json(200, response.clone()),
+        Answer::json(200, response),
+    ])
+    .await;
+    assert!(board.thread_target().await.unwrap().model_controls);
+    for (message, configured) in [("34", false), ("98", true)] {
+        let linked = board
+            .request_with_choice(message, ThreadAgent::Codex, Some(&choice), configured)
+            .await
+            .unwrap();
+        assert_eq!(linked.choice.as_ref(), Some(&choice));
+    }
+    let calls = server.requests();
+    for (call, message, configured) in [(&calls[1], "34", false), (&calls[2], "98", true)] {
+        assert_eq!(
+            call.json(),
+            json!({"agent":"codex","payer":"plan","message":message,"choice":choice,"configured":configured})
+        );
+    }
 }
 
 #[tokio::test]

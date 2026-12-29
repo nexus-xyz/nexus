@@ -19,6 +19,7 @@ pub(super) struct Outgoing {
     pub delivery: Delivery,
     /// The plan disclosed at Send, kept through an offline retry. None means message only.
     pub plan: Option<ThreadAgent>,
+    pub choice: Option<nexus_board_client::ThreadChoice>,
 }
 
 impl Outgoing {
@@ -49,6 +50,7 @@ impl Outgoing {
             message,
             delivery: Delivery::Sending,
             plan,
+            choice: None,
         }
     }
 

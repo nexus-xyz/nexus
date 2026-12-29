@@ -78,6 +78,49 @@ pub(super) fn run(owner: WeakEntity<Workspace>, action: PlanAction, cx: &mut Con
                 }
                 account.current().then_some(()).ok_or(CHANGED)
             }
+            PlanAction::Configure {
+                root,
+                agent,
+                id,
+                choice,
+            } => {
+                let job = crate::code_run::runtime().spawn_boxed(async move {
+                    let session = cloud.gateway_session(&id).await.map_err(|_| OFFLINE)?;
+                    if !account.current() {
+                        return Err(CHANGED);
+                    }
+                    if !verified(&session, &id, &root, agent) {
+                        return Err(UNVERIFIED);
+                    }
+                    if session.ended() {
+                        return Err(ENDED);
+                    }
+                    let machine = session.machine_id().ok_or(NOT_READY)?;
+                    let thread = session
+                        .thread_id
+                        .as_deref()
+                        .filter(|id| !id.is_empty())
+                        .ok_or(NOT_READY)?;
+                    cloud.sync().await.map_err(|_| OFFLINE)?;
+                    let known = crate::machines::get().cloud_view(machine).ok_or(NOT_READY)?;
+                    if known.info.provider == "own"
+                        || known.info.session_id.as_deref() != Some(&id)
+                        || known.info.thread_id.as_deref().is_some_and(|current| current != thread)
+                    {
+                        return Err(UNVERIFIED);
+                    }
+                    if !account.current() {
+                        return Err(CHANGED);
+                    }
+                    cloud.remember_channel(machine, &id);
+                    cloud
+                        .call(machine, "wb_thread_update", settings_args(thread, &choice))
+                        .await
+                        .map_err(|_| "Couldn’t apply the model and effort. No follow-up was sent to Nexus.")?;
+                    account.current().then_some(()).ok_or(CHANGED)
+                });
+                job.await.map_err(|_| OFFLINE)?
+            }
             PlanAction::Connect {
                 root,
                 agent,
@@ -110,6 +153,15 @@ pub(super) fn run(owner: WeakEntity<Workspace>, action: PlanAction, cx: &mut Con
                 job.await.map_err(|_| OFFLINE)?
             }
         }
+    })
+}
+
+// A blank value returns to Default. Do not send an account, payer or permission update.
+fn settings_args(thread: &str, choice: &nexus_board_client::ThreadChoice) -> serde_json::Value {
+    serde_json::json!({
+        "threadId": thread,
+        "model": choice.model.as_deref().unwrap_or_default(),
+        "effort": choice.effort.as_deref().unwrap_or_default(),
     })
 }
 
@@ -313,6 +365,23 @@ fn openai_page(link: &str) -> bool {
 mod tests {
     use super::{ThreadAgent, live_code, openai_page, verified};
     use serde_json::json;
+
+    #[test]
+    fn model_changes_keep_the_same_thread_and_only_update_model_and_effort() {
+        use nexus_board_client::ThreadChoice;
+        let choice = ThreadChoice {
+            model: Some("test-model".into()),
+            effort: Some("high".into()),
+        };
+        assert_eq!(
+            super::settings_args("thread", &choice),
+            json!({"threadId": "thread", "model": "test-model", "effort": "high"})
+        );
+        assert_eq!(
+            super::settings_args("thread", &ThreadChoice::default()),
+            json!({"threadId": "thread", "model": "", "effort": ""})
+        );
+    }
 
     #[test]
     fn only_the_same_plan_session_can_request_sign_in() {

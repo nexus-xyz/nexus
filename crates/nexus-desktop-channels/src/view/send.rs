@@ -8,6 +8,7 @@ pub(super) enum Intent {
     Post,
     Reply,
     Save,
+    Choose,
     MessageOnly,
     Start,
     Continue,
@@ -21,6 +22,7 @@ impl Intent {
     fn name(self, pane: Pane, sample: bool) -> &'static str {
         match self {
             Self::Save => "Save",
+            Self::Choose => "Choose",
             Self::Start if sample => "Send and try",
             Self::Start | Self::Continue => "Ask Nexus",
             Self::Reply => "Reply",
@@ -35,6 +37,9 @@ impl Channels {
         let field = self.pane(pane);
         if field.editor.edit.is_some() {
             return Intent::Save;
+        }
+        if self.has_model_controls(pane) && settings::command(&field.input.read(cx).value()).is_some() {
+            return Intent::Choose;
         }
         if !sessions::tagged(&mentions::message_text(field.input.read(cx))) {
             return if pane == Pane::Thread {
@@ -135,7 +140,7 @@ impl Channels {
         };
         let enabled = reason.is_none() && self.destination.path.is_some() && field.has_draft(cx);
         let name = intent.name(pane, self.sessions.target.sample);
-        let icon = if intent == Intent::Save {
+        let icon = if matches!(intent, Intent::Save | Intent::Choose) {
             Lucide::Check
         } else {
             Lucide::ArrowUp

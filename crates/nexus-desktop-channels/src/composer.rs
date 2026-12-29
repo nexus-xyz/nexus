@@ -8,6 +8,7 @@ pub(super) const MAX_FILES: usize = 10;
 pub(super) struct Draft {
     content: InputContent,
     pub files: Vec<Attachment>,
+    pub choice: Option<nexus_board_client::ThreadChoice>,
 }
 
 impl Default for Draft {
@@ -15,6 +16,7 @@ impl Default for Draft {
         Self {
             content: InputContent::new(""),
             files: Vec::new(),
+            choice: None,
         }
     }
 }
@@ -96,8 +98,19 @@ impl Composer {
                     let prefix = range.is_empty()
                         && mention_prefix(&input.value(), range.end).is_some()
                         && !input.tokens().iter().any(|span| span.range().end == range.end);
+                    let command = this
+                        .has_model_controls(pane)
+                        .then(|| settings::command(&input.value()).map(|(kind, _)| kind))
+                        .flatten();
                     let editor = &mut this.pane_mut(pane).editor;
-                    if prefix && editor.picker != Some(':') {
+                    if let Some(kind) = command {
+                        editor.picker = Some(kind);
+                        editor.problem = None;
+                        editor.completing = false;
+                        editor.reset_highlight();
+                    } else if editor.picker.is_some_and(settings::is_menu) {
+                        editor.picker = None;
+                    } else if prefix && editor.picker != Some(':') {
                         editor.picker = Some('@');
                         editor.completing = true;
                         editor.reset_highlight();
@@ -207,7 +220,7 @@ impl Channels {
         if field.editor.edit.is_none() {
             let mut draft = std::mem::take(&mut field.editor.draft);
             draft.content = field.input.read(cx).content();
-            if !draft.content.text().trim().is_empty() || !draft.files.is_empty() {
+            if !draft.content.text().trim().is_empty() || !draft.files.is_empty() || draft.choice.is_some() {
                 self.drafts.insert(self.target(pane), draft);
             }
         }
@@ -260,7 +273,7 @@ impl Channels {
     }
 
     pub(super) fn send(&mut self, pane: Pane, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.can_send(pane, cx) {
+        if self.consume_command(pane, window, cx) || !self.can_send(pane, cx) {
             return;
         }
         let field = self.pane_mut(pane);

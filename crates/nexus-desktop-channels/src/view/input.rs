@@ -204,6 +204,63 @@ impl Channels {
         files
     }
 
+    fn model_controls(&self, pane: Pane, width: f32, p: Palette, cx: &Context<Self>) -> Div {
+        let choice = self.draft_choice(pane);
+        let models = self.plan_models(cx);
+        let model = models
+            .iter()
+            .find(|row| row.id == choice.model)
+            .map(|row| row.name.as_str())
+            .or(choice.model.as_deref())
+            .unwrap_or("Default model");
+        let effort = settings::levels(&models, &choice)
+            .iter()
+            .find(|(id, _)| Some(*id) == choice.effort.as_deref())
+            .map(|(_, name)| *name)
+            .or(choice.effort.as_deref())
+            .unwrap_or("Default effort");
+        let control = |kind: char, name: &str, category: &'static str, maximum: f32| {
+            let active = self.pane(pane).editor.picker == Some(kind);
+            let label = name.to_owned();
+            crate::ui::buttons::focusable(h_flex().id(category), p)
+                .aria_label(format!("Choose {category}, currently {label}"))
+                .debug_selector(move || format!("board-{category}").into())
+                .cursor_pointer()
+                .min_w_0()
+                .max_w(px(maximum))
+                .h(px(26.))
+                .px(px(6.))
+                .gap(px(4.))
+                .rounded(px(tokens::radius::CONTROL))
+                .text_size(px(12.5))
+                .text_color(p.text_2())
+                .hover(move |s| s.bg(p.hover).text_color(p.strong))
+                .when(active, |s| s.bg(p.selected).text_color(p.strong))
+                .child(div().min_w_0().truncate().child(label))
+                .child(glyph(Lucide::ChevronDown, p.icon).size(px(13.)).flex_none())
+                .on_click(cx.listener(move |this, _, w, cx| {
+                    if !this.has_model_controls(pane) {
+                        return;
+                    }
+                    let field = this.pane_mut(pane);
+                    field.editor.picker = (!active).then_some(kind);
+                    field.editor.completing = false;
+                    field.editor.reset_highlight();
+                    field.input.update(cx, |input, cx| input.focus(w, cx));
+                    cx.notify();
+                }))
+        };
+        let space = (width - 72.).max(124.);
+        h_flex()
+            .min_w_0()
+            .flex_none()
+            .mx(px(6.))
+            .mb(px(5.))
+            .gap(px(2.))
+            .child(control(settings::MODEL, model, "model", space * 0.55))
+            .child(control(settings::EFFORT, effort, "effort", space * 0.45))
+    }
+
     pub(super) fn composer(&self, pane: Pane, width: f32, compact: bool, p: Palette, cx: &Context<Self>) -> Div {
         let field = self.pane(pane);
         let editor = &field.editor;
@@ -212,7 +269,18 @@ impl Channels {
         let blocked = self.destination.path.is_none() || (editing && self.writing.is_some());
         let composing =
             field.has_draft(cx) || editing || editor.uploading || editor.picker.is_some() || editor.formatting;
-        let idle = !composing && width >= 360.;
+        let send = self.intent(pane, cx);
+        let controls = self.has_model_controls(pane)
+            && (send.shared()
+                || editor.picker.is_some_and(settings::is_menu)
+                || (pane == Pane::Thread
+                    && !field.has_draft(cx)
+                    && self
+                        .destination
+                        .root
+                        .as_ref()
+                        .is_some_and(|r| self.sessions.links.contains_key(r))));
+        let idle = !controls && !composing && width >= 360.;
         let parked = !self.reading_destination();
         let mut panel = v_flex()
             .id(if pane == Pane::Thread {
@@ -261,7 +329,6 @@ impl Channels {
                     .on_paste(self.paste_handler(pane, cx)),
             );
         let frame = div().flex_none().min_w_0();
-        let send = self.intent(pane, cx);
         if idle {
             panel = panel.child(
                 h_flex()
@@ -283,6 +350,7 @@ impl Channels {
                 .when(editor.uploading || !editor.draft.files.is_empty(), |s| {
                     s.child(self.draft_files(pane, p, cx))
                 })
+                .when(controls, |panel| panel.child(self.model_controls(pane, width, p, cx)))
                 .children(self.session_notice(pane, send, p))
                 .child(
                     h_flex()

@@ -19,6 +19,7 @@ mod position;
 mod posting;
 mod previews;
 mod sessions;
+mod settings;
 mod spoken;
 mod unread;
 mod view;
@@ -48,6 +49,7 @@ use std::{collections::HashMap, rc::Rc};
 
 pub use members::Members;
 pub use plan::{PlanAction, PlanNotice};
+pub use settings::PlanModel;
 pub use spoken::{Said, Spoken};
 pub use view::Region;
 
@@ -60,6 +62,10 @@ pub trait Host {
     /// Only a native host can approve a provider login and reach the starter's machine.
     fn supports_plans(&self) -> bool {
         false
+    }
+    /// Models available on the configured agent’s subscription, in the regular composer’s order.
+    fn plan_models(&self, _: nexus_board_client::ThreadAgent, _: &App) -> Vec<PlanModel> {
+        Vec::new()
     }
     fn run_plan(&self, _: PlanAction, _: &mut Context<Channels>) -> Task<Result<(), &'static str>> {
         Task::ready(Err("Open Channels in the desktop app to sign in."))

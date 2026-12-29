@@ -22,7 +22,96 @@ impl Choice {
 }
 
 impl Channels {
+    fn setting_rows(&self, pane: Pane, kind: char, cx: &App) -> Vec<Choice> {
+        if !self.has_model_controls(pane) {
+            return vec![];
+        }
+        let field = self.pane(pane);
+        let text = field.input.read(cx).value();
+        let filter = settings::command(&text)
+            .filter(|(k, _)| *k == kind)
+            .map(|(_, argument)| argument.to_lowercase())
+            .unwrap_or_default();
+        let chosen = self.draft_choice(pane);
+        let models = self.plan_models(cx);
+        let mut choices = Vec::new();
+        let mut add = |value: &str, name: &str, selected: bool| {
+            if value.to_lowercase().contains(&filter) || name.to_lowercase().contains(&filter) {
+                choices.push(Choice {
+                    label: value.to_owned(),
+                    actor: None,
+                    name: Some(if selected {
+                        format!("{name}  ✓")
+                    } else {
+                        name.to_owned()
+                    }),
+                });
+            }
+        };
+        match kind {
+            '/' => {
+                add("/model", "/model    Choose a model", false);
+                add("/effort", "/effort    Set reasoning effort", false);
+            }
+            settings::MODEL => {
+                for model in &models {
+                    add(
+                        model.id.as_deref().unwrap_or("default"),
+                        &model.name,
+                        model.id == chosen.model,
+                    );
+                }
+            }
+            settings::EFFORT => {
+                add("default", "Default effort", chosen.effort.is_none());
+                for &(level, label) in settings::levels(&models, &chosen) {
+                    add(level, label, chosen.effort.as_deref() == Some(level));
+                }
+            }
+            _ => {}
+        }
+        if !filter.is_empty() {
+            choices.sort_by_key(|c| !c.label.eq_ignore_ascii_case(&filter));
+        }
+        choices
+    }
+
+    pub(crate) fn consume_command(&mut self, pane: Pane, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        let field = self.pane(pane);
+        if field.editor.edit.is_some() || !self.public_channel() {
+            return false;
+        }
+        let text = field.input.read(cx).value();
+        let Some((kind, argument)) = settings::command(&text) else {
+            return false;
+        };
+        if !self.has_model_controls(pane) {
+            if kind == '/' {
+                return false;
+            }
+            self.pane_mut(pane).editor.problem = Some("Model controls aren’t available for this request.".into());
+        } else {
+            let rows = self.setting_rows(pane, kind, cx);
+            if kind != '/'
+                && !argument.is_empty()
+                && let Some(row) = rows.iter().find(|row| row.label.eq_ignore_ascii_case(argument))
+            {
+                self.choose_setting(pane, kind, &row.label, w, cx);
+                return true;
+            }
+            let field = self.pane_mut(pane);
+            field.editor.picker = Some(kind);
+            field.editor.reset_highlight();
+            field.input.update(cx, |state, cx| state.focus(w, cx));
+        }
+        cx.notify();
+        true
+    }
+
     fn choices(&self, pane: Pane, picker: char, cx: &App) -> Vec<Choice> {
+        if settings::is_menu(picker) {
+            return self.setting_rows(pane, picker, cx);
+        }
         if picker != '@' {
             return ["👍", "👀", "❤️", "🎉", "✅", "🙂", "🚀", "🔥", "👏", "😂"]
                 .into_iter()
@@ -96,6 +185,10 @@ impl Channels {
     }
 
     fn pick(&mut self, pane: Pane, choice: &Choice, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(kind) = self.pane(pane).editor.picker.filter(|&k| settings::is_menu(k)) {
+            self.choose_setting(pane, kind, &choice.label, w, cx);
+            return;
+        }
         let field = self.pane_mut(pane);
         let mention = field.editor.picker == Some('@');
         field.input.update(cx, |input, cx| {
@@ -133,10 +226,15 @@ impl Channels {
     }
 
     fn move_highlight(&mut self, pane: Pane, down: bool, cx: &mut Context<Self>) {
-        if self.pane(pane).editor.picker != Some('@') {
+        let Some(kind) = self
+            .pane(pane)
+            .editor
+            .picker
+            .filter(|&k| k == '@' || settings::is_menu(k))
+        else {
             return;
-        }
-        let n = self.choices(pane, '@', cx).len();
+        };
+        let n = self.choices(pane, kind, cx).len();
         if n == 0 {
             return;
         }
@@ -151,8 +249,8 @@ impl Channels {
 
     fn accept_mention(&mut self, pane: Pane, w: &mut Window, cx: &mut Context<Self>) {
         let editor = &self.pane(pane).editor;
-        if editor.picker == Some('@') {
-            let choices = self.choices(pane, '@', cx);
+        if let Some(kind) = editor.picker.filter(|&k| k == '@' || settings::is_menu(k)) {
+            let choices = self.choices(pane, kind, cx);
             if let Some(choice) = choices.get(editor.highlighted.min(choices.len().saturating_sub(1))) {
                 self.pick(pane, choice, w, cx);
                 cx.stop_propagation();
@@ -184,13 +282,13 @@ impl Channels {
         let choices = self.choices(pane, picker, cx);
         let editor = &self.pane(pane).editor;
         let highlighted = editor.highlighted.min(choices.len().saturating_sub(1));
-        let columns = if picker == '@' || !self.directory.emoji.is_empty() {
+        let columns = if picker != ':' || !self.directory.emoji.is_empty() {
             1
         } else {
             ((width - 60.) / 38.).floor().clamp(1., 10.) as usize
         };
         let n = choices.len().div_ceil(columns);
-        let row_height = if picker == '@' { 40. } else { 32. };
+        let row_height = if picker != ':' { 40. } else { 32. };
         let view = cx.weak_entity();
         let list = uniform_list("board-picker", n, move |range, _, cx| {
             view.update(cx, |this, cx| {
@@ -218,7 +316,8 @@ impl Channels {
                                     .px(px(8.))
                                     .h(px(row_height - 2.))
                                     .hover(move |row| row.bg(p.hover))
-                                    .when(picker == '@' && highlighted == i, |a| a.bg(p.selected))
+                                    .debug_selector(move || format!("board-pick-{picker}-{i}-{j}").into())
+                                    .when(picker != ':' && highlighted == i, |a| a.bg(p.selected))
                                     .when(nexus, |button| {
                                         button.debug_selector(|| "board-pick-nexus".into()).child(
                                             h_flex().size(px(24.)).justify_center().flex_none().child(
@@ -232,9 +331,12 @@ impl Channels {
                                     })
                                     .children(image)
                                     .child(div().min_w_0().truncate().text_color(p.strong).child(caption))
-                                    .when(person.is_some(), |button| {
-                                        button.child(super::parts::label(label.clone(), p).min_w_0())
-                                    })
+                                    .when(
+                                        person.is_some()
+                                            && choice.name.as_ref() != Some(&label)
+                                            && !settings::is_menu(picker),
+                                        |button| button.child(super::parts::label(label.clone(), p).min_w_0()),
+                                    )
                                     .when(nexus, |button| {
                                         let continuing = pane == Pane::Thread
                                             && this
@@ -270,17 +372,26 @@ impl Channels {
             .mb(px(6.))
             .occlude()
             .w_full()
-            .max_w(px(if picker == '@' { 380. } else { 404. }))
+            .max_w(px(if picker != ':' { 380. } else { 404. }))
             .px(px(8.))
             .py(px(4.))
             .rounded(px(tokens::ROW_RADIUS))
             .floating_ground(tokens::ROW_RADIUS, p.pop, false, &p)
             .shadow(p.pop_shadow(p.pop_ring()))
-            .when(n == 0, |d| d.child(label("No matching teammates", p)))
+            .when(n == 0, |d| {
+                d.child(label(
+                    if settings::is_menu(picker) {
+                        "No matching option"
+                    } else {
+                        "No matching teammates"
+                    },
+                    p,
+                ))
+            })
             .when(n != 0, |d| {
                 d.child(div().h(px(row_height * n.min(4) as f32)).child(list.size_full()))
             })
-            .when(n != 0 && picker == '@', |d| {
+            .when(n != 0 && picker != ':', |d| {
                 d.child(
                     label("↑↓ to choose · Enter to select · Esc to close", p)
                         .px(px(8.))

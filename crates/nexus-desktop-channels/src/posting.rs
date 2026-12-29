@@ -136,13 +136,16 @@ impl Channels {
         let to = self.target(pane);
         let actor = session.actor.clone();
         let field = self.pane_mut(pane);
-        let files = std::mem::take(&mut field.editor).draft.files;
+        let draft = std::mem::take(&mut field.editor).draft;
+        let choice = plan.and(draft.choice);
+        let files = draft.files;
         field.input.update(cx, |input, cx| {
             input.set_value("", window, cx);
             input.focus(window, cx);
         });
         self.deleting = None;
-        let post = Outgoing::new(&to, &actor, text.to_owned(), files, plan);
+        let mut post = Outgoing::new(&to, &actor, text.to_owned(), files, plan);
+        post.choice = choice.clone();
         let request = post.request();
         self.edit_outbox(&to, |posts| posts.push(to.clone(), post));
         match pane {
@@ -150,7 +153,7 @@ impl Channels {
             Pane::Thread => self.replies.set_follow_mode(FollowMode::Tail),
         }
         self.reconcile_activity(cx);
-        self.dispatch_post(board, pane, request, plan, window, cx);
+        self.dispatch_post(board, pane, request, plan.map(|agent| (agent, choice)), window, cx);
     }
 
     pub(super) fn checking_plan(&self) -> bool {
@@ -188,10 +191,11 @@ impl Channels {
             return;
         }
         let plan = post.plan;
+        let choice = post.choice.clone();
         let Some(request) = self.edit_outbox(&to, |posts| posts.retry(&to, id).map(Outgoing::request)) else {
             return;
         };
-        self.dispatch_post(board, pane, request, plan, window, cx);
+        self.dispatch_post(board, pane, request, plan.map(|agent| (agent, choice)), window, cx);
     }
 
     pub(super) fn discard_post(&mut self, pane: Pane, id: &str, cx: &mut Context<Self>) {
@@ -211,7 +215,10 @@ impl Channels {
         board: Board,
         pane: Pane,
         request: NewMessage,
-        plan: Option<nexus_board_client::ThreadAgent>,
+        plan: Option<(
+            nexus_board_client::ThreadAgent,
+            Option<nexus_board_client::ThreadChoice>,
+        )>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -246,8 +253,8 @@ impl Channels {
                                     }
                                 }
                             }
-                            if let Some(agent) = plan {
-                                this.tagged_post(&saved, agent, window, cx);
+                            if let Some((agent, choice)) = plan {
+                                this.tagged_post(&saved, agent, choice, window, cx);
                             }
                             if (pending || tagged) && this.destination.path == to.path {
                                 this.refresh(window, cx);
