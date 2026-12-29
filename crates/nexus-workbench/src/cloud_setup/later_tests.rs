@@ -139,9 +139,11 @@ fn booted(home: &Path, siblings: Vec<Sibling>) -> (Setup, Vec<String>) {
 fn counting() -> (Installer, Arc<Mutex<Vec<PathBuf>>>) {
     let ran = Arc::new(Mutex::new(Vec::new()));
     let seen = ran.clone();
-    let installer: Installer = Arc::new(move |dest, _, _, _| {
+    let installer: Installer = Arc::new(move |arrived: &Arrived<'_>| {
         std::thread::sleep(Duration::from_millis(200));
-        seen.lock().unwrap_or_else(|e| e.into_inner()).push(dest.to_path_buf());
+        seen.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(arrived.dest.to_path_buf());
         Install::Done(None)
     });
     (installer, ran)
@@ -209,6 +211,143 @@ async fn only_the_first_repository_is_cloned_at_boot_and_another_arrives_when_as
     );
     let _ = std::fs::remove_dir_all(&home);
     let _ = std::fs::remove_dir_all(&github);
+}
+
+/// A host that starts on what the last one saved in `file`.
+fn next_host(home: &Path, file: &Path) -> (Setup, Later) {
+    let setup = Setup::default();
+    setup.set_project_folder(Some("Acme".into()));
+    setup.set_checkout(Checkout {
+        folder: Some("web".into()),
+        branch: None,
+    });
+    setup.set_siblings(vec![sibling("api", None)]);
+    setup.set_fetch_later(true);
+    let start = setup.claim("acme/web", file.to_path_buf(), Arc::new(NoToken), home);
+    assert_eq!(start, None, "the setup itself is over");
+    let later = Later::new(setup.clone(), home.to_path_buf(), "/usr/bin:/bin".into());
+    (setup, later)
+}
+
+/// Whether the script of each run began, and with which commit.
+type Runs = Arc<Mutex<Vec<(bool, String)>>>;
+
+/// An installer that keeps what the host had saved right before its script began (`before`) and right after (`after`):
+/// what a host finds that starts when this one stopped there.
+fn stopping(file: &Path) -> (Installer, Runs) {
+    let runs = Runs::default();
+    let (seen, file) = (runs.clone(), file.to_path_buf());
+    let installer: Installer = Arc::new(move |arrived: &Arrived<'_>| {
+        let keep = |at: &str| std::fs::copy(&file, file.with_file_name(at)).unwrap_or_else(|e| panic!("{e}"));
+        keep("before.json");
+        let begins = (arrived.begins)();
+        keep("after.json");
+        let commit = arrived.began.iter().map(|began| began.commit.as_str()).collect();
+        let mut seen = seen.lock().unwrap_or_else(|e| e.into_inner());
+        seen.push((begins, commit));
+        Install::Done(None)
+    });
+    (installer, runs)
+}
+
+/// A host that stops while a repository's install is owed: the next one runs it again, as the repository arrived, and
+/// whoever asks for the repository waits. Only a script that began counts, and none begins a third time.
+#[tokio::test]
+async fn an_install_that_a_restart_cut_off_runs_once_more() {
+    let home = dir("later-cut");
+    let github = dir("later-cut-github");
+    repository(&github, "api", "main", &[("code.txt", "api\n")]);
+    let (setup, _) = booted(&home, vec![sibling("api", None)]);
+    let later = Later::new(setup.clone(), home.clone(), path_to(&github));
+    let file = home.join(".nexus/setup.json");
+    let kept = |at: &str| {
+        let to = home.join(".nexus").join(format!("next-{at}"));
+        std::fs::copy(home.join(".nexus").join(at), &to).unwrap_or_else(|e| panic!("{e}"));
+        to
+    };
+    let dest = home.join("Acme/api");
+
+    let (installer, runs) = stopping(&file);
+    later
+        .get_with("api", installer.clone())
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    let got = later.get_with("api", installer).await.unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(got.install, Some(Install::Done(None)));
+    let first = runs.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let [(true, arrived)] = first.as_slice() else {
+        panic!("one run that began: {first:?}");
+    };
+    assert!(!arrived.is_empty());
+    // It ended well, so a host that starts now owes nothing.
+    assert!(next_host(&home, &file).1.cut_off().is_empty());
+
+    // The agent goes on in the repository meanwhile.
+    git(&dest, &["commit", "-q", "--allow-empty", "-m", "the agent's"]);
+
+    // Stopped before the script began: that run does not count.
+    let before = kept("before.json");
+    let (setup, later) = next_host(&home, &before);
+    assert!(setup.installing(), "the machine stays awake, and whoever asks waits");
+    assert_eq!(later.cut_off(), [("api".to_string(), dest.clone())]);
+    let (installer, runs) = stopping(&before);
+    assert_eq!(
+        later
+            .install_again_with("api", dest.clone(), installer, |_, _| true)
+            .await,
+        None
+    );
+    let ran = runs.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    assert_eq!(ran, [(true, arrived.clone())], "as it arrived");
+    assert_eq!(setup.install_of("api"), Some(Install::Done(None)));
+    assert!(!setup.installing());
+
+    // Stopped after it began, for the first time: it begins once more.
+    let after = kept("after.json");
+    let (_, later) = next_host(&home, &after);
+    let (installer, runs) = stopping(&after);
+    assert_eq!(
+        later
+            .install_again_with("api", dest.clone(), installer, |_, _| true)
+            .await,
+        None
+    );
+    let ran = runs.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    assert_eq!(ran, [(true, arrived.clone())]);
+
+    // And stopped again: it does not begin a third time, and whoever asks hears why, also after one more restart.
+    let twice = kept("after.json");
+    let (_, later) = next_host(&home, &twice);
+    assert_eq!(later.cut_off(), [("api".to_string(), dest.clone())]);
+    let (installer, runs) = stopping(&twice);
+    let why = later
+        .install_again_with("api", dest.clone(), installer.clone(), |_, _| true)
+        .await;
+    assert_eq!(why.as_deref(), Some(CUT_OFF));
+    let (setup, later) = next_host(&home, &twice);
+    assert!(later.cut_off().is_empty() && !setup.installing());
+    let got = later.get_with("api", installer).await.unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(got.install, Some(Install::Failed(CUT_OFF.into())));
+    assert!(got.for_agent().contains("Its dependencies are not installed"));
+    assert!(runs.lock().unwrap_or_else(|e| e.into_inner()).is_empty());
+    let _ = std::fs::remove_dir_all(&home);
+    let _ = std::fs::remove_dir_all(&github);
+}
+
+/// A host that stops while it clones owes no install: the repository is not here, and can be asked for again.
+#[tokio::test]
+async fn a_repository_that_did_not_arrive_is_owed_no_install() {
+    let home = dir("later-cut-clone");
+    let (setup, _) = booted(&home, vec![sibling("api", None)]);
+    setup.owe_install("api", Vec::new());
+    setup.owe_install("../web", Vec::new());
+    let (setup, later) = next_host(&home, &home.join(".nexus/setup.json"));
+    assert!(setup.installing());
+    assert!(later.cut_off().is_empty());
+    assert!(!setup.installing(), "nothing holds the machine");
+    let saved = std::fs::read_to_string(home.join(".nexus/setup.json")).unwrap_or_default();
+    assert!(!saved.contains("installs"), "{saved}");
+    let _ = std::fs::remove_dir_all(&home);
 }
 
 async fn refusal(later: &Later, name: &str, installer: &Installer) -> String {

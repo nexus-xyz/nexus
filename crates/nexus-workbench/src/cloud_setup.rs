@@ -63,7 +63,7 @@ mod later;
 mod siblings;
 
 use history::ClonedBy;
-pub(crate) use later::fetching_note;
+pub(crate) use later::{fetching_note, not_installed_note, not_installed_row};
 pub use later::{Got, Later, Listed};
 
 /// Where the repository goes on the machine without a project folder: the home folder, as the apps' cloud clone
@@ -264,6 +264,9 @@ struct Saved {
     /// What the script that runs behind the sessions began with, until it ran again.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     began: Vec<clone::Began>,
+    /// The installs of the repositories that were fetched later, until each ended well ([`later`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    installs: Vec<later::Owed>,
 }
 
 #[derive(Default)]
@@ -295,6 +298,8 @@ struct Inner {
     fetch_later: bool,
     /// The installs of those that arrived, by folder.
     installs: std::collections::HashMap<String, later::Install>,
+    /// What a host that starts again needs to know of them.
+    owed: Vec<later::Owed>,
     /// One late clone at a time, and one late install: installs share the setup's user.
     fetch_lock: Arc<Mutex<()>>,
     install_lock: Arc<Mutex<()>>,
@@ -391,6 +396,9 @@ impl Setup {
             inner.changes = saved.changes.clone();
             inner.changes_told = saved.changes_told;
             inner.end = saved.end.clone();
+            // Before any agent asks for one: it waits for an install that runs again.
+            inner.installs = saved.installs.iter().map(later::Owed::known).collect();
+            inner.owed = saved.installs.clone();
         }
         let start = match saved {
             // Cut off behind its sessions, which go on. The clone holds their work now.
@@ -1044,6 +1052,7 @@ fn save(inner: &Inner, state: &str) -> bool {
             .unwrap_or_default(),
         end: inner.end.clone().filter(|_| !inner.changes_told),
         began: inner.began.clone(),
+        installs: inner.owed.clone(),
     };
     let text = serde_json::to_string_pretty(&saved).unwrap_or_default();
     if let Some(folder) = file.parent() {
