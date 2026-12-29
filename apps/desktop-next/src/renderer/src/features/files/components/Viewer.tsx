@@ -146,7 +146,7 @@ export function Viewer({ session, path, onBack, outside }: ViewerProps) {
       if (kind === 'image') return <ImagePreview path={path} bytes={data.bytes} />
       return (
         <Suspense fallback={<Skeleton className="m-4 h-64" />}>
-          <PdfReader sha256={data.sha256} bytes={data.bytes} path={path} file={remote || !folder ? `${session}/${path}` : whole} forAgent={whole} onAsk={onAsk} quote={quote?.path === path ? quote : undefined} />
+          <PdfReader openOutside={outside?.open(path)} sha256={data.sha256} bytes={data.bytes} path={path} file={remote || !folder ? `${session}/${path}` : whole} forAgent={whole} onAsk={onAsk} quote={quote?.path === path ? quote : undefined} />
         </Suspense>
       )
     }
