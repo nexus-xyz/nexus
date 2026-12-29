@@ -25,6 +25,7 @@ extraResources:
     to: THIRD_PARTY_NOTICES.txt
   - from: ../desktop/THIRD_PARTY_NOTICES.txt
     to: ENGINE_THIRD_PARTY_NOTICES.txt
+beforePack: scripts/build-ocr.cjs
 afterPack: scripts/after-pack.cjs
 electronLanguages: [en-US]
 

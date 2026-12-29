@@ -294,6 +294,7 @@ export function browserPlatform(): Platform {
       await new Promise((resolve) => requestIdleCallback(resolve))
       await (await import('./draftFiles')).sweepKept(params)
     },
+    'app.pdf.ocr': () => null,
     'app.pdf.cacheGet': () => null,
     'app.pdf.cachePut': () => {},
     'app.pdf.reading': ({ file }) => {

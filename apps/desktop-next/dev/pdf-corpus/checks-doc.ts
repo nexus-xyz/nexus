@@ -452,7 +452,7 @@ export async function zoom(ctx: Ctx): Promise<Outcome> {
   if (!tried.length) return skip('no paragraph of three lines on the sampled pages')
   const bad: string[] = []
   for (const trial of tried) {
-    const truth = ctx.truth(trial.page)
+    const truth = ctx.wordReference(trial.page)
     if (!truth) continue
     const { glyphs } = await ctx.text(trial.page)
     const middle = trial.block.lines[Math.floor(trial.block.lines.length / 2)]!

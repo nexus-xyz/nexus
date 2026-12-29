@@ -18,6 +18,8 @@ export const fold = (text: string) =>
 export type Lead = { kind: 'word'; word: string; first: boolean } | { kind: 'new' } | { kind: 'nothing' }
 
 export interface PageIndex {
+  /** A picture still waiting for recognition. Never serialized. */
+  scan?: { width: number; height: number }
   /** As a selection of the whole page copies it. */
   text: string
   folded: string

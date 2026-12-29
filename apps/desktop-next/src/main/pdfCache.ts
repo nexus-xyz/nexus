@@ -19,7 +19,7 @@ const isAlias = (key: unknown) => typeof key === 'string' && /^sha-[0-9a-f]{64}$
 function valid(key: string, part: Part, version: number) {
   if (!Number.isSafeInteger(version) || version < 0) return false
   if (part === 'alias') return isAlias(key)
-  return isNotesKey(key) && (part === 'index' || part === 'marks' || part === 'words' || (typeof part === 'string' && PAGE.test(part)))
+  return isNotesKey(key) && (part === 'index' || part === 'marks' || part === 'words' || (typeof part === 'string' && (PAGE.test(part) || /^ocr-[1-9]\d{0,5}$/.test(part))))
 }
 
 export function pdfCache(folder: string, most = MAX_BYTES, saving = true): PdfCache {

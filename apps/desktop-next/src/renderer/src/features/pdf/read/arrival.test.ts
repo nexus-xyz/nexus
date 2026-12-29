@@ -13,7 +13,7 @@ vi.mock('@/models/change', () => ({}))
 vi.mock('@/models/kept', () => ({}))
 vi.mock('@/models/workbench/files', () => ({ isPdfPath: (path: string) => /\.pdf$/i.test(path) }))
 vi.mock('@/models/workbench/server', () => ({}))
-vi.mock('pdfjs-dist', () => ({}))
+vi.mock('pdfjs-dist', async () => ({ OPS: (await import('pdfjs-dist/legacy/build/pdf.mjs')).OPS }))
 vi.mock('pdfjs-dist/web/pdf_viewer.mjs', () => ({}))
 vi.mock('../file', () => ({
   measure: () => 1,
@@ -209,4 +209,16 @@ it('checks alias keys and ids and distinguishes notes from a complete index', as
     disk.set([...disk.keys()][0]!, new TextEncoder().encode(bad))
     expect(await cachedIdentity(sha)).toBeUndefined()
   }
+})
+
+it('leaves the index incomplete when a page draws only a picture', async () => {
+  const { pdfOf } = await vi.importActual<{ pdfOf(n: number): string }>('../../../../../../dev/fake/pdf')
+  const original = atob(pdfOf(1))
+  // Keep the stream length and all cross-reference positions.
+  const image = 'BI /W 1 /H 1 /CS /G /BPC 8 ID X EI'
+  const bytes = Uint8Array.from(original.replace(/BT .* ET/, stream => image.padEnd(stream.length)), c => c.charCodeAt(0))
+  const sha = 'e'.repeat(64)
+  await indexPdf(bytes, sha, new AbortController().signal, async () => {})
+  expect(await hasIndex(sha)).toBe(false)
+  expect([...disk.keys()].some(key => key.includes('/index/'))).toBe(false)
 })
