@@ -74,7 +74,7 @@ export function BotPays({ bot, title, open, onOpenChange, onPick, disabled }: { 
 
 function Payers({ pays, title, onPick, disabled }: { pays: PaysFor; title: string; onPick(pays: 'plan' | 'credits'): void; disabled?: boolean }) {
   const spend = useQuery({ queryKey: ['usage', 'spend'], queryFn: () => call('usage.spend') }).data
-  const left = spend && (spend.remainingUsd === null ? `${dollarsOf(spend.spentUsd)} spent this ${spend.period}` : `${dollarsOf(Math.max(0, spend.remainingUsd))} left for you`)
+  const left = spend && `${dollarsOf(spend.spentUsd)} spent this ${spend.period}${spend.remainingUsd !== null && spend.remainingUsd <= 0 ? ', used up' : ''}`
   const plan = usePlanRow(pays)
   const rows = [
     ...(plan ? [{ value: 'plan' as const, payer: 'plan', name: pays.plan, ...plan }] : []),

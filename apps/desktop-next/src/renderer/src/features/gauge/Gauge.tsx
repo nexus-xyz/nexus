@@ -58,7 +58,7 @@ export function usePaying({ agent, session, here, provider, account, checking, m
 }
 
 /**
- * What is left of the plan that pays: a small ring that empties, in the tray under the message box, with its number once
+ * How much of the plan that pays is used: a small ring that fills, in the tray under the message box, with its number once
  * little is left. A press says it in full. Nothing shows on Nexus credits, or where nobody knows what is left. Who pays
  * is picked with the model, and only there. `here`: it runs on this computer, whose engine knows what is left.
  */
@@ -93,12 +93,13 @@ function Back({ at }: { at: string }) {
   return left > 0 ? <span className="text-destructive @max-[440px]:hidden">{duration(left)}</span> : null
 }
 
-function Ring({ left, low }: GaugeLook) {
+/** Fills with what is used: full and red once it is used up. */
+function Ring({ left, used, low }: GaugeLook) {
   const round = 2 * Math.PI * 5.5
   return (
-    <svg data-left={left} width="14" height="14" viewBox="0 0 14 14" fill="none" strokeWidth="2" aria-hidden className="shrink-0 -rotate-90">
+    <svg data-used={used} width="14" height="14" viewBox="0 0 14 14" fill="none" strokeWidth="2" aria-hidden className="shrink-0 -rotate-90">
       <circle cx="7" cy="7" r="5.5" className={left === 0 ? 'stroke-destructive/30' : low ? 'stroke-waiting/30' : 'stroke-border'} />
-      {!!left && <circle cx="7" cy="7" r="5.5" strokeDasharray={`${(left / 100) * round} ${round}`} className={low ? 'stroke-waiting' : 'stroke-muted-foreground'} />}
+      {used > 0 && <circle cx="7" cy="7" r="5.5" strokeDasharray={`${(Math.min(100, used) / 100) * round} ${round}`} className={left === 0 ? 'stroke-destructive' : low ? 'stroke-waiting' : 'stroke-muted-foreground'} />}
     </svg>
   )
 }

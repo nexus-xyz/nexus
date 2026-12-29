@@ -8,15 +8,15 @@ const own = { userId: 'u', name: 'Ada', limitUsd: 50 as number | null, spentUsd:
 const now = new Date('2026-12-12T10:00:00Z')
 
 test('an owner sees their own month, never the organization’s', () => {
-  expect(budgetOf(spend, own, now)).toEqual({ figure: '$37.50', rest: 'left of your $50', left: 75, caption: 'Your budget · resets Jan 1', resets: 'Jan 1' })
+  expect(budgetOf(spend, own, now)).toEqual({ figure: '$12.50', rest: 'used of your $50', used: 25, caption: 'Your budget · resets Jan 1', resets: 'Jan 1' })
   expect(budgetOf(spend, { ...own, limitUsd: null }, now)).toEqual({ figure: '$12.50', rest: 'spent this month', caption: 'No personal limit · resets Jan 1' })
   // Their month is not read yet: no number of somebody else in its place.
   expect(budgetOf(spend, undefined, now)).toBeUndefined()
   expect(budgetOf(undefined, own, now)).toBeUndefined()
 })
 
-test('a member sees what is left for them', () => {
-  expect(budgetOf({ ...spend, budgetUsd: null, remainingUsd: 1.25, resetsAt: '2026-12-01T00:00:00Z' }, undefined, now)).toEqual({ figure: '$1.25', rest: 'left for you', caption: 'Your budget · resets Dec 1', resets: 'Dec 1' })
+test('a member sees what they spent', () => {
+  expect(budgetOf({ ...spend, budgetUsd: null, remainingUsd: 1.25, resetsAt: '2026-12-01T00:00:00Z' }, undefined, now)).toEqual({ figure: '$20.97', rest: 'spent this month', caption: 'Your budget · resets Dec 1', resets: 'Dec 1' })
 })
 
 test('a budget with nothing left says so', () => {
@@ -29,6 +29,7 @@ test('spend under a cent is exact, and a limit stays short', () => {
   expect(budgetOf({ ...spend, budgetUsd: null, remainingUsd: null, spentUsd: 0.002814 }, undefined, now)).toEqual({ figure: '$0.002814', rest: 'spent this month', caption: 'No personal limit' })
   expect(budgetOf({ ...spend, budgetUsd: null, remainingUsd: null, spentUsd: 0.3114 - 0.308586 }, undefined, now)?.figure).toBe('$0.002814')
   expect(budgetOf(spend, { ...own, limitUsd: null, spentUsd: 0.01 }, now)).toEqual({ figure: '$0.01', rest: 'spent this month', caption: 'No personal limit · resets Jan 1' })
-  expect(budgetOf(spend, { ...own, limitUsd: 50, spentUsd: 0, reservedUsd: 0 }, now)).toMatchObject({ figure: '$50', rest: 'left of your $50' })
-  expect(budgetOf(spend, { ...own, limitUsd: 10, spentUsd: 9.997186, reservedUsd: 0 }, now)?.figure).toBe('$0.002814')
+  expect(budgetOf(spend, { ...own, limitUsd: 50, spentUsd: 0, reservedUsd: 0 }, now)).toMatchObject({ figure: '$0', rest: 'used of your $50', used: 0 })
+  expect(budgetOf(spend, { ...own, limitUsd: 10, spentUsd: 0.002814, reservedUsd: 0 }, now)?.figure).toBe('$0.002814')
+  expect(budgetOf(spend, { ...own, limitUsd: 50, spentUsd: 49, reservedUsd: 1 }, now)).toMatchObject({ figure: '$50', used: 100 })
 })
