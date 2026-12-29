@@ -33,7 +33,7 @@ const WORDS: Record<string, string> = {
   bad_colour: 'Write a colour #rrggbb (or #rrggbbaa where no text sits).',
   translucent_text: 'Text, and what lies under text, is written #rrggbb, with no alpha.',
   low_contrast: 'Text would be too hard to read on its background.',
-  unsupported: 'The Nexus app for Electron does not arrange the window from a layout yet: propose colours alone.',
+  unsupported: 'The preview in the Nexus app for Electron shows colours only: propose colours alone.',
 }
 
 /**
@@ -44,7 +44,7 @@ export function check(change: unknown): { colours: Colours } | { refusals: Refus
   const answer = checkTheme('catalog_manifest', change)
   const refuse = (code: string, at: string) => ({ refusals: [{ code, at, message: WORDS[code] ?? 'The theme rules refuse this change.' }] })
   if (!answer.ok) return refuse(answer.code, answer.at)
-  // Nothing here arranges from a theme's layout yet (docs/ARRANGEMENT.md), and a part of a change never shows alone.
+  // The preview shows colours only, and a part of a change never shows alone.
   if (answer.layout === true) return refuse('unsupported', 'layout')
   const mode = (value: unknown) => (value && typeof value === 'object' ? (value as Mode) : undefined)
   const [light, dark] = [mode(answer.light), mode(answer.dark)]
@@ -106,6 +106,10 @@ function settle() {
 export function propose(change: unknown, why: string): { shown: boolean; refusals: Refusal[]; change_id?: string } {
   const checked = check(change)
   if ('refusals' in checked) return { shown: false, refusals: checked.refusals }
+  // The rules again on what the window would wear: the person's colours, what they kept, and the change over them.
+  // Each may pass alone and not together, such as kept grey text and a proposed darker background.
+  const whole = check(merge(worn(), checked.colours))
+  if ('refusals' in whole) return { shown: false, refusals: whole.refusals }
   if (preview) settle()
   const id = `ic_${crypto.randomUUID().slice(0, 8)}`
   const timer = setTimeout(() => discard(id), WAIT_MS)
@@ -143,10 +147,14 @@ export function undo(id: string): boolean {
 /** What `read_interface` answers: the person's colours with what they kept over them, or null for Nexus's own, and
  *  whether a preview waits. */
 export function read(): { worn: Colours | null; pending: boolean } {
+  const now = worn()
+  return { worn: Object.keys(now).length ? now : null, pending: !!preview }
+}
+
+/** The person's colours (catalog names) with what they kept over them, without a preview. */
+function worn(): Colours {
   const palette = chosenPalette.getState().current
-  const own = palette && manifest(palette)
-  const worn = kept ? merge(own, kept.change) : own
-  return { worn: worn && Object.keys(worn).length ? worn : null, pending: !!preview }
+  return merge(palette && manifest(palette), kept?.change ?? {})
 }
 
 /** The person chose other colours themselves: what an agent changed gives way. */

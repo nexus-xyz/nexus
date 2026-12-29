@@ -79,6 +79,23 @@ describe('a proposed interface', () => {
     expect(undo(first)).toBe(false)
   })
 
+  it('is checked as the window would wear it: over what was kept, not alone', () => {
+    // Grey text that reads on Nexus's dark surfaces, then a background each passes alone, and not with the other.
+    const greyText = { dark: { text: '#8b8b8b' } }
+    const lighterMain = { dark: { main: '#282828' } }
+    expect(check(greyText)).toEqual({ colours: greyText })
+    expect(check(lighterMain)).toEqual({ colours: lighterMain })
+    keep(idOf(propose(greyText, 'Softer text.')))
+    expect(propose(lighterMain, 'Lighter.')).toEqual({ shown: false, refusals: [{ code: 'low_contrast', at: expect.stringContaining('text on main'), message: expect.any(String) }] })
+    expect(showing()).toEqual(greyText)
+    expect(read().pending).toBe(false)
+  })
+
+  it('is checked over the person’s own colours too', () => {
+    chosenPalette.put('current', { version: 1, name: 'Grey', dark: { 'nx-fg': '#8b8b8b' } })
+    expect(propose({ dark: { main: '#282828' } }, 'Lighter.')).toMatchObject({ shown: false, refusals: [{ code: 'low_contrast' }] })
+  })
+
   it('gives way when the person chooses other colours themselves', () => {
     keep(idOf(propose(night, 'Calmer.')))
     propose({ light: { primary: '#0047ab' } }, 'Bluer.')
