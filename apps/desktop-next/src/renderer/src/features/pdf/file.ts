@@ -11,17 +11,36 @@ import { type Labels, printedLabels } from './read/labels'
  * Opens a file in a worker of its own. It is untrusted: no scripts and no forms that run, and nothing from the
  * network. What pdf.js needs for old fonts and pictures comes with the app.
  */
-export function openPdf(bytes: Uint8Array) {
+export function openPdf(bytes: Uint8Array, { password }: { password?: string } = {}) {
   const port = new PdfWorker()
   const worker = pdfjs.PDFWorker.create({ port })
   // pdf.js takes the buffer for its worker: give it a copy.
-  const task = pdfjs.getDocument({ data: bytes.slice(), worker, enableHWA: true, BinaryDataFactory: Assets, useWorkerFetch: false, enableXfa: false, isEvalSupported: false } as Parameters<typeof pdfjs.getDocument>[0])
+  const task = pdfjs.getDocument({ data: bytes.slice(), password, worker, enableHWA: true, BinaryDataFactory: Assets, useWorkerFetch: false, enableXfa: false, isEvalSupported: false } as Parameters<typeof pdfjs.getDocument>[0])
   const close = () =>
     void task.destroy().finally(() => {
       worker.destroy()
       port.terminate()
     })
   return { pdf: task.promise, close }
+}
+
+// Match the header search window in pdf.js.
+const HEADER_BYTES = 1024
+
+// Let pdf.js reject password requests so callers without a prompt can also close the worker.
+export function openFailure(error: unknown, bytes: Uint8Array) {
+  if (!(error instanceof Error)) return 'unknown'
+  switch (error.name) {
+    case 'PasswordException':
+      return 'code' in error && error.code === pdfjs.PasswordResponses.INCORRECT_PASSWORD ? 'wrong-password' : 'password'
+    case 'InvalidPDFException':
+      return new TextDecoder().decode(bytes.subarray(0, HEADER_BYTES)).includes('%PDF-') ? 'damaged' : 'not-pdf'
+    case 'ResponseException':
+    case 'MissingPDFException':
+      return 'unavailable'
+    default:
+      return 'unknown'
+  }
 }
 
 let ruler: CanvasRenderingContext2D | null | undefined

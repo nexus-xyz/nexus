@@ -21,7 +21,7 @@ import { SlowPages } from './read/slowPages'
 import { pageWindow } from './read/window'
 import { cachedIndex, saveIndex } from './cache'
 import { keyOf } from './read/key'
-import { measure, openPdf } from './file'
+import { measure, openFailure, openPdf } from './file'
 import { type Layout, type Reading, SCALES, within, type Zoom } from './reading'
 
 // One open PDF: pdf.js's own viewer draws the pages, and this knows the rest: where the person is, what they
@@ -60,6 +60,7 @@ export interface Selection {
 export interface BookState {
   pages: number
   failed: boolean
+  failure?: ReturnType<typeof openFailure> | 'xfa'
   /** The page in view, and how far down its first line is. */
   spot: Spot
   page: number
@@ -140,7 +141,7 @@ export class Book {
     this.host = host
     this.store = createStore<BookState>(() => ({ ...BLANK, spot: reading.spot, page: reading.spot.page, zoom: reading.zoom, layout: reading.mode, theme: reading.theme }))
     this.watch = new ResizeObserver(() => this.fit())
-    void this.open(bytes, reading)
+    void this.open(reading)
   }
 
   get state() {
@@ -150,7 +151,7 @@ export class Book {
     if (!this.gone) this.store.setState(change)
   }
 
-  private async open(bytes: Uint8Array, reading: Reading) {
+  private async open(reading: Reading) {
     const { EventBus, PDFLinkService, PDFViewer, RenderingStates } = await parts
     if (this.gone) return
     // Under what the reader puts on the pages.
@@ -246,26 +247,44 @@ export class Book {
       if (buttons) this.pointer = { x: clientX, y: clientY }
     }, { passive: true, signal: this.off.signal })
 
-    this.file = openPdf(bytes)
+    await this.load()
+  }
+
+  unlock(password: string) {
+    if (this.gone || (this.state.failure !== 'password' && this.state.failure !== 'wrong-password')) return
+    this.set({ failed: false, failure: undefined })
+    void this.load(password)
+  }
+
+  private async load(password?: string) {
     let pdf: PDFDocumentProxy
     try {
+      this.file = openPdf(this.bytes, { password })
       pdf = await this.file.pdf
-    } catch {
-      return this.set({ failed: true })
+    } catch (error) {
+      if (this.gone) return
+      this.file?.close()
+      this.file = undefined
+      return this.set({ failed: true, failure: openFailure(error, this.bytes) })
     }
     if (this.gone) return
     this.pdf = pdf
     this.index.length = pdf.numPages
-    viewer.setDocument(pdf)
-    links.setDocument(pdf)
-    this.set({ pages: pdf.numPages })
+    this.viewer!.setDocument(pdf)
+    this.links!.setDocument(pdf)
+    this.set({ pages: pdf.numPages, failed: pdf.isPureXfa, failure: pdf.isPureXfa ? 'xfa' : undefined })
     this.tellOpen()
     // None of these may hold up reading, or stop it.
     void pdf
       .getPageLabels()
       .then((labels) => printedLabels(labels, pdf.numPages) ?? inferLabels(pdf.numPages, (page) => this.letters(page)))
       .then((labels) => this.set({ labels }), () => {})
-    void pdf.getMetadata().then(({ info }) => this.set({ info: { title: oneLine((info as Record<string, unknown>).Title), author: oneLine((info as Record<string, unknown>).Author) } }), () => {})
+    void pdf.getMetadata().then(({ info }) => {
+      const fields = info as Record<string, unknown>
+      // With XFA rendering disabled, pdf.js only reports the form in metadata.
+      if (fields.IsXFAPresent && !fields.IsAcroFormPresent) this.set({ failed: true, failure: 'xfa' })
+      this.set({ info: { title: oneLine(fields.Title), author: oneLine(fields.Author) } })
+    }, () => {})
     void pdf
       .getOutline()
       .then((items) => readOutline(items as Item[] | null, (dest) => this.goesTo(dest)))

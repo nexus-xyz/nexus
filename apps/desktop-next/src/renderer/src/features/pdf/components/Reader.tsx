@@ -5,7 +5,7 @@ import { keyCaps, keysLabel } from '@/models/keys'
 import { failed, notify } from '@/models/notices'
 import type { PdfQuote } from '@/models/pdf'
 import { call, platform } from '@/services/platform'
-import { Button, ContextMenu, ContextMenuItem, Dialog, EmptyState, Skeleton, Splitter, Tabs, TabsContent, TabsList, TabsTrigger } from '@/ui'
+import { Button, ContextMenu, ContextMenuItem, Dialog, EmptyState, Input, Skeleton, Splitter, Tabs, TabsContent, TabsList, TabsTrigger } from '@/ui'
 import { HUES } from '@shared/pdfNotes'
 import { Book, type Frame, NO_BOOK } from '../book'
 import { Notebook, type NotebookState } from '../notebook'
@@ -36,6 +36,7 @@ const FLOATS = 560
 const NARROW = 400
 
 export interface ReaderProps {
+  openOutside?(): void
   sha256?: string
   bytes: Uint8Array
   /** The file's name, for a citation. */
@@ -50,7 +51,7 @@ export interface ReaderProps {
   quote?: PdfQuote
 }
 
-export function Reader({ sha256, bytes, path, file, forAgent, onAsk, quote }: ReaderProps) {
+export function Reader({ openOutside, sha256, bytes, path, file, forAgent, onAsk, quote }: ReaderProps) {
   const root = useRef<HTMLDivElement>(null)
   const host = useRef<HTMLDivElement>(null)
   const [notebook, setNotebook] = useState<Notebook>()
@@ -367,11 +368,12 @@ export function Reader({ sha256, bytes, path, file, forAgent, onAsk, quote }: Re
   return (
     <div ref={root} data-pdf data-paper={theme} className="flex h-full min-h-0 flex-col" onKeyDown={keys} onKeyUp={(event) => event.key === 'Shift' && book?.state.choosing && setTimeout(() => book.select(false))}>
       {notebook && pages > 0 ? <Toolbar notebook={notebook} narrow={width < NARROW} sidebar={open} onSidebar={() => toggle()} /> : <div className="h-9 shrink-0 border-b border-border" />}
+      {state.failure === 'xfa' && <div role="status" className="shrink-0 border-b border-border px-3 py-2 text-sm">This is a form made for Adobe Reader. Its pages may be empty here.</div>}
       <div className="relative flex min-h-0 flex-1">
         {list}
         <div className="relative min-w-0 flex-1 overflow-hidden bg-well">
           {book && finding && <FindBar book={book} onClose={closeFind} />}
-          {state.failed ? <EmptyState className="h-full" title="Couldn't open this PDF" description="Open the file on the computer that has it." /> : !frames.length && <Skeleton className="m-4 h-64" />}
+          {state.failed && !pages && book ? <OpenError book={book} openOutside={openOutside} /> : !frames.length && <Skeleton className="m-4 h-64" />}
           <ContextMenu
             content={
               <>
@@ -414,7 +416,7 @@ export function Reader({ sha256, bytes, path, file, forAgent, onAsk, quote }: Re
               onPointerLeave={preview.onPointerLeave}
               onScroll={preview.shown && preview.close}
               className="selectable absolute inset-0 overflow-auto outline-none focus-visible:ring-1 focus-visible:ring-focus focus-visible:ring-inset"
-              hidden={state.failed}
+              hidden={state.failed && !pages}
             >
               {notebook && <Marks notebook={notebook} onCopy={() => copy(true)} onAsk={onAsk && ask} />}
             </div>
@@ -449,5 +451,42 @@ export function Reader({ sha256, bytes, path, file, forAgent, onAsk, quote }: Re
         />
       )}
     </div>
+  )
+}
+
+function OpenError({ book, openOutside }: { book: Book; openOutside?: () => void }) {
+  const input = useRef<HTMLInputElement>(null)
+  const { failure } = book.state
+  if (failure === 'password' || failure === 'wrong-password') {
+    return (
+      <EmptyState
+        className="h-full"
+        title={failure === 'password' ? 'This PDF is password protected' : "That password didn't work"}
+        action={
+          <form
+            className="flex items-center gap-2"
+            autoComplete="off"
+            onSubmit={(event) => {
+              event.preventDefault()
+              const field = input.current!
+              book.unlock(field.value)
+              field.value = ''
+            }}
+          >
+            <Input ref={input} type="password" aria-label="Password" placeholder="Password" autoComplete="off" autoFocus required />
+            <Button type="submit">Open</Button>
+          </form>
+        }
+      />
+    )
+  }
+  const invalid = failure === 'damaged' || failure === 'not-pdf'
+  return (
+    <EmptyState
+      className="h-full"
+      title={invalid ? "This file isn't a PDF that can be opened" : failure === 'unavailable' ? "This file isn't available" : "Couldn't open this PDF"}
+      description={openOutside ? undefined : 'Open the file on the computer that has it.'}
+      action={openOutside && <Button onClick={openOutside}>Open in default app</Button>}
+    />
   )
 }
