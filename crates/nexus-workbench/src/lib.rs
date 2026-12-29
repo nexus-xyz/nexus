@@ -5468,7 +5468,6 @@ impl Workbench {
         let files = back.files;
         self.store().disarm_result_resume(thread_id)?;
         let logged = self.append(thread_id, WbEvent::Revert { turn, files })?;
-        // The files are back and the revert is logged: nothing after this fails the revert.
         // The folder as the revert left it: the next turn's changes are counted from here, not from the turn before it.
         // Named apart from turn ends (a letter after the number), so it is never listed as a turn of its own.
         if let Some(dir) = self.record(thread_id).ok().and_then(|record| self.workdir(&record)) {
@@ -5481,7 +5480,7 @@ impl Workbench {
             .into_iter()
             .filter_map(Result::err)
         {
-            eprintln!("nexus-workbench: {thread_id}: after a revert: {error}");
+            eprintln!("nexus-workbench: {thread_id}: after a revert, which stands: {error}");
         }
         Ok(back)
     }
@@ -7488,6 +7487,7 @@ impl Workbench {
             .await
         };
         if let Err(error) = payer_checked {
+            live.state().grant = None;
             drop(local_run.take());
             self.end_unspawned(launch.nexus_session.clone()).await;
             return fail(self, steps.take(), error, None);
