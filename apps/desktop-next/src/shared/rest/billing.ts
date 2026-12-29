@@ -46,6 +46,8 @@ export interface CardOnFile {
 }
 export interface Billing {
   testMode: boolean
+  /** Why the plan can't be changed now: Stripe's answer is still on its way, or plan controls are down. */
+  planHold?: 'settling' | 'unavailable'
   credits: { purchasedUsd: number; remainingUsd: number } | null
   promotionalUsd: number
   /** What a new organization starts with. */
@@ -60,8 +62,12 @@ export interface Billing {
   allowance: Allowance | null
   plan: string
   live: LivePlan | null
+  /** Who can cancel the plan here: a company's Stripe plan, or a personal plan. Undefined: nobody, as under contract. */
+  cancels?: 'company' | 'personal'
   pricing: { minPurchaseUsd: number; maxLimitUsd: number; minFinalUsd: number; /** Over the provider's price, on AI that Nexus runs. Undefined from an older Gateway. */ markupPercent?: number }
   pastDue: { period: string; blockedFrom: string; invoiceUrl: string } | null
+  /** The day pricing and the Customer Terms change (`YYYY-MM-DD`). Sent until a while after it. */
+  pricingChange?: string
 }
 export interface Receipt {
   id: string
@@ -88,7 +94,9 @@ export interface LivePlan {
   seats: number
   /** When a cancelled plan ends; it does not change until it is renewed. */
   ends: string
-  pending: { plan: string; at: string } | null
+  pending: { plan: string; at: string; interval: string; seats: number } | null
+  /** From a code or a team discount. `endsAt` empty: it has no end. */
+  discount?: { percentOff: number; amountOff: string; currency: string; endsAt: string }
 }
 /** What a change charges and when it applies; `url` is the bank's page, `pending` Stripe still settling. */
 export interface PlanChange {
@@ -138,6 +146,8 @@ declare module './api' {
     /** Stripe's checkout page: nothing is charged until the person pays there. */
     'billing.startPlan': { params: PlanAsk; result: { url: string } }
     'billing.changePlan': { params: PlanAsk & { dryRun: boolean }; result: PlanChange }
+    /** Undoes a cancel or a change that waits for the period's end. Nothing is charged. */
+    'billing.keepPlan': { params: void; result: void }
     'billing.seats': { params: void; result: Seats }
     'billing.buySeats': { params: { seats: number; dryRun: boolean }; result: PlanChange }
     'billing.setSeat': { params: { userId: string; holds: boolean }; result: void }
@@ -145,7 +155,7 @@ declare module './api' {
 }
 
 export default defineLater<'billing'>(
-  { 'billing.summary': true, 'billing.receipts': true, 'billing.buyCredits': true, 'billing.setTopup': true, 'billing.setAfterTheFact': true, 'billing.portal': true, 'billing.cardPage': true, 'billing.promoteBackup': true, 'billing.removeBackup': true, 'billing.confirmPayment': true, 'billing.choosePlan': true, 'billing.redeem': true, 'billing.receipt': true, 'billing.plans': true, 'billing.startPlan': true, 'billing.changePlan': true, 'billing.seats': true, 'billing.buySeats': true, 'billing.setSeat': true },
+  { 'billing.summary': true, 'billing.receipts': true, 'billing.buyCredits': true, 'billing.setTopup': true, 'billing.setAfterTheFact': true, 'billing.portal': true, 'billing.cardPage': true, 'billing.promoteBackup': true, 'billing.removeBackup': true, 'billing.confirmPayment': true, 'billing.choosePlan': true, 'billing.redeem': true, 'billing.receipt': true, 'billing.plans': true, 'billing.startPlan': true, 'billing.changePlan': true, 'billing.keepPlan': true, 'billing.seats': true, 'billing.buySeats': true, 'billing.setSeat': true },
   // Only its pages need these, so they load with the first call.
   async () => (await import('./billing/calls')).default,
 )

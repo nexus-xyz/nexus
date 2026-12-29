@@ -15,6 +15,7 @@ export const USUAL: DesktopPrefs = {
   keepAwake: true,
   keepAwakeSessions: {},
   keepDisplayOn: false,
+  keepAwakeRemote: false,
   keepAgents: false,
   openServers: false,
   notify: { sessions: true, servers: true, needsYou: true, finished: true, failed: true, pull: 'untaken', pausedUntil: null, muted: [] },
@@ -43,6 +44,7 @@ export function readPrefs(value: unknown, usual: DesktopPrefs = USUAL): DesktopP
       ? Object.fromEntries(Object.entries(v.keepAwakeSessions).filter((one): one is [string, 'always' | 'never'] => one[0].length < 200 && (one[1] === 'always' || one[1] === 'never')).slice(-MAX_CHOICES))
       : usual.keepAwakeSessions,
     keepDisplayOn: flag(v.keepDisplayOn, usual.keepDisplayOn),
+    keepAwakeRemote: flag(v.keepAwakeRemote, usual.keepAwakeRemote),
     keepAgents: flag(v.keepAgents, usual.keepAgents),
     openServers: flag(v.openServers, usual.openServers),
     notify: {
@@ -59,8 +61,8 @@ export function readPrefs(value: unknown, usual: DesktopPrefs = USUAL): DesktopP
       automatic: flag(updates.automatic, usual.updates.automatic),
       channel: updates.channel === 'stable' || updates.channel === 'beta' ? updates.channel : usual.updates.channel,
     },
-    // Until 12-24 `look` was the first step and `asks` the last.
-    onboarding: v.onboarding === 'look' ? 'plan' : v.onboarding === 'asks' ? 'done' : v.onboarding === 'plan' || v.onboarding === 'github' || v.onboarding === 'project' || v.onboarding === 'done' || v.onboarding === null ? v.onboarding : usual.onboarding,
+    // Until 12-24 `look` was the first step and `asks` the last, and until 12-28 `project` was.
+    onboarding: v.onboarding === 'look' ? 'plan' : v.onboarding === 'asks' || v.onboarding === 'project' ? 'done' : v.onboarding === 'plan' || v.onboarding === 'github' || v.onboarding === 'done' || v.onboarding === null ? v.onboarding : usual.onboarding,
     panel: v.panel === null || size(v.panel) ? v.panel : usual.panel,
   }
 }

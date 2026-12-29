@@ -11,18 +11,24 @@
     "types": [
       "vite/client"
     ],
-    "baseUrl": ".",
     "paths": {
       "@shared/*": [
-        "src/shared/*"
+        "./src/shared/*"
       ],
       "@/*": [
-        "src/renderer/src/*"
+        "./src/renderer/src/*"
       ]
     }
   },
   "include": [
     "src/renderer/**/*",
+    "dev/pdf-bench/bench.ts",
+    "dev/pdf-bench/book.ts",
+    "dev/pdf-bench/platform.ts",
+    "dev/pdf-bench/job.ts",
+    "dev/pdf-bench/measure.ts",
+    "dev/pdf-bench/vector.ts",
+    "dev/pdf-bench/vectorData.ts",
     "src/shared/**/*",
     "src/preload/api.d.ts"
   ],

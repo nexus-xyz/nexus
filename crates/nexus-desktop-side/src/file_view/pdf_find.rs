@@ -30,10 +30,28 @@ fn bar_width(room: f32) -> f32 {
     WIDEST.min(room - 2. * EDGE).max(160.)
 }
 
-/// The list's height for `count` matches in a view `high` tall: its rows up to `ROWS`, leaving the view below the bar.
+/// The list's padding above and below its rows.
+const LIST_PAD: f32 = 8.;
+/// The share of the view's height the list may take, and the fewest rows it keeps however short the view.
+/// PROVISIONAL: a third; change `LIST_SHARE`.
+const LIST_SHARE: f32 = 1. / 3.;
+const LEAST_ROWS: usize = 2;
+
+/// How many rows the list shows for `count` matches in a view `high` tall: up to `ROWS`, fewer when the view is short
+/// so the list takes at most `LIST_SHARE` of it (never fewer than `LEAST_ROWS`), the rest scrolling inside.
+fn list_rows(count: usize, high: f32) -> usize {
+    let fit = ((high * LIST_SHARE - LIST_PAD) / ROW).floor().max(0.) as usize;
+    count.min(ROWS).min(fit.max(LEAST_ROWS))
+}
+
+/// The list's height for `count` matches in a view `high` tall: whole rows, so the row scrolled to is shown in full.
 fn list_height(count: usize, high: f32) -> f32 {
-    let rows = count.min(ROWS) as f32 * ROW + 8.;
-    rows.min((high - TOP - BAR - 2. * EDGE).max(ROW * 3. + 8.))
+    list_rows(count, high) as f32 * ROW + LIST_PAD
+}
+
+/// Scroll the list so `row` shows, moving it only when it is out of view.
+fn show_row(scroll: &UniformListScrollHandle, row: usize) {
+    scroll.scroll_to_item(row, ScrollStrategy::Nearest);
 }
 
 /// The bar's top: docked under the right of the toolbar.
@@ -333,7 +351,7 @@ impl FileView {
         else {
             return;
         };
-        pdf.find.scroll.scroll_to_item(at, ScrollStrategy::Nearest);
+        show_row(&pdf.find.scroll, at);
         let room = pane - pdf.contents.pushes(pane);
         let from = pdf.spot(room);
         let moved = match pdf.canvas.as_mut().filter(|_| pdf.mode != ReadMode::OnePage) {
@@ -394,7 +412,7 @@ impl FileView {
                     (Some(row), _) => (row + 1).min(count - 1),
                 };
                 find.chosen = Some(row);
-                find.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+                show_row(&find.scroll, row);
                 cx.notify();
             }
             _ => return false,
@@ -619,4 +637,50 @@ fn results(pdf: &PdfPages, wide: f32, high: f32, palette: Palette, cx: &mut Cont
         .border_color(palette.border)
         .child(list)
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use core::prelude::v1::test;
+
+    use super::*;
+
+    #[test]
+    fn at_380_by_600_the_list_is_at_most_a_third_of_the_view() {
+        let tall = list_height(40, 600.);
+        assert!(tall <= 600. / 3., "{tall}");
+        assert!(list_rows(40, 600.) < ROWS);
+    }
+
+    #[test]
+    fn a_tall_pane_keeps_eight_rows() {
+        assert_eq!(list_rows(40, 1000.), ROWS);
+        assert_eq!(list_height(40, 1000.), ROWS as f32 * ROW + LIST_PAD);
+        assert!(list_height(40, 1000.) <= 1000. / 3.);
+    }
+
+    #[test]
+    fn a_short_pane_keeps_two_rows_and_few_matches_take_only_their_rows() {
+        assert_eq!(list_rows(40, 200.), LEAST_ROWS);
+        assert_eq!(list_rows(1, 1000.), 1);
+        assert_eq!(list_rows(0, 1000.), 0);
+    }
+
+    #[test]
+    fn the_list_height_is_whole_rows_so_a_scrolled_to_row_shows_in_full() {
+        for high in [300., 450., 600., 777., 1200.] {
+            let rows = (list_height(40, high) - LIST_PAD) / ROW;
+            assert_eq!(rows, rows.floor());
+        }
+    }
+
+    #[test]
+    fn the_current_result_is_scrolled_to_while_stepping_through_the_list() {
+        let scroll = UniformListScrollHandle::new();
+        for row in [0, 1, 5, 6, 39, 0] {
+            show_row(&scroll, row);
+            let wanted = scroll.0.borrow().deferred_scroll_to_item.as_ref().map(|r| r.item_index);
+            assert_eq!(wanted, Some(row));
+        }
+    }
 }

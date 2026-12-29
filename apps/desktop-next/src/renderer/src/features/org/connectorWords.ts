@@ -1,5 +1,5 @@
 import { matches } from '@shared/view-models/find'
-import type { Availability, Connection, Connector } from '@shared/rest/connections'
+import type { Availability, Connection, Connector, ConnectorRequest } from '@shared/rest/connections'
 
 // Where a connector sits and how its row reads. The access rules are GPUI's (crates/nexus-desktop-pages/src/connectors/
 // shelves.rs). It has eight shelves; here the row says what sets it apart from the others on its shelf.
@@ -14,6 +14,10 @@ export const SHELVES: { id: Shelf; title: string; note?: string }[] = [
 ]
 
 const personal = (connector: Connector) => connector.connects.includes('user')
+
+/** Whether an account can be added here: by the service's sign-in, or with a key. Neither, when this Gateway has no app at the service. */
+export const canConnect = ({ oauth, fields }: Pick<Connector, 'oauth' | 'fields'>) => oauth || fields.length > 0
+export const noWay = (connector: string) => `${connector} sign-in isn't set up here yet, so you can't connect an account.`
 
 /**
  * `mine`: the person's own accounts for it. `own`: they may manage their own. `byOrg`: the organization shares one. Null: not theirs to see.
@@ -77,4 +81,9 @@ export const isFound = (connector: Connector, query: string, category = '') =>
 export function inOrder<T extends { name: string; accounts: readonly Connection[] }>(all: readonly T[]): T[] {
   const late = (one: T) => (one.accounts.some((a) => a.status === 'needs_reconnect') ? 0 : 1)
   return [...all].sort((a, b) => late(a) - late(b) || a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }))
+}
+
+/** Open requests wait for an answer; the rest show what was decided. */
+export function splitRequests(all: readonly ConnectorRequest[]) {
+  return { open: all.filter((one) => one.state === 'held'), decided: all.filter((one) => one.state !== 'held') }
 }

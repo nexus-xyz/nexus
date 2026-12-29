@@ -1402,23 +1402,44 @@ jobs:
             echo "The \`-thin\` files are for updates only: they lack CEF and do not install by themselves."
           } >> "$notes"
           # The notes start from the app's previous release, never from a kit-<sha>, mobile or rehearsal tag, which
-          # GitHub would pick as the newest release. With no previous one, GitHub picks. The pick never stops a
-          # release: a tag on a commit older than the script, or a failed lookup, falls back to GitHub's pick.
+          # GitHub would pick as the newest release. Only a tag with a GitHub release counts: a run that stopped in
+          # `publish` leaves a tag that nobody installed, and the next version's notes must cover what it skipped.
+          # With no previous one, GitHub picks. The pick never stops a release: a tag on a commit older than the
+          # script, or a failed lookup, falls back to GitHub's pick.
           previous=""
           picker=.github/scripts/previous-release-tag.sh
           if [[ ! -x "$picker" ]]; then
             echo "::warning::$picker is not in this commit. GitHub picks where the release notes start."
-          elif ! previous="$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v" --paginate \
-            --jq '.[].ref | ltrimstr("refs/tags/")' | "$picker" "$TAG")"; then
+          elif ! previous="$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate \
+            --jq '.[] | select(.draft | not) | .tag_name' | "$picker" "$TAG")"; then
             previous=""
             echo "::warning::The previous release tag was not found. GitHub picks where the release notes start."
           fi
-          if [[ -n "$previous" ]]; then
-            flags+=(--notes-start-tag "$previous")
-          fi
           echo "- Release notes start from ${previous:-the tag GitHub picks}." >> "$GITHUB_STEP_SUMMARY"
+          # GitHub refuses a release body over 125,000 characters, and a stable release after weeks of betas lists
+          # more pull requests than that (v0.15.3: 1,629 commits). Past the limit, the notes keep the first pull
+          # requests that fit and end with the count of the others and the full changelog's link.
+          generate=(-f tag_name="$TAG")
+          if [[ -n "$previous" ]]; then
+            generate+=(-f previous_tag_name="$previous")
+          fi
+          if ! generated="$(gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" "${generate[@]}" --jq .body)"; then
+            generated=""
+            echo "::warning::GitHub did not generate the release notes. The release has only this run's notes."
+          fi
+          room=$((120000 - $(wc -m < "$notes")))
+          if (( ${#generated} > room )); then
+            full="$(grep -m1 '^\*\*Full Changelog\*\*' <<< "$generated" || true)"
+            # Cut at the limit, then drop the last line, which the cut may have split.
+            kept="$(head -c $((room - 1000)) <<< "$generated" | sed '$d')"
+            left=$(( $(grep -c '^\* ' <<< "$generated") - $(grep -c '^\* ' <<< "$kept") ))
+            generated="$kept"$'\n\n'"…and $left more pull requests."${full:+$'\n\n'"$full"}
+            echo "- The release notes list the first pull requests only: $left more are in the full changelog." \
+              >> "$GITHUB_STEP_SUMMARY"
+          fi
+          printf '\n%s\n' "$generated" >> "$notes"
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag "${flags[@]}" \
-            --title "Nexus $VERSION" --notes-file "$notes" --generate-notes "${assets[@]}"
+            --title "Nexus $VERSION" --notes-file "$notes" "${assets[@]}"
 
       # Over the generation it reads here, so a pointer another run moved meanwhile is never overwritten.
       - name: Move the feed to this version

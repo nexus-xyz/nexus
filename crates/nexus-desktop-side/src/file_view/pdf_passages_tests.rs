@@ -189,7 +189,13 @@ fn passages(view: &mut FileView) -> Vec<super::super::super::pdf_notes::Note> {
 fn drawn(view: &mut FileView, page: usize) -> Vec<Drawn> {
     let pdf = pdf_of(view);
     let glyphs = &pdf.canvas.as_ref().unwrap().texts[&page].glyphs;
-    drawn_on(pdf.notes.notes.as_ref().unwrap(), &pdf.notes.passages, page, glyphs)
+    drawn_on(
+        pdf.notes.notes.as_ref().unwrap(),
+        &pdf.notes.passages,
+        page,
+        glyphs,
+        None,
+    )
 }
 
 #[gpui_kit::test]
@@ -294,8 +300,8 @@ fn a_highlight_across_a_page_break_tints_its_share_of_each_page_and_flags_its_fi
             panic!("a passage");
         };
         assert_eq!(passage.text, "deep ones generalize better with fewer");
-        // The anchor reads the pages' folded texts joined by a space, as find indexes each page on its own.
-        assert_eq!(passage.anchor.quote.exact, "deep ones gener- alize better with fewer");
+        // The anchor reads the pages' folded texts joined by a space, a word broken over the break whole.
+        assert_eq!(passage.anchor.quote.exact, "deep ones generalize better with fewer");
         assert_eq!((passage.anchor.position.page, passage.at.page), (1, 1));
         let (first, second) = (drawn(view, 0), drawn(view, 1));
         assert!(
@@ -495,6 +501,32 @@ fn clicking_a_highlight_opens_its_popover_whose_colours_recolour_it_and_whose_de
 }
 
 #[gpui_kit::test]
+fn deleting_a_passage_with_its_popover_open_closes_the_popover_too(cx: &mut TestAppContext) {
+    let _settings = crate::paths::IsolatedAppSettings::new();
+    init(cx);
+    let dir = TempDir::new();
+    std::fs::write(dir.0.join("passage.pdf"), passage_pdf()).unwrap();
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let view = open(&host, &dir, "passage.pdf", 0..1, cx);
+    view.update_in(cx, |view, window, cx| {
+        select_word(view, 0, "networks");
+        view.highlight_selection(Some(Hue::Apricot), false, window, cx);
+    });
+    cx.run_until_parked();
+    view.update_in(cx, |view, window, cx| {
+        let id = passages(view)[0].id.clone();
+        view.open_passage_popover(id.clone(), 0, point(px(200.), px(300.)), cx);
+        assert_eq!(pdf_of(view).notes.selected.as_ref(), Some(&id));
+        // ⌫ deletes the note selected, the passage whose popover shows: the popover goes with it, so the next Esc is
+        // not spent closing a popover of nothing.
+        view.delete_note(&id, window, cx);
+        assert!(passages(view).is_empty());
+        assert!(!pdf_of(view).notes.passages.open());
+        assert!(!view.close_passage_popover(cx));
+    });
+}
+
+#[gpui_kit::test]
 fn a_passage_notes_card_sits_at_its_offset_from_where_the_passage_is_found_now(cx: &mut TestAppContext) {
     let _settings = crate::paths::IsolatedAppSettings::new();
     init(cx);
@@ -544,6 +576,68 @@ fn a_passage_notes_card_sits_at_its_offset_from_where_the_passage_is_found_now(c
 }
 
 #[gpui_kit::test]
+fn an_existing_cards_offset_is_unchanged_when_the_note_is_opened_again(cx: &mut TestAppContext) {
+    let _settings = crate::paths::IsolatedAppSettings::new();
+    init(cx);
+    let dir = TempDir::new();
+    std::fs::write(dir.0.join("passage.pdf"), passage_pdf()).unwrap();
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let view = open(&host, &dir, "passage.pdf", 0..1, cx);
+    view.update_in(cx, |view, window, cx| {
+        select_word(view, 0, "networks");
+        view.highlight_selection(Some(Hue::Mint), true, window, cx);
+    });
+    cx.run_until_parked();
+    view.update_in(cx, |view, window, cx| {
+        let id = passages(view)[0].id.clone();
+        // Put where someone dragged it, then opened to type in again, and marked again.
+        let notes = pdf_of(view).notes.notes.as_mut().unwrap();
+        notes
+            .update(&id, |note| note.card.as_mut().unwrap().offset = [7., 9.])
+            .unwrap();
+        type_words(view, &id, "A word", cx);
+        view.stop_editing(true, window, cx);
+        view.edit_passage_note(id.clone(), window, cx);
+        select_word(view, 0, "networks");
+        view.highlight_selection(Some(Hue::Mint), true, window, cx);
+        let kept = passages(view);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].card.as_ref().map(|card| card.offset), Some([7., 9.]));
+    });
+}
+
+#[gpui_kit::test]
+fn a_placed_card_follows_its_passage_when_it_is_found_elsewhere(cx: &mut TestAppContext) {
+    let _settings = crate::paths::IsolatedAppSettings::new();
+    init(cx);
+    let dir = TempDir::new();
+    std::fs::write(dir.0.join("passage.pdf"), passage_pdf()).unwrap();
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let view = open(&host, &dir, "passage.pdf", 0..2, cx);
+    view.update_in(cx, |view, window, cx| {
+        select_word(view, 0, "networks");
+        view.highlight_selection(Some(Hue::Orchid), true, window, cx);
+    });
+    cx.run_until_parked();
+    view.update_in(cx, |view, _, _| {
+        let note = passages(view)[0].clone();
+        let offset = note.card.as_ref().unwrap().offset;
+        let (first, last) = word(view, 1, "fewer");
+        pdf_of(view)
+            .notes
+            .passages
+            .located
+            .insert(note.id.clone(), Some(vec![Span { page: 1, first, last }]));
+        let glyphs = &pdf_of(view).canvas.as_ref().unwrap().texts[&1].glyphs;
+        let line = reader::line_boxes(glyphs, first, last)[0];
+        let at = card_at(pdf_of(view), &note).unwrap();
+        assert_eq!(at.page, 2);
+        assert!((at.x - line[0] - offset[0]).abs() <= 1. / 64., "{at:?}");
+        assert!((at.y - line[1] - offset[1]).abs() <= 1. / 64., "{at:?}");
+    });
+}
+
+#[gpui_kit::test]
 fn add_note_gives_the_passage_a_card_whose_marker_shows_its_words_and_a_card_left_empty_is_a_highlight_again(
     cx: &mut TestAppContext,
 ) {
@@ -570,9 +664,17 @@ fn add_note_gives_the_passage_a_card_whose_marker_shows_its_words_and_a_card_lef
             kept.card.as_ref().map(|card| card.text.as_str()),
             Some("MSE falls out of MLE")
         );
-        // A passage note underlines; its card sits under its lines.
+        // A passage note underlines; its card is not put over the words it marks.
         assert!(!drawn(view, 0)[0].highlight);
-        assert!(kept.card.unwrap().offset[1] > 0.);
+        let at = card_at(pdf_of(view), &kept).unwrap();
+        let [wide, tall] = crate::pdf_notes::CARD_SIZE;
+        assert!(
+            drawn(view, 0)[0]
+                .lines
+                .iter()
+                .all(|line| { line[0] >= at.x + wide || line[2] <= at.x || line[1] >= at.y + tall || line[3] <= at.y }),
+            "{at:?}"
+        );
         note.id
     });
     view.update(cx, |view, cx| {
@@ -670,7 +772,7 @@ fn one_page_at_a_time_a_highlight_is_kept_in_points_and_follows_its_words_on_the
         let scale = pdf.drawn.as_ref().unwrap().0[0].scale;
         let glyphs = pdf.glyphs.clone();
         // The canvas's highlight draws on the drawn page's glyphs, in its pixels.
-        let shown = drawn_on(pdf.notes.notes.as_ref().unwrap(), &pdf.notes.passages, 0, &glyphs);
+        let shown = drawn_on(pdf.notes.notes.as_ref().unwrap(), &pdf.notes.passages, 0, &glyphs, None);
         assert_eq!(shown.len(), 1);
         let text: String = glyphs.iter().map(|glyph| glyph.text.as_str()).collect();
         let first = text[..text.find("approximate").unwrap()].chars().count();
@@ -702,5 +804,44 @@ fn one_page_at_a_time_a_highlight_is_kept_in_points_and_follows_its_words_on_the
             (approximate.at.y - networks.at.y).abs() < 0.5,
             "{approximate:?} {networks:?}"
         );
+    });
+}
+
+#[gpui_kit::test]
+fn a_highlight_skips_the_margin_note_between_its_ends(cx: &mut TestAppContext) {
+    use crate::pdf_blocks::tests::{PARA, margin_page};
+    let _settings = crate::paths::IsolatedAppSettings::new();
+    init(cx);
+    let dir = TempDir::new();
+    std::fs::write(
+        dir.0.join("passage.pdf"),
+        crate::pdf::tests::pdf_pages(&[&margin_page()]),
+    )
+    .unwrap();
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let view = open(&host, &dir, "passage.pdf", 0..1, cx);
+    view.update_in(cx, |view, window, cx| {
+        let first = word(view, 0, "Alpha").0;
+        let last = word(view, 0, PARA[3]).1;
+        select(view, (0, first), (0, last));
+        assert!(view.highlight_selection(Some(Hue::Ice), false, window, cx));
+    });
+    cx.run_until_parked();
+    view.update(cx, |view, _| {
+        let pdf = pdf_of(view);
+        let text = &pdf.canvas.as_ref().unwrap().texts[&0];
+        let draw = |blocks| {
+            drawn_on(
+                pdf.notes.notes.as_ref().unwrap(),
+                &pdf.notes.passages,
+                0,
+                &text.glyphs,
+                blocks,
+            )
+        };
+        let shown = draw(Some(&text.blocks));
+        assert_eq!(shown[0].lines.len(), 4);
+        assert!(shown[0].lines.iter().all(|r| r[0] >= 149.));
+        assert!(draw(None)[0].lines.iter().any(|r| r[0] < 149.));
     });
 }

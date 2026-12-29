@@ -9,8 +9,9 @@ import { AdminHead } from "@/people-controls";
 import { useBots, useOrgAdmin } from "@/use-bots";
 
 /**
- * All bots: Nexus, then the person's own, then the company's, each with what it is doing. A row opens the bot's chat.
- * New bot makes one in a sheet; `?new=1` opens the sheet, as the drawer's "Make a bot" does.
+ * All bots: Nexus, then the person's own, then the company's, each with what it is doing. A row opens the bot's page,
+ * with its chat, history and memory; the drawer's rows open the chat itself. New bot makes one in a sheet; `?new=1`
+ * opens the sheet, as the drawer's "Make a bot" does.
  */
 export default function Bots() {
   const params = useLocalSearchParams<{ new?: string }>();
@@ -36,7 +37,7 @@ export default function Bots() {
       detail={bot.job || undefined}
       value={line(bot)}
       valueTone={bot.paused ? "tertiary" : undefined}
-      href={botChatHref(bot.id)}
+      href={{ pathname: "/bot-overview/[id]", params: { id: bot.id } }}
     />
   );
 

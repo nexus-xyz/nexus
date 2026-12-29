@@ -40,27 +40,46 @@ mod format;
 mod git;
 mod language;
 mod merge;
+mod pdf_ask;
+mod pdf_bring_in;
 mod pdf_canvas;
+mod pdf_card_place;
 mod pdf_cards;
 mod pdf_contents;
+mod pdf_desk;
+mod pdf_desk_place;
 mod pdf_find;
 mod pdf_flags;
+mod pdf_flash;
 mod pdf_ink;
+mod pdf_lift;
 mod pdf_marks;
 mod pdf_memory;
 mod pdf_notes_list;
+mod pdf_outline;
 mod pdf_passages;
+mod pdf_peek;
+mod pdf_quotes;
+mod pdf_save_copy;
+mod pdf_smart_zoom;
+mod pdf_tiles;
 mod pdf_toolbar;
+mod pdf_undo;
 use editor::{Draft, LocalDocument, Resolve};
+pub use pdf_ask::{ASK_AGENT_KEYS, AskPdfAgent, PdfAsk, PdfPassage};
 pub use pdf_cards::{DeletePdfNote, EditPdfNote, NOTE_EDITOR_CONTEXT, NOTE_KEYS_CONTEXT, NOTE_TOOL_KEYS, PdfNoteTool};
 pub use pdf_contents::CONTENTS_KEYS;
 pub use pdf_flags::{NextNote, PreviousNote};
 pub use pdf_ink::{ERASER_KEYS, PEN_KEYS, PdfEraserTool, PdfPenTool, UNDO_INK_KEYS, UndoPdfInk};
+pub use pdf_lift::{LIFT_KEYS, LiftPdfNote};
 pub use pdf_notes_list::NOTES_KEYS;
 pub use pdf_passages::{
     HUE_KEYS, HighlightPdf, HighlightPdfApricot, HighlightPdfIce, HighlightPdfIris, HighlightPdfMint,
     HighlightPdfOrchid, LAST_HUE_KEYS,
 };
+pub(crate) use pdf_passages::{Span, anchor_of};
+pub(crate) use pdf_quotes::{Cited, MOST_WAIT, POLL};
+pub use pdf_quotes::{QuoteLink, ask_path, is_quote_link};
 pub use pdf_toolbar::FOCUS_READING_KEYS;
 
 // Save the edited file (⌘S / Ctrl+S, `main.rs`): bound only while the open file can be saved, so Stash keeps the keys.
@@ -240,6 +259,8 @@ struct PdfPages {
     painted: Vec<Arc<RenderImage>>,
     /// The shown page's glyphs and their boxes, for selecting text (PDF reader, `reader.rs`).
     glyphs: Arc<Vec<super::pdf::PageGlyph>>,
+    /// The shown glyphs' blocks in reading order.
+    blocks: Arc<crate::pdf_blocks::Blocks>,
     /// The selection on the shown page, from the glyph pressed on to the glyph under the pointer, and whether the
     /// button is still down.
     selection: Option<(usize, usize)>,
@@ -265,6 +286,8 @@ struct PdfPages {
     notes: pdf_marks::PdfNotes,
     /// The flag preview and the note `]` last stepped to (`pdf_flags.rs`).
     flags: pdf_flags::PdfFlags,
+    /// The flash a followed citation shows, never saved (`pdf_flash.rs`).
+    flash: pdf_flash::PdfFlash,
 }
 
 impl PdfPages {
@@ -283,6 +306,7 @@ impl PdfPages {
             asked: None,
             _draw: None,
             glyphs: Arc::default(),
+            blocks: Arc::default(),
             selection: None,
             selecting: false,
             image_bounds: Rc::default(),
@@ -296,6 +320,7 @@ impl PdfPages {
             view_menu: false,
             notes: Default::default(),
             flags: Default::default(),
+            flash: Default::default(),
             mode: ReadMode::Continuous,
             zoom: Default::default(),
             theme: Theme::Light,
@@ -431,6 +456,7 @@ impl PdfPages {
         self._flip = None;
         self.text = SharedString::default();
         self.glyphs = Arc::default();
+        self.blocks = Arc::default();
         self.links = Arc::default();
         self.pressed_link = None;
         self.selection = None;
@@ -455,7 +481,13 @@ impl PdfPages {
             return self.canvas.as_ref()?.selected_text()?.ok().map(|(text, _)| text);
         }
         let (a, b) = self.selection.filter(|_| !self.selecting)?;
-        (a != b).then(|| super::reader::text_between(&self.glyphs, a, b))
+        (a != b).then(|| {
+            crate::pdf_blocks::runs_text(
+                &self.glyphs,
+                &self.blocks.runs(Some(a), Some(b), self.glyphs.len()),
+                &[],
+            )
+        })
     }
 
     /// Whether a selection of two glyphs or more is made and the button is up.
@@ -615,6 +647,8 @@ pub struct FileView {
     discard: Option<Discard>,
     /// Focus reading, shared with the Files tool that holds this view, which its window sets.
     pdf_focus: Rc<Cell<PdfFocus>>,
+    /// A quote of this PDF an answer's link asked to show (`pdf_quotes.rs`).
+    quotes: pdf_quotes::Quotes,
 }
 
 impl EventEmitter<FileViewEvent> for FileView {}
@@ -701,6 +735,7 @@ impl FileView {
             focus_on_load: false,
             discard: None,
             pdf_focus: Rc::default(),
+            quotes: Default::default(),
         }
     }
     #[cfg(any(test, feature = "test-support"))]
@@ -1199,7 +1234,7 @@ impl FileView {
         self._read = Some(cx.spawn_in(window, async move |this, cx| {
             let read = read.await;
             let kept = match &read {
-                Ok((preview, _)) if stored && preview.media_type == "application/pdf" => {
+                Ok((preview, ..)) if stored && preview.media_type == "application/pdf" => {
                     let key = preview.path.clone();
                     cx.background_executor()
                         .spawn(async move { super::pdf_reading::load(&key) })
@@ -1213,9 +1248,9 @@ impl FileView {
                 }
                 this.state = match read {
                     Err(error) => State::Failed(error.into()),
-                    Ok((mut preview, previews)) => {
+                    Ok((mut preview, previews, bytes)) => {
                         this.previews = previews;
-                        let mut body = body_of(&mut preview, window, cx);
+                        let mut body = body_of(&mut preview, bytes, window, cx);
                         if let Body::Pdf(pdf) = &mut body {
                             pdf.page = 1;
                             this.pdf_resume = this.pdf_resume.or(kept);
@@ -1264,12 +1299,14 @@ impl FileView {
         path: String,
         valid: Guard,
         cx: &mut Context<Self>,
-    ) -> Task<Result<(Preview, bool), String>> {
+    ) -> Task<Result<(Preview, bool, Option<Vec<u8>>), String>> {
         #[cfg(any(test, feature = "test-support"))]
         if let Some(read) = self.pending_preview.take() {
-            return cx
-                .background_executor()
-                .spawn(async move { read.await.expect("fixture preview reply must be completed") });
+            return cx.background_executor().spawn(async move {
+                read.await
+                    .expect("fixture preview reply must be completed")
+                    .map(|(preview, previews)| (preview, previews, None))
+            });
         }
         match &self.place {
             Place::Here(Err(error)) => Task::ready(Err(error.clone())),
@@ -1279,7 +1316,11 @@ impl FileView {
                     if !valid() {
                         return Err("This file view is no longer active.".into());
                     }
-                    folder.preview(&path).await.map(|preview| (preview, true))
+                    // An image's or PDF's bytes as read, not through base64 and back.
+                    folder
+                        .preview_bytes(&path)
+                        .await
+                        .map(|(preview, bytes)| (preview, true, bytes))
                 })
             }
             Place::Server(server) => {
@@ -1288,7 +1329,10 @@ impl FileView {
                     if !valid() {
                         return Err("This file view is no longer active.".into());
                     }
-                    server.preview(&path).await
+                    server
+                        .preview(&path)
+                        .await
+                        .map(|(preview, previews)| (preview, previews, None))
                 })
             }
         }
@@ -1433,13 +1477,14 @@ impl FileView {
     }
 }
 
-/// The view of a preview just read. An image's bytes move into the image; the preview keeps none.
-fn body_of(preview: &mut Preview, window: &mut Window, cx: &mut Context<FileView>) -> Body {
+/// The view of a preview just read, with its media `bytes` when they came as they are (a file on this computer), else
+/// decoded from the preview's base64. An image's bytes move into the image; the preview keeps none.
+fn body_of(preview: &mut Preview, bytes: Option<Vec<u8>>, window: &mut Window, cx: &mut Context<FileView>) -> Body {
     if preview.status != Status::Ready {
         return Body::Nothing;
     }
     if preview.media_type == "application/pdf" {
-        let Some(bytes) = preview.bytes() else {
+        let Some(bytes) = bytes.or_else(|| preview.bytes()) else {
             return Body::Nothing;
         };
         preview.data = None;
@@ -1450,7 +1495,7 @@ fn body_of(preview: &mut Preview, window: &mut Window, cx: &mut Context<FileView
         }));
     }
     if preview.media_type.starts_with("image/") {
-        let bytes = preview.bytes();
+        let bytes = bytes.or_else(|| preview.bytes());
         preview.data = None;
         return Body::Image(bytes.and_then(|bytes| image_of(&preview.media_type, bytes)));
     }
@@ -1920,6 +1965,7 @@ impl FileView {
                             pdf.drawn = Some((drawn.sheets, drawn.size));
                             pdf.text = drawn.text.into();
                             pdf.glyphs = drawn.glyphs;
+                            pdf.blocks = drawn.blocks;
                             pdf.links = drawn.links;
                             pdf.error = None;
                             // The pages left behind turn over onto these.
@@ -2053,6 +2099,11 @@ impl FileView {
                 canvas.relayout(mode == ReadMode::Book, spot);
                 pdf.page = spot.page;
             }
+            // One page at a time draws no tiles: the canvas's go (freed at the next frame) and stop being drawn.
+            if let Some(canvas) = pdf.canvas.as_mut().filter(|_| mode == ReadMode::OnePage) {
+                let tiles = canvas.tiles.take_images(&mut canvas.engine);
+                canvas.retired.extend(tiles);
+            }
             cx.notify();
         }
     }
@@ -2149,7 +2200,14 @@ impl FileView {
         let link = point
             .and_then(|(x, y)| super::reader::link_at(&pdf.links, x, y))
             .map(|link| link.target.clone());
-        let at = point.and_then(|(x, y)| super::reader::glyph_at(&pdf.glyphs, x, y));
+        let at = point.and_then(|(x, y)| {
+            if start {
+                super::reader::glyph_at(&pdf.glyphs, x, y)
+            } else {
+                pdf.blocks
+                    .focus_at(&pdf.glyphs, pdf.selection.map(|(from, _)| from), x, y)
+            }
+        });
         if start {
             if let Some(focus) = &pdf.focus {
                 window.focus(focus, cx);
@@ -2275,7 +2333,8 @@ impl FileView {
                 || pdf.view_menu
                 || pdf.menu.is_some()
                 || pdf.notes.passages.open()))
-            || (page && (pdf.notes.takes_escape() || pdf.notes.ink.takes_escape()))
+            || ((page || pdf.notes.typing_focused(window, cx))
+                && (pdf.notes.takes_escape() || pdf.notes.ink.takes_escape()))
             || (pdf.find.open && (page || find))
             || has_keys(pdf.goto.as_ref().map(|(input, _)| input))
             || (has_keys(contents.filter.as_ref().map(|(input, _)| input))
@@ -2294,6 +2353,33 @@ impl FileView {
             cx.notify();
         }
         open
+    }
+
+    /// Esc on a PDF's page, in every layout, most local first, each step taking the key (as `apps/desktop/docs/sticky-notes.md` orders it): a drag
+    /// (a stroke, a card moved or lifted), then typing in a note, then every popover at once (a passage's, a link's or a
+    /// flag's preview, the page's menus, a card's menu, the desk's pile), then the markup tool in hand, then the note
+    /// selected, then the find bar. The go-to-page field and the sidebar's filter take it in their own fields. Answers
+    /// whether it took the key; else it goes on, to the window.
+    pub(super) fn escape_on_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.cancel_ink(cx) || self.escape_note_edit(window, cx) {
+            return true;
+        }
+        if self.close_passage_popover(cx)
+            | self.close_preview(cx)
+            | self.close_flag_preview(cx)
+            | self.close_pdf_menus(cx)
+            | self.close_note_popovers(window, cx)
+        {
+            return true;
+        }
+        if self.escape_note_tools(window, cx) {
+            return true;
+        }
+        if self.pdf_mut().is_some_and(|pdf| pdf.find.open) {
+            self.close_find(window, cx);
+            return true;
+        }
+        false
     }
 }
 
@@ -2341,6 +2427,11 @@ fn pdf_menu(pdf: &PdfPages, palette: Palette, cx: &mut Context<FileView>) -> Opt
                     .child(
                         row("pdf-menu-cite", "Copy with citation", cite_keys)
                             .on_click(cx.listener(|this, _, _, cx| this.copy_pdf(true, cx))),
+                    )
+                    // Ask the agent about it (`pdf_ask.rs`).
+                    .child(
+                        row("pdf-menu-ask", "Ask agent", pdf_ask::ASK_AGENT_KEYS)
+                            .on_click(cx.listener(|this, _, window, cx| this.ask_from_menu(window, cx))),
                     )
                     // Highlight it in a colour, or add a note to it (`pdf_passages.rs`).
                     .child(pdf_passages::menu_rows(palette, cx)),
@@ -2522,7 +2613,7 @@ fn selectable_page(
 ) -> AnyElement {
     let boxes = pdf
         .selection
-        .map(|(a, b)| super::reader::line_boxes(&pdf.glyphs, a, b))
+        .map(|(a, b)| crate::pdf_blocks::boxes(&pdf.glyphs, pdf.blocks.runs(Some(a), Some(b), pdf.glyphs.len())))
         .unwrap_or_default();
     let tint = |([left, top, right, bottom], colour): ([f32; 4], Hsla)| {
         div()
@@ -2571,20 +2662,9 @@ fn selectable_page(
         .children(menu)
         .on_action(cx.listener(|this, _: &PdfPreviousPage, _, cx| this.turn(-1, cx)))
         .on_action(cx.listener(|this, _: &PdfNextPage, _, cx| this.turn(1, cx)))
-        // Escape cancels a stroke being drawn, ends a note's drag or typing, closes a passage's popover or a menu, drops a
-        // note's tool or selection, else the find bar; with none of them it goes on.
+        // Escape in the order every layout keeps (`FileView::escape_on_page`); with nothing left it goes on.
         .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-            if event.keystroke.key != "escape" {
-                return;
-            }
-            if this.cancel_ink(cx)
-                || this.escape_note_edit(window, cx)
-                || (this.close_passage_popover(cx) | this.close_pdf_menus(cx))
-                || this.escape_note_tools(window, cx)
-            {
-                cx.stop_propagation();
-            } else if this.pdf_mut().is_some_and(|pdf| pdf.find.open) {
-                this.close_find(window, cx);
+            if event.keystroke.key == "escape" && this.escape_on_page(window, cx) {
                 cx.stop_propagation();
             }
         }))
@@ -2659,6 +2739,7 @@ impl Render for FileView {
         self.draw_pdf(window, cx);
         self.keep_find_indexing(cx);
         self.keep_passages_found(cx);
+        self.keep_quote_followed(cx);
         self.keep_contents_current();
         self.keep_pdf_reading(cx);
         let remote = self.remote();
@@ -2855,6 +2936,9 @@ impl Render for FileView {
                     }),
             );
         }
+        if let Some(strip) = self.bring_in_strip(palette, cx) {
+            column = column.child(strip);
+        }
         if let Some(notice) = self.completion_status(cx) {
             column = column.child(faint(notice.into()));
         }
@@ -3017,7 +3101,10 @@ impl Render for FileView {
                 let chip = back_chip(pdf, palette, cx);
                 let room = (pane - pdf.contents.pushes(pane), 600.);
                 let bar = pdf_find::find_bar(pdf, room, palette, cx);
-                let area = with_travel(area.child(pages).children(chip).children(bar), cx).into_any_element();
+                // The view's own marks over the page, as on the canvas (`pdf_marks.rs`).
+                let view_marks = pdf_marks::paint_view(pdf, room, cx);
+                let area = area.child(pages).children(view_marks).children(chip).children(bar);
+                let area = with_travel(area, cx).into_any_element();
                 pdf_contents::beside_pages(pdf, measure, area, toolbar, pane, palette, cx)
             }
         };
@@ -3345,6 +3432,21 @@ mod tests {
     }
 
     #[test]
+    fn a_one_page_selection_leaves_out_the_margin_note() {
+        use crate::pdf::tests::{pdf_pages, read_pages};
+        use crate::pdf_blocks::tests::{PARA, at, margin_page};
+        let (g, _, _) = read_pages(pdf_pages(&[&margin_page()])).pop().unwrap();
+        let pdf = PdfPages {
+            selection: Some((at(&g, "Alpha"), at(&g, PARA[3]) + PARA[3].len() - 1)),
+            blocks: Arc::new(crate::pdf_blocks::Blocks::of(&g)),
+            glyphs: Arc::new(g),
+            mode: ReadMode::OnePage,
+            ..PdfPages::new(Arc::new(Vec::new()))
+        };
+        assert_eq!(pdf.selected_text(), Some(PARA.join(" ")));
+    }
+
+    #[test]
     fn a_finished_selection_of_two_glyphs_or_more_gives_its_text() {
         let glyph = |text: &str, left: f32| super::super::pdf::PageGlyph {
             text: text.into(),
@@ -3396,3 +3498,10 @@ mod tests {
 
 #[cfg(test)]
 mod retention_tests;
+
+#[cfg(test)]
+mod pdf_escape_tests;
+
+#[cfg(test)]
+#[path = "pdf_notes_recovery_tests.rs"]
+mod pdf_notes_recovery_tests;

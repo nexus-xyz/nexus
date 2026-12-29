@@ -16,7 +16,7 @@ use crate::launch::{CredentialEnv, LaunchOptions};
 mod models;
 
 #[cfg(feature = "copilot")]
-pub(crate) const APPROVAL_ENV: [&str; 2] = ["COPILOT_ALLOW_ALL", "COPILOT_ASSISTED_APPROVAL"];
+const APPROVAL_ENV: [&str; 2] = ["COPILOT_ALLOW_ALL", "COPILOT_ASSISTED_APPROVAL"];
 #[cfg(feature = "copilot")]
 const REGISTRY_VAR: &str = "COPILOT_PROVIDERS_CONFIG";
 
@@ -77,7 +77,7 @@ struct SignIn {
 }
 
 #[cfg(feature = "copilot")]
-pub(crate) fn login_in(home: Option<&str>, env: &dyn Fn(&str) -> Option<String>) -> Option<Login> {
+fn login_in(home: Option<&str>, env: &dyn Fn(&str) -> Option<String>) -> Option<Login> {
     if ["GH_TOKEN", "GITHUB_TOKEN"]
         .into_iter()
         .any(|key| env(key).is_some_and(|value| !value.is_empty()))
@@ -141,6 +141,30 @@ impl LocalAgentT for Copilot {
         {
             let _ = home;
             None
+        }
+    }
+
+    /// `COPILOT_HOME` moves the profile, and a `GH_TOKEN` or `GITHUB_TOKEN` replaces the saved sign-in.
+    fn settled_login_in(&self, home: Option<&str>, env: &dyn Fn(&str) -> Option<String>) -> Option<Login> {
+        #[cfg(feature = "copilot")]
+        {
+            login_in(home, env)
+        }
+        #[cfg(not(feature = "copilot"))]
+        {
+            let _ = (home, env);
+            None
+        }
+    }
+
+    fn check_env_removed(&self) -> &'static [&'static str] {
+        #[cfg(feature = "copilot")]
+        {
+            &APPROVAL_ENV
+        }
+        #[cfg(not(feature = "copilot"))]
+        {
+            &[]
         }
     }
 

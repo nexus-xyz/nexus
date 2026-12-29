@@ -95,20 +95,93 @@ pub struct DocText {
     text: String,
     /// Where each page (from 0) starts in `text`.
     starts: Vec<usize>,
+    /// Where each page ends in `text`, before whatever parts it from the next.
+    ends: Vec<usize>,
+    /// How long each page's own folded text is, whatever joining a broken word made of its end.
+    lens: Vec<usize>,
+}
+
+/// What a page says of a word the page before broke with a hyphen (`reader::Resume`, folded).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Lead<'a> {
+    /// Not known: the page is not read yet.
+    #[default]
+    Unknown,
+    /// The word goes on here: the first word of the page's first body line, and whether it opens the page's text.
+    Word(&'a str, bool),
+    /// The body opens with a new sentence: the hyphen stays.
+    New,
+    /// The page has no body text: the word goes on at the next page that has some.
+    Nothing,
+}
+
+/// One page of a document's text, folded, and what it says of a word the page before broke (`PageIndex::lead`).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Leaf<'a> {
+    pub text: Option<&'a str>,
+    pub lead: Lead<'a>,
 }
 
 impl DocText {
     /// The document whose pages' folded texts are `pages`, in order.
     pub fn new<'a>(pages: impl IntoIterator<Item = Option<&'a str>>) -> Self {
+        Self::joined(pages.into_iter().map(|text| Leaf {
+            text,
+            lead: Lead::Unknown,
+        }))
+    }
+
+    /// As `new`, and a word broken by a hyphen at a page's end reads whole. When the next page opens with its end, the
+    /// hyphen goes and the two pages join with no space ("gener" "alize"). When something else opens it (a header, a
+    /// figure's caption), or the pages between have only figures, the word is the earlier page's own: the hyphen gives
+    /// way to the rest of the word ("generalize") and the pages part with a space as before; the rest of the word stays
+    /// where the later page has it too.
+    pub fn joined<'a>(pages: impl IntoIterator<Item = Leaf<'a>>) -> Self {
         let mut doc = Self::default();
+        // The page (from 0) whose text ends on a broken word that no page has gone on with yet.
+        let mut open: Option<usize> = None;
         for (n, page) in pages.into_iter().enumerate() {
             if n > 0 {
-                doc.text.push(' ');
+                let broken = open
+                    .take()
+                    .or_else(|| crate::reader::broken(&doc.text).then_some(n - 1));
+                match (broken, page.lead) {
+                    (Some(from), Lead::Word(word, first)) if word.starts_with(char::is_lowercase) => {
+                        let at =
+                            doc.ends[from] - doc.text[..doc.ends[from]].chars().next_back().map_or(0, char::len_utf8);
+                        if first && from + 1 == n {
+                            doc.text.truncate(at);
+                            doc.ends[from] = at;
+                        } else {
+                            let gone = doc.ends[from] - at;
+                            doc.text.replace_range(at..doc.ends[from], word);
+                            doc.ends[from] = at + word.len();
+                            for later in from + 1..n {
+                                doc.starts[later] = doc.starts[later] + word.len() - gone;
+                                doc.ends[later] = doc.ends[later] + word.len() - gone;
+                            }
+                            doc.text.push(' ');
+                        }
+                    }
+                    (Some(from), Lead::Nothing) => {
+                        open = Some(from);
+                        doc.text.push(' ');
+                    }
+                    _ => doc.text.push(' '),
+                }
             }
             doc.starts.push(doc.text.len());
-            doc.text.push_str(page.unwrap_or_default());
+            doc.text.push_str(page.text.unwrap_or_default());
+            doc.ends.push(doc.text.len());
+            doc.lens.push(page.text.map_or(0, str::len));
         }
         doc
+    }
+
+    /// The whole text, as passages anchor to it.
+    #[cfg(test)]
+    pub(crate) fn whole(&self) -> &str {
+        &self.text
     }
 
     pub fn pages(&self) -> usize {
@@ -125,8 +198,7 @@ impl DocText {
         let Some(&start) = page.checked_sub(1).and_then(|n| self.starts.get(n)) else {
             return "";
         };
-        let end = self.starts.get(page).map_or(self.text.len(), |next| next - 1);
-        &self.text[start..end]
+        &self.text[start..self.ends[page - 1]]
     }
 
     /// The byte in the document's text of byte `at` of page `page` (from 1).
@@ -151,7 +223,13 @@ impl DocText {
     /// file page (from 1) and a byte in that page's folded text. None for an empty passage or a place past the text.
     pub fn anchor(&self, start: (usize, usize), end: (usize, usize)) -> Option<TextAnchor> {
         let from = self.at(start.0, start.1)?;
-        let to = self.at(end.0, end.1)?;
+        // A passage to the end of a page whose broken last word was joined ends where the page's text now ends: before
+        // the next page's part of the word when the hyphen went, after the whole word when the word was made whole.
+        let end_at = match self.lens.get(end.0.wrapping_sub(1)) {
+            Some(&len) if end.1 == len => self.page(end.0).len(),
+            _ => end.1,
+        };
+        let to = self.at(end.0, end_at)?;
         let (from, to) = (floor(&self.text, from), ceil(&self.text, to));
         if from >= to {
             return None;
@@ -174,11 +252,18 @@ impl DocText {
     pub fn pages_of(&self, located: &Located) -> Vec<(usize, Range<usize>)> {
         (located.start.0..=located.end.0)
             .map(|page| {
-                let from = if page == located.start.0 { located.start.1 } else { 0 };
-                let to = if page == located.end.0 {
-                    located.end.1
+                // Ranges are in the page's own folded text, which a joined word may make shorter or longer here.
+                let len = self.lens[page - 1];
+                let from = if page == located.start.0 {
+                    located.start.1.min(len)
                 } else {
-                    self.page(page).len()
+                    0
+                };
+                let to = if page == located.end.0 && located.end.1 < self.page(page).len() {
+                    located.end.1.min(len)
+                } else {
+                    // The page's own text to its end, the hyphen of a broken word included.
+                    len
                 };
                 (page, from..to)
             })
@@ -210,6 +295,44 @@ pub fn most_errors(len: usize) -> usize {
 
 /// Find `anchor`'s passage in `doc`. None when it is nowhere near: the note is an orphan.
 pub fn locate(anchor: &TextAnchor, doc: &DocText) -> Option<Located> {
+    // A passage saved before a word broken at a page's end read whole ("gener- alize") is looked for as it reads now
+    // ("generalize"), where it was and then anywhere, before any near match.
+    if let Some(unbroken) = unbroken(anchor) {
+        if let Some(found) = find(anchor, doc, false).or_else(|| find(&unbroken, doc, false)) {
+            return Some(found);
+        }
+    }
+    find(anchor, doc, true)
+}
+
+/// `anchor` with each word broken by a hyphen before a space made whole, and a hyphen ending it dropped. None when it
+/// has no such word.
+fn unbroken(anchor: &TextAnchor) -> Option<TextAnchor> {
+    let is_hyphen = |c: char| matches!(c, '-' | '\u{2010}' | '\u{ad}');
+    let exact = &anchor.quote.exact;
+    let mut whole = String::with_capacity(exact.len());
+    let mut chars = exact.chars().peekable();
+    while let Some(c) = chars.next() {
+        if is_hyphen(c) && chars.peek() == Some(&' ') && whole.ends_with(char::is_alphabetic) {
+            chars.next();
+        } else {
+            whole.push(c);
+        }
+    }
+    if whole.ends_with(is_hyphen) && whole.trim_end_matches(is_hyphen).ends_with(char::is_alphabetic) {
+        whole = whole.trim_end_matches(is_hyphen).to_string();
+    }
+    (whole != *exact && !whole.is_empty()).then(|| TextAnchor {
+        quote: TextQuote {
+            exact: whole,
+            ..anchor.quote.clone()
+        },
+        position: anchor.position,
+    })
+}
+
+/// `locate`'s steps: where it was, its exact words elsewhere, then (when `near`) a near match.
+fn find(anchor: &TextAnchor, doc: &DocText, near_too: bool) -> Option<Located> {
     let exact = anchor.quote.exact.as_bytes();
     if exact.is_empty() || !doc.has_text() {
         return None;
@@ -246,6 +369,9 @@ pub fn locate(anchor: &TextAnchor, doc: &DocText) -> Option<Located> {
         });
     if let Some(at) = best {
         return Some(found(at, at + exact.len(), Found::Quote));
+    }
+    if !near_too {
+        return None;
     }
     // 3. A near match.
     let (from, to, errors) = if exact.len() > LONG {
@@ -434,7 +560,7 @@ fn similarity(a: &[u8], b: &[u8]) -> f64 {
     1. - levenshtein(a, b) as f64 / longest as f64
 }
 
-fn levenshtein(a: &[u8], b: &[u8]) -> usize {
+pub(crate) fn levenshtein(a: &[u8], b: &[u8]) -> usize {
     let mut row: Vec<usize> = (0..=b.len()).collect();
     for (i, &x) in a.iter().enumerate() {
         let mut diagonal = row[0];

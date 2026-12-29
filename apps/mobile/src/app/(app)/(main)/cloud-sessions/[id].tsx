@@ -51,8 +51,7 @@ import { useCloudSessionFiles } from "@/use-cloud-session-files";
 import { useCloudSteer } from "@/use-cloud-steer";
 import { useCloudTasks } from "@/use-cloud-tasks";
 import { useNow } from "@/use-now";
-import { sessionHref } from "@/session-history";
-import { useServedCloudSession } from "@/use-session-server";
+import { useOpenServed } from "@/use-open-served";
 import { usePushAsk } from "@/use-push";
 import { useEarlierForSummary, useSessionOutput } from "@/use-session-output";
 import { useSwitchOrg } from "@/use-switch-org";
@@ -76,13 +75,14 @@ export default function CloudSession() {
   const core = useCore();
   const kept = manage === "1";
   // A `cm_…` id names a machine: its session's id is known once the cloud list read it (`CloudTranscript`).
-  const served = useServedCloudSession(kept || thread ? undefined : id);
-  useEffect(() => { if (served) router.replace(sessionHref({ id, source: "synced" })); }, [served, id]);
+  const screen = `${clientIdentity(core)}:${id}:${thread ?? ""}`;
+  const [writing, setWriting] = useState<string>();
+  const served = useOpenServed(kept || thread ? undefined : id, writing === screen || !!cloudStartFiles(core, id));
   if (served) return <Loading alone />;
-  return <CloudTranscript key={`${clientIdentity(core)}:${id}:${thread ?? ""}`} id={id} thread={thread} ask={ask === "1"} kept={kept} />;
+  return <CloudTranscript key={screen} id={id} thread={thread} ask={ask === "1"} kept={kept} onWriting={() => setWriting(screen)} />;
 }
 
-function CloudTranscript({ id, thread, ask, kept }: { id: string; thread?: string; ask: boolean; kept: boolean }) {
+function CloudTranscript({ id, thread, ask, kept, onWriting }: { id: string; thread?: string; ask: boolean; kept: boolean; onWriting: () => void }) {
   const core = useCore();
   const { ui } = useAuth();
   const navigation = useNavigation();
@@ -92,8 +92,12 @@ function CloudTranscript({ id, thread, ask, kept }: { id: string; thread?: strin
   const openCore = useMemo(() => ui ? coreSessions(core, ui) : undefined, [core, ui]);
   const view = useCloudSession(core, id, thread, openCore);
   const servedId = view.row?.sessionId ?? undefined;
-  const served = useServedCloudSession(kept || !thread ? undefined : servedId);
-  useEffect(() => { if (served && servedId) router.replace(sessionHref({ id: servedId, source: "synced" })); }, [served, servedId]);
+  const [draft, setDraft] = useState("");
+  const attachments = useCloudAttachments();
+  const hasFiles = attachments.items.length > 0;
+  const writing = !!draft.trim() || hasFiles || attachments.preparing;
+  useOpenServed(kept || !thread ? undefined : servedId, writing || (!!servedId && !!cloudStartFiles(core, servedId)));
+  useEffect(() => { if (writing) onWriting(); }, [writing]);
   const steer = useCloudSteer(core, `${id}:${thread ?? ""}`);
   useEffect(() => { steer.commands = view.commands; }, [steer, view.commands]);
   const { refresh: refreshCloud } = useCloud(core, false);
@@ -146,9 +150,6 @@ function CloudTranscript({ id, thread, ask, kept }: { id: string; thread?: strin
     online: hostMachine?.hostOnline === true, refresh: view.refresh,
   });
 
-  const [draft, setDraft] = useState("");
-  const attachments = useCloudAttachments();
-  const hasFiles = attachments.items.length > 0;
   const [lines, setLines] = useState(1);
   const [focused, setFocused] = useState(false);
   const [busy, setBusy] = useState<"send" | "stop" | "approve" | "sleep" | "end" | "waiting">();

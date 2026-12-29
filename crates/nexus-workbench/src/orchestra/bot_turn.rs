@@ -1,4 +1,4 @@
-//! The Gateway client of a bot tool call (`bots`, `bot_memory`): stamped with the turn's token when the call is one
+//! The Gateway client of a bot tool call (`bots`, `bot_memory`, `bot_setup`): stamped with the turn's token when the call is one
 //! the agent made in the turn under way of a session Gateway owns (`crate::turn_token`).
 
 use serde_json::Value;

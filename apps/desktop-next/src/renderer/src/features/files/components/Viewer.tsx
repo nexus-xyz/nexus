@@ -8,7 +8,7 @@ import { addToDraft, writeDraft } from '@/models/drafts'
 import { failed, notify } from '@/models/notices'
 import { useFollowed } from '@/models/pdf'
 import { keepFilePlace, placeOf } from '@/models/places'
-import { closeFile, type Draft, openFile, setDraft, setFilesView, useFile, useFilesView, VIDEO, saveDraft } from '@/models/workbench/files'
+import { closeFile, type Draft, openFile, PDF_LIMIT, setDraft, setFilesView, useFile, useFilesView, VIDEO, saveDraft } from '@/models/workbench/files'
 import { useServerOf } from '@/models/sessions'
 import { isProjectPlace } from '@/models/workbench/place'
 import { codeOf, sayError } from '@/models/workbench/server'
@@ -138,13 +138,15 @@ export function Viewer({ session, path, onBack, outside }: ViewerProps) {
         />
       )
     if (kind === 'image' || kind === 'pdf' || kind === 'video') {
-      if (data.cut)
-        return <EmptyState className="h-full" title="Too large to preview" description={`This file exceeds the ${kind === 'video' ? 50 : kind === 'pdf' ? 64 : 16} MB preview limit. ${outside ? 'Use Open in default app to view the full file.' : 'Open it on the computer that has it.'}`} />
+      if (data.cut) {
+        const limit = kind === 'pdf' ? `${Math.round(PDF_LIMIT / 2 ** 30)} GB` : kind === 'video' ? '50 MB' : '16 MB'
+        return <EmptyState className="h-full" title="Too large to preview" description={`This file exceeds the ${limit} preview limit. ${outside ? 'Use Open in default app to view the full file.' : 'Open it on the computer that has it.'}`} />
+      }
       if (kind === 'video') return <VideoPreview path={path} bytes={data.bytes} />
       if (kind === 'image') return <ImagePreview path={path} bytes={data.bytes} />
       return (
         <Suspense fallback={<Skeleton className="m-4 h-64" />}>
-          <PdfReader bytes={data.bytes} path={path} file={remote || !folder ? `${session}/${path}` : whole} forAgent={whole} onAsk={onAsk} quote={quote?.path === path ? quote : undefined} />
+          <PdfReader sha256={data.sha256} bytes={data.bytes} path={path} file={remote || !folder ? `${session}/${path}` : whole} forAgent={whole} onAsk={onAsk} quote={quote?.path === path ? quote : undefined} />
         </Suspense>
       )
     }

@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from 'react'
+import { Suspense, useEffect, useRef, useState } from 'react'
 import { FileCode2, FolderTree } from 'lucide-react'
 import { FILES_MIN, filesWidth, setIdeSizes, useIdeFocus, useIdeSizes } from '@/models/ide'
 import { keysLabel } from '@/models/keys'
+import { ArrivalIndex } from '@/features/pdf'
 import { useServerOf } from '@/models/sessions'
 import { recallDrafts, useFilesView, useFileWatch } from '@/models/workbench/files'
 import { offers } from '@/models/workbench/server'
@@ -47,7 +48,10 @@ function Folder({ place }: { place: string }) {
 
   const width = filesWidth(room, sizes.filesWidth)
   return (
-    <div ref={box} data-ide-files className="flex min-h-0 min-w-0 flex-1">
+    <div ref={box} data-files-pane data-ide-files className="flex min-h-0 min-w-0 flex-1">
+      <Suspense fallback={null}>
+        <ArrivalIndex session={place} />
+      </Suspense>
       {sizes.files && (
         <>
           <section aria-label="Files" className="flex min-h-0 shrink-0 flex-col border-r border-border" style={{ width }}>
@@ -56,7 +60,7 @@ function Folder({ place }: { place: string }) {
           <Splitter value={width} min={Math.round(Math.min(FILES_MIN, room * 0.4))} max={Math.round(room * 0.4)} step={16} onChange={(filesWidth) => setIdeSizes({ filesWidth })} onReset={() => setIdeSizes({ filesWidth: undefined })} label="Resize the files" className="relative z-10 -mx-[3px]" />
         </>
       )}
-      <section aria-label="Editor" className="flex min-h-0 min-w-0 flex-1 flex-col">
+      <section data-file-view aria-label="Editor" className="flex min-h-0 min-w-0 flex-1 flex-col">
         <Tabs session={place} tall />
         <div className="min-h-0 flex-1">
           {path ? <Viewer key={path} session={place} path={path} outside={outside} /> : <EmptyState className="h-full" icon={FileCode2} title="Open a file" description={`Pick one from the list, or press ${keysLabel('Mod+P')} to search by name.`} />}

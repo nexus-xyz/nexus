@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { paysFor, planRow } from './pays'
+import { firstPays, paysFor, planRow } from './pays'
 
 const bot = { runsOn: 'cloud', owner: 'person', agent: 'claude-code', pays: 'plan' } as const
 
@@ -24,3 +24,15 @@ it('offers a plan only where this app can start runs on it, and says why not', (
   expect(planRow(paysFor(bot, 'Acme', true)!, web)).toMatchObject({ off: true })
   expect(planRow(paysFor({ ...bot, owner: 'company' }, 'Acme', true)!, web)).toMatchObject({ off: true, detail: "Company bots are billed to Acme's budget." })
 })
+
+it('a new bot is on the plan that the person’s sessions use, and only where this app can start its runs', () => {
+  const plan = { starts: true, plansAllowed: true, route: 'subscription' }
+  expect(firstPays(plan)).toBe('plan')
+  // The person's last choice for the agent.
+  expect(firstPays({ ...plan, route: 'gateway' })).toBe('credits')
+  // The website, no plan connected, or a server that takes none for bots.
+  expect(firstPays({ ...plan, starts: false })).toBe('credits')
+  expect(firstPays({ ...plan, plansAllowed: false })).toBe('credits')
+  expect(firstPays({ ...plan, plansAllowed: undefined, route: undefined })).toBe('credits')
+})
+it('a company bot stays on the budget, whatever a personal one starts with', () => expect(paysFor({ ...bot, owner: 'company', pays: 'plan' }, 'Acme', true)?.payer).toBe('budget'))

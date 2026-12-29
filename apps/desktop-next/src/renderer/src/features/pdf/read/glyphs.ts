@@ -28,6 +28,49 @@ export type Measure = (letter: string, family: string) => number
 const BAND_ABOVE = 0.74
 const BAND_BELOW = 0.22
 
+// Allow a space drawn over a glyph to extend this many ems past its right edge.
+const SWALLOWED_EM = 0.05
+// These ligatures rarely end a word. Keep spaces after ﬀ, as in “staﬀ meeting”.
+const MID_LIGATURE = /[ﬁ-ﬄ]$/u
+
+/** A separate run preserves the position of a space drawn over the preceding glyph.
+ * Inside a run, pdf.js loses that position, so look for a ligature followed by a lowercase letter. */
+export function swallowed(previous: Glyph | undefined, box: Box, where: 'run' | 'apart', next: string | undefined): boolean {
+  if (!previous?.text.trim()) return false
+  if (where === 'run') return MID_LIGATURE.test(previous.text) && /^\p{Ll}/u.test(next ?? '')
+  const [left, top, right, bottom] = previous.box
+  const overlap = Math.min(bottom, box[3]) - Math.max(top, box[1])
+  return overlap >= 0.5 * Math.min(bottom - top, box[3] - box[1]) && box[0] >= left - 0.01 && box[2] <= right + SWALLOWED_EM * Math.max(previous.em, 1)
+}
+
+// TeX fonts can map a separate accent to a spacing character. Leave ASCII ^ and ~ alone in math and code.
+const COMBINING: Record<string, string> = {
+  '¨': '\u0308', '´': '\u0301', '`': '\u0300', 'ˆ': '\u0302', '˜': '\u0303', '¯': '\u0304',
+  '˘': '\u0306', '˙': '\u0307', '˚': '\u030a', '¸': '\u0327', '˛': '\u0328', 'ˇ': '\u030c', '˝': '\u030b'
+}
+// Require this share of the narrower box to overlap horizontally.
+const ACCENT_OVERLAP = 0.5
+
+/** TeX draws the accent first, so prefer the next letter. Keep the accent's slot for text layer offsets. */
+export function composeAccents(glyphs: Glyph[]) {
+  for (const [k, accent] of glyphs.entries()) {
+    const mark = COMBINING[accent.text]
+    if (!mark) continue
+    for (const j of [k + 1, k - 1]) {
+      const base = glyphs[j]
+      if (!base || !/^\p{L}$/u.test(base.text)) continue
+      const [a, b] = [accent.box, base.box]
+      if (Math.min(a[3], b[3]) <= Math.max(a[1], b[1])) continue
+      const across = Math.min(a[2], b[2]) - Math.max(a[0], b[0])
+      if (across < ACCENT_OVERLAP * Math.min(a[2] - a[0], b[2] - b[0])) continue
+      const letter = base.text === 'ı' ? 'i' : base.text === 'ȷ' ? 'j' : base.text
+      glyphs[j] = { ...base, text: (letter + mark).normalize('NFC') }
+      glyphs[k] = { ...accent, text: '' }
+      break
+    }
+  }
+}
+
 const isRun = (item: TextItem | TextMarkedContent): item is TextItem => 'str' in item
 const split = typeof Intl === 'object' && 'Segmenter' in Intl ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : undefined
 /** The letters of a run as a reader sees them: an accent stays with its letter. */
@@ -64,7 +107,7 @@ export function pageText(content: TextContent, viewport: { width: number; height
     let offset = 0
     let end = 0
     for (const [n, part] of parts.entries()) {
-      run.offsets.push(offset)
+      const at = offset
       offset += part.length
       const start = end
       end += (total > 0 ? widths[n]! / total : 1 / parts.length) * length
@@ -75,14 +118,26 @@ export function pageText(content: TextContent, viewport: { width: number; height
           xs.push(x + ax * s + px * h)
           ys.push(y + ay * s + py * h)
         }
-      glyphs.push({ text: part, box: [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)], em })
+      const box: Box = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]
+      const before = glyphs.at(-1)
+      if (before && !part.trim() && swallowed(before, box, n > 0 ? 'run' : 'apart', parts[n + 1])) {
+        // Give the ligature the space's share of this run so the gap cannot split the word again.
+        if (n > 0) {
+          const [left, top, right, bottom] = before.box
+          before.box = [Math.min(left, box[0]), Math.min(top, box[1]), Math.max(right, box[2]), Math.max(bottom, box[3])]
+        }
+        continue
+      }
+      run.offsets.push(at)
+      glyphs.push({ text: part, box, em })
     }
     runs.push(run)
   }
+  composeAccents(glyphs)
   return { glyphs, runs, width: viewport.width, height: viewport.height }
 }
 
-/** The glyph at `offset` in run `run`: the last one that starts at or before it. */
+/** The glyph at `offset` in run `run`: the first one that starts at or after it. */
 export function glyphAtOffset(page: PageText, run: number, offset: number): number {
   const at = page.runs[run]
   if (!at) return page.glyphs.length

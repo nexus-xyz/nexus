@@ -181,7 +181,7 @@ function Chat({ botId }: { botId: string }) {
           {chat.nexus ? <Row label="Conversations" icon="history" onPress={() => close(() => setPicking(true))} /> : null}
           <Row
             label={`About ${name}`}
-            detail="Its job, triggers and runs"
+            detail="Its history, memory and triggers"
             icon="forward"
             onPress={() => close(() => router.push({ pathname: "/bot-overview/[id]", params: { id: botId } }))}
           />

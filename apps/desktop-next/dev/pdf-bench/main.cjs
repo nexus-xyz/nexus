@@ -1,0 +1,308 @@
+// Serve one isolated renderer per job. Reusing a renderer can hang after large files.
+const { app, BrowserWindow } = require('electron')
+const http = require('node:http')
+const fs = require('node:fs')
+const path = require('node:path')
+const crypto = require('node:crypto')
+
+app.commandLine.appendSwitch('js-flags', '--expose-gc')
+// A hidden, unfocused window's renderer is otherwise put on background priority (efficiency cores): measured 4.5x
+// slower JS (a plain loop: 437 ms against Node's 96 ms). The reader's window is the focused one when a person reads.
+app.commandLine.appendSwitch('disable-renderer-backgrounding')
+app.commandLine.appendSwitch('disable-background-timer-throttling')
+app.commandLine.appendSwitch('disable-backgrounding-occluded-windows')
+if (process.env.VISIBLE !== '1') app.dock?.hide()
+// The page is local and runs only the bench. Its renderer otherwise warns about the missing policy on every job.
+process.env.ELECTRON_DISABLE_SECURITY_WARNINGS = 'true'
+const assets = path.resolve(__dirname, '../../node_modules/pdfjs-dist')
+const [jobsFile, outFile] = process.argv.slice(-2)
+const jobs = JSON.parse(fs.readFileSync(jobsFile, 'utf8'))
+const DEFAULT_TIMEOUT_MS = 300_000
+const BETWEEN_JOBS_MS = 1500
+const OVERRIDE_WAIT_MS = 1000
+const W = 728
+const H = 900
+const MAX_CAPTURE_HEIGHT = 8192
+const TYPES = { '.mjs': 'text/javascript', '.js': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm', '.svg': 'image/svg+xml' }
+let win
+let d
+const sessions = new Map()
+let at = 0
+const cache = new Map()
+
+function send(res, file) {
+  fs.readFile(file, (error, data) => {
+    if (error) return res.writeHead(404).end()
+    res.writeHead(200, { 'content-type': TYPES[path.extname(file)] ?? 'application/octet-stream' })
+    res.end(data)
+  })
+}
+const mb = (kb) => Math.round(kb / 102.4) / 10
+
+// Keep the snapshot beside the job list in the run's private temporary directory.
+async function snapshot(client, index) {
+  const file = path.join(path.dirname(jobsFile), `viewer-${index}.heapsnapshot`)
+  const fd = fs.openSync(file, 'wx', 0o600)
+  let failure
+  function chunk(_event, method, params, session) {
+    if (session || method !== 'HeapProfiler.addHeapSnapshotChunk' || failure) return
+    try {
+      fs.writeFileSync(fd, params.chunk)
+    } catch (error) {
+      failure = error
+    }
+  }
+  client.on('message', chunk)
+  try {
+    await client.sendCommand('HeapProfiler.takeHeapSnapshot')
+    if (failure) throw failure
+    return file
+  } finally {
+    client.off('message', chunk)
+    fs.closeSync(fd)
+  }
+}
+
+async function metrics(gc) {
+  if (gc) {
+    for (let n = 0; n < 2; n++) {
+      await d.sendCommand('HeapProfiler.collectGarbage').catch(() => {})
+      for (const sid of sessions.keys()) await d.sendCommand('HeapProfiler.collectGarbage', {}, sid).catch(() => {})
+    }
+  }
+  const rpid = win.webContents.getOSProcessId()
+  const out = { renderer: 0, gpu: 0, browser: 0, utility: 0, other: 0 }
+  for (const p of app.getAppMetrics()) {
+    const kb = p.memory.workingSetSize
+    if (p.pid === rpid) out.renderer += kb
+    else if (p.type === 'GPU') out.gpu += kb
+    else if (p.type === 'Browser') out.browser += kb
+    else if (p.type === 'Utility') out.utility += kb
+    else out.other += kb
+  }
+  for (const key of Object.keys(out)) out[key] = mb(out[key])
+  const main = await d.sendCommand('Runtime.getHeapUsage').catch(() => ({ usedSize: 0 }))
+  const workers = []
+  for (const [sid, info] of sessions) {
+    const heap = await d.sendCommand('Runtime.getHeapUsage', {}, sid).catch(() => undefined)
+    if (heap) workers.push({ url: info.url.split('/').pop(), used: Math.round(heap.usedSize / 1e5) / 10 })
+  }
+  return { ...out, mainHeap: Math.round(main.usedSize / 1e5) / 10, workers }
+}
+
+function frames(file) {
+  const bytes = fs.readFileSync(file)
+  const t0 = performance.now()
+  const sha = crypto.createHash('sha256').update(bytes).digest('hex')
+  const t1 = performance.now()
+  const PAGE = 512 * 1024
+  const list = []
+  for (let offset = 0, n = 0; offset < bytes.length; offset += PAGE, n++) {
+    const end = Math.min(offset + PAGE, bytes.length)
+    list.push(JSON.stringify({ id: `r${n}`, result: { content: bytes.subarray(offset, end).toString('base64'), encoding: 'base64', size: bytes.length, sha256: sha, nextOffset: end < bytes.length ? end : null, mediaType: 'application/pdf' } }))
+  }
+  const t2 = performance.now()
+  return { shaMs: t1 - t0, buildMs: t2 - t1, frames: list }
+}
+
+const server = http.createServer((req, res) => {
+  const url = new URL(req.url, 'http://127.0.0.1')
+  if (!prefix || !url.pathname.startsWith(prefix)) return res.writeHead(404).end()
+  url.pathname = url.pathname.slice(prefix.length - 1)
+  const p = url.searchParams.get('p')
+  if (url.pathname === '/') {
+    res.writeHead(200, { 'content-type': 'text/html' })
+    return res.end(`<!doctype html><meta charset=utf-8><link rel=stylesheet href="${jobs[at - 1].kind === 'book' ? 'bench.css' : 'pdfjs/web/pdf_viewer.css'}"><style>html,body{margin:0;background:#888}#pane{position:absolute;left:0;top:0;width:${W}px;height:${H}px;overflow:auto}</style><div id=pane><div class=pdfViewer></div></div><script type=module src="bench.js"></script>`)
+  }
+  if (url.pathname === '/bench.js') return send(res, process.env.PDF_BENCH_JS)
+  if (url.pathname === '/bench.css') return send(res, path.join(path.dirname(process.env.PDF_BENCH_JS), 'bench.css'))
+  if (url.pathname === '/key.worker.ts') return send(res, path.join(path.dirname(process.env.PDF_BENCH_JS), 'key.worker.js'))
+  if (url.pathname === '/cache') {
+    const key = url.searchParams.get('k')
+    if (jobs[at - 1].pass === 'warm' && req.method === 'GET') {
+      if (key === null) return res.end(JSON.stringify([...cache.keys()]))
+      if (!cache.has(key)) return res.writeHead(404).end()
+      return res.end(cache.get(key))
+    }
+    if (jobs[at - 1].pass !== 'cold' || req.method !== 'POST' || !key) return res.writeHead(400).end()
+    const current = prefix
+    const chunks = []
+    req.on('data', (chunk) => chunks.push(chunk))
+    req.on('end', () => {
+      if (current !== prefix) return res.writeHead(409).end()
+      cache.set(key, Buffer.concat(chunks))
+      res.end()
+    })
+    return
+  }
+  if (url.pathname.startsWith('/pdfjs/')) {
+    let file
+    try {
+      file = path.resolve(assets, decodeURIComponent(url.pathname.slice(7)))
+    } catch {
+      return res.writeHead(400).end()
+    }
+    if (!file.startsWith(assets + path.sep) || file.includes('\0')) return res.writeHead(404).end()
+    return send(res, file)
+  }
+  if (url.pathname === '/file' || url.pathname === '/frames') {
+    if (!p || p !== jobs[at - 1].path) return res.writeHead(404).end()
+  }
+  if (url.pathname === '/file') return send(res, p)
+  if (url.pathname === '/frames') {
+    let built
+    try {
+      built = frames(p)
+    } catch {
+      return res.writeHead(500).end()
+    }
+    res.writeHead(200, { 'content-type': 'application/json' })
+    return res.end(JSON.stringify(built))
+  }
+  if (url.pathname === '/snapshot' && jobs[at - 1].snapshot) {
+    snapshot(d, at).then((file) => res.writeHead(200).end(file), (e) => res.writeHead(500).end(String(e)))
+    return
+  }
+  // Capture the actual Chromium raster, including embedded fonts outside the visible pane.
+  if (url.pathname === '/page.png' && jobs[at - 1].kind === 'vector') {
+    const height = Number(url.searchParams.get('height'))
+    if (!Number.isInteger(height) || height < 1 || height > MAX_CAPTURE_HEIGHT) return res.writeHead(400).end()
+    d.sendCommand('Page.captureScreenshot', {
+      format: 'png', captureBeyondViewport: true, clip: { x: 0, y: 0, width: W, height, scale: 1 },
+    }).then(({ data }) => res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'no-store' }).end(Buffer.from(data, 'base64')),
+      (error) => res.writeHead(500).end(String(error)))
+    return
+  }
+  if (url.pathname === '/metrics') {
+    metrics(url.searchParams.get('gc') === '1').then((m) => res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(m)), (e) => res.writeHead(500).end(String(e)))
+    return
+  }
+  if (url.pathname === '/pressure') {
+    d.sendCommand('Memory.simulatePressureNotification', { level: 'critical' }).then(
+      () => setTimeout(() => res.writeHead(200).end('ok'), 3000),
+      (e) => res.writeHead(500).end(String(e)),
+    )
+    return
+  }
+  if (url.pathname === '/footprint') {
+    const pids = { renderer: win.webContents.getOSProcessId(), gpu: app.getAppMetrics().find((p) => p.type === 'GPU')?.pid }
+    const out = {}
+    for (const [name, pid] of Object.entries(pids)) {
+      try {
+        out[name] = require('node:child_process').execFileSync('/usr/bin/footprint', ['-p', String(pid)], { encoding: 'utf8', timeout: 60_000 }).split('\n').slice(0, 30).join('\n')
+      } catch {
+        // The bench reads only whether footprint answered, not why it did not.
+        out[name] = 'footprint did not answer for this process'
+      }
+    }
+    res.writeHead(200, { 'content-type': 'application/json' })
+    return res.end(JSON.stringify(out))
+  }
+  if (url.pathname === '/report' && req.method === 'POST') {
+    const current = prefix
+    let body = ''
+    req.setEncoding('utf8')
+    req.on('data', (chunk) => (body += chunk))
+    req.on('end', () => {
+      if (current !== prefix) return res.writeHead(409).end()
+      try {
+        report = JSON.parse(body)
+        res.writeHead(200).end('ok')
+      } catch {
+        res.writeHead(400).end()
+      }
+    })
+    return
+  }
+  if (url.pathname === '/next' && report) {
+    res.writeHead(200).end('ok')
+    finish(prefix, report)
+    return
+  }
+  res.writeHead(404).end()
+})
+
+let watchdog
+let prefix
+let report
+function finish(current, row) {
+  if (!prefix || prefix !== current) return
+  prefix = undefined
+  clearTimeout(watchdog)
+  const job = jobs[at - 1]
+  fs.appendFileSync(outFile, JSON.stringify({ ...row, job }) + '\n')
+  const result = row.result ?? {}
+  const values = {
+    ...result,
+    ...result.marks,
+    fitP50: (result.fit ?? result.fitSample)?.p50,
+    computeP50: result.printIntent_noFrameWait?.p50,
+    canvasMaxMB: (result.canvasHeldWhileScrolling_MB ?? result.canvasMB)?.max,
+    rendererMB: result.metrics?.renderer,
+  }
+  const summary = Object.entries(values)
+    .filter(([key, value]) => typeof value === 'number' || key === 'failed' && typeof value === 'string')
+    .map(([key, value]) => key + '=' + value).join(' ')
+  console.log(job.kind, job.pass ?? job.label ?? job.theme ?? '', row.error ?? summary)
+  if (win && !win.isDestroyed()) win.destroy()
+  win = undefined
+  setTimeout(next, BETWEEN_JOBS_MS)
+}
+
+async function next() {
+  if (at >= jobs.length) {
+    server.close()
+    app.quit()
+    return
+  }
+  const job = jobs[at++]
+  if (job.pass !== 'warm') cache.clear()
+  report = undefined
+  sessions.clear()
+  // A fresh URL also keeps late requests from a previous renderer out of this job.
+  const current = '/' + crypto.randomUUID() + '/'
+  prefix = current
+  watchdog = setTimeout(() => finish(current, { error: 'timeout' }), job.timeout ?? DEFAULT_TIMEOUT_MS)
+  try {
+    await makeWindow(current)
+    if (current !== prefix) return
+    if (job.kind === 'book') {
+      // The override answers only once the page's widget takes the new size, and a hidden widget may never take it, or
+      // not before a page loads. The browser keeps the override and applies it to the page; the job reports the ratio.
+      await win.loadURL('about:blank')
+      if (current !== prefix) return
+      const applied = d.sendCommand('Emulation.setDeviceMetricsOverride', { width: W, height: H, deviceScaleFactor: 2, mobile: false }).catch(() => {})
+      await Promise.race([applied, new Promise((done) => setTimeout(done, OVERRIDE_WAIT_MS))])
+    }
+    if (current !== prefix) return
+    await win.loadURL(`http://127.0.0.1:${server.address().port}${current}?job=${encodeURIComponent(JSON.stringify(job))}`)
+  } catch (error) {
+    finish(current, { error: String(error) })
+  }
+}
+
+app.on('window-all-closed', () => {})
+app.whenReady().then(async () => {
+  await new Promise((done) => server.listen(0, '127.0.0.1', done))
+  next()
+})
+
+async function makeWindow(current) {
+  win = new BrowserWindow({ width: W + 40, height: H + 40, x: 40, y: 40, show: jobs[at - 1].kind !== 'book' && process.env.VISIBLE === '1', focusable: false, webPreferences: { backgroundThrottling: false, paintWhenInitiallyHidden: true, sandbox: true, contextIsolation: true } })
+  win.webContents.on('console-message', (event) => {
+    const message = event.message ?? event
+    if (typeof message === 'string' && /error|Error|warn/i.test(message)) console.log('PAGE', message.slice(0, 300))
+  })
+  win.webContents.on('render-process-gone', (_e, details) => {
+    finish(current, { crashed: true, error: 'render-process-gone', details })
+  })
+  d = win.webContents.debugger
+  d.attach('1.3')
+  d.on('message', (_e, method, params) => {
+    if (current !== prefix) return
+    if (method === 'Target.attachedToTarget') sessions.set(params.sessionId, params.targetInfo)
+    if (method === 'Target.detachedFromTarget') sessions.delete(params.sessionId)
+  })
+  await d.sendCommand('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true })
+  win.webContents.on('did-finish-load', () => d.sendCommand('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }).catch(() => {}))
+}

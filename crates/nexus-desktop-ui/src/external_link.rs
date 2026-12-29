@@ -160,7 +160,10 @@ fn without_pictures(view: TextView) -> TextView {
         .markdown_extensions(remote_picture::extensions())
 }
 
-fn open_clicked_link(href: &SharedString, event: &ClickEvent, _: &mut Window, cx: &mut App) {
+fn open_clicked_link(href: &SharedString, event: &ClickEvent, window: &mut Window, cx: &mut App) {
+    if opens(event) && crate::cited_answers::follow(href, window, cx) {
+        return;
+    }
     open_clicked(href, event, cx);
 }
 

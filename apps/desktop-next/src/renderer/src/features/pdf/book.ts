@@ -1,20 +1,26 @@
 import * as pdfjs from 'pdfjs-dist'
-import type { EventBus, PDFLinkService, PDFViewer as Viewer } from 'pdfjs-dist/web/pdf_viewer.mjs'
+import type { PDFLinkService, PDFViewer as Viewer } from 'pdfjs-dist/web/pdf_viewer.mjs'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
 import commentIcon from 'pdfjs-dist/web/images/annotation-note.svg?inline'
 import { createStore } from 'zustand'
 import { DocText, type Leaf } from './read/anchor'
 import { type Info, oneLine } from './read/citation'
 import { countWords, findOn, type Matches, MOST, noMatches, query, stepped, withPages } from './read/find'
+import { Blocks } from './read/blocks'
 import { glyphAtOffset, type PageText, pageText } from './read/glyphs'
 import { jumped, NO_TRAIL, type Trail, travelled } from './read/history'
 import { type Labels, printedLabels } from './read/labels'
+import { inferLabels } from './read/labelsInfer'
 import { type Entry, type Item, readOutline, type Spot } from './read/outline'
 import { fold, glyphsIn, indexPage, type PageIndex } from './read/pageIndex'
-import { marksIn, type OtherMark } from './read/marks'
-import { AROUND, inOrder, type Mark, NO_PAGE, type Span, textAcross } from './read/text'
+import { afterFirstPaint, marksByWindow, marksIdle } from './read/marks'
+import { AROUND, inOrder, type Mark, NO_PAGE, ordered, type Page, runningLines, runsOn, type Span, textAcross } from './read/text'
 import { between, fitted, type Pose, textBlock } from './read/textBlock'
 import { paint, type PageTheme } from './read/theme'
+import { SlowPages } from './read/slowPages'
+import { pageWindow } from './read/window'
+import { cachedIndex, saveIndex } from './cache'
+import { keyOf } from './read/key'
 import { measure, openPdf } from './file'
 import { type Layout, type Reading, SCALES, within, type Zoom } from './reading'
 
@@ -28,7 +34,9 @@ const parts = import('pdfjs-dist/web/pdf_viewer.mjs')
 /** pdf.js's scale is of a page at 96 pixels an inch; ours is pixels a point. */
 const POINT = 0.75
 /** Pages whose letters are held. Of the others only the words are. */
-const HELD = 40
+const HELD = 6
+/** Notes need folded offsets after eviction. Find restores the original spelling before building snippets. */
+const NO_SNIPPET = new Uint32Array()
 /** How long a followed quote is marked. */
 const FLASH = 2500
 /** To a block of text and back. */
@@ -90,13 +98,19 @@ const BLANK: BookState = { pages: 0, failed: false, spot: { page: 1, down: 0 }, 
 export const NO_BOOK = createStore<BookState>(() => BLANK)
 
 interface PageView {
+  id: number
+  renderingState: number
+  destroy(): void
   div: HTMLElement
   canvas?: HTMLCanvasElement
   detailView?: { canvas?: HTMLCanvasElement } | null
   reset(options?: object): void
 }
+interface Visible {
+  views: { id: number }[]
+}
 interface Insides {
-  _getVisiblePages(): { views: { id: number }[] }
+  _getVisiblePages(): Visible
 }
 
 export class Book {
@@ -104,7 +118,6 @@ export class Book {
   readonly host: HTMLDivElement
   private viewer?: Viewer
   private links?: PDFLinkService
-  private bus?: EventBus
   private pdf?: PDFDocumentProxy
   private readonly texts = new Map<number, PageText>()
   private readonly asked = new Map<number, Promise<PageText>>()
@@ -118,7 +131,12 @@ export class Book {
   private aim?: Spot
   private runs = new WeakMap<Element, Map<Node, number>>()
 
-  constructor(host: HTMLDivElement, bytes: Uint8Array, reading: Reading) {
+  private keyed?: Promise<string>
+  get key() {
+    return (this.keyed ??= keyOf(this.bytes))
+  }
+
+  constructor(host: HTMLDivElement, private bytes: Uint8Array, reading: Reading) {
     this.host = host
     this.store = createStore<BookState>(() => ({ ...BLANK, spot: reading.spot, page: reading.spot.page, zoom: reading.zoom, layout: reading.mode, theme: reading.theme }))
     this.watch = new ResizeObserver(() => this.fit())
@@ -133,14 +151,14 @@ export class Book {
   }
 
   private async open(bytes: Uint8Array, reading: Reading) {
-    const { EventBus, PDFLinkService, PDFViewer } = await parts
+    const { EventBus, PDFLinkService, PDFViewer, RenderingStates } = await parts
     if (this.gone) return
     // Under what the reader puts on the pages.
     const pages = document.createElement('div')
     this.host.prepend(pages)
     this.pages = pages
     pages.className = 'pdfViewer'
-    const bus = (this.bus = new EventBus())
+    const bus = new EventBus()
     const links = (this.links = new PDFLinkService({ eventBus: bus }))
     // A link inside the document is a jump: there is a way back.
     const go = links.goToDestination.bind(links)
@@ -150,8 +168,32 @@ export class Book {
       else await go(dest)
     }
     // pdf.js puts the name that the file gives a comment's icon after the path: after a #, it asks for nothing.
-    const viewer = (this.viewer = new PDFViewer({ container: this.host, viewer: pages, eventBus: bus, linkService: links, removePageBorders: true, imageResourcesPath: `${commentIcon}#`, annotationMode: pdfjs.AnnotationMode.ENABLE_STORAGE, abortSignal: this.off.signal } as ConstructorParameters<typeof PDFViewer>[0]))
+    const viewer = (this.viewer = new PDFViewer({ container: this.host, viewer: pages, eventBus: bus, linkService: links, enableHWA: true, removePageBorders: true, imageResourcesPath: `${commentIcon}#`, annotationMode: pdfjs.AnnotationMode.ENABLE_STORAGE, abortSignal: this.off.signal } as ConstructorParameters<typeof PDFViewer>[0]))
     links.setViewer(viewer)
+
+    // Use the queue's direction for both decisions. It also knows about page turns and document ends.
+    const queue = viewer.renderingQueue!
+    const first = queue.getHighestPriority.bind(queue)
+    let down = true
+    queue.getHighestPriority = (visible: Visible, views: PageView[], forward, extra, noDetail) => {
+      down = forward
+      const priority = first(visible, views, forward, extra, noDetail)
+      if (priority) return priority
+      const { ahead } = pageWindow(visible.views.map(({ id }) => id), forward, views.length)
+      for (const page of ahead) {
+        const view = views[page - 1]!
+        if (view.renderingState !== RenderingStates.FINISHED) return view
+      }
+      return null
+    }
+    this.trim = (frames) => {
+      if (!frames.length) return
+      const { keep, ahead } = pageWindow(frames.map(({ page }) => page), down, viewer.pagesCount, this.state.layout === 'one_page' ? 0 : undefined)
+      for (const view of viewer.getCachedPageViews() as Set<PageView>) {
+        if (keep.has(view.id) || ahead.includes(view.id)) continue
+        if (view.renderingState === RenderingStates.FINISHED || view.renderingState === RenderingStates.PAUSED) view.destroy()
+      }
+    }
 
     bus.on('pagesinit', () => {
       this.layOut()
@@ -174,12 +216,19 @@ export class Book {
     })
     // Letters in three colours for a flat screen's pixels would turn into fringes on other paper. pdf.js asks for its
     // context after this, and gets the first one made.
-    bus.on('pagerender', ({ source: { canvas } }: { source: PageView }) => {
+    const slow = new SlowPages(this.key, this.off.signal, () => this.state)
+    bus.on('pagerender', ({ source }: { source: PageView }) => {
+      const { canvas } = source
       if (this.state.theme !== 'light') canvas?.getContext('2d', { alpha: true })
+      if (canvas && this.view(source.id) === source) slow.start(source)
     })
     // `source`: a page, or the part of one that is drawn sharp at a high zoom.
-    bus.on('pagerendered', ({ source: { canvas }, cssTransform }: { source: PageView; cssTransform?: boolean }) => {
+    bus.on('pagerendered', ({ source, cssTransform, isDetailView, error }: { source: PageView; cssTransform?: boolean; isDetailView?: boolean; error?: unknown }) => {
+      const { canvas } = source
+      if (canvas && !isDetailView) slow.finish(source, canvas, !!cssTransform || !!error)
       if (cssTransform || !canvas) return
+      this.allowMarks?.(afterFirstPaint(this.openedAt))
+      this.allowMarks = undefined
       paint(canvas, this.state.theme)
       canvas.dataset.themed = ''
       this.look()
@@ -192,6 +241,10 @@ export class Book {
     // The person took over.
     for (const kind of ['wheel', 'pointerdown', 'keydown'] as const) this.host.addEventListener(kind, () => (this.aim = undefined), { passive: true, capture: true, signal: this.off.signal })
     document.addEventListener('selectionchange', () => this.selected(), { signal: this.off.signal })
+    // Where a drag's pointer is: the browser may end the selection in a note the pointer has not reached.
+    this.host.addEventListener('pointermove', ({ buttons, clientX, clientY }) => {
+      if (buttons) this.pointer = { x: clientX, y: clientY }
+    }, { passive: true, signal: this.off.signal })
 
     this.file = openPdf(bytes)
     let pdf: PDFDocumentProxy
@@ -208,7 +261,10 @@ export class Book {
     this.set({ pages: pdf.numPages })
     this.tellOpen()
     // None of these may hold up reading, or stop it.
-    void pdf.getPageLabels().then((labels) => this.set({ labels: printedLabels(labels, pdf.numPages) }), () => {})
+    void pdf
+      .getPageLabels()
+      .then((labels) => printedLabels(labels, pdf.numPages) ?? inferLabels(pdf.numPages, (page) => this.letters(page)))
+      .then((labels) => this.set({ labels }), () => {})
     void pdf.getMetadata().then(({ info }) => this.set({ info: { title: oneLine((info as Record<string, unknown>).Title), author: oneLine((info as Record<string, unknown>).Author) } }), () => {})
     void pdf
       .getOutline()
@@ -217,11 +273,27 @@ export class Book {
   }
 
   close() {
+    if (this.gone) return
     this.gone = true
     this.off.abort()
     this.watch.disconnect()
+    if (this.looking) cancelAnimationFrame(this.looking)
+    clearTimeout(this.flashing)
+    this.viewer?.setDocument(null)
+    this.links?.setDocument(null)
+    this.viewer?.cleanup()
     this.file?.close()
     this.pages?.remove()
+    this.trim = undefined
+    this.viewer = undefined
+    this.links = undefined
+    this.pdf = undefined
+    this.file = undefined
+    this.pages = undefined
+    this.keyed = undefined
+    this.bytes = new Uint8Array()
+    this.waiting.clear()
+    this.asked.clear()
     this.texts.clear()
     this.index.length = 0
   }
@@ -232,6 +304,7 @@ export class Book {
     return this.viewer?.getPageView(page - 1) as PageView | undefined
   }
 
+  private trim?: (frames: Frame[]) => void
   private looking = 0
   /** Reads which pages are in view, once a frame. */
   private look() {
@@ -249,6 +322,7 @@ export class Book {
       const first = row.find((frame) => frame.page === this.state.spot.page && Math.abs(frame.top - row[0]!.top) < 1) ?? row[0]
       const spot = first && !this.aim ? { page: first.page, down: Math.min(Math.max((host.scrollTop - first.top) / first.height, 0), 1) } : this.state.spot
       const same = frames.length === this.state.frames.length && frames.every((frame, n) => (Object.keys(frame) as (keyof Frame)[]).every((key) => frame[key] === this.state.frames[n]![key]))
+      this.trim?.(frames)
       this.set({ ...(!same && { frames }), ...((spot.page !== this.state.spot.page || spot.down !== this.state.spot.down) && { spot }) })
       for (const frame of frames) if (!this.texts.has(frame.page)) void this.text(frame.page).catch(() => {})
     })
@@ -365,6 +439,7 @@ export class Book {
     let to = back?.from
     if (!to) {
       const { glyphs } = await this.text(here.page).catch(() => ({ glyphs: [] }))
+      if (this.gone) return
       to = fitted(here, textBlock(glyphs, ...here.at), [this.host.clientWidth, this.host.clientHeight])
     }
     // The way back starts from what of its page is in view now.
@@ -421,10 +496,22 @@ export class Book {
     this.viewer?.update()
   }
 
+  private readonly openedAt = performance.now()
+  private allowMarks?: (ready: Promise<void>) => void
+  private readonly marksReady = new Promise<void>((done) => (this.allowMarks = done))
+
   /** Marks that the file has from other apps. */
-  async marks(): Promise<OtherMark[]> {
-    await this.opened
-    return this.pdf && !this.gone ? marksIn(this.pdf, () => this.gone) : []
+  async *marks() {
+    await this.marksReady
+    await marksIdle()
+    if (!this.pdf || this.gone) return
+    const { frames, page } = this.state
+    try {
+      yield* marksByWindow(this.pdf, () => this.gone, frames.length ? frames.map((frame) => frame.page) : [page])
+    } catch (error) {
+      // Closing the document rejects any pending page request.
+      if (!this.gone) throw error
+    }
   }
   private hidden: readonly string[] = []
   /** Those that are notes here now are drawn once. */
@@ -454,26 +541,55 @@ export class Book {
     }
     return asked
   }
+  /** Read a sample without evicting pages in view or changing the read count. */
+  private async letters(number: number): Promise<PageText> {
+    if (!this.pdf || this.gone) throw new Error('The PDF is not open.')
+    const page = await this.pdf.getPage(number)
+    return pageText(await page.getTextContent({ includeMarkedContent: true, disableNormalization: true }), page.getViewport({ scale: 1 }), measure)
+  }
+
   private async readPage(number: number): Promise<PageText> {
     if (!this.pdf) throw new Error('The PDF is not open.')
     const page = await this.pdf.getPage(number)
     const text = pageText(await page.getTextContent({ includeMarkedContent: true, disableNormalization: true }), page.getViewport({ scale: 1 }), measure)
     if (this.gone) return text
     this.texts.set(number, text)
-    this.index[number - 1] ??= indexPage(text.glyphs)
+    const index = this.index[number - 1]
+    if (!index || index.textStarts === NO_SNIPPET) this.index[number - 1] = indexPage(text.glyphs)
     for (const old of this.texts.keys()) {
       if (this.texts.size <= HELD) break
-      if (!this.state.frames.some((frame) => frame.page === old)) this.texts.delete(old)
+      if (this.state.frames.some((frame) => frame.page === old)) continue
+      this.texts.delete(old)
+      this.trimIndex(old - 1)
     }
     this.set({ read: this.state.read + 1 })
     return text
   }
   held = (page: number) => this.texts.get(page)
 
+  private indexing = false
+  private trimIndex(at: number) {
+    if (this.indexing || this.state.finding || this.wanted || this.texts.has(at + 1)) return
+    const page = this.index[at]
+    if (!page || page.textStarts === NO_SNIPPET) return
+    this.index[at] = { ...page, text: '', textStarts: NO_SNIPPET }
+    this.reading = undefined
+  }
+
   /** Reads every page's words, from the one in view round to it, one at a time: a page to draw never waits for more. */
   readAll(each?: () => void): Promise<void> {
     if (each) this.waiting.add(each)
-    return (this.reading ??= this.opened.then(() => this.readEach()))
+    return (this.reading ??= this.opened.then(async () => {
+      this.indexing = true
+      try {
+        await this.readEach()
+      } catch (error) {
+        if (!this.gone) throw error
+      } finally {
+        this.indexing = false
+        this.index.forEach((_, at) => this.trimIndex(at))
+      }
+    }))
   }
   /** Once the file's pages can be asked for. Never, for one that does not open. */
   private tellOpen!: () => void
@@ -483,15 +599,34 @@ export class Book {
   private async readEach() {
     if (!this.pdf) return
     const pages = this.pdf.numPages
+    const key = await this.key
+    if (this.gone) return
+    const cached = await cachedIndex(key)
+    if (this.gone) return
+    if (cached?.length === pages && cached.every(Boolean)) {
+      for (let at = 0; at < pages; at++) this.index[at] = cached[at]
+      this.searchOn(cached.map((_, at) => at))
+      for (const each of this.waiting) each()
+    } else {
+      await this.readMissing(pages)
+      if (!this.gone) void saveIndex(key, this.index)
+    }
+    this.waiting.clear()
+    if (!this.gone) this.set({ noText: this.index.every((page) => !page?.folded.trim()) })
+  }
+
+  private async readMissing(pages: number) {
+    if (!this.pdf) return
     const from = this.state.page - 1
     let since = performance.now()
     let found: number[] = []
     for (let n = 0; n < pages && !this.gone; n++) {
       const at = (from + n) % pages
-      if (!this.index[at]) {
+      if (!this.index[at] || this.index[at].textStarts === NO_SNIPPET) {
         const page = await this.pdf.getPage(at + 1)
         const text = pageText(await page.getTextContent({ includeMarkedContent: true, disableNormalization: true }), page.getViewport({ scale: 1 }), measure).glyphs
-        this.index[at] ??= indexPage(text)
+        if (this.gone) return
+        this.index[at] = indexPage(text)
       }
       found.push(at)
       if (performance.now() - since < 60 && n < pages - 1) continue
@@ -502,8 +637,6 @@ export class Book {
       // Let the window draw and hear.
       await new Promise((done) => setTimeout(done))
     }
-    this.waiting.clear()
-    if (!this.gone) this.set({ noText: this.index.every((page) => !page?.folded.trim()) })
   }
 
   /** A page's words as passages are found in them, once it was read. */
@@ -530,7 +663,7 @@ export class Book {
     let room = MOST + 1
     const found = [...pages].sort((a, b) => a - b).flatMap((page) => {
       const index = this.index[page]
-      if (!index || matches.searched[page]) return []
+      if (!index || index.textStarts === NO_SNIPPET || matches.searched[page]) return []
       const hits = findOn(page, index, this.wanted!, room)
       room -= hits.length
       return [{ page, hits }]
@@ -595,6 +728,7 @@ export class Book {
     this.asksCursor = true
     this.typing = undefined
     this.set({ finding: false, matches: undefined })
+    this.index.forEach((_, at) => this.trimIndex(at))
   }
   get countWords() {
     const { matches, noText } = this.state
@@ -640,18 +774,62 @@ export class Book {
 
   /** A pointer or a key that may change it is down. */
   select(on: boolean) {
+    if (on) this.pointer = undefined
     this.set({ choosing: on })
   }
   private selected() {
     const now = document.getSelection()
     if (!this.state.choosing || !now?.anchorNode || !now.focusNode || !this.host.contains(now.focusNode)) return
-    const b = this.markOf(now.focusNode, now.focusOffset)
+    const dom = this.markOf(now.focusNode, now.focusOffset)
     // Far from where it started, that page may be gone.
     const a = this.markOf(now.anchorNode, now.anchorOffset) ?? this.state.selection?.a
-    if (!a || !b) return
-    const [from, to] = inOrder(a, b)
-    const empty = now.isCollapsed || (from.page === to.page && from.glyph >= to.glyph)
+    if (!a || !dom) return
+    const b = this.dragEnd(a, dom)
+    const [from, to] = ordered(a, b, this.pageOf)
+    const empty = now.isCollapsed || (from.page === to.page && from.glyph === to.glyph)
+    // Compare the edge lines while dragging, even when only one page is visible.
+    if (!empty && this.state.selection?.b.page !== b.page) {
+      for (let n = Math.max(0, b.page - AROUND); n <= Math.min(this.state.pages - 1, b.page + AROUND); n++) {
+        if (!this.texts.has(n + 1)) void this.text(n + 1).catch(() => {})
+      }
+    }
     this.set({ selection: empty ? undefined : { a, b } })
+  }
+  private pointer?: { x: number; y: number }
+  /** A drag's end on the page of its start: not in a note or caption beside the text that the pointer has not reached. */
+  private dragEnd(a: Mark, b: Mark): Mark {
+    const text = a.page === b.page ? this.texts.get(b.page + 1) : undefined
+    const frame = this.state.frames.find((one) => one.page === b.page + 1)
+    if (!text || !frame || !this.pointer) return b
+    const at = this.host.getBoundingClientRect()
+    const x = (this.pointer.x - at.left + this.host.scrollLeft - frame.left) / frame.scale
+    const y = (this.pointer.y - at.top + this.host.scrollTop - frame.top) / frame.scale
+    return { page: b.page, glyph: this.blocksOf(text).dragEnd(text.glyphs, a.glyph, b.glyph, x, y) }
+  }
+  private readonly blocked = new WeakMap<PageText, Blocks>()
+  /** A page's blocks in reading order, made once for its letters. */
+  blocksOf(text: PageText): Blocks {
+    let blocks = this.blocked.get(text)
+    if (!blocks) this.blocked.set(text, (blocks = Blocks.of(text.glyphs)))
+    return blocks
+  }
+  /** A held page (from 0) as the selection reads it. */
+  pageOf = (page: number): Page => {
+    const text = this.texts.get(page + 1)
+    return text ? { glyphs: text.glyphs, height: text.height, blocks: this.blocksOf(text) } : NO_PAGE
+  }
+  private readonly heads = new WeakMap<PageText, { read: number; spans: Span[] }>()
+  /** Reuse the matches as the pointer moves, until another page arrives. */
+  selectionRuns(from: Mark, to: Mark, at: number): Span[] {
+    const text = this.texts.get(at + 1)
+    if (!text || at < from.page || at > to.page) return []
+    const { read } = this.state
+    let heads = this.heads.get(text)
+    if (heads?.read !== read) {
+      heads = { read, spans: runningLines(at, this.pageOf) }
+      this.heads.set(text, heads)
+    }
+    return runsOn(from, to, at, this.pageOf(at), heads.spans)
   }
   /** The letter that a place of the text layer is before. */
   private markOf(node: Node, offset: number): Mark | undefined {
@@ -677,22 +855,33 @@ export class Book {
     this.set({ selection: { a: { page: 0, glyph: 0 }, b: { page: this.state.pages - 1, glyph: Infinity } } })
   }
   /** The selection's first and last letter: an end is before a letter, so the last one is the one ahead of it. */
-  static ends({ a, b }: Selection): [Mark, Mark] {
-    const [from, to] = inOrder(a, b)
+  static ends({ a, b }: Selection, page?: (page: number) => Page): [Mark, Mark] {
+    // On one page with blocks, the ends are in the blocks' reading order.
+    const [from, to] = page ? ordered(a, b, page) : inOrder(a, b)
     return to.glyph > 0 ? [from, { page: to.page, glyph: to.glyph - 1 }] : [from, { page: Math.max(to.page - 1, from.page), glyph: Infinity }]
   }
   /** Its words, or a promise of them while a page is still to be read. Never a part of them. */
   words(selection: Selection): string | Promise<string> {
-    const [from, to] = Book.ends(selection)
-    const over = from.page !== to.page
-    const first = Math.max(from.page - (over ? AROUND : 0), 0)
-    const last = Math.min(to.page + (over ? AROUND : 0), this.state.pages - 1)
+    const [from, to] = Book.ends(selection, this.pageOf)
+    const first = Math.max(from.page - AROUND, 0)
+    const last = Math.min(to.page + AROUND, this.state.pages - 1)
     const numbers = Array.from({ length: last - first + 1 }, (_, n) => first + n)
-    const read = (texts: Map<number, PageText>) => textAcross(from, to, (page) => texts.get(page) ?? NO_PAGE)
+    const read = (texts: Map<number, PageText>) =>
+      textAcross(from, to, (page) => {
+        const text = texts.get(page)
+        return text ? { glyphs: text.glyphs, height: text.height, blocks: this.blocksOf(text) } : NO_PAGE
+      })
     const held = new Map(numbers.flatMap((page) => (this.texts.has(page + 1) ? [[page, this.texts.get(page + 1)!] as const] : [])))
     if (held.size === numbers.length) return read(held)
     return (async () => {
-      for (const page of numbers) if (!held.has(page)) held.set(page, await this.text(page + 1))
+      for (const page of numbers) {
+        if (held.has(page)) continue
+        try {
+          held.set(page, await this.text(page + 1))
+        } catch (error) {
+          if (page >= from.page && page <= to.page) throw error
+        }
+      }
       return read(held)
     })()
   }

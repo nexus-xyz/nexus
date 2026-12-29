@@ -1,7 +1,7 @@
 import type { SidebarGroup } from '@shared/view-models'
 import { memo, Suspense, useEffect, useRef, useState } from 'react'
 import { AlarmClock, BellDot, CircleCheck, Download, FolderOpen, FolderPlus, LayoutList, Plus, SquarePen, X } from 'lucide-react'
-import { BotsGroup, Held, keepRows, useHeldRows } from '@/features/bots'
+import { BotsGroup, Held, keepRows, NexusFound, useHeldRows } from '@/features/bots'
 import { CloudNotYet } from '@/features/safety'
 import { Following } from '@/features/team'
 import { useAccess } from '@/models/access'
@@ -20,6 +20,7 @@ import { Archived, Aside } from './Aside'
 import { EdgeCue } from './EdgeCue'
 import { Group } from './Group'
 import { Loading } from './Loading'
+import { NexusChats } from './NexusChats'
 import { RailList } from './RailList'
 const SavedList = part(() => import('./SavedList').then((m) => m.SavedList))
 import { SessionRow } from './SessionRow'
@@ -125,7 +126,7 @@ function Find() {
 }
 
 function List() {
-  const { groups, snoozed, settled } = useSidebar((s) => s.rail.work)
+  const { groups, apart, snoozed, settled } = useSidebar((s) => s.rail.work)
   const waits = useSidebar((s) => s.rail.waiting)
   const letters = useSidebar((s) => s.rail.letters)
   const loaded = useSidebar((s) => s.loaded)
@@ -141,7 +142,7 @@ function List() {
     if (saved) return <Suspense><SavedList /></Suspense>
     return failed.cloud || failed.local ? <EmptyState title="Couldn't load your sessions" action={again} /> : <Loading />
   }
-  if (searching && groups.length === 0) {
+  if (searching && groups.length === 0 && !apart) {
     return <EmptyState title="No projects or sessions found" description="Try another name or branch." action={<Button size="sm" onClick={() => findSessions('')}>Clear search</Button>} />
   }
   const near = nearOf(groups)
@@ -155,9 +156,18 @@ function List() {
         </p>
       )}
       {/* Its children move for each other: a session that comes, goes or changes place moves what is below it. */}
-      <AnimatedList still={searching} from={arrived} of={shapeOf([{ key: 'waits', rows: waits }, ...groups, { key: 'snoozed', rows: snoozed }, { key: 'done', rows: settled }])}>
+      <AnimatedList still={searching} from={arrived} of={shapeOf([{ key: 'waits', rows: waits }, ...(apart ? [apart] : []), ...groups, { key: 'snoozed', rows: snoozed }, { key: 'done', rows: settled }])}>
       {!searching && <NeedsYou key="needs-you" />}
       {!searching && <Bots key="bots" />}
+      {/* A search hides the bots, and finds the sessions with Nexus under its row all the same. */}
+      {searching && apart && (
+        <div key="nexus" className="mt-2">
+          <Suspense>
+            <NexusFound />
+          </Suspense>
+          <NexusChats />
+        </div>
+      )}
       {groups.length === 0 && !(waiting && saved) && (
         <div key="none" className="mt-2">
           {commands.get('project.new')?.when?.() && <ListRow icon={FolderPlus} label="New project" onClick={() => commands.get('project.new')?.run()} />}
@@ -195,6 +205,8 @@ const LINE = 32
 /** Which sessions stand where, in one word. */
 const shapeOf = (all: readonly { key: string; rows: readonly { id: string }[] }[]) => all.map(({ key, rows }) => [key, ...rows.map(({ id }) => id)].join(' ')).join('\n')
 
+const CHATS = <NexusChats />
+
 /**
  * The bots, where they are on. A change of the sessions does not draw them again. Their part loads once the sessions are
  * drawn, and the sessions do not wait for it. Until then its place is held, so the projects below do not move under the
@@ -205,8 +217,11 @@ const Bots = memo(function Bots() {
   const known = signedIn && answered
   const rows = useHeldRows()
   const bots = !!features.bots
-  // Nexus is the first of them, also where the organization has turned bots off.
-  const nexus = useNexusThere()
+  // Nexus is the first of them, also where the organization has turned bots off. Its row stays while sessions are listed
+  // under it: they show nowhere else.
+  const there = useNexusThere()
+  const listed = useSidebar((s) => !!s.rail.work.apart)
+  const nexus = there || listed
   const on = known ? bots || nexus : rows !== undefined
   // Gateway said that they are off. A failed read says nothing.
   const off = !!roleName && !on
@@ -217,7 +232,7 @@ const Bots = memo(function Bots() {
     <div>
       {on && (
         <Suspense fallback={<Held folded={folded[0]} rows={rows} />}>
-          {known ? <BotsGroup on={bots} nexus={nexus} folded={folded} all={all} /> : <Held folded={folded[0]} rows={rows} />}
+          {known ? <BotsGroup on={bots} nexus={nexus} chats={CHATS} folded={folded} all={all} /> : <Held folded={folded[0]} rows={rows} />}
         </Suspense>
       )}
     </div>

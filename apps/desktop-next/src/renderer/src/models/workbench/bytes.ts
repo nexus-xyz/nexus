@@ -1,6 +1,10 @@
 // Terminal bytes and files travel as base64.
 
+const fromBase64 = (Uint8Array as { fromBase64?: (data: string) => Uint8Array }).fromBase64
+const toBase64 = (Uint8Array.prototype as { toBase64?: () => string }).toBase64
+
 export function decode(data: string): Uint8Array {
+  if (fromBase64) return fromBase64(data)
   const text = atob(data)
   const bytes = new Uint8Array(text.length)
   for (let i = 0; i < text.length; i++) bytes[i] = text.charCodeAt(i)
@@ -8,6 +12,7 @@ export function decode(data: string): Uint8Array {
 }
 
 export function encode(bytes: Uint8Array): string {
+  if (toBase64) return toBase64.call(bytes)
   let text = ''
   for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
   return btoa(text)

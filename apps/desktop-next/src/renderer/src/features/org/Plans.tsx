@@ -1,11 +1,14 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
-import { confirm, Loaded, Row, Section, useSave, useWeb } from '@/features/settings'
-import { notify } from '@/models/notices'
+import { confirm, Loaded, Row, Section, useSave } from '@/features/settings'
+import { failed, notify } from '@/models/notices'
 import { call } from '@/services/platform'
 import { Badge, Button, Input, Select } from '@/ui'
-import type { Billing, Plan, PlanAsk, PlanChange } from '@shared/rest/billing'
+import type { Billing, LivePlan, Plan, PlanAsk, PlanChange } from '@shared/rest/billing'
+import { canCancel, cancelWords } from './cancelPlan'
 import { day, usd } from './format'
+import { discountWords, holdWords } from './planNotes'
+import { useStripe } from './stripeReturn'
 
 /** What the person approves before a change, from Gateway's priced dry run. */
 const preview = (change: PlanChange) =>
@@ -15,13 +18,47 @@ const preview = (change: PlanChange) =>
 
 /** After a change that went through, or waits for the bank or for Stripe. */
 function useDone() {
-  const web = useWeb()
+  const stripe = useStripe()
   return (change: PlanChange, said: string) => {
     if (change.url) {
-      web.openUrl(change.url)
+      stripe(change.url)
       notify("Approve the payment on your bank's page in your browser. It shows here once Stripe confirms it.")
     } else notify(change.pending ? 'Updating your plan. This can take a few minutes.' : said, { tone: 'success' })
   }
+}
+
+/** What waits for the period's end, or nothing. */
+function waiting(live: LivePlan, plans: Plan[]) {
+  const to = live.pending
+  if (live.ends || to?.plan === 'free') return `Your plan ends on ${day(live.ends || to!.at)}.`
+  if (!to) return ''
+  const name = plans.find((p) => p.key === to.plan)?.name
+  if (to.plan !== live.plan) return `Your plan changes${name ? ` to ${name}` : ''} on ${day(to.at)}.`
+  if (to.interval && to.interval !== live.interval) return `Your plan is billed ${to.interval}ly from ${day(to.at)}.`
+  return to.seats && to.seats !== live.seats ? `Your plan goes down to ${to.seats} seat${to.seats === 1 ? '' : 's'} on ${day(to.at)}.` : `A change is scheduled for ${day(to.at)}.`
+}
+
+/** The way back from a cancel or a scheduled change. */
+function Waiting({ live, plans, held }: { live: LivePlan; plans: Plan[]; held: boolean }) {
+  const label = waiting(live, plans)
+  if (!label) return null
+  const keep = () =>
+    confirm({
+      title: 'Keep your plan as it is?',
+      body: `The ${live.ends || live.pending?.plan === 'free' ? 'cancellation' : 'scheduled change'} is removed, and your plan renews as before. Nothing is charged today.`,
+      action: 'Keep my plan',
+      run: async () => {
+        await call('billing.keepPlan')
+        notify('Your plan stays as it is.', { tone: 'success' })
+      },
+    })
+  return (
+    <Row label={label}>
+      <Button size="sm" disabled={held} onClick={keep}>
+        Keep my plan
+      </Button>
+    </Row>
+  )
 }
 
 export function Plans({ data }: { data: Billing }) {
@@ -29,9 +66,11 @@ export function Plans({ data }: { data: Billing }) {
   const [billed, setBilled] = useState<'month' | 'year' | null>(null)
   const interval = billed ?? data.live?.interval ?? 'month'
   const save = useSave(['billing'])
-  const web = useWeb()
+  const stripe = useStripe()
   const done = useDone()
   const live = data.live
+  // A change sent now could be bought twice, or be refused.
+  const held = !!data.planHold
 
   const choose = (plan: Plan) =>
     void save.save(async () => {
@@ -39,7 +78,7 @@ export function Plans({ data }: { data: Billing }) {
       if (!live) {
         const { url } = await call('billing.startPlan', ask)
         if (!url) throw new Error("Couldn't open Stripe. Try again.")
-        return web.openUrl(url)
+        return stripe(url)
       }
       const change = await call('billing.changePlan', { ...ask, dryRun: true })
       confirm({
@@ -50,11 +89,31 @@ export function Plans({ data }: { data: Billing }) {
       })
     })
 
+  /** The preview first: its day is what the person agrees to. Nothing is saved by it, so it says nothing but a refusal. */
+  const cancel = () => {
+    const ask: PlanAsk = { plan: 'free', interval: 'month' }
+    void call('billing.changePlan', { ...ask, dryRun: true }).then(
+      ({ at }) =>
+        confirm({
+          title: 'Cancel your plan?',
+          body: cancelWords(data.cancels!, day(at)),
+          action: 'Cancel plan',
+          cancel: 'Keep plan',
+          danger: true,
+          run: async () => {
+            await call('billing.changePlan', { ...ask, dryRun: false })
+            notify(`Your plan ends on ${day(at)}.`, { tone: 'success' })
+          },
+        }),
+      failed("Couldn't cancel the plan"),
+    )
+  }
+
   return (
     <Section
       title="Plan"
       anchor="plan"
-      hint={live?.ends ? `Your plan ends on ${day(live.ends)}. Renew it to change it.` : live?.pending ? `A change is scheduled for ${day(live.pending.at)}.` : undefined}
+      hint={live?.ends ? 'Keep your plan to change it.' : undefined}
       action={
         <div className="flex items-center gap-2">
           {save.status}
@@ -62,6 +121,9 @@ export function Plans({ data }: { data: Billing }) {
         </div>
       }
     >
+      {data.planHold && <Row label={holdWords[data.planHold]} />}
+      {live?.discount && <Row label={`Your plan: ${discountWords(live.discount)}`} hint="Prices here are before the discount." />}
+      {live && <Waiting live={live} plans={plans.data ?? []} held={held} />}
       <Loaded query={plans} what="the plans">
         {(all) => {
           const sold = all.filter((p) => p.includedHours > 0)
@@ -81,7 +143,7 @@ export function Plans({ data }: { data: Billing }) {
                 hint={price ? `${usd(Number(price.amountUsd))} ${plan.perSeat ? 'per seat ' : ''}per ${price.interval} · ${plan.includedHours} cloud hours and ${usd(Number(price.includedUsd))} of AI ${plan.perSeat ? 'per seat ' : ''}each month` : undefined}
               >
                 {!current && (
-                  <Button size="sm" disabled={!!live?.ends || save.busy} aria-label={`${live ? 'Switch to' : 'Subscribe to'} ${plan.name}`} onClick={() => choose(plan)}>
+                  <Button size="sm" disabled={held || !!live?.ends || save.busy} aria-label={`${live ? 'Switch to' : 'Subscribe to'} ${plan.name}`} onClick={() => choose(plan)}>
                     {live ? 'Switch' : 'Subscribe'}
                   </Button>
                 )}
@@ -90,6 +152,13 @@ export function Plans({ data }: { data: Billing }) {
           })
         }}
       </Loaded>
+      {canCancel(data) && (
+        <Row label="Cancellation" hint="The plan stays until the end of the period.">
+          <Button size="sm" variant="ghost" disabled={held} onClick={cancel}>
+            Cancel plan
+          </Button>
+        </Row>
+      )}
     </Section>
   )
 }

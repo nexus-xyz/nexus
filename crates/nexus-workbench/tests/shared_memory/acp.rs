@@ -32,7 +32,13 @@ async fn copilot_starts_with_the_shared_terminal_and_cleans_up_its_registry() {
             ..config
         }
     });
-    let started = root(&s, request(&s, SessionAgent::Copilot)).await;
+    let new = nexus_workbench::NewThread {
+        worktree: Some(Default::default()),
+        ..request(&s, SessionAgent::Copilot)
+    };
+    let started = root(&s, new).await;
+    let worktree = started.worktree.as_ref().expect("a project worktree");
+    assert_ne!(std::path::Path::new(&worktree.path), s.root.join("repo"));
     assert_eq!(started.via, Via::Subscription);
     let args = last_record(&s, "args");
     let args = args.as_array().expect("Copilot arguments");
@@ -43,6 +49,31 @@ async fn copilot_starts_with_the_shared_terminal_and_cleans_up_its_registry() {
     assert!(registry.is_file());
     cleanup(s).await;
     assert!(!registry.exists());
+}
+
+#[cfg(all(feature = "copilot", any(target_os = "linux", target_os = "macos")))]
+#[tokio::test]
+async fn copilot_refuses_projects_without_express_trust_before_spawning() {
+    use nexus_workbench::event::WbEvent;
+
+    for declined in [false, true] {
+        let s = crate::support::setup_unanswered("copilot-project-trust", Default::default());
+        let repo = s.root.join("repo");
+        if declined {
+            s.workbench.set_claude_trust(&s.project, false).expect("decline trust");
+            std::fs::write(repo.join(".mcp.json"), r#"{"mcpServers":{}}"#).expect("write project config");
+        }
+        let started = root(&s, request(&s, SessionAgent::Copilot)).await;
+        s.wait_for_event(&started.id, |events| {
+            events.iter().any(|event| {
+                matches!(&event.event, WbEvent::Error { text, .. }
+                    if text.contains(repo.to_string_lossy().as_ref()) && text.contains("Trust project"))
+            })
+        })
+        .await;
+        assert!(!s.host.memory.join("args").exists(), "Copilot did not spawn");
+        cleanup(s).await;
+    }
 }
 
 #[cfg(feature = "opencode")]

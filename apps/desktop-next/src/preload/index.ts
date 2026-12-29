@@ -104,7 +104,10 @@ const bridge: NexusBridge = {
     return () => void connected.delete(fn)
   },
   setZoom(factor) {
-    if (Number.isFinite(factor)) webFrame.setZoomFactor(Math.min(2, Math.max(0.5, factor)))
+    if (!Number.isFinite(factor)) return
+    const zoom = Math.min(2, Math.max(0.5, factor))
+    webFrame.setZoomFactor(zoom)
+    ipcRenderer.send('zoom', zoom)
   },
   platform: process.platform,
   glass: canBlur(process.platform, process.getSystemVersion()),

@@ -1,5 +1,6 @@
 import { replaceEqualDeep } from '@tanstack/react-query'
-import { nextWake, type RailModel, railOf, type Sidebar, type SidebarInput } from '@shared/view-models'
+import type { SessionRow } from '@shared/nexus-kit/protocol/types'
+import { nextWake, type RailModel, railOf, type Sidebar, type SidebarGroup, type SidebarInput } from '@shared/view-models'
 import { now } from '@/services/core'
 import { type Route, useNavigation } from '../navigation'
 import { scopedStore } from '../scope'
@@ -19,6 +20,10 @@ interface SidebarState {
   loaded: boolean
   query: string
 }
+
+const withNexus = (row: SessionRow) => row.agent === 'nexus'
+/** Every list of sessions, from the top: those under Nexus's row, then the sections and projects. */
+export const listsOf = ({ apart, groups }: Sidebar): SidebarGroup[] => (apart ? [apart, ...groups] : groups)
 
 const none = (): Sidebar => ({ groups: [], snoozed: [], settled: [], archived: [], needsYou: 0 })
 export const useSidebar = scopedStore<SidebarState>(() => ({ rail: { work: none(), waiting: [], letters: {} }, loaded: false, query: '' }))
@@ -71,6 +76,7 @@ function draw() {
     open: rowOf(useNavigation.getState().route),
     query: useSidebar.getState().query,
     now: now(),
+    apart: withNexus,
   }
   const was = useSidebar.getState()
   // A search, a pin or a move is the person's own change: it moves rows at once.

@@ -1,20 +1,21 @@
 import type { Page } from 'playwright-core'
+import { lightsAt } from '../../src/shared/titleBar'
 import type { Shots } from './shots'
 
 // The window's shell: the rail on the ground and one card with the list, the page and the pane, in every size and system.
 
 const size: [number, number] = [1440, 900]
 /** The system's own buttons are not in the page: they are painted where they stand, for the picture only. */
-const paint = (page: Page, system: 'mac' | 'windows') =>
-  page.evaluate((system) => {
+const paint = (page: Page, system: 'mac' | 'windows', zoom = 1) =>
+  page.evaluate(({ system, zoom, top }) => {
     const box = document.body.appendChild(document.createElement('div'))
-    box.style.cssText = `position:fixed;z-index:99;display:flex;pointer-events:none;${system === 'mac' ? 'left:17px;top:12px;gap:8px' : 'right:0;top:0'}`
+    box.style.cssText = `position:fixed;z-index:99;display:flex;pointer-events:none;${system === 'mac' ? `left:17px;top:${top}px;gap:8px` : 'right:0;top:0'};zoom:${1 / zoom}`
     const line = 'fill="none" stroke="currentColor"'
     box.innerHTML =
       system === 'mac'
         ? ['#ff5f57', '#febc2e', '#28c840'].map((color) => `<i style="width:12px;height:12px;border-radius:50%;background:${color}"></i>`).join('')
         : [`<path d="M0 5h10" ${line}/>`, `<rect x=".5" y=".5" width="9" height="9" ${line}/>`, `<path d="M0 0l10 10M10 0L0 10" ${line}/>`].map((path) => `<i style="width:46px;height:36px;display:flex;align-items:center;justify-content:center"><svg width="10" height="10">${path}</svg></i>`).join('')
-  }, system)
+  }, { system, zoom, top: lightsAt(zoom).y + 1 })
 const shot = (run: (page: Page) => Promise<unknown>, more: Shots[string] = {}, system: 'mac' | 'windows' | null = 'mac'): Shots[string] => ({
   world: 'channels',
   size,
@@ -22,7 +23,7 @@ const shot = (run: (page: Page) => Promise<unknown>, more: Shots[string] = {}, s
   search: `${system ? `&chrome=${system}` : ''}${more.search ?? ''}`,
   run: async (page) => {
     await run(page)
-    if (system) await paint(page, system)
+    if (system) await paint(page, system, (more.settings as { zoom?: number } | undefined)?.zoom)
   },
 })
 const row = (page: Page) => page.getByRole('button', { name: /^Limit sign-ups/ }).first().waitFor()
@@ -81,6 +82,9 @@ export default {
   'terminal-large': shot(async (page) => (await terminal(page), await page.getByRole('button', { name: 'Maximize the terminal' }).click(), await still(page)), bench),
   folded: shot(async (page) => (await answer(page), await still(page)), { ...session, settings: folded }),
   narrow: shot(opened, { ...session, size: [740, 640] }),
+  /** The system's buttons keep their size at every zoom: the page's own stay clear of them, and in line. */
+  'zoomed-out': shot(opened, { ...session, settings: { zoom: 0.5 } }),
+  'zoomed-in': shot(opened, { ...session, settings: { zoom: 1.5 } }),
   windows: shot(async (page) => (await opened(page), await pane(page)), session, 'windows'),
   browser: shot(opened, session, null),
   'browser-folded': shot(async (page) => (await answer(page), await still(page)), { ...session, settings: folded }, null),
