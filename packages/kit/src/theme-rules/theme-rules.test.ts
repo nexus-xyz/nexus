@@ -48,6 +48,53 @@ describe("the theme rules through WebAssembly", () => {
     expect(rules.contrast("no colour", "#ffffff")).toBeNaN();
   });
 
+  // As crates/nexus-theme-rules/src/page_notice_tests.rs.
+  describe("the page notice", () => {
+    const theme = (url: string, openOnStart?: boolean) => ({
+      version: 1,
+      name: "Research",
+      dark: { "nx-bg": "#000000" },
+      layout: { focus: { tool: "browser", url, ...(openOnStart === undefined ? {} : { openOnStart }) } },
+    });
+    const page = async (url: string, openOnStart?: boolean) => (await loadThemeRules()).themePage("custom-research", theme(url, openOnStart))!;
+
+    it("asks nothing for a theme without a page", async () => {
+      const rules = await loadThemeRules();
+      expect(rules.themePage("custom-plain", { version: 1, name: "Plain", layout: { focus: { tool: "terminal" } } })).toBeNull();
+      expect(rules.themePage("custom-plain", { name: "Plain" })).toBeNull();
+      expect(rules.decide(null, false, null, "picked")).toBe("nothing");
+      expect(rules.decide(null, false, null, "synced")).toBe("nothing");
+    });
+
+    it("trusts only Nexus's and verified catalog themes", async () => {
+      const rules = await loadThemeRules();
+      expect([rules.trusted("nexus"), rules.trusted("verified")]).toEqual([true, true]);
+      expect([rules.trusted("community"), rules.trusted(""), rules.trusted(null)]).toEqual([false, false, false]);
+    });
+
+    it("decides as the rules do", async () => {
+      const rules = await loadThemeRules();
+      const one = await page("https://arxiv.org/list/cs.AI/recent");
+      expect(one).toMatchObject({ theme: "custom-research", name: "Research", url: "https://arxiv.org/list/cs.AI/recent", onStart: true });
+      expect(rules.decide(one, true, null, "synced")).toBe("open");
+      expect(rules.decide(one, false, null, "picked")).toBe("ask");
+      expect(rules.decide(one, false, "agreed", "synced")).toBe("open");
+      expect(rules.decide(one, false, null, "synced")).toBe("offer");
+      expect(rules.decide(one, false, "not_now", "synced")).toBe("closed");
+      expect(rules.decide(one, false, "not_now", "picked")).toBe("ask");
+      const later = await page("https://arxiv.org/", false);
+      expect(rules.decide(later, false, null, "picked")).toBe("ask");
+      expect(rules.decide(later, false, null, "synced")).toBe("nothing");
+    });
+
+    it("tells versions apart, and shows the host and never the path", async () => {
+      const rules = await loadThemeRules();
+      expect((await page("https://arxiv.org/a")).hash).not.toBe((await page("https://arxiv.example/a")).hash);
+      expect(rules.pageHost(await page("https://Arxiv.org./list/cs.AI/recent?q=1#top"))).toBe("arxiv.org");
+      expect(rules.pageHost(await page("https://arxiv.org:8443/x"))).toBe("arxiv.org");
+    });
+  });
+
   it("refuses text that is not JSON, and a kind it does not know", async () => {
     const rules = await loadThemeRules();
     expect(rules.check("layout" as ThemeRulesKind, undefined)).toMatchObject({ ok: false });

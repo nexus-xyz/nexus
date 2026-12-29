@@ -6,6 +6,7 @@ import { Button, Select } from '@/ui'
 import type { Choices, Palette } from '@shared/rest/colours'
 import { chosenPalette } from './chosenPalette'
 import { manifest, readPalette } from './palette'
+import { askBeforeWearing, wornForm } from './themeLayout'
 
 const queryKey = ['colour-themes']
 export function Colours() {
@@ -16,17 +17,24 @@ export function Colours() {
   useEffect(() => {
     if (!data) return
     const theme = data.imported.find((entry) => entry.id === data.selected)?.theme
-    chosenPalette.put('current', theme && { version: 1, name: theme.name, light: theme.light, dark: theme.dark })
+    chosenPalette.put('current', theme && wornForm(theme))
   }, [data])
   const [preview, setPreview] = useState<Palette>()
   const [error, setError] = useState('')
   if (!data) return <Section title="Color themes" anchor="colours"><Row label={data === null ? 'Color themes are unavailable' : 'Loading themes…'} /></Section>
   const current = data.imported.find((entry) => entry.id === data.selected)
-  const change = (selected: string, imported: Choices['imported'] = data.imported) => void save.save(async () => {
+  const wear = (selected: string, imported: Choices['imported']) => save.save(async () => {
     const result = await call('colours.save', { selected, imported, version: data.version })
     cache.setQueryData(queryKey, result)
     setPreview(undefined)
   })
+  // A theme whose layout opens a page asks first, as the shared rules say (themeLayout.ts).
+  const change = (selected: string, imported: Choices['imported'] = data.imported) => void (async () => {
+    const theme = imported.find((entry) => entry.id === selected)?.theme
+    const ask = theme && (await askBeforeWearing(theme))
+    if (!ask) return wear(selected, imported)
+    confirm({ title: `Use ${theme.name}?`, body: ask.question, action: 'Apply', run: async () => (ask.agree(), wear(selected, imported)) })
+  })()
   const pick = async (chosen: File) => {
     setError('')
     setPreview(undefined)

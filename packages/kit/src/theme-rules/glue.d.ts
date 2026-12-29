@@ -12,12 +12,38 @@ export function check(kind: string, input: string): string;
  */
 export function contrast(a: string, b: string): number;
 
+/**
+ * What to do about `page` (JSON text, `null` for none): `nothing`, `open`, `ask`, `offer` or `closed`. `answer`:
+ * `agreed`, `not_now` or empty; `arrival`: `picked` or `synced`.
+ */
+export function decide(page: string, trusted: boolean, answer: string, arrival: string): string;
+
+/**
+ * The host of `page` (JSON text, as [`theme_page`] gave it), as the notice shows it: never its path.
+ */
+export function pageHost(page: string): string;
+
+/**
+ * The page of `theme` (JSON text, as the account keeps it) under `id`: `{ theme, name, hash, url, onStart }` as JSON
+ * text, or `null`.
+ */
+export function themePage(id: string, theme: string): string;
+
+/**
+ * Whether a catalog theme's `trust` skips the question.
+ */
+export function trusted(trust?: string | null): boolean;
+
 export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
 
 export interface InitOutput {
     readonly memory: WebAssembly.Memory;
     readonly check: (a: number, b: number, c: number, d: number) => [number, number];
     readonly contrast: (a: number, b: number, c: number, d: number) => number;
+    readonly decide: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number];
+    readonly pageHost: (a: number, b: number) => [number, number];
+    readonly themePage: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly trusted: (a: number, b: number) => number;
     readonly __wbindgen_externrefs: WebAssembly.Table;
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;

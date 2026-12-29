@@ -51,13 +51,28 @@ export function arrange<T extends Entry>(sorted: readonly T[], name: ArrangedReg
   return kept.map((item) => (item.fixed ? item : moving[at++]!))
 }
 
+/** The person's own arrangement, and the worn colour theme's layout over it. */
+let own: Arrangement | null = null
+let themed: Arrangement | null = null
 let arrangement: Arrangement | null = null
 const resets = new Set<() => void>()
 
+/** Both at once: the theme's hides too, and the person's order comes first. */
+function worn() {
+  arrangement = own && themed ? { hide: [...(themed.hide ?? []), ...(own.hide ?? [])], order: [...(own.order ?? []), ...(themed.order ?? [])] } : (own ?? themed)
+  for (const reset of resets) reset()
+}
+
 /** Changes what the arranged registries show, at once and without a reload. `null`: the default interface. */
 export function setArrangement(next: Arrangement | null) {
-  arrangement = next
-  for (const reset of resets) reset()
+  own = next
+  worn()
+}
+
+/** The worn colour theme's layout, over the person's own arrangement (features/appearance/themeLayout.ts). `null`: no theme layout, so the person's own again. */
+export function setThemeArrangement(next: Arrangement | null) {
+  themed = next
+  worn()
 }
 
 /** `name`: an arrangement can hide and order its entries. */

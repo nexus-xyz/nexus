@@ -6,6 +6,8 @@ export interface Palette {
   description?: string
   light?: Record<string, string>
   dark?: Record<string, string>
+  /** How the theme arranges the app (crates/nexus-theme-rules/src/layout.rs), as written: the shared rules read it. */
+  layout?: unknown
 }
 export interface Choices {
   selected: string

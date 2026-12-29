@@ -21,7 +21,18 @@ setArrangement(null) // the default interface
 - An id with no prefix (`terminal`), an unknown registry (`tools:files`) or an unknown id does nothing. So does an id that is `fixed`.
 - A change shows at once, with no reload: every list that the registry gives is drawn again.
 
-Nothing reads a theme's layout yet. Until it does, only tests call `setArrangement`.
+## A colour theme's layout
+
+The worn colour theme's `layout` (`crates/nexus-theme-rules/src/layout.rs`) is checked by the shared rules, then becomes an arrangement of its own (`features/appearance/themeLayout.ts`, through `setThemeArrangement`). It lies over the person's own `setArrangement`: both hide, and the person's order comes first. No theme, a theme without a layout, or a layout the rules refuse leaves the person's own as it was.
+
+| In the layout | In the registries |
+| --- | --- |
+| `sidePane.tabs` leaves out `changes`, `files` or `browser` | hides `tool:changes`, `tool:files`, `tool:browser` |
+| `sidePane.tabs` leaves out `terminal` | hides `slot:terminal` and `menu:session.terminal` |
+| the order of `sidePane.tabs` | the order of the `tool:` entries |
+| `sidebar` leaves out `artifacts` | hides `rail:artifacts` |
+
+The rules let a layout leave out only what the palette still opens, so no command is hidden. When the layout's `focus` names a page, `crates/nexus-theme-rules/src/page_notice.rs` says what happens: a theme picked in Settings asks first, with the host only ("This theme opens arxiv.org when Nexus starts."); a theme that arrives already worn shows the notice "<Theme> wants to open <host>." with Open, until the person agreed to that version on this device. The focused tool and its width are not read yet.
 
 ## The rules
 
