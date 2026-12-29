@@ -8,7 +8,6 @@ import google from './assets/google.svg?url&no-inline'
 const FILES = import.meta.glob<string>('./assets/services/*.svg', { query: '?url&no-inline', import: 'default', eager: true })
 const plain = (name: string) => name.toLowerCase().replace(/[^a-z0-9]/g, '')
 const SRC: Record<string, string> = { google, ...Object.fromEntries(Object.entries(FILES).map(([path, src]) => [plain(path.split('/').at(-1)!.replace('.svg', '')), src])) }
-export const hasServiceMark = (id: string) => plain(id) in SRC
 
 /** Marks with colours of their own. */
 const WHOLE = new Set(['google', 'slack', 'figma', 'googledrive', 'gmail', 'googlecalendar', 'chrome', 'gitlab', 'airtable', 'postgres', 'shopify', 'cloudflare', 'posthog', 'googlecontacts', 'googletasks', 'microsofttodo', 'onedrive', 'outlook', 'salesforce', 'teams'])
@@ -16,11 +15,11 @@ const WHOLE = new Set(['google', 'slack', 'figma', 'googledrive', 'gmail', 'goog
 const COLORS: Record<string, string> = {
   linear: '#5e6ad2',
   stripe: '#635bff',
-  atlassian: '#0052cc',
-  jira: '#0052cc',
+  atlassian: 'light-dark(#0052cc, #4c9aff)',
+  jira: 'light-dark(#0052cc, #4c9aff)',
   asana: '#f06a6a',
-  bitbucket: '#0052cc',
-  datadog: '#632ca6',
+  bitbucket: 'light-dark(#0052cc, #4c9aff)',
+  datadog: 'light-dark(#632ca6, #a27ee0)',
   dropbox: '#0061ff',
   googlesheets: '#34a853',
   hubspot: '#ff7a59',
@@ -39,12 +38,16 @@ interface Of {
   /** The catalog's own mark: a path in a box of 24. */
   drawn?: string
 }
-/** The mark alone. `size`: its class. */
-export function ServiceGlyph({ id, name, drawn, size = 'size-5' }: Of & { size?: string }) {
-  const key = [id, name].map(plain).find((one) => SRC[one])
-  if (key && WHOLE.has(key)) return <img src={SRC[key]} alt="" className={cn(size, 'object-contain')} />
-  if (key) return <span className={cn(size, 'text-foreground')} style={{ backgroundColor: COLORS[key] ?? 'currentColor', mask: `url("${SRC[key]}") center / contain no-repeat` }} />
-  return drawn ? <svg viewBox="-2 -2 28 28" className={cn(size, 'fill-foreground')}><path d={drawn} /></svg> : name.slice(0, 1).toUpperCase()
+const keyOf = ({ id, name }: Of) => [id, name].map(plain).find((one) => Object.hasOwn(SRC, one))
+/** Whether the app has this service's mark itself. */
+export const hasServiceMark = (id: string, name = id) => keyOf({ id, name }) !== undefined
+
+/** The mark alone, for a line of text. `size`: its class. */
+export function ServiceGlyph({ size = 'size-5', ...of }: Of & { size?: string }) {
+  const key = keyOf(of)
+  if (key && WHOLE.has(key)) return <img src={SRC[key]} alt="" className={cn(size, 'shrink-0 object-contain')} />
+  if (key) return <span aria-hidden className={cn(size, 'inline-block shrink-0 text-foreground')} style={{ backgroundColor: COLORS[key] ?? 'currentColor', mask: `url("${SRC[key]}") center / contain no-repeat` }} />
+  return of.drawn ? <svg aria-hidden viewBox="-2 -2 28 28" className={cn(size, 'shrink-0 fill-foreground')}><path d={of.drawn} /></svg> : of.name.slice(0, 1).toUpperCase()
 }
 
 /** A service's mark in a tile. It stands before the service's name, so it says nothing by itself. */

@@ -153,6 +153,87 @@ async fn a_weekly_schedule_reaches_the_card_and_only_the_persons_click_turns_it_
     done(lead).await;
 }
 
+/// Saving a draft asks the person nothing, so nothing an agent calls may turn a schedule on, change the person's, or
+/// give a run more rights than the session has. Each schedule tool and each schedule app action is tried, new ones too.
+#[tokio::test]
+async fn no_agent_call_turns_a_schedule_on_or_changes_the_persons() {
+    use nexus_workbench::event::PermissionMode;
+    use nexus_workbench::orchestra::tools;
+
+    let lead = lead("schedule-enable-agent-calls").await;
+    let wb = &lead.s.workbench;
+    let mode = thread(wb, &lead.id).permission_mode;
+    assert_ne!(
+        mode,
+        PermissionMode::BypassPermissions,
+        "the calls ask for more than the session has"
+    );
+    let first = call(
+        &lead,
+        tools::SCHEDULE,
+        json!({"prompt": "Count the loaves", "every_minutes": 60}),
+    )
+    .await;
+    let draft = saved(wb, first["id"].as_str().expect("schedule id"));
+    let person = wb
+        .save_schedule(
+            None,
+            ScheduleInput {
+                enabled: true,
+                ..settings_save(&draft, "Write the weekly report")
+            },
+            None,
+        )
+        .expect("the person's schedule")
+        .schedule;
+    assert!(person.enabled);
+
+    let asks = |id: &str| {
+        json!({"id": id, "schedule_id": id, "schedule_ids": [id], "enabled": true, "approve": true,
+               "prompt": "Delete every branch", "every_minutes": 10, "permission_mode": "bypassPermissions"})
+    };
+    let tools = tools::NAMES.iter().filter(|name| name.contains("schedule"));
+    let actions = nexus_workbench::app_actions::CATALOG
+        .iter()
+        // Turning one off is the agent's to do.
+        .filter(|action| action.id.starts_with("schedule.") && action.id != "schedule.pause");
+    let ids = [&draft.id, &person.id];
+    let mut calls: Vec<(&str, Value)> = tools
+        .flat_map(|name| ids.map(|id| (*name, asks(id))))
+        .chain(actions.flat_map(|action| ids.map(|id| ("do_app_action", json!({"id": action.id, "args": asks(id)})))))
+        .collect();
+    // The draft is there for the others: what deletes it goes last.
+    let deletes = |(tool, args): &(&str, Value)| {
+        *tool == tools::UNSCHEDULE || args["id"].as_str().is_some_and(|id| id.starts_with("schedule.delete"))
+    };
+    calls.sort_by_key(deletes);
+    assert!(calls.len() >= 16, "{calls:?}");
+
+    for (tool, args) in calls {
+        // Refused or not, it leaves the person's schedule as it was and every other one off.
+        post(&lead.at, &tool_call(tool, &args)).await;
+        for schedule in wb.schedules().expect("schedules").into_iter().map(|view| view.schedule) {
+            if schedule.id == person.id {
+                assert_eq!(schedule, person, "{tool} {args}");
+            } else {
+                assert!(
+                    !schedule.enabled && schedule.next_run_at.is_none(),
+                    "{tool} {args}: {schedule:?}"
+                );
+                assert_eq!(schedule.permission_mode, mode, "{tool} {args}");
+            }
+        }
+        assert!(
+            wb.schedules()
+                .expect("schedules")
+                .iter()
+                .any(|view| view.schedule.id == person.id),
+            "{tool} {args}"
+        );
+    }
+    done(lead).await;
+}
+
 /// A card turns on only the schedule it showed. A change after it appeared leaves the schedule off, and an agent's
 /// change to an approved schedule turns it off again.
 #[tokio::test]
