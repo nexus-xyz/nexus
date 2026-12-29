@@ -180,8 +180,9 @@ function works(answer: Awaited<ReturnType<typeof probe>>, when: string) {
   assert.doesNotMatch(answer.terminals ?? '', /"(exited|stopped|killed)"/, `${when}: the long command ended: ${answer.terminals}`)
   assert.doesNotMatch(answer.browser ?? '', /invalid or expired/i, `${when}: the browser's credential was refused: ${answer.browser}`)
 }
-// This check's own agents: another copy of the repository may run its check at the same time.
-const agents = () => execFileSync('ps', ['-eo', 'args='], { encoding: 'utf8' }).split('\n').filter((line) => line.includes(new URL('probe-agent.mjs', import.meta.url).pathname) && line.includes('--input-format')).length
+/** The programs running from `file`: this check's own, as another copy of the repository may run its check at the same time. */
+const running = (file: string) => execFileSync('ps', ['-eo', 'args='], { encoding: 'utf8' }).split('\n').filter((line) => line.includes(file))
+const agents = () => running(new URL('probe-agent.mjs', import.meta.url).pathname).filter((line) => line.includes('--input-format')).length
 
 async function working() {
   // A new agent, with no probe of the one before.
@@ -264,7 +265,7 @@ function acpWorks(answer: AcpProbe, session: string, when: string) {
   assert.equal(answer.current, 200, `${when}: the run's tool call was refused: ${JSON.stringify(answer)}`)
   assert.ok(answer.said?.includes(session), `${when}: the tool did not answer for the run's session: ${JSON.stringify(answer)}`)
 }
-const acpAgents = () => execFileSync('ps', ['-eo', 'args='], { encoding: 'utf8' }).split('\n').filter((line) => line.includes('probe-acp.mjs')).length
+const acpAgents = () => running(acpAgent).length
 
 /**
  * In the person's `folder`, the agent of a session proposes `probe-acp.mjs` as an agent of their own, and the person
