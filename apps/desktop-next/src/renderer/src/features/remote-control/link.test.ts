@@ -3,7 +3,7 @@ import type { RemoteSetup, RemoteView } from '@shared/contract'
 import { linkLine, stepOf } from './RemoteControl'
 
 const approver = { id: 'phone', name: 'iPhone', code: 'K7QH2MZP4XWDJRTA' }
-const view = (setup: RemoteSetup | null): RemoteView => ({ device: { state: 'trusted', code: null, trust: setup?.offered ?? 'approvals' }, setup, control: null, freshSignIn: true, names: {} })
+const view = (setup: RemoteSetup | null): RemoteView => ({ device: { state: 'trusted', code: null, trust: setup?.offered ?? 'approvals' }, setup, control: null, names: {} })
 
 describe('why phones cannot reach this computer', () => {
   it("says the setup's reason instead of the network's", () => {

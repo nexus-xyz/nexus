@@ -617,22 +617,25 @@ impl Pane {
         Some(Call::Ask { body })
     }
 
-    /// A voice call ended: its card, if anything was said, then the writes it asked for, each its approval card.
-    /// The call asked in this conversation; the thread does not show its turns as bubbles, as on the web.
-    pub fn land_voice(
-        &mut self,
-        summary: Option<nexus_session_types::voice_summary::VoiceSummary>,
-        writes: Vec<Message>,
-    ) -> bool {
-        let before = self.entries.len();
-        if let Some(summary) = summary {
-            self.intro = None;
-            self.push(Entry::Voice(Box::new(summary)));
+    /// A turn of a voice call, spoken or typed, as the person's message: the call asked in this conversation.
+    pub fn voice_turn(&mut self, text: &str) {
+        self.intro = None;
+        self.push(Entry::User(text.to_string()));
+    }
+
+    /// A voice call's answer, once its voice is done with it: the reply, and any write as its approval card.
+    pub fn voice_answer(&mut self, messages: Vec<Message>) {
+        if !messages.is_empty() {
+            self.push(Entry::Agent(messages));
         }
-        if !writes.is_empty() {
-            self.push(Entry::Agent(writes));
-        }
-        self.entries.len() != before
+    }
+
+    /// A voice call ended: its card, if anything was said. True when the thread grew.
+    pub fn land_voice(&mut self, summary: Option<nexus_session_types::voice_summary::VoiceSummary>) -> bool {
+        let Some(summary) = summary else { return false };
+        self.intro = None;
+        self.push(Entry::Voice(Box::new(summary)));
+        true
     }
 
     /// Ask the last message again after it was not sent: it moves to the end of the thread as a new ask.
@@ -654,8 +657,17 @@ impl Pane {
     /// The latest reply carries a write that waits for the person's approval, and they have not written since: the
     /// sidebar's row shows Needs you.
     pub fn needs_you(&self) -> bool {
-        matches!(self.entries.last(), Some(Entry::Agent(messages))
+        matches!(self.last_reply(), Some(Entry::Agent(messages))
             if messages.iter().any(|message| matches!(message, Message::PendingAction { .. })))
+    }
+
+    /// The thread's last entry past a voice call's card: the card lands after the call's last answer, and is not the
+    /// person writing.
+    pub fn last_reply(&self) -> Option<&Entry> {
+        self.entries
+            .iter()
+            .rev()
+            .find(|entry| !matches!(entry, Entry::Voice(_)))
     }
 
     /// Stop the answer (Esc, or the stop button). The view drops its stream.

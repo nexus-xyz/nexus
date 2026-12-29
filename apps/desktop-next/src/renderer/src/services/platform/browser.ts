@@ -112,7 +112,7 @@ export function browserPlatform(): Platform {
     }
   }
 
-  /** On the fake, a sign-in that begins without an account: the code stays a while, as if the person was at the other page. */
+  /** On the fake, a sign-in that begins in the open app: the code stays a while, as if the person was at the other page. */
   let cancelFake: (() => void) | undefined
   const fakeSignIn = async () => {
     emit('auth.device', { userCode: 'WXYZ-2345', url: 'https://nexus.inc/device', expiresAt: Date.now() + 600_000 })
@@ -188,7 +188,7 @@ export function browserPlatform(): Platform {
     'remote.approveDevice': async (params) => (await remote())['remote.approveDevice'](params),
     'remote.controlledFrom': async (params) => (await remote())['remote.controlledFrom'](params),
     // The website's own pages do these, in this tab. The page is gone before there is an answer.
-    'auth.signIn': () => (site ? leave(signInPath()) : without ? fakeSignIn() : signedInElsewhere()),
+    'auth.signIn': () => (site ? leave(signInPath()) : FAKE ? fakeSignIn() : signedInElsewhere()),
     'auth.useKey': signedInElsewhere,
     'auth.cancel': () => cancelFake?.(),
     'auth.retry': () => session?.again(),

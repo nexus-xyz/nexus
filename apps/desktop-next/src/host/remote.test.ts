@@ -6,7 +6,6 @@ import { oldKeyStore, readDirectory, registersAlone, Remote, setupWaits } from '
 
 const kept = new Map<string, string>()
 vi.mock('./log', () => ({ log() {} }))
-vi.mock('./lastAccount', () => ({ signedInAt: () => null }))
 vi.mock('./tokens', () => ({
   getDeviceSecret: async (gateway: string) => kept.get(gateway) ?? null,
   setDeviceSecret: async (gateway: string, secret: string) => void kept.set(gateway, secret),
@@ -150,7 +149,7 @@ describe("this computer's approver", () => {
   it("comes over from the older app's store when the engine has none, once for the sign-in", async () => {
     const one = world('approvals', [trusted('phone')])
     const core = engine({ confirmed: true })
-    const remote = new Remote(one.auth, core.local, undefined, undefined, () => oldKeyStore('/older'))
+    const remote = new Remote(one.auth, core.local, undefined, () => oldKeyStore('/older'))
     const view = await remote.view()
     expect(view.setup?.approver.state).toBe('confirmed')
     expect(core.calls).toContainEqual(['host_device_carry_approver', { from: '/older/session-sync-keys.sqlite3' }])
@@ -158,7 +157,7 @@ describe("this computer's approver", () => {
   it('asks the person by its code when nothing comes over, and looks only once', async () => {
     const one = world('approvals', [trusted('phone')])
     const core = engine({ confirmed: false })
-    const remote = new Remote(one.auth, core.local, undefined, undefined, () => oldKeyStore('/older'))
+    const remote = new Remote(one.auth, core.local, undefined, () => oldKeyStore('/older'))
     expect((await remote.view()).setup?.approver).toEqual({ state: 'unconfirmed', ...APPROVER })
     expect((await remote.confirmApprover('phone')).setup?.approver.state).toBe('confirmed')
     expect(core.count('host_device_carry_approver')).toBe(1)

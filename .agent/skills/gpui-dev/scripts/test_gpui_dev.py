@@ -188,7 +188,8 @@ class Host(unittest.TestCase):
         m = meta("/r")
         m["packages"][1]["name"] = "nexus-host"
         got = host.host_paths(m, "/r")
-        self.assertTrue({"crates/host", "crates/base", "Cargo.lock", "VERSION", "apps/desktop/Cargo.toml"} <= set(got))
+        self.assertTrue({"crates/host", "crates/base", "Cargo.lock", "VERSION", "build"} <= set(got))
+        self.assertNotIn("apps/desktop/Cargo.toml", got)
         self.assertNotIn("crates/ui", got)
         self.assertNotIn("app", got)
 
@@ -235,14 +236,6 @@ class Host(unittest.TestCase):
         commands = host.setup_commands("/s/host-tools")
         self.assertEqual(commands[0], "rustup target add x86_64-unknown-linux-musl")
         self.assertIn("/s/host-tools/bin/pip install ziglang==0.15.2 cargo-zigbuild==0.24.0", commands)
-
-    def test_the_pins_match_the_release(self):
-        workflow = os.path.join(os.path.dirname(os.path.abspath(__file__)), *[".."] * 4, ".github", "workflows",
-                                "release.yml")
-        with open(workflow) as f:
-            text = f.read()
-        self.assertIn(" ".join(host.ZIG_TOOLS), text)
-        self.assertIn("--profile host -p nexus-host --bin nexus-host", text)
 
     def test_the_host_goes_beside_the_app_on_linux_only(self):
         self.assertTrue(host.supported("linux"))

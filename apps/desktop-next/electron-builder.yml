@@ -23,7 +23,7 @@ extraResources:
   # The build writes the first (vite.notices.ts). The second is of the engine's Rust crates.
   - from: out/THIRD_PARTY_NOTICES.txt
     to: THIRD_PARTY_NOTICES.txt
-  - from: ../desktop/THIRD_PARTY_NOTICES.txt
+  - from: engine-notices/THIRD_PARTY_NOTICES.txt
     to: ENGINE_THIRD_PARTY_NOTICES.txt
 afterPack: scripts/after-pack.cjs
 electronLanguages: [en-US]

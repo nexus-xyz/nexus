@@ -13,4 +13,21 @@ const appearance = {
     await page.getByRole('switch', { name: 'Agent logos' }).click()
   },
 }
-export default { wide: appearance, phone: { ...appearance, size: [390, 844] } } satisfies Shots
+/** A theme that comes with Nexus is worn at once, and one of VS Code is read with its comments. */
+const themes = {
+  path: '/settings?section=appearance',
+  run: async (page: Page) => {
+    const main = () => page.evaluate(() => document.documentElement.style.getPropertyValue('--color-background'))
+    await page.getByRole('combobox', { name: 'Colors' }).click()
+    await page.getByRole('option', { name: 'Harbor' }).click()
+    await page.waitForFunction(() => document.documentElement.style.getPropertyValue('--color-background').includes('#121b25'))
+    await page.getByLabel('Theme file').setInputFiles({
+      name: 'night.json', mimeType: 'application/json',
+      buffer: Buffer.from('// Night\n{ "name": "Night", "type": "dark", "colors": { "editor.background": "#1b1030", "editor.foreground": "#f0e8ff", "sideBar.background": "#160c28", } }'),
+    })
+    await page.getByRole('button', { name: 'Apply' }).click()
+    await page.waitForFunction(() => document.documentElement.style.getPropertyValue('--color-background').includes('#1b1030'))
+    if (!(await main())) throw new Error('No color')
+  },
+}
+export default { wide: appearance, phone: { ...appearance, size: [390, 844] }, themes } satisfies Shots

@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { MoreHorizontal } from 'lucide-react'
-import { confirm, DangerRow, Loaded, Row, Section, useSave, useWeb } from '@/features/settings'
+import { confirm, DangerRow, Loaded, Row, Section, useSave } from '@/features/settings'
 import { useAccess } from '@/models/access'
 import { failed, notify } from '@/models/notices'
 import { call } from '@/services/platform'
@@ -17,10 +17,9 @@ const day = (at: string) => new Date(at).toLocaleDateString(undefined, { day: 'n
 
 /** What Nexus remembers about this person. */
 export function Memory() {
-  const web = useWeb()
   return (
     <Loaded query={useMemory()} what="what Nexus remembers" rows={5}>
-      {(view) => (view ? <Notes view={view} /> : <Section><Row anchor="notes" label="Memory" hint="See, import, export or delete it." open={() => web.open('/agent?view=memory')} away /></Section>)}
+      {(view) => (view ? <Notes view={view} /> : <Section><Row anchor="notes" label="Memory" hint="This server doesn't have it yet." /></Section>)}
     </Loaded>
   )
 }

@@ -17,6 +17,8 @@ export interface LibraryRow {
   outside: boolean
   revoked: boolean
   audience: string
+  /** A link that lets people outside the organization in. */
+  guests?: true
   /** The same in one of four. */
   reach: 'you' | 'some' | 'org' | 'link'
   link: string
