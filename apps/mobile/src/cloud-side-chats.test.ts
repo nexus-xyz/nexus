@@ -11,7 +11,7 @@ const side = (fields: Partial<RelaySideChat> = {}): RelaySideChat => ({
 function route() {
   const call = vi.fn<(name: string, args: Record<string, unknown>) => Promise<unknown>>();
   const host = vi.fn(async () => ({ call, open: () => true, close: () => {} }));
-  return { chats: cloudSideChats({ host }, target), call, host };
+  return { chats: cloudSideChats({ host, peek: host }, target), call, host };
 }
 
 describe("cloud side chats", () => {
@@ -23,7 +23,7 @@ describe("cloud side chats", () => {
       side({ id: "t_recent" }),
       { id: "t_fork", sourceThreadId: target.threadId },
     ]);
-    const entries = await chats.list();
+    const entries = await chats.list(undefined, false);
     expect(entries.map((entry) => [entry.id, sideChatNeedsYou(entry)])).toEqual([["t_recent", false], ["t_older", true]]);
   });
 
@@ -35,7 +35,7 @@ describe("cloud side chats", () => {
       row(1, 90, { kind: "user", text: "Main session prompt" }),
       row(2, 91, { kind: "text", text: "Main session answer" }),
     ]);
-    const first = await chats.read(chat);
+    const first = await chats.read(chat, undefined, false);
     expect(first).toEqual({ afterSeq: 2, events: [] });
     call.mockResolvedValueOnce([
       row(3, 115, { kind: "user", text: "What changed?" }),
@@ -43,7 +43,7 @@ describe("cloud side chats", () => {
       row(5, 117, { kind: "text", text: "Tool output", parent: "tool_1" }),
       row(6, 118, { kind: "text", text: "**Auth** changed." }),
     ]);
-    const second = await chats.read(chat, first);
+    const second = await chats.read(chat, first, false);
     expect(call).toHaveBeenLastCalledWith("wb_thread_events", { threadId: chat.id, afterSeq: 2 });
     expect(sideChatTranscript(chat, second.events)).toMatchObject({
       working: true,
