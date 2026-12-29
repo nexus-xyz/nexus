@@ -145,10 +145,18 @@ impl WordHold {
         if held < WORD_HOLD_MS {
             return Some(WORD_HOLD_MS - held);
         }
+        self.force(want, now);
+        None
+    }
+
+    /// Show `want` now, however long the word on screen has held: the change came from the keyboard.
+    pub fn force(&mut self, want: Word, now: i64) {
+        if want == self.shown {
+            return;
+        }
         self.previous = Some(self.shown);
         self.shown = want;
         self.since = now;
-        None
     }
 }
 

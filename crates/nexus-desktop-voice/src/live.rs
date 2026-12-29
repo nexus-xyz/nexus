@@ -340,12 +340,19 @@ impl VoiceCall {
         }
     }
 
-    /// Offer the call's state word now: shown at once, or after the word on screen has held long enough.
+    /// Offer the call's state word now: shown at once, or after the word on screen has held long enough. A change
+    /// made from the keyboard (Space) shows at once.
     fn follow_word(&mut self, cx: &mut Context<Self>) {
         let want = composer::word(self.call.state(), self.call.muted(), self.working());
         let before = self.word.shown();
         let now = self.now(cx);
-        match self.word.offer(want, now) {
+        let wait = if super::in_composer::keyed() {
+            self.word.force(want, now);
+            None
+        } else {
+            self.word.offer(want, now)
+        };
+        match wait {
             Some(wait) => {
                 self._word = Some(cx.spawn(async move |this, cx| {
                     cx.background_executor().timer(Duration::from_millis(wait as u64)).await;
@@ -775,6 +782,7 @@ impl VoiceCall {
                 true
             }
             "space" if box_empty && self.call.state() == VoiceState::Speaking => {
+                self.mark_keyed();
                 self.interrupt(cx);
                 true
             }

@@ -389,15 +389,16 @@ pub(super) fn composer_overlay(ws: &Workspace, palette: Palette, cx: &App) -> Op
     in_composer::overlay(call.as_ref(), empty, 14.5, palette, cx)
 }
 
-/// The notice above the composer and the hint under it.
+/// The notice above the composer.
 pub(super) fn composer_notice(ws: &Workspace, palette: Palette, cx: &mut Context<Workspace>) -> Option<AnyElement> {
     let call = composer_call(ws, cx);
     in_composer::notice("code-voice-notice", call.as_ref(), palette, cx)
 }
 
-pub(super) fn composer_hint(ws: &Workspace, palette: Palette, cx: &App) -> Option<AnyElement> {
+/// The strip under the composer's box, with the call's hint laid over it while Nexus speaks.
+pub(super) fn under_box(ws: &Workspace, strip: Option<AnyElement>, palette: Palette, cx: &App) -> Option<AnyElement> {
     let call = composer_call(ws, cx);
-    in_composer::hint("code-voice", call.as_ref(), palette, cx)
+    in_composer::under_box("code-voice", call.as_ref(), strip, palette, cx)
 }
 
 /// A key during a call: Esc ends it; Space in the empty composer talks over Nexus. True when the call took it.

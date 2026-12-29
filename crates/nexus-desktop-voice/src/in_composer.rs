@@ -12,11 +12,12 @@ use std::time::{Duration, Instant};
 use gpui_kit::component::h_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use nexus_desktop_ui::motion::TweenExt as _;
 use nexus_desktop_ui::palette::Palette;
 pub use nexus_desktop_ui::spoken::{note_spoken, spoken_label, was_spoken};
 
 use super::composer::Notice;
-use super::composer_view::{self as view, CONTROL, SLOT};
+use super::composer_view::{self as view, CONTROL, HINT_LINE, SLOT, Scaled};
 use super::live::VoiceCall;
 
 /// How long after a key a change still counts as made from the keyboard.
@@ -59,35 +60,40 @@ pub fn controls(
     palette: Palette,
     cx: &App,
 ) -> Div {
-    let call = live(call, cx);
+    let call = live(call, cx).cloned();
     let in_call = call.is_some();
     let keyed = keyed();
     let id = |part: &str| SharedString::from(format!("{prefix}-{part}"));
-    let mute = match call {
-        Some(call) => {
-            let call = call.clone();
-            view::mute_button(id("mute"), call.read(cx).muted(), palette)
-                .on_click(move |_, _, cx| call.update(cx, |call, cx| call.toggle_mute(cx)))
+    let (mute_id, end_id, voice_id) = (id("mute"), id("end"), id("voice"));
+    let muted = call.as_ref().is_some_and(|call| call.read(cx).muted());
+    let dots = call.as_ref().map(|call| call.read(cx).dots());
+    let mute: Scaled = {
+        let call = call.clone();
+        Box::new(move |scale| {
+            view::mute_button(mute_id, muted, palette, scale)
+                .when_some(call, |button, call| {
+                    button.on_click(move |_, _, cx| call.update(cx, |call, cx| call.toggle_mute(cx)))
+                })
                 .into_any_element()
-        }
-        None => view::mute_button(id("mute"), false, palette).into_any_element(),
-    };
-    let end = match call {
-        Some(call) => {
-            let dots = call.read(cx).dots();
-            let call = call.clone();
-            view::end_pill(id("end"), Some(dots), palette)
-                .on_click(move |_, _, cx| call.update(cx, |call, cx| call.end(cx)))
-                .into_any_element()
-        }
-        None => view::end_pill(id("end"), None, palette).into_any_element(),
-    };
-    let voice = view::voice_button(id("voice"), palette)
-        .when(!in_call, |button| {
-            button.on_click(move |_, window, cx| start(window, cx))
         })
-        .into_any_element();
+    };
+    let end: Scaled = Box::new(move |scale| {
+        view::end_pill(end_id, dots, palette, scale)
+            .when_some(call, |pill, call| {
+                pill.on_click(move |_, _, cx| call.update(cx, |call, cx| call.end(cx)))
+            })
+            .into_any_element()
+    });
+    let voice: Scaled = Box::new(move |scale| {
+        view::voice_button(voice_id, palette, scale)
+            .when(!in_call, |button| {
+                button.on_click(move |_, window, cx| start(window, cx))
+            })
+            .into_any_element()
+    });
+    // The place's dictation mic is its own element: it fades, at its own size.
     let mic = mic.unwrap_or_else(|| div().into_any_element());
+    let mic: Scaled = Box::new(move |_| mic);
     h_flex()
         .flex_none()
         .gap(px(8.))
@@ -117,12 +123,68 @@ pub fn overlay(
     )
 }
 
-/// The hint's row under the composer for the whole call; its line shows only while Nexus speaks, so the row never
-/// moves the box mid-call.
+/// The hint under the composer during a call; its line shows only while Nexus speaks. It takes no room: the caller
+/// lays it in room already there, so the box never moves.
 pub fn hint(prefix: &'static str, call: Option<&Entity<VoiceCall>>, palette: Palette, cx: &App) -> Option<AnyElement> {
     let call = live(call, cx)?;
     let shown = call.read(cx).hint();
-    Some(view::hint(SharedString::from(format!("{prefix}-hint")), shown, palette).into_any_element())
+    Some(view::hint(SharedString::from(format!("{prefix}-hint")), shown, keyed(), palette).into_any_element())
+}
+
+/// What goes under a composer's box that has a `strip` there (where it runs, who runs it): the strip, and during a
+/// call the hint laid over it. While Nexus speaks the strip fades out under the hint and takes no clicks; with no
+/// strip the hint hangs in the room under the box. Either way the box keeps its height and place.
+pub fn under_box(
+    prefix: &'static str,
+    call: Option<&Entity<VoiceCall>>,
+    strip: Option<AnyElement>,
+    palette: Palette,
+    cx: &App,
+) -> Option<AnyElement> {
+    let Some(hint) = hint(prefix, call, palette, cx) else {
+        return strip;
+    };
+    let shown = live(call, cx).is_some_and(|call| call.read(cx).hint());
+    let Some(strip) = strip else {
+        return Some(
+            div()
+                .relative()
+                .w_full()
+                .child(div().absolute().top_0().left_0().right_0().child(hint))
+                .into_any_element(),
+        );
+    };
+    let strip = div().w_full().child(strip).with_tween(
+        SharedString::from(format!("{prefix}-strip")),
+        if shown { 0. } else { 1. },
+        view::fade_tween(!shown, keyed()),
+        |strip, value| strip.opacity(value),
+    );
+    Some(
+        div()
+            .relative()
+            .w_full()
+            .child(strip)
+            .when(shown, |row| {
+                row.child(
+                    div()
+                        .id(SharedString::from(format!("{prefix}-strip-hidden")))
+                        .absolute()
+                        .inset_0()
+                        .occlude(),
+                )
+            })
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .min_h(px(HINT_LINE))
+                    .child(hint),
+            )
+            .into_any_element(),
+    )
 }
 
 /// The notice above the composer of view `V`, with its offer wired: Switch to text, Open System Settings, Try again,

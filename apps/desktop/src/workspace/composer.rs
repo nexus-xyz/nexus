@@ -787,9 +787,9 @@ impl Workspace {
                 .child(note)
                 .child(tray)
                 .child(composer)
-                .children(strip)
-                // While Nexus speaks in a call: "Talk or press Space to interrupt · Esc ends the call".
-                .children(super::session_voice::composer_hint(self, palette, cx)),
+                // The strip; while Nexus speaks in a call, "Talk or press Space to interrupt · Esc ends the call"
+                // over it, so the box never moves.
+                .children(super::session_voice::under_box(self, strip, palette, cx)),
             cx,
         )
     }

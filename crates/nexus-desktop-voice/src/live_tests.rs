@@ -359,6 +359,11 @@ fn space_talks_over_nexus_only_with_an_empty_box_and_it_rests_after_600_ms(cx: &
     );
     assert!(key(&pane, "space", true, cx));
     assert_eq!(state(&pane, cx), VoiceState::Interrupted);
+    assert_eq!(
+        word(&pane, cx),
+        "Listening…",
+        "a change from the keyboard shows at once, though the word before it has not held 300 ms"
+    );
     assert_eq!(fake.0.borrow().stops, 1);
     assert_eq!(answered(&events).len(), 1, "the answer talked over lands");
     cx.executor().advance_clock(Duration::from_millis(YIELD_MS - 1));
