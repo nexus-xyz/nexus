@@ -7,12 +7,13 @@ import { DocText, type Leaf } from './read/anchor'
 import { type Info, oneLine } from './read/citation'
 import { countWords, findOn, type Matches, MOST, noMatches, query, stepped, withPages } from './read/find'
 import { Blocks } from './read/blocks'
-import { glyphAtOffset, type PageText, pageText } from './read/glyphs'
+import { glyphAtOffset, type PageText } from './read/glyphs'
+import { IndexPool } from './read/indexPool'
 import { jumped, NO_TRAIL, type Trail, travelled } from './read/history'
 import { type Labels, printedLabels } from './read/labels'
 import { inferLabels } from './read/labelsInfer'
 import { type Entry, type Item, readOutline, type Spot } from './read/outline'
-import { fold, glyphsIn, indexPage, type PageIndex } from './read/pageIndex'
+import { fold, glyphsIn, type PageIndex } from './read/pageIndex'
 import { afterFirstPaint, marksByWindow, marksIdle } from './read/marks'
 import { AROUND, inOrder, type Mark, NO_PAGE, ordered, type Page, runningLines, runsOn, type Span, textAcross } from './read/text'
 import { between, fitted, type Pose, textBlock } from './read/textBlock'
@@ -135,6 +136,13 @@ export class Book {
   private aim?: Spot
   private runs = new WeakMap<Element, Map<Node, number>>()
 
+  /** What opened a locked file, while it is open: its text workers ask for it again. */
+  private password?: string
+  /** Of a file that a password opened, nothing goes to the disk: its words and pictures are not locked there. */
+  get locked() {
+    return this.password !== undefined
+  }
+
   private keyed?: Promise<string>
   get key() {
     return (this.keyed ??= keyOf(this.bytes))
@@ -224,7 +232,7 @@ export class Book {
     bus.on('pagerender', ({ source }: { source: PageView }) => {
       const { canvas } = source
       if (this.state.theme !== 'light') canvas?.getContext('2d', { alpha: true })
-      if (canvas && this.view(source.id) === source) slow.start(source)
+      if (canvas && !this.locked && this.view(source.id) === source) slow.start(source)
     })
     // `source`: a page, or the part of one that is drawn sharp at a high zoom.
     bus.on('pagerendered', async ({ source, cssTransform, isDetailView, error }: { source: PageView; cssTransform?: boolean; isDetailView?: boolean; error?: unknown }) => {
@@ -280,6 +288,7 @@ export class Book {
       return this.set({ failed: true, failure: openFailure(error, this.bytes) })
     }
     if (this.gone) return
+    this.password = password
     this.pdf = pdf
     this.index.length = pdf.numPages
     this.viewer!.setDocument(pdf)
@@ -314,6 +323,8 @@ export class Book {
     this.viewer?.setDocument(null)
     this.links?.setDocument(null)
     this.viewer?.cleanup()
+    this.pool?.close()
+    this.pool = undefined
     this.file?.close()
     this.pages?.remove()
     this.trim = undefined
@@ -324,6 +335,7 @@ export class Book {
     this.pages = undefined
     this.keyed = undefined
     this.bytes = new Uint8Array()
+    this.password = undefined
     this.waiting.clear()
     this.asked.clear()
     this.texts.clear()
@@ -573,21 +585,23 @@ export class Book {
     }
     return asked
   }
+  private pool?: IndexPool
+  private get reader() {
+    if (!this.pdf || this.gone) throw new Error('The PDF is not open.')
+    return (this.pool ??= new IndexPool(this.bytes, this.pdf.numPages, undefined, measure, this.password))
+  }
+
   /** Read a sample without evicting pages in view or changing the read count. */
   private async letters(number: number): Promise<PageText> {
-    if (!this.pdf || this.gone) throw new Error('The PDF is not open.')
-    const page = await this.pdf.getPage(number)
-    return pageText(await page.getTextContent({ includeMarkedContent: true, disableNormalization: true }), page.getViewport({ scale: 1 }), measure)
+    return (await this.reader.page(number)).text
   }
 
   private async readPage(number: number): Promise<PageText> {
-    if (!this.pdf) throw new Error('The PDF is not open.')
-    const page = await this.pdf.getPage(number)
-    const text = pageText(await page.getTextContent({ includeMarkedContent: true, disableNormalization: true }), page.getViewport({ scale: 1 }), measure)
+    const { text, index: fresh } = await this.reader.page(number)
     if (this.gone) return text
     this.texts.set(number, text)
     const index = this.index[number - 1]
-    if (!index || index.textStarts === NO_SNIPPET) this.index[number - 1] = indexPage(text.glyphs)
+    if (!index || index.textStarts === NO_SNIPPET) this.index[number - 1] = fresh
     for (const old of this.texts.keys()) {
       if (this.texts.size <= HELD) break
       if (this.state.frames.some((frame) => frame.page === old)) continue
@@ -608,7 +622,7 @@ export class Book {
     this.reading = undefined
   }
 
-  /** Reads every page's words, from the one in view round to it, one at a time: a page to draw never waits for more. */
+  /** Read the pages nearest the current page first. */
   readAll(each?: () => void): Promise<void> {
     if (each) this.waiting.add(each)
     return (this.reading ??= this.opened.then(async () => {
@@ -633,7 +647,7 @@ export class Book {
     const pages = this.pdf.numPages
     const key = await this.key
     if (this.gone) return
-    const cached = await cachedIndex(key)
+    const cached = this.locked ? null : await cachedIndex(key)
     if (this.gone) return
     if (cached?.length === pages && cached.every(Boolean)) {
       for (let at = 0; at < pages; at++) this.index[at] = cached[at]
@@ -641,34 +655,29 @@ export class Book {
       for (const each of this.waiting) each()
     } else {
       await this.readMissing(pages)
-      if (!this.gone) void saveIndex(key, this.index)
+      if (!this.gone && !this.locked) void saveIndex(key, this.index)
     }
     this.waiting.clear()
     if (!this.gone) this.set({ noText: this.index.every((page) => !page?.folded.trim()) })
   }
 
   private async readMissing(pages: number) {
-    if (!this.pdf) return
-    const from = this.state.page - 1
     let since = performance.now()
     let found: number[] = []
-    for (let n = 0; n < pages && !this.gone; n++) {
-      const at = (from + n) % pages
-      if (!this.index[at] || this.index[at].textStarts === NO_SNIPPET) {
-        const page = await this.pdf.getPage(at + 1)
-        const text = pageText(await page.getTextContent({ includeMarkedContent: true, disableNormalization: true }), page.getViewport({ scale: 1 }), measure).glyphs
-        if (this.gone) return
-        this.index[at] = indexPage(text)
-      }
-      found.push(at)
-      if (performance.now() - since < 60 && n < pages - 1) continue
+    let remaining = pages
+    await this.reader.all(this.state.page, (n, index) => {
+      if (this.gone) return
+      this.index[n - 1] = index
+      found.push(n - 1)
+      if (--remaining && performance.now() - since < 60) return
       this.searchOn(found)
       for (const each of this.waiting) each()
       found = []
       since = performance.now()
-      // Let the window draw and hear.
-      await new Promise((done) => setTimeout(done))
-    }
+    }, (n) => {
+      const held = this.index[n - 1]
+      return held?.textStarts === NO_SNIPPET ? undefined : held
+    })
   }
 
   /** A page's words as passages are found in them, once it was read. */

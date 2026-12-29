@@ -456,7 +456,7 @@ export class Notebook {
       this.hideOthers()
       if (!this.notNow && fresh.length) this.set({ offered: [...(this.state.offered ?? []), ...fresh] })
     }
-    if (!cached && !this.gone) void saveMarks(key, this.others)
+    if (!cached && !this.gone && !this.book.locked) void saveMarks(key, this.others)
   }
   private notNow = false
   private imported = new Set<string>()

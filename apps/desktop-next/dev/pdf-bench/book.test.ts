@@ -1,11 +1,43 @@
+import { Worker } from 'node:worker_threads'
+import { pdfOf } from '../fake/pdf'
 import { expect, it, vi } from 'vitest'
 import { call, prime, release } from './platform'
 import { bundleBench } from './bundle'
 import { depth, footprintMB, overlap } from './measure'
 
-it('bundles the reader, its styles and the notes and paint workers for the hidden window', async () => {
+it('bundles the reader, its styles and its workers for the hidden window', async () => {
   const { outputFiles } = await bundleBench('out', false)
-  expect(outputFiles?.map((file) => file.path.split(/[/\\]/).pop()).sort()).toEqual(['bench.css', 'bench.js', 'key.worker.js', 'paintWorker.js'])
+  expect(outputFiles?.map((file) => file.path.split(/[/\\]/).pop()).sort()).toEqual(['bench.css', 'bench.js', 'index.worker.js', 'key.worker.js', 'paintWorker.js'])
+})
+
+it('extracts text in the bundled index worker without a window or a nested worker', async () => {
+  const { outputFiles } = await bundleBench('out', false)
+  const script = outputFiles!.find((file) => file.path.endsWith('index.worker.js'))!
+  const worker = new Worker(`
+    const { parentPort, workerData } = require('node:worker_threads')
+    const { DOMMatrix, createCanvas } = require('@napi-rs/canvas')
+    globalThis.DOMMatrix = DOMMatrix
+    globalThis.OffscreenCanvas = class { constructor() { return createCanvas(1, 1) } }
+    globalThis.process = undefined
+    globalThis.self = globalThis
+    globalThis.onmessage = null
+    globalThis.postMessage = (data, options) => parentPort.postMessage(data, options?.transfer)
+    const events = new EventTarget()
+    globalThis.addEventListener = events.addEventListener.bind(events)
+    globalThis.fetch = async () => new Response(null, { status: 404 })
+    import(workerData).then(() => parentPort.on('message', data => self.onmessage({ data })))
+  `, { eval: true, workerData: 'data:text/javascript;base64,' + Buffer.from(script.contents).toString('base64') })
+  try {
+    const result = new Promise((resolve, reject) => {
+      worker.on('error', reject)
+      worker.on('message', (reply) => { if (reply.n) resolve(reply) })
+    })
+    worker.postMessage({ type: 'open', bytes: Uint8Array.from(Buffer.from(pdfOf(1), 'base64')) })
+    worker.postMessage({ type: 'page', n: 1, mode: 'index' })
+    expect(await result).toMatchObject({ index: { folded: 'handbook, page 1.' } })
+  } finally {
+    await worker.terminate()
+  }
 })
 
 it('clips tasks to the observation window', () => {

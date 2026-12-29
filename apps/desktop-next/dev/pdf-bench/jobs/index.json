@@ -1,0 +1,9 @@
+[
+  {"kind":"parallel","path":"PDF_SAMPLE"},
+  {"kind":"parallel","path":"PDF_SAMPLE","pool":"worker"},
+  {"kind":"parallel","path":"PDF_SAMPLE","pool":"content"},
+  {"kind":"viewer","path":"PDF_SAMPLE","theme":"light","text":true},
+  {"kind":"viewer","path":"PDF_SAMPLE","theme":"light","text":true,"pool":"content"},
+  {"kind":"indexEqual","path":"PDF_CORPUS"},
+  {"kind":"indexEqual","path":"PDF_SAMPLE"}
+]

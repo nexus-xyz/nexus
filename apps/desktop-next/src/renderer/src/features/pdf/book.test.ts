@@ -1,4 +1,6 @@
+import type { PDFDocumentProxy } from 'pdfjs-dist'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { fakeIndexWorker } from './read/fakeIndexWorker'
 import { Book } from './book'
 import { FRESH } from './reading'
 import { cachedIndex, saveIndex } from './cache'
@@ -27,7 +29,7 @@ vi.mock('./file', () => ({
   openPdf: () => ({
     close: fake.close,
     pdf: Promise.resolve({
-      numPages: 11, getPage: fake.page,
+      numPages: 11, getPage: vi.fn(() => { throw new Error('Unexpected render document read') }),
       getPageLabels: async () => Array(11).fill('i'),
       getMetadata: async () => ({ info: {} }),
       getOutline: async () => null,
@@ -40,12 +42,14 @@ beforeEach(async () => {
   vi.stubGlobal('ResizeObserver', class { disconnect() {} })
   vi.stubGlobal('document', { addEventListener() {}, createElement: () => ({ remove() {}, prepend() {}, addEventListener() {} }) })
   fake.page.mockImplementation(async (number: number) => ({
+    cleanup() {},
     getViewport: () => ({ width: 100, height: 100, transform: [1, 0, 0, 1, 0, 0] }),
     getTextContent: async () => ({
       items: [{ str: number === 1 ? 'Café' : 'Tea', transform: [10, 0, 0, 10, 0, 0], width: 20, fontName: 'body' }],
       styles: {},
     }),
   }))
+  fakeIndexWorker(async () => ({ getPage: fake.page } as unknown as PDFDocumentProxy))
   const host = document.createElement('div')
   book = new Book(host, Uint8Array.of(1), FRESH)
   await book.opened
@@ -100,6 +104,7 @@ it('discards a page that finishes indexing after close', async () => {
   const started = Promise.withResolvers<void>()
   const content = Promise.withResolvers<{ items: []; styles: object }>()
   fake.page.mockResolvedValueOnce({
+    cleanup() {},
     getViewport: () => ({ width: 100, height: 100, transform: [1, 0, 0, 1, 0, 0] }),
     getTextContent: () => {
       started.resolve()

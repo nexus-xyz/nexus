@@ -6,6 +6,7 @@ import { Book, NO_BOOK } from '../book'
 import { cachedMarks } from '../cache'
 import { ArrivalQueue, watchArrival } from './arrival'
 import { hasIndex, indexPdf } from './arrivalIndex'
+import { fakeIndexWorker } from './fakeIndexWorker'
 import { keyOf } from './key'
 
 vi.mock('@/models/change', () => ({}))
@@ -157,6 +158,7 @@ it('gives Book the same matches and index bytes as a cold three-page read', asyn
   const task = getDocument({ data: bytes.slice(), verbosity: 0 })
   const pdf = await task.promise
   const getPage = vi.spyOn(pdf, 'getPage')
+  fakeIndexWorker(async () => pdf)
   async function search() {
     // Supply an already open document and omit scrolling to the first hit.
     const book: Book = Object.assign(Object.create(Book.prototype), {
@@ -165,6 +167,7 @@ it('gives Book the same matches and index bytes as a cold three-page read', asyn
     })
     book.find('neural')
     await book.readAll()
+    book['pool']?.close()
     return book.state.matches
   }
   try {

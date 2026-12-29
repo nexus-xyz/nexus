@@ -1,5 +1,5 @@
 export interface Job {
-  kind: 'baseline' | 'micro' | 'transport' | 'open' | 'render' | 'compute' | 'parallel' | 'text' | 'quick' | 'viewer' | 'book' | 'reader' | 'blank' | 'vector' | 'park'
+  kind: 'baseline' | 'micro' | 'transport' | 'open' | 'render' | 'compute' | 'parallel' | 'indexEqual' | 'text' | 'quick' | 'viewer' | 'book' | 'reader' | 'blank' | 'vector' | 'park'
   host?: 'iframe' | 'view'
   resume?: { page: number; down: number }
   canvasControl?: boolean
@@ -19,6 +19,7 @@ export interface Job {
   disableFontFace?: boolean
   hwa?: boolean
   rw?: boolean
+  pool?: 'worker' | 'content'
   text?: boolean
   viewW?: number
   buffer?: number
