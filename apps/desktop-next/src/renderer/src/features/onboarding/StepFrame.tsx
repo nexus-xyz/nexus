@@ -9,7 +9,7 @@ export function finish() {
   navigate('home', {})
 }
 export const settled = (step: Step) => setSetupLeft(useSettings.getState().setupLeft.filter((one) => one !== step))
-const later = (step: Step) => setSetupLeft([...new Set([...useSettings.getState().setupLeft, step])])
+export const later = (step: Step) => setSetupLeft([...new Set([...useSettings.getState().setupLeft, step])])
 export function on(step: Step) {
   const next = after(stepsNow(), step)
   if (next === 'done') finish()

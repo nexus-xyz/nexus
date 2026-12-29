@@ -1,8 +1,10 @@
 import { type ReactNode, useEffect, useState } from 'react'
 import { isConnected } from '@/features/plans'
-import { Corner, useJoined } from '@/features/stage'
+import { Corner, useJoined, useView } from '@/features/stage'
 import { useSignedIn, useStanding } from '@/models/account'
 import { lookAtAgents } from '@/models/agents'
+import { usePlansView } from '@/models/cloudPlans'
+import { useGithub } from '@/models/github'
 import { usePlans } from '@/models/plans'
 import { orgName, pickOrg, useOrgs, useStayPinned } from '@/models/orgs'
 import { setSetupLeft, useSettings } from '@/models/settings'
@@ -12,11 +14,26 @@ import { Plans } from './Plans'
 import { finish } from './StepFrame'
 import { stepsNow } from './state'
 import { at, owed, type Step } from './steps'
-import { useGithub } from './useGithub'
+import { useAccounts } from './useWork'
+import { joinedOf } from './sources'
+import { Work } from './Work'
 
 /** The first run after the first card. "Set up Nexus" in the person's menu opens it again. */
-export function Onboarding({ step: saved }: { step: Step }) {
+export function Onboarding({ step }: { step: Step | 'deciding' }) {
+  return step === 'deciding' ? <Deciding /> : <Steps step={step} />
+}
+
+/** The place alone, for a moment. The first card comes into it, or the app opens. */
+function Deciding() {
+  useView(1, true)
+  useJoined([])
+  return null
+}
+
+function Steps({ step: saved }: { step: Step }) {
   useStanding()
+  // Which plans connect in a browser comes from the server.
+  usePlansView()
   const steps = stepsNow()
   const step = at(steps, saved)
   const Body = BODIES[step]
@@ -48,7 +65,11 @@ function useConnected(step: Step) {
   if (!came && step !== 'plan') setCame(true)
   const github = useGithub(came)
   const has = came && (!!github.own || !!github.app.data?.repositories.length)
-  useJoined([...(makers ?? []).filter(isConnected).map(({ agent }) => agent), ...(has ? ['github'] : [])])
+  // The same with the places of their work.
+  const [worked, setWorked] = useState(step === 'work')
+  if (!worked && step === 'work') setWorked(true)
+  const { data: accounts } = useAccounts(worked)
+  useJoined([...(makers ?? []).filter(isConnected).map(({ agent }) => agent), ...(has ? ['github'] : []), ...(worked && accounts ? joinedOf(accounts) : [])])
 }
 
 /** Which organization the person starts in: the browser's sign-in picked one. Nothing for somebody with one. */
@@ -60,4 +81,4 @@ function Organization() {
   return <Select label="Organization" className="max-w-48" value={account.org ?? ''} options={orgs.map((org) => ({ value: org.id, label: orgName(org) }))} onValueChange={(org) => org !== account.org && pickOrg(org)} />
 }
 
-const BODIES: Record<Step, () => ReactNode> = { plan: Plans, github: Github }
+const BODIES: Record<Step, () => ReactNode> = { plan: Plans, github: Github, work: Work }

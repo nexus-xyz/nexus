@@ -7,14 +7,14 @@ import type { Shots } from './shots'
 export const still = (page: Page) => page.locator('[data-world][data-rests] canvas:not(.opacity-0)').waitFor()
 const title = (page: Page, name: string) => page.getByRole('heading', { name }).waitFor()
 
-const STEPS = ['plan', 'github']
+const STEPS = ['plan', 'github', 'work']
 /** The person's menu opens the steps, and Skip goes to the one that is asked for. */
 export const at = async (page: Page, step: string, name: string) => {
   await page.evaluate('window.open = () => null')
   await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: /Sam/ }).click()
   await page.getByRole('menuitem', { name: 'Set up Nexus' }).click()
   await title(page, 'Connect your subscriptions')
-  for (const next of ['GitHub'].slice(0, STEPS.indexOf(step))) {
+  for (const next of ['GitHub', 'Connect your work'].slice(0, STEPS.indexOf(step))) {
     await page.getByRole('button', { name: 'Skip' }).click()
     await page.getByRole('heading', { name: new RegExp(next) }).waitFor()
   }
@@ -35,6 +35,16 @@ const connected = async (page: Page) => {
 }
 /** The steps begin in the person's menu, which a small window has elsewhere: it gets small after that. */
 const sized = async (page: Page, width: number, height: number) => (await page.setViewportSize({ width, height }), await still(page))
+/** Each place says where it is connected, and its mark went up beside the Nexus mark. */
+const worked = async (page: Page, places: readonly string[]) => {
+  await at(page, 'work', 'Connect your work')
+  for (const place of places) {
+    await page.getByRole('button', { name: `Connect ${place}` }).click()
+    await page.getByRole('listitem', { name: place }).getByText(/^Connected (as|to) /).waitFor()
+    await page.locator(`[data-joined="${place.toLowerCase()}"]`).waitFor()
+  }
+  await still(page)
+}
 /** As the person picks repositories on GitHub. */
 export const pickOnGithub = (page: Page) => page.evaluate(() => fetch(`/w/${new URLSearchParams(location.search).get('world') ?? 'default'}@${sessionStorage.getItem('nexus.tab')}/test/github`, { method: 'POST' }))
 
@@ -89,8 +99,24 @@ export default {
       await still(page)
     },
   },
+  work: { world: 'first-day', run: (page) => worked(page, []) },
+  'work-two': { world: 'first-day', run: (page) => worked(page, ['Slack', 'Linear']) },
+  'work-all': { world: 'first-day', run: (page) => worked(page, ['Slack', 'Linear', 'Google']) },
+  'work-phone': { world: 'first-day', run: async (page) => (await worked(page, ['Slack', 'Linear']), await sized(page, 390, 780)) },
+  'work-small': { world: 'first-day', run: async (page) => (await worked(page, ['Slack', 'Linear']), await sized(page, 720, 480)) },
+  // A server from before one approval brings one product at a time.
+  'work-older': {
+    world: 'first-day-older',
+    refused: '400',
+    run: async (page) => {
+      await worked(page, [])
+      await page.getByRole('button', { name: 'Connect Google' }).click()
+      await page.getByText("Calendar and Drive aren't connected yet").waitFor()
+      await still(page)
+    },
+  },
   checklist: {
-    settings: { setupLeft: ['plan', 'github'] },
+    settings: { setupLeft: ['plan', 'github', 'work'] },
     run: (page) => page.getByRole('region', { name: 'Finish setup' }).waitFor(),
   },
 } satisfies Shots

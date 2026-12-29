@@ -72,7 +72,7 @@ on:
   workflow_dispatch:
     inputs:
       channel:
-        description: rehearsal (publishes nothing), beta or stable (in the release environment).
+        description: rehearsal (publishes nothing). beta and stable only move a feed back, no new version is released.
         type: choice
         options: [rehearsal, beta, stable]
         default: rehearsal
@@ -211,6 +211,12 @@ jobs:
             { echo "$asked Move $folder/latest.json back to $MOVE_BACK."; echo; echo "$note"; } >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
+
+          # The app in apps/desktop gets no more releases: the Electron app (apps/desktop-next) takes its place, and people
+          # get it from its last version by updating. A release here would also end that offer, because it writes the feed anew.
+          case "$CHANNEL_INPUT" in
+            beta | stable) stop "The app in apps/desktop gets no more releases. Release the Electron app with desktop-next-release (apps/desktop-next/docs/RELEASE.md)." ;;
+          esac
 
           # The commit: on main, with a green `desktop` run there. That is the push run on main, or the merge queue's run
           # on the same commit: the queue tests the exact commit that then lands on main. A merge queue run counts only

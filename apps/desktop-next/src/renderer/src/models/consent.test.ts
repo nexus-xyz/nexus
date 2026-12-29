@@ -45,6 +45,16 @@ it('says so when another account came back', async () => {
   await vi.advanceTimersByTimeAsync(3_000)
   expect(said()).toEqual(['That was another Linear account You signed in as ana@example.com. sam@example.com still needs to be reconnected.'])
 })
+it('one approval for several ends with any of them, and reads the list again', async () => {
+  const client = new QueryClient()
+  const again = vi.spyOn(client, 'invalidateQueries')
+  void watchConsent(client, { connector: { id: 'gmail', name: 'Google' }, with: ['linear'], scope: 'user', before })
+  world.answer = () => [account('sam')]
+  await vi.advanceTimersByTimeAsync(3_000)
+  expect(said()).toEqual(['Google is connected as sam@example.com.'])
+  await vi.advanceTimersByTimeAsync(3_000)
+  expect(again).toHaveBeenCalledOnce()
+})
 it('goes on over a list with a gap, and gives up after five minutes', async () => {
   world.answer = () => Promise.reject(new Error('incomplete'))
   watch()

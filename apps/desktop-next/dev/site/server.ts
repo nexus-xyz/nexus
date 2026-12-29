@@ -137,6 +137,8 @@ export interface Site {
   still: number
   /** The first words of an answer of Nexus come at once, and the rest so many ms later. */
   rest: number
+  /** Whoever signs in made their account a moment ago. */
+  fresh: boolean
   /** What went on to Nexus, and as whom: `sam GET /v1/orgs`. */
   asked: string[]
   close(): Promise<void>
@@ -206,7 +208,7 @@ export async function startSite({ fake, files, world = 'default', port = 0, owns
   const people = new Map<string, Person>()
   const live = new Set<WebSocket>()
   const asked: string[] = []
-  const state = { broken: false, late: 0, cut: 0, still: 0, rest: 0, off: new Set<string>(), stuck: false, away: false, noFiles: false, mute: false }
+  const state = { broken: false, late: 0, cut: 0, still: 0, rest: 0, off: new Set<string>(), stuck: false, away: false, noFiles: false, mute: false, fresh: false }
 
   const personOf = (request: IncomingMessage) => people.get(new RegExp(`(?:^|; )${COOKIE}=([^;]+)`).exec(request.headers.cookie ?? '')?.[1] ?? '')
 
@@ -280,7 +282,7 @@ export async function startSite({ fake, files, world = 'default', port = 0, owns
     const below = (page[2] ?? '').replace(/\/$/, '')
     const theWebsites = !state.stuck && (state.off.has(org) || searchParams.get('view') === 'website')
     if (theWebsites || !owned(below, owns)) return html(200, plain("The website's own page", `<p id="page">${escaped(below)}<p><a href="/app/${org}">Back to the app</a>`))
-    const boot: SiteBoot = { v: 1, person: nameOf(person), org, base: '/app', gateway: `/app/api/gateway/${org}`, core: `/app/api/core/${org}`, agent: `/app/api/gateway/${org}`, ...(org !== 'sam' && { board: `/app/api/board/org_${org}` }), links: LINKS.map((one) => ({ ...one, path: `/app/${org}${one.path}` })), signIn: '/app/sign-in', signOut: '/app/sign-out', owns }
+    const boot: SiteBoot = { v: 1, person: nameOf(person), org, base: '/app', gateway: `/app/api/gateway/${org}`, core: `/app/api/core/${org}`, agent: `/app/api/gateway/${org}`, ...(org !== 'sam' && { board: `/app/api/board/org_${org}` }), ...(state.fresh && { fresh: true as const }), links: LINKS.map((one) => ({ ...one, path: `/app/${org}${one.path}` })), signIn: '/app/sign-in', signOut: '/app/sign-out', owns }
     html(200, document(boot), { 'content-security-policy': policy(randomUUID()), 'cache-control': 'private, no-cache', 'x-content-type-options': 'nosniff', 'referrer-policy': 'strict-origin-when-cross-origin' })
   }
 

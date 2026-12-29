@@ -4,6 +4,7 @@ import type { BrowserContext, Locator, Page } from 'playwright-core'
 import { build } from 'vite'
 import { openBrowser, openOther } from '../browser'
 import { startFake } from '../fake/server'
+import { first } from './first'
 import { guards } from './guards'
 import { late } from './late'
 import { nexusInTrouble } from './nexus'
@@ -392,6 +393,7 @@ const parts: Record<string, () => Promise<void>> = {
   share: () => inTurn(share),
   links: () => inTurn(links),
   people: () => people(tools),
+  first: () => first(tools),
   guards: () => guards(tools),
   taken: () => taken(tools),
   nexus: () => nexusInTrouble(tools),

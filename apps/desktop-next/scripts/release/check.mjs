@@ -78,7 +78,7 @@ export async function check(folder, version, place, keys) {
   if (Object.keys(next).length !== own.length) throw new Error('next.json names something else too.')
   for (const [key, end, minimum] of own) {
     const [name, entry] = [`nexus-desktop-${version}-${end}`, next[key]]
-    if (entry?.version !== version || entry.minimumSystem !== minimum || entry.signature !== read(`${name}.sig`).trim() || !entry.url.endsWith(`/${version}/${name}`)) throw new Error(`next.json tells of another ${name}.`)
+    if (entry?.version !== version || entry.minimumSystem !== minimum || entry.signature !== read(`${name}.sig`).trim() || !entry.url.endsWith(`/${version}/${name}`) || entry.sha256 !== sums.get(name)) throw new Error(`next.json tells of another ${name}.`)
   }
   return files
 }

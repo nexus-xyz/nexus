@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef } from 'react'
 import { cn } from '@/lib/cn'
 import { AgentMark, comeFrom, drawIn, flyFrom, LogoMark } from '@/ui'
+import { hasServiceMark, ServiceGlyph } from '@/ui/ServiceMark'
 import { useStage, waveFrom } from './state'
 
 /** Where each one that joins stands: a row that goes on from the mark along the card's edge, in the order they came. */
@@ -47,7 +48,7 @@ function Joined({ of, order }: { of: string; order: number }) {
       style={place(order)}
       className="absolute top-1/2 -mt-3.5 -ml-3.5 flex size-7 items-center justify-center rounded-full bg-control shadow-raised ring-2 ring-menu"
     >
-      <AgentMark of={of} size={16} />
+      {of !== 'github' && hasServiceMark(of) ? <ServiceGlyph id={of} name={of} size="size-4" /> : <AgentMark of={of} size={16} />}
     </span>
   )
 }
