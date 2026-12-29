@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { ArrowUpRight, UserRound } from 'lucide-react'
 import { useSignedIn } from '@/models/account'
-import { type OrgChoice, orgName, pickOrg, useMarkedOrg, useOrgs } from '@/models/orgs'
+import { type OrgChoice, orgName, pickOrg, runningIn, useLiveRuns, useMarkedOrg, useOrgs } from '@/models/orgs'
 import { call } from '@/services/platform'
 import { Avatar, Icon, MenuCheckItem, MenuContent, MenuItem, Spinner } from '@/ui'
 import { uiUrlFor, webSite } from '@shared/webUrl'
@@ -30,18 +30,25 @@ export function OrgMark({ org, moving = false }: { org: OrgChoice; moving?: bool
 
 const roleOf = ({ personal, role }: OrgChoice) => (personal || !role ? undefined : role[0]!.toUpperCase() + role.slice(1))
 
-/** Every organization that the person can go to, with their role there. A pick moves the whole app. */
-export function OrgMenuContent() {
+/** A row for each organization that the person can go to. A pick moves the whole app. Beside another one where their
+ *  agents work, how many: one pick goes there. Only inside an open menu, which reads that count while it shows. */
+export function OrgChecks({ roles = false }: { roles?: boolean }) {
   const here = useSignedIn()?.org
   const marked = useMarkedOrg(here)
   const moving = marked !== here
+  const runs = useLiveRuns()
+  return useOrgs().data?.map((one) => (
+    <MenuCheckItem key={one.id} checked={one.id === marked} disabled={moving} mark={<OrgMark org={one} moving={moving && one.id === marked} />} hint={[runningIn(one, runs, here), roles && roleOf(one)].filter(Boolean).join(' · ') || undefined} onSelect={() => one.id !== here && pickOrg(one.id)}>
+      {orgName(one)}
+    </MenuCheckItem>
+  ))
+}
+
+/** Every organization that the person can go to, with their role there. */
+export function OrgMenuContent() {
   return (
-    <MenuContent align="end" className="max-h-(--radix-dropdown-menu-content-available-height)! w-64">
-      {useOrgs().data?.map((one) => (
-        <MenuCheckItem key={one.id} checked={one.id === marked} disabled={moving} mark={<OrgMark org={one} moving={moving && one.id === marked} />} hint={roleOf(one)} onSelect={() => one.id !== here && pickOrg(one.id)}>
-          {orgName(one)}
-        </MenuCheckItem>
-      ))}
+    <MenuContent align="end" className="max-h-(--radix-dropdown-menu-content-available-height)! max-w-80 min-w-64">
+      <OrgChecks roles />
       <PublicPage />
     </MenuContent>
   )

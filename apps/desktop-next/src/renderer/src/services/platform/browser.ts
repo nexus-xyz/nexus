@@ -161,6 +161,8 @@ export function browserPlatform(): Platform {
     'local.retry': () => {},
     'local.opened': () => {},
     'local.updateNow': () => {},
+    // The pictures of agents at work in another organization (dev/shots/account.ts) set them.
+    'local.liveRuns': async () => (FAKE && (globalThis as { liveRuns?: Record<string, number> }).liveRuns) || {},
     'local.agents': async () => (FAKE ? [{ agent: 'claude', installed: true, version: '2.1.0' }] : []),
     'local.projectFolders': async () => ({}),
     'local.search': async ({ query }) => (FAKE ? (await import('./searchSample')).searchSample(query) : []),

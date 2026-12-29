@@ -11,6 +11,7 @@ import type { CoreServer } from './core'
 import { dropOlderPrograms, lastingProgram, movesAway } from './engineProgram'
 import { type Ask, atWork, type Hello, LOOK_MS, ours, QUIET_MS, reserve, saysItself, UNSURE_MS, versionOf, workOf } from './engineUpdate'
 import { engineKeeps, keepsNoMore, keepsNow } from './lastAccount'
+import { runsByOrg } from './liveRuns'
 import { log } from './log'
 import { logSince, problemOf, refusedPath, whyItFailed } from './localFailure'
 import { APP_ID, closedToAgents, installedGpuiBinary, privateFolder, serviceAddress, servicePaths } from './paths'
@@ -548,6 +549,19 @@ export class LocalService {
   async v1Line(): Promise<{ socket: WebSocket; token: string }> {
     if ((await this.#settled()).state !== 'ready') throw new Error("The background service on this computer isn't running.")
     return { socket: await this.#socket(), token: this.#token() }
+  }
+
+  /**
+   * How many agents run in each organization of the person signed in now, by the organization the engine knows (./liveRuns.ts).
+   * Asked when a menu shows it. Nothing while the engine is not ready for them: during a start it may still work for the
+   * one before.
+   */
+  async liveRuns(): Promise<Record<string, number>> {
+    const signIn = this.auth.engineSignIn()
+    if (!signIn || this.view.state !== 'ready') return {}
+    const { liveRuns } = await this.v1<{ liveRuns?: unknown }>('host_status', {})
+    // The person may have changed while it answered.
+    return this.view.state === 'ready' && this.auth.engineSignIn()?.person === signIn.person ? runsByOrg(liveRuns, signIn.gateway) : {}
   }
 
   /** One call of the core protocol, for the host itself. */

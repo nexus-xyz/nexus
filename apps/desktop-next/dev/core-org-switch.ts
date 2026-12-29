@@ -174,6 +174,17 @@ const steps: Record<string, () => Promise<void>> = {
     writeFileSync(join(home, 'probe-end'), '')
     await ended
   },
+  'the organization left says that its agent runs, as the menus read it, and nothing once it ended': async () => {
+    await signIn(token('ada', 'bakery'))
+    await working()
+    await move(token('ada', 'library'))
+    // What the person and organization menus show (src/host/rpc/index.ts `local.liveRuns`).
+    assert.deepEqual(await app.liveRuns(), { bakery: 1 })
+
+    // Its turn ends. The window shows another organization, so it cannot watch the session.
+    writeFileSync(join(home, 'probe-end'), '')
+    await until('the organization left shows no agent at work', async () => !(await app.liveRuns()).bakery, 60_000)
+  },
   'another person: the agents of the one before stop, and nothing of theirs works on': async () => {
     await signIn(token('ada', 'bakery'))
     const before = agents()

@@ -4,13 +4,13 @@ import { PersonAvatar } from '@/features/faces'
 import { EntryItems } from '@/features/menus'
 import { NeedsAccount } from '@/features/needs-account'
 import { useSignedIn, useStanding } from '@/models/account'
-import { OrgMark, PublicPage, publicPage } from '@/features/org-menu'
-import { ONE_ORG, orgName, pickOrg, useMarkedOrg, useOrgs, useStayPinned } from '@/models/orgs'
+import { OrgChecks, PublicPage, publicPage } from '@/features/org-menu'
+import { ONE_ORG, useMarkedOrg, useOrgs, useStayPinned } from '@/models/orgs'
 import { setTheme, useSettings } from '@/models/settings'
 import { call } from '@/services/platform'
 import { uiUrlFor, webSite } from '@shared/webUrl'
 import { useAccountMenu } from '../accountMenu'
-import { Menu, MenuCheckItem, MenuContent, MenuItem, MenuPick, MenuSeparator, MenuTrigger, Popover, PopoverContent, PopoverTrigger, Spinner, Tooltip, useOwnPicture } from '@/ui'
+import { Menu, MenuContent, MenuItem, MenuPick, MenuSeparator, MenuTrigger, Popover, PopoverContent, PopoverTrigger, Spinner, Tooltip, useOwnPicture } from '@/ui'
 
 const THEMES = [
   { value: 'system', label: 'Same as system', icon: Monitor },
@@ -80,11 +80,7 @@ function Menued() {
             {account.email && <p className="truncate px-2 pt-1.5 pb-1 text-xs text-faint">{account.email}</p>}
             {isPending && <p className="flex h-8 items-center pr-2 pl-8.5 text-sm text-faint">Loading organizations…</p>}
             {error && <p className="max-w-64 px-2 py-1 text-xs text-destructive">Couldn't load your organizations: {error.message}</p>}
-            {orgs.map((one) => (
-              <MenuCheckItem key={one.id} checked={one.id === marked} disabled={moving} mark={<OrgMark org={one} moving={moving && one.id === marked} />} onSelect={() => one.id !== account.org && pickOrg(one.id)}>
-                {orgName(one)}
-              </MenuCheckItem>
-            ))}
+            <OrgChecks />
             <PublicPage />
             {switching ? (
               <MenuItem icon={Plus} onSelect={() => openWeb('/app/select-org')}>

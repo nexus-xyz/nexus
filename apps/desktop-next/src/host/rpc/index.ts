@@ -17,6 +17,7 @@ const hostHandlers: Handlers<keyof HostStateApi | keyof LocalApi> = {
   'local.retry': (_params, { local }) => local.start(),
   'local.opened': ({ session }, { sessionOpened }) => sessionOpened(session),
   'local.updateNow': (_params, { local }) => local.updateNow(),
+  'local.liveRuns': (_params, { local }) => local.liveRuns(),
   'local.search': ({ query }, { local }) => searchMessages((call, args) => local.v1(call, args), query),
   'local.agents': (_params, { local }) => localAgents((call, args) => local.v1(call, args)),
   'local.projectFolders': (_params, { local }) => projectFolders((call, args) => local.v1(call, args)),
