@@ -20,6 +20,27 @@ export interface RemoteDevice {
   trust: 'gateway' | 'approvals'
 }
 
+/** A device as the person compares it: its name, and the 16 characters of its fingerprint. */
+export interface RemoteShown {
+  id: string
+  name: string
+  code: string
+}
+
+/**
+ * This computer's trust setup, as the engine reads it now (`host_device_standing`). `offered` is the trust Gateway's
+ * device list names. `followed` is the one this computer follows: Gateway's only once the person opted in here.
+ */
+export interface RemoteSetup {
+  offered: RemoteDevice['trust']
+  followed: RemoteDevice['trust']
+  /**
+   * `untrusted`: Gateway does not list this computer as trusted. `root`: the person's first device, with nothing to
+   * confirm. `unconfirmed`: nothing syncs and no phone sees this computer until the person confirms this approver.
+   */
+  approver: { state: 'untrusted' | 'root' } | ({ state: 'confirmed' | 'unconfirmed' } & RemoteShown)
+}
+
 /** One of the person's devices that can send this computer commands. */
 export interface RemoteController {
   deviceId: string
@@ -68,6 +89,8 @@ export interface RemoteControlState {
 export interface RemoteView {
   blocked?: RemoteBlock
   device: RemoteDevice
+  /** Null: the engine did not answer, or is too old to say. */
+  setup?: RemoteSetup | null
   /** Null: the engine did not answer. */
   control: RemoteControlState | null
   /** The last sign-in here is recent enough for a yes to "Enable Remote control on this computer?". */
@@ -96,5 +119,11 @@ export interface RemoteApi {
   'remote.dismiss': { params: { deviceId: string }; result: RemoteView }
   /** This computer asks Gateway to be one of the person's devices, and waits for an approval on a trusted one. */
   'remote.requestApproval': { params: void; result: RemoteView }
+  /** The person saw this approver's code on that device's own screen: this computer trusts it. */
+  'remote.confirmApprover': { params: { approverId: string }; result: RemoteView }
+  /** The person chose, on this computer, to let Gateway vouch for the devices they sign in on. */
+  'remote.trustGateway': { params: void; result: RemoteView }
+  /** Approves the device that waits with the code it shows. `approved` is its name. */
+  'remote.approveDevice': { params: { code: string }; result: { view: RemoteView; approved: string } }
   'remote.controlledFrom': { params: { session: string }; result: ControlledFrom | null }
 }

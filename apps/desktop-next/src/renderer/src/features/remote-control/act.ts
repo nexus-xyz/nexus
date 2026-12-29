@@ -26,3 +26,11 @@ export const sameNetwork = (on: boolean) => then(call('remote.sameNetwork', { on
 export const answerDevice = (deviceId: string, answer: 'allow' | 'decline' | 'remove') => then(call('remote.controller', { deviceId, answer }))
 export const notNow = (deviceId: string) => then(call('remote.dismiss', { deviceId }))
 export const requestApproval = () => then(call('remote.requestApproval'))
+export const confirmApprover = (approverId: string) => then(call('remote.confirmApprover', { approverId }))
+export const trustGateway = () => then(call('remote.trustGateway'))
+/** Answers the approved device's name. */
+export async function approveDevice(code: string): Promise<string> {
+  const { view, approved } = await call('remote.approveDevice', { code })
+  take(view)
+  return approved
+}

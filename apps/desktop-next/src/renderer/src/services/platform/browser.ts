@@ -180,6 +180,9 @@ export function browserPlatform(): Platform {
     'remote.controller': async (params) => (await remote())['remote.controller'](params),
     'remote.dismiss': async (params) => (await remote())['remote.dismiss'](params),
     'remote.requestApproval': async () => (await remote())['remote.requestApproval'](),
+    'remote.confirmApprover': async (params) => (await remote())['remote.confirmApprover'](params),
+    'remote.trustGateway': async () => (await remote())['remote.trustGateway'](),
+    'remote.approveDevice': async (params) => (await remote())['remote.approveDevice'](params),
     'remote.controlledFrom': async (params) => (await remote())['remote.controlledFrom'](params),
     // The website's own pages do these, in this tab. The page is gone before there is an answer.
     'auth.signIn': () => (site ? leave(signInPath()) : without ? fakeSignIn() : signedInElsewhere()),

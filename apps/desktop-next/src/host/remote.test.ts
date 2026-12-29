@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Auth } from './auth'
 import { devicePublic } from './deviceKey'
 import type { LocalService } from './local'
-import { readDirectory, registersAlone, Remote } from './remote'
+import { oldKeyStore, readDirectory, registersAlone, Remote, setupWaits } from './remote'
 
 const kept = new Map<string, string>()
 vi.mock('./log', () => ({ log() {} }))
@@ -125,5 +125,59 @@ describe('this computer after a sign-in', () => {
     const remote = new Remote(one.auth, one.local)
     for (let look = 0; look < 3; look++) await remote.view()
     expect(asks).toBe(1)
+  })
+})
+
+describe("this computer's approver", () => {
+  const APPROVER = { id: 'phone', name: 'iPhone', code: 'K7QH2MZP4XWDJRTA' }
+  /** An engine whose approver waits for the person until `confirmed`, and that takes the older app's confirmation when it has one. */
+  function engine(older: { confirmed: boolean } | null) {
+    const calls: [string, unknown][] = []
+    let confirmed = false
+    const local = {
+      view: { state: 'ready' },
+      v1: async (call: string, args: unknown) => {
+        calls.push([call, args])
+        if (call === 'host_device_standing') return { offered: 'approvals', followed: 'approvals', approver: { state: confirmed ? 'confirmed' : 'unconfirmed', ...APPROVER } }
+        if (call === 'host_device_carry_approver') return older?.confirmed ? ((confirmed = true), APPROVER) : null
+        if (call === 'host_device_confirm_approver') return (confirmed = true), APPROVER
+        return null
+      },
+    } as unknown as LocalService
+    return { local, calls, count: (call: string) => calls.filter(([name]) => name === call).length }
+  }
+
+  it("comes over from the older app's store when the engine has none, once for the sign-in", async () => {
+    const one = world('approvals', [trusted('phone')])
+    const core = engine({ confirmed: true })
+    const remote = new Remote(one.auth, core.local, undefined, undefined, () => oldKeyStore('/older'))
+    const view = await remote.view()
+    expect(view.setup?.approver.state).toBe('confirmed')
+    expect(core.calls).toContainEqual(['host_device_carry_approver', { from: '/older/session-sync-keys.sqlite3' }])
+  })
+  it('asks the person by its code when nothing comes over, and looks only once', async () => {
+    const one = world('approvals', [trusted('phone')])
+    const core = engine({ confirmed: false })
+    const remote = new Remote(one.auth, core.local, undefined, undefined, () => oldKeyStore('/older'))
+    expect((await remote.view()).setup?.approver).toEqual({ state: 'unconfirmed', ...APPROVER })
+    expect((await remote.confirmApprover('phone')).setup?.approver.state).toBe('confirmed')
+    expect(core.count('host_device_carry_approver')).toBe(1)
+  })
+  it('never looks for a store without an older app', async () => {
+    const one = world('approvals', [trusted('phone')])
+    const core = engine({ confirmed: true })
+    expect((await new Remote(one.auth, core.local).view()).setup?.approver.state).toBe('unconfirmed')
+    expect(core.count('host_device_carry_approver')).toBe(0)
+  })
+  it('reads the setup again only after a while, sooner while it waits for the person', async () => {
+    const one = world('approvals', [trusted('phone')])
+    const core = engine(null)
+    const remote = new Remote(one.auth, core.local)
+    await remote.view()
+    await remote.view()
+    expect(core.count('host_device_standing')).toBe(1)
+    expect(setupWaits({ offered: 'gateway', followed: 'approvals', approver: { state: 'root' } })).toBe(true)
+    expect(setupWaits({ offered: 'gateway', followed: 'gateway', approver: { state: 'root' } })).toBe(false)
+    expect(setupWaits({ offered: 'approvals', followed: 'approvals', approver: { state: 'confirmed', ...APPROVER } })).toBe(false)
   })
 })
