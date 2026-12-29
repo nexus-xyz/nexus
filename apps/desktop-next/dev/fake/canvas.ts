@@ -69,7 +69,7 @@ const DECK = `
   if (place.has('nx-bare')) document.body.dataset.bare = ''
   const show = () => { slides.forEach((s, i) => (s.hidden = i !== now)); document.querySelector('#n').textContent = now + 1 + ' / ' + slides.length }
   const go = (n) => { now = Math.max(0, Math.min(slides.length - 1, n)); show(); say({ type: 'view', hash: 'nx-slide=' + (now + 1) }) }
-  const ready = () => say({ type: 'ready', slides: slides.map((s) => s.dataset.slide), notes: slides.map((s) => s.dataset.notes || '') })
+  const ready = () => say({ type: 'ready', slides: slides.map((s) => s.dataset.slide), notes: slides.map((s) => s.querySelector('[data-notes]')?.textContent || '') })
   document.querySelector('#present').onclick = () => say({ type: 'present' })
   document.querySelector('#presenter').onclick = () => say({ type: 'presenter' })
   document.querySelector('#later').onclick = () => {
@@ -123,15 +123,15 @@ export const DESIGN_SOURCE = `<style>
   <b>Send the links</b>
 </section>
 `
-const slide = (name: string, notes: string, title: string, words: string) => `<section data-slide="${name}" data-notes="${notes}">
+const slide = (name: string, notes: string, title: string, words: string) => `<section data-slide="${name}">
   <h1>${title}</h1>
-  <p>${words}</p>
+  <p>${words}</p>${notes && `\n  <aside data-notes>${notes}</aside>`}
 </section>
 `
 export const DECK_SOURCE = `<style>
   [data-slide] { box-sizing: border-box; width: 100vw; height: 100vh; padding: 9vw; background: #16213a; color: #fff }
   [data-slide] h1 { font-size: 6vw; line-height: 1.1; margin: 0 0 2vw }
   [data-slide] p { font-size: 2.6vw; margin: 0; color: #c4cee2 }
-  [data-bare] #bar { display: none }
+  [data-notes], [data-bare] #bar { display: none }
 </style>
 ${slide('Start', 'Say hello, and who is in the room.', 'Where we are', 'The first quarter, in three slides.')}${slide('Growth', 'Name the two teams that joined in March. Then stop for questions.', 'Forty teams', 'Twelve more than in December.')}${slide('Next', '', 'What comes next', 'The phone, and prices for large teams.')}`
