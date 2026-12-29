@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { type ReactNode, useEffect } from 'react'
 import { ExternalLink, Info } from 'lucide-react'
-import { useGithubTrip } from '@/features/onboarding'
+import { useGithubTrip } from '@/features/github-trip'
 import { PlanRow, useConnecting } from '@/features/plans'
 import { lookAtAgents } from '@/models/agents'
 import { usePlans } from '@/models/plans'

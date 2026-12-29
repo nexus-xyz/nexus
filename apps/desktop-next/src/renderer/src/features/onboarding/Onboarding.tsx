@@ -12,7 +12,7 @@ import { Plans } from './Plans'
 import { finish } from './StepFrame'
 import { stepsNow } from './state'
 import { at, owed, type Step } from './steps'
-import { useGithub } from './useGithub'
+import { useGithub } from '@/features/github-trip'
 
 /** The first run after the first card. "Set up Nexus" in the person's menu opens it again. */
 export function Onboarding({ step: saved }: { step: Step }) {
