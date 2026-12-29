@@ -6,7 +6,6 @@ import { readDirectory, registersAlone, Remote } from './remote'
 
 const kept = new Map<string, string>()
 vi.mock('./log', () => ({ log() {} }))
-vi.mock('./lastAccount', () => ({ signedInAt: () => null }))
 vi.mock('./tokens', () => ({
   getDeviceSecret: async (gateway: string) => kept.get(gateway) ?? null,
   setDeviceSecret: async (gateway: string, secret: string) => void kept.set(gateway, secret),

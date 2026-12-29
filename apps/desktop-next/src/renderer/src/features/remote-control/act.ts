@@ -1,5 +1,4 @@
 import type { RemoteView } from '@shared/contract'
-import { signIn } from '@/models/account'
 import { call } from '@/services/platform'
 import { take } from './state'
 
@@ -12,12 +11,10 @@ const then = async (answer: Promise<RemoteView>) => {
 }
 
 /**
- * On, in one press: the first time it is the person's yes to "Enable Remote control on this computer?", which needs a
- * sign-in in the last 18 hours. An older one signs in again first, in the browser, and then it turns on.
+ * On, in one press: the first time it is the person's yes to "Enable Remote control on this computer?".
  */
 export async function turnOn(view: RemoteView | null): Promise<RemoteView> {
   if (view?.control?.consent === true) return then(call('remote.set', { enabled: true }))
-  if (!view?.freshSignIn) await signIn()
   return then(call('remote.answer', { accept: true }))
 }
 

@@ -2,7 +2,6 @@ import { hostname } from 'node:os'
 import type { ControlledFrom, RemoteControlState, RemoteDevice, RemoteView } from '@shared/contract'
 import type { Auth } from './auth'
 import { devicePublic, newDeviceSecret } from './deviceKey'
-import { signedInAt } from './lastAccount'
 import type { LocalService } from './local'
 import { log } from './log'
 import { getDeviceSecret, setDeviceSecret } from './tokens'
@@ -16,8 +15,6 @@ import { getDeviceSecret, setDeviceSecret } from './tokens'
 // person's first device, as the GPUI app does (crates/nexus-desktop-pages/src/devices/sign_in.rs). Otherwise it waits
 // for "Request approval", and then for a yes on one of the person's trusted devices.
 
-/** A yes to "Enable Remote control on this computer?" needs a sign-in in the last 18 hours (device_link/consent.rs). */
-export const FRESH_SIGN_IN_MS = 18 * 60 * 60 * 1000
 /** A sign-out waits this long for the engine to take this computer's yes back from Gateway. */
 const SIGN_OUT_WAIT_MS = 5_000
 /** The person's devices are read again after this long: the page asks every 3 s, and the devices change a few times a year. */
@@ -84,8 +81,6 @@ export class Remote {
     private readonly local: LocalService,
     /** The device key of the app whose place this one took (its keychain's `<gateway>#e2e-device`). */
     private readonly oldKey?: (gateway: string) => Promise<string | null>,
-    /** When that app last finished a sign-in to `gateway`. */
-    private readonly oldSignedInAt?: (gateway: string) => number | null,
   ) {}
 
   /** After each sign-in of the engine: it starts with no key. */
@@ -180,19 +175,12 @@ export class Remote {
     return { device: { state: deviceState(listed), code: keys?.code ?? null, trust: directory.trust }, names }
   }
 
-  #signedInAt(): number | null {
-    const gateway = this.auth.gateway.base
-    const at = Math.max(signedInAt(gateway) ?? 0, this.oldSignedInAt?.(gateway) ?? 0)
-    return at || null
-  }
-
   async view(): Promise<RemoteView> {
     const blocked = !this.auth.engineSignIn() ? 'signed-out' : this.local.view.state !== 'ready' ? 'engine' : this.#engineOld ? 'update' : undefined
     const control = blocked ? null : await this.local.v1<RemoteControlState>('wb_code_control', {}).catch(() => null)
     const { device, names } = blocked === 'signed-out' ? { device: { state: 'unknown' as const, code: null, trust: 'approvals' as const }, names: {} } : await this.#device(control)
     this.#noteOn(control)
-    const at = this.#signedInAt()
-    return { ...(blocked && { blocked }), device, control, freshSignIn: !!at && Date.now() - at < FRESH_SIGN_IN_MS, names }
+    return { ...(blocked && { blocked }), device, control, names }
   }
 
   /** `tell` hears whether Remote control is on whenever that changes: while it is on, main may keep the computer awake. */
@@ -220,7 +208,7 @@ export class Remote {
   }
 
   set = (enabled: boolean) => this.#then('wb_code_control_set', { enabled })
-  answer = (accept: boolean) => this.#then('wb_remote_control_answer', { accept, ...(accept && { signedInAt: this.#signedInAt() }) })
+  answer = (accept: boolean) => this.#then('wb_remote_control_answer', { accept })
   sameNetwork = (on: boolean) => this.#then('wb_same_network_set', { on })
   controller = (deviceId: string, answer: 'allow' | 'decline' | 'remove') => this.#then('wb_controller_answer', { deviceId, answer })
   dismiss = (deviceId: string) => this.#then('wb_remote_control_ask_dismiss', { deviceId })
