@@ -66,6 +66,8 @@ export function Reader({ openOutside, source, path, file, forAgent, onAsk, quote
   const [contents, setContents] = useState({ open: false, width: SIDEBAR.usual })
   const [width, setWidth] = useState(1000)
   const panel = useRef(contents)
+  /** Counts the times that a file that could not be read on was opened again. */
+  const [tries, setTries] = useState(0)
   const last = useRef<{ file: string; place: ReturnType<typeof placeIn> }>(undefined)
 
   // What was read last is there again: after a restart, and when the file changed on disk.
@@ -111,7 +113,7 @@ export function Reader({ openOutside, source, path, file, forAgent, onAsk, quote
       made?.close()
       setNotebook(undefined)
     }
-  }, [source, file])
+  }, [source, file, tries])
   const show = (next: typeof contents) => {
     panel.current = next
     setContents(next)
@@ -364,11 +366,19 @@ export function Reader({ openOutside, source, path, file, forAgent, onAsk, quote
     <div ref={root} data-pdf data-paper={theme} className="flex h-full min-h-0 flex-col" onKeyDown={keys} onKeyUp={(event) => event.key === 'Shift' && book?.state.choosing && setTimeout(() => book.select(false))}>
       {!form && (notebook && pages > 0 ? <Toolbar notebook={notebook} narrow={width < NARROW} sidebar={open} onSidebar={() => toggle()} /> : <div className="h-9 shrink-0 border-b border-border" />)}
       {state.failure === 'xfa' && <div role="status" className="shrink-0 border-b border-border px-3 py-2 text-sm">{form ? "This form is shown as it is filled in here. Notes and highlights don't work on it." : 'This is a form made for Adobe Reader. Its pages may be empty here.'}</div>}
+      {state.failure === 'unavailable' && pages > 0 && (
+        <div role="status" className="flex shrink-0 items-center gap-3 border-b border-border px-3 py-2 text-sm">
+          The rest of this file couldn't be read.
+          <Button size="sm" onClick={() => setTries(tries + 1)}>
+            Try again
+          </Button>
+        </div>
+      )}
       <div className="relative flex min-h-0 flex-1">
         {!form && list}
         <div className="relative min-w-0 flex-1 overflow-hidden bg-well">
           {!form && book && finding && <FindBar book={book} onClose={closeFind} />}
-          {state.failed && !pages && book ? <OpenError book={book} openOutside={openOutside} /> : !frames.length && <Skeleton className="m-4 h-64" />}
+          {state.failed && !pages && book ? <OpenError book={book} openOutside={openOutside} onAgain={() => setTries(tries + 1)} /> : !frames.length && <Skeleton className="m-4 h-64" />}
           <ContextMenu
             content={
               <>
@@ -450,7 +460,7 @@ export function Reader({ openOutside, source, path, file, forAgent, onAsk, quote
   )
 }
 
-function OpenError({ book, openOutside }: { book: Book; openOutside?: () => void }) {
+function OpenError({ book, openOutside, onAgain }: { book: Book; openOutside?: () => void; onAgain(): void }) {
   const input = useRef<HTMLInputElement>(null)
   const { failure } = book.state
   if (failure === 'password' || failure === 'wrong-password') {
@@ -482,7 +492,7 @@ function OpenError({ book, openOutside }: { book: Book; openOutside?: () => void
       className="h-full"
       title={invalid ? "This file isn't a PDF that can be opened" : failure === 'unavailable' ? "This file isn't available" : "Couldn't open this PDF"}
       description={openOutside ? undefined : 'Open the file on the computer that has it.'}
-      action={openOutside && <Button onClick={openOutside}>Open in default app</Button>}
+      action={failure === 'unavailable' ? <Button onClick={onAgain}>Try again</Button> : openOutside && <Button onClick={openOutside}>Open in default app</Button>}
     />
   )
 }
