@@ -62,6 +62,7 @@ function setup() {
     createElement: (tag: string) => new ElementFake(tag),
     querySelector: () => null,
     elementFromPoint: () => frames.at(-1),
+    get activeElement() { return frames.at(-1) },
   })
   vi.stubGlobal('MessageChannel', class {
     port1 = new Port()
@@ -76,7 +77,7 @@ function setup() {
     pane.rest()
     port.receive({
       kind: 'picture', password: 'temporary', label: 'PDF, page 5 of 64',
-      visit: { reading: FRESH, width: 500, top: 100, left: 7, typed: 'quasar', trail: { back: [], forward: [] }, past: [], future: [], outline: [], scans: [] },
+      visit: { reading: FRESH, width: 500, top: 100, left: 7, typed: 'quasar', trail: { back: [], forward: [] }, past: [], future: [], outline: [], scans: [], texts: [] },
     })
     await vi.advanceTimersByTimeAsync(0)
     expect(pictures[0]?.attributes.get('aria-label')).toBe('PDF, page 5 of 64')
@@ -167,6 +168,27 @@ it('wakes when the picture takes focus and delivers an unused shortcut once', as
   } })
   expect(key).toHaveBeenCalledOnce()
   expect(key.mock.calls[0]![0]).toMatchObject({ key: 'k', metaKey: true })
+  pane.close()
+})
+
+it('tells the frame once that the pointer left it, and drops keys of a frame without the keyboard', () => {
+  const { pane, host, ports } = setup()
+  const port = ports[0]!
+  const send = vi.spyOn(port, 'postMessage')
+  window.dispatchEvent(new Event('pointermove'))
+  expect(send).not.toHaveBeenCalledWith({ kind: 'left' })
+  port.receive({ kind: 'state', idle: false, active: true })
+  window.dispatchEvent(new Event('pointermove'))
+  window.dispatchEvent(new Event('pointermove'))
+  expect(send.mock.calls.filter(([message]) => (message as { kind: string }).kind === 'left')).toHaveLength(1)
+  vi.stubGlobal('document', { ...document, activeElement: null })
+  const key = vi.fn()
+  host.addEventListener('keydown', key)
+  port.receive({ kind: 'key', event: {
+    type: 'keydown', key: 'w', code: 'KeyW', metaKey: true, shiftKey: false, altKey: false, ctrlKey: false,
+    clientX: 0, clientY: 0, button: 0, buttons: 0, deltaMode: 0, deltaX: 0, deltaY: 0, pointerId: 0,
+  } })
+  expect(key).not.toHaveBeenCalled()
   pane.close()
 })
 

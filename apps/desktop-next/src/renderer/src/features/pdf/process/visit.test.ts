@@ -27,6 +27,8 @@ function open() {
   const book = {
     visibleScans: () => [[5, [{ text: 'orbit', box: [0, 0, 1, 1], confidence: 1, words: [] }]]],
     restoreScans: vi.fn(),
+    visibleTexts: () => [[5, { glyphs: [{ text: 'o', box: [0, 0, 1, 1], em: 10 }], runs: [{ first: 0, offsets: [0] }], width: 612, height: 792 }]],
+    restoreTexts: vi.fn(),
     host: { clientWidth: 500, scrollTop: 510.5, scrollLeft: 37 }, key: Promise.resolve('test'), store, get state() { return store.getState() },
     async *marks() { yield [] }, hide() {}, opened: Promise.resolve(), clearSelection() {},
   } as unknown as Book
@@ -46,6 +48,7 @@ it('resumes the page, free zoom, paper, layout, sidebar, jump history and closed
   expect(next.book.state.labels).toEqual(['i', 'ii'])
   expect(next.book.state.outline[0]?.title).toBe('Orbit')
   expect(next.book.restoreScans).toHaveBeenCalledWith(notebook.book.visibleScans())
+  expect(next.book.restoreTexts).toHaveBeenCalledWith(notebook.book.visibleTexts())
   expect(next.book.state.typed).toBe('orbit')
   expect(next.book.state.trail).toEqual(notebook.book.state.trail)
   expect(next.book.state.selection).toBeUndefined()

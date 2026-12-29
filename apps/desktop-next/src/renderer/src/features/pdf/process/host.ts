@@ -52,6 +52,8 @@ export class Pane {
   private visit?: Visit
   #password?: string
   private focus = false
+  /** The pointer was in the frame last. The frame is not told when it leaves: only this page hears it then. */
+  private over = false
   private parkingFocus = false
   private confirm?: (ok: boolean) => void
   private held = new Held()
@@ -74,6 +76,10 @@ export class Pane {
     host.addEventListener('focusout', () => { if (this.life.phase === 'parked') this.focus = false }, { signal })
     window.addEventListener('focus', () => this.life.wake(), { signal })
     window.addEventListener('pointermove', e => {
+      if (this.over) {
+        this.over = false
+        this.send({ kind: 'left' })
+      }
       if (this.life.phase !== 'parked') return
       const box = host.getBoundingClientRect()
       if (e.clientX >= box.left - WAKE_NEAR_PX && e.clientX <= box.right + WAKE_NEAR_PX &&
@@ -194,6 +200,7 @@ export class Pane {
         this.confirm?.(data.idle)
         this.confirm = undefined
         if (!data.idle) this.life.activity()
+        this.over ||= data.active
         if (data.active) this.host.dispatchEvent(new Event('pdfactivity', { bubbles: true }))
         return
       case 'picture': return void this.life.picture(() => this.snapshot(data))

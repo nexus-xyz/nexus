@@ -689,6 +689,19 @@ export class Book {
   restoreScans(lines: [number, OcrLine[]][]) {
     for (const [page, words] of lines) this.scans.set(page, words)
   }
+  /** The letters of the pages in view: what is marked on them draws at once with them. */
+  visibleTexts() {
+    return this.state.frames.flatMap(({ page }): [number, PageText][] => {
+      const text = this.texts.get(page)
+      return text && !this.index[page - 1]?.scan ? [[page, text]] : []
+    })
+  }
+  restoreTexts(texts: [number, PageText][]) {
+    for (const [page, text] of texts) {
+      this.texts.set(page, text)
+      this.index[page - 1] = indexPage(text.glyphs)
+    }
+  }
   get recognizing() { return !!this.scanning }
   private scanning?: Promise<void>
   private unavailable = false

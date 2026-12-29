@@ -21,13 +21,14 @@ export function remember({ notebook, contents, tab }: Live): Visit {
   const { typed, trail, labels, outline } = book.state
   return {
     reading: placeIn(book, contents, false).reading, typed, trail, tab,
-    labels, outline, scans: book.visibleScans(),
+    labels, outline, scans: book.visibleScans(), texts: book.visibleTexts(),
     width: book.host.clientWidth, left: book.host.scrollLeft, top: book.host.scrollTop, ...notebook.history(),
   }
 }
 
 export function restore(notebook: Notebook, visit: Visit) {
   notebook.book.restoreScans(visit.scans)
+  notebook.book.restoreTexts(visit.texts)
   notebook.book.store.setState({ labels: visit.labels, outline: visit.outline, typed: visit.typed, trail: visit.trail })
   notebook.restoreHistory(visit)
 }

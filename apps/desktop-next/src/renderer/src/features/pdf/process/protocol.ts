@@ -6,6 +6,7 @@ import { isNotesKey, noteOf, type Note } from '@shared/pdfNotes'
 import type { BookState } from '../book'
 import type { OcrLine } from '@shared/pdfOcr'
 import { validLines } from '@shared/pdfOcr'
+import type { PageText } from '../read/glyphs'
 import type { Trail } from '../read/history'
 import type { Reading } from '../reading'
 import { HELD_INPUTS } from './input'
@@ -21,6 +22,7 @@ export interface Visit {
   labels: BookState['labels']
   outline: BookState['outline']
   scans: [number, OcrLine[]][]
+  texts: [number, PageText][]
   past: (readonly Note[])[]
   future: (readonly Note[])[]
   tab?: 'contents' | 'notes'
@@ -46,7 +48,7 @@ export interface Open {
   quote?: PdfQuote
 }
 export type ToReader = Open | { kind: 'theme'; look: Look } | { kind: 'quote'; quote: PdfQuote }
-  | { kind: 'rest' | 'end' | 'ping' | 'confirm' } | { kind: 'input'; events: Input[]; focus: boolean }
+  | { kind: 'rest' | 'end' | 'ping' | 'confirm' | 'left' } | { kind: 'input'; events: Input[]; focus: boolean }
   | { kind: 'answer'; id: number; ok: boolean; value?: unknown }
 
 type Method = Exclude<Extract<AppMethod, `app.pdf.${string}` | 'app.saveFile'>, 'app.pdf.picture'>
@@ -68,11 +70,15 @@ const spot = (v: unknown) => object(v) && positive(v.page) && typeof v.down === 
 const reading = (v: unknown) => object(v) && spot(v.spot) && object(v.contents) && bool(v.contents.open) && Number.isFinite(v.contents.width)
   && (v.zoom === 'fit_width' || v.zoom === 'fit_page' || (object(v.zoom) && Number.isFinite(v.zoom.scale)))
   && text(v.mode) && text(v.theme) && ['continuous', 'book', 'one_page'].includes(v.mode) && ['light', 'dark', 'sepia'].includes(v.theme)
+const letters = (v: unknown) => object(v) && Number.isFinite(v.width) && Number.isFinite(v.height)
+  && Array.isArray(v.glyphs) && v.glyphs.every(glyph => object(glyph) && text(glyph.text) && Number.isFinite(glyph.em) && Array.isArray(glyph.box) && glyph.box.length === 4 && glyph.box.every(Number.isFinite))
+  && Array.isArray(v.runs) && v.runs.every(run => object(run) && Number.isInteger(run.first) && Array.isArray(run.offsets) && run.offsets.every(Number.isFinite))
 const visit = (v: unknown) => object(v) && reading(v.reading) && positive(v.width) && Number.isFinite(v.left) && Number.isFinite(v.top) && text(v.typed)
   && (v.labels === undefined || (Array.isArray(v.labels) && v.labels.every(text)))
   && Array.isArray(v.outline) && v.outline.every(entry => object(entry) && text(entry.title) && bool(entry.open)
     && Number.isInteger(entry.depth) && Number.isInteger(entry.end) && (entry.to === undefined || spot(entry.to)))
   && Array.isArray(v.scans) && v.scans.every(pair => Array.isArray(pair) && positive(pair[0]) && validLines(pair[1]))
+  && Array.isArray(v.texts) && v.texts.every(pair => Array.isArray(pair) && positive(pair[0]) && letters(pair[1]))
   && object(v.trail) && [v.trail.back, v.trail.forward].every(a => Array.isArray(a) && a.every(spot))
   && [v.past, v.future].every(a => Array.isArray(a) && a.every(notes)) && (v.tab === undefined || v.tab === 'contents' || v.tab === 'notes')
 const look = (v: unknown) => object(v) && text(v.theme) && text(v.size) && text(v.ground) && bool(v.reduce)
@@ -129,7 +135,7 @@ export function fromPane(v: unknown): v is ToReader {
       && (v.password === undefined || text(v.password)) && (v.quote === undefined || quote(v.quote))
     case 'theme': return look(v.look)
     case 'quote': return quote(v.quote)
-    case 'end': case 'rest': case 'ping': case 'confirm': return Object.keys(v).length === 1
+    case 'end': case 'rest': case 'ping': case 'confirm': case 'left': return Object.keys(v).length === 1
     case 'input': return Array.isArray(v.events) && v.events.length <= HELD_INPUTS && v.events.every(input) && bool(v.focus)
     case 'answer': return positive(v.id) && bool(v.ok)
     default: return false
