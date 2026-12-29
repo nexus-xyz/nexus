@@ -1,6 +1,6 @@
 # Architecture
 
-This is the Electron build of the Nexus desktop app. It aims at what the GPUI app does ([apps/desktop](../../desktop/)), with fewer sizes and shapes.
+This is the Electron build of the Nexus desktop app. It replaces the [GPUI app](../../desktop/).
 The same page runs in a normal browser: on the fake (`npm run dev:web`), and as the app part of the website ([WEB.md](WEB.md)).
 [CONTRIBUTING.md](CONTRIBUTING.md) says how to add to it.
 
