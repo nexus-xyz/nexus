@@ -108,6 +108,8 @@ pub struct Hub {
     moves: broadcast::Sender<Moved>,
     /// How many apps are connected ([`Hub::app_joined`]).
     apps: watch::Sender<usize>,
+    /// How many of the version 1 clients are Nexus Desktop ([`Hub::desktop_joined`]).
+    desktops: watch::Sender<usize>,
     /// The app asked its own service to stop ([`Hub::ask_stop`]).
     stop: Arc<tokio::sync::Notify>,
     /// The commands of the app in this program that carry what the person typed.
@@ -141,7 +143,7 @@ impl Drop for NamedApp {
     }
 }
 
-/// An app's connection, counted until it is dropped ([`Hub::app_joined`]).
+/// An app's connection, counted until it is dropped ([`Hub::app_joined`], [`Hub::desktop_joined`]).
 pub(crate) struct AppHere(watch::Sender<usize>);
 
 impl Drop for AppHere {
@@ -345,6 +347,7 @@ impl Hub {
             agents: crate::v2::agents::Agents::default(),
             moves: broadcast::channel(PUSH_QUEUE).0,
             apps: watch::Sender::new(0),
+            desktops: watch::Sender::new(0),
             stop: Arc::new(tokio::sync::Notify::new()),
             typed: crate::typed_input::TypedInputs::default(),
             session_apps: crate::session_apps::SessionApps::default(),
@@ -402,6 +405,17 @@ impl Hub {
 
     pub(crate) fn app_here(&self) -> bool {
         *self.apps.borrow() > 0
+    }
+
+    /// Nexus Desktop connected, to any host. It answers an agent's note writes. A phone and Gateway's own stream connect
+    /// as clients too, and answer none.
+    pub(crate) fn desktop_joined(&self) -> AppHere {
+        self.desktops.send_modify(|desktops| *desktops += 1);
+        AppHere(self.desktops.clone())
+    }
+
+    pub(crate) fn desktop_here(&self) -> bool {
+        *self.desktops.borrow() > 0
     }
 
     /// The app asked its own service to stop (`host_stop`). Kept until [`Hub::stop_asked`] hears it.
@@ -1604,6 +1618,8 @@ struct Subscription {
     authority: Option<(String, String)>,
     /// Set for an app on its own service, until it leaves.
     app: Option<AppHere>,
+    /// Set for Nexus Desktop, until it leaves.
+    desktop: Option<AppHere>,
     /// An app that named itself: its id, its place in the count until it leaves, and the pushes for it alone.
     named: Option<(String, NamedApp, AppPushes)>,
 }
@@ -1697,6 +1713,9 @@ where
         active,
         authority,
         app: is_app.then(|| server.hub.app_joined()),
+        // On a cloud machine, only Desktop says this feature. A Desktop from before it counts as away: it takes the
+        // notes that waited when it connects.
+        desktop: active.then(|| server.hub.desktop_joined()),
         named: hello.hello.app.filter(|app| !app.is_empty()).map(|app| {
             let (guard, pushes) = server.hub.named_app(&app);
             (app, guard, pushes)
@@ -1815,6 +1834,7 @@ pub async fn serve_socket<S>(
         active,
         mut authority,
         app: _app,
+        desktop: _desktop,
         named,
     } = match hello {
         Ok(pushes) => pushes,

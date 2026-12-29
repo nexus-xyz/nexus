@@ -14,7 +14,8 @@
 //! A cloud session's `remember`, `edit` and `forget` go the same way (`MEMORY_TOOLS`): the app writes the person's
 //! notes and sends a fresh copy first. They go only to the app that holds the session ([`crate::session_apps`]), when
 //! one does. While that app is not connected, a cloud machine keeps the change for its next connect
-//! ([`crate::memory_queue`]).
+//! ([`crate::memory_queue`]). When no app holds the session, it keeps the change while no Desktop is connected: a phone
+//! and Gateway's own stream are clients too, and answer no call.
 //!
 //! The agents also get the MCP servers from the app's Settings, with their keychain values, which the app hands the
 //! service in its sign-in and again when Settings saves the list ([`AppTools::set_servers`]).
@@ -451,6 +452,8 @@ impl AppRelay {
         let holder = memory.then(|| self.hub.session_apps.of(&grant.thread)).flatten();
         let connected = match &holder {
             Some(app) => self.hub.has_app(app),
+            // A cloud machine can keep the note, so it goes out only to a client that answers it.
+            None if memory && self.memory.get().is_some() => self.hub.desktop_here(),
             None => self.hub.clients() > 0,
         };
         if memory
