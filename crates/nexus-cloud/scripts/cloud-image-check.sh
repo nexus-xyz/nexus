@@ -19,9 +19,11 @@
 #                          the machine itself plays Nexus, the model and GitHub; Claude Code, git and the host are the
 #                          image's own (cloud-image-check-session.py). Fails when anything a person would miss failed
 #   CHECK_SETUP            1: a session that starts while its project's setup script runs, with the same stand-in, and the
-#                          host killed in the middle of that script (cloud-image-check-setup.py). It never sleeps. It
-#                          needs an image whose host may start the agent early.
-#                          at-once: nothing waits for the home folder to change, so it does in the middle of the script
+#                          host killed in the middle of that script (cloud-image-check-setup.py). It needs an image
+#                          whose host may start the agent early. Only `sleep` sleeps.
+#                          at-once: nothing waits for the home folder to change, so it does in the middle of the script.
+#                          fail: the script fails. stop: the person stops the agent while it runs. wait: the script asks
+#                          that the agent waits for it. sleep: the machine sleeps while it runs (with CHECK_WAKES=1)
 #   CHECK_CLONES           1: how long a project's repositories take to clone, one alone and several together: public ones
 #                          from the real GitHub, with nobody signed in (cloud-image-check-clones.py). It never sleeps.
 #                          small, one or five: that many repositories at once, as on a person's new machine, where
@@ -60,9 +62,13 @@ grace="${CHECK_GRACE_S:-60}"
 session="${CHECK_SESSION:-}"
 case "$session" in ""|1) ;; *) echo "cloud-image-check: CHECK_SESSION is 1 or nothing" >&2; exit 1 ;; esac
 setup="${CHECK_SETUP:-}"
-case "$setup" in ""|1|at-once) ;; *) echo "cloud-image-check: CHECK_SETUP is 1, at-once or nothing" >&2; exit 1 ;; esac
+case "$setup" in ""|1|at-once|fail|stop|wait|sleep) ;; *) echo "cloud-image-check: CHECK_SETUP is 1, at-once, fail, stop, wait, sleep or nothing" >&2; exit 1 ;; esac
 [ -z "$setup" ] || [ -z "$session$try" ] || { echo "cloud-image-check: CHECK_SETUP goes alone" >&2; exit 1; }
-[ -z "$setup" ] || [ "$wakes" -eq 0 ] || { echo "cloud-image-check: CHECK_SETUP has no wakes" >&2; exit 1; }
+case "$setup" in
+  "") ;;
+  sleep) [ "$wakes" -eq 1 ] || { echo "cloud-image-check: CHECK_SETUP=sleep has one wake" >&2; exit 1; } ;;
+  *) [ "$wakes" -eq 0 ] || { echo "cloud-image-check: CHECK_SETUP has no wakes, but for sleep" >&2; exit 1; } ;;
+esac
 clones="${CHECK_CLONES:-}"
 case "$clones" in ""|1|small|one|five|place|home) ;; *) echo "cloud-image-check: CHECK_CLONES is 1, small, one, five, place, home or nothing" >&2; exit 1 ;; esac
 [ -z "$clones" ] || [ -z "$session$setup$try" ] || { echo "cloud-image-check: CHECK_CLONES goes alone" >&2; exit 1; }
@@ -197,11 +203,14 @@ beside() {
   ended "$dir" "$3" || fail "$4"
 }
 
-# early: a session that starts while the setup script runs. The program for the sign-in is the app's own.
+# early new|again: a session that starts while the setup script runs, and after a sleep the same one again. The program
+# for the sign-in is the app's own.
 early() {
   case "$setup" in
     1) at_once="" && say "a session beside its setup script, once the home folder changed (up to ${seconds}s)" ;;
-    *) at_once=" at-once" && say "a session beside its setup script, at once: the home folder changes in the middle" ;;
+    at-once) at_once=" at-once" && say "a session beside its setup script, at once: the home folder changes in the middle" ;;
+    sleep) at_once=" sleep $1" && say "a session beside its setup script, with a sleep in the middle ($1)" ;;
+    *) at_once=" $setup" && say "a session beside its setup script: $setup" ;;
   esac
   sign_in="$(sed -n '/^const BOT_ENV: /,/^"##;$/p' "$here/../src/link.rs" | sed -e '1s/^[^"]*"//' -e '$d')"
   [ -n "$sign_in" ] || fail "the program for a sign-in was not found"
@@ -224,7 +233,7 @@ fetched() {
   say "a project whose other repositories are fetched later ($1)"
   beside later "$seconds $1" $((seconds + grace * 2 + 1500)) "fetching repositories later failed on a machine from $CHECK_IMAGE"
 }
-if [ -n "$later" ]; then fetched new; elif [ -n "$setup" ]; then early; elif [ -n "$clones" ]; then together; elif [ -n "$session" ]; then person new; else watch; fi
+if [ -n "$later" ]; then fetched new; elif [ -n "$setup" ]; then early new; elif [ -n "$clones" ]; then together; elif [ -n "$session" ]; then person new; else watch; fi
 
 # look WHEN: the home folder and every retired one, the test commits in each, and where the host works.
 look() {
@@ -271,7 +280,7 @@ while [ "$wake" -lt "$wakes" ]; do
 setsid nohup sh -c '\''for try in 1 2 3 4 5 6; do pgrep -u "$(id -u)" -f "[n]exus-host serve$" || systemctl --user start nexus-host.service; sleep 5; done'\'' >/dev/null 2>&1 </dev/null &' 30 >/dev/null \
     || fail "could not start the host after the wake"
   look "right after wake $wake"
-  if [ -n "$later" ]; then fetched again; elif [ -n "$session" ]; then person again; else watch; fi
+  if [ -n "$later" ]; then fetched again; elif [ -n "$setup" ]; then early again; elif [ -n "$session" ]; then person again; else watch; fi
   engine_log
 done
 [ -z "$bad" ] || fail "a person's session on a machine from $CHECK_IMAGE failed:$bad"

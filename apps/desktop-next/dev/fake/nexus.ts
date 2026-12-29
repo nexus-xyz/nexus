@@ -69,6 +69,8 @@ export interface FakeNexus {
   greeted: boolean
   /** Its service can look for work. Undefined: one from before that. */
   finds?: boolean
+  /** The morning look that the person has. Undefined: its service cannot. */
+  look?: { id: string; conversation: string; at: string } | null
   /** Of the questions it took. */
   keys: string[]
   /** The questions that arrived and have no answer. Undefined: a service from before it kept keys. */

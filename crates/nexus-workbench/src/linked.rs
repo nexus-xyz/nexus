@@ -295,7 +295,8 @@ pub enum OrchCode {
     Dormant,
     UnknownModel,
     /// The person turned off "Enable cross-agent subsessions", so a subsession runs only its parent's agent, or turned
-    /// the agent off for subsessions ([`SubsessionAgents`]).
+    /// the agent off for subsessions ([`SubsessionAgents`]). Or it would cost credits in a session on the person's plan
+    /// ([`agent_may_spend`]).
     AgentNotAllowed,
     AccountUnavailable,
     AccountSelectionUnsupported,
@@ -496,6 +497,24 @@ pub(crate) fn child_via(agent: SessionAgent, parent: Via) -> Via {
         Some(coding) if coding.entry().billing.gateway.is_none() => Via::Subscription,
         Some(_) => parent,
     }
+}
+
+/// An agent asks for a session of `agent` from `caller`. In a session on the person's plan it can't take a payer that
+/// costs money ([`child_via`]): the person starts that one, or is in a paid session already.
+pub(crate) fn agent_may_spend(caller: &ThreadSummary, agent: SessionAgent) -> Result<(), OrchError> {
+    let on_plan = caller.via == Via::Subscription && caller.provider.is_none();
+    if !on_plan || child_via(agent, caller.via) == Via::Subscription {
+        return Ok(());
+    }
+    let label = harness(agent).label();
+    refuse(
+        OrchCode::AgentNotAllowed,
+        format!(
+            "A {label} session uses the organization's credits, and this session runs on the person's plan. An agent \
+             can't start to spend credits by itself. Use an agent that runs on a plan. For {label}, ask the person to \
+             start a {label} session themselves."
+        ),
+    )
 }
 
 /// Why a session of `agent` can't run in `mode` under an ancestor at `ceiling`: the agent does not offer `mode`, and
@@ -1057,6 +1076,9 @@ impl Workbench {
             );
         }
         self.subsession_agent_allowed(child.agent)?;
+        if link.spawned_by == SPAWNED_BY_AGENT {
+            agent_may_spend(p, child.agent)?;
+        }
         // The tree's root is the chain's last session (the parent itself for a root).
         let root_project = chain
             .last()

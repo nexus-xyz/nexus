@@ -8,7 +8,9 @@
 use super::{Overlap, ScheduleInput, ScheduleView, When};
 use crate::Workbench;
 use crate::event::{PermissionMode, SessionAgent};
-use crate::linked::{OrchCode, OrchError, child_via, cross_agent_refusal, effort_across, mode_refusal};
+use crate::linked::{
+    OrchCode, OrchError, agent_may_spend, child_via, cross_agent_refusal, effort_across, mode_refusal,
+};
 
 /// What an agent asks for. Absent fields take the calling session's.
 #[derive(Debug, Clone, PartialEq)]
@@ -47,7 +49,8 @@ impl Workbench {
     /// Adds a schedule on the caller's project, as the caller's agent asked. A schedule for another agent takes that
     /// agent's default model, the nearest effort it has under the caller's ([`effort_across`]), and its own sign-in
     /// when Gateway has no route for it ([`child_via`]). With "Enable cross-agent subsessions" off, another agent is
-    /// refused. An unknown or ambiguous explicit model returns `unknown_model`.
+    /// refused, and one that costs credits in a session on the person's plan ([`agent_may_spend`]). An unknown or
+    /// ambiguous explicit model returns `unknown_model`.
     /// [`Self::caller_trusted`] can refuse the caller with `project_not_open` or `project_untrusted`.
     /// The schedule starts off. It runs once the person turns it on: in Settings, or with Turn on on the card
     /// [`Self::request_schedule_enable`] shows.
@@ -66,6 +69,7 @@ impl Workbench {
             ));
         }
         self.subsession_agent_allowed(agent)?;
+        agent_may_spend(&summary, agent)?;
         let mode = request.permission_mode.unwrap_or(ceiling).lower(ceiling);
         if let Some(refusal) = mode_refusal(agent, mode, ceiling) {
             return Err(OrchError::new(OrchCode::BadInput, refusal));

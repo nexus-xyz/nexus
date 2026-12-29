@@ -1,4 +1,4 @@
-import { BOT_MESSAGE_MAX, BOT_NAME_MAX, pausedByHand, type Bot, type BotPauseReason, type BotRunStatus, type CreateBotRequest, type RunCard } from "@nexus/kit";
+import { BOT_MESSAGE_MAX, BOT_NAME_MAX, CoreError, pausedByHand, type Bot, type BotPauseReason, type BotRunStatus, type CreateBotRequest, type RunCard } from "@nexus/kit";
 
 /**
  * The plain rules the bot screens draw with, as the desktop's (`crates/nexus-desktop-models/src/bots_rows.rs` and
@@ -73,15 +73,27 @@ export interface NewBotDraft {
   audience: "projects" | "private";
 }
 
-/** The request to send, with its text trimmed, or the line that names the one field to fix. */
-export function newBotRequest(draft: NewBotDraft): { request: CreateBotRequest } | { error: string } {
+/** A payer the person can name when their plan can't pay. */
+export type BotBudget = "credits" | "api_key";
+
+/** Who can pay for a bot in the cloud that no plan can run. Both cost money, so none is chosen for the person. */
+export const BUDGETS: { id: BotBudget; label: string }[] = [
+  { id: "credits", label: "Nexus credits" },
+  { id: "api_key", label: "Your organization's API key" },
+];
+
+/** The person's plan can't pay for this bot, so they name who does. */
+export const needsPayer = (error: unknown): boolean => error instanceof CoreError && error.code === "plan_agent_unsupported";
+
+/** The request to send, with its text trimmed, or the line that names the one field to fix. `pays`: the payer the person named. */
+export function newBotRequest(draft: NewBotDraft, pays?: BotBudget): { request: CreateBotRequest } | { error: string } {
   const name = draft.name.trim();
   const job = draft.job.trim();
   const agent = draft.agent.trim();
   if (!name) return { error: "Give the bot a name." };
   if (!job) return { error: "Say what the bot's job is." };
   if (!agent) return { error: "Pick a coding agent." };
-  return { request: { name: name.slice(0, BOT_NAME_MAX), job, agent, ownerKind: draft.ownerKind, runsOn: "cloud", audience: draft.audience } };
+  return { request: { name: name.slice(0, BOT_NAME_MAX), job, agent, ownerKind: draft.ownerKind, runsOn: "cloud", audience: draft.audience, ...(pays && { pays }) } };
 }
 
 /** A message's text to send, or the line to show instead. */

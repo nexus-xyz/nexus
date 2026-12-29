@@ -13,11 +13,17 @@ const comes = async (page: Page, path = '/app/acme') => {
   await page.goto(path)
   await page.getByRole('button', { name: 'Continue as Sam' }).click()
 }
+/** The press that ends it. The server hears of it once, and a reload before that would begin it again elsewhere. */
+async function ends(page: Page, button: string) {
+  await Promise.all([page.waitForResponse((answer) => answer.url().endsWith('/agent/intro/seen')), page.getByRole('button', { name: button }).click()])
+  await home(page)
+}
 /** The app is open, and no card was in between. */
 async function opens(page: Page, go: () => Promise<unknown>) {
   await go()
   await home(page)
-  if (await page.locator('[data-stage-mark]').count()) throw new Error('the first run is there')
+  // The app is never drawn with the first run. What waited for the answer still fades over it for a moment.
+  await page.locator('[data-stage-mark]').waitFor({ state: 'detached' })
 }
 async function picture(page: Page, name: string) {
   if (!process.env.SHOTS) return
@@ -57,8 +63,7 @@ export async function first(tools: Parameters<typeof eachOf>[0]) {
       await card(page, 'Connect your work')
       await page.getByRole('button', { name: 'Connect Slack' }).waitFor()
       await picture(page, 'work')
-      await page.getByRole('button', { name: 'Continue' }).click()
-      await home(page)
+      await ends(page, 'Continue')
       // They connected nothing, so Nexus says what it can read and gives them something to do.
       await page.getByRole('button', { name: 'Start with an idea' }).waitFor()
       await picture(page, 'bare')
@@ -80,8 +85,7 @@ export async function first(tools: Parameters<typeof eachOf>[0]) {
     () => fresh('first run: "Set up later" ends it on every device', async (site, context, page) => {
       await comes(page)
       await card(page, 'Connect your subscriptions')
-      await page.getByRole('button', { name: 'Set up later' }).click()
-      await home(page)
+      await ends(page, 'Set up later')
       await elsewhere(site, context, (other) => opens(other, () => other.goto('/app/acme')))
     }),
     () => fresh('first run: a slow answer about plans does not take their step away', async (_site, _context, page) => {
