@@ -62,7 +62,7 @@ export const useIsIde = (place: string | undefined) => open((all) => place !== u
 
 /** The place on screen: the open session, or the project that New session starts in. */
 /** New session, or the page of one that starts there: no session's own folder yet. */
-const begins = ({ name, params }: Route) => name === 'home' || isStart((params as { session?: string }).session)
+const begins = ({ name, params }: Route) => name === 'home' || name === 'new-schedule' || isStart((params as { session?: string }).session)
 export function placeNow(): string | undefined {
   const { route } = useNavigation.getState()
   const project = begins(route) ? useHomeProject.getState().project : undefined
