@@ -365,6 +365,19 @@ fn a_missing_key_keeps_the_system_voice_for_the_call_and_streams_to_it() {
     assert!(voice.speak("Hello."));
     assert_eq!(asked(&seen).len(), 2, "the Gateway is not asked again this call");
     assert_eq!(seen.borrow().system.last().unwrap(), "Hello.");
+    assert!(!voice.used_up(), "a missing key is no used-up allowance");
+}
+
+#[test]
+fn used_up_minutes_say_so_for_the_rest_of_the_call() {
+    let (mut voice, seen, _, _) = fake();
+    voice.speak("One.");
+    assert!(!voice.used_up());
+    answer(&seen, 0, Err(Refusal::UsedUp));
+    voice.speaking();
+    assert!(voice.used_up());
+    voice.speak("Two.");
+    assert!(voice.used_up(), "the next answer still knows");
 }
 
 fn voices(list: &[(&str, &str)]) -> Vec<(String, String)> {

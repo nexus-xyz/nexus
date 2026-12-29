@@ -9,6 +9,7 @@ Releases ([CHANGELOG.md](CHANGELOG.md)).
 | Artifact | Where it is set |
 | --- | --- |
 | Nexus Desktop (`apps/desktop`) | `version` in `apps/desktop/Cargo.toml` |
+| `nexus-host` (`crates/nexus-host`) | `crates/nexus-host/VERSION`. Never lower it |
 | `nexus` CLI (`apps/cli`) | the root `VERSION` file |
 | Phone app (`apps/mobile`) | `apps/mobile/VERSION`, with the version in `app.json` |
 | `@nexus/kit` (`packages/kit`) | none: each release is one commit |
@@ -22,6 +23,7 @@ workspace) is not used by the CLI.
 
 `VERSION` does not set the desktop app's version. The app's version is `version` in `apps/desktop/Cargo.toml`.
 The app and `nexus-host` read `VERSION` only to get the git sha they add to the host's version.
+While `apps/desktop` is here, raise `crates/nexus-host/VERSION` with it: the old app asks for a host of its own version.
 
 The crates' versions are separate again. `nexus-client` has its own. The other four take the workspace version.
 None is published to crates.io yet. The internal crates (`publish = false`) are never released on their own.

@@ -5,7 +5,6 @@ import { navigate, replaceRoute, useRoute } from '@/models/navigation'
 import { notify } from '@/models/notices'
 import { cn } from '@/lib/cn'
 import { Button, Icon, Tabs, TabsList, TabsTrigger, ViewBar } from '@/ui'
-import { onWebsite } from './onWebsite'
 import { isWide, leaves, shown, usePages, useTurns } from './pages'
 import { Row as Line, Section as Card, Waiting } from './parts'
 import { scrollForTab, tabsFit } from './tabs'
@@ -125,7 +124,6 @@ export function Settings({ section, row: asked }: { section?: string; row?: stri
 
   const under = open?.under !== undefined
   const wide = isWide(place, open)
-  const more = open && access.signedIn ? onWebsite(open.id, access) : []
   const links = under ? [] : [...(place?.under ?? []), ...(place?.web.filter((one) => one.listed !== false) ?? [])]
   return (
     <>
@@ -161,15 +159,6 @@ export function Settings({ section, row: asked }: { section?: string; row?: stri
           ) : (
             <div>
               <Suspense fallback={<Waiting />}>{Section && <Section key={`${open.id}:${access.org}:${turns}`} />}</Suspense>
-            </div>
-          )}
-          {more.length > 0 && (
-            <div data-over>
-              <Card>
-                {more.map(({ label, path }) => (
-                  <Line key={path} label={label} open={() => web.open(path)} away />
-                ))}
-              </Card>
             </div>
           )}
           {links.length > 0 && (

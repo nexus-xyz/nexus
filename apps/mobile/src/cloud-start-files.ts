@@ -1,6 +1,7 @@
 import type { CloudMachine, Session } from "@nexus/kit";
 import { RelayError, type RelayFile } from "@nexus/kit/cloud-relay";
 import { cloudError } from "./cloud-sessions";
+import type { StartRecord, StartRecords } from "./cloud-start-record";
 import { WAKE_EVERY_MS, WAKE_LOOKS, type CloudSteer, type SteerTarget } from "./cloud-steer";
 
 const WAIT_MS = WAKE_EVERY_MS * WAKE_LOOKS;
@@ -43,6 +44,9 @@ async function waitForHost(core: Core, id: string, retrying: boolean): Promise<S
   }
 }
 
+/** The sessions whose files are on their way now, under any sign-in: nothing is lost yet. */
+const delivering = new Set<string>();
+
 class CloudStartFiles {
   private status: Status = { kind: "waiting" };
   private readonly listeners = new Set<() => void>();
@@ -52,6 +56,7 @@ class CloudStartFiles {
     private readonly id: string,
     private files: readonly RelayFile[],
     private readonly send: Send,
+    private readonly records: StartRecords,
     private readonly done: () => void,
   ) {}
 
@@ -68,18 +73,33 @@ class CloudStartFiles {
 
   retry = () => { if (this.status.kind === "failed") void this.deliver(true); };
 
+  /** Only a record that is still there: sign-out, Delete or the person may have removed it. */
+  private record(state: StartRecord["state"]) {
+    const held = this.records.load(this.id);
+    if (held) this.records.save(this.id, { ...held, state });
+  }
+
   async deliver(retrying: boolean) {
+    delivering.add(this.id);
+    // Files that may have arrived once stay so, also when a later try fails.
+    const unsure = this.records.load(this.id)?.state === "unknown";
     this.show({ kind: "waiting" });
     try {
       const target = await waitForHost(this.core, this.id, retrying);
+      this.record("unknown");
       this.show({ kind: "sending" });
       await this.send(target, FOLLOW_UP, this.files, false);
       this.files = [];
+      delivering.delete(this.id);
       this.done();
+      this.records.remove(this.id);
       this.show({ kind: "sent" });
     } catch (error) {
       const reason = cloudError(error, "session");
-      const message = error instanceof RelayError && error.kind === "unconfirmed" ? reason : `Could not send your files. ${reason}`;
+      const unconfirmed = error instanceof RelayError && error.kind === "unconfirmed";
+      const message = unconfirmed ? reason : `Could not send your files. ${reason}`;
+      delivering.delete(this.id);
+      this.record(unsure || unconfirmed ? "unknown" : "failed");
       this.show({ kind: "failed", message });
     }
   }
@@ -88,16 +108,20 @@ class CloudStartFiles {
 // Keep the files with their session and sign-in even if the screen closes while the machine starts.
 const pending = new WeakMap<Core, Map<string, CloudStartFiles>>();
 
-export function keepCloudStartFiles(core: Core, id: string, files: readonly RelayFile[], send: Send): void {
+export function keepCloudStartFiles(core: Core, id: string, files: readonly RelayFile[], send: Send, records: StartRecords): void {
   if (!files.length) return;
   const sessions = pending.get(core) ?? new Map<string, CloudStartFiles>();
   if (sessions.has(id)) return;
-  const start = new CloudStartFiles(core, id, files, send, () => sessions.delete(id));
+  const start = new CloudStartFiles(core, id, files, send, records, () => sessions.delete(id));
   sessions.set(id, start);
   pending.set(core, sessions);
+  records.save(id, { names: files.map(({ name }) => name), state: "waiting" });
   void start.deliver(false);
 }
 
 export function cloudStartFiles(core: Core, id: string) {
   return pending.get(core)?.get(id);
 }
+
+/** Session `id`'s record holds files that nothing sends any more: the app closed, or the sign-in changed. */
+export const startFilesLost = (core: Core, id: string) => !delivering.has(id) && !cloudStartFiles(core, id);

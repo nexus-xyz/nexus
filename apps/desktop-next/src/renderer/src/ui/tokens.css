@@ -477,6 +477,12 @@
   inherits: false;
   initial-value: 0px;
 }
+/* The same across, for a card that opens beside what it is about (HoverCard). */
+@property --pop-x {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
 /* Moves nothing. Radix keeps what closes in the page only while an animation of it runs, and transitions do the look:
    those turn round from where they are. */
 @keyframes leave {
@@ -523,11 +529,15 @@
 }
 @utility animate-pop {
   transition:
-    opacity var(--seen), --pop-y var(--pop);
+    opacity var(--seen), --pop-y var(--pop), --pop-x var(--pop);
   /* A menu or a popover also comes a little way, from its button's side, and a dialog from below. In whole pixels:
      between two of them text and icons are smeared, and sharp again at the end. */
   &:is([data-side], [data-rises]) {
     translate: 0 round(var(--pop-y), 1px);
+  }
+  /* A card beside a row comes from the row. */
+  &[data-beside]:is([data-side="right"], [data-side="left"]) {
+    translate: round(var(--pop-x), 1px) 0;
   }
   @starting-style {
     opacity: 0;
@@ -537,12 +547,24 @@
     &:is([data-side="top"], [data-rises]) {
       --pop-y: var(--rise);
     }
+    &[data-beside][data-side="right"] {
+      --pop-x: calc(var(--rise) * -1);
+    }
+    &[data-beside][data-side="left"] {
+      --pop-x: var(--rise);
+    }
   }
   &[data-state="closed"]:not([aria-haspopup]) {
     opacity: 0;
     pointer-events: none;
     transition: opacity var(--pop-out);
     animation: leave var(--pop-out) forwards;
+  }
+  /* It takes another's place, or gives its place to another: it is there, or gone, at once. */
+  &[data-instant],
+  &[data-instant][data-state="closed"]:not([aria-haspopup]) {
+    transition: none;
+    animation: none;
   }
   /* Its content still loads (Comes.tsx): it opens with that. */
   &:has([data-coming]) {

@@ -336,9 +336,10 @@ impl SideChat {
             !busy || enabled
         };
         let mut tools = Vec::new();
-        // The session composer's mic, before Stop (`dictation.rs`), then voice mode (`voice.rs`).
-        tools.extend(self.render_dictation(p, cx));
-        tools.extend(self.render_voice_button(p, cx));
+        // The session composer's mic, before Stop (`dictation.rs`), sharing its place with a call's mute, then Voice
+        // ⇄ End call (`voice.rs`).
+        let mic = self.render_dictation(p, cx);
+        tools.extend(self.render_voice_controls(mic, p, cx));
         // As the session's: Stop slides in as Send slides out (`toolbar_slot`), and once there is a message, Queue
         // (after the turn) and Send (into it now) stand beside Stop.
         tools.extend([
@@ -359,6 +360,7 @@ impl SideChat {
             attach: Some(self.render_attach(p, cx).into_any_element()),
             chips: (!minimal).then(|| self.render_chips(p, cx).into_any_element()),
             tools,
+            overlay: self.render_voice_overlay(p, cx),
         };
         let focused = self.input.focus_handle(cx).contains_focused(window, cx);
         // The sent message's files stay over the composer while they go up, as the session's (`render_uploading`).
@@ -424,6 +426,14 @@ impl SideChat {
             });
         let menus = self.render_menus(window, p, cx);
         let frame = composer_frame(shell, focused || self.file_drag, p)
+            // During a voice call Esc ends it; Space in the empty box talks over Nexus (`voice.rs`).
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                let call = this.voice_call(cx);
+                let empty = this.input.read(cx).value().is_empty();
+                if nexus_desktop_voice::in_composer::key(call.as_ref(), &event.keystroke, empty, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             // Up, Down, Enter and Tab go to the "/" or "@" menu while one is open, before the text takes them, as the
             // session composer's. Esc closes it (`render.rs`).
             .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {

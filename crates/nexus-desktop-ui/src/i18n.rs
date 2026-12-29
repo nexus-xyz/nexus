@@ -129,34 +129,18 @@ pub fn set(code: Option<&'static str>, cx: &mut App) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    /// Every literal passed to `tr` in this crate's `src/` and the app's has both translations: a string added in
-    /// English only fails here, not on screen.
+    /// Every literal passed to `tr` in this crate and the desktop crates the app was split into has every translation: a
+    /// string added in English only fails here, not on screen. The app checks its own source (`source_checks_tests.rs`).
     #[test]
     fn every_text_in_tr_is_translated() {
-        let mut missing = Vec::new();
-        let mut seen = 0;
-        let ours = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src"));
-        let app = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../apps/desktop/src"));
-        // The desktop crates the app was split into (`crates/nexus-desktop-*`) call `tr` too.
         let crates = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/.."));
-        let split: Vec<_> = std::fs::read_dir(crates)
-            .expect("the crates folder")
-            .flatten()
-            .map(|entry| entry.path())
-            .filter(|dir| {
-                let name = dir.file_name().and_then(|name| name.to_str()).unwrap_or_default();
-                name.starts_with("nexus-desktop-") && dir != std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            })
-            .map(|dir| dir.join("src"))
-            .filter(|src| src.is_dir())
-            .collect();
-        let texts = split.iter().flat_map(|src| tr_texts(src));
-        for (path, text) in tr_texts(ours).into_iter().chain(tr_texts(app)).chain(texts) {
-            seen += 1;
-            for (code, _, _) in &LANGUAGES[1..] {
-                if _rust_i18n_try_translate(code, &text).is_none() {
-                    missing.push(format!("{code}: {text:?} ({path})"));
-                }
+        let (mut seen, mut missing) = (0, Vec::new());
+        for entry in std::fs::read_dir(crates).expect("the crates folder").flatten() {
+            let src = entry.path().join("src");
+            if entry.file_name().to_string_lossy().starts_with("nexus-desktop-") && src.is_dir() {
+                let (texts, untranslated) = crate::source_checks::untranslated(&src);
+                seen += texts;
+                missing.extend(untranslated);
             }
         }
         assert!(seen > 0, "found no literal passed to tr: the scan reads nothing");
@@ -218,64 +202,5 @@ mod tests {
         assert_eq!(_rust_i18n_try_translate("es", "No entry has this text"), None);
         assert_eq!(_rust_i18n_try_translate("es", "Language").as_deref(), Some("Idioma"));
         assert_eq!(_rust_i18n_try_translate("pt-BR", "Language").as_deref(), Some("Idioma"));
-    }
-
-    #[test]
-    fn the_scan_reads_rust_string_escapes() {
-        let source = "x.child(tr(\"a \\\"b\\\" \\\n             c\")); tr(other); str(\"x\"); tr(\n    \"d\")";
-        assert_eq!(literals(source), ["a \"b\" c", "d"]);
-    }
-
-    /// The literals passed to `tr` in every `.rs` file under `dir`, with the file each is in. This file is not read: it
-    /// defines `tr` and its scan, and shows no text.
-    fn tr_texts(dir: &std::path::Path) -> Vec<(String, String)> {
-        let mut found = Vec::new();
-        for entry in std::fs::read_dir(dir).expect("src/ reads") {
-            let path = entry.expect("an entry reads").path();
-            if path.is_dir() {
-                found.extend(tr_texts(&path));
-            } else if path.extension().is_some_and(|ext| ext == "rs") && !path.ends_with("nexus-desktop-ui/src/i18n.rs")
-            {
-                let source = std::fs::read_to_string(&path).expect("a source file reads");
-                let name = path.display().to_string();
-                found.extend(literals(&source).into_iter().map(|text| (name.clone(), text)));
-            }
-        }
-        found
-    }
-
-    /// The string literals passed straight to `tr(`, unescaped as Rust reads them.
-    fn literals(source: &str) -> Vec<String> {
-        let mut texts = Vec::new();
-        for (start, _) in source.match_indices("tr(") {
-            // `str(`, `attr(` and the like are other calls.
-            if source[..start]
-                .chars()
-                .next_back()
-                .is_some_and(|c| c.is_alphanumeric() || c == '_')
-            {
-                continue;
-            }
-            // rustfmt moves a long literal to the next line.
-            let Some(literal) = source[start + 3..].trim_start().strip_prefix('"') else {
-                continue;
-            };
-            let mut text = String::new();
-            let mut chars = literal.chars().peekable();
-            while let Some(c) = chars.next() {
-                match c {
-                    '"' => break,
-                    '\\' => match chars.next() {
-                        Some('n') => text.push('\n'),
-                        Some('\n') => while chars.next_if(|c| c.is_whitespace()).is_some() {},
-                        Some(other) => text.push(other),
-                        None => {}
-                    },
-                    c => text.push(c),
-                }
-            }
-            texts.push(text);
-        }
-        texts
     }
 }

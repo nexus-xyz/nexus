@@ -2,7 +2,7 @@ use serde_json::{Value, json};
 
 use crate::{
     Store,
-    app_actions::{self, ActionQuery, Tier},
+    app_actions::{self, ActionQuery, Class, Tier},
     linked::{OrchCode, OrchError},
     local_acp::Run,
     orchestra::actions::{DO, FIND, find_definition},
@@ -32,7 +32,7 @@ impl Tool {
                 let query = ActionQuery::new(app_actions::query_arg(&args)?);
                 let actions: Vec<Value> = query
                     .score(CURRENT, SUMMARY)
-                    .map(|_| app_actions::describe_action(CURRENT, SUMMARY, Tier::Read, no_args()))
+                    .map(|_| app_actions::describe_action(CURRENT, SUMMARY, Tier::Read, Class::State, no_args()))
                     .into_iter()
                     .collect();
                 Ok(json!({"actions": actions}))
