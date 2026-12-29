@@ -138,8 +138,8 @@ export function start(port: MessagePort, open: Open) {
       case 'confirm': return send({ kind: 'state', active: false, idle: approved === version && idle() })
       case 'rest': return void rest()
       case 'left':
-        // What a pointer that leaves ends: the preview of a link closes, and the reader can rest.
-        return void (document.querySelector('[role="tooltip"]') ?? currentLive?.notebook.book.host)?.dispatchEvent(new PointerEvent('pointerout', { bubbles: true }))
+        // What a pointer that leaves ends: a tooltip and the preview of a link close, and the reader can rest.
+        return void [...document.querySelectorAll(':hover')].at(-1)?.dispatchEvent(new PointerEvent('pointerout', { bubbles: true }))
       case 'end':
         root.unmount()
         return port.close()
