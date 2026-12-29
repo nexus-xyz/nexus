@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { categoriesOf, disconnectAsk, groupOf, inOrder, isFound, ownerOf, shelfOf, splitRequests, statusOf, tabOf } from './connectorWords'
+import { canConnect, categoriesOf, disconnectAsk, groupOf, inOrder, isFound, ownerOf, shelfOf, splitRequests, statusOf, tabOf } from './connectorWords'
 import type { Availability, Connection, Connector, ConnectorRequest } from '@shared/rest/connections'
 
 const connector = (over: Partial<Connector> = {}): Connector => ({ id: 'linear', name: 'Linear', purpose: '', category: '', oauth: true, offered: true, usable: 'yes', connects: ['user'], fields: [], about: '', ...over })
@@ -29,6 +29,15 @@ describe('where a connector sits', () => {
     expect(statusOf(connector({ usable: 'no' }), [account])?.text).toBe('Turned off')
     expect(statusOf(connector({ usable: 'unknown' }), [account])?.text).toBe("Couldn't check access")
     expect(statusOf(connector(), [], false)?.text).toBe('Personal accounts off')
+  })
+})
+
+describe('a way to connect', () => {
+  const key = { name: 'token', label: 'Token', description: '', example: '', secret: true, required: true }
+  it('is a sign-in or a key, and a connector can have neither', () => {
+    expect(canConnect(connector())).toBe(true)
+    expect(canConnect(connector({ oauth: false, fields: [key] }))).toBe(true)
+    expect(canConnect(connector({ oauth: false }))).toBe(false)
   })
 })
 

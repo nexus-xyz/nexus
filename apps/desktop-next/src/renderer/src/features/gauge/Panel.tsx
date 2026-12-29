@@ -3,7 +3,7 @@ import { nearLimit } from '@/features/model-picker'
 import { namesAccounts, useAgents } from '@/models/agents'
 import { navigate } from '@/models/navigation'
 import { compact, planOf } from '@/lib/format'
-import { IconButton } from '@/ui'
+import { IconButton, Tooltip } from '@/ui'
 import { LeftText, Meter } from '@/ui/Meter'
 import type { OfSession } from './Gauge'
 import type { PlanUse } from './plan'
@@ -32,7 +32,9 @@ export function Panel({ agent, session, plan: use, picked, onClose }: PanelProps
         <div className="flex flex-col gap-1 px-2.5 py-1">
           {use?.account.name && (
             <p className="flex items-center gap-2 pb-1">
-              <span className="fade-end min-w-0 text-foreground">{use.account.name}</span>
+              <Tooltip label={use.account.name}>
+                <span className="fade-end min-w-0 text-foreground">{use.account.name}</span>
+              </Tooltip>
               <span className="ml-auto shrink-0 text-xs text-muted-foreground">{use.account.plan}</span>
               {switches && <IconButton icon={ArrowLeftRight} size="sm" label={switches} className="-my-1 -mr-1" onClick={settings} />}
             </p>

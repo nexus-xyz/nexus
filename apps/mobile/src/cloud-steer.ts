@@ -2,6 +2,7 @@ import { newIdempotencyKey, type CoreClient } from "@nexus/kit";
 import { openCloudRelay, relayApprove, relayRename, relayReserveSleep, relaySend, relaySendFiles, relayStop, relayTaskOutput, relayTaskStop, relayThreadEvents, type CloudRelay, type RelayApproval, type RelayFile, type RelaySocket, type SleepReservation } from "@nexus/kit/cloud-relay";
 import { steerRoute, type CloudRow } from "./cloud-sessions";
 import type { SessionCommands } from "./core-session";
+import { MessageKeys } from "./message-keys";
 
 type Core = Pick<CoreClient, "sendCloudSessionMessage" | "answerCloudSession" | "stopCloudSession" | "cloudMachine" | "wakeCloudMachine" | "cloudMachineConnect">;
 export type SteerTarget = Pick<CloudRow, "sessionId" | "machineId" | "threadId">;
@@ -24,6 +25,7 @@ export class CloudSteer {
   private closed = false;
   /** A message's key, kept while it may not have reached Gateway, so a retry of the same text is the same message. */
   private sendKey: { text: string; key: string } | undefined;
+  private readonly hostKeys = new MessageKeys();
 
   constructor(
     private readonly core: Core,
@@ -39,7 +41,7 @@ export class CloudSteer {
       return;
     }
     if (files.length) await this.sendFiles(target, text, files, queued);
-    else await relaySend(await this.host(target), thread(target), text, queued);
+    else await this.hostKeys.send(thread(target), text, async (key) => relaySend(await this.host(target), thread(target), text, queued, key));
   }
 
   async sendFiles(target: SteerTarget, text: string, files: readonly RelayFile[], queued: boolean): Promise<void> {
@@ -137,6 +139,21 @@ export class CloudSteer {
     return this.opening;
   }
 
+  /** Opens the session's host stream for a read nobody asked for. It never wakes the machine. */
+  async peek(target: SteerTarget): Promise<CloudRelay> {
+    if (this.closed) throw new Error("The session's screen closed.");
+    if (this.relay?.open()) return this.relay;
+    if (this.opening) return this.opening;
+    const { machineId } = target;
+    if (!machineId) throw new Error("This session's machine isn't ready yet. Try again in a moment.");
+    try {
+      return await this.dial(machineId);
+    } catch (error) {
+      const state = this.closed ? undefined : await this.core.cloudMachine(machineId).then((machine) => machine.state, () => undefined);
+      throw state === "sleeping" || state === "stopping" ? new Error("This session's machine is asleep. Retry wakes it.") : error;
+    }
+  }
+
   private async connect(target: SteerTarget, onWake?: () => void): Promise<CloudRelay> {
     const machineId = target.machineId;
     if (!machineId || !target.threadId) throw new Error("This session's machine isn't ready yet. Try again in a moment.");
@@ -168,6 +185,11 @@ export class CloudSteer {
     if (this.closed) {
       relay.close();
       throw new Error("The session's screen closed.");
+    }
+    // A read and an action can dial at the same time: keep one stream.
+    if (this.relay?.open()) {
+      relay.close();
+      return this.relay;
     }
     this.relay = relay;
     return relay;

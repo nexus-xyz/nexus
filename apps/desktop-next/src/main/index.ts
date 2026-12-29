@@ -148,7 +148,7 @@ function start() {
       path: (path) => ask({ kind: 'path', path }),
       update: () => {
         if (updateState().phase === 'ready') return void restartToUpdate()
-        ask({ kind: 'path', path: '/settings?section=computer&row=updates' })
+        ask({ kind: 'path', path: '/settings?section=about&row=updates' })
         void checkForUpdates()
       },
       quit: () => void quit(),

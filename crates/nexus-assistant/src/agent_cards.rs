@@ -168,13 +168,18 @@ pub fn remember_connector(entry: &Value) -> Option<ConnectorPresentation> {
     })
 }
 
+/// A catalog icon's path and colour. A missing or malformed `hex` gives black, which views draw in the theme's ink.
 fn catalog_icon(icon: &Value) -> Option<(String, u32)> {
     let path = icon["path"].as_str()?;
-    let hex = icon["hex"].as_str()?;
-    if hex.len() != 6 || !valid_icon_path(path) {
+    if !valid_icon_path(path) {
         return None;
     }
-    Some((path.to_owned(), u32::from_str_radix(hex, 16).ok()?))
+    let color = icon["hex"]
+        .as_str()
+        .filter(|hex| hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+        .and_then(|hex| u32::from_str_radix(hex, 16).ok())
+        .unwrap_or(0);
+    Some((path.to_owned(), color))
 }
 
 pub fn valid_icon_path(path: &str) -> bool {

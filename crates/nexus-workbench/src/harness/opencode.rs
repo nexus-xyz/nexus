@@ -109,6 +109,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     lists_every_change: false,
     mcp_result_wrapper: Some("execute"),
     own_turn_quiet: Duration::from_secs(30),
+    approval_deadline: None,
 };
 
 /// The OpenCode agent a mode runs: its read-only `plan` agent for Plan only, else its default `build` agent.
@@ -240,6 +241,10 @@ pub(super) fn edit_config(env: &mut HashMap<String, String>, edit: impl FnOnce(&
 impl Harness for Opencode {
     fn args(&self, _start: &Start, _run: &RunFacts) -> Vec<String> {
         vec!["acp".into()]
+    }
+
+    fn titler(&self) -> crate::titler::Titler {
+        crate::titler::Titler::OwnAnswer
     }
 
     fn protocol(&self, start: &Start) -> Box<dyn Protocol> {

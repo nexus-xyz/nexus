@@ -43,6 +43,7 @@ pub fn fill(session: &mut ThreadSummary, row: &SessionRow) {
     session.limited = row.limited.as_ref().map(|limited| LimitStop {
         resets_at: limited.resets_at.as_ref().and_then(millis),
         scheduled: limited.scheduled,
+        credits: limited.credits,
     });
     if let Some(listing) = &row.listing {
         session.pinned = listing.pinned;

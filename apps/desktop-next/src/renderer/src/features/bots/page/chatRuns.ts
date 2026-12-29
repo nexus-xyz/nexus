@@ -37,7 +37,10 @@ export function useChat(bot: string) {
       const was = queryClient.getQueryData<BotChat>(chatKey(bot))?.runs
       const now = await call('bots.chat', { bot, chat: chat.data! })
       // The sidebar's mark says the same as this page.
-      if (was && now.runs.map(({ id, status }) => id + status).join() !== was.map(({ id, status }) => id + status).join()) runsChanged(bot)
+      if (was && now.runs.map(({ id, status }) => id + status).join() !== was.map(({ id, status }) => id + status).join()) {
+        runsChanged(bot)
+        void queryClient.invalidateQueries({ queryKey: ['bot-proposals', bot] })
+      }
       return now
     },
     refetchInterval: ({ state }) => (state.status === 'error' ? RETRY : state.data?.runs.some(live) ? FOLLOW : REST),

@@ -145,6 +145,10 @@ The server answers:
 - An engine lists `cloudClones` when it offers `cloneCloudProject`.
 - An engine lists `folders` when it offers `listFolders`.
 - A server lists `startNotes` when `createSession` takes `notes`. Another server ignores them.
+- A server lists `planAttachments` when a cloud start on the person's own plan takes files.
+  That start is Gateway's `POST /v1/sessions` with `payer: plan`. Its `attachments` are the ids that
+  `uploadAttachment` answered with no `session`. An app sends them only to a server that lists the feature.
+  Another server ignores them, so the session would start without its files.
 - An engine lists `sharedMemory` when it offers `watchSharedMemory`, the operations on notes, and `sharedMemory` in the
   settings of a project. See [Shared memory](#shared-memory).
 - A server lists `projects` when it offers `watchProjects`, sends the optional facts of a project and takes `archived` in
@@ -152,6 +156,7 @@ The server answers:
 - A server lists `noProject` when `resolveSessionStart` and `createSession` take an intent with no `project`.
 - A server lists `planAccount` when a start takes `planAccount`. A server without it ignores the field, and the session
   runs on whatever account new sessions start on. So an app sends it only to a server that lists it.
+- An engine lists `ownKey` when `configureSession` takes `via` without `agent`. See [Session rows](#session-rows).
 - A server lists `machines` when it offers `watchMachines` and `changeMachine`.
 - An engine lists `engineSettings` when it offers `getEngineSettings` and `updateEngineSettings`. It lists it only to an
   app on the same computer, and only when it knows where the person's settings are.
@@ -620,6 +625,17 @@ A row holds facts. Words such as "Needs you" come from the apps, not from the se
   - `expectedAgent` is the agent that the person saw. When the session has a third one now, nothing changes, and the
     answer is `invalid_request`.
   - `via` and `account` say who pays. Without `account`, the new agent's own sign-in pays.
+- `configureSession` with `via` and no `agent` changes who pays for this one session, under the `ownKey` feature.
+  An app sends it only when the person presses for it. A server never does it by itself.
+  - `nexus`: the organization's own key pays for a session on the person's plan, until the plan resets. A session that
+    waits for the reset goes on now. `details.planPaysFrom` is when the plan pays again.
+  - `planCredits`: the credits that the person bought from the plan's maker pay past the plan's limit, until it resets.
+    A session whose `limited` has `credits` waits for this press or for the reset. Its messages wait with it. `details.planCreditsUntil` is until when they pay.
+  - `nexusAgent`: Nexus's own agent goes on with a session that waits for its plan, on Nexus credits. This needs the `nexusGoesOn` feature.
+    `details.planAgent` is the agent that goes on again at `details.planPaysFrom`, on the plan.
+  - `subscription`: the plan alone pays again now.
+  - Refused with `invalid_request` and `via` in `param`: the organization has no key of its own for the agent, or the
+    agent keeps its payer.
 - `name` is a short name to call the session by, such as `login-fix`. The title stays what people read.
   - A name has 1 to 40 letters, digits, dots, dashes and underscores.
     It starts with a letter or a digit, and not with `t_`.
@@ -1670,6 +1686,33 @@ A `browser` request drives the tabs of its `session`:
 - The app asks the person itself before an agent may control a tab, as its own rules say.
 - An app on version 1 gets the browser calls first. With no app, the engine uses a hidden browser of its own.
 - A cloud session uses the browser of its machine, and sends no request.
+
+A `window` request runs an app action in the person's window:
+
+- `command` is the name of the window command, such as `read`, `side_pane` or `propose_interface`.
+  `args` are the other fields of the command.
+- An app on version 1 gets the window commands first.
+- The request waits for no running agent. The person's undo can send it after the agent's turn.
+- With no app that offers `window`, the action gets `ui_unavailable` at once.
+- To refuse a command, answer with `answer` `{error: {code, message}}`, and no other field.
+  `code` is `unsupported`, `bad_input`, `policy_locked` or `ui_unavailable`. The agent gets that code.
+  Any other `code` reaches the agent as `failed`.
+- `error` text that starts with one of these codes also works, such as `unsupported: No themes here.`.
+  The agent gets the code and the words after it. Other `error` text reaches the agent as `failed`.
+
+The interface commands work on the theme that the window wears:
+
+- `propose_interface` has `args` `{change, why}`. `change` is a partial theme manifest: `{light?, dark?, layout?}`.
+  `why` is the agent's reason, 500 characters at most.
+- The app checks `change` against the theme rules. It shows the change as a preview. The person keeps or discards it.
+- `answer` is `{shown, refusals, change_id?}`. Each refusal is `{code, at, message}`.
+  `change_id` is a string that the app makes for the change it shows. The choice of the person does not come back.
+- With a `change_id`, the action gets an undo. Without one, it gets none.
+- `read_interface` has no `args`. `answer` is `{worn, pending}`: the worn theme or `null`, and whether a proposal waits.
+- `undo_interface` has `args` `{change_id}`. The app takes back that change only while the window still wears it.
+  Otherwise it changes nothing.
+- The engine sends a proposal without a card in the session: the preview in the app is the confirmation.
+  Its change is 64 KiB at most.
 
 ## Errors
 

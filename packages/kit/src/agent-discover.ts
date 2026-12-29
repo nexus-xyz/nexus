@@ -10,6 +10,7 @@
  * still ask first, from `GET /agent/approvals/settings`.
  */
 import type { AgentApprovalRule, AgentApprovalsView } from "./agent-chat";
+import type { ConnectorSummary } from "./api";
 
 /** The Assistant's view that shows Discover: `?view=discover`. */
 export const DISCOVER_VIEW = "discover";
@@ -32,6 +33,16 @@ export const DISCOVER_IDEAS: readonly DiscoverIdea[] = [
   { id: "my-spend", title: "Check my AI spend", line: "How much did I spend on AI last week?" },
   { id: "what-it-knows", title: "Ask what it knows", line: "What do you remember about me?" },
 ];
+
+/**
+ * The ideas Nexus can answer here. One that reads a connector needs it offered and made available to the person; they may
+ * still have to connect it. Without a catalog, only the ideas that read none.
+ */
+export function ideasFor(catalog: readonly Pick<ConnectorSummary, "name" | "offered" | "usable">[] | undefined): DiscoverIdea[] {
+  return DISCOVER_IDEAS.filter(
+    ({ connector }) => !connector || catalog?.some((entry) => entry.name === connector && entry.offered !== false && entry.usable === true),
+  );
+}
 
 /** Where a line of "What's new" takes the person: a line sent to Nexus, or another view of the Assistant. */
 export type DiscoverNewsAction = { kind: "ask"; line: string } | { kind: "view"; view: "chat" | "errands" | "memory" | "approvals" };

@@ -4,13 +4,15 @@ import { ConnectorActions } from '@/features/connector-actions'
 import { CardTitle, confirm, Loaded, Note, Row, SaveButton, Section } from '@/features/settings'
 import { useAccess } from '@/models/access'
 import { call } from '@/services/platform'
-import { Badge, Button, Input, Select, Sheet, Switch } from '@/ui'
-import { ServiceMark } from '@/ui/ServiceMark'
+import { Button, Select, Sheet, Switch } from '@/ui'
+import { ServiceGlyph } from '@/ui/ServiceMark'
 import type { Availability, ChatPolicy, Connection, Connector } from '@shared/rest/connections'
-import { teamsOf } from '@shared/rest/connectorRules'
-import { groupOf, GROUPS, inOrder } from './connectorWords'
+import { opensToAll, orderedTeams } from './connectorTeams'
+import { canConnect, groupOf, GROUPS, inOrder, noWay } from './connectorWords'
 import { Account, DRAWER, KeyForm, useConnect } from './ConnectorAccounts'
 import { useConnectorFilters } from './ConnectorFilters'
+import { backToTile, ConnectorShelf, ConnectorTile } from './ConnectorTile'
+import { TeamPick } from './TeamPick'
 import { ConnectorRequestsDecided, ConnectorRequestsOpen, showsOpenRequests, useConnectorRequests } from './ConnectorRequests'
 import { RefreshConnectors, useAccounts, useCatalog } from './Connections'
 import { AutomationGrants, WorkspaceInstalls } from './ConnectorInstalls'
@@ -71,15 +73,15 @@ export function ConnectorRulesPage() {
                 {filters.bar(all, places, first && (() => setOpen(first.rule.name)), <RefreshConnectors busy={rules.isFetching} />, <CardTitle className="shrink-0">Access</CardTitle>)}
                 {!groups.length && filters.nothing}
                 {groups.map((group) => (
-                  <Section key={group.id} title={group.title} hint={group.note}>
+                  <ConnectorShelf key={group.id} title={group.title} hint={group.note}>
                     {group.list.map((line) => (
                       <Line key={line.rule.name} {...line} policy={data.chat} open={() => setOpen(line.rule.name)} />
                     ))}
-                  </Section>
+                  </ConnectorShelf>
                 ))}
               </section>
               <Changes policy={data.chat} />
-              {shown && <Rule key={`${shown.rule.name}:${shown.rule.teams.join()}`} {...shown} policy={data.chat} close={() => setOpen(undefined)} />}
+              {shown && <Rule key={`${shown.rule.name}:${shown.rule.teams.join()}`} {...shown} policy={data.chat} close={() => (setOpen(undefined), backToTile(shown.rule.name))} />}
             </>
           )
         }}
@@ -118,7 +120,7 @@ function useChange(rule: Availability, name: string) {
   return (availability: string, teams: string[]) =>
     confirm({
       title: `Change access to ${name}?`,
-      body: `Now: ${short(rule.availability, rule.teams)}. After: ${short(availability, teams)}. ${consequence({ ...rule, availability, teams, byDefault: false }, access.orgName)}`,
+      body: `Now: ${short(rule.availability, rule.teams)}. After: ${short(availability, teams)}. ${opensToAll(rule.teams, availability, teams) ? `This opens it to every team in ${access.orgName}. ` : ''}${consequence({ ...rule, availability, teams, byDefault: false }, access.orgName)}`,
       action: 'Change',
       run: () => call('connections.setRule', { base: rule, availability, teams }),
     })
@@ -151,12 +153,22 @@ function Line({ open, ...facts }: Facts & { open(): void }) {
   const { rule, connector } = facts
   const count = allowed(facts)
   const trouble = troubleOf(facts)
-  const says = rule.availability === 'disabled' ? [] : [!rule.offered && LEVELS.find((l) => l.value === rule.availability)?.label, rule.teams.length && `Only ${rule.teams.join(', ')}`, count && `${count} write ${count === 1 ? 'permission' : 'permissions'}`]
+  const level = LEVELS.find((l) => l.value === rule.availability)?.label ?? rule.availability
+  const on = rule.availability !== 'disabled'
+  // Off is what its group says already. The write permissions are kept there, so the tile still counts them.
+  const says = [on && trouble && level, on && rule.teams.length > 0 && `Only ${rule.teams.join(', ')}`, count > 0 && `${count} write ${count === 1 ? 'permission' : 'permissions'}`]
   return (
-    <Row anchor={`rule-${rule.name}`} lead={<ServiceMark id={rule.name} name={connector.name} drawn={connector.drawn} />} label={connector.name} hint={says.filter(Boolean).join(' · ') || undefined} open={open}>
-      {trouble && <Badge tone="warning">{trouble}</Badge>}
-      {rule.offered && <Level rule={rule} name={connector.name} />}
-    </Row>
+    <div data-anchor={`rule-${rule.name}`} className="min-w-0 rounded-md">
+      <ConnectorTile
+        id={rule.name}
+        name={connector.name}
+        drawn={connector.drawn}
+        purpose={connector.purpose}
+        detail={says.filter(Boolean).join(' · ') || undefined}
+        status={trouble ? { text: trouble, tone: 'warning' } : on ? { text: level, tone: 'neutral' } : null}
+        open={open}
+      />
+    </div>
   )
 }
 
@@ -164,26 +176,31 @@ function Line({ open, ...facts }: Facts & { open(): void }) {
 function Rule({ close, ...facts }: Facts & { close(): void }) {
   const { rule, known, connector, accounts, policy } = facts
   const access = useAccess()
-  const [typed, setTyped] = useState(rule.teams.join(', '))
+  const allTeams = useQuery({ queryKey: ['teams', 'tree'], queryFn: () => call('teams.tree'), retry: false })
+  const [picked, setPicked] = useState(() => orderedTeams(rule.teams))
   const [choosing, setChoosing] = useState(false)
   const { name } = connector
-  const teams = teamsOf(typed)
-  // A team that was deleted is there by its id. It stays as it is until the teams are typed again.
-  const typedNew = typed.trim() !== rule.teams.join(', ')
+  const saved = orderedTeams(rule.teams)
+  const teams = allTeams.data
+  // A team that was deleted is there by its id. It stays until someone removes it.
+  const changed = picked.join() !== saved.join()
   const count = allowed(facts)
   const change = useChange(rule, name)
   const on = rule.availability !== 'disabled'
+  // The server refuses a save that names a deleted team.
+  const gone = teams && changed ? picked.filter((slug) => !teams.some((team) => team.slug === slug)) : []
+  const teamsHint = allTeams.isError && !teams ? <span role="alert">Couldn&apos;t load the teams. Refresh to try again.</span> : !teams ? 'Loading teams…' : gone.length ? `No longer in the list: ${gone.join(', ')}. Remove ${gone.length === 1 ? 'it' : 'them'} to save.` : undefined
   return (
-    <Sheet open onOpenChange={(open) => !open && close()} title={name} description={connector.purpose || undefined} className={DRAWER}>
+    <Sheet open onOpenChange={(open) => !open && close()} title={name} mark={<ServiceGlyph id={rule.name} name={name} drawn={connector.drawn} />} description={connector.purpose || undefined} className={DRAWER}>
       {rule.offered ? (
         <Section foot={consequence(rule, access.orgName)}>
           <Row label="Access">
             <Level rule={rule} name={name} />
           </Row>
           {on && (
-            <Row label="Teams" hint={typedNew && !teams ? 'Use short names, such as core, platform' : undefined}>
-              <SaveButton aria-label={`Save the teams of ${name}`} disabled={!teams} changed={typedNew && teams?.join() !== rule.teams.join()} onClick={() => teams && change(rule.availability, teams)} />
-              <Input aria-label={`Teams that can use ${name}`} aria-invalid={(typedNew && !teams) || undefined} placeholder="All teams" value={typed} onChange={(e) => setTyped(e.target.value)} className="w-44" />
+            <Row label="Teams" hint={teamsHint}>
+              <SaveButton aria-label={`Save the teams of ${name}`} disabled={!teams || gone.length > 0} changed={changed} onClick={() => change(rule.availability, picked)} />
+              <TeamPick name={name} teams={teams ?? []} saved={rule.teams} picked={picked} onChange={setPicked} disabled={!teams} />
             </Row>
           )}
         </Section>
@@ -226,16 +243,18 @@ function OrganizationAccounts({ connector, accounts, offered }: { connector: Con
   return (
     <Section title={`${access.orgName}'s account`} action={connect.status} foot={offered ? 'Used by people without their own account, when access is set to Everyone.' : undefined}>
       {accounts.map((account) => (
-        <Account key={account.account} connector={connector} account={account} reconnect={offered ? connect.press : undefined} />
+        <Account key={account.account} connector={connector} account={account} reconnect={offered && canConnect(connector) ? connect.press : undefined} />
       ))}
       {!accounts.length && (
-        <Row label="Not connected">
-          <Button size="sm" disabled={connect.busy} aria-label={`Connect ${access.orgName}'s ${connector.name} account`} aria-expanded={connector.oauth ? undefined : form} onClick={() => connect.press()}>
-            Connect
-          </Button>
+        <Row label="Not connected" hint={canConnect(connector) ? undefined : noWay(connector.name)}>
+          {canConnect(connector) && (
+            <Button size="sm" disabled={connect.busy} aria-label={`${form && !connector.oauth ? 'Cancel connecting' : 'Connect'} ${access.orgName}'s ${connector.name} account`} aria-expanded={connector.oauth ? undefined : form} onClick={() => connect.press()}>
+              {form && !connector.oauth ? 'Cancel' : 'Connect'}
+            </Button>
+          )}
         </Row>
       )}
-      {form && !connector.oauth && <KeyForm connector={connector} scope="org" done={() => setForm(false)} />}
+      {form && !connector.oauth && canConnect(connector) && <KeyForm connector={connector} scope="org" done={() => setForm(false)} />}
     </Section>
   )
 }

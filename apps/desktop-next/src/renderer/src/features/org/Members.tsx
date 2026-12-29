@@ -2,12 +2,13 @@ import { BillingManagers } from './Identity'
 import { useQuery } from '@tanstack/react-query'
 import { MoreHorizontal } from 'lucide-react'
 import { useState } from 'react'
+import { PersonAvatar } from '@/features/faces'
 import { useWatching, useTeam } from '@/features/team'
 import { confirm, Loaded, Note, Row, Section, Table, useSave } from '@/features/settings'
 import { useAccess } from '@/models/access'
 import { notify } from '@/models/notices'
 import { call } from '@/services/platform'
-import { Avatar, Badge, Button, IconButton, Input, Menu, MenuContent, MenuItem, MenuTrigger, Select, Tabs, TabsList, TabsTrigger } from '@/ui'
+import { Badge, Button, IconButton, Input, Menu, MenuContent, MenuItem, MenuTrigger, Select, Tabs, TabsList, TabsTrigger } from '@/ui'
 import type { Member } from '@shared/rest/members'
 import { usd } from './format'
 import { liveOf, passes, type Filter, type Live } from './presence'
@@ -62,16 +63,16 @@ export function Members() {
                     grow: true,
                     cell: (m) => (
                       <div className="flex items-center gap-2.5">
-                        <Avatar name={m.name || m.email} size={24} />
+                        <PersonAvatar person={m.userId} name={m.name || m.email} size={24} />
                         <div className="min-w-0">
                           <div className="truncate" title={m.name || m.email}>{m.name || m.email || 'Someone'}</div>
                           <div className="truncate text-xs text-muted-foreground">
-                            {/* A narrow window has no Role column, so that what a person does fits on one line. */}
-                            <span className="capitalize lg:hidden">{m.role} · </span>
+                            {/* A narrow table has no Role column, so that what a person does fits on one line. */}
+                            <span className="hidden capitalize @max-xl:inline">{m.role} · </span>
                             {[m.name ? m.email : '', m.userId === access.userId ? 'you' : ''].filter(Boolean).join(' · ')}
                           </div>
                           {presence && (
-                            <div className="text-xs whitespace-nowrap lg:hidden">
+                            <div className="hidden text-xs whitespace-nowrap @max-xl:block">
                               <Activity live={liveFor(m.userId)} watch={watching && m.userId !== access.userId ? m.userId : undefined} />
                             </div>
                           )}

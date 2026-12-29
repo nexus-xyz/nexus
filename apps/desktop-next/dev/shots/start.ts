@@ -21,7 +21,7 @@ const pickRepo = async (page: Page, from: string, to: string) => {
 const sendWithCredits = async (page: Page, words: string) => {
   await page.locator('main textarea:visible').fill(words)
   await page.locator('main textarea:visible').press('Enter')
-  await page.getByRole('button', { name: 'Use Nexus credits this time' }).click()
+  await page.getByRole('button', { name: "Use your organization's key this time" }).click()
 }
 /** A second start of the app: each load of a picture begins with an empty storage, and this one keeps it. */
 const restart = async (page: Page) => {
@@ -67,7 +67,7 @@ export default {
       await page.getByRole('tooltip').waitFor()
     },
   },
-  // A project of the server with no repository takes no cloud session: both ways on are there, and asking again is not.
+  // A server that still takes no project without a repository says so: both ways on are there, and asking again is not.
   'no-repository': {
     path: '/?project=pr_docs',
     refused: 'start_refused',
@@ -90,15 +90,12 @@ export default {
       await card.getByRole('button', { name: 'Start without a project' }).click()
       await card.waitFor({ state: 'hidden' })
       assert.equal(await page.getByRole('textbox').inputValue(), 'Fix the login')
-      // Picked by hand it stays, and says why. The next time New session opens it is another one, with nothing said.
+      // The page stays with the project that the person picked, also the next time.
       await page.goto(new URL('/', here).href)
       await pickRepo(page, 'website', 'docs')
       await card.waitFor()
       await restart(page)
-      const project = (name: string) => page.locator('main').getByRole('button', { name, exact: true })
-      await project('website').waitFor()
-      assert.deepEqual([await project('docs').count(), await card.count()], [0, 0])
-      await page.goto(here)
+      await page.locator('main').getByRole('button', { name: 'docs', exact: true }).waitFor()
       await card.waitFor()
     },
   },
@@ -294,7 +291,7 @@ export default {
       // Twice in a row, as a nervous finger does.
       await box.press('Enter')
       await box.press('Enter')
-      const pay = page.getByRole('button', { name: 'Use Nexus credits this time' })
+      const pay = page.getByRole('button', { name: "Use your organization's key this time" })
       await pay.waitFor()
       await page.waitForTimeout(300)
       assert.deepEqual(made, [], 'something was made before the start')
@@ -331,7 +328,7 @@ export default {
       await page.locator('main').getByRole('button', { name: /recipes$/ }).waitFor()
       assert.equal(await page.locator('main textarea:visible').inputValue(), 'Add a page for each season')
       await page.locator('main textarea:visible').press('Enter')
-      await page.getByRole('button', { name: 'Use Nexus credits this time' }).click()
+      await page.getByRole('button', { name: "Use your organization's key this time" }).click()
       await page.waitForURL(/#\/session\/(?!new_)/)
       assert.deepEqual(made, ['POST /v1/projects', 'PUT /v1/projects/pr_new/repos'])
     },
@@ -506,6 +503,14 @@ export default {
       await page.getByRole('radio', { name: 'Bold' }).click()
       await page.keyboard.press('Escape')
       await page.locator('html[data-art=horizon] canvas:not(.opacity-0)').waitFor()
+    },
+  },
+  meadow: {
+    run: async (page) => {
+      await page.getByRole('button', { name: 'Background' }).click()
+      await page.getByRole('radio', { name: 'Meadow' }).click()
+      await page.keyboard.press('Escape')
+      await page.locator('html[data-art=meadow] canvas:not(.opacity-0)').waitFor()
     },
   },
   // It moves only while the person looks at this window, and None leaves nothing behind.

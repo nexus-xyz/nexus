@@ -9,14 +9,15 @@ import { keyCaps } from '@/models/keys'
 import { useSignedIn } from '@/models/account'
 import { navigate, useNavigation } from '@/models/navigation'
 import { orgMeta, orgName, pickOrg, useOrgs } from '@/models/orgs'
-import { commands, menuEntries, type MenuEntry, settingsSections } from '@/models/registry'
-import { sessionOf, useLists, useSidebar, useWantedMessage } from '@/models/sessions'
+import { commands, menuEntries, type MenuEntry, railTabs, settingsSections, tools } from '@/models/registry'
+import { sessionOf, useLists, listsOf, useSidebar, useWantedMessage } from '@/models/sessions'
 import { useLocalReady } from '@/models/connection'
 import { call, platform } from '@/services/platform'
 import { failed } from '@/models/notices'
 import { runSaved, useProjectCommands } from '@/models/workbench/commands'
 import type { ProjectCommand } from '@shared/nexus-kit/protocol/types'
 import { Highlight, Icon, Keys, Modal, ProjectIcon, SearchRow, Spinner, StatusMark } from '@/ui'
+import { hiddenGroup } from './hidden'
 import { arrange, type Group, type Item, joined, nextGroup, scoped } from './rows'
 
 type Line = { head: string } | { item: Item; at: number }
@@ -47,6 +48,9 @@ export function Palette({ close, query: start = '' }: { close(): void; query?: s
   const all = commands.use()
   const entries = menuEntries.use()
   const sections = settingsSections.use()
+  // What a layout hides, the palette lists under its own head.
+  const shownTools = tools.use()
+  const shownTabs = railTabs.use()
   const sessions = useLists((s) => s.sessions)
   const { visible: projects, aliases } = useLists((s) => s.joined)
   const route = useNavigation((s) => s.route)
@@ -130,7 +134,8 @@ export function Palette({ close, query: start = '' }: { close(): void; query?: s
       list.push({ id: command.id, label, words: command.words, icon: command.icon, keys: command.keys, run: command.run })
     }
     const actions = [...doable].map(([head, items]): Group => ({ head, items }))
-    if (scope === 'actions') return [mine, saved, ...actions]
+    const hidden = hiddenGroup(current, signedIn, { commands: all, menus: entries, tools: shownTools, rail: shownTabs })
+    if (scope === 'actions') return [mine, saved, ...actions, hidden]
     const names = new Map(projects.map(({ id, name }) => [id, name]))
     for (const [folder, project] of aliases) names.set(folder, names.get(project)!)
     // Put away ones show only when the person looks for them.
@@ -145,8 +150,8 @@ export function Palette({ close, query: start = '' }: { close(): void; query?: s
     const inProject: Group = { head: 'New session in', typed: true, items: projects.map(({ id, name }) => ({ id: `new.${id}`, label: `New session in ${name}`, icon: ProjectIcon, run: () => navigate('home', { project: id }) })) }
     // New session is among the pages already.
     const others = actions.map(({ head, items }) => ({ head, items: items.filter(({ id }) => id !== 'session.new') }))
-    return [recent, mine, { ...saved, typed: true }, pages, ...others, settings, inProject, accounts]
-  }, [all, runs, entries, sections, access, sessions, projects, aliases, current, scope, words, orgs, here, signedIn])
+    return [recent, mine, { ...saved, typed: true }, pages, ...others, hidden, settings, inProject, accounts]
+  }, [all, runs, entries, sections, shownTools, shownTabs, access, sessions, projects, aliases, current, scope, words, orgs, here, signedIn])
 
   const { data: messages } = said
   const groups = useMemo(() => {
@@ -243,7 +248,7 @@ function Lines({ lines, at, onHover, onRun }: { lines: Line[]; at: number; onHov
   const box = useRef<HTMLDivElement>(null)
   // A session at work, or one that asks, says so here as it does in the sidebar.
   const rail = useSidebar((s) => s.rail)
-  const marks = useMemo(() => new Map([...rail.waiting, ...rail.work.groups.flatMap(({ rows }) => rows)].map(({ id, mark }) => [id, mark])), [rail])
+  const marks = useMemo(() => new Map([...rail.waiting, ...listsOf(rail.work).flatMap(({ rows }) => rows)].map(({ id, mark }) => [id, mark])), [rail])
   // eslint-disable-next-line react-hooks/incompatible-library
   const list = useVirtualizer({ count: lines.length, getScrollElement: () => box.current, estimateSize: (i) => ('head' in lines[i]! ? 30 : 32), overscan: 6, paddingStart: 6, paddingEnd: 6 })
   useEffect(() => list.scrollToIndex(lines.findIndex((line) => 'item' in line && line.at === at)), [list, lines, at])

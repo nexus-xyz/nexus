@@ -72,7 +72,7 @@ on:
   workflow_dispatch:
     inputs:
       channel:
-        description: rehearsal (publishes nothing), beta or stable (in the release environment).
+        description: rehearsal (publishes nothing). beta and stable only move a feed back, no new version is released.
         type: choice
         options: [rehearsal, beta, stable]
         default: rehearsal
@@ -212,10 +212,18 @@ jobs:
             exit 0
           fi
 
-          # The commit: on main, with a green `desktop` run there. That is the push run on main, which tests the three
-          # systems after the merge. A merge queue run on the same commit counts only when all three systems ran and
-          # passed: the queue now runs Linux only, so only its older runs do. The three systems take over half an hour,
-          # so the head of main is often not green yet; empty takes the newest commit that is.
+          # The app in apps/desktop gets no more releases: the Electron app (apps/desktop-next) takes its place, and people
+          # get it from its last version by updating. A release here would also end that offer, because it writes the feed anew.
+          case "$CHANNEL_INPUT" in
+            beta | stable) stop "The app in apps/desktop gets no more releases. Release the Electron app with desktop-next-release (apps/desktop-next/docs/RELEASE.md)." ;;
+          esac
+
+          # The commit: on main, with a green `desktop` run there. That is the push run on main, or the merge queue's run
+          # on the same commit: the queue tests the exact commit that then lands on main. A merge queue run counts only
+          # when all three systems ran and passed, since a change outside the desktop paths skips them. Since the merge
+          # queue, push runs fail at runner setup (the merge queue bot starts them), so the queue's run is often the only
+          # green one. main cancels a run when the next merge lands, so the head of main is often not green; empty takes
+          # the newest commit that is.
           runs="repos/$GITHUB_REPOSITORY/actions/workflows/desktop.yml/runs"
           green() {
             local id
@@ -758,6 +766,8 @@ jobs:
           service_account: ${{ steps.secrets.outputs.account }}
       - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
       - name: Move the feed back
+        # With `pipefail`, unlike GitHub's own default: a refused move must not end as `tee` does.
+        shell: bash
         env:
           BUCKET: ${{ vars.DOWNLOADS_BUCKET }}
         run: |

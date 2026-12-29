@@ -7,7 +7,7 @@ import { isInPlace } from './paths'
 import { getToken, setToken, deleteToken } from './tokens'
 import { log, toMain } from './log'
 import { type Answer, browserPage, listen, type Listener } from './browserSignIn'
-import { forgetAccount, keepAccount, keepWithout, keptAccount, keptWithout, type Without } from './lastAccount'
+import { forgetAccount, keepAccount, keepLastOrg, keepSignedIn, keepWithout, keptAccount, keptWithout, lastOrg, type Without } from './lastAccount'
 
 // Sign-in in the browser (browserSignIn.ts). A server that does not have it yet gives a code to type there, as for
 // `nexus auth login` and GPUI (crates/nexus-client/src/device.rs).
@@ -164,7 +164,10 @@ export class Auth {
     let expired = false
     try {
       next = await this.loadAccount(asked)
-      if (this.gateway === asked) keepAccount(token, next)
+      if (this.gateway === asked) {
+        keepAccount(token, next)
+        keepLastOrg(next)
+      }
     } catch (e) {
       if (e instanceof GatewayError && (e.status === 401 || e.status === 403)) {
         next = null
@@ -172,7 +175,7 @@ export class Auth {
         expired = e.status === 401
       } else {
         // Offline: what is known of the person, or what settings know.
-        next = this.account ?? { gateway: asked.base, ui: uiUrl(), org: readSettings().org ?? null, orgName: null, userName: null, email: null, avatar: null }
+        next = this.account ?? { gateway: asked.base, ui: uiUrl(), org: readSettings().org ?? null, orgName: null, userName: null, email: null }
       }
     }
     // The person signed in or out meanwhile: the answer is about nobody who is here.
@@ -207,14 +210,22 @@ export class Auth {
 
   /** Whose this new token is, and then it is the app's. */
   private async granted(anon: Gateway, grant: Grant, mine: number): Promise<AuthState> {
-    const next = anon.withToken(grant.access_token)
-    const account = await this.loadAccount(next).catch(() => ({ gateway: next.base, user: grant.user?.id, ui: uiUrl(), org: grant.tenant?.id ?? null, orgSlug: grant.tenant?.slug ?? null, orgName: grant.tenant?.name ?? null, userName: grant.user?.name ?? null, email: grant.user?.email ?? null, avatar: null }))
+    let next = anon.withToken(grant.access_token)
+    let account: Account = await this.loadAccount(next).catch(() => ({ gateway: next.base, user: grant.user?.id, ui: uiUrl(), org: grant.tenant?.id ?? null, orgSlug: grant.tenant?.slug ?? null, orgName: grant.tenant?.name ?? null, userName: grant.user?.name ?? null, email: grant.user?.email ?? null }))
+    // The same person again: back to the organization they had open here, whatever the browser had open.
+    const org = lastOrg(account)
+    if (org && org !== account.org) {
+      const back = await this.inOrg(next, org).catch((error: Error) => log('warn', `the organization before the sign-in: ${error.message}`))
+      if (back) ({ next, account } = back)
+    }
     // It was cancelled, or another one began, while Gateway answered: this token is nobody's.
     if (mine !== this.attempt) {
       void next.post('/v1/auth/logout', {}).catch(() => {})
       throw new Error('Sign-in cancelled.')
     }
-    return this.take(next, account)
+    const state = await this.take(next, account)
+    keepSignedIn(next.base)
+    return state
   }
 
   private async inBrowser(anon: Gateway, listener: Listener, mine: number): Promise<AuthState> {
@@ -298,6 +309,7 @@ export class Auth {
   private async take(next: Gateway, account: Account): Promise<AuthState> {
     await setToken(next.base, next.token!)
     keepAccount(next.token, account)
+    keepLastOrg(account)
     this.gateway = next
     this.account = account
     this.setWithout(undefined)
@@ -315,7 +327,9 @@ export class Auth {
       throw error
     })
     if (mine !== this.attempt) throw new Error('Sign-in cancelled.')
-    return this.take(next, account)
+    const state = await this.take(next, account)
+    keepSignedIn(next.base)
+    return state
   }
 
   device?: (d: DeviceCode) => void
@@ -324,10 +338,14 @@ export class Auth {
     this.newAttempt()
   }
 
+  /** Before a sign-out, while the token still works (./remote.ts). It has a time limit of its own. */
+  beforeSignOut?: () => Promise<void>
+
   async signOut() {
     this.newAttempt()
     // First: a quit from here on is a sign-out all the same.
     this.setWithout('out')
+    await this.beforeSignOut?.().catch((error: Error) => log('warn', `before the sign-out: ${error.message}`))
     try {
       await this.gateway.post('/v1/auth/logout', {})
     } catch {}
@@ -348,13 +366,17 @@ export class Auth {
     return this.state()
   }
 
+  private async inOrg(gateway: Gateway, org: string): Promise<{ next: Gateway; account: Account }> {
+    const res = await gateway.post<{ token?: string }>('/v1/orgs/switch', { org })
+    if (!res?.token) throw new Error("Couldn't sign in to that organization. Try again.")
+    const next = gateway.withToken(res.token)
+    return { next, account: await this.loadAccount(next) }
+  }
+
   async switchOrg(org: string) {
     const before = this.gateway
-    const res = await before.post<{ token?: string }>('/v1/orgs/switch', { org })
-    if (!res?.token) throw new Error("Couldn't sign in to that organization. Try again.")
-    const next = before.withToken(res.token)
     // It fails here: everything stays in the organization the page shows.
-    const account = await this.loadAccount(next)
+    const { next, account } = await this.inOrg(before, org)
     if (this.gateway !== before) throw new Error("You signed in or out at the same time, so the organization didn't change. Try again.")
     await this.take(next, account)
   }

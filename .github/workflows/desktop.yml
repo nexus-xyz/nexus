@@ -57,8 +57,8 @@ jobs:
   # Whether this change touches CI_PATHS (.github/scripts/ci_changed.py). The required checks must report on every pull
   # request and merge group, so those events have no `paths:` filter: this job decides, and a skipped job counts as
   # passed. A push to main keeps its `paths:` filter, and runs the three systems, which the merge queue does not
-  # (CI_QUEUE_PROOF). A failed changes job runs the checks (outputs.run is then empty). Unlike cli.yml and crates.yml, the decision stays a job: the matrix needs it before its three
-  # systems start. This job and desktop (all systems) run for seconds, so they take the small machine,
+  # (CI_QUEUE_PROOF). A failed changes job runs the checks (outputs.run is then empty).
+  # The matrix needs this decision before it starts. This job and desktop (all systems) take the small machine,
   # RUNNER_OPEN_XS, and RUNNER_OPEN_L while that variable is unset.
   changes:
     name: changes
@@ -160,6 +160,12 @@ jobs:
       - name: cargo clippy
         shell: bash # Windows defaults to PowerShell, which would not split $DESKTOP_CRATES
         run: cargo clippy --locked $DESKTOP_CRATES --all-targets
+      # nexus-workbench's own tests, which crates.yml lints on Linux only. Unix-only test code (std::os::unix, helpers
+      # only cfg(unix) tests use) broke this build on Windows more than once. Held to -D warnings, as on Linux.
+      # --no-deps: -D warnings applies to this crate only, not to the crates it depends on.
+      - name: cargo clippy nexus-workbench tests (Windows)
+        if: runner.os == 'Windows'
+        run: cargo clippy --locked -p nexus-workbench --all-targets --all-features --no-deps -- -D warnings
       - name: cargo nextest
         if: ${{ needs.changes.outputs.draft != 'true' }}
         shell: bash # Windows defaults to PowerShell, which would not split $DESKTOP_CRATES

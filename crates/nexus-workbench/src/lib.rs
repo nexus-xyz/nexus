@@ -148,11 +148,14 @@ pub use nexus_session_types::picker_values;
 pub mod new_login;
 mod next_login_line;
 mod nexus_note;
+mod nexus_takeover;
 mod no_project;
 mod own_sandbox;
+mod past_plan;
 pub mod plan_book;
 pub mod plan_rule;
 pub mod plan_steps;
+mod plan_then_key;
 pub mod plan_tier;
 pub mod plans;
 pub mod plugins;
@@ -180,6 +183,7 @@ mod queue_hold;
 mod queue_races;
 pub use nexus_session_types::queued_delivery;
 mod kept_line;
+pub mod key_shapes;
 mod launch_failure;
 mod line_owner;
 mod queued_turns;
@@ -248,6 +252,7 @@ pub mod terminal;
 pub mod tied_spawn;
 mod timers;
 mod title;
+mod titler;
 mod tool_images;
 pub use nexus_session_types::tool_rows;
 pub mod turn_control;
@@ -561,6 +566,16 @@ pub trait Host: Send + Sync + 'static {
     fn cloud_instructions(&self, _: &str, _: &str) -> BoxFuture<'static, project_links::CloudInstructions> {
         Box::pin(async { Default::default() })
     }
+    /// Whether the organization has a provider key of its own that `agent` runs on through Gateway, asked now: only then
+    /// the person can pick it for a session on their plan ([`plan_then_key`]).
+    fn own_key_pays(&self, _agent: SessionAgent) -> BoxFuture<'static, bool> {
+        Box::pin(async { false })
+    }
+    /// The model that Nexus's own agent goes on with here, on Nexus credits, when the person lets it take over a session
+    /// on their plan ([`nexus_takeover`]). `model` ran before. None: the agent's default. An error says why it can't.
+    fn nexus_goes_on(&self, _model: Option<String>) -> BoxFuture<'static, Result<Option<String>>> {
+        Box::pin(async { Err("Nexus's own agent cannot go on with this session here.".into()) })
+    }
     /// The plans a session on the person's plan can run on: each agent's own login and each extra account, with their
     /// limits ([`plans`]), for [`rotate`]. A host may answer for Claude only. None by default: sessions stay where they
     /// are.
@@ -872,6 +887,9 @@ pub struct Config {
     /// A cloud machine's hold and keep-awake settings ([`machine_awake`]), which its heartbeat reads. None elsewhere, and
     /// by default.
     pub machine_awake: Option<Arc<machine_awake::MachineAwake>>,
+    /// A cloud machine's repositories that are fetched when the task needs them ([`cloud_setup::Later`]). None
+    /// elsewhere, and by default.
+    pub later_repositories: Option<cloud_setup::Later>,
     /// The desktop app's link folder on this machine, for `nexus devices serve`. While the desktop app does not run, a
     /// host vouched for on the desktop's computer hosts the link under that computer ([`device_link`]). None elsewhere,
     /// and by default.
@@ -918,6 +936,7 @@ impl Default for Config {
             control_records: Vec::new(),
             resume_cut_turns: false,
             machine_awake: None,
+            later_repositories: None,
             desktop_link: None,
             remote_control_asks: false,
         }
@@ -1150,6 +1169,8 @@ enum InterruptSource {
     Halt,
     Spend(String),
     Child,
+    /// The plan is used up, and the next call would cost the person's credits ([`past_plan`]).
+    PastPlan,
 }
 
 struct DeferredInterrupt {
@@ -1180,7 +1201,7 @@ impl InterruptSource {
         match self {
             Self::Spend(id) => turn.is_some_and(|turn| !turn.person && turn.id == *id),
             Self::Child => turn.is_some_and(|turn| !turn.person),
-            Self::Person | Self::Halt => true,
+            Self::Person | Self::Halt | Self::PastPlan => true,
         }
     }
 }
@@ -1512,10 +1533,8 @@ struct LiveState {
     /// This run's grant on the agents' MCP server ([`orchestra`]): made with the run, and cleared first when it stops,
     /// when its agent exits, and when it ends, so a call from an older run is refused.
     grant: Option<orchestra::Grant>,
-    /// The person's plan refused this run's last call at its usage limit, which resets then (epoch milliseconds, when
-    /// the agent said); None once a call goes through or the turn ends. A turn that fails meanwhile stopped at the
-    /// limit.
-    refused: Option<Option<i64>>,
+    /// What the person's plan said about this run's last call.
+    limit: past_plan::AtLimit,
     /// What the turn about to end failed on (`provider_retry::Faults`).
     faults: provider_retry::Faults,
     /// The turns run again after a passing provider fault since the person's last turn (`provider_retry`).
@@ -1632,6 +1651,8 @@ struct Live {
     timers: Mutex<timers::Timers>,
     identity: Option<String>,
     agent: SessionAgent,
+    /// Who pays for this run.
+    via: Via,
     saved_provider: bool,
     context_from_usage_update: bool,
     /// Whether the agent takes the person's message in the middle of a turn. A driver that takes none would hold it where
@@ -1927,8 +1948,9 @@ fn short_id() -> String {
     uuid::Uuid::new_v4().simple().to_string()[..12].to_string()
 }
 
-/// A session's title from its first message: the first line, at most 60 characters.
+/// A session's title from its first message: the first line without keys, at most 60 characters.
 fn title_of(text: &str) -> String {
+    let text = key_shapes::without_keys(text);
     let line = text
         .lines()
         .map(str::trim)
@@ -2452,9 +2474,9 @@ fn review_place(root: &Path, repo: &Path, number: u64) -> (PathBuf, String) {
 }
 
 /// A worktree's branch when none is named: `prefix` (`nexus/`) and the first message's first words, then a piece of the
-/// session id so two alike sessions don't collide.
+/// session id so two alike sessions don't collide. Without keys: a branch gets pushed.
 fn branch_for(prefix: &str, text: &str, id: &str) -> String {
-    let words: Vec<String> = text
+    let words: Vec<String> = key_shapes::without_keys(text)
         .split(|c: char| !c.is_ascii_alphanumeric())
         .filter(|word| !word.is_empty())
         .take(5)
@@ -2631,6 +2653,23 @@ fn conversation_block(mut lines: Vec<String>) -> String {
 }
 
 impl Workbench {
+    pub(crate) fn set_later_repositories(&self, later: cloud_setup::Later) {
+        let mut config = self
+            .inner
+            .config
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        config.later_repositories = Some(later);
+    }
+
+    /// The repositories of this machine's project that can be fetched; None when they were all cloned at boot.
+    pub(crate) fn later_repositories(&self) -> Option<cloud_setup::Later> {
+        self.config()
+            .later_repositories
+            .clone()
+            .filter(|later| !later.list().is_empty())
+    }
+
     /// Opens the workbench over `store`. Sessions that were busy when the app last stopped are marked interrupted.
     pub fn new(store: Store, host: Arc<dyn Host>, config: Config) -> Result<Workbench> {
         Self::new_with_catalog(store, host, config, None)
@@ -3917,7 +3956,7 @@ impl Workbench {
             if this.shutting_down() || this.is_dormant(&id) {
                 return;
             }
-            if let Err(error) = this.resume(&id).await {
+            if let Err(error) = past_plan::go_on(&this, &id).await {
                 let text = format!("{COULD_NOT_MOVE}{error}");
                 if let Err(error) = this.append(&id, WbEvent::notice(text)) {
                     eprintln!("nexus-workbench: {id}: {error}");
@@ -3944,28 +3983,7 @@ impl Workbench {
             if now < resets_at.saturating_add(RESET_GRACE_MS) {
                 break;
             }
-            // Still scheduled when its person comes back.
-            if work_owner::waits(self, &thread_id) {
-                continue;
-            }
-            // Taken under the store's lock: of two calls, only the first finds it scheduled.
-            let mut taken = false;
-            let cleared = self.change_at(&thread_id, false, |record| {
-                if record.summary.limited.is_some_and(|stop| stop.scheduled) {
-                    record.summary.limited = None;
-                    // A dormant session never continues by itself (`snooze.rs`): its stop just goes.
-                    taken = !record.summary.dormant();
-                }
-            });
-            if cleared.is_err() || !taken {
-                continue;
-            }
-            if let Err(error) = self.resume(&thread_id).await {
-                let text = format!("Nexus could not continue this session after its plan's limit reset: {error}");
-                if let Err(error) = self.append(&thread_id, WbEvent::notice(text)) {
-                    eprintln!("nexus-workbench: {thread_id}: {error}");
-                }
-            }
+            past_plan::continue_scheduled(self, &thread_id).await;
         }
     }
 
@@ -4497,11 +4515,14 @@ impl Workbench {
         let repo = PathBuf::from(&project.path);
         let prefix = wanted.branch_prefix.unwrap_or(config.branch_prefix);
         git::check_branch_prefix(&prefix)?;
+        let made_up = branch_for(&prefix, text, id);
         let branch = wanted
             .branch
             .map(|branch| branch.trim().to_string())
             .filter(|branch| !branch.is_empty())
-            .unwrap_or_else(|| branch_for(&prefix, text, id));
+            .unwrap_or_else(|| made_up.clone());
+        // A linked session's start names it before, the same way (linked.rs).
+        let chosen = branch != made_up;
         let session = id.to_owned();
         let worktree = nexus_task::spawn_blocking(move || {
             let repo = worktree_source(
@@ -4514,7 +4535,7 @@ impl Workbench {
                 .or_else(|| git::default_base(&repo))
                 .ok_or_else(|| format!("{} has no branch to start a worktree from.", repo.display()))?;
             let parent = root.join(repo.file_name().unwrap_or_default());
-            let (path, branch) = git::add_session_worktree(&repo, &parent, &branch, &base, &session)?;
+            let (path, branch) = git::add_session_worktree(&repo, &parent, &branch, chosen, &base, &session)?;
             Ok::<_, String>(Worktree {
                 path: path.to_string_lossy().into_owned(),
                 branch,
@@ -4903,12 +4924,7 @@ impl Workbench {
             let base = base
                 .or_else(|| git::default_base(&repo))
                 .ok_or_else(|| format!("{} has no branch to start a worktree from.", repo.display()))?;
-            let parent = root.join(repo.file_name().unwrap_or_default());
-            let name = branch.replace('/', "-");
-            let path = (1..)
-                .map(|n| parent.join(if n == 1 { name.clone() } else { format!("{name}-{n}") }))
-                .find(|path| !path.exists())
-                .unwrap_or_else(|| parent.join(&name));
+            let (path, branch) = moving::free_place(&root, &repo, &branch);
             git::fork_worktree(&repo, &path, &branch, &refname, &base)?;
             Ok::<_, String>(Worktree {
                 path: path.to_string_lossy().into_owned(),
@@ -4929,6 +4945,12 @@ impl Workbench {
 
         let now = now_ms();
         let s = &source.summary;
+        let taken_over = nexus_takeover::taken_over(self, s).filter(|_| subscription.is_none());
+        let payer = match &taken_over {
+            // Its conversation is Nexus's, so the copy starts there too, and goes back to the plan when this one does.
+            Some(_) => plan_then_key::helpers_payer(self, s, s.agent),
+            None => plan_then_key::lasting_payer(self, s),
+        };
         let record = ThreadRecord {
             summary: ThreadSummary {
                 name: None,
@@ -4951,12 +4973,10 @@ impl Workbench {
                 via: if subscription.is_some() {
                     Via::Subscription
                 } else {
-                    s.via
+                    payer.via
                 },
                 provider: None,
-                account: subscription
-                    .as_ref()
-                    .map_or_else(|| s.account.clone(), |plan| plan.account.clone()),
+                account: subscription.as_ref().map_or(payer.account, |plan| plan.account.clone()),
                 status: ThreadStatus::Idle,
                 cost_usd: 0.0,
                 nexus_sessions: vec![],
@@ -5029,6 +5049,7 @@ impl Workbench {
             .map(|stored| (stored.at, &stored.event));
         let sync_identity =
             sync_identity.filter(|identity| self.session_sync_identity(&source.scope).as_ref() == Some(identity));
+        plan_then_key::keep_way_back(self, &record.summary, payer.back)?;
         let saved = self
             .store()
             .insert_thread_copy(&record, copied, (now, &notice), sync_identity.as_ref());
@@ -5447,6 +5468,7 @@ impl Workbench {
         let files = back.files;
         self.store().disarm_result_resume(thread_id)?;
         let logged = self.append(thread_id, WbEvent::Revert { turn, files })?;
+        self.reseed_after_revert(thread_id, files)?;
         // The agent forgets the results it read in the reverted turns: they are pending again.
         if let Err(error) = self.reset_cursors(thread_id) {
             eprintln!("nexus-workbench: {thread_id}: {error}");
@@ -5680,7 +5702,15 @@ impl Workbench {
         }
         check_images(&images)?;
         self.check_saved_provider_launch(thread_id)?;
-        self.clear_limit_stop(thread_id)?;
+        nexus_takeover::back_at_reset(self, thread_id).await?;
+        let waits_for_plan = past_plan::waits(self, thread_id);
+        if !waits_for_plan {
+            self.clear_limit_stop(thread_id)?;
+        } else if by_nexus.is_some() || kept.is_some() {
+            return Err(next_login_line::HELD.into());
+        } else if let Some(no) = past_plan::refusal(!person || from.is_some() || gateway || creating, text) {
+            return Err(no.into());
+        }
         // A discovered command stays bound to its live process: never rotate that process to run a stale name. With no
         // process, the message launches or resumes the agent as any prompt does, and Claude Code runs the command
         // itself, as `claude "/name"` does. An agent that reports no commands gets the text as typed. Nexus's own turn
@@ -5713,6 +5743,7 @@ impl Workbench {
             self.send_step(thread_id, send_step::Step::Starting);
         }
         let _sending = Sending::hold(self, thread_id, creating).await;
+        plan_then_key::back_on_plan(self, thread_id, self.live(thread_id).as_deref())?;
         // A new account or launch settings take effect between turns. The message resumes the conversation.
         if let Some(live) = self.live(thread_id) {
             let summary = self.record(thread_id)?.summary;
@@ -5720,7 +5751,8 @@ impl Workbench {
                 self.send_step(thread_id, send_step::Step::PlanUsage);
             }
             self.check_before_move(&summary).await;
-            if self.must_move(&summary, &live)
+            if (Self::between_turns(&live) && plan_then_key::other_payer(&summary, &live))
+                || self.must_move(&summary, &live)
                 || self.antigravity_args_changed(&summary, &live)
                 || self.opencode_rules_changed(&live)
             {
@@ -5859,6 +5891,14 @@ impl Workbench {
                 record.summary.archived = false;
                 record.summary.aside.settled_at = None;
             })?;
+        }
+        if waits_for_plan {
+            self.keep_sent(thread_id, user_seq, say)?;
+            if let Some(batch) = batch {
+                batch.keep();
+            }
+            past_plan::goes_at_reset(self, thread_id)?;
+            return Ok(Some(user_seq));
         }
         if person && let Some(live) = self.live(thread_id) {
             self.arm_live_result_resume(thread_id, &live);
@@ -6021,8 +6061,9 @@ impl Workbench {
                     && let Some(seed) = &mut state.seed
                 {
                     match &mut input.say {
-                        // A driver can hold a steer and run it after the current prompt ends.
-                        Say::Steer { text, .. } => seed.prepend(text),
+                        // A steer joins the turn whose prompt already carries the saved text. It carries the text only
+                        // when no earlier input did.
+                        Say::Steer { text, .. } if !seed.prompted => seed.prepend(text),
                         Say::User { text, .. } if state.turns.front().is_some_and(|turn| turn.seed_prompt) => {
                             seed.prepend(text);
                         }
@@ -6652,7 +6693,11 @@ impl Workbench {
         // A folder that is no repository but holds the project's repositories: the agent is told what it has
         // (project_place.rs). Then the project's own instructions, when Claude Code won't load them itself.
         let place = matches!(instruction_channel, harness::Instructions::All { .. })
-            .then(|| project_place::note(&project.name, &cwd))
+            .then(|| {
+                let later = self.later_repositories().filter(|later| later.is_project(&cwd));
+                let later = later.map(|later| later.list()).unwrap_or_default();
+                project_place::note(&project.name, &cwd, &later)
+            })
             .flatten();
         // The Made with Nexus footer, decided for this folder (attribution.rs); its check runs the GitHub CLI.
         let footer = match instruction_channel {
@@ -6755,12 +6800,16 @@ impl Workbench {
         let (steps, payer_check) = self.inner.host.test_launch_steps(steps, payer_check);
         let mut steps = steps;
         let kills_when_closed_early = steps.as_ref().is_some_and(|steps| steps.kills_when_closed_early());
-        // A new conversation asks its agent for a title, and so does a fork's first start: a side chat forked at its
-        // session's end resumes the session's conversation, but is still a new session the agent names.
-        let protocol = if !resumed && record.automatic_title {
-            title::wrap(protocol, &short_id())
-        } else {
-            title::hide(protocol)
+        // A new conversation gets a title, and so does a fork's first start: a side chat forked at its session's end
+        // resumes the session's conversation, but is still a new session to name.
+        let titler = titler::Titler::of(self, &record, resumed);
+        let to_name = match &first {
+            Say::User { text, .. } | Say::Steer { text, .. } => Some(text.clone()),
+            _ => None,
+        };
+        let protocol = match titler {
+            titler::Titler::OwnAnswer => title::wrap(protocol, &short_id()),
+            _ => title::hide(protocol),
         };
         let (tx, rx) = mpsc::unbounded_channel();
         let (exited_tx, exited) = watch::channel(false);
@@ -6771,6 +6820,7 @@ impl Workbench {
             timers: Mutex::default(),
             identity: self.inner.host.session_choice_identity(),
             agent,
+            via: record.summary.via,
             saved_provider: record.summary.provider.is_some(),
             context_from_usage_update: protocol.context_from_usage_update(),
             takes_a_steer: session_commands::takes_a_steer(agent, protocol.as_ref()),
@@ -6860,7 +6910,7 @@ impl Workbench {
                 notice_due: None,
                 login: Default::default(),
                 grant: Some(orchestra::Grant::new()),
-                refused: None,
+                limit: Default::default(),
                 faults: Default::default(),
                 busy_retries: 0,
                 browser: Default::default(),
@@ -6969,6 +7019,7 @@ impl Workbench {
                     detail: Option<launch_failure::Detail>|
          -> Result<bool> {
             drop(steps);
+            let said = text.clone();
             let (opener, kept, changes, stopped) = {
                 let _turn_order = live.turn_order();
                 let mut state = live.state();
@@ -7021,6 +7072,10 @@ impl Workbench {
                 this.mark_mode(&thread_id, mode_was, &summary)?;
                 Ok(())
             })();
+            let written = written.and_then(|()| match stopped {
+                true => Ok(()),
+                false => plan_then_key::key_ended(this, &thread_id, &said, false),
+            });
             // Nothing could be saved (a full disk): the screen still learns the session failed.
             if written.is_err()
                 && let Ok(mut record) = this.record(&thread_id)
@@ -7045,7 +7100,13 @@ impl Workbench {
 
         let launch_refusal = behavior
             .refuse_request(&request)
-            .and_then(|()| steps.as_ref().map_or(Ok(()), |steps| steps.refuse_start(&run)))
+            .and_then(|()| {
+                steps.as_ref().map_or(Ok(()), |steps| {
+                    steps.refuse_start(&run, &|| {
+                        self.project_trust_place(&project, &request.cwd, review, &thread_id)
+                    })
+                })
+            })
             .err();
 
         // From here on, a write that fails ends the run as a failed launch does, rather than leave the session
@@ -7211,6 +7272,8 @@ impl Workbench {
             }
         };
         start_timing::mark("launch");
+        // The session's program and login, before its tools and project settings are added.
+        let titling = to_name.map(|text| (launch.spawn.clone(), text));
         // OpenCode's limit on the project's own config (claude_trust.rs), over anything the host set.
         #[cfg(feature = "opencode")]
         if agent == SessionAgent::Opencode && !trust.env.is_empty() {
@@ -7368,10 +7431,9 @@ impl Workbench {
             Err(error) => {
                 drop(local_run.take());
                 self.end_unspawned(launch.nexus_session.clone()).await;
-                if idle_result {
-                    return fail(self, steps.take(), UNSAVED.into(), Some(error.into()));
-                }
-                return Err(error);
+                // The run ends as every launch that never spawns does; a send still returns the error to its caller.
+                let ended = fail(self, steps.take(), UNSAVED.into(), Some(error.clone().into()));
+                return if idle_result { ended } else { Err(error) };
             }
         };
         let grok_checked = if agent.coding() == Some(nexus_agents::Agent::Grok) {
@@ -7662,6 +7724,9 @@ impl Workbench {
             self.arm_live_result_resume(&thread_id, &live);
             let owner = live.saved_provider.then(|| self.inner.host.clone());
             live.protocol().child_ready();
+            if let Some((spawn, text)) = titling {
+                titler::begin(self, &thread_id, titler, spawn, (seq, &text), live.exited.clone());
+            }
             nexus_task::spawn(async move {
                 while let Some(input) = rx.recv().await {
                     match input {
@@ -7955,11 +8020,7 @@ impl Workbench {
             Out::AppToolsUnavailable => live.state().grant = None,
             Out::Title(text) => {
                 if let Some(title) = title::clean(&text) {
-                    self.change(thread_id, |record| {
-                        if record.automatic_title {
-                            record.summary.title = title;
-                        }
-                    })?;
+                    titler::give(self, thread_id, title, None);
                 }
             }
             Out::WithdrawDraft { id, parent } => {
@@ -8205,8 +8266,11 @@ impl Workbench {
                     startup_memory::record_grok_open(self, thread_id, &native_id, live);
                     self.change(thread_id, |record| {
                         record.native_started = true;
-                        // A fork now has a conversation of its own.
-                        record.fork_from = None;
+                        // A fork now has a conversation of its own. Until its agent answers the saved text, the
+                        // conversation it forked from stays the way back (`agent_switch`).
+                        if record.seed.is_none() {
+                            record.fork_from = None;
+                        }
                         // The agent may run the conversation under another id than the one asked for (a Claude Code
                         // fork, any Codex thread): the next start resumes the one it reports, or nothing is found.
                         if !native_id.is_empty() {
@@ -8399,6 +8463,7 @@ impl Workbench {
                 let interrupted = interrupted
                     || (automatic && (self.message_refusal(thread_id).is_some() || self.tripped(thread_id)));
                 let mut cleared_halt = false;
+                let past_plan;
                 let runs_late = live.protocol().can_run_unreserved_steer();
                 let (
                     turn,
@@ -8441,12 +8506,19 @@ impl Workbench {
                         state.steered_notices.turn_stopped(&turn.id, Instant::now());
                     }
                     let interrupted = interrupted || turn.stopping;
+                    // Nexus cut the turn before a call that would cost credits: it ended at the plan's limit.
+                    past_plan = std::mem::take(&mut state.limit.past_plan);
+                    let cut = past_plan && interrupted && !turn.stopped_by_person;
+                    if cut {
+                        error = Some(past_plan::error(live.agent, state.limit.refused.flatten()));
+                    }
+                    let interrupted = interrupted && !cut;
                     if interrupted && state.stop.is_some() {
                         state.cut_short = true;
                     }
                     let cursor = state.cursor.take();
                     // The turn failed: what waits behind it would fail too, or go on from work that is not there.
-                    let kept = if error.is_some() && !interrupted {
+                    let kept = if past_plan || (error.is_some() && !interrupted) {
                         self.take_line(thread_id, &mut state)
                     } else {
                         Vec::new()
@@ -8549,7 +8621,7 @@ impl Workbench {
                 let settles = next.is_none() && !moves_login;
                 // The plan refused the turn at its usage limit, and no message waits to run next: it stops there. Taken:
                 // a refused call says so again in the next turn, so a later failure is not read as this limit.
-                let refused = live.state().refused.take();
+                let refused = live.state().limit.refused.take();
                 // A passing provider fault ended the turn, and nothing else runs next: it runs again by itself, a few
                 // times, and says so in one line (`provider_retry`). Not after a Stop, or at the plan's limit.
                 let busy_retry = {
@@ -8576,6 +8648,9 @@ impl Workbench {
                         }
                     }
                 };
+                let ended_in = error
+                    .clone()
+                    .filter(|_| !interrupted && busy_retry.is_none() && next.is_none());
                 // The message whose turn this was: a result message's turn that ended complete confirms it.
                 let row = turn.seq;
                 // Recorded apart from the send below: a failed log write must not leave the next message at the front
@@ -8583,6 +8658,11 @@ impl Workbench {
                 let recorded = (|| -> Result<_> {
                     // Another account with room takes the turn on now; else the session waits for the reset.
                     let (limited, moves) = match refused {
+                        // Nothing to go on with when the turn had ended well, or the person stopped it.
+                        Some(resets_at) if past_plan => {
+                            let owes = status == TurnStatus::Error || !kept.is_empty();
+                            past_plan::ended(self, thread_id, resets_at, owes, turn.stopped_by_person)?
+                        }
                         Some(resets_at) if error.is_some() && !interrupted && next.is_none() => {
                             let stop = self.limit_stop(thread_id, resets_at)?;
                             (stop, stop.is_none())
@@ -8663,6 +8743,7 @@ impl Workbench {
                 })();
                 drop(turn_order);
                 let moves = recorded.as_ref().is_ok_and(|(_, moves)| *moves);
+                let waits = recorded.as_ref().is_ok_and(|(limited, _)| limited.is_some());
                 let recorded = recorded.and_then(|(limited, _)| {
                     let _status = live.status_lock();
                     let status = live_status(&live.state());
@@ -8688,6 +8769,14 @@ impl Workbench {
                 if recorded.is_ok() {
                     if moves {
                         self.continue_elsewhere(thread_id);
+                    }
+                    let paid = match (&ended_in, live.via) {
+                        _ if waits => plan_then_key::payer_was_picked(self, thread_id),
+                        (Some(said), Via::Nexus) => plan_then_key::key_ended(self, thread_id, said, true),
+                        _ => Ok(()),
+                    };
+                    if let Err(error) = paid {
+                        eprintln!("nexus-workbench: {thread_id}: {error}");
                     }
                     self.turn_ended(thread_id, live, row, status);
                     self.forward_due_name(thread_id, live);
@@ -8818,6 +8907,7 @@ impl Workbench {
                 weekly_resets,
                 refused,
                 resets_at,
+                past_plan,
             } => {
                 let mut summary = self.record(thread_id)?.summary;
                 // The limits are the login the process started on. A pick for the session (`ThreadPatch::account`)
@@ -8828,7 +8918,12 @@ impl Workbench {
                     && summary.via == Via::Subscription
                     && let Some(mut rotation) = self.rotation_of(summary.agent)
                 {
-                    rotation.saw(&summary.account, session, weekly, refused);
+                    rotation.saw(
+                        &summary.account,
+                        session,
+                        weekly,
+                        refused || past_plan.is_some_and(|past| past.used_up),
+                    );
                     drop(rotation);
                     let limits: Vec<plans::Limit> =
                         [("Session", session, session_resets), ("Weekly", weekly, weekly_resets)]
@@ -8857,7 +8952,8 @@ impl Workbench {
                         let model = live.state().connection.model.clone().or_else(|| summary.model.clone());
                         self.record_plan_refusal(&summary, model, at, resets_at);
                     }
-                    live.state().refused = refused.then_some(resets_at);
+                    live.state().limit.answered(refused.then_some(resets_at));
+                    past_plan::reported(self, &summary, live, past_plan, at)?;
                 }
             }
         }
@@ -10095,6 +10191,12 @@ impl Workbench {
                 record.summary.name = name;
             }
             if let Some(account) = patch.account {
+                // The stop is the other account's: here a message costs nothing before the plan says so.
+                if account != record.summary.account
+                    && let Some(stop) = record.summary.limited.as_mut()
+                {
+                    stop.credits = false;
+                }
                 record.summary.account = account;
             }
         })?;

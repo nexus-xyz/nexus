@@ -23,6 +23,8 @@ interface Common {
   /** What was typed: a message can be of files alone. */
   words: string
   section?: string
+  /** Another box than that of New session: its words go back there. */
+  from?: 'schedule'
 }
 /** All that a start is. It is kept on this device, so it can be done again after a quit. */
 export type Spec = Common &

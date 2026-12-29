@@ -13,8 +13,9 @@
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
 use std::sync::{Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde_json::Value;
 
@@ -208,6 +209,9 @@ impl Unlocked {
 }
 
 /// The lock of the file at `path`, until the answer is dropped.
+///
+/// A wait queues in the OS for the lock. It does not poll: a writer that saves again and again takes the lock back
+/// at once, so a poll can miss every moment it is free, and its change fails after `wait`.
 fn hold(path: &Path, wait: Duration) -> Result<File, Unlocked> {
     let mut name = path.as_os_str().to_owned();
     name.push(".lock");
@@ -217,14 +221,25 @@ fn hold(path: &Path, wait: Duration) -> Result<File, Unlocked> {
         .write(true)
         .open(PathBuf::from(name))
         .map_err(Unlocked::Impossible)?;
-    let until = Instant::now() + wait;
-    loop {
-        match lock.try_lock() {
-            Ok(()) => return Ok(lock),
-            Err(TryLockError::WouldBlock) if Instant::now() < until => std::thread::sleep(Duration::from_millis(10)),
-            Err(TryLockError::WouldBlock) => return Err(Unlocked::Busy),
-            Err(TryLockError::Error(error)) => return Err(Unlocked::Impossible(error)),
-        }
+    match lock.try_lock() {
+        Ok(()) => return Ok(lock),
+        Err(TryLockError::WouldBlock) if !wait.is_zero() => {}
+        Err(TryLockError::WouldBlock) => return Err(Unlocked::Busy),
+        Err(TryLockError::Error(error)) => return Err(Unlocked::Impossible(error)),
+    }
+    // The OS call cannot time out, so a thread makes it. After `wait` that thread still waits, and when it gets the
+    // lock nobody receives it: the file closes there, and the lock is free again.
+    let (send, taken) = mpsc::sync_channel(1);
+    let waiting = std::thread::Builder::new().name("settings lock".into()).spawn(move || {
+        let held = lock.lock().map(|()| lock);
+        let _ = send.send(held);
+    });
+    if waiting.is_err() {
+        return Err(Unlocked::Busy);
+    }
+    match taken.recv_timeout(wait) {
+        Ok(held) => held.map_err(Unlocked::Impossible),
+        Err(_) => Err(Unlocked::Busy),
     }
 }
 

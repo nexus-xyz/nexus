@@ -112,6 +112,10 @@ pub struct Limited {
     pub resets_at: Option<Time>,
     /// The session goes on by itself at `resetsAt`. `updateSession` changes it with `continueAtReset`.
     pub scheduled: bool,
+    /// The plan's maker would take the next call from the person's paid credits. So messages wait for the reset, until
+    /// the person picks the credits: `configureSession` with `via` `planCredits`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub credits: bool,
 }
 
 /// What a session's agent left running past its turn.

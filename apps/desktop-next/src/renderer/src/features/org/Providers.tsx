@@ -66,7 +66,7 @@ function ProviderRow({ provider, change, policyKnown }: { provider: Provider; ch
               {stored ? 'Replace key' : 'Add key'}
             </Button>
             {stored && (
-              <Button size="sm" variant="ghost" aria-label={`Remove the ${provider.name} key`} onClick={() => confirm({ title: `Remove your ${provider.name} key?`, body: "Calls to this provider will be billed to Nexus credits.", action: 'Remove key', danger: true, run: () => call('providers.removeKey', { id: provider.id }) })}>
+              <Button size="sm" variant="ghost" aria-label={`Remove the ${provider.name} key`} onClick={() => confirm({ title: `Remove your ${provider.name} key?`, body: "Agents can't run on this provider without a key or a plan of their own.", action: 'Remove key', danger: true, run: () => call('providers.removeKey', { id: provider.id }) })}>
                 Remove
               </Button>
             )}

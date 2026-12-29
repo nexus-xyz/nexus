@@ -77,12 +77,17 @@ TestFlight ("TestFlight" below).
   turns into a sign-in card. The app holds the chat, and a guest id stays in secure storage. Each round's Turnstile
   token comes from Nexus UI's challenge page in a small web view (`src/guest-challenge.tsx`, `src/guest.ts`). A
   computer's pairing link still opens sign-in.
-- **Bots**: a build with `EXPO_PUBLIC_NEXUS_BOTS=on` shows bots when Gateway's `features.bots` is on.
+- **Bots**: every build has the bot screens. They show when Gateway's `features.bots` is on for the sign-in.
   The drawer lists Nexus and up to six bots, with what each is doing, then All bots (`src/bots-drawer.tsx`).
   In that case the Nexus row opens Nexus as a bot, with its many conversations, in place of the Assistant.
   A bot's chat sends a message as a run and shows the run's answer (`bot/[id]`, `src/bot-run-card.tsx`).
   Open shows the run's cloud session.
-  The bot's page shows its state, Pause or Resume, Rename, Delete, its triggers and its runs (`bot-overview/[id]`).
+  All bots opens a bot's page (`bot-overview/[id]`). Its first rows open the chat, History and Memory.
+  The page also shows the bot's state, Pause or Resume, Rename, Delete and its triggers.
+  History lists the runs as the desktop's History tab does (`bot-history/[id]`, `src/bot-history.ts`).
+  A run that started opens its cloud session. A run that waits to start can be taken back.
+  Memory shows the bot's log lines and summaries, with a search (`bot-memory/[id]`).
+  A person who can change the bot forgets a line with a long press.
   New bot makes a cloud bot (`src/new-bot-sheet.tsx`). Bots on a computer or a Claude plan are made on the desktop.
   The rules follow the desktop's (`src/bot-rules.ts`, `src/bot-run-line.ts`, `src/bot-triggers.ts`).
 - **Sign-in:** Apple, Google and email open the system sign-in sheet and use an authorization code with PKCE.
@@ -229,9 +234,11 @@ TestFlight ("TestFlight" below).
   - Settings › Notifications shows Phone push, with two switches: "Push when a session needs you" and "Push when a
     session finishes" (`PUT /v1/notifications/phone-push`). The section is hidden when Gateway cannot push to this
     platform. When the system blocks notifications, a row opens the system's Settings (`src/use-phone-push.ts`).
+  - A third switch, "Push when a bot needs you", shows only when Gateway's answer has `bots`.
   - A tap on a push opens the session it names. A computer's session (`computerId`, `sessionId`) opens on its
     session screen, with its requests above the composer. A cloud session's "A session needs you" opens it with its
     requests in a sheet. A push that names only its inbox item opens that item's session (`src/push.ts`).
+    A bot push (`source: "bot"`, `botId`) opens the bot's page.
   - Push needs a native build: `expo-notifications` is a native module. iOS needs the App ID's Push Notifications
     capability and an APNs key on Gateway. Android needs the Firebase project's `google-services.json`, named by
     `NEXUS_MOBILE_GOOGLE_SERVICES_FILE` at build time (`app.config.ts`), and its FCM credentials on Gateway. Without
@@ -474,8 +481,10 @@ What the App Store build declares, and what it shows in each storefront:
   The build switches are `EXPO_PUBLIC_NEXUS_*` variables, which Metro writes into the bundle at build time, and the
   app has no `expo-updates`, so no new JavaScript reaches a store build without a new review. Only the route
   blocklist takes a switched-off feature's code out of the bundle: `metro.config.js` leaves out guest mode
-  (`EXPO_PUBLIC_NEXUS_GUEST`), the bot screens (`EXPO_PUBLIC_NEXUS_BOTS`), and in a production bundle the `dev/` and `diagnostics/` routes
-  (`scripts/route-blocklist.js`). The other switches the store build leaves off (`EXPO_PUBLIC_NEXUS_INTEGRATIONS`,
+  (`EXPO_PUBLIC_NEXUS_GUEST`), and in a production bundle the `dev/` and `diagnostics/` routes
+  (`scripts/route-blocklist.js`).
+  The bot screens have no build switch: they ship in every build, and Gateway's `features.bots` shows them.
+  Say so in the App Review notes, because Gateway can turn them on after approval. The other switches the store build leaves off (`EXPO_PUBLIC_NEXUS_INTEGRATIONS`,
   `EXPO_PUBLIC_NEXUS_ORG_WAITING`, `EXPO_PUBLIC_NEXUS_THREAD_ANSWER_RATINGS`, `EXPO_PUBLIC_NEXUS_AGENT_VIA_GATEWAY`,
   `EXPO_PUBLIC_NEXUS_COLOUR_THEMES`)
   leave their code in the bundle, behind a constant that is false. The release workflow sets only

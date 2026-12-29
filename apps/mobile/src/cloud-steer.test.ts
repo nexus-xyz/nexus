@@ -67,10 +67,28 @@ describe("steering a cloud session from the phone", () => {
     expect(await steer.stop(desk)).toBe("interrupted");
     expect(host.opened).toBe(1);
     expect(host.calls).toEqual([
-      { call: "wb_send", args: { threadId: "t_1", text: "Use the blue button", images: [], files: [], queued: true } },
+      { call: "wb_send", args: { threadId: "t_1", text: "Use the blue button", images: [], files: [], queued: true, messageId: expect.any(String) } },
       { call: "wb_approve", args: { threadId: "t_1", requestId: "r_1", decision: "deny", message: "Run the tests first", answers: null } },
       { call: "wb_interrupt", args: { threadId: "t_1" } },
     ]);
+  });
+
+  it("sends a host the same message id again after a lost answer, and a new one after a refusal", async () => {
+    vi.useFakeTimers();
+    const host = new Host();
+    const steer = new CloudSteer(core(host), host.socket, async () => undefined);
+    host.answer = () => undefined;
+    const lost = expect(steer.send(desk, "Go on", false)).rejects.toMatchObject({ kind: "timeout" });
+    await vi.advanceTimersByTimeAsync(RELAY_CALL_MS);
+    await lost;
+    host.answer = () => ({ error: "The session has ended." });
+    await expect(steer.send(desk, "Go on", false)).rejects.toThrow("The session has ended.");
+    host.answer = () => ({ ok: null });
+    await steer.send(desk, "Go on", false);
+    await steer.send(desk, "Go on", false);
+    const ids = host.calls.map(({ args }) => args.messageId);
+    expect(ids[0]).toEqual(expect.any(String));
+    expect(ids.map((id) => ids.indexOf(id))).toEqual([0, 0, 2, 3]);
   });
 
   it("sends a Gateway session's message through Gateway, with one key for a retry of the same text", async () => {
@@ -170,9 +188,32 @@ describe("steering a cloud session from the phone", () => {
     host.answer = (call) => call === "wb_threads" ? { ok: [] } : { error: "Unexpected call." };
     const client = core(host, [machine({ state: "sleeping", hostOnline: false }), machine()]);
     const steer = new CloudSteer(client, host.socket, async () => { host.refuse = false; });
-    await expect(cloudSideChats(steer, target).list()).resolves.toEqual([]);
+    await expect(cloudSideChats(steer, target).list(undefined, true)).resolves.toEqual([]);
     expect(client.wakeCloudMachine).toHaveBeenCalledWith(target.machineId, expect.any(String));
     expect(host.calls).toEqual([{ call: "wb_threads", args: {} }]);
+    steer.dispose();
+  });
+
+  it("does not wake a sleeping machine for a side chat poll, and wakes it for a message", async () => {
+    const host = new Host();
+    const client = core(host, [machine({ state: "sleeping", hostOnline: false }), machine({ state: "sleeping", hostOnline: false }), machine()]);
+    const steer = new CloudSteer(client, host.socket, async () => { host.refuse = false; });
+    const chats = cloudSideChats(steer, gateway);
+    const chat = { id: "t_side", title: "Side chat", createdAt: 1, sideChat: true, sourceThreadId: "t_1", status: "idle" } as const;
+    host.refuse = true;
+    await expect(chats.list([], false)).rejects.toThrow("asleep");
+    expect(client.wakeCloudMachine).not.toHaveBeenCalled();
+    await chats.send(chat, "What changed?");
+    expect(client.wakeCloudMachine).toHaveBeenCalledOnce();
+    steer.dispose();
+  });
+
+  it("keeps one stream when a poll and an action open it at the same time", async () => {
+    const host = new Host();
+    const steer = new CloudSteer(core(host), host.socket, async () => undefined);
+    const [read, action] = await Promise.all([steer.peek(gateway), steer.host(gateway)]);
+    expect(read).toBe(action);
+    expect(read.open()).toBe(true);
     steer.dispose();
   });
 

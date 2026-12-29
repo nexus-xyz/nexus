@@ -5,6 +5,7 @@ import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promise
 import { dirname, join, resolve } from 'node:path'
 import { startFake } from './fake/server'
 import { launch, needScreen } from './launch'
+import { asker } from './coreAsk'
 import { hashOf } from './hash'
 
 // `npx tsx dev/core-move.ts` (`npm run build` first): an open session goes on with another account of its agent, on the
@@ -109,25 +110,7 @@ const usual = async (email: RegExp) => {
   await page.getByRole('radio', { name: email }).check({ force: true })
   await page.waitForTimeout(500)
 }
-/** One call to the engine on a connection of the page's own. */
-const ask = (call: string, args: object) =>
-  page.evaluate(
-    ({ call, args }) =>
-      new Promise<unknown>((resolve, reject) => {
-        const { port1, port2 } = new MessageChannel()
-        port1.onmessage = ({ data }) => {
-          const frame = JSON.parse(data as string) as { hello?: unknown; id?: number; ok?: unknown; error?: unknown }
-          if (frame.hello) return port1.postMessage(JSON.stringify({ id: 1, call, args }))
-          if (frame.id !== 1) return
-          port1.close()
-          if (frame.error) reject(new Error(JSON.stringify(frame.error)))
-          else resolve(frame.ok)
-        }
-        window.postMessage({ kind: 'nexus:core-connect', server: 'local' }, '*', [port2])
-        port1.postMessage(JSON.stringify({ hello: { protocol: 2, client: { name: 'core-check', version: '1' }, features: [] } }))
-      }),
-    { call, args },
-  )
+const ask = asker(page)
 /** Ends the agent of the open session, as a rest does. The next message starts it again. */
 const restarts = async () => {
   await ask('stopSession', { session: (await hashOf(page)).split('/').at(-1)!, restart: true, idempotencyKey: `restart-${Date.now()}` })
@@ -135,7 +118,7 @@ const restarts = async () => {
 }
 const movedBar = page.getByText(/This session now runs on/)
 /** With the switch near a limit off the session says that it waits. */
-const stopped = page.getByText(/Your plan's usage limit stopped this turn\.|is used up, so this session waits\./)
+const stopped = page.getByText(/^Claude plan used up\./)
 const usedUp = async () => {
   await say('hitlimit')
   await stopped.waitFor()
@@ -160,14 +143,13 @@ const steps: Record<string, () => Promise<unknown>> = {
     await answered(2)
     assert.ok((await starts()).every((line) => line.startsWith('ana@acme.com')), 'it moved with a message')
     await usedUp()
-    await page.getByText('Or continue on your other account. The conversation and files stay.').waitFor()
-    assert.equal(await page.getByRole('button', { name: 'Continue now' }).count(), 0)
+    // The one way is the other account, and the button names it.
+    await page.getByRole('button', { name: 'Continue on ana@personal.dev' }).waitFor()
     await page.waitForTimeout(2000)
     assert.ok((await starts()).every((line) => line.startsWith('ana@acme.com')), 'it moved without a press')
   },
   'one pick: the same conversation goes on, on the other account': async () => {
-    await page.getByRole('button', { name: 'Pick another account' }).click()
-    await page.getByRole('menuitem', { name: /ana@personal\.dev/ }).click()
+    await page.getByRole('button', { name: 'Continue on ana@personal.dev' }).click()
     await log.getByText('Continue where you left off.').waitFor()
     await answered(3)
     assert.match((await starts()).at(-1)!, /^ana@personal\.dev /)
@@ -239,7 +221,7 @@ const steps: Record<string, () => Promise<unknown>> = {
     const session = await hashOf(page)
     await usual(/ana@personal\.dev/)
     await page.evaluate((to) => void (location.hash = to), session)
-    await page.getByText(/ana@acme\.com is used up, so this session waits/).waitFor()
+    await stopped.waitFor()
     // Its agent starts again, as it does after a rest: only a start can change the account.
     const before = (await starts()).length
     await restarts()
@@ -292,7 +274,7 @@ const steps: Record<string, () => Promise<unknown>> = {
     await answered(1)
     assert.equal(await runsOn(), 'ana@personal.dev')
     await usedUp()
-    await page.getByText(/^ana@personal\.dev is used up, so this session waits/).waitFor()
+    await stopped.waitFor()
     const before = (await starts()).length
     // Not for a moment either. The page of the session before is kept, out of sight, with a bar of its own.
     const told: string[] = []

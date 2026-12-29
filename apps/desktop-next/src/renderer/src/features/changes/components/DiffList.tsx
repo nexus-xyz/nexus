@@ -463,7 +463,7 @@ function CommentBox({ label, text, onText, onAdd, onCancel }: { label: string; t
         className="min-h-14 text-sm"
       />
       <div className="flex items-center gap-2">
-        <span className="min-w-0 flex-1 truncate text-xs text-faint">Added to your next message</span>
+        <span className="min-w-0 flex-1 text-xs text-faint">Added to your next message</span>
         <Button size="sm" variant="ghost" onClick={onCancel}>
           Cancel
         </Button>

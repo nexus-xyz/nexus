@@ -160,9 +160,7 @@ impl Workspace {
         }
         self.prompts.crash_task = Some(cx.spawn_in(window, async move |this, cx| {
             // The file and the OS version are read off the UI thread.
-            let found = cx
-                .background_spawn(async { crash::take().map(|seen| (seen, crash::os_version())) })
-                .await;
+            let found = cx.background_spawn(async { crash::take() }).await;
             let Some((seen, os_version)) = found else { return };
             let _ = this.update_in(cx, |this, window, cx| {
                 if crate::setup::setting_locks::error_reports(cx) {

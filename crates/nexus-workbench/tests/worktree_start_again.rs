@@ -168,3 +168,29 @@ async fn a_persons_own_branch_is_refused() {
     assert!(!start.folder("fix").exists());
     start.end().await;
 }
+
+/// Two sessions with the same first words, whose ids end in the same four digits, ask for one name. Nobody chose it, so
+/// the second gets the next one.
+#[tokio::test]
+async fn a_name_that_nobody_chose_is_free_for_the_second_session_too() {
+    let start = Start::new("again-same-name");
+    let mut names = Vec::new();
+    for request in [
+        "11111111-1111-4111-8111-11111111c899",
+        "22222222-2222-4222-8222-22222222c899",
+    ] {
+        let new = NewThread {
+            worktree: Some(NewWorktree {
+                base: Some("main".into()),
+                ..NewWorktree::default()
+            }),
+            ..new_root(&start.s.project, "First prompt")
+        };
+        let session = start.s.workbench.create_thread_once(new, request).await;
+        let worktree = session.expect("it starts").worktree.expect("a worktree");
+        assert!(Path::new(&worktree.path).join("z.txt").exists());
+        names.push(worktree.branch);
+    }
+    assert_eq!(names, ["nexus/first-prompt-c899", "nexus/first-prompt-c899-2"]);
+    start.end().await;
+}

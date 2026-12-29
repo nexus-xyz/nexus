@@ -19,6 +19,17 @@ async function unanswered(page: Page) {
 }
 
 const orgPill = (page: Page) => page.getByRole('radiogroup', { name: 'Whose settings' })
+/** The tab bar of Usage and billing fades only the side with more. */
+const fades = (page: Page, left: string, right: string) =>
+  page.waitForFunction(
+    ([left, right]) => {
+      const list = Array.from(document.querySelectorAll<HTMLElement>('[role=tablist]')).find((one) => one.textContent?.includes('Usage'))
+      if (!list) return false
+      const look = getComputedStyle(list)
+      return look.getPropertyValue('--fade-left') === left && look.getPropertyValue('--fade-right') === right
+    },
+    [left, right],
+  )
 const orgs = (world: string, section: string, open: boolean, extra: object = {}) => ({
   world,
   path: `/settings?section=${section}`,
@@ -83,6 +94,10 @@ export default {
           await page.waitForFunction(() => !document.querySelector('[role="status"][aria-label^="Loading"]'))
           const said = await page.getByText('Nexus could not be reached.').count()
           if (said !== 1) throw new Error(`Said ${said} times`)
+          if (section === 'cloud-machines') {
+            await page.getByText("Couldn't load parts of this page").waitFor()
+            if (await page.getByText('Your own cloud', { exact: true }).isVisible()) throw new Error('A title stands over nothing')
+          }
         },
       },
     ]),
@@ -488,6 +503,16 @@ export default {
   'managers-phone': { path: '/settings?section=members', size: [390, 844], run: async (page) => page.getByText('Who can manage billing').scrollIntoViewIfNeeded() },
   managers: { path: '/settings?section=members', run: async (page) => page.getByText('Who can manage billing').scrollIntoViewIfNeeded() },
   'company-phone': { path: '/settings?section=general', size: [390, 844], run: async (page) => page.getByText('Keep member profiles private').scrollIntoViewIfNeeded() },
+  'company-links-phone': {
+    path: '/settings?section=general',
+    size: [390, 844],
+    run: async (page) => {
+      await page.getByRole('button', { name: 'Add link' }).click()
+      await page.getByRole('textbox', { name: 'Link 1 address' }).waitFor()
+      const wide = await page.locator('input[aria-label^="Link 1"], button').evaluateAll((all) => all.filter((one) => (one.getAttribute('aria-label')?.startsWith('Link 1') || one.textContent?.trim() === 'Remove') && one.getBoundingClientRect().right > innerWidth + 1).length)
+      if (wide) throw new Error(`${wide} link controls run off the side`)
+    },
+  },
   company: at('general', 'Keep member profiles private'),
   'company-address': { path: '/settings?section=general', run: async (page) => { await page.getByRole('textbox', { name: 'Page address' }).fill('acme-labs'); await page.getByRole('button', { name: 'Change', exact: true }).click(); await page.getByRole('dialog').waitFor() } },
   'company-address-phone': { path: '/settings?section=general', size: [390, 844], run: async (page) => { await page.getByRole('textbox', { name: 'Page address' }).fill('acme-labs'); await page.getByRole('button', { name: 'Change', exact: true }).click(); await page.getByRole('dialog').waitFor() } },
@@ -594,9 +619,10 @@ export default {
     refused: '412',
     path: '/settings?section=connector-rules',
     run: async (page) => {
+      await page.getByRole('button', { name: 'GitHub', exact: true }).click()
       await page.getByRole('combobox', { name: 'Access to GitHub' }).click()
       await page.getByRole('option', { name: 'Everyone' }).click()
-      await page.getByRole('dialog').getByRole('button', { name: 'Change' }).click()
+      await page.getByRole('dialog', { name: 'Change access to GitHub?' }).getByRole('button', { name: 'Change', exact: true }).click()
       await page.getByText('Someone else changed this.', { exact: false }).waitFor()
       // The list behind the question shows what the teammate saved.
       await page.getByRole('region', { name: 'Off', includeHidden: true }).getByText('GitHub').waitFor({ state: 'attached' })
@@ -736,6 +762,13 @@ export default {
   },
   'model-providers': at('model-providers', 'Claude Opus 5.6'),
   usage: at('usage', 'Spend breakdown'),
+  'usage-tabs': {
+    ...at('usage', 'Spend breakdown', { size: [760, 700] }),
+    run: async (page) => {
+      await page.getByText('Spend breakdown').first().waitFor()
+      await fades(page, '0px', '24px')
+    },
+  },
   'usage-calls': at('usage-calls', 'Older'),
   'usage-phone': { ...at('usage', 'Spend breakdown'), size: [390, 780] },
   'usage-calls-phone': { ...at('usage-calls', 'Older'), size: [390, 780] },
@@ -837,6 +870,13 @@ export default {
     },
   },
   billing: at('billing', 'Receipts'),
+  'billing-tabs': {
+    ...at('billing', 'Receipts', { size: [760, 700] }),
+    run: async (page) => {
+      await page.getByText('Receipts').first().waitFor()
+      await fades(page, '24px', '0px')
+    },
+  },
   'purchase-unanswered': { path: '/settings?section=billing', run: unanswered, refused: '504' },
   'purchase-unanswered-phone': { path: '/settings?section=billing', size: [390, 844], run: unanswered, refused: '504' },
   /** After a day Gateway may have forgotten the key: only the receipts can say what came of it. */
@@ -942,6 +982,18 @@ export default {
       await ask.waitFor({ state: 'hidden' })
     },
   },
+  'billing-price-change': { ...at('billing', 'Nexus pricing and the Customer Terms change on', { world: 'price-change' }) },
+  'billing-price-change-phone': { ...at('billing', 'Nexus pricing and the Customer Terms change on', { world: 'price-change', size: [390, 844] }) },
+  /** A new card saved on Stripe's page shows by itself, with no reload and no click. */
+  'billing-after-stripe': {
+    world: 'stripe-later',
+    path: '/settings?section=billing',
+    run: async (page) => {
+      await page.getByRole('switch', { name: 'Pay as you go' }).click()
+      await page.getByRole('button', { name: 'Continue to Stripe' }).click()
+      await page.getByText('Mastercard ending 4444', { exact: false }).first().waitFor()
+      },
+    },
   /** A cancelled plan says when it ends, and "Keep my plan" takes the cancellation back. */
   'plan-ending': {
     world: 'plan-ending',
@@ -973,6 +1025,52 @@ export default {
       await page.getByRole('dialog').or(page.getByRole('alertdialog')).waitFor()
     },
   },
+  'plan-cancel': { path: '/settings?section=billing', run: async (page) => page.getByRole('button', { name: 'Cancel plan' }).scrollIntoViewIfNeeded() },
+  'plan-cancel-phone': { path: '/settings?section=billing', size: [390, 844], run: async (page) => page.getByRole('button', { name: 'Cancel plan' }).scrollIntoViewIfNeeded() },
+  /** The day comes from the preview, and nothing is cancelled yet. */
+  'plan-cancel-asks': {
+    path: '/settings?section=billing',
+    run: async (page) => {
+      await page.getByRole('button', { name: 'Cancel plan' }).click()
+      await page.getByText('Your plan ends on', { exact: false }).waitFor()
+      await page.getByRole('button', { name: 'Keep plan' }).waitFor()
+    },
+  },
+  'plan-cancelled': {
+    path: '/settings?section=billing',
+    run: async (page) => {
+      await page.getByRole('button', { name: 'Cancel plan' }).click()
+      await page.getByRole('dialog').or(page.getByRole('alertdialog')).getByRole('button', { name: 'Cancel plan' }).click()
+      await page.getByRole('button', { name: 'Keep my plan' }).scrollIntoViewIfNeeded()
+      await page.getByRole('button', { name: 'Cancel plan' }).waitFor({ state: 'hidden' })
+    },
+  },
+  'plan-contract': {
+    world: 'plan-contract',
+    path: '/settings?section=billing',
+    run: async (page) => {
+      await page.getByRole('button', { name: 'Switch to Teams Max' }).scrollIntoViewIfNeeded()
+      if (await page.getByRole('button', { name: 'Cancel plan' }).count()) throw new Error('A plan under contract has no Cancel plan.')
+    },
+  },
+  /** A discount is named beside the plan, and the prices say they are before it. */
+  'plan-discount': {
+    world: 'plan-discount',
+    path: '/settings?section=billing',
+    run: async (page) => page.getByText('Your plan: 20% off until', { exact: false }).scrollIntoViewIfNeeded(),
+  },
+  /** While a change settles, no plan can be bought, switched or cancelled. */
+  'plan-settling': {
+    world: 'plan-settling',
+    path: '/settings?section=billing',
+    run: async (page) => {
+      await page.getByText('Your plan is still updating.', { exact: false }).scrollIntoViewIfNeeded()
+      for (const name of ['Switch to Teams Max', 'Cancel plan']) {
+        if (await page.getByRole('button', { name }).isEnabled()) throw new Error(`${name} must wait while the plan settles.`)
+      }
+    },
+  },
+  'plan-settling-phone': { world: 'plan-settling', path: '/settings?section=billing', size: [390, 844], run: async (page) => page.getByText('Your plan is still updating.', { exact: false }).scrollIntoViewIfNeeded() },
   plans: {
     path: '/settings?section=billing',
     run: async (page) => {
@@ -1024,6 +1122,10 @@ export default {
       await page.getByRole('heading', { name: 'Appearance' }).waitFor()
       await page.keyboard.type('claude')
       await page.getByRole('navigation', { name: 'Settings' }).getByRole('button').first().getByText('Claude account').waitFor()
+      const cut = await page.getByRole('navigation', { name: 'Settings' }).locator('button').evaluateAll((rows) =>
+        rows.flatMap((row) => Array.from(row.querySelectorAll('span.truncate'))).filter((one) => one.scrollWidth > one.clientWidth + 1 && !one.getAttribute('title')).length,
+      )
+      if (cut) throw new Error(`${cut} cut search results have no tooltip`)
     },
   },
   'search-lands': {

@@ -39,7 +39,8 @@ impl Crew {
                 node.model = child.model.clone();
                 node.started_at = child.created_at;
                 node.context_tokens = child.context_tokens;
-                node.cost_usd = Some(child.cost_usd);
+                // A child whose agent Nexus does not price shows no cost, not "$0.00".
+                node.cost_usd = child.agent.estimates_call_cost().then_some(child.cost_usd);
                 node.project = (child.project_id != root.project_id).then(|| child.project_id.clone());
                 crew.attach(node);
                 pending.push((child.id.as_str(), child.project_id.as_str(), id, depth + 1));
@@ -175,6 +176,7 @@ impl LinkedAsks {
                     tool,
                     input,
                     description,
+                    feature,
                     ..
                 } => {
                     self.open.retain(|need| need.request_id != *request_id);
@@ -184,6 +186,7 @@ impl LinkedAsks {
                         tool: tool.clone(),
                         input: input.clone(),
                         description: description.clone(),
+                        feature: feature.clone(),
                         at: event.at,
                     });
                 }
@@ -212,9 +215,10 @@ pub fn whole_ask(agent: SessionAgent, need: &NeedRef) -> Option<(&str, Option<&s
 }
 
 /// Whether a card can answer `need` in place, with Allow or Deny: only when its line says all of what runs. A question,
-/// a plan, an edit or a longer request is read whole in the subsession's conversation, and answered there.
+/// a plan, an edit, a longer request or one that needs its own review is read whole in the subsession's conversation,
+/// and answered there.
 pub fn answers_in_place(agent: SessionAgent, need: &NeedRef) -> bool {
-    whole_ask(agent, need).is_some()
+    whole_ask(agent, need).is_some() && !need.requires_review()
 }
 
 /// A child that runs on another machine, as the app knows it: a cloud child under a local session.
@@ -373,6 +377,26 @@ mod tests {
     }
 
     #[test]
+    fn requests_that_require_review_open_the_childs_conversation() {
+        for feature in [
+            crate::event::REVIEW_FULL_APPROVAL_FEATURE,
+            crate::event::DENY_ONLY_APPROVAL_FEATURE,
+        ] {
+            let mut event = ask(1, "r1", "Bash");
+            let WbEvent::Approval { feature: marker, .. } = &mut event.event else {
+                unreachable!()
+            };
+            *marker = Some(feature.to_owned());
+            let mut asks = LinkedAsks::default();
+            asks.push(std::slice::from_ref(&event));
+            assert!(!answers_in_place(SessionAgent::Claude, &asks.open[0]));
+            let crew = crate::crew_fold::fold_crew(&[event], SessionAgent::Claude);
+            let lead = crew.nodes.iter().find(|node| node.id == LEAD_ID).expect("lead");
+            assert!(!answers_in_place(SessionAgent::Claude, &lead.needs[0]));
+        }
+    }
+
+    #[test]
     fn a_card_allows_only_what_its_line_says_whole() {
         let need = |tool: &str, input: serde_json::Value| NeedRef {
             request_id: "r".into(),
@@ -380,6 +404,7 @@ mod tests {
             tool: tool.into(),
             input,
             description: Some("Run the tests".into()),
+            feature: None,
             at: 0,
         };
         let (claude, codex) = (SessionAgent::Claude, SessionAgent::Codex);
@@ -521,6 +546,28 @@ mod tests {
         let crew = fold_crew(&[], SessionAgent::Claude)
             .with_linked_sessions(Some(&root), &[summary("child", Some("root"), "p", "idle")]);
         assert_eq!(crew.resolve("session:child").map(|n| n.project.clone()), Some(None));
+    }
+    #[test]
+    fn only_a_child_whose_agent_nexus_does_not_price_shows_no_cost() {
+        let root = summary("root", None, "p", "running");
+        let not_yet = ThreadSummary {
+            cost_usd: 0.,
+            ..summary("not-yet", Some("root"), "p", "idle")
+        };
+        #[allow(unused_mut)]
+        let mut children = vec![not_yet, summary("priced", Some("root"), "p", "idle")];
+        #[cfg(feature = "copilot")]
+        children.push(ThreadSummary {
+            agent: SessionAgent::Copilot,
+            ..summary("unpriced", Some("root"), "p", "idle")
+        });
+        let crew = fold_crew(&[], SessionAgent::Claude).with_linked_sessions(Some(&root), &children);
+        let cost = |id: &str| crew.resolve(id).and_then(|node| node.cost_usd);
+        // A priced child before its first call costs $0.00, as its session facts say.
+        assert_eq!(cost("session:not-yet"), Some(0.));
+        assert_eq!(cost("session:priced"), Some(1.0));
+        #[cfg(feature = "copilot")]
+        assert_eq!(cost("session:unpriced"), None);
     }
     #[test]
     fn an_idle_child_at_work_in_the_background_runs() {

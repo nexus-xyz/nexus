@@ -199,7 +199,7 @@ fn escape_closes_every_open_thing_of_the_pdf_reader_one_at_a_time_in_the_designs
         line = view.update(cx, |view, _| {
             let pdf = pdf_of(view);
             let glyphs = &pdf.canvas.as_ref()?.texts.get(&0)?.glyphs;
-            let drawn = super::pdf_passages::drawn_on(pdf.notes.notes.as_ref()?, &pdf.notes.passages, 0, glyphs);
+            let drawn = super::pdf_passages::drawn_on(pdf.notes.notes.as_ref()?, &pdf.notes.passages, 0, glyphs, None);
             drawn.first().and_then(|drawn| drawn.lines.first().copied())
         });
         if line.is_some() {

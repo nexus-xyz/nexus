@@ -1,0 +1,66 @@
+# Layouts: what a theme may hide and reorder
+
+A layout fits the app to a way of working. A researcher may keep only the Browser. Someone who only chats with a bot may not need the terminal, files or changes. A reviewer may put Changes first. A layout hides entries of the registries and changes their order. It never removes a way to reach anything.
+
+This is an API. A theme names the ids below, so they stay as they are. **Version 1** (`ARRANGEMENT_VERSION` in `models/registry/public.ts`). A rename or a removal is a new version, with a note on how an old layout reads. A new id is no new version.
+
+## The shape
+
+Every id names its registry first: `<registry>:<id>`. The registries are `tool`, `slot`, `rail`, `command` and `menu`.
+
+```ts
+setArrangement({
+  hide: ['slot:terminal', 'tool:files', 'tool:changes', 'command:terminal.toggle'],
+  order: ['tool:browser', 'rail:channels'],
+})
+setArrangement(null) // the default interface
+```
+
+- `hide`: the entries to hide. `tool:artifacts` hides the side-pane tool, and `rail:artifacts` hides the rail tab.
+- `order`: the entries that come first in their registry, in this order. The rest follow in their usual order.
+- An id with no prefix (`terminal`), an unknown registry (`tools:files`) or an unknown id does nothing. So does an id that is `fixed`.
+- A change shows at once, with no reload: every list that the registry gives is drawn again.
+
+Nothing reads a theme's layout yet. Until it does, only tests call `setArrangement`.
+
+## The rules
+
+1. **Fixed stays.** An entry with `fixed: true` is never hidden and keeps its place. The other entries fill the places between the fixed ones.
+2. **Hidden is not gone.** `get(id)` still finds a hidden entry. What the agent or a link opens by its id opens, and its side-pane tab shows while it is open. Its shortcut still works.
+3. **The palette finds it.** Search lists what the layout hides under **Hidden by this layout**: commands, items of the session menu, side-pane tools and rail tabs.
+4. **Only the session menu loses items.** The project, section and person menus stay whole, because the palette has no place for their items.
+5. **Settings, overlays, routes and tool bodies are never arranged.** Settings is always whole, and so are its search and every dialog, such as installing from the catalog or signing out.
+
+## Ids a layout may name
+
+Each id below goes after its prefix: `tool:changes`, `slot:terminal`, `command:changes.toggle`, `menu:session.share`.
+
+| Prefix | Ids |
+| --- | --- |
+| `tool:` the side pane | `changes`, `files`, `browser`, `agents`, `commands`, `artifacts` |
+| `slot:` buttons in the session's title bar | `terminal`, `ide`, `ide.session`, `pane`, `share` |
+| `rail:` the sidebar's tabs | `work` and `inbox` (fixed), `channels`, `artifacts` |
+| `command:` rows of the palette | `session.new`, `changes.toggle`, `files.find`, `browser.toggle`, `terminal.toggle`, `terminal.new`, `terminal.split`, `terminal.maximize`, `ide.toggle`, `ide.session`, `artifacts.toggle`, `pane.toggle`, `bot.new`, `nexus.open`, `library.open`, `issues.open`, `inbox.open` (fixed), `schedule.new`, `project.new`, `project.open`, `session.share`, `session.side-chat`, `voice.start`, `dictation.toggle`, `settings.open` (fixed) |
+| `menu:` the session menu | `session.editor`, `session.terminal`, `session.share`, `session.fork`, `session.copy-branch`, `session.remove-worktree`, `session.menu.export` |
+
+The terminal is no side-pane tool: hide `slot:terminal` (its title-bar button), `command:terminal.toggle` and `menu:session.terminal`. The editor is the same with `slot:ide`, `command:ide.toggle` and `menu:session.editor`. Bots have no tab or tool yet: `command:bot.new` is their command.
+
+Other ids are internal and may change. `features.test.ts` fails when an id of this table is missing.
+
+## What is fixed, and why
+
+| Entry | Why |
+| --- | --- |
+| Commands `settings.open`, `palette.open` | Settings, and the palette that finds everything a layout hides |
+| Command `account.switch`; person menu (Settings, Sign out, Set up Nexus…) | The account, and the way to Settings |
+| Commands `session.allow`, `session.stop` | Answering the agent, and stopping it |
+| Command `inbox.open`, rail tabs `inbox` and `work` | Notifications and approvals; the sessions that wait for an answer |
+| Every slot in `session.tray` and `home.setup` | Cards that need an answer: held requests, payment, the Browser asking to open a page, folder trust |
+| Slots `session.folder-trust`, `pay.home` | Folder trust in the title bar; Billing on the home screen |
+| Slots `follow`, `cloud.panel`, `library.answers`, `pull`, `pull.agents`, `session.crew-pill`, `links.notes`, `bots.nexus`, `voice` | Nothing else opens them |
+| Session menu `session.mute` | A hidden Mute would leave a session muted |
+| Project and section menus | The palette has no place for their items |
+
+Not in a registry, so no layout reaches them: the cards that ask (questions, approvals, secret requests), the Browser's address field (it is part of the Browser), sign-in, and every dialog.
+
+The coming **Restore default interface** command will be `command:interface.restore`, and fixed: it calls `setArrangement(null)`.

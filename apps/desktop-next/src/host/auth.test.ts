@@ -29,6 +29,7 @@ vi.stubEnv('APPDATA', home)
 afterAll(() => rmSync(home, { recursive: true, force: true }))
 const { Auth, signInUrl } = await import('./auth')
 const { keepWithout } = await import('./lastAccount')
+const { configDir } = await import('./paths')
 const { gatewayUrl } = await import('./settings')
 const BASE = gatewayUrl()
 
@@ -38,6 +39,7 @@ const calls: string[] = []
 beforeEach(() => {
   stored.clear()
   keepWithout(undefined)
+  rmSync(join(configDir(), 'last-organization.json'), { force: true })
   calls.length = deleted.length = 0
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
     const token = new Headers(init.headers).get('authorization')?.replace('Bearer ', '') ?? ''
@@ -75,6 +77,34 @@ it('stays in the organization it shows when the new one cannot be read', async (
   gateway = (path, token) => (path === '/v1/orgs/switch' ? [200, { token: 'B' }] : me(token === 'B' ? 'org-b' : 'org-a'))
   await auth.switchOrg('org-b')
   expect([orgOf(auth.state()), auth.gateway.token, stored.get(BASE)]).toEqual(['org-b', 'B', 'B'])
+})
+
+it('goes back to the organization that was open here, for the same person only', async () => {
+  vi.useFakeTimers()
+  let member = true
+  const signsIn = async (auth: InstanceType<typeof Auth>, person: string) => {
+    // The browser has org-b open.
+    gateway = (path, token, body) => {
+      if (path === '/v1/auth/device') return [200, { device_code: 'd', user_code: 'X', interval: 5, expires_in: 900 }]
+      if (path === '/v1/auth/token') return [200, { access_token: 'browser' }]
+      if (path === '/v1/orgs/switch') return member ? [200, { token: `in-${body.org}` }] : [403, {}]
+      return [200, { tenant: { id: token.startsWith('in-') ? token.slice(3) : 'org-b' }, user: { id: person } }]
+    }
+    const done = auth.signIn().then(orgOf)
+    await vi.advanceTimersByTimeAsync(6_000)
+    return done
+  }
+  const auth = await inA()
+  expect(await signsIn(auth, 'u')).toBe('org-a')
+  expect(stored.get(BASE)).toBe('in-org-a')
+  await auth.signOut()
+  expect(await signsIn(auth, 'u')).toBe('org-a')
+  // They are no longer in it: the browser's, and no error.
+  member = false
+  expect(await signsIn(auth, 'u')).toBe('org-b')
+  member = true
+  await inA()
+  expect(await signsIn(auth, 'somebody-else')).toBe('org-b')
 })
 
 it('uses a key for nothing before it knows whose it is', async () => {

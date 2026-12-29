@@ -55,6 +55,8 @@ It cannot read `~/.nexus`, except `~/.nexus/pages`.
 On Linux it also cannot read Desktop's config folder. With the Secret Service in use, it cannot reach the session bus either.
 On Windows the sign-in moves from Credential Manager to the DPAPI-sealed `vault.bin`, in a folder the agent cannot read.
 On macOS the sign-in stays in the Keychain, where macOS asks the person before another program reads it.
+On every system it cannot read the `cloud` folder in Desktop's data folder, which holds the cloud machines' SSH keys.
+A new file that Desktop keeps must go in a closed folder. The sandbox's credential test fails until it does.
 
 <!-- hand-outs:start -->
 - `machine-key`

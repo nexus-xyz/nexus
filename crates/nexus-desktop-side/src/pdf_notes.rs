@@ -956,7 +956,8 @@ pub fn to_annotations(notes: &[Note], lines: impl Fn(&Note) -> Option<Vec<(usize
                 let rect = [at.x, at.y, at.x + card.size[0], at.y + card.size[1]];
                 let mut free = Annotation::of(note, at.page, Subtype::FreeText, rect, id.clone());
                 free.contents = Some(card.text.clone());
-                free.private = Some(private(None)).filter(|private| private != &Private::default());
+                // Always present, if empty: it is what tells the reader's own marks from another app's (`pdf_import.rs`).
+                free.private = Some(private(None));
                 out.push(free);
                 out.extend(Annotation::card_ink(note, &card.ink, at.page, [at.x, at.y], id));
             }
@@ -1035,6 +1036,7 @@ pub fn to_annotations(notes: &[Note], lines: impl Fn(&Note) -> Option<Vec<(usize
                 );
                 drawn.ink = ink.strokes.clone();
                 drawn.width = Some(ink.width);
+                drawn.private = Some(Private::default());
                 out.push(drawn);
             }
             // A spot or desk note without its card is never kept (`Note::normal`).

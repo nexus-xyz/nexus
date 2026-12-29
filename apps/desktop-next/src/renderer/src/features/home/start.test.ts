@@ -43,14 +43,10 @@ it('names the same project from the lists of the last run, or none', () => {
   expect(savedProject({ sessions: [], projects: saved.projects }, undefined, '')).toBeUndefined()
 })
 
-it('opens with no project that cannot start, unless the person asked for it', () => {
+it('opens with the last project, else where they worked, else the first', () => {
   const projects = ['a', 'b', 'c'].map((id) => ({ id }))
-  const opens = (more: Partial<Parameters<typeof opensWith>[1]>) => opensWith(projects, { last: '', skipped: [], ...more })?.id
+  const opens = (more: Partial<Parameters<typeof opensWith>[1]>) => opensWith(projects, { last: '', ...more })?.id
   expect([opens({}), opens({ last: 'b' }), opens({ recent: 'c' }), opens({ last: 'none' })]).toEqual(['a', 'b', 'c', undefined])
-  expect(opens({ last: 'b', recent: 'c', skipped: ['b'] })).toBe('c')
-  expect(opens({ last: 'b', recent: 'b', skipped: ['b'] })).toBe('a')
-  expect(opens({ last: 'a', recent: 'a', skipped: ['a'] })).toBeUndefined()
-  expect(opens({ asked: 'b', skipped: ['b'] })).toBe('b')
   // Nothing stands in for one that the list does not have yet.
   expect(opens({ last: 'gone', comes: true })).toBeUndefined()
 })
@@ -73,6 +69,13 @@ it('in the cloud the usual payer pays, and never another one without a word', ()
   // A connected one that cannot be used now: the person is asked.
   expect(payOf('claude', plans, access('subscription', false), undefined)).toEqual({ kind: 'off' })
   // Nothing is said to pay before it is known.
+  // The organization has no key: only a plan can pay, whatever was picked or is usual.
+  const keyless = (route: string, plansAllowed = true) => ({ plansAllowed, agents: [{ agent: 'claude', route, routes: [{ route: 'gateway', available: false }] }] }) as unknown as AgentAccess
+  expect(payOf('claude', view([]), keyless('gateway'), undefined)).toEqual({ kind: 'connect' })
+  expect(payOf('claude', view([]), keyless('subscription'), null)).toEqual({ kind: 'connect' })
+  expect(payOf('claude', plans, keyless('gateway'), undefined)).toEqual({ kind: 'plan', login: 'pln_1' })
+  // No plan can pay either: the start is sent, and the server says what is missing.
+  expect(payOf('claude', plans, keyless('gateway', false), undefined)).toEqual({ kind: 'nexus', untaken: true })
   expect(payOf('claude', undefined, undefined, undefined)).toEqual({ kind: 'reading' })
   expect(payOf('claude', view([], { reading: true }), access('subscription'), undefined)).toEqual({ kind: 'reading' })
   expect(payOf('claude', view([], { unread: true }), access('subscription'), undefined)).toEqual({ kind: 'unknown' })

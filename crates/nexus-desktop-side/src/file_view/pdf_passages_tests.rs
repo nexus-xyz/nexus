@@ -189,7 +189,13 @@ fn passages(view: &mut FileView) -> Vec<super::super::super::pdf_notes::Note> {
 fn drawn(view: &mut FileView, page: usize) -> Vec<Drawn> {
     let pdf = pdf_of(view);
     let glyphs = &pdf.canvas.as_ref().unwrap().texts[&page].glyphs;
-    drawn_on(pdf.notes.notes.as_ref().unwrap(), &pdf.notes.passages, page, glyphs)
+    drawn_on(
+        pdf.notes.notes.as_ref().unwrap(),
+        &pdf.notes.passages,
+        page,
+        glyphs,
+        None,
+    )
 }
 
 #[gpui_kit::test]
@@ -294,8 +300,8 @@ fn a_highlight_across_a_page_break_tints_its_share_of_each_page_and_flags_its_fi
             panic!("a passage");
         };
         assert_eq!(passage.text, "deep ones generalize better with fewer");
-        // The anchor reads the pages' folded texts joined by a space, as find indexes each page on its own.
-        assert_eq!(passage.anchor.quote.exact, "deep ones gener- alize better with fewer");
+        // The anchor reads the pages' folded texts joined by a space, a word broken over the break whole.
+        assert_eq!(passage.anchor.quote.exact, "deep ones generalize better with fewer");
         assert_eq!((passage.anchor.position.page, passage.at.page), (1, 1));
         let (first, second) = (drawn(view, 0), drawn(view, 1));
         assert!(
@@ -766,7 +772,7 @@ fn one_page_at_a_time_a_highlight_is_kept_in_points_and_follows_its_words_on_the
         let scale = pdf.drawn.as_ref().unwrap().0[0].scale;
         let glyphs = pdf.glyphs.clone();
         // The canvas's highlight draws on the drawn page's glyphs, in its pixels.
-        let shown = drawn_on(pdf.notes.notes.as_ref().unwrap(), &pdf.notes.passages, 0, &glyphs);
+        let shown = drawn_on(pdf.notes.notes.as_ref().unwrap(), &pdf.notes.passages, 0, &glyphs, None);
         assert_eq!(shown.len(), 1);
         let text: String = glyphs.iter().map(|glyph| glyph.text.as_str()).collect();
         let first = text[..text.find("approximate").unwrap()].chars().count();
@@ -798,5 +804,44 @@ fn one_page_at_a_time_a_highlight_is_kept_in_points_and_follows_its_words_on_the
             (approximate.at.y - networks.at.y).abs() < 0.5,
             "{approximate:?} {networks:?}"
         );
+    });
+}
+
+#[gpui_kit::test]
+fn a_highlight_skips_the_margin_note_between_its_ends(cx: &mut TestAppContext) {
+    use crate::pdf_blocks::tests::{PARA, margin_page};
+    let _settings = crate::paths::IsolatedAppSettings::new();
+    init(cx);
+    let dir = TempDir::new();
+    std::fs::write(
+        dir.0.join("passage.pdf"),
+        crate::pdf::tests::pdf_pages(&[&margin_page()]),
+    )
+    .unwrap();
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let view = open(&host, &dir, "passage.pdf", 0..1, cx);
+    view.update_in(cx, |view, window, cx| {
+        let first = word(view, 0, "Alpha").0;
+        let last = word(view, 0, PARA[3]).1;
+        select(view, (0, first), (0, last));
+        assert!(view.highlight_selection(Some(Hue::Ice), false, window, cx));
+    });
+    cx.run_until_parked();
+    view.update(cx, |view, _| {
+        let pdf = pdf_of(view);
+        let text = &pdf.canvas.as_ref().unwrap().texts[&0];
+        let draw = |blocks| {
+            drawn_on(
+                pdf.notes.notes.as_ref().unwrap(),
+                &pdf.notes.passages,
+                0,
+                &text.glyphs,
+                blocks,
+            )
+        };
+        let shown = draw(Some(&text.blocks));
+        assert_eq!(shown[0].lines.len(), 4);
+        assert!(shown[0].lines.iter().all(|r| r[0] >= 149.));
+        assert!(draw(None)[0].lines.iter().any(|r| r[0] < 149.));
     });
 }

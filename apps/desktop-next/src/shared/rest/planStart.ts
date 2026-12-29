@@ -16,6 +16,8 @@ export interface PlanStart {
   effort?: string
   mode?: string
   text: string
+  /** The ids that `uploadAttachment` answered with no session. Only to a server with `planAttachments`. */
+  attachments?: string[]
   /** The same start again is one session. */
   key: string
 }
@@ -37,9 +39,10 @@ declare module './api' {
 }
 
 export default defineRest<'planStart'>({
-  'planStart.run': async ({ project, agent, login, model, effort, mode, text, key }, rest) => {
+  'planStart.run': async ({ project, agent, login, model, effort, mode, text, attachments, key }, rest) => {
     let before: string | null | undefined
-    const answer = await rest.post('/v1/sessions', { projectId: project || undefined, agent, model, effort, permissionMode: mode, prompt: text, idempotencyKey: key, payer: 'plan', planAccount: login }).catch((error: unknown) => {
+    const files = attachments?.length ? { attachments } : {}
+    const answer = await rest.post('/v1/sessions', { projectId: project || undefined, agent, model, effort, permissionMode: mode, prompt: text, idempotencyKey: key, payer: 'plan', planAccount: login, ...files }).catch((error: unknown) => {
       if (error instanceof GatewayError && error.code === OTHER_START) {
         // Only the person's own sign-in reads it. Left out: nobody can say whether there is a session.
         before = obj(obj(obj(error.body).error).nexus).sessionId as string | null | undefined

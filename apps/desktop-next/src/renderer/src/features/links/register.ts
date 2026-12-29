@@ -9,6 +9,6 @@ declare module '@/models/registry' {
   }
 }
 defineOverlay({ id: 'install', component: part(() => import('./Install').then((m) => m.Install)) })
-defineSlot({ id: 'links.notes', slot: 'home.below', order: 1, component: LinkNotesSlot })
+defineSlot({ id: 'links.notes', slot: 'home.below', order: 1, fixed: true, component: LinkNotesSlot })
 // Only a link loads what opens one.
 onLink((link) => void import('./open').then((m) => m.openLink(link), failed("Couldn't open the link")))

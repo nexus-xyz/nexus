@@ -25,14 +25,6 @@ export function rulesOf(answer: unknown): Availability[] {
 
 export const sameRule = (a: Availability, b: Availability) => a.name === b.name && a.availability === b.availability && a.teams.join() === b.teams.join() && a.version === b.version
 
-/** The teams that were typed, by short name. Null: something there is no short name. Nothing typed is every team, so a
- *  lone comma may not pass for that. */
-export function teamsOf(text: string): string[] | null {
-  const teams = [...new Set(text.split(/[,\s]+/).filter(Boolean))].sort()
-  if (!teams.length) return text.trim() ? null : []
-  return teams.every((team) => /^[a-z0-9-]+$/.test(team)) ? teams : null
-}
-
 const pair = (w: ChatWrite) => JSON.stringify([w.connector, w.operation])
 const clean = (value: unknown) => {
   const name = str(value)

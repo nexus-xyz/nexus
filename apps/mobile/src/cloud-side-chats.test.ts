@@ -1,4 +1,4 @@
-import type { RelaySideChat } from "@nexus/kit/cloud-relay";
+import { RelayError, type RelaySideChat } from "@nexus/kit/cloud-relay";
 import { describe, expect, it, vi } from "vitest";
 import { cloudSideChats, sideChatNeedsYou, sideChatTranscript } from "./cloud-side-chats";
 
@@ -11,7 +11,7 @@ const side = (fields: Partial<RelaySideChat> = {}): RelaySideChat => ({
 function route() {
   const call = vi.fn<(name: string, args: Record<string, unknown>) => Promise<unknown>>();
   const host = vi.fn(async () => ({ call, open: () => true, close: () => {} }));
-  return { chats: cloudSideChats({ host }, target), call, host };
+  return { chats: cloudSideChats({ host, peek: host }, target), call, host };
 }
 
 describe("cloud side chats", () => {
@@ -23,7 +23,7 @@ describe("cloud side chats", () => {
       side({ id: "t_recent" }),
       { id: "t_fork", sourceThreadId: target.threadId },
     ]);
-    const entries = await chats.list();
+    const entries = await chats.list(undefined, false);
     expect(entries.map((entry) => [entry.id, sideChatNeedsYou(entry)])).toEqual([["t_recent", false], ["t_older", true]]);
   });
 
@@ -35,7 +35,7 @@ describe("cloud side chats", () => {
       row(1, 90, { kind: "user", text: "Main session prompt" }),
       row(2, 91, { kind: "text", text: "Main session answer" }),
     ]);
-    const first = await chats.read(chat);
+    const first = await chats.read(chat, undefined, false);
     expect(first).toEqual({ afterSeq: 2, events: [] });
     call.mockResolvedValueOnce([
       row(3, 115, { kind: "user", text: "What changed?" }),
@@ -43,7 +43,7 @@ describe("cloud side chats", () => {
       row(5, 117, { kind: "text", text: "Tool output", parent: "tool_1" }),
       row(6, 118, { kind: "text", text: "**Auth** changed." }),
     ]);
-    const second = await chats.read(chat, first);
+    const second = await chats.read(chat, first, false);
     expect(call).toHaveBeenLastCalledWith("wb_thread_events", { threadId: chat.id, afterSeq: 2 });
     expect(sideChatTranscript(chat, second.events)).toMatchObject({
       working: true,
@@ -63,6 +63,19 @@ describe("cloud side chats", () => {
     expect(host).not.toHaveBeenCalled();
   });
 
+  it("keeps a message's id for a retry after a lost answer, in its own side chat only", async () => {
+    const { chats, call } = route();
+    call.mockRejectedValueOnce(new RelayError("Closed", "closed")).mockResolvedValue(null);
+    await expect(chats.send(side(), "What changed?")).rejects.toThrow("Closed");
+    await chats.send(side({ id: "t_side2" }), "What changed?");
+    await chats.send(side(), "What changed?");
+    await chats.send(side(), "What changed?");
+    const [lost, other, retry, next] = call.mock.calls.map(([, args]) => args.messageId);
+    expect(lost).toEqual(expect.any(String));
+    expect(retry).toBe(lost);
+    expect(new Set([lost, other, next]).size).toBe(3);
+  });
+
   it("sends only to the new side chat and returns the host's close result", async () => {
     const { chats, call } = route();
     call.mockResolvedValueOnce(side()).mockResolvedValueOnce(null).mockResolvedValueOnce(true);
@@ -71,7 +84,7 @@ describe("cloud side chats", () => {
     await expect(chats.close(chat)).resolves.toBe(true);
     expect(call.mock.calls).toEqual([
       ["wb_side_chat", { threadId: target.threadId }],
-      ["wb_send", { threadId: chat.id, text: "What changed?", images: [], files: [], queued: true }],
+      ["wb_send", { threadId: chat.id, text: "What changed?", images: [], files: [], queued: true, messageId: expect.any(String) }],
       ["wb_side_chat_close", { threadId: chat.id }],
     ]);
   });

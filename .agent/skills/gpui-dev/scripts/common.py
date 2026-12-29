@@ -8,6 +8,10 @@ import time
 import tomllib
 
 APP = "apps/desktop"
+ELECTRON_APP = "apps/desktop-next"
+# Which app the dev build is. Electron unless the person asks for GPUI (`gpui-dev install --app gpui`).
+APPS = ("electron", "gpui")
+DEFAULT_APP = "electron"
 STATE = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "gpui-dev")
 DATA = os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "nexus-desktop-gpui-dev")
 WORKTREE = os.path.join(STATE, "checkout")
@@ -85,6 +89,13 @@ def config():
     if not found:
         raise Fail("gpui-dev is not installed here. Run `gpui-dev install` from a checkout of nexus.")
     return found
+
+
+def app_kind(cfg=None):
+    """`electron` or `gpui`: the app that `install` recorded. An install from before the choice built GPUI, and keeps
+    it until `install` runs again: the Electron app takes the GPUI app's data on its first start."""
+    found = (cfg if cfg is not None else read_json(CONFIG) or {}).get("app")
+    return found if found in APPS else "gpui"
 
 
 def remote():

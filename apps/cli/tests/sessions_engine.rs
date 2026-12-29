@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 mod keeps_nothing;
 
-/// Gateway's stand-in: it names the login's organization, and opens agent sessions.
+/// Gateway's stand-in: it names the login's organization, allows plans in it, and opens agent sessions.
 fn gateway(runtime: &tokio::runtime::Runtime) -> String {
     runtime.block_on(async {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("a port");
@@ -22,6 +22,9 @@ fn gateway(runtime: &tokio::runtime::Runtime) -> String {
             let path = request.uri().path();
             let (status, body) = if path == "/v1/tenants/me" {
                 (StatusCode::OK, json!({"tenant": {"id": "t_1", "slug": "acme"}}))
+            } else if path == nexus_client::team::ORG_SETTINGS {
+                // Without it nobody knows who may pay, and a session does not start.
+                (StatusCode::OK, json!({"agentSubscriptions": true}))
             } else if path.ends_with("/token") || path.ends_with("tools-token") {
                 let error = json!({"error": {"message": "no such endpoint", "code": "not_found"}});
                 (StatusCode::NOT_FOUND, error)

@@ -265,6 +265,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     }),
     mcp_result_wrapper: None,
     own_turn_quiet: OWN_TURN_QUIET,
+    approval_deadline: None,
     tool_presentation: None,
     mcp_tool_name: Some(mcp_tool_name),
     permission_presentation: None,
@@ -385,6 +386,10 @@ impl Harness for Antigravity {
     /// The Sandbox switch and whether agy offers `auto` decide its flags ([`args`]).
     fn args(&self, start: &Start, run: &RunFacts) -> Vec<String> {
         args(start.mode, run.sandbox, run.auto_offered)
+    }
+
+    fn titler(&self) -> crate::titler::Titler {
+        crate::titler::Titler::OwnAnswer
     }
 
     fn protocol(&self, start: &Start) -> Box<dyn Protocol> {

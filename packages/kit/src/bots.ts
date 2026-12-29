@@ -28,7 +28,7 @@ export type BotPauseReason = "owner" | "admin" | "quota" | "kill_switch" | "owne
 export type BotRunStatus = "queued" | "running" | "done" | "failed" | "needs_decision" | "cancelled" | "expired" | "unknown";
 /** What woke a run: its trigger's kind, a message in a chat, another bot, or a person by hand. */
 export type RunSource = "time" | "github" | "slack" | "linear" | "webhook" | "mention" | "chat" | "bot" | "manual" | "unknown";
-export type RunReasonCode = "waiting_for_computer" | "no_plan" | "plan_used_up" | "budget_limit" | "cloud_unavailable" | "start_failed" | "unknown";
+export type RunReasonCode = "waiting_for_computer" | "no_plan" | "plan_unsupported" | "plan_used_up" | "budget_limit" | "cloud_unavailable" | "start_failed" | "unknown";
 export type CardRole = "run" | "worker" | "unknown";
 export type TriggerKind = "time" | "github" | "slack" | "linear" | "manual" | "webhook" | "mention" | "unknown";
 
@@ -205,6 +205,34 @@ export interface UpdateBotRequest {
   audience?: Exclude<BotAudience, "unknown">;
 }
 
+/** One line of a bot's memory log, word for word. */
+export interface BotMemoryLine {
+  kind: "line";
+  /** `line:<seq>`. */
+  id: string;
+  seq: number;
+  text: string;
+  /** Where the line came from, such as a run or a person. */
+  source: string;
+  /** Whether it came from a trusted event. */
+  trusted: boolean;
+  createdAt: string;
+}
+
+/** A summary that stands for the lines from `fromSeq` up to, not including, `toSeq`. */
+export interface BotMemorySummary {
+  kind: "summary";
+  level: number;
+  fromSeq: number;
+  toSeq: number;
+  text: string;
+}
+
+export type BotMemoryItem = BotMemoryLine | BotMemorySummary;
+
+/** The most items `GET /v1/bots/{id}/memory` answers with. */
+export const BOT_MEMORY_MAX = 96;
+
 type Raw = Record<string, unknown>;
 
 const object = (value: unknown): Raw | undefined =>
@@ -242,7 +270,7 @@ const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 const PAUSES = ["owner", "admin", "quota", "kill_switch", "owner_left", "source_removed"] as const;
 const STATUSES = ["queued", "running", "done", "failed", "needs_decision", "cancelled", "expired"] as const;
 const SOURCES = ["time", "github", "slack", "linear", "webhook", "mention", "chat", "bot", "manual"] as const;
-const REASONS = ["waiting_for_computer", "no_plan", "plan_used_up", "budget_limit", "cloud_unavailable", "start_failed"] as const;
+const REASONS = ["waiting_for_computer", "no_plan", "plan_unsupported", "plan_used_up", "budget_limit", "cloud_unavailable", "start_failed"] as const;
 const ROLES = ["run", "worker"] as const;
 const TRIGGERS = ["time", "github", "slack", "linear", "manual", "webhook", "mention"] as const;
 
@@ -396,6 +424,37 @@ export function triggerRequest(trigger: BotTrigger, change: Partial<BotTriggerRe
     filter: trigger.filter,
     enabled: trigger.enabled,
     ...change,
+  });
+}
+
+/**
+ * `GET /v1/bots/{id}/memory`: lines and summaries in Gateway's order. An item without its kind, seqs or text is
+ * dropped, and an answer that is no object reads as an empty memory.
+ */
+export function readBotMemory(value: unknown): BotMemoryItem[] {
+  return each<BotMemoryItem>(object(value)?.items, (raw) => {
+    const text = str(raw.text);
+    if (text === undefined) return undefined;
+    if (raw.kind === "line") {
+      const seq = num(raw.seq);
+      if (seq === undefined) return undefined;
+      return {
+        kind: "line",
+        id: str(raw.id) ?? `line:${seq}`,
+        seq,
+        text,
+        source: str(raw.source) ?? "",
+        trusted: bool(raw.trusted) ?? false,
+        createdAt: str(raw.createdAt) ?? "",
+      };
+    }
+    if (raw.kind === "summary") {
+      const fromSeq = num(raw.fromSeq);
+      const toSeq = num(raw.toSeq);
+      if (fromSeq === undefined || toSeq === undefined) return undefined;
+      return { kind: "summary", level: num(raw.level) ?? 1, fromSeq, toSeq, text };
+    }
+    return undefined;
   });
 }
 

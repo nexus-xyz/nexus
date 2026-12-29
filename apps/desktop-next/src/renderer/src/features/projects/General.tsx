@@ -12,7 +12,7 @@ import { call } from '@/services/platform'
 import { IconButton, Input, Select } from '@/ui'
 
 /** A field that saves on Enter and when it is left. Nothing typed, or Escape, keeps what was there. */
-function Saved({ label, value, placeholder, may, empty, onSave }: { label: string; value: string; placeholder?: string; may: boolean; empty?: boolean; onSave(value: string): void }) {
+function Saved({ label, value, placeholder, may, empty, max, onSave }: { label: string; value: string; placeholder?: string; may: boolean; empty?: boolean; max?: number; onSave(value: string): void }) {
   const [typed, setTyped] = useState<string>()
   const done = () => {
     const next = typed?.trim()
@@ -25,6 +25,7 @@ function Saved({ label, value, placeholder, may, empty, onSave }: { label: strin
       disabled={!may}
       value={typed ?? value}
       placeholder={placeholder}
+      maxLength={max}
       className="w-56"
       onChange={(event) => setTyped(event.target.value)}
       onBlur={done}
@@ -45,15 +46,23 @@ export function General({ project }: { project: GatewayProject }) {
   const { orgName } = useAccess()
   const org = orgName || 'the organization'
   const linked = useQuery({ queryKey: ['linked-repos'], queryFn: () => call('projects.linkedRepos'), retry: false, enabled: admin })
-  const naming = useSave(['project', id])
+  const described = useQuery({ queryKey: ['project-description', id], queryFn: () => call('projects.description', { project: id }), retry: false })
+  const naming = useSave(['project', id], ['project-description', id])
+  // Null: the server keeps none. A member sees the row when there is something to read.
+  const about = typeof described.data === 'string' && (admin || described.data) ? described.data : null
   const listing = useSave(['project', id], ['project-setup', id])
   const more = (linked.data ?? []).filter(({ key }) => !repos.some((repo) => repo.key === key))
   return (
     <>
-      <Section title="Name" action={naming.status}>
+      <Section title="About" action={naming.status}>
         <Row label="Name" hint={personal ? 'Only you see it.' : `Everyone in ${org} sees it.`}>
           <Saved label="Project name" value={name} may={admin && !naming.busy} onSave={(next) => void naming.save(() => call('projects.rename', { project: id, name: next }).then(readCloudProjects))} />
         </Row>
+        {about !== null && (
+          <Row label="Description">
+            <Saved label="Project description" value={about} placeholder="What it's for" empty max={2000} may={admin && !naming.busy} onSave={(text) => void naming.save(() => call('projects.saveDescription', { project: id, text }))} />
+          </Row>
+        )}
       </Section>
       <Section title={`Repositories (${repos.length})`} hint="Cloud machines clone each one at its branch." action={listing.status}>
         {repos.map((repo) => (

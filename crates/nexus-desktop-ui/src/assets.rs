@@ -151,8 +151,9 @@ const MCP_MARKS: &[(&str, &[u8], Option<u32>)] = &[
     ("firecrawl", held!("connectors/firecrawl.svg"), Some(0xFA5D19)),
 ];
 
+/// A bundled mark by a server's name ("Google Drive"), its asset id (`googleDrive`) or its Gateway id (`google-drive`).
 pub fn mcp_mark(name: &str) -> Option<(SharedString, Option<gpui_kit::Hsla>)> {
-    let key = name.trim().replace(' ', "");
+    let key = name.trim().replace([' ', '-', '_'], "");
     let key = if key.eq_ignore_ascii_case("ChromeDevTools") {
         "chrome"
     } else {
@@ -165,7 +166,13 @@ pub fn mcp_mark(name: &str) -> Option<(SharedString, Option<gpui_kit::Hsla>)> {
     ))
 }
 
+/// A connector's logo: the Gateway catalog's icon, else the bundled mark. The bundled mark covers an older Gateway, a
+/// failed catalog fetch and the time before the first fetch.
 pub fn connector(name: &str) -> Option<(SharedString, Option<gpui_kit::Hsla>)> {
+    catalog_mark(name).or_else(|| mcp_mark(name))
+}
+
+fn catalog_mark(name: &str) -> Option<(SharedString, Option<gpui_kit::Hsla>)> {
     let (path, color) = nexus_assistant::agent_cards::connector_presentation(name)?.icon?;
     let channels = [(color >> 16) & 0xff, (color >> 8) & 0xff, color & 0xff];
     let monochrome = channels.iter().all(|&channel| channel < 64) || channels.iter().all(|&channel| channel > 224);
@@ -505,8 +512,11 @@ mod tests {
             nexus_assistant::agent_cards::remember_connector(&serde_json::json!({
                 "name": name.to_ascii_lowercase(), "displayName": name, "icon": null
             }));
-            assert!(connector(name).is_none());
             assert!(mcp_mark(name).is_some());
+            assert_eq!(
+                connector(name).map(|(path, _)| path),
+                mcp_mark(name).map(|(path, _)| path)
+            );
         }
     }
 

@@ -85,7 +85,7 @@ use std::time::{Duration, Instant};
 
 use futures::future::BoxFuture;
 use nexus_client::connectors::Connection;
-use nexus_credentials::machine_ssh_key::KEY_FILE;
+use nexus_credentials::machine_ssh_key::{self, KEY_FILE};
 use nexus_credentials::person_github::KEYCHAIN_ACCOUNT as GITHUB_ACCOUNT;
 use nexus_credentials::plan_sign_in::{ANTHROPIC_ACCOUNT as CLAUDE_ACCOUNT, looks_like_setup_token};
 use nexus_desktop_core::machine_label::{CLOUD, CloudSpecs, Room, cloud_label};
@@ -1387,6 +1387,15 @@ impl Cloud {
             .ok_or_else(|| CHANGED.to_string())?
     }
 
+    /// "Try now": connects again at once. A machine that runs is reconnected as it was and says no start steps; any
+    /// other one is woken ([`Cloud::wake`]).
+    pub fn reconnect(&self, id: &str) -> Result<(), String> {
+        let owner = self.inner.owner()?;
+        self.inner
+            .while_owner(owner, || self.inner.reconnect(owner, id))
+            .ok_or_else(|| CHANGED.to_string())?
+    }
+
     /// Wakes it (when it sleeps) and connects; returns at once (`cloud:progress`, `machine:status`).
     pub fn wake(&self, id: &str) -> Result<(), String> {
         let owner = self.inner.owner()?;
@@ -2407,6 +2416,25 @@ impl Inner {
         }
     }
 
+    /// [`Cloud::reconnect`] under [`Inner::while_owner`].
+    fn reconnect(&self, owner: Owner, id: &str) -> Result<(), String> {
+        let state = self.cloud_setting(id)?.state;
+        let live = self.live_of(id);
+        live.retries.reset();
+        match live.remote().filter(|remote| !remote.is_held()) {
+            Some(remote) if state == CloudState::Ready && !live.asleep.load(Ordering::SeqCst) => {
+                live.set_failed(None);
+                // A connect that fell back to SSH looks for the machine's host at Gateway again.
+                if live.way() == Way::Ssh {
+                    live.set_way(Way::Undecided);
+                }
+                remote.reconnect();
+                Ok(())
+            }
+            _ => self.wake(owner, id),
+        }
+    }
+
     /// [`Cloud::wake`] under [`Inner::while_owner`].
     fn wake(&self, owner: Owner, id: &str) -> Result<(), String> {
         self.cloud_setting(id)?;
@@ -2436,7 +2464,7 @@ impl Inner {
     /// Saves Gateway's machine on this device, with this device's key paths; the saved one when it is known.
     fn add(&self, machine: &GatewayMachine, repo: Option<&str>) -> Result<MachineSetting, String> {
         let repo = repo.map(str::trim).filter(|repo| !repo.is_empty()).map(String::from);
-        let dir = self.env.data_dir().join("cloud").join(&machine.id);
+        let dir = self.env.data_dir().join(machine_ssh_key::FOLDER).join(&machine.id);
         let (state, error) = gateway_state(machine);
         let setting = MachineSetting {
             id: machine.id.clone(),

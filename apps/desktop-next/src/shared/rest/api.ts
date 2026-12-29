@@ -15,6 +15,8 @@ export interface Rest {
   put<T>(path: string, body?: unknown, headers?: Record<string, string>): Promise<T>
   patch<T>(path: string, body?: unknown): Promise<T>
   delete<T>(path: string): Promise<T>
+  /** A file, in base64, with the headers that say what it is. */
+  file(path: string, time: number): Promise<{ data: string; headers: Headers }>
   /** For a call that `post` does not fit (./errors/once.ts). */
   readonly base: string
   headers(method: string, path: string): Record<string, string>

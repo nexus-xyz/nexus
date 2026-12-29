@@ -44,6 +44,7 @@ impl Profile {
             lists_every_change: false,
             mcp_result_wrapper: None,
             own_turn_quiet: Duration::ZERO,
+            approval_deadline: None,
         }
     }
 

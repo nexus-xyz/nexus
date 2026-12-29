@@ -1,7 +1,6 @@
 import { strict as assert } from 'node:assert'
 import { inSession } from './hash'
 import { execFileSync } from 'node:child_process'
-import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -80,6 +79,8 @@ try {
     await box.press('Control+Enter')
     await list.getByText(text).waitFor()
   }
+  // A turn in which the agent did nothing yet waits for the person after a crash (nexus-workbench/src/untaken.rs).
+  await log.getByText('Message 1 of this session.').waitFor()
   // The engine goes on by itself with the turn it lost.
   await claude(home, 500)
   await crash()
@@ -117,12 +118,10 @@ try {
   const address = `http://127.0.0.1:${(site.address() as AddressInfo).port}/`
   for (let round = 1; round <= 3; round++) {
     opened = round
-    await claude(home, 30_000)
-    await rm(join(home, 'heard'), { force: true })
-    await say(`slow, round ${round}`)
-    // On a busy computer the agent gets the message late: it must not be the one that finds `browse-next`.
-    for (let at = 0; at < 200 && !existsSync(join(home, 'heard')); at++) await page.waitForTimeout(100)
-    await claude(home, 500)
+    // The agent has said something, and its turn goes on until the crash: so the engine always goes on with it, and this
+    // agent is not the one that finds `browse-next`.
+    await say(`stay at round ${round}`)
+    await log.getByText(`Still at round ${round}.`).waitFor()
     await writeFile(join(home, 'browse-next'), address)
     await crash()
     const asks = page.getByRole('region', { name: 'The agent wants to use the browser' })

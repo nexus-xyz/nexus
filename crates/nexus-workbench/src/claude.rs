@@ -19,7 +19,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::{Map, Value, json};
 
-use crate::driver::{Background, Out, Protocol, Say, cap};
+use crate::driver::{Background, Out, PastPlan, Protocol, Say, cap};
 use crate::event::{
     BackgroundTask, CacheWrites, Effort, Image, PermissionMode, PermissionSuggestion, TaskDetail, TaskStatus, Usage,
     WbEvent,
@@ -1324,7 +1324,42 @@ fn rate_limit(info: &Value) -> Out {
         weekly_resets: window_resets("seven_day"),
         refused,
         resets_at,
+        past_plan: (!refused).then(|| past_plan(info)).flatten(),
     }
+}
+
+/// Whether Claude takes this call or the next one from the person's usage credits, as `rate_limit_info` says it.
+fn past_plan(info: &Value) -> Option<PastPlan> {
+    let says = |field: &str| info.get(field).and_then(Value::as_bool) == Some(true);
+    let named = info.get("rateLimitType").and_then(Value::as_str);
+    let resets = |window: &Value| window.get("resetsAt").and_then(Value::as_i64);
+    let paid = says("isUsingOverage") || says("overageInUse") || named == Some("overage");
+    let may_pay = info
+        .get("overageStatus")
+        .and_then(Value::as_str)
+        .is_some_and(|status| status.starts_with("allowed"));
+    let full = |used: Option<&Value>| used.and_then(Value::as_f64).is_some_and(|used| used >= 1.0);
+    let windows = info.get("unifiedWindows").and_then(Value::as_object);
+    let used_up: Vec<&Value> = windows
+        .into_iter()
+        .flat_map(|windows| windows.values())
+        .filter(|window| full(window.get("utilization")))
+        .collect();
+    // A model's own weekly window is only the named one. The credits have a reset too, and it is not the plan's.
+    let of_plan = named.is_some_and(|named| named != "overage");
+    let named_up = of_plan && full(info.get("utilization"));
+    if !paid && !(may_pay && (named_up || !used_up.is_empty())) {
+        return None;
+    }
+    let seconds = used_up
+        .iter()
+        .filter_map(|window| resets(window))
+        .max()
+        .or_else(|| of_plan.then(|| resets(info)).flatten());
+    Some(PastPlan {
+        used_up: named_up || !used_up.is_empty(),
+        resets_at: seconds.filter(|seconds| *seconds > 0).map(|seconds| seconds * 1000),
+    })
 }
 
 #[cfg(test)]
@@ -1439,6 +1474,7 @@ mod tests {
                     weekly_resets: None,
                     refused: false,
                     resets_at: None,
+                    past_plan: None,
                 },
                 Out::RateLimit {
                     session: None,
@@ -1447,6 +1483,7 @@ mod tests {
                     weekly_resets: None,
                     refused: true,
                     resets_at: None,
+                    past_plan: None,
                 },
             ]
         );
@@ -1488,6 +1525,35 @@ mod tests {
             refused(json!({"status": "allowed", "resetsAt": 1_792_605_600})),
             (false, None)
         );
+    }
+
+    #[test]
+    fn reads_when_the_person_s_credits_pay_past_the_plan() {
+        let past = |info: Value| match rate_limit(&info) {
+            Out::RateLimit { past_plan, .. } => past_plan.map(|past| (past.used_up, past.resets_at)),
+            other => panic!("{other:?}"),
+        };
+        let window = |used: f64| json!({"five_hour": {"utilization": used, "resetsAt": 10}, "seven_day": {"utilization": 0.4, "resetsAt": 90}});
+        // This call was paid. The reset is the plan's, not that of the credits.
+        let paid = json!({"status": "allowed", "rateLimitType": "overage", "resetsAt": 500, "isUsingOverage": true, "unifiedWindows": window(1.0)});
+        assert_eq!(past(paid), Some((true, Some(10_000))));
+        // The window is at its end and credits are allowed: the next call would be paid.
+        let next = json!({"status": "allowed", "rateLimitType": "five_hour", "overageStatus": "allowed", "isUsingOverage": false, "unifiedWindows": window(1.0)});
+        assert_eq!(past(next), Some((true, Some(10_000))));
+        // A model's own weekly window, which only the name tells.
+        let model = json!({"status": "allowed", "rateLimitType": "seven_day_opus", "utilization": 1.0, "resetsAt": 70, "overageStatus": "allowed_warning", "unifiedWindows": window(0.5)});
+        assert_eq!(past(model), Some((true, Some(70_000))));
+        // Paid with room in the plan: fast mode.
+        let fast = json!({"status": "allowed", "isUsingOverage": true, "unifiedWindows": window(0.5)});
+        assert_eq!(past(fast).map(|(used_up, _)| used_up), Some(false));
+        // No credits, room in the plan, or a call that the plan refused.
+        for free in [
+            json!({"status": "allowed", "overageStatus": "rejected", "isUsingOverage": false, "unifiedWindows": window(1.0)}),
+            json!({"status": "allowed", "overageStatus": "allowed", "isUsingOverage": false, "unifiedWindows": window(0.99)}),
+            json!({"status": "rejected", "overageStatus": "rejected", "unifiedWindows": window(1.0)}),
+        ] {
+            assert_eq!(past(free.clone()), None, "{free}");
+        }
     }
 
     #[test]

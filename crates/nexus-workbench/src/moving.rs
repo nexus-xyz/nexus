@@ -193,7 +193,7 @@ impl Workbench {
 
 /// Where a new worktree for `branch` goes, and its branch: `<root>/<repository>/<branch>` with `/` as `-`, both with
 /// `-2`, `-3`… when the folder or the branch is taken.
-fn free_place(root: &Path, repo: &Path, branch: &str) -> (PathBuf, String) {
+pub(crate) fn free_place(root: &Path, repo: &Path, branch: &str) -> (PathBuf, String) {
     let parent = root.join(repo.file_name().unwrap_or_default());
     let name = branch.replace('/', "-");
     (1..)

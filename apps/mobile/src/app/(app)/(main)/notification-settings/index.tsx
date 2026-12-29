@@ -19,7 +19,7 @@ export default function NotificationSettings() {
   const phone = usePhonePush();
 
   if (!settings) return error ? <Blank title="Couldn't load your notifications" body={error} tone="danger" /> : <Loading alone />;
-  const toggle = (label: string, value: boolean | null, key: "needsYou" | "finished") => (
+  const toggle = (label: string, value: boolean | null, key: "needsYou" | "finished" | "bots") => (
     <Row
       label={label}
       accessory={<Switch value={value === true} onValueChange={(on) => phone.set({ [key]: on })} disabled={value === null || phone.saving} accessibilityLabel={label} />}
@@ -33,6 +33,8 @@ export default function NotificationSettings() {
         <Section title="Phone push" caps>
           {toggle("Push when a session needs you", phone.settings.needsYou, "needsYou")}
           {toggle("Push when a session finishes", phone.settings.finished, "finished")}
+          {/* Only a Gateway that sends bot pushes has this switch. */}
+          {phone.settings.bots !== null ? toggle("Push when a bot needs you", phone.settings.bots, "bots") : null}
           {phone.blocked ? <Row label="Turn on notifications in Settings" detail="Notifications are off for Nexus on this phone." tone="primary" onPress={() => void Linking.openSettings()} /> : null}
         </Section>
       ) : null}

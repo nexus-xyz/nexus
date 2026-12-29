@@ -1,3 +1,5 @@
+import type { Write } from '@shared/nexus-agent/cards'
+import { WRITE_FEATURE } from '@shared/nexus-agent/words'
 import type { Prompt } from '@/models/sessions'
 import { isQuestion } from './questions'
 
@@ -13,11 +15,8 @@ export const isSecret = (prompt: Prompt): boolean => featureOf(prompt) === 'secr
 export const isPlan = (prompt: Prompt): boolean => prompt.ask?.tool === 'ExitPlanMode' && typeof prompt.ask.input.plan === 'string'
 export const planOf = (prompt: Prompt): string => String(prompt.ask?.input.plan ?? '')
 
-/** `mcp__linear__list_issues` is the tool `list_issues` of the server `linear`. */
-export function serverOf(tool: string): { name: string; tool: string } | undefined {
-  const [, name, rest] = /^mcp__(.+?)__(.+)$/.exec(tool) ?? []
-  return name && rest ? { name, tool: rest.replace(/_/g, ' ') } : undefined
-}
-
 /** A request to do something waits. Escape beside it is not a "no", and must not end the turn either. */
 export const asksToAct = (prompts: readonly Prompt[]): boolean => prompts.some((one) => forPerson(one) && !isQuestion(one) && !isPlan(one) && !isSecret(one))
+
+/** The write that a prompt asks about. Undefined: it asks something else, or its event is not here. */
+export const writeIn = (prompt: Prompt): Write | undefined => (prompt.feature === WRITE_FEATURE && prompt.ask?.input.card === prompt.requestId ? (prompt.ask.input as unknown as Write) : undefined)

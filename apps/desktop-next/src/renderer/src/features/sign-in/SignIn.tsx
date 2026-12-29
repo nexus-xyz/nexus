@@ -90,7 +90,7 @@ export function SignIn() {
           </Button>
         ) : (
           <>
-            <Button icon={Mail} className="h-11 w-full" onClick={() => void start('email')}>
+            <Button icon={Mail} className="h-10 w-full" onClick={() => void start('email')}>
               Continue with email
             </Button>
             <div className="mt-2 flex justify-center gap-1">
@@ -132,7 +132,7 @@ function OnSite({ expired }: { expired: boolean }) {
     )
   return (
     <Door key="site" title={expired ? 'Your sign-in expired' : 'Sign in to Nexus'} next={{ label: 'Sign in', run: () => void signIn() }}>
-      {expired ? 'Sign in again to get back to where you were. What you wrote is kept.' : 'Sign in to see your sessions and projects.'}
+      {expired && 'Sign in again to get back to where you were. What you wrote is kept.'}
     </Door>
   )
 }

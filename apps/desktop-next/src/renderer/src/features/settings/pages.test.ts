@@ -1,8 +1,8 @@
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 import type { Access } from '@/models/access'
-import { settingsSections } from '@/models/registry'
+import { type SettingsSection, settingsSections } from '@/models/registry'
 import { addressesOf, ALSO } from './find'
-import { layout, search } from './pages'
+import { isWide, layout, search } from './pages'
 import { ROWS } from './rows'
 import type { Schedule } from '@shared/nexus-kit/protocol/types'
 import { useSchedules } from '@/models/schedules'
@@ -94,10 +94,11 @@ describe("the settings' list", () => {
       ['Tools: Skills', '> Browse', '> Import settings', '> Installed'],
       ['Environments: Projects'],
       ['Environments: Schedules'],
-      ['Environments: This computer'],
+      ['Environments: This computer', 'This computer', 'Remote control'],
       ['Environments: Cloud machines', '> Sleep'],
       ['Privacy'],
       ['Advanced', '> Hooks', '> Nexus server', '> Servers', '> History', '> API keys', '> Developer apps'],
+      ['About and updates'],
     ])
     expect(list(access(), 'org')).toEqual([
       ['Overview'],
@@ -142,6 +143,45 @@ describe("the settings' list", () => {
     for (const [name, id] of Object.entries(ALSO)) {
       expect(settingsSections.get(addressesOf(name)[0]!.section), `${name} → ${id}`).toBeDefined()
       expect(settingsSections.get(name), name).toBeUndefined()
+    }
+  })
+  it('keeps one width across the tabs of a page', () => {
+    const section = (id: string, extra: Partial<SettingsSection> = {}) => ({ id, label: id, row: 'people', component: () => null, ...extra }) as SettingsSection
+    const narrow = section('narrow')
+    const wide = section('wide', { wide: true })
+    const under = section('under', { under: 'More' })
+    const wideUnder = section('wide-under', { under: 'More', wide: true })
+    const place = { row: ROWS.find((one) => one.id === 'people')!, label: 'People', pages: [narrow, wide], under: [under, wideUnder], web: [] }
+    for (const open of place.pages) expect(isWide(place, open)).toBe(true)
+    expect(isWide({ ...place, pages: [narrow] }, narrow)).toBe(false)
+    expect(isWide(place, under)).toBe(false)
+    expect(isWide(place, wideUnder)).toBe(true)
+    expect(isWide(undefined, wide)).toBe(false)
+    for (const row of ['models', 'people', 'usage']) {
+      const one = layout(settingsSections.all(), access()).find((place) => place.row.id === row)!
+      for (const tab of one.pages) expect(isWide(one, tab), `${row}: ${tab.id}`).toBe(true)
+    }
+  })
+  it('takes a page width only from the tabs this role sees', () => {
+    const section = (id: string, extra: Partial<SettingsSection> = {}) => ({ id, label: id, row: 'people', component: () => null, ...extra }) as SettingsSection
+    const narrow = section('narrow')
+    const adminWide = section('admin-wide', { wide: true, visible: (who) => who.can('org.billing') })
+    const member = access({}, [])
+    const owner = access()
+    const at = (who: Access) => layout([narrow, adminWide], who).find((place) => place.row.id === 'people')!
+    expect(at(member).pages.map(({ id }) => id)).toEqual(['narrow'])
+    expect(isWide(at(member), narrow)).toBe(false)
+    expect(isWide(at(owner), narrow)).toBe(true)
+    expect(isWide(at(owner), adminWide)).toBe(true)
+  })
+  it('keeps a page width when search opens one of its tabs', () => {
+    const who = access()
+    const places = layout(settingsSections.all(), who)
+    for (const [query, section] of [['budget', 'usage-limits'], ['default model', 'model-policy'], ['groups department lead', 'teams']] as const) {
+      const hit = search(places, who, query)[0]!
+      expect(hit.to, query).toMatchObject({ section })
+      const open = settingsSections.get(section)!
+      expect('section' in hit.to && isWide(places.find((place) => place.row.id === open.row), open), `${query}: ${section}`).toBe(true)
     }
   })
   it('finds a page by the name it had', () => {
@@ -240,8 +280,11 @@ const WANTED: [string, string][] = [
   ['codex conversations', 'privacy:history'],
   ['crash reports', 'privacy:error-reports'],
   ['run a command after a turn', 'hooks'],
-  ['update', 'computer:updates'],
-  ['beta', 'computer:update-channel'],
+  ['update', 'about:updates'],
+  ['software update', 'about:updates'],
+  ['version', 'about:updates'],
+  ['about', 'about'],
+  ['beta', 'about:update-channel'],
   ['start at login', 'computer:login'],
   ['vim', 'computer:vim'],
   ['clear cookies', 'computer:websites'],
@@ -300,15 +343,21 @@ describe('the search', () => {
   })
   it('finds the own cloud only for who may change it, on a Gateway that offers one', () => {
     const daytona = () => first('daytona').map(({ key }) => key.split(':').slice(0, 2).join(':'))[0]
-    queryClient.setQueryData(['ownClouds', 'boat'], null)
-    queryClient.setQueryData(['ownClouds', 'daytona'], { connected: false, image: '', region: '' })
+    queryClient.setQueryData(['ownClouds', 'org', 'boat'], null)
+    queryClient.setQueryData(['ownClouds', 'org', 'daytona'], { connected: false, image: '', region: '' })
+    queryClient.setQueryData(['ownClouds', 'me', 'boat'], null)
+    queryClient.setQueryData(['ownClouds', 'me', 'daytona'], null)
     queryClient.setQueryData(['me'], { permissions: ['org.settings'] })
-    expect(daytona()).toBe('cloud-machines:own-cloud')
+    expect(daytona()).toBe('cloud-policy:own-cloud')
     queryClient.setQueryData(['me'], { permissions: [] })
     expect(daytona()).toBeUndefined()
     queryClient.setQueryData(['me'], { permissions: ['org.settings'] })
-    queryClient.setQueryData(['ownClouds', 'daytona'], null)
+    queryClient.setQueryData(['ownClouds', 'org', 'daytona'], null)
     expect(daytona()).toBeUndefined()
+    // The person's own cloud is on their own page, whatever they may change in the organization.
+    queryClient.setQueryData(['me'], { permissions: [] })
+    queryClient.setQueryData(['ownClouds', 'me', 'daytona'], { connected: false, image: '', region: '' })
+    expect(daytona()).toBe('cloud-machines:own-cloud')
     queryClient.removeQueries({ queryKey: ['ownClouds'] })
     queryClient.removeQueries({ queryKey: ['me'] })
   })

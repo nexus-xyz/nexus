@@ -11,4 +11,4 @@ declare module '@/models/registry' {
 }
 // Not a `part`: what the person types right after the shortcut must land in it (Search.tsx).
 defineOverlay({ id: 'palette', component: Palette })
-defineCommand({ id: 'palette.open', label: 'Search', icon: Search, keys: 'Mod+K', palette: false, run: () => toggleOverlay('palette') })
+defineCommand({ id: 'palette.open', label: 'Search', icon: Search, keys: 'Mod+K', palette: false, fixed: true, run: () => toggleOverlay('palette') })

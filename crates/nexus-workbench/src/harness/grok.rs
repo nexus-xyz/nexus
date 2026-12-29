@@ -138,6 +138,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     lists_every_change: false,
     mcp_result_wrapper: None,
     own_turn_quiet: Duration::from_secs(30),
+    approval_deadline: None,
 };
 
 /// Auto uses Grok's base `ask` mode. Confirming `ask` leaves the opening Auto-review setting in effect.
@@ -161,6 +162,10 @@ fn mode_requires_restart(started: PermissionMode, mode: PermissionMode) -> bool 
 impl Harness for Grok {
     fn args(&self, _start: &Start, _run: &RunFacts) -> Vec<String> {
         stdio_args()
+    }
+
+    fn titler(&self) -> crate::titler::Titler {
+        crate::titler::Titler::OwnAnswer
     }
 
     fn protocol(&self, start: &Start) -> Box<dyn Protocol> {

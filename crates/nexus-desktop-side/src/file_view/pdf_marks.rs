@@ -59,6 +59,8 @@ pub(super) struct PdfNotes {
     pub(super) peek: super::pdf_peek::Peek,
     /// The desk lifted notes park on (`pdf_lift.rs`).
     pub(super) lift: super::pdf_lift::Lift,
+    /// What other apps marked on the PDF, on offer to bring in (`pdf_bring_in.rs`).
+    pub(super) offer: super::pdf_bring_in::Offer,
     /// The revision last saved, or being saved: a change past it saves again.
     saved: Option<u64>,
     _load: Option<Task<()>>,
@@ -106,6 +108,7 @@ impl FileView {
                 if carried {
                     this.notes_changed(cx);
                 }
+                this.look_for_other_marks(cx);
                 cx.notify();
             });
         }));
@@ -200,6 +203,8 @@ pub(super) struct PageMarks {
 /// at `place`. The notes on it: `notes.on_page(place.file_page())`.
 pub(super) fn paint_page(pdf: &PdfPages, place: PagePlace, cx: &mut Context<FileView>) -> PageMarks {
     let mut marks = PageMarks::default();
+    // A followed citation's flash: transient, so not behind the notes loading (`pdf_flash.rs`).
+    super::pdf_flash::paint(pdf, place, &mut marks);
     let Some(notes) = pdf.notes.notes.as_ref() else {
         return marks;
     };

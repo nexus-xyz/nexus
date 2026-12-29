@@ -1,6 +1,7 @@
 import type { Box, Glyph } from './glyphs'
 
-// The paragraph or column at a point, from where its letters are, to zoom to it (nexus #2967, pdf_smart_zoom.rs).
+// Smart zoom frames the paragraph at the pointer without growing over a callout, side note or adjacent column.
+// See pdf_smart_zoom.rs (nexus #2967).
 
 /** In sizes of the type: on a line, letters closer than this are one run; a gutter between columns is wider. */
 const RUN_GAP = 1.2
@@ -8,6 +9,10 @@ const RUN_GAP = 1.2
 const LINE_GAP = 0.9
 const REACH = 2.5
 const SAME_SIZE = 1.35
+/** Ignore short labels and hanging numbers when checking for text beside the block. */
+const BESIDE_EM = 3
+/** How far adjacent text may overlap the edge, in em. */
+const BESIDE_TOL_EM = 0.5
 
 /** Where there is no text: 200%. */
 const NO_TEXT = 2
@@ -50,19 +55,38 @@ function joins(block: Box, em: number, { box, em: own }: Run): boolean {
   return Math.max(box[1] - block[3], block[1] - box[3]) <= LINE_GAP * em
 }
 
+/** Whether growing to `grown` would take in text that stands beside the block or beside the run that grows it. */
+function coversBeside(block: Box, run: Box, grown: Box, em: number, runs: readonly Run[], taken: readonly boolean[]): boolean {
+  const tol = BESIDE_TOL_EM * em
+  const apart = (a: Box, r: Box) => r[0] >= a[2] - tol || r[2] <= a[0] + tol
+  return runs.some(({ box: r }, n) => {
+    if (taken[n] || r[2] - r[0] < BESIDE_EM * em) return false
+    if (!apart(block, r) && !apart(run, r)) return false
+    return Math.max(r[0], grown[0]) < Math.min(r[2], grown[2]) && Math.max(r[1], grown[1]) < Math.min(r[3], grown[3])
+  })
+}
+
 export function textBlock(glyphs: readonly Glyph[], x: number, y: number): Box | undefined {
   const away = ({ box: [l, t, r, b] }: Run) => Math.hypot(Math.max(l - x, x - r, 0), Math.max(t - y, y - b, 0))
-  let rest = runsOf(glyphs)
-  if (!rest.length) return
-  const seed = rest.reduce((a, b) => (away(b) < away(a) ? b : a))
+  const runs = runsOf(glyphs)
+  if (!runs.length) return
+  const seed = runs.reduce((a, b) => (away(b) < away(a) ? b : a))
   if (away(seed) > REACH * seed.em) return
   let block = seed.box
-  for (let before = Infinity; rest.length < before; ) {
-    before = rest.length
-    rest = rest.filter((run) => {
-      if (!joins(block, seed.em, run)) return true
-      block = around(block, run.box)
-      return false
+  const taken = runs.map((run) => run === seed)
+  const refused = runs.map(() => false)
+  for (let grew = true; grew; ) {
+    grew = false
+    runs.forEach((run, n) => {
+      if (taken[n] || refused[n] || !joins(block, seed.em, run)) return
+      const grown = around(block, run.box)
+      if (coversBeside(block, run.box, grown, seed.em, runs, taken)) {
+        refused[n] = true
+        return
+      }
+      taken[n] = true
+      grew = true
+      block = grown
     })
   }
   return block

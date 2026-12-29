@@ -68,3 +68,84 @@ describe('across pages', () => {
     expect(textAcross({ page: 0, glyph: 0 }, { page: 1, ...all }, pages)).toBe('a network Figure 2.1 Some plot of a loss learns')
   })
 })
+
+describe('running lines across pages', () => {
+  type Part = [text: string, top: number, left?: number, em?: number]
+  const page = (...parts: Part[]) => ({
+    glyphs: parts.flatMap(([text, top, left = 50, em = 10]) => typeset([[text, top, em]], left)),
+    height: 800,
+  })
+  const texts = (at: number, book: ReturnType<typeof from>) =>
+    runningLines(at, book).map(([a, b]) => textBetween(book(at).glyphs, a, b))
+
+  const issue = 'PRL 116, 061102 (2016)'
+  const title = 'PHYSICAL REVIEW LETTERS'
+  const date = '12 FEBRUARY 2016'
+  const first = (body: string, ...footer: Part[]) => page(
+    ['Selected for a Viewpoint', 8, 250], [issue, 21, 20], [title, 28, 300], ['week ending', 22, 620],
+    [date, 34, 610], [body, 300, 20], ...footer,
+  )
+  const later = (n: number, body = `body text of page ${n}`) => page(
+    [issue, 30, 20], [title, 26, 300], ['week ending', 22, 620], [date, 34, 610],
+    [body, 300, 20], [`061102-${n + 1}`, 741.5, 380],
+  )
+  const copyBodies = (a: string, b: string) => {
+    const book = from(first(a, ['061102-1', 740, 380]), later(1, b))
+    const start = book(0).glyphs.findIndex(({ box }) => box[1] === 300)
+    const end = book(1).glyphs.findLastIndex(({ box }) => box[1] === 300)
+    return textAcross({ page: 0, glyph: start }, { page: 1, glyph: end }, book)
+  }
+
+  it('a journal head of pieces drops on the first page too', () => {
+    const cover = first('body text of page 0',
+      ['0031-9007=16=116(6)=061102(16)', 740, 20], ['061102-1', 740, 380],
+      ['Published by the American Physical Society', 740, 520],
+    )
+    expect(texts(0, from(cover, later(1), later(2), later(3)))).toEqual([
+      `${issue} ${title} week ending ${date}`, '061102-1',
+    ])
+    expect(copyBodies('body text of page 0', 'body text of page 1')).toBe('body text of page 0 body text of page 1')
+  })
+
+  it('pieces merge back into one span so a hyphen still rejoins', () => {
+    expect(copyBodies('deep ones gener-', 'alize better')).toBe('deep ones generalize better')
+  })
+
+  it('a short piece elsewhere across is not running', () => {
+    const book = from(page(['the energy is conserved', 690, 20], ['(3)', 690, 700]), NO_PAGE, page(['(5)', 690, 60]))
+    expect(runningLines(0, book)).toEqual([])
+  })
+
+  const doi = 'DOI: 10.1371/journal.pmed.0020124'
+  it('a float stamp at a different height on each page is running', () => {
+    const article = (n: number, ...stamp: Part[]) => page(
+      [`body of page ${n}`, 300], ...stamp, ['PLoS Medicine | www.plosmedicine.org', 760, 60],
+    )
+    const book = from(
+      article(0), article(1, [doi + '.t002', 724, 220]), article(2, [doi + '.t003', 729, 40]),
+      article(3), article(4, [doi + '.t004', 690, 40]), article(5),
+    )
+    expect(texts(4, book).join(' ')).toContain(doi + '.t004')
+    expect(textAcross({ page: 3, glyph: 0 }, { page: 4, ...all }, book)).toBe('body of page 3 body of page 4')
+  })
+
+  it('a figure stamp matches a table stamp by its stem', () => {
+    const book = from(NO_PAGE, NO_PAGE, NO_PAGE, page([doi + '.g001', 726, 40]), page([doi + '.t004', 690, 40]))
+    expect(texts(3, book)).toEqual([doi + '.g001'])
+  })
+
+  it('the article doi without a twin stays', () => {
+    const book = from(page([doi, 722, 390]), page([doi + '.t001', 724]), page([doi + '.t002', 729]))
+    expect(texts(0, book)).toEqual([])
+  })
+
+  it('a short equation number a few points off stays', () => {
+    const book = from(NO_PAGE, page(['(3.1)', 700, 500, 6]), page(['(3.2)', 706, 500, 6]))
+    expect(texts(1, book)).toEqual([])
+  })
+
+  it('a stamp in the middle of a page stays', () => {
+    const book = from(page([doi + '.g002', 410]), page([doi + '.g003', 410]))
+    expect(texts(0, book)).toEqual([])
+  })
+})

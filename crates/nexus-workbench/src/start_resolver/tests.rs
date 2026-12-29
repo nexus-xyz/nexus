@@ -280,6 +280,34 @@ fn a_plan_is_not_refused_when_gateway_did_not_say() {
     assert_eq!(provider.value.as_deref(), Some("subscription:claude:own"));
 }
 
+/// Nobody chose to pay: the person's plan does, also while Gateway did not say anything. Without a plan, and after the
+/// person's own pick, it stays as it was.
+#[test]
+fn a_start_that_names_nobody_runs_on_the_connected_plan() {
+    let plan = "subscription:claude:own";
+    let silent = json!({ "signedIn": ["claude"], "access": null, "plansAllowed": false });
+    let with_key = json!({ "signedIn": ["claude"] });
+    let none = json!({ "signedIn": [] });
+    let off = json!({ "signedIn": ["claude"], "plansAllowed": false });
+    let picked = json!({ "via": { "claude": "nexus" } });
+    let nothing = Value::Null;
+    for (changes, unheard, picks, pays) in [
+        (&with_key, false, &nothing, plan),
+        (&silent, true, &nothing, plan),
+        (&silent, true, &picked, "nexus"),
+        (&with_key, false, &picked, "nexus"),
+        (&none, false, &nothing, "nexus"),
+        (&none, true, &nothing, "nexus"),
+        (&off, false, &nothing, "nexus"),
+    ] {
+        let mut facts = facts(changes);
+        facts.plans_unheard = unheard;
+        facts.picks = picks.clone();
+        let provider = answer(json!({ "agent": "claude" }), &facts).start.provider;
+        assert_eq!(provider.value.as_deref(), Some(pays), "{changes} {unheard} {picks}");
+    }
+}
+
 #[cfg(feature = "muse")]
 #[test]
 fn muse_offers_its_subscription_on_this_computer() {

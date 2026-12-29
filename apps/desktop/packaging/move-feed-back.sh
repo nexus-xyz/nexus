@@ -9,6 +9,9 @@
 # An installed build never installs an older version. So people who already updated stay where they are until a
 # newer release, and people who did not update yet stay on <version>.
 #
+# The feed can also offer the next app (`next`, which desktop-next-release.yml writes with `switch_to`). That offer stays.
+# A version that cannot read it is refused until somebody ends the offer, so a move back never ends it unsaid.
+#
 # It refuses a version whose folder is not complete (no SHA256SUMS), a manifest that names another version, and a feed
 # that is not after <version>. It writes only over the generation it read, so a release that moved the feed meanwhile
 # wins. Every call reads or writes one named object: the publishers may not list.
@@ -54,6 +57,19 @@ current="$(version_at "$pointer" "$at")"
 newer "$current" "$target" ||
   stop "The feed is at $current, which is not after $target. A move back goes to an older version. The feed did not move."
 
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+gcloud storage cat "$pointer#$at" > "$work/now.json"
+gcloud storage cat "$manifest#$at_manifest" > "$work/latest.json"
+offer="$(jq -r '(.next // {}) | [.[].version] | unique | join(", ")' "$work/now.json")"
+if [[ -n "$offer" ]]; then
+  [[ "$(jq -r '.readsNext == true' "$work/latest.json")" == true ]] ||
+    stop "The feed offers the next app $offer, and $target cannot read that offer. To end it first, run desktop-next-release with switch_to off. The feed did not move."
+  jq --slurpfile now "$work/now.json" '.next = $now[0].next' "$work/latest.json" > "$work/both.json"
+  mv "$work/both.json" "$work/latest.json"
+fi
+
 gcloud storage cp --if-generation-match="$at" --cache-control="$cache" --content-type=application/json \
-  "$manifest#$at_manifest" "$pointer"
+  "$work/latest.json" "$pointer"
 echo "The feed moved back from $current to $target."
+if [[ -n "$offer" ]]; then echo "It still offers the next app $offer. To end that, run desktop-next-release with switch_to off."; fi

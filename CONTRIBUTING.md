@@ -83,8 +83,8 @@ Formatting, for every change:
 cargo fmt --all -- --check
 ```
 
-The desktop app (`desktop.yml`, on Linux, macOS and Windows; the merge queue runs Linux only, and main runs all three
-after the merge):
+The GPUI app (`desktop.yml`) runs these checks on Linux, macOS and Windows. The merge queue runs only the Linux checks.
+After the merge, `main` runs all three systems when the GPUI paths change.
 
 ```sh
 cargo clippy --locked -p nexus-desktop-gpui --all-targets

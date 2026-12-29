@@ -1086,11 +1086,11 @@ Object.assign(tests, {
     const next = await open('/?project=pr_docs')
     await tray(next).first().waitFor()
     await box(next).fill('Bake the bread, early')
-    is('the lists', await next.getByText('Your projects are still loading.').count() > 0, true)
+    is('the lists', await box(next).getAttribute('aria-description'), 'Your projects are still loading.')
     await box(next).press('Enter')
     // The tray learns who pays after that Enter, so nobody saw it: that is asked before anything starts.
     known()
-    await next.getByText('This session will use Nexus credits.').first().waitFor()
+    await next.getByText("This session will use your organization's key.").first().waitFor()
     is('starts before the answers', wire.sent('createSession').length, 0)
     await next.getByRole('button', { name: 'Start', exact: true }).click()
     await until(() => wire.sent('createSession').length > 0)

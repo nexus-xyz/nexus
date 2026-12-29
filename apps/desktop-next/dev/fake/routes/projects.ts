@@ -12,6 +12,7 @@ interface Project {
   secrets: { name: string; updatedBy: string; updatedAt: string }[]
   setup: Record<string, unknown>
   text: string
+  description: string
 }
 
 const WHEN = '2026-12-20T10:00:00Z'
@@ -23,7 +24,7 @@ const LINKED = [
 ]
 /** All that the organization linked: `acme/unlinked` comes from org.ts. */
 export const linkedIn = (world: World) => [...LINKED, ...(world.linked ?? []).map((fullName, at) => ({ id: `77:${9100 + at}`, fullName }))]
-const made = (id: string, name: string, over: Partial<Project> = {}): Project => ({ id, name, ownerKind: 'org', role: 'admin', repos: [], members: [{ subjectKind: 'user', subjectId: 'u_sam', role: 'admin' }], secrets: [], setup: { status: 'unknown', currentVersion: 0, script: '' }, text: '', ...over })
+const made = (id: string, name: string, over: Partial<Project> = {}): Project => ({ id, name, ownerKind: 'org', role: 'admin', repos: [], members: [{ subjectKind: 'user', subjectId: 'u_sam', role: 'admin' }], secrets: [], setup: { status: 'unknown', currentVersion: 0, script: '' }, text: '', description: '', ...over })
 const projects = (world: World) =>
   part(world, 'projects', () =>
     new Map((world.cloud?.projects ?? []).filter(({ id }) => id !== world.spare).map((raw): [string, Project] => {
@@ -36,6 +37,7 @@ const projects = (world: World) =>
           secrets: [{ name: 'SENTRY_DSN', updatedBy: 'u_ana', updatedAt: WHEN }],
           setup: { status: 'failed', currentVersion: 3, verifiedVersion: 2, script: 'npm ci\nnpm run db:migrate', failedStep: 'npm run db:migrate', updatedAt: WHEN },
           text: 'Write in short sentences.',
+          description: 'The public website and its docs.',
           ...(!admin(world) && { role: 'member' as const }),
         }),
       ]
@@ -132,6 +134,12 @@ export default {
     check(project)
   },
   'POST /v1/projects/:id/setup/check': ({ world, params }) => check(mine(world, params.id!)),
+  'GET /v1/projects/:id/description': ({ world, params }) => ({ description: read(world, params.id!).description }),
+  'PUT /v1/projects/:id/description': ({ world, params, body }) => {
+    const description = (body as { description: string }).description.trim()
+    mine(world, params.id!).description = description
+    return { description }
+  },
   'GET /v1/projects/:id/instructions': ({ world, params }) => ({ text: read(world, params.id!).text }),
   'PUT /v1/projects/:id/instructions': ({ world, params, body }) => void Object.assign(mine(world, params.id!), { text: (body as { text: string }).text }),
 } satisfies Routes

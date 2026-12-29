@@ -660,8 +660,15 @@ async fn a_check_beside_a_setup_script_that_cannot_run_fails_and_still_deletes_i
     let host = host_file(dir.path());
     let built = build(&fake, &host, "0.1.0-internal.1").await;
     assert!(built.status.success(), "{}", text(&built));
-    // Once the home folder changed, and at once.
-    for way in ["1", "at-once"] {
+    // Once the home folder changed, at once, and what may happen while the script runs. Only `sleep` has a wake.
+    for (way, wakes) in [
+        ("1", "0"),
+        ("at-once", "0"),
+        ("fail", "0"),
+        ("stop", "0"),
+        ("wait", "0"),
+        ("sleep", "1"),
+    ] {
         // Here no systemd starts the stand-in, so the session has nothing to talk to.
         let output = nexus_workbench::process::async_command("sh")
             .arg(script_path().with_file_name("cloud-image-check.sh"))
@@ -669,6 +676,7 @@ async fn a_check_beside_a_setup_script_that_cannot_run_fails_and_still_deletes_i
             .env("BOAT_API_BASE", fake.url())
             .env("CHECK_IMAGE", "nexus-cloud")
             .env("CHECK_SETUP", way)
+            .env("CHECK_WAKES", wakes)
             .env("CHECK_SECONDS", "1")
             .env("CHECK_GRACE_S", "1")
             .env("CLOUD_IMAGE_POLL_S", "0.2")
