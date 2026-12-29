@@ -119,7 +119,7 @@ impl Workbench {
             .saved_session_start_place(scope, identity, project)?
             .unwrap_or(self.config().subsessions_runs_on);
         Ok(match resolve(place, requested) {
-            ChildTransport::Gateway if allow_local_fallback && !self.offers_cloud() => ChildTransport::Local,
+            ChildTransport::Gateway if allow_local_fallback && !self.offers_cloud_in(scope) => ChildTransport::Local,
             transport => transport,
         })
     }
@@ -127,6 +127,12 @@ impl Workbench {
     /// Whether this host can start a cloud subsession at all: it has Gateway's session routes.
     pub(crate) fn offers_cloud(&self) -> bool {
         self.inner.host.cloud_sessions().is_some()
+    }
+
+    /// [`Workbench::offers_cloud`] for a parent of `scope`, with that organization's own sign-in, which may not be the
+    /// one shown ([`Workbench::cloud_sessions_in`]).
+    pub(crate) fn offers_cloud_in(&self, scope: &str) -> bool {
+        self.cloud_sessions_in(scope).is_some()
     }
 }
 

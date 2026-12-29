@@ -17,6 +17,7 @@ use crate::linked::results::{
     unpageable_preview,
 };
 use crate::linked::{Halt, MAX_CLOUD_PROMPT, OrchCode, OrchError, refuse};
+use crate::store::ThreadRecord;
 use crate::{Live, Workbench};
 
 /// How often a wait reads a cloud child again.
@@ -100,10 +101,10 @@ impl CloudView {
 }
 
 impl Workbench {
-    fn sessions(&self) -> Result<std::sync::Arc<dyn CloudSessions>, OrchError> {
-        self.inner
-            .host
-            .cloud_sessions()
+    /// Gateway's session routes for the cloud children of `parent`, with the sign-in of the parent's own organization,
+    /// which may not be the one shown ([`Workbench::cloud_sessions_in`]).
+    fn sessions(&self, parent: &ThreadRecord) -> Result<std::sync::Arc<dyn CloudSessions>, OrchError> {
+        self.cloud_sessions_in(parent.scope.scope())
             .ok_or_else(|| OrchError::new(OrchCode::Failed, NO_CLOUD))
     }
 
@@ -137,7 +138,7 @@ impl Workbench {
     /// Refused here: the parent's checks (`org_mismatch`, `off`, `plan_mode`, `halted`), and bad text (`bad_input`).
     /// Gateway refuses an ended session (`session_ended`).
     pub async fn message_cloud_child(&self, parent_id: &str, child_id: &str, text: &str) -> Result<(), OrchError> {
-        let parent = self.orchestrating_shown_parent(parent_id)?;
+        let parent = self.orchestrating_parent(parent_id)?;
         self.cloud_parent_checks(&parent)?;
         if let Some(halt) = Halt::of(&parent) {
             return refuse(OrchCode::Halted, crate::linked::halts::refusal(halt));
@@ -159,7 +160,7 @@ impl Workbench {
             .cloud_child(parent_id, child_id)?
             .ok_or_else(|| not_yours(child_id))?;
         self.allow_nexus(&parent, child.agent)?;
-        self.sessions()?
+        self.sessions(&parent)?
             .message(child.id, format!("{lead}{text}"))
             .await
             .map_err(refusal_error)?;
@@ -170,15 +171,15 @@ impl Workbench {
     ///
     /// Refused outside the current organization, in Plan only, with orchestration off, or for another session's child.
     pub async fn stop_cloud_child(&self, parent_id: &str, child_id: &str) -> Result<bool, OrchError> {
-        let parent = self.orchestrating_shown_parent(parent_id)?;
+        let parent = self.orchestrating_parent(parent_id)?;
         self.check_plan_mutation(&parent, "stop subsessions")?;
         let child = self
             .cloud_child(parent_id, child_id)?
             .ok_or_else(|| not_yours(child_id))?;
         self.allow_nexus(&parent, child.agent)?;
-        let sessions = self.sessions()?;
+        let sessions = self.sessions(&parent)?;
         let before = sessions.read(child.id.clone()).await.map_err(refusal_error)?;
-        let parent = self.orchestrating_shown_parent(parent_id)?;
+        let parent = self.orchestrating_parent(parent_id)?;
         self.check_plan_mutation(&parent, "stop subsessions")?;
         self.allow_nexus(&parent, child.agent)?;
         sessions.stop(child.id).await.map_err(refusal_error)?;
@@ -203,7 +204,7 @@ impl Workbench {
         if cloud.is_empty() {
             return Ok(children);
         }
-        let sessions = self.sessions()?;
+        let sessions = self.sessions(&self.orchestrating_parent(parent_id)?)?;
         for child in cloud {
             let view = self.cloud_view(sessions.as_ref(), child).await?;
             children.sessions.push(ChildInfo {
@@ -256,7 +257,7 @@ impl Workbench {
                 ),
             );
         }
-        let parent = self.orchestrating_shown_parent(parent_id)?;
+        let parent = self.orchestrating_parent(parent_id)?;
         if let Some(halt) = Halt::of(&parent) {
             return refuse(OrchCode::Halted, crate::linked::halts::refusal(halt));
         }
@@ -265,7 +266,7 @@ impl Workbench {
             None => !self.reader().children(parent_id)?.is_empty(),
         };
         let deadline = tokio::time::Instant::now() + wait.timeout;
-        let cloud_wait = self.cloud_wait(parent_id, &cloud_ids, wait.mode, deadline);
+        let cloud_wait = self.cloud_wait(&parent, &cloud_ids, wait.mode, deadline);
         if !has_local {
             // A wait of its own, so a newer wait replaces it and its answer has a receipt to confirm.
             let (guard, _) = self.open_slot(parent_id, self.run_of(parent_id), cloud_ids.clone());
@@ -318,12 +319,13 @@ impl Workbench {
     /// answer's receipt confirms them.
     async fn cloud_wait(
         &self,
-        parent_id: &str,
+        parent: &ThreadRecord,
         ids: &[String],
         mode: WaitMode,
         deadline: tokio::time::Instant,
     ) -> Result<(Vec<(SessionResult, bool)>, Vec<Running>), OrchError> {
-        let sessions = self.sessions()?;
+        let parent_id = parent.summary.id.as_str();
+        let sessions = self.sessions(parent)?;
         loop {
             let mut results = Vec::new();
             let mut running = Vec::new();

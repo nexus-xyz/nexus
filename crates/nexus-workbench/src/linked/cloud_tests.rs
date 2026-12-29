@@ -105,11 +105,35 @@ impl CloudSessions for Arc<FakeGateway> {
     }
 }
 
+/// The Gateway of the organization shown now, and the sign-ins kept for the runs of the ones left, by scope and
+/// identity.
+type Switched = (Arc<FakeGateway>, Vec<(String, String)>);
+
 struct TestHost {
     gateway: Option<Arc<FakeGateway>>,
+    /// Set once the person switched organization. `gateway` is then the kept sign-in's.
+    switched: Mutex<Option<Switched>>,
+}
+
+impl TestHost {
+    fn kept(&self) -> Vec<(String, String)> {
+        let switched = self.switched.lock().expect("switched");
+        switched.as_ref().map(|(_, kept)| kept.clone()).unwrap_or_default()
+    }
 }
 
 impl Host for TestHost {
+    fn background_sign_ins(&self) -> Vec<(String, String)> {
+        self.kept()
+    }
+    fn cloud_sessions_for(&self, scope: &str, shown: bool) -> Option<Arc<dyn CloudSessions>> {
+        if shown {
+            return self.cloud_sessions();
+        }
+        let kept = self.kept().iter().any(|(of, _)| of == scope);
+        let gateway = self.gateway.clone().filter(|_| kept)?;
+        Some(Arc::new(gateway) as Arc<dyn CloudSessions>)
+    }
     fn launch(&self, _: LaunchRequest) -> BoxFuture<'static, crate::Result<Launch>> {
         Box::pin(async { Err("no local agents in this test".into()) })
     }
@@ -121,6 +145,9 @@ impl Host for TestHost {
     }
     fn emit(&self, _: Emit) {}
     fn cloud_sessions(&self) -> Option<Arc<dyn CloudSessions>> {
+        if let Some((shown, _)) = self.switched.lock().expect("switched").as_ref() {
+            return Some(Arc::new(shown.clone()) as Arc<dyn CloudSessions>);
+        }
         self.gateway
             .clone()
             .map(|gateway| Arc::new(gateway) as Arc<dyn CloudSessions>)
@@ -130,7 +157,20 @@ impl Host for TestHost {
 struct Setup {
     workbench: Workbench,
     gateway: Arc<FakeGateway>,
+    host: Arc<TestHost>,
     dir: std::path::PathBuf,
+}
+
+impl Setup {
+    /// The person switches to `gw|other`, whose Gateway this answers, and the host keeps the sign-in to `gw|org` for
+    /// its runs.
+    fn switch_keeping(&self) -> Arc<FakeGateway> {
+        let shown = Arc::new(FakeGateway::default());
+        let kept = vec![("gw|org".to_owned(), "person".to_owned())];
+        *self.host.switched.lock().expect("switched") = Some((shown.clone(), kept));
+        self.workbench.set_scope("gw|other");
+        shown
+    }
 }
 
 impl Drop for Setup {
@@ -157,14 +197,15 @@ fn setup(name: &str, cloud: bool, sessions: &[&str], mode: &str) -> Setup {
         assert!(status.success());
     }
     let gateway = Arc::new(FakeGateway::default());
-    let host = TestHost {
+    let host = Arc::new(TestHost {
         gateway: cloud.then(|| gateway.clone()),
-    };
+        switched: Mutex::default(),
+    });
     let config = Config {
         scope: "gw|org".into(),
         ..Config::default()
     };
-    let workbench = Workbench::new(Store::in_memory().expect("store"), Arc::new(host), config).expect("workbench");
+    let workbench = Workbench::new(Store::in_memory().expect("store"), host.clone(), config).expect("workbench");
     let project = workbench.add_project(&dir).expect("project");
     workbench.set_claude_trust(&project.id, true).expect("trusted");
     let summary: ThreadSummary = serde_json::from_value(json!({
@@ -189,6 +230,7 @@ fn setup(name: &str, cloud: bool, sessions: &[&str], mode: &str) -> Setup {
     Setup {
         workbench,
         gateway,
+        host,
         dir,
     }
 }
@@ -266,6 +308,52 @@ async fn a_gateway_child_starts_as_a_cloud_session_under_its_parent() {
         .expect("retry");
     assert_eq!(again, started);
     assert_eq!(s.gateway.starts.lock().expect("starts").len(), 1);
+}
+
+/// The person switched to another organization while the parent's run goes on: its cloud child starts, is read,
+/// messaged and stopped with the sign-in kept for the parent's own organization. The organization shown hears nothing.
+#[tokio::test]
+async fn a_parent_in_the_organization_left_keeps_its_cloud_children_on_its_own_sign_in() {
+    let s = setup("kept", true, &["ns_1"], "acceptEdits");
+    let shown = s.switch_keeping();
+    let started = gateway_start(&s, child("Fix the login page.", None))
+        .await
+        .expect("started");
+    assert_eq!(s.gateway.starts.lock().expect("starts").len(), 1);
+    let listed = s.workbench.list_children_everywhere("t_parent").await.expect("listed");
+    assert!(listed.sessions.iter().any(|child| child.session_id == started.id));
+    s.workbench
+        .message_cloud_child("t_parent", &started.id, "Also the logout page.")
+        .await
+        .expect("messaged");
+    assert_eq!(s.gateway.messages.lock().expect("messages").len(), 1);
+    assert!(
+        s.workbench
+            .stop_cloud_child("t_parent", &started.id)
+            .await
+            .expect("stopped")
+    );
+    assert_eq!(*s.gateway.stops.lock().expect("stops"), [started.id]);
+    assert!(shown.starts.lock().expect("starts").is_empty());
+    assert!(shown.messages.lock().expect("messages").is_empty());
+    assert!(shown.stops.lock().expect("stops").is_empty());
+}
+
+/// Once the host drops the kept sign-in (a sign-out, another person, no run left), the parent's organization has no
+/// sign-in here: its cloud child is refused, and never goes with the sign-in of the organization shown.
+#[tokio::test]
+async fn a_parent_in_the_organization_left_starts_no_cloud_child_once_its_sign_in_goes() {
+    let s = setup("dropped", true, &["ns_1"], "acceptEdits");
+    let shown = s.switch_keeping();
+    if let Some((_, kept)) = s.host.switched.lock().expect("switched").as_mut() {
+        kept.clear();
+    }
+    let refused = gateway_start(&s, child("Fix the login page.", None))
+        .await
+        .expect_err("no sign-in for its organization");
+    assert_eq!(refused.code, OrchCode::OrgMismatch);
+    assert!(s.gateway.starts.lock().expect("starts").is_empty());
+    assert!(shown.starts.lock().expect("starts").is_empty());
 }
 
 #[tokio::test]

@@ -2856,12 +2856,6 @@ impl Workbench {
         self.orchestrating_parent_matching(parent_id, |owner| self.in_run_scope(owner))
     }
 
-    /// [`Workbench::orchestrating_parent`] in the organization shown only: for what goes to Gateway on the current
-    /// sign-in, as cloud subsessions do.
-    pub(crate) fn orchestrating_shown_parent(&self, parent_id: &str) -> Result<ThreadRecord, OrchError> {
-        self.orchestrating_parent_matching(parent_id, |owner| self.in_scope(owner))
-    }
-
     /// Authorize the caller against the same config snapshot a usage report uses.
     pub(crate) fn orchestrating_parent_with_config(
         &self,

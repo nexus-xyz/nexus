@@ -296,7 +296,9 @@ impl Workbench {
     }
 
     async fn start_cloud_child(&self, parent_id: &str, child: StartChild) -> Result<CloudChild, OrchError> {
-        let Some(parent) = self.reader().thread(parent_id)?.filter(|p| self.in_scope(&p.scope)) else {
+        // A parent in an organization the person switched away from starts it there, with that organization's kept
+        // sign-in: Gateway files it in the parent's organization, never in the one shown.
+        let Some(parent) = self.reader().thread(parent_id)?.filter(|p| self.in_run_scope(&p.scope)) else {
             return refuse(
                 OrchCode::OrgMismatch,
                 "That session is not in the organization Nexus is signed in to.",
@@ -315,7 +317,7 @@ impl Workbench {
             Some(key) => key.clone(),
             None => uuid::Uuid::new_v4().to_string(),
         };
-        let Some(sessions) = self.inner.host.cloud_sessions() else {
+        let Some(sessions) = self.cloud_sessions_in(parent.scope.scope()) else {
             return refuse(OrchCode::Failed, NO_CLOUD);
         };
         let gate = self.creation_gate(&format!("cloud:{parent_id}:{key}"));

@@ -610,7 +610,7 @@ impl Workbench {
                     cross_project,
                     review,
                     location: review.is_none().then(|| place::location_of(placed)),
-                    cloud: account.is_none() && review.is_none() && self.offers_cloud(),
+                    cloud: account.is_none() && review.is_none() && self.offers_cloud_in(record.scope.scope()),
                 },
                 answer,
             };

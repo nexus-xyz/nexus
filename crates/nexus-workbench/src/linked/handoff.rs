@@ -132,7 +132,9 @@ impl Workbench {
         hand_off: &HandOff,
         trees: &std::collections::HashMap<String, super::Tree>,
     ) -> Result<HandoffAdmission, OrchError> {
-        let Some(caller) = self.reader().thread(caller_id)?.filter(|c| self.in_scope(&c.scope)) else {
+        // A caller in an organization the person switched away from hands off there: the new session is filed in the
+        // caller's organization (`admit_handoff` copies its scope) and starts on that organization's kept sign-in.
+        let Some(caller) = self.reader().thread(caller_id)?.filter(|c| self.in_run_scope(&c.scope)) else {
             return refuse(
                 OrchCode::OrgMismatch,
                 "That session is not in the organization Nexus is signed in to.",
@@ -346,7 +348,7 @@ impl Workbench {
             None => caller.summary.id.clone(),
             Some(target) => {
                 let child = self.direct_child(caller_id, target)?;
-                if !self.in_scope(&child.scope) {
+                if !self.in_run_scope(&child.scope) {
                     return refuse(
                         OrchCode::OrgMismatch,
                         "That session is not in the organization Nexus is signed in to.",
