@@ -272,6 +272,8 @@ export function browserPlatform(): Platform {
     'project.files': async () => (await import('./projectSample')).files(),
     'project.changes': () => [{ path: 'src/auth/login.ts', status: 'modified' }],
     'project.read': async ({ path }) => (await import('./projectSample')).read(path),
+    // A browser reaches no cloud machine's engine: the fake's machines took the answer.
+    'project.carryTrust': ({ sessions }) => Object.fromEntries(sessions.map((session) => [session, 'settled' as const])),
     // A browser has no way to ask for it.
     'app.keepStorage': () => {},
     // The browser asks the person itself, and has no page of settings that a website may open.

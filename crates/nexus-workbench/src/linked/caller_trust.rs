@@ -28,17 +28,18 @@ const NOT_TRUSTED: &str = "You chose Don't trust for this project. \
                            Start a session from Nexus. \
                            To trust the project, right-click the project in the Nexus sidebar and choose Trust project.";
 
-/// On a cloud machine the sidebar's trust answer never reaches this engine yet, so the usual "right-click the project"
-/// line would send the person to a menu that can't help.
-const CLOUD_NOT_ANSWERED: &str = "This cloud machine's copy of the project has no trust answer. \
+/// On a cloud machine the answer comes from the person's computer: the Nexus app passes Trust for the project's folders
+/// there to the machine's copy while the machine is awake (apps/desktop-next/src/host/cloudTrust.ts and the GPUI app's
+/// trust_carry.rs). It never changes an answer the copy has.
+const CLOUD_NOT_ANSWERED: &str = "This cloud machine's copy of the project has no trust answer yet. \
                                   This session can't start or schedule other sessions. \
-                                  Trust for a cloud machine's copy can't be set from the Nexus sidebar yet: \
-                                  start other sessions from a session of this project on your computer, where its trust applies.";
+                                  To trust it, open the Nexus app on your computer, right-click the project in the sidebar \
+                                  and choose Trust project. The app passes Trust to this machine while it is awake.";
 
-const CLOUD_NOT_TRUSTED: &str = "This cloud machine's copy of the project is not trusted. \
+const CLOUD_NOT_TRUSTED: &str = "This cloud machine's copy of the project is set to Don't trust. \
                                  This session can't start or schedule other sessions. \
-                                 Trust for a cloud machine's copy can't be set from the Nexus sidebar yet: \
-                                 start other sessions from a session of this project on your computer, where its trust applies.";
+                                 Nexus keeps the answer this machine has: \
+                                 start other sessions from a session of this project on your computer.";
 
 const TRUST_UNREADABLE: &str = "Nexus could not read this project's trust answer. \
                                This session can't start or schedule other sessions. Try again.";

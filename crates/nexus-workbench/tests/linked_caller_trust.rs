@@ -114,23 +114,30 @@ async fn each_refusal_names_the_condition_that_failed() {
     done(s).await;
 }
 
-/// On a cloud machine the sidebar can't set trust yet, so no refusal there points at the sidebar.
+/// On a cloud machine the answer comes from the app on the person's computer, which passes Trust while the machine is
+/// awake and never changes an answer the machine has. Each refusal there says so.
 #[tokio::test]
-async fn a_refusal_on_a_cloud_machine_does_not_point_at_the_sidebar() {
+async fn a_refusal_on_a_cloud_machine_says_where_its_answer_comes_from() {
     let s = setup_unanswered("caller-cloud-reasons", Limits::default());
     s.host.cloud_machine.store(true, std::sync::atomic::Ordering::SeqCst);
     let lead = root(&s, new_root(&s.project, "Plan the release")).await;
-    for case in ["never answered", "not trusted"] {
-        if case == "not trusted" {
-            s.workbench
-                .set_claude_trust(&s.project, false)
-                .unwrap_or_else(|e| panic!("{e}"));
-        }
-        let (code, message) = refused(&s, &lead.id, child(SessionAgent::Claude, "Build here")).await;
-        assert_eq!(code, OrchCode::ProjectUntrusted, "{case}: {message}");
-        assert!(message.contains("cloud machine's copy"), "{case}: {message}");
-        assert!(!message.contains("right-click"), "{case}: {message}");
-    }
+    refused_for(
+        &s,
+        &lead,
+        "never answered",
+        "The app passes Trust to this machine while it is awake",
+    )
+    .await;
+    s.workbench
+        .set_claude_trust(&s.project, false)
+        .unwrap_or_else(|e| panic!("{e}"));
+    let (code, message) = refused(&s, &lead.id, child(SessionAgent::Claude, "Build here")).await;
+    assert_eq!(code, OrchCode::ProjectUntrusted, "{message}");
+    assert!(message.contains("Nexus keeps the answer this machine has"), "{message}");
+    assert!(
+        !message.contains("right-click"),
+        "Trust project would not change it: {message}"
+    );
     done(s).await;
 }
 

@@ -3,7 +3,7 @@ import { useLists } from '@/models/sessions'
 import { joinProjects, type ListedProject } from '@/models/sessions/join'
 import { useNotices } from '@/models/notices'
 import { setPlatform } from '@/services/platform'
-import { allTrusted, foldersOf, needsTrust, trustProject } from './trust'
+import { allTrusted, carries, carryToCloud, foldersOf, needsTrust, resetCarry, sessionsToCarry, trustProject } from './trust'
 
 // The project menu's trust row (trust.ts): what it speaks for, when it offers Trust or Untrust, and what a press writes.
 
@@ -18,15 +18,26 @@ let refuses = new Set<string>()
 const writes: { project: string; trusted: boolean }[] = []
 const settled = () => new Promise((done) => setTimeout(done, 0))
 
+const carriedTo: string[][] = []
+let asleep = new Set<string>()
+
 beforeEach(() => {
+  resetCarry()
   trust = { here: null, also: true, alone: null }
   refuses = new Set()
   writes.length = 0
+  carriedTo.length = 0
+  asleep = new Set()
   useNotices.setState([], true)
   const call = vi.fn(async (method: string, args: { project: string; trusted?: boolean }) => {
     if (method === 'local.folder') {
       if (!(args.project in trust)) throw new Error('no such project')
       return { trusted: trust[args.project], turnsOn: {}, memory: 'shared' }
+    }
+    if (method === 'project.carryTrust') {
+      const { sessions } = args as unknown as { sessions: string[] }
+      carriedTo.push(sessions)
+      return Object.fromEntries(sessions.map((session) => [session, asleep.has(session) ? 'again' : 'settled']))
     }
     if (method === 'local.trustFolder') {
       if (refuses.has(args.project)) throw new Error('The store is read-only.')
@@ -38,7 +49,14 @@ beforeEach(() => {
   })
   setPlatform({ os: 'linux', has: { localEngine: true }, call } as never)
   const projects = [docs, both, also, alone]
-  useLists.setState({ projects, joined: joinProjects(projects, [{ id: 'docs', repos: [{ name: 'acme/docs' }] }]) })
+  const row = (id: string, project: string | null) => ({ id, project }) as never
+  const sessions = new Map([
+    ['cs_docs', { row: row('cs_docs', 'docs'), server: 'cloud' as const }],
+    ['cs_more', { row: row('cs_more', 'docs'), server: 'cloud' as const }],
+    ['cs_other', { row: row('cs_other', 'other'), server: 'cloud' as const }],
+    ['ls_here', { row: row('ls_here', 'here'), server: 'local' as const }],
+  ])
+  useLists.setState({ projects, sessions, joined: joinProjects(projects, [{ id: 'docs', repos: [{ name: 'acme/docs' }] }]) })
 })
 
 test('a Gateway project speaks for the folders the sidebar shows under it; a folder for itself', () => {
@@ -85,7 +103,39 @@ test('Untrust writes no to every folder', async () => {
   expect(useNotices.getState().at(-1)?.title).toMatch(/^Untrusted\./)
 })
 
+test("the cloud copies take Trust only when a folder here is trusted and none is Don't trust", async () => {
+  needsTrust('docs')
+  await settled()
+  expect(carries('docs'), 'here never answered, also trusted').toBe(true)
+  expect(sessionsToCarry()).toEqual(['cs_docs', 'cs_more'])
+  trust.here = false
+  needsTrust('docs')
+  await settled()
+  expect(carries('docs'), "Don't trust is never carried").toBe(false)
+  expect(sessionsToCarry()).toEqual([])
+  trust.here = null
+  trust.also = null
+  needsTrust('docs')
+  await settled()
+  expect(carries('docs'), 'no answer is never carried').toBe(false)
+})
+
+test('each cloud session is carried once; one whose machine sleeps is tried again later; trusting again checks all', async () => {
+  needsTrust('docs')
+  await settled()
+  asleep.add('cs_more')
+  await carryToCloud()
+  expect(carriedTo).toEqual([['cs_docs', 'cs_more']])
+  expect(sessionsToCarry(), 'the sleeping one waits before it is tried again').toEqual([])
+  expect(sessionsToCarry(Date.now() + 121_000)).toEqual(['cs_more'])
+  await trustProject('docs')
+  expect(sessionsToCarry(), 'Trust project checks every cloud copy again').toEqual(['cs_docs', 'cs_more'])
+})
+
 test('a write that fails is told, not passed off as trusted', async () => {
+  trust.also = null
+  needsTrust('docs')
+  await settled()
   refuses.add('also')
   await trustProject('docs')
   expect(useNotices.getState().at(-1)).toMatchObject({ tone: 'error', title: "Couldn't trust this project", description: 'The store is read-only.' })
