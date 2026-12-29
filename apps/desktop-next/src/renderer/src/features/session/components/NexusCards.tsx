@@ -1,6 +1,6 @@
 import { type ReactNode, type Ref, Suspense, useRef, useState } from 'react'
 import { type QueryClient, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Bell, Brain, Check, CircleAlert, Clock3, ExternalLink, type LucideIcon, Mail, Plug, SquareTerminal, X } from 'lucide-react'
+import { Bell, Brain, Check, CircleAlert, Clock3, ExternalLink, type LucideIcon, Mail, SquareTerminal, X } from 'lucide-react'
 import type { Consent, Hold, NexusCard } from '@shared/nexus-agent/cards'
 import { showHidden } from '@shared/links'
 import { cn } from '@/lib/cn'
@@ -13,6 +13,7 @@ import { sendMessage, useLive, useSessionRow } from '@/models/sessions'
 import { call } from '@/services/platform'
 import { Button, Icon } from '@/ui'
 import { useHold } from '../hold'
+import { CATALOG, ServiceLogo } from './ServiceLogo'
 import { SubsessionCard } from './Subsession'
 
 // What Nexus adds under an answer: what it did elsewhere, what it remembered, what it needs, the sessions it started.
@@ -29,8 +30,7 @@ export function NexusCards({ card, session, at }: { card: NexusCard; session: st
       return <WriteLine card={card} session={session} at={at} />
     case 'held':
       return (
-        <Line icon={Mail}>
-          <Words>{card.text}</Words>
+        <Line icon={Mail} words={card.text}>
           <Held hold={card.hold} />
         </Line>
       )
@@ -48,16 +48,14 @@ export function NexusCards({ card, session, at }: { card: NexusCard; session: st
       )
     case 'refused':
       return (
-        <Line icon={CircleAlert} bad>
-          <Words>{card.text}</Words>
+        <Line icon={CircleAlert} bad service={card.consent?.connector} words={card.text}>
           {card.url && <Out url={card.url} />}
           {card.consent && <AllowWrites consent={card.consent} session={session} at={at} />}
         </Line>
       )
     case 'link':
       return (
-        <Line icon={ExternalLink}>
-          <Words>{card.text}</Words>
+        <Line icon={ExternalLink} words={card.text}>
           <Out url={card.url} />
         </Line>
       )
@@ -68,17 +66,38 @@ export function NexusCards({ card, session, at }: { card: NexusCard; session: st
   }
 }
 
-/** A line with a mark, words, and what can be done about it. `detail` stands under it. */
-const Line = ({ icon, bad, detail, children, ref }: { icon: LucideIcon; bad?: boolean; detail?: string; children: ReactNode; ref?: Ref<HTMLDivElement> }) => (
-  <div ref={ref} className="mt-1 rounded-md bg-card py-1.5 pr-1.5 pl-3 text-sm ring-1 ring-ring-panel first:mt-0">
-    <div className="flex min-h-7 flex-wrap items-center gap-x-2.5 gap-y-1">
-      <Icon icon={icon} size={14} className={cn('shrink-0', bad ? 'text-destructive' : 'text-icon')} />
-      {children}
+interface LineProps {
+  icon?: LucideIcon
+  /** The connector it is about: its logo leads, and the icon goes to what became of it. */
+  service?: string
+  /** Leads in place of the icon, in the middle of the line. */
+  lead?: ReactNode
+  bad?: boolean
+  words: string
+  /** The words no longer hold. */
+  gone?: boolean
+  /** Under the words. */
+  detail?: string
+  children?: ReactNode
+  ref?: Ref<HTMLDivElement>
+}
+/** A line with a mark, words, and what can be done about it. That stands in the middle of the whole line, however many lines the words take. */
+function Line({ icon, service, lead, bad, words, gone, detail, children, ref }: LineProps) {
+  const mark = icon && <Icon icon={icon} size={14} className={cn('shrink-0', bad ? 'text-destructive' : 'text-icon')} />
+  return (
+    <div ref={ref} className={cn('mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 rounded-md bg-card py-1.5 pr-1.5 text-sm ring-1 ring-ring-panel first:mt-0', lead ? 'pl-2' : 'pl-3')}>
+      {lead ?? <span className="flex h-7 w-4 shrink-0 items-center justify-center self-start">{service ? <ServiceLogo connector={service} /> : mark}</span>}
+      <div className="selectable min-w-32 flex-1 py-1 break-words">
+        <p className={gone ? 'text-faint line-through' : 'text-foreground'}>{showHidden(words)}</p>
+        {detail && <p className="text-xs text-pretty text-muted-foreground">{detail}</p>}
+      </div>
+      <div className="ml-auto flex flex-wrap items-center justify-end gap-x-2.5 gap-y-1 empty:hidden">
+        {service && mark}
+        {children}
+      </div>
     </div>
-    {detail && <p className="selectable pb-0.5 pl-6 text-xs text-pretty text-muted-foreground">{detail}</p>}
-  </div>
-)
-const Words = ({ children }: { children: string }) => <span className="selectable min-w-32 flex-1 break-words text-foreground">{showHidden(children)}</span>
+  )
+}
 const Out = ({ url }: { url: string }) => (
   <Button size="sm" variant="ghost" icon={ExternalLink} onClick={() => openUrl(url)}>
     Open
@@ -108,8 +127,7 @@ function WriteLine({ card: { write, state, text, url, hold, always, consent }, s
   // The service says why in words of its own, when there is more than the state to say.
   const detail = [(bad || state === 'replaced') && text, always && 'Nexus will not ask for this kind again. Change it in Settings, under Permissions.'].filter(Boolean).join(' ')
   return (
-    <Line icon={icon} bad={bad} detail={detail && showHidden(detail)}>
-      <Words>{write.summary}</Words>
+    <Line icon={icon} bad={bad} service={write.connector} words={write.summary} detail={detail && showHidden(detail)}>
       {hold ? <Held hold={hold} /> : <State bad={bad}>{word}</State>}
       {url && <Out url={url} />}
       {bad && consent && <AllowWrites consent={consent} session={session} at={at} />}
@@ -160,7 +178,7 @@ function AllowWrites({ consent: { connector, org }, session, at }: { consent: Co
 }
 
 /** Read at the press: one that comes early waits for the list. */
-const connectorOf = async (client: QueryClient, id: string) => (await client.ensureQueryData({ queryKey: ['connections', 'catalog'], queryFn: () => call('connections.catalog') })).find((one) => one.id === id)
+const connectorOf = async (client: QueryClient, id: string) => (await client.ensureQueryData(CATALOG)).find((one) => one.id === id)
 
 /** On the screen, with nothing over it. */
 function inSight(element: Element): boolean {
@@ -192,8 +210,7 @@ export function ConnectLine({ connector, label, line, children }: Omit<Of<'conne
     start().catch(failed(`Couldn't connect ${label}`)).finally(() => setBusy(false))
   }
   return (
-    <Line ref={card} icon={Plug} detail={showHidden(line)}>
-      <Words>{label}</Words>
+    <Line ref={card} lead={<ServiceLogo connector={connector} tile />} words={label} detail={showHidden(line)}>
       {connected ? (
         <>
           <State live>Connected</State>
@@ -240,8 +257,7 @@ function Remembered({ note }: { note: { id: string; text: string } }) {
     void client.invalidateQueries({ queryKey: ['nexus', 'memory'] })
   }
   return (
-    <Line icon={Brain}>
-      <span className={cn('selectable min-w-32 flex-1 break-words', state === 'gone' ? 'text-faint line-through' : 'text-foreground')}>{showHidden(note.text)}</span>
+    <Line icon={Brain} words={note.text} gone={state === 'gone'}>
       <State live>{state === 'gone' ? 'Deleted' : state === 'failed' ? "Couldn't undo it" : 'Saved to memory'}</State>
       {state !== 'gone' && (
         <Button size="sm" variant="ghost" loading={state === 'busy'} onClick={() => void undo()}>
@@ -260,8 +276,7 @@ function Started({ card, session }: { card: Of<'session'>; session: string }) {
   const known = useSessionRow(card.id ?? '')
   if (card.id && known) return <SubsessionCard child={card.id} more={<TakeOver child={card.id} session={session} />} />
   return (
-    <Line icon={SquareTerminal} detail={card.detail && showHidden(card.detail)}>
-      <Words>{card.title}</Words>
+    <Line icon={SquareTerminal} words={card.title} detail={card.detail && showHidden(card.detail)}>
       <State>{stateName(showHidden(card.state))}</State>
       <Out url={card.url} />
     </Line>
@@ -327,8 +342,7 @@ function Alert({ card }: { card: Of<'watch'> }) {
     }
   }
   return (
-    <Line icon={Bell} detail={error} bad={!!error}>
-      <Words>{card.text}</Words>
+    <Line icon={Bell} words={card.text} detail={error} bad={!!error}>
       {state === 'on' ? (
         <State live>Alert on</State>
       ) : (
