@@ -5,7 +5,7 @@ import base from './default'
 
 // Bots in every state: more than the sidebar shows, the person's own and the company's, and what they did.
 
-const bot = (id: string, name: string, job: string, more: Partial<FakeBot> = {}): FakeBot => ({ id, kind: 'bot', name, job, avatar: '', ownerKind: 'person', agent: 'claude-code', model: 'claude-opus-5-6', effort: 'high', fast: false, pays: 'credits', runsOn: 'cloud', projects: ['pr_docs'], trust: 'ask_first', limits: { runsPerHour: 20 }, paused: false, ...more })
+const bot = (id: string, name: string, job: string, more: Partial<FakeBot> = {}): FakeBot => ({ id, kind: 'bot', name, job, avatar: '', ownerKind: 'person', agent: 'claude-code', model: 'claude-opus-5-6', effort: 'high', fast: false, pays: 'credits', runsOn: 'cloud', projects: ['pr_docs'], audience: 'projects', trust: 'ask_first', limits: { runsPerHour: 20 }, paused: false, ...more })
 const run = (id: string, minutes: number, status: string, more: Partial<FakeRun> = {}): FakeRun => ({
   id,
   status,

@@ -23,7 +23,7 @@ export const SavedList = memo(function SavedList() {
   for (const row of away) {
     const folder = projects.find(({ id }) => id === row.project)
     const group = folder?.group && projects.find(({ id }) => id === folder.group)
-    const name = row.project === workspace ? '' : (group || folder)?.name ?? ''
+    const name = row.server === 'nexus' ? 'Nexus' : row.project === workspace ? '' : (group || folder)?.name ?? ''
     groups.set(name, [...(groups.get(name) ?? []), row])
   }
   return (

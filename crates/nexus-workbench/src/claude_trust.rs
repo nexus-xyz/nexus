@@ -864,6 +864,16 @@ impl Workbench {
         let Some(limit) = settings_limit(agent) else {
             return Launch::default();
         };
+        limit(self.project_trust_place(project, folder, review, thread), events)
+    }
+
+    pub(crate) fn project_trust_place<'a>(
+        &self,
+        project: &'a Project,
+        folder: &'a Path,
+        review: bool,
+        thread: &str,
+    ) -> Place<'a> {
         let trusted = match self.desktop_trust(thread, &project.path) {
             Some(desktop) => desktop,
             None => self.store().claude_trust(&project.id).unwrap_or_else(|error| {
@@ -871,13 +881,12 @@ impl Workbench {
                 None
             }),
         };
-        let place = Place {
+        Place {
             trusted,
             root: Path::new(&project.path),
             folder,
             review,
-        };
-        limit(place, events)
+        }
     }
 }
 

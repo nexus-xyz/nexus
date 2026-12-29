@@ -18,7 +18,7 @@ interface Props {
   cap: number
   close(): void
   /** It closes once this is done. A failure shows in it, and what was typed stays. */
-  save(requests: TriggerRequest[], draft: TriggerDraft): Promise<unknown>
+  save(requests: TriggerRequest[]): Promise<unknown>
 }
 
 /** What wakes the bot, and what it does then. */
@@ -36,7 +36,7 @@ export function TriggerForm({ start, editing, projects, cap, close, save }: Prop
     if (why) return setError(why)
     setSaving(true)
     try {
-      await save(requestsOf(draft, repos, cap), draft)
+      await save(requestsOf(draft, repos, cap))
       close()
     } catch (failure) {
       setError(plainError(failure instanceof Error ? failure.message : String(failure)).words)

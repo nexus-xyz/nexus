@@ -16,6 +16,8 @@ export interface DesktopPrefs {
   keepDisplayOn: boolean
   /** Sessions with their own say: awake for any of their work, or never. The rest follow `keepAwake`. */
   keepAwakeSessions: Record<string, 'always' | 'never'>
+  /** While Remote control is on, the computer stays awake so a phone always reaches it: on a laptop, while on power. */
+  keepAwakeRemote: boolean
   /** Quitting leaves this computer's agents at work, and does not ask. */
   keepAgents: boolean
   /** The Browser opens when the agent starts a server. */

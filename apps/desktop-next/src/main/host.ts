@@ -7,6 +7,7 @@ import { noteError } from './errors'
 import { leaveAgents } from './leftovers'
 import { log } from './log'
 import { policy } from './policy'
+import { setRemoteOn } from './remoteOn'
 import { openOutside } from './security'
 import { noteLate } from './stoodStill'
 import { replaces } from './updates'
@@ -52,10 +53,13 @@ function open() {
     else if (message.kind === 'seal') void (process.platform === 'darwin' ? sealedByMac(message) : Promise.resolve(sealed(message))).then((answer) => tell(answer))
     else if (message.kind === 'old-secret') void answerOldSecret(message.id, message.account, !!replaces()).then((answer) => tell(answer))
     else if (message.kind === 'agents-stopped-there') leaveAgents(message.sessions)
+    else if (message.kind === 'remote-on') setRemoteOn(message.on)
     else hear(message)
   })
   made.on('exit', (code) => {
     if (host === made) host = null
+    // The next host says again.
+    setRemoteOn(false)
     if (stopped) return
     const now = Date.now()
     ends = [...ends.filter((at) => now - at < 60_000), now]

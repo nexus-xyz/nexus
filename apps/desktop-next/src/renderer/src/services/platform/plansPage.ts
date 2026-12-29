@@ -2,7 +2,7 @@ import type { Approving, PlanApproval, PlanDelivery, PlansApi } from '@shared/co
 import { type Gateway, GatewayError } from '@shared/gateway'
 import { endAttempt, readAttempt, startChatgpt } from '@shared/planConnect'
 import { Deliveries } from '@shared/planDeliveries'
-import { refusalOf } from '@shared/planLogins'
+import { endOnMachines, refusalOf } from '@shared/planLogins'
 import { giveSealed } from '@shared/planMachine'
 import { PlanToken, withoutTokens } from '@shared/planToken'
 
@@ -93,7 +93,15 @@ export function plansPage(gateway: Gateway, who: () => string | undefined, keep:
     },
     async forget(): Promise<void> {
       const person = who()
-      if (person) await keep.dropPlan(person)
+      if (!person) return
+      const token = await keep.keptPlan(person)
+      // First, so that a machine that asks again gets none.
+      await keep.dropPlan(person)
+      await endOnMachines(gateway).catch(async (error: unknown) => {
+        // Its machines still have it: the plan stays in the list, to disconnect once more.
+        if (token && who() === person) await keep.keepPlan(person, token)
+        throw error
+      })
     },
     approving: () => [...runs.values()].map(({ view }) => view),
     approve({ agent, account }: PlansApi['plans.approve']['params']): void {

@@ -15,6 +15,7 @@ export const USUAL: DesktopPrefs = {
   keepAwake: true,
   keepAwakeSessions: {},
   keepDisplayOn: false,
+  keepAwakeRemote: false,
   keepAgents: false,
   openServers: false,
   notify: { sessions: true, servers: true, needsYou: true, finished: true, failed: true, pull: 'untaken', pausedUntil: null, muted: [] },
@@ -43,6 +44,7 @@ export function readPrefs(value: unknown, usual: DesktopPrefs = USUAL): DesktopP
       ? Object.fromEntries(Object.entries(v.keepAwakeSessions).filter((one): one is [string, 'always' | 'never'] => one[0].length < 200 && (one[1] === 'always' || one[1] === 'never')).slice(-MAX_CHOICES))
       : usual.keepAwakeSessions,
     keepDisplayOn: flag(v.keepDisplayOn, usual.keepDisplayOn),
+    keepAwakeRemote: flag(v.keepAwakeRemote, usual.keepAwakeRemote),
     keepAgents: flag(v.keepAgents, usual.keepAgents),
     openServers: flag(v.openServers, usual.openServers),
     notify: {

@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { type ReactNode, useState } from 'react'
+import { folded } from '@/lib/folded'
 import { older } from '@/lib/older'
 import { matches } from '@shared/view-models'
 import { Loaded, PageSearch, Section, Table } from '@/features/settings'
@@ -59,7 +60,7 @@ export function Models() {
   )
 }
 
-/** On a narrow window the context size leaves first, so names and prices stay. */
+/** On a narrow table the context size leaves first, so names and prices stay. */
 function ModelTable({ label, hint, rows, empty = '', children }: { label: string; hint?: string; rows: Model[]; empty?: string; children?: ReactNode }) {
   return (
     <Section title={label} hint={hint}>
@@ -81,6 +82,7 @@ function ModelTable({ label, hint, rows, empty = '', children }: { label: string
                   {!m.comingSoon && !m.allowed && <Badge tone="warning">Blocked by policy</Badge>}
                 </div>
                 <div className="selectable truncate text-xs text-faint">{m.id}</div>
+                <span className="hidden text-xs text-muted-foreground @max-xl:block">{folded([['Context', tokens(m.context)]])}</span>
               </>
             ),
           },

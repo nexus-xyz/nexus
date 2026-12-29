@@ -294,6 +294,8 @@ export function browserPlatform(): Platform {
       await new Promise((resolve) => requestIdleCallback(resolve))
       await (await import('./draftFiles')).sweepKept(params)
     },
+    'app.pdf.cacheGet': () => null,
+    'app.pdf.cachePut': () => {},
     'app.pdf.reading': ({ file }) => {
       const person = reader()
       return person === undefined ? null : (readJson<Record<string, { reading: unknown }>>(`pdf-reading|${person}`, {})[file]?.reading ?? null)

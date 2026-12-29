@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import type { AgentStatus } from '@shared/nexus-kit/protocol/types'
 import type { Approving, PlanApproval, PlanDelivery, PlanOffer, PlansView } from '@shared/contract'
 import { type Gateway, GatewayError } from '@shared/gateway'
-import { ALLOW_FIRST, keepsLogins, readLogins, refusalOf, removeLogin, SIGN_IN_AGAIN } from '@shared/planLogins'
+import { ALLOW_FIRST, endOnMachines, keepsLogins, readLogins, refusalOf, removeLogin, SIGN_IN_AGAIN } from '@shared/planLogins'
 import type { Auth } from '../auth'
 import { log, toMain } from '../log'
 import { type Approval, approve, claudeProgram, type Ended } from './approval'
@@ -228,8 +228,12 @@ export class Plans {
           // Another device was first.
           if (!(error instanceof GatewayError && error.status === 404)) throw error
         })
-      } else if (kept.approvals.some((one) => one.id === id)) await this.#tools.keys.delete(id)
-      else return
+      } else if (kept.approvals.some((one) => one.id === id)) {
+        // The token first: a machine that asks again gets none. A server that does not answer leaves the plan here, to
+        // disconnect once more.
+        await this.#tools.keys.delete(id)
+        if (kept.approvals.some((one) => one.id === id && one.agent === CLAUDE)) await endOnMachines(this.auth.gateway)
+      } else return
       const next = { ...kept, approvals: kept.approvals.filter((one) => one.id !== id), logins: kept.logins.filter((one) => one.id !== id) }
       writeKept(next)
       await this.#show(next)

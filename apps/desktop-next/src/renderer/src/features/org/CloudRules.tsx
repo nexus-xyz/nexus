@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
+import { OwnClouds } from '@/features/cloud-machines'
 import { confirm, FormRow, Loaded, Note, Options, Row, SaveButton, Section } from '@/features/settings'
 import { useAccess } from '@/models/access'
 import { notify } from '@/models/notices'
@@ -28,6 +29,7 @@ export function CloudRules() {
           {(now) => now && <Where now={now} />}
         </Loaded>
       )}
+      <OwnClouds />
       <Loaded query={settings} what="the machine rules">
         {(s) => (
           <>
