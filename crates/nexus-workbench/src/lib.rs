@@ -5477,7 +5477,10 @@ impl Workbench {
         }
         // An unanswered saved text keeps what the revert kept; results read in reverted turns are pending again.
         let reseeded = self.reseed_after_revert(thread_id, files);
-        for error in [reseeded, self.reset_cursors(thread_id)].into_iter().filter_map(Result::err) {
+        for error in [reseeded, self.reset_cursors(thread_id)]
+            .into_iter()
+            .filter_map(Result::err)
+        {
             eprintln!("nexus-workbench: {thread_id}: after a revert: {error}");
         }
         Ok(back)
