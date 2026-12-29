@@ -7,6 +7,7 @@ import { Badge, Button, Input, Select } from '@/ui'
 import type { Billing, LivePlan, Plan, PlanAsk, PlanChange } from '@shared/rest/billing'
 import { canCancel, cancelWords } from './cancelPlan'
 import { day, usd } from './format'
+import { discountWords, holdWords } from './planNotes'
 import { useStripe } from './stripeReturn'
 
 /** What the person approves before a change, from Gateway's priced dry run. */
@@ -38,7 +39,7 @@ function waiting(live: LivePlan, plans: Plan[]) {
 }
 
 /** The way back from a cancel or a scheduled change. */
-function Waiting({ live, plans }: { live: LivePlan; plans: Plan[] }) {
+function Waiting({ live, plans, held }: { live: LivePlan; plans: Plan[]; held: boolean }) {
   const label = waiting(live, plans)
   if (!label) return null
   const keep = () =>
@@ -53,7 +54,7 @@ function Waiting({ live, plans }: { live: LivePlan; plans: Plan[] }) {
     })
   return (
     <Row label={label}>
-      <Button size="sm" onClick={keep}>
+      <Button size="sm" disabled={held} onClick={keep}>
         Keep my plan
       </Button>
     </Row>
@@ -68,6 +69,8 @@ export function Plans({ data }: { data: Billing }) {
   const stripe = useStripe()
   const done = useDone()
   const live = data.live
+  // A change sent now could be bought twice, or be refused.
+  const held = !!data.planHold
 
   const choose = (plan: Plan) =>
     void save.save(async () => {
@@ -118,7 +121,9 @@ export function Plans({ data }: { data: Billing }) {
         </div>
       }
     >
-      {live && <Waiting live={live} plans={plans.data ?? []} />}
+      {data.planHold && <Row label={holdWords[data.planHold]} />}
+      {live?.discount && <Row label={`Your plan: ${discountWords(live.discount)}`} hint="Prices here are before the discount." />}
+      {live && <Waiting live={live} plans={plans.data ?? []} held={held} />}
       <Loaded query={plans} what="the plans">
         {(all) => {
           const sold = all.filter((p) => p.includedHours > 0)
@@ -138,7 +143,7 @@ export function Plans({ data }: { data: Billing }) {
                 hint={price ? `${usd(Number(price.amountUsd))} ${plan.perSeat ? 'per seat ' : ''}per ${price.interval} · ${plan.includedHours} cloud hours and ${usd(Number(price.includedUsd))} of AI ${plan.perSeat ? 'per seat ' : ''}each month` : undefined}
               >
                 {!current && (
-                  <Button size="sm" disabled={!!live?.ends || save.busy} aria-label={`${live ? 'Switch to' : 'Subscribe to'} ${plan.name}`} onClick={() => choose(plan)}>
+                  <Button size="sm" disabled={held || !!live?.ends || save.busy} aria-label={`${live ? 'Switch to' : 'Subscribe to'} ${plan.name}`} onClick={() => choose(plan)}>
                     {live ? 'Switch' : 'Subscribe'}
                   </Button>
                 )}
@@ -149,7 +154,7 @@ export function Plans({ data }: { data: Billing }) {
       </Loaded>
       {canCancel(data) && (
         <Row label="Cancellation" hint="The plan stays until the end of the period.">
-          <Button size="sm" variant="ghost" onClick={cancel}>
+          <Button size="sm" variant="ghost" disabled={held} onClick={cancel}>
             Cancel plan
           </Button>
         </Row>

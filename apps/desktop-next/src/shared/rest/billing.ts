@@ -46,6 +46,8 @@ export interface CardOnFile {
 }
 export interface Billing {
   testMode: boolean
+  /** Why the plan can't be changed now: Stripe's answer is still on its way, or plan controls are down. */
+  planHold?: 'settling' | 'unavailable'
   credits: { purchasedUsd: number; remainingUsd: number } | null
   promotionalUsd: number
   /** What a new organization starts with. */
@@ -93,6 +95,8 @@ export interface LivePlan {
   /** When a cancelled plan ends; it does not change until it is renewed. */
   ends: string
   pending: { plan: string; at: string; interval: string; seats: number } | null
+  /** From a code or a team discount. `endsAt` empty: it has no end. */
+  discount?: { percentOff: number; amountOff: string; currency: string; endsAt: string }
 }
 /** What a change charges and when it applies; `url` is the bank's page, `pending` Stripe still settling. */
 export interface PlanChange {

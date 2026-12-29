@@ -6,7 +6,9 @@
 //! branch never has it.
 //!
 //! What an earlier start left is used again only when nobody worked in it. Else it stays as it is, and the session
-//! gets the next free name (`-2`, `-3`…). A branch that another made is refused, as git does.
+//! gets the next free name (`-2`, `-3`…). When another has the name, a name that Nexus made up gets the next free one
+//! too: it ends in four digits of the session's id, and two sessions can share them. One that a person chose is
+//! refused, as git does.
 
 use std::path::Path;
 
@@ -14,15 +16,15 @@ use super::{git, git_with, has_branch, lost_work};
 
 const MAKER: &str = "Nexus";
 
-/// Makes the branch `name` from `base` for `session`, and returns its name. The caller holds the repository's
-/// [`super::worktree_lock`].
-pub(super) fn make_branch(repo: &Path, name: &str, base: &str, session: &str) -> Result<String, String> {
+/// Makes the branch `name` from `base` for `session`, and returns its name. `chosen`: a person chose the name. The
+/// caller holds the repository's [`super::worktree_lock`].
+pub(super) fn make_branch(repo: &Path, name: &str, chosen: bool, base: &str, session: &str) -> Result<String, String> {
     let maker = [("GIT_COMMITTER_NAME", MAKER), ("GIT_COMMITTER_EMAIL", session)];
     let make = |flags: &[&str], name: &str| {
         let args = [&["branch", "--create-reflog"], flags, &["--", name, base]].concat();
         git_with(repo, &args, &maker).map(drop)
     };
-    if !has_branch(repo, name) || !made_for(repo, name, session) {
+    if !has_branch(repo, name) || (chosen && !made_for(repo, name, session)) {
         return make(&[], name).map(|()| name.to_owned());
     }
     let mut taken = name.to_owned();

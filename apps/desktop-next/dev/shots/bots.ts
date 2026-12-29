@@ -27,6 +27,16 @@ const named = async (on: Page) => {
   await on.getByRole('group', { name: 'Examples' }).waitFor()
   return on.getByRole('textbox', { name: 'Message Changelog' })
 }
+/** Says what the new bot is for, and waits for its card. */
+const tell = async (on: Page, box: Awaited<ReturnType<typeof named>>) => {
+  await box.fill('Every weekday at 9, sum up what happened in #engineering')
+  await box.press('Enter')
+  const card = on.getByRole('region', { name: 'Setup of Changelog' })
+  await card.getByRole('button', { name: 'Yes, set it up' }).waitFor()
+  assert.equal(await on.getByText('Saved as its instructions').count(), 0, 'the app saved it before the yes')
+  return card
+}
+const proposed = async (on: Page) => tell(on, await made(on))
 /** A Claude plan is connected on this computer. */
 const withPlan = async (on: Page) => {
   await on.addInitScript(() => Object.assign(globalThis, { samplePlans: { bots: true, approvals: [{ id: 'c_1', agent: 'claude', account: '', email: 'sam@acme.com', plan: 'Claude Max', kept: 'computer' }] } }))
@@ -496,6 +506,34 @@ export default {
       assert.equal(await on.getByText("Hey, I'm Changelog.").count(), 1, 'the greeting left the chat')
     },
   },
+  // Told in words, it shows what it understood. Nothing changes before the yes.
+  setup: { world: 'bots-setup', path: '/', run: async (on) => void (await proposed(on)) },
+  'setup-phone': {
+    world: 'bots-setup',
+    path: '/settings?section=bots',
+    size: [390, 844],
+    run: async (on) => {
+      await on.getByRole('button', { name: 'New bot', exact: true }).last().click()
+      await tell(on, await named(on))
+    },
+  },
+  'setup-accepted': {
+    world: 'bots-setup',
+    path: '/',
+    run: async (on) => {
+      const card = await proposed(on)
+      // A press right after the card came up may have been meant for something else.
+      await on.waitForTimeout(700)
+      await card.getByRole('button', { name: 'Yes, set it up' }).click()
+      await card.getByText('Set up', { exact: true }).waitFor()
+      await on.getByRole('tab', { name: 'Overview' }).click()
+      await on.getByText('Weekdays at 09:00').or(on.getByText(/09:00/)).first().waitFor()
+      await on.getByRole('tab', { name: 'Chat' }).click()
+      await card.getByText('Set up', { exact: true }).waitFor()
+    },
+  },
+  // Its owner changed it on its page since.
+  'setup-outdated': { world: 'bots-setup', path: page('bot_docs'), run: (on) => on.getByText('Docs checker changed since. Ask it again.').waitFor() },
   'new-bot-told-phone': {
     world,
     path: '/settings?section=bots',
