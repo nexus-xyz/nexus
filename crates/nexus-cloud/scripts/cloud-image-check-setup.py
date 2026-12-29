@@ -1,7 +1,7 @@
 """A session that starts while its project's setup script still runs, on a machine of cloud-image-check.sh, with nobody
 signed in: standin.py (cloud-image-check-standin.py) plays Nexus and GitHub on the machine itself.
 
-    python3 cloud-image-check-setup.py FOLDER SECONDS SIGN_IN [at-once]
+    python3 cloud-image-check-setup.py FOLDER SECONDS SIGN_IN [at-once|fail|stop|wait|sleep new|sleep again]
 
 Once boat changed what is mounted at the home folder (at most SECONDS), the host starts as on a new machine whose
 Nexus lets the agent start early. The setup script (LOOK) says what its user can use of the machine. In the middle of it
@@ -14,6 +14,15 @@ With `at-once` nothing waits for that change, as on a person's new machine: the 
 home folder, and the script goes on until the folder changed. It looks once more then, and the agent commits and pushes
 once before the change and once after it. Nothing is killed. What the script made on either side of the change must be in
 the project.
+
+The other ways run a short script (SHORT) that goes on until the check lets it end:
+
+- `fail`: it fails while one agent works and another one was stopped. The first hears it in its turn, the other with the
+  person's next message and not before.
+- `stop`: the person stops the agent. The script goes on to its end, and the agent works again when the person writes.
+- `wait`: it has the line that keeps the agent waiting. The machine is not ready before the script ended.
+- `sleep`: the machine sleeps while the script and an agent run. After the wake (`again`) the script still ends, having
+  run twice at most, and the agent's work is there.
 """
 
 import base64
@@ -30,7 +39,8 @@ import session
 from session import FOLDER, GRACE, HOME, HOST, SECONDS, App, Change, arrived, call, check, ends, failed, home, say, uptime, wait_for, work
 
 SIGN_IN = os.path.abspath(sys.argv[3])
-AT_ONCE = sys.argv[4:] == ["at-once"]
+WAY = "".join(sys.argv[4:5])
+AT_ONCE = WAY == "at-once"
 PROJECT = session.PROJECT = HOME + "/project"
 # The home folder of the setup script's user, which everybody may read.
 NOTES = "/var/lib/nexus-setup/image-check"
@@ -129,6 +139,27 @@ with open(f"{NOTES}/ended", "w") as file:
 LOOK
 '''
 
+# The setup script of the other ways. It leaves a file per run, and one when it ended.
+SHORT = """#!/bin/sh
+@MARK@
+cd project || exit 9
+mkdir -p @NOTES@
+run=1
+while [ -e @NOTES@/run-$run ]; do run=$((run + 1)); done
+cut -d' ' -f1 /proc/uptime > @NOTES@/run-$run
+echo "run $run" > early.txt
+echo "run $run began"
+until [ -e @NOTES@/go ]; do sleep 0.2; done
+echo "run $run" > installed.txt
+cut -d' ' -f1 /proc/uptime > @NOTES@/ended
+echo "@LAST@"
+exit @CODE@
+"""
+WAIT_MARK = "# nexus: wait"
+LAST = "the last line of the check"
+# What `sleep new` leaves for `sleep again`.
+SAVED = FOLDER + "/setup.json"
+
 
 def shell(*args, given=None):
     done = subprocess.run(args, capture_output=True, text=True, input=given, check=False)
@@ -220,7 +251,7 @@ def note(name):
         return ""
 
 
-def new_machine(address):
+def new_machine(script):
     """The host starts as on a machine that Nexus made for a session of a project with a setup script."""
     seed = FOLDER + "/seed"
     for args in [
@@ -235,9 +266,6 @@ def new_machine(address):
         good, said = shell("git", *args)
         if not good:
             raise OSError(f"git {args}: {said}")
-    script = LOOK
-    for name, value in [("NOTES", NOTES), ("PORT", PORT), ("PUBLISHED", PUBLISHED), ("CONTAINER", address), ("DISPLAY", DISPLAY), ("HELLO", repr(HELLO)), ("LEFT", LEFT), ("IN_MEMORY", IN_MEMORY), ("AT_ONCE", AT_ONCE)]:
-        script = script.replace(f"@{name}@", str(value))
     gateway = "http://127.0.0.1:47800"
     cloud = {
         "machineId": "cm_check", "gatewayUrl": gateway, "push": {"grant": "made-up"},
@@ -249,6 +277,16 @@ def new_machine(address):
         json.dump(cloud, file)
     good, said = shell("systemctl", "--user", "start", "nexus-host.service")
     check(good, f"the host starts with a setup of its own {said}")
+
+
+def filled(script, **values):
+    for name, value in values.items():
+        script = script.replace(f"@{name}@", str(value))
+    return script
+
+
+def look_script(address):
+    return filled(LOOK, NOTES=NOTES, PORT=PORT, PUBLISHED=PUBLISHED, CONTAINER=address, DISPLAY=DISPLAY, HELLO=repr(HELLO), LEFT=LEFT, IN_MEMORY=IN_MEMORY, AT_ONCE=AT_ONCE)
 
 
 def looked(run, before):
@@ -329,7 +367,206 @@ def cut_off(now, words, sign_in):
     return thread
 
 
+def runs():
+    """How often SHORT began."""
+    return next(n for n in range(100) if not note(f"run-{n + 1}"))
+
+
+def heard(name):
+    """What the agent of `name`'s work was told of the setup so far, by what the stand-in read in its messages."""
+    with open(FOLDER + "/standin.log") as file:
+        said = [line.split(" was told of the setup: ")[1].split() for line in file if f" {name} was told of the setup: " in line]
+    return said[-1] if said else []
+
+
+def turns(thread):
+    return sum(event["kind"] == "turnStart" for event in session.events(thread))
+
+
+def begin(now, name):
+    """A session whose agent works until the check lets it end."""
+    thread = call("wb_thread_create", {**session_of(now), "text": work(name)})["id"]
+    check(wait_for(f"the first step of {name}", 90, lambda: session.steps(name)), f"{name}: the agent works")
+    return thread
+
+
+def let_go():
+    """The agents that work now commit and push."""
+    open(session.RELEASE, "w").close()
+
+
+def next_work(thread, name):
+    """The person writes to the session, and the agent commits and pushes."""
+    words = work(name)
+    let_go()
+    call("wb_send", {"threadId": thread, "text": words, "images": []})
+    check(wait_for(f"the push of {name}", 90, lambda: arrived(name) == name), f"{name}: the agent commits and pushes")
+
+
+def stopped(thread, name):
+    """The person presses Stop."""
+    call("wb_interrupt", {"threadId": thread})
+    check(wait_for(f"the stop of {name}", 30, lambda: ends(thread)), f"{name}: the turn ended with the stop ({ends(thread)})")
+    check(setup()["setupRuns"] is True, "the script goes on after the stop")
+
+
+def end_script(sign_in, *threads, row="done"):
+    """Lets SHORT end, and looks at what is the same however it ended."""
+    check(sign_in.taken is None, f"the sign-in waits for the script (asked {sign_in.asked} times)")
+    shell("sudo", "-n", "touch", NOTES + "/go")
+    good = wait_for("the end of the script", 120, lambda: (now := setup())["state"] == "ready" and now["setupRuns"] is False)
+    check(good and bool(note("ended")), "the script ran to its end, and the setup ended")
+    for thread in threads:
+        wait_for("its row", 30, lambda: rows(thread)[-1:] == [row])
+        check(rows(thread)[-1:] == [row], f"the session shows that the setup is {row} ({rows(thread)})")
+    wait_for("the sign-in", 30, lambda: sign_in.taken)
+    ended = note("ended").strip()
+    good = bool(ended) and sign_in.taken is not None and sign_in.taken >= float(ended)
+    check(good, f"the sign-in arrived after the end (script {ended or 'did not end'}, sign-in {sign_in.taken})")
+
+
+def tidy():
+    _, rules = shell("sh", "-c", "sudo -n iptables -S; sudo -n ip6tables -S")
+    check("NEXUS_SETUP" not in rules, "no rule for its ports is left")
+    left = shell("pgrep", "-u", "nexus-setup")[1]
+    check(not left, f"none of its processes is left ({left})")
+
+
+def installed():
+    return os.path.exists(PROJECT + "/installed.txt") and os.path.exists(PROJECT + "/early.txt")
+
+
+def fail(now, sign_in):
+    held = begin(now, "agent-held")
+    stopped(held, "agent-held")
+    works = begin(now, "agent-new")
+    for name in ("agent-held", "agent-new"):
+        check(heard(name) == ["runs"], f"{name}: the agent heard that the setup runs, and no more ({heard(name)})")
+    end_script(sign_in, works, held, row="failed")
+    check(wait_for("the agent to hear it", 60, lambda: "failed" in heard("agent-new")), f"agent-new: the agent at work hears that it failed ({heard('agent-new')})")
+    try:
+        with open(HOME + "/.nexus/setup-result") as file:
+            told = file.read()
+    except OSError as error:
+        told = str(error)
+    check("failed" in told and LAST in told, f"who waits for the setup reads that it failed, and its last line ({told[:300]!r})")
+    let_go()
+    check(wait_for("the agent's push", 90, lambda: arrived("agent-new") == "agent-new"), "agent-new: the agent commits and pushes after it")
+    wait_for("the end of its turn", 60, lambda: ends(works))
+    check(ends(works) == ["completed"], f"agent-new: its turn ended well ({ends(works)})")
+    # Long enough for a turn to begin by itself.
+    time.sleep(10)
+    check(turns(held) == 1 and "failed" not in heard("agent-held"), f"agent-held: nothing goes on by itself after the stop ({turns(held)} turns)")
+    next_work(held, "agent-held")
+    check("failed" in heard("agent-held"), f"agent-held: the agent hears it with the person's next message ({heard('agent-held')})")
+    check(runs() == 1, f"the script ran once ({runs()})")
+
+
+def stop(now, sign_in):
+    thread = begin(now, "agent-new")
+    stopped(thread, "agent-new")
+    end_script(sign_in, thread)
+    check(installed(), "what the script made is in the project")
+    time.sleep(10)
+    check(turns(thread) == 1, f"nothing goes on by itself after the stop ({turns(thread)} turns)")
+    next_work(thread, "agent-new")
+    check(runs() == 1, f"the script ran once ({runs()})")
+
+
+def wait(sign_in):
+    states = set()
+    until = time.time() + 20
+    while time.time() < until:
+        states.add(setup()["state"])
+        time.sleep(0.5)
+    check(states == {"setup"} and not note("ended"), f"the machine is not ready while the script runs ({sorted(states)})")
+    end_script(sign_in)
+    check(installed(), "what the script made is in the project before an agent starts")
+    now = setup()
+    thread = begin(now, "agent-new")
+    check(heard("agent-new") == [], f"agent-new: there is no setup left to tell ({heard('agent-new')})")
+    let_go()
+    check(wait_for("the agent's push", 90, lambda: arrived("agent-new") == "agent-new"), "agent-new: the agent commits and pushes")
+    check(runs() == 1, f"the script ran once ({runs()})")
+
+
+def sleep_new(now, sign_in):
+    thread = begin(now, "agent-new")
+    let_go()
+    check(wait_for("the agent's push", 90, lambda: arrived("agent-new") == "agent-new"), "agent-new: the agent commits and pushes while the script runs")
+    check(wait_for("the end of its turn", 60, lambda: ends(thread)), "agent-new: its turn ended")
+    call("wb_send", {"threadId": thread, "text": work("agent-asleep"), "images": []})
+    check(wait_for("its next turn", 60, lambda: session.steps("agent-asleep")), "agent-asleep: the agent works again, for the sleep")
+    check(setup()["setupRuns"] is True and runs() == 1, "the script runs, for the sleep")
+    check(sign_in.taken is None, f"the sign-in waits (asked {sign_in.asked} times)")
+    with open(SAVED, "w") as file:
+        json.dump({"thread": thread}, file)
+
+
+def sleep_again():
+    with open(SAVED) as file:
+        thread = json.load(file)["thread"]
+    if not check(wait_for("the host", GRACE, App), "the host answers after the sleep"):
+        return
+    sign_in = SignIn()
+    sign_in.start()
+    check(wait_for("the setup to go on", 60, lambda: setup()["setupRuns"] is True), "the script runs behind the session after the sleep")
+    wait_for("a second run", 10, lambda: runs() == 2)
+    say("the script", "went on where it was" if runs() == 1 else f"runs once more (run {runs()})")
+    let_go()
+    wait_for("the turn from before the sleep to end", 45, lambda: arrived("agent-asleep"))
+    say("the turn at work when it fell asleep:", "went on and pushed" if arrived("agent-asleep") else "was cut, no push", "- its turns ended:", ", ".join(map(str, ends(thread))))
+    next_work(thread, "agent-after")
+    check(setup()["setupRuns"] is True, "the script ran on meanwhile")
+    end_script(sign_in, thread)
+    check(installed(), "what the script made is in the project")
+    check(runs() <= 2, f"the script did not run a third time ({runs()})")
+    done = session.git("log", "-z", "--format=format:%s")[1].split("\0")
+    there = all(os.path.exists(f"{PROJECT}/by-{name}") for name in ("agent-new", "agent-after"))
+    check(there and done[0] == "agent-after" and done[-2:] == ["agent-new", "first"], f"the agent's work from both sides of the sleep is there ({done})")
+
+
+def short():
+    """One of the ways with SHORT."""
+    if sys.argv[5:] == ["again"]:
+        sleep_again()
+        tidy()
+        return
+    change = Change()
+    change.start()
+    session.stand_in()
+    if not check(wait_for("the stand-in", GRACE, lambda: os.path.exists(FOLDER + "/repo.git") and not socket.socket().connect_ex(("127.0.0.1", 47801))), "the stand-in is up"):
+        return
+    if WAY == "sleep":
+        # So that what is seen after it is of the sleep alone.
+        changed = wait_for("the home folder to change", SECONDS, lambda: change.at is not None)
+        say("the home folder", "is another one now" if changed else "did not change")
+    if not check(wait_for("the host", GRACE, App), "the host answers"):
+        return
+    new_machine(filled(SHORT, NOTES=NOTES, LAST=LAST, MARK=WAIT_MARK if WAY == "wait" else "", CODE=3 if WAY == "fail" else 0))
+    sign_in = SignIn()
+    sign_in.start()
+    began = wait_for("the script", 120, lambda: note("run-1"))
+    if WAY != "wait":
+        wait_for("the machine to be ready", 30, lambda: setup()["state"] in ("ready", "failed"))
+    now = setup()
+    if not check(began and (WAY == "wait" or now["state"] == "ready" and now["setupRuns"] is True), f"the script runs ({now['state']}, {now.get('reason')})"):
+        say("the host said:", shell("journalctl", "--user", "-u", "nexus-host.service", "-n", "40", "--no-pager", "-o", "cat")[1])
+        return
+    if WAY == "wait":
+        wait(sign_in)
+    else:
+        {"fail": fail, "stop": stop, "sleep": sleep_new}[WAY](now, sign_in)
+    sign_in.over = True
+    if WAY != "sleep":
+        tidy()
+
+
 def main():
+    if WAY and not AT_ONCE:
+        short()
+        say("all worked" if not failed else f"{len(failed)} failed: " + "; ".join(failed))
+        return 1 if failed else 0
     change = Change()
     change.start()
     session.stand_in()
@@ -347,7 +584,7 @@ def main():
     check("/dev/shm" in shared and SHARED in shared, f"everybody may write in folders in memory ({shared})")
     listener = socket.create_server(("127.0.0.1", PORT))
     address = container()
-    new_machine(address)
+    new_machine(look_script(address))
     sign_in = SignIn()
     sign_in.start()
     began = wait_for("the machine to be ready while its script runs", 120, lambda: (now := setup())["state"] in ("ready", "failed") or note("ended"))
@@ -382,10 +619,7 @@ def main():
     for name, one in [("session", thread), ("second session", second)]:
         wait_for("its row", 30, lambda: rows(one)[-1:] == ["done"])
         check(rows(one)[-1:] == ["done"], f"the {name} shows that the setup is done ({rows(one)})")
-    _, rules = shell("sh", "-c", "sudo -n iptables -S; sudo -n ip6tables -S")
-    check("NEXUS_SETUP" not in rules, "no rule for its ports is left")
-    left = shell("pgrep", "-u", "nexus-setup")[1]
-    check(not left, f"none of its processes is left ({left})")
+    tidy()
     sign_in.over = True
     listener.close()
     say("all worked" if not failed else f"{len(failed)} failed: " + "; ".join(failed))

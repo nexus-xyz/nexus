@@ -13,8 +13,8 @@ import { Slot } from '@/models/registry/Slot'
 import { commentsOf, promptText, removeComments, useCommentCount } from '@/models/workbench/comments'
 import { cn } from '@/lib/cn'
 import { IconButton, TextBox } from '@/ui'
-import { Chips } from './Attachments'
 import { joinRefs, type Ref, splitRefs } from '@/lib/artifactRefs'
+import { Chips } from './Chips'
 import { Refs } from './Refs'
 import { Replies } from './Replies'
 import { Box, SendButton, Shell, StopButton, Tools, Tray } from './shell'
@@ -339,7 +339,7 @@ export function Composer({ draft, session, placeholder, busy, blocked, why: give
             <Refs refs={split.refs} remove={unrefer} />
           </div>
         )}
-        {files.length > 0 && <Chips draft={draft} files={files} cloud={cloud} />}
+        <Suspense>{files.length > 0 && <Chips draft={draft} files={files} cloud={cloud} />}</Suspense>
         <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-end gap-x-1 px-1.5 pt-1">
           <TextBox
             data-composer

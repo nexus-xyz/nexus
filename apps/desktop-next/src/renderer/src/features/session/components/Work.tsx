@@ -1,13 +1,19 @@
 import { type ReactNode, useState } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { NexusCard, Offer, Seen } from '@shared/nexus-agent/cards'
+import type { Look } from '@shared/nexus-agent/settings'
+import { hourOf, LOOK_AT } from '@shared/nexus-agent/words'
 import { showHidden } from '@shared/links'
 import { cn } from '@/lib/cn'
 import { writeDraft } from '@/models/drafts'
 import { kept } from '@/models/kept'
 import { navigate } from '@/models/navigation'
+import { useScopeEpoch } from '@/models/scope'
 import { sendMessage, useLive } from '@/models/sessions'
+import { call } from '@/services/platform'
 import { AgentMark, Button, Spinner } from '@/ui'
 import { ServiceGlyph } from '@/ui/ServiceMark'
+import { offerGaveResult } from '../offered'
 
 // Nexus looks for work it can take on: its greeting, what it saw, and what it offers. Nothing starts before the person
 // says so, and each offer names the places it comes from.
@@ -113,6 +119,63 @@ function OfferCard({ offer: { title, why, how, connectors }, first, session, at 
           </>
         )}
       </div>
+    </Panel>
+  )
+}
+
+/** The person was asked once, and said not now. */
+const useNoLook = kept<true>('no-morning-look')
+
+/** Once work that Nexus offered gave something, it asks whether to look for more. */
+export function AfterResult({ session }: { session: string }) {
+  return useLive(session, ({ rows }) => offerGaveResult(rows)) ? <MorningLook session={session} /> : null
+}
+
+/** Asked after the first result, never before, and nothing runs until the first morning. */
+function MorningLook({ session }: { session: string }) {
+  const client = useQueryClient()
+  const key = ['nexus', 'look', useScopeEpoch()]
+  const look = useQuery({ queryKey: key, queryFn: () => call('nexus.look'), retry: false, staleTime: 60_000 }).data
+  const no = useNoLook().asked
+  const [state, setState] = useState<'asks' | 'busy' | 'on'>('asks')
+  const [error, setError] = useState<string>()
+  if (!look || (state !== 'on' && (no || look.on) && !error)) return null
+  const change = async (to: 'asks' | 'on', work: () => Promise<Look | null>) => {
+    const was = state
+    setState('busy')
+    setError(undefined)
+    try {
+      client.setQueryData(key, { on: await work() })
+      setState(to)
+    } catch (problem) {
+      setError((problem as Error).message)
+      setState(was)
+    }
+  }
+  const start = () => change('on', () => call('nexus.keepLook', { session, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone }))
+  const stop = ({ id }: Look) => change('asks', () => call('nexus.stopLook', { id }).then(() => null))
+  return (
+    <Panel className="animate-arrive mt-2 flex min-h-[54px] flex-wrap items-center gap-x-3 gap-y-2 py-2 pr-3 pl-4">
+      <span role={look.on ? 'status' : undefined} className="min-w-52 flex-1">
+        <span className="block leading-5 text-pretty text-foreground">{look.on ? `I’ll look every weekday at ${hourOf(look.on.at)}` : 'Should I look for work like this every weekday morning?'}</span>
+        <span className={cn('block text-sm text-pretty', error ? 'text-destructive' : 'text-muted-foreground')}>{error ?? (look.on ? 'What I find comes into this session.' : 'I only suggest. You decide what starts.')}</span>
+      </span>
+      <span className="ml-auto flex gap-1">
+        {look.on ? (
+          <Button size="sm" variant="ghost" className="text-muted-foreground!" loading={state === 'busy'} onClick={() => void stop(look.on!)}>
+            Stop
+          </Button>
+        ) : (
+          <>
+            <Button size="sm" variant="ghost" className="text-muted-foreground!" disabled={state === 'busy'} onClick={() => (setError(undefined), useNoLook.put('asked', true))}>
+              Not now
+            </Button>
+            <Button size="sm" loading={state === 'busy'} onClick={() => void start()}>
+              Yes, at {hourOf(LOOK_AT)}
+            </Button>
+          </>
+        )}
+      </span>
     </Panel>
   )
 }

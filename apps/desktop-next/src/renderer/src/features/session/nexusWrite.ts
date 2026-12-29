@@ -1,13 +1,8 @@
 import type { Write } from '@shared/nexus-agent/cards'
-import { WRITE_FEATURE } from '@shared/nexus-agent/words'
 import { showHidden } from '@shared/links'
-import type { Prompt } from '@/models/sessions'
 
 // What Nexus wants to do elsewhere, as its card says it. All that would go out is said: what the card has no place of
 // its own for is listed by its name.
-
-/** The write that a prompt asks about. Undefined: it asks something else, or its event is not here. */
-export const writeIn = (prompt: Prompt): Write | undefined => (prompt.feature === WRITE_FEATURE && prompt.ask?.input.card === prompt.requestId ? (prompt.ask.input as unknown as Write) : undefined)
 
 const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase()
 const said = (value: unknown): string => (typeof value === 'string' ? value : Array.isArray(value) && value.every((one) => typeof one !== 'object') ? value.join(', ') : JSON.stringify(value, null, 2))

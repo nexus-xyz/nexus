@@ -54,6 +54,19 @@ interface Seen {
   event: Record<string, unknown>
 }
 
+/** Calls of known services, of one that nobody knows, and of the agent itself. */
+const CALLS: [name: string, input: object][] = [
+  ['mcp__linear__list_issues', { query: 'release 2.4' }],
+  ['mcp__linear__get_issue', { id: 'WEB-214', title: 'The import stops at 4,000 rows' }],
+  ['mcp__claude_ai_Slack__slack_read_channel', { query: '#releases' }],
+  ['Read', { file_path: 'src/import/rows.ts' }],
+  ['mcp__github__list_pull_requests', { query: 'milestone:2.4' }],
+  ['mcp__google-calendar__list_events', { query: 'release' }],
+  ['Bash', { command: 'npm test' }],
+  ['mcp__notes__search', { query: 'release checklist' }],
+  ['mcp__linear__save_issue', { title: 'Read the rows in parts' }],
+]
+
 export class Agent {
   readonly #turns = new Map<string, Turn>()
   /** Turns it knows, so it does not start one twice, nor one that the world came with. */
@@ -165,7 +178,12 @@ export class Agent {
     if (page) {
       // Its steps are there already.
     } else if (/pictures/i.test(prompt)) steps.push(() => this.#stream(turn, PICTURES, 4))
-    else if (/a table/i.test(prompt)) steps.push(() => this.#stream(turn, TABLE, 4))
+    // `quick calls`: ten a second. `many calls`: one after the other, as an agent makes them.
+    else if (/(many|quick) calls/i.test(prompt)) {
+      const quick = /quick/i.test(prompt)
+      for (let n = 0; n < (quick ? 60 : CALLS.length); n++) steps.push(() => this.#tool(turn, ...CALLS[n % CALLS.length]!, 'Done', quick ? 80 : 900))
+      steps.push(() => this.#stream(turn, 'All of it is done.', 24))
+    } else if (/a table/i.test(prompt)) steps.push(() => this.#stream(turn, TABLE, 4))
     else if (/formula/i.test(prompt)) steps.push(() => this.#stream(turn, FORMULA, 4))
     else {
       steps.push(() => say({ kind: 'thinking', id: id('th'), text: 'I will look at the file first, and then change as little as I can.', parent: null }))
@@ -186,17 +204,17 @@ export class Agent {
     const end = fails ? { status: 'error', error: words } : { status: 'completed', durationMs: 14_000 }
     steps.push(() => say({ kind: 'turnEnd', turnId: turn.turn, ...end }))
     for (const step of steps) {
-      await this.#wait(500)
+      await this.#wait(/quick calls/i.test(prompt) ? 20 : 500)
       if (turn.stopped) break
       await step()
     }
     if (this.#turns.get(session) === turn) this.#turns.delete(session)
   }
 
-  async #tool(turn: Turn, name: string, input: object, output: string) {
+  async #tool(turn: Turn, name: string, input: object, output: string, ms = 900) {
     const call = id('tool')
     await this.control.emit(turn.session, { kind: 'tool', id: call, name, input, parent: null }, turn.turn)
-    await this.#wait(900)
+    await this.#wait(ms)
     if (!turn.stopped) await this.control.emit(turn.session, { kind: 'toolResult', id: call, output, isError: false, truncated: false, parent: null }, turn.turn)
   }
 

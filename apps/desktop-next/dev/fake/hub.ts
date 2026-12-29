@@ -53,6 +53,10 @@ export class Hub {
   readonly #clients = new Set<Client>()
   readonly #calls = new Map<number, { client: Client; id: number; call: string; terminal?: string; session?: string; args?: Record<string, unknown> }>()
   readonly #subs = new Map<number, Client>()
+  /** For `npm run memory`: what is watched and who is there. */
+  get held() {
+    return { subscriptions: this.#subs.size, clients: this.#clients.size }
+  }
   readonly #early = new Map<number, string[]>()
   /** Requests to an app that nobody answered. */
   readonly #asked = new Map<string, { text: string; feature: string }>()

@@ -7,15 +7,12 @@ use serde::{Deserialize, Serialize};
 use crate::event::{SetupStatus, WbEvent};
 
 /// The lines told of each kind; the rest are counted.
-#[cfg(any(target_os = "linux", test))]
 const TOLD: usize = 20;
 
 /// The most of one line that is told.
-#[cfg(any(target_os = "linux", test))]
 const LINE_TOLD: usize = 300;
 
 /// The part of the difference that is told. The patch holds all of it.
-#[cfg(any(target_os = "linux", test))]
 const DIFF_TOLD: usize = 6 * 1024;
 
 /// Paths start with the repository's folder.
@@ -39,9 +36,7 @@ impl Changes {
         self.files.is_empty() && self.fetch.is_empty() && self.left.is_empty()
     }
 
-    /// Makes what the script chose plain text, short enough for a message. Only a setup copy has use for it, and only
-    /// Linux makes one.
-    #[cfg(any(target_os = "linux", test))]
+    /// Makes what the script chose plain text, short enough for a message.
     pub(crate) fn make_plain(&mut self) {
         for list in [&mut self.files, &mut self.left] {
             let more = list.len().saturating_sub(TOLD);
@@ -121,7 +116,6 @@ impl Changes {
 
 /// `text` with each character that is not seen as itself (a line break, a terminal code, a change of direction) spelled
 /// out. A tab stays.
-#[cfg(any(target_os = "linux", test))]
 fn plain(text: &str) -> String {
     let mut plain = String::with_capacity(text.len());
     for c in text.chars() {
@@ -133,7 +127,6 @@ fn plain(text: &str) -> String {
     plain
 }
 
-#[cfg(any(target_os = "linux", test))]
 fn plain_line(line: &str) -> String {
     let mut plain = plain(line);
     if plain.len() > LINE_TOLD {
