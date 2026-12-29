@@ -138,23 +138,30 @@ jobs:
           COMMIT: ${{ needs.plan.outputs.engine }}
         run: |
           signed() {
-            local name="desktop-next-parts-$SYSTEM-$COMMIT" run file said
-            run=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$name&per_page=100" \
-              --jq '[.artifacts[] | select(.expired | not) | select(.workflow_run.head_repository_id == .workflow_run.repository_id and .workflow_run.head_branch == "main")] | sort_by(.created_at) | last | .workflow_run.id // empty') || return 1
-            [[ -n "$run" ]] || { echo 'main has kept none.'; return 1; }
-            gh run download "$run" --repo "$GITHUB_REPOSITORY" --name "$name" --dir '${{ runner.temp }}/engine' || return 1
-            file='${{ runner.temp }}/engine/'"nexus-host$([[ "$RUNNER_OS" != Windows ]] || echo .exe)"
-            said=$(gh attestation verify "$file" --repo "$GITHUB_REPOSITORY" \
-              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/desktop-next-build.yml" --source-ref refs/heads/main \
-              --deny-self-hosted-runners --predicate-type https://nexus.inc/attestations/desktop-next-engine/v1 \
-              --format json --jq 'any(.[].verificationResult.statement.predicate; .commit == env.COMMIT and .system == env.SYSTEM)') || return 1
-            [[ "$said" == true ]] || { echo 'Its signature names another commit or system.'; return 1; }
-            mkdir -p apps/desktop-next/resources/bin
-            cp "$file" apps/desktop-next/resources/bin/ && chmod +x apps/desktop-next/resources/bin/nexus-host*
+            local name="desktop-next-parts-$SYSTEM-$COMMIT" runs run dir file said
+            # Several workflows upload parts. An unsigned Windows build can finish after the signed one.
+            # Bound the downloads, and check each copy in its own directory before taking it.
+            runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$name&per_page=100" \
+              --jq '[.artifacts[] | select(.expired | not) | select(.workflow_run.head_repository_id == .workflow_run.repository_id and .workflow_run.head_branch == "main")] | sort_by(.created_at) | reverse | .[:5][].workflow_run.id') || return 1
+            [[ -n "$runs" ]] || { echo 'main has kept none.'; return 1; }
+            while read -r run; do
+              dir="$RUNNER_TEMP/engine-$run"
+              gh run download "$run" --repo "$GITHUB_REPOSITORY" --name "$name" --dir "$dir" || continue
+              file="$dir/nexus-host$([[ "$RUNNER_OS" != Windows ]] || echo .exe)"
+              said=$(gh attestation verify "$file" --repo "$GITHUB_REPOSITORY" \
+                --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/desktop-next-build.yml" --source-ref refs/heads/main \
+                --deny-self-hosted-runners --predicate-type https://nexus.inc/attestations/desktop-next-engine/v1 \
+                --format json --jq 'any(.[].verificationResult.statement.predicate; .commit == env.COMMIT and .system == env.SYSTEM)') || continue
+              [[ "$said" == true ]] || { echo 'Its signature names another commit or system.'; continue; }
+              mkdir -p apps/desktop-next/resources/bin || return 1
+              cp "$file" apps/desktop-next/resources/bin/ && chmod +x apps/desktop-next/resources/bin/nexus-host* || return 1
+              echo "Verified the $SYSTEM engine from run $run." >> "$GITHUB_STEP_SUMMARY"
+              return 0
+            done <<< "$runs"
+            return 1
           }
           if signed; then
             echo 'engine=yes' >> "$GITHUB_OUTPUT"
-            echo "The $SYSTEM engine is the one that main built: run it was taken from and signature checked." >> "$GITHUB_STEP_SUMMARY"
           else
             echo "::notice::No signed engine for $SYSTEM. It is compiled here."
           fi
