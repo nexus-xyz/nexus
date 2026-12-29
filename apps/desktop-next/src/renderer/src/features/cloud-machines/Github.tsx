@@ -3,6 +3,9 @@ import { accountsOf, countOf, useGithubTrip } from '@/models/github'
 import { Row, useFailure } from '@/features/settings'
 import { plain } from '@/models/desktop'
 import { Button, Spinner } from '@/ui'
+import { ServiceMark } from '@/ui/ServiceMark'
+
+const LOGO = <ServiceMark id="github" name="GitHub" />
 
 /** What a cloud session can reach on GitHub, and the way to what is missing. It is the step of the first run, as one row. */
 export function Github() {
@@ -11,7 +14,7 @@ export function Github() {
   if (failure.said) return null
   if (unread)
     return (
-      <Row label="GitHub" hint={`Couldn't check your GitHub connection. ${plain(unread).message}`}>
+      <Row lead={LOGO} label="GitHub" hint={`Couldn't check your GitHub connection. ${plain(unread).message}`}>
         <Button size="sm" loading={app.isFetching || accounts.isFetching} onClick={failure.retryAll}>
           Try again
         </Button>
@@ -20,6 +23,7 @@ export function Github() {
   if (waits)
     return (
       <Row
+        lead={LOGO}
         label="GitHub"
         hint={
           <span role="status" className="flex items-center gap-2">
@@ -48,7 +52,7 @@ export function Github() {
     'not-set-up': "GitHub isn't set up for Nexus here yet. An owner or admin can set it up.",
   }
   return (
-    <Row label="GitHub" hint={error ? <span role="alert" className="text-destructive">{error}</span> : need ? HINTS[need] : 'Checking…'}>
+    <Row lead={LOGO} label="GitHub" hint={error ? <span role="alert" className="text-destructive">{error}</span> : need ? HINTS[need] : 'Checking…'}>
       {(need === 'repositories' || need === 'account') && (
         <Button size="sm" onClick={start}>
           Connect GitHub

@@ -6,9 +6,9 @@ it('greets with its name, in what the server keeps', () => {
   expect(greetingOf('x'.repeat(40)).length).toBeLessThanOrEqual(280)
 })
 it('never offers what needs an account that is not connected', () => {
-  expect(examplesFor([]).join()).not.toMatch(/Slack|Linear|pull request/)
-  expect(examplesFor([{ connector: 'slack', status: 'needs_reconnect' }]).join()).not.toContain('Slack')
-  expect(examplesFor([{ connector: 'slack', status: 'active' }])[0]).toContain('Slack')
+  expect(examplesFor([]).map(({ line }) => line).join()).not.toMatch(/Slack|Linear|pull request/)
+  expect(examplesFor([{ connector: 'slack', status: 'needs_reconnect' }]).map(({ line }) => line).join()).not.toContain('Slack')
+  expect(examplesFor([{ connector: 'slack', status: 'active' }])[0]!.line).toContain('Slack')
   expect(examplesFor([])).toHaveLength(3)
 })
 it('takes the first real answer as the instructions, once', () => {

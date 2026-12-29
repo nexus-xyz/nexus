@@ -6,6 +6,7 @@ import { Loaded, Note, Row, Section, useSave } from '@/features/settings'
 import { useAccess } from '@/models/access'
 import { call } from '@/services/platform'
 import { Badge, Button, EmptyState, IconButton, Sheet, Switch } from '@/ui'
+import { ServiceGlyph } from '@/ui/ServiceMark'
 import type { Connection, Connector } from '@shared/rest/connections'
 import { works } from '@shared/rest/connectorConsent'
 import { canConnect, inOrder, noWay, shelfOf, SHELVES, statusOf, tabOf } from './connectorWords'
@@ -119,7 +120,7 @@ function Details({ typing = false, connector, accounts, shared, own, close }: { 
   const [form, setForm] = useState(typing)
   const connect = useConnect(connector, 'user', () => setForm(!form))
   return (
-    <Sheet open onOpenChange={(open) => !open && close()} title={connector.name} description={connector.purpose || undefined} className={DRAWER}>
+    <Sheet open onOpenChange={(open) => !open && close()} title={connector.name} mark={<ServiceGlyph id={connector.id} name={connector.name} drawn={connector.drawn} />} description={connector.purpose || undefined} className={DRAWER}>
       {!connector.offered && <Note>{connector.name} is in preview and not available here yet. Your accounts are saved but not used.</Note>}
       {held && <Note>{asked(held, access.orgName, access.teams)}</Note>}
       {((own && accounts.length > 0) || shared.length > 0 || personal) && (

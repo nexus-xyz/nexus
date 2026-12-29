@@ -1,5 +1,6 @@
 import { memo, useState, type DragEvent, type ReactNode } from 'react'
-import { ArrowDown, ArrowUp, FolderMinus, FolderPlus, Hash, MoreHorizontal, Pencil, Plus, RefreshCw, Link2, Users } from 'lucide-react'
+import { ArrowDown, ArrowUp, FolderMinus, FolderPlus, Hash, MoreHorizontal, Pencil, Plus, RefreshCw, Users } from 'lucide-react'
+import { serviceIcon } from '@/features/service-icon'
 import { navigate } from '@/models/navigation'
 import { openOverlay } from '@/models/overlay'
 import { cn } from '@/lib/cn'
@@ -9,6 +10,8 @@ import { addGroup, fileChannel, foldGroup, moveGroup, nameProblem, removeGroup, 
 import { roomName } from '../text'
 import { useSlack } from '../slack'
 import { scopedStore } from '@/models/scope'
+
+const SLACK = serviceIcon('slack')
 
 const DRAGGED = 'application/x-nexus-channel'
 
@@ -25,7 +28,7 @@ function Actions() {
   const slack = useSlack().data
   return (
     <>
-      {slack && <IconButton icon={Link2} label={slack.linked ? 'Slack connected' : 'Connect Slack'} size="sm" onClick={() => openOverlay('slack')} />}
+      {slack && <IconButton icon={SLACK} label={slack.linked ? 'Slack connected' : 'Connect Slack'} size="sm" onClick={() => openOverlay('slack')} />}
       <IconButton icon={Plus} label="New channel" size="sm" onClick={() => openOverlay('new-channel')} />
       <IconButton icon={FolderPlus} label="New channel group" size="sm" onClick={() => setRenaming(addGroup())} />
       <IconButton icon={RefreshCw} label="Refresh channels" size="sm" onClick={() => void refresh()} />
