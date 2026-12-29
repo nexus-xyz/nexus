@@ -126,7 +126,7 @@ export async function taken(tools: Parameters<typeof eachOf>[0]) {
       await page.waitForTimeout(3_000)
       is('pages loaded', loads, 1)
       site.stuck = false
-      await page.getByRole('button', { name: 'Try again' }).click()
+      await page.getByRole('alert').getByRole('button', { name: 'Try again' }).click()
       await paused(page)
       if (!(await kept(page)).includes('Still here')) throw new Error('the words are gone')
     }),
