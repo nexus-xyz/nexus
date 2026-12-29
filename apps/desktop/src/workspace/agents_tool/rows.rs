@@ -7,7 +7,6 @@ use super::subsession_controls;
 use super::*;
 use crate::crew_route::route_of;
 use crate::palette::Palette;
-use crate::ui::format::usd_flat;
 use crate::ui::tooltip::Tip as _;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::tooltip::Tooltip;
@@ -381,18 +380,7 @@ impl Workspace {
             node.summary.clone().or(node.last.as_ref().map(|s| s.text.clone()))
         };
         let meta = (!lead)
-            .then(|| match node.cost_usd.filter(|_| self.shows_usd()) {
-                Some(cost) => Some(usd_flat(cost)),
-                None if live => Some(crew_fold::elapsed(
-                    (node.ended_at.unwrap_or(crate::code::now_ms()) - node.started_at).max(0),
-                )),
-                None if node.steps > 0 => Some(format!(
-                    "{} {}",
-                    node.steps,
-                    if node.steps == 1 { "step" } else { "steps" }
-                )),
-                None => None,
-            })
+            .then(|| model::row_meta(node, self.shows_usd(), crate::code::now_ms()))
             .flatten()
             .filter(|_| !narrow);
         let name: AnyElement = if lead {

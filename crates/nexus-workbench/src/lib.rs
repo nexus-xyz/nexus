@@ -5468,16 +5468,21 @@ impl Workbench {
         let files = back.files;
         self.store().disarm_result_resume(thread_id)?;
         let logged = self.append(thread_id, WbEvent::Revert { turn, files })?;
-        self.reseed_after_revert(thread_id, files)?;
-        // The agent forgets the results it read in the reverted turns: they are pending again.
-        if let Err(error) = self.reset_cursors(thread_id) {
-            eprintln!("nexus-workbench: {thread_id}: {error}");
-        }
+        // The files are back and the revert is logged: nothing after this fails the revert.
         // The folder as the revert left it: the next turn's changes are counted from here, not from the turn before it.
         // Named apart from turn ends (a letter after the number), so it is never listed as a turn of its own.
-        if let Some(dir) = self.workdir(&self.record(thread_id)?) {
+        if let Some(dir) = self.record(thread_id).ok().and_then(|record| self.workdir(&record)) {
             let refname = format!("{}{:010}r", checkpoint_prefix(thread_id), logged.seq);
             let _ = nexus_task::spawn_blocking(move || git::checkpoint(&dir, &refname)).await;
+        }
+        // A saved text the agent has not answered keeps only what the revert kept. The agent forgets the results it read
+        // in the reverted turns: they are pending again.
+        let after = [
+            self.reseed_after_revert(thread_id, files),
+            self.reset_cursors(thread_id),
+        ];
+        for error in after.into_iter().filter_map(Result::err) {
+            eprintln!("nexus-workbench: {thread_id}: after a revert: {error}");
         }
         Ok(back)
     }
@@ -7429,11 +7434,11 @@ impl Workbench {
         let required_payer = match read {
             Ok(required_payer) => required_payer,
             Err(error) => {
+                // The run ends as every launch that never spawns does: its log says why, once.
+                live.state().grant = None;
                 drop(local_run.take());
                 self.end_unspawned(launch.nexus_session.clone()).await;
-                // The run ends as every launch that never spawns does; a send still returns the error to its caller.
-                let ended = fail(self, steps.take(), UNSAVED.into(), Some(error.clone().into()));
-                return if idle_result { ended } else { Err(error) };
+                return fail(self, steps.take(), UNSAVED.into(), Some(error.into()));
             }
         };
         let grok_checked = if agent.coding() == Some(nexus_agents::Agent::Grok) {
