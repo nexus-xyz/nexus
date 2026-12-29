@@ -1,9 +1,9 @@
 import { FilePen, FileText, type LucideIcon } from 'lucide-react'
 import { memo, type ReactNode, useContext } from 'react'
 import { openPage } from '@/features/artifacts'
-import { failed } from '@/models/notices'
 import { openTool } from '@/models/pane'
 import { useLive } from '@/models/sessions'
+import { showTurn } from '@/models/workbench/changes'
 import { Icon } from '@/ui'
 import { madeBy } from '../made'
 import { Beside, Stored } from '../stored'
@@ -20,11 +20,7 @@ export const Made = memo(function Made({ session, turn, seq }: { session: string
   const id = turn.replace(/^end:/, '')
   const rest = made.files.length - NAMED
   // The session's own Changes has them too, among its turns.
-  const show = (path?: string) => {
-    openTool(beside ?? session, 'changes')
-    // Loaded by the press: with it, each session that opens would load what Changes reads.
-    if (!beside) void import('@/models/workbench/changes').then(({ showTurn }) => showTurn(session, id, seq, path)).catch(failed("Couldn't open this part of the app"))
-  }
+  const show = (path?: string) => (beside ? openTool(beside, 'changes') : void showTurn(session, id, seq, path))
   return (
     <ul aria-label="Created in this turn" className="flex flex-wrap gap-1.5 pt-1">
       {made.pages.map((page) => (

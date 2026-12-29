@@ -4,6 +4,7 @@ import { Corner, useJoined, useView } from '@/features/stage'
 import { useSignedIn, useStanding } from '@/models/account'
 import { lookAtAgents } from '@/models/agents'
 import { usePlansView } from '@/models/cloudPlans'
+import { useGithub } from '@/models/github'
 import { usePlans } from '@/models/plans'
 import { orgName, pickOrg, useOrgs, useStayPinned } from '@/models/orgs'
 import { setSetupLeft, useSettings } from '@/models/settings'
@@ -13,7 +14,6 @@ import { Plans } from './Plans'
 import { finish } from './StepFrame'
 import { stepsNow } from './state'
 import { at, owed, type Step } from './steps'
-import { useGithub } from './useGithub'
 
 /** The first run after the first card. "Set up Nexus" in the person's menu opens it again. */
 export function Onboarding({ step }: { step: Step | 'deciding' }) {
