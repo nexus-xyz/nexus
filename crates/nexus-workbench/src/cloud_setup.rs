@@ -63,8 +63,8 @@ mod later;
 mod siblings;
 
 use history::ClonedBy;
-pub(crate) use later::{fetching_note, not_installed_note, not_installed_row};
 pub use later::{Got, Later, Listed};
+pub(crate) use later::{fetching_note, not_installed_note, not_installed_row};
 
 /// Where the repository goes on the machine without a project folder: the home folder, as the apps' cloud clone
 /// (`CLONE_PARENT`).
