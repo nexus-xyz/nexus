@@ -1,4 +1,5 @@
-//! A title from the session's own first response: no extra model call or route.
+//! What a generated title may be, and a title from the session's own first response: no extra model call or route.
+//! That second way is for the agents that no cheap model names ([`crate::titler`]).
 //!
 //! The first message asks for one reserved metadata line, which starts with a marker with a random id. The line is
 //! hidden at the start of every main-agent message, not only the first: an agent can speak before it writes the line,
@@ -31,7 +32,7 @@ pub(crate) fn clean(text: &str) -> Option<String> {
 /// The bracketed tags a message starts with, as the person typed them: `[e2e]` in "[e2e] Start four: …", or
 /// `[web][WIP]`. Mail and git subjects keep such a tag through every reply; a generated title keeps it the same way.
 /// None for a Markdown link (`[docs](url)`), a task box (`[ ]`, `[x]`) or a tag longer than [`MAX_TAG`].
-fn leading_tags(text: &str) -> Option<String> {
+pub(crate) fn leading_tags(text: &str) -> Option<String> {
     let mut rest = text.trim_start();
     let mut tags = String::new();
     while let Some(inner) = rest.strip_prefix('[') {
@@ -56,7 +57,7 @@ fn leading_tags(text: &str) -> Option<String> {
 const MAX_TAG: usize = 32;
 
 /// `title` with the person's leading `tags`, unless the model already wrote them.
-fn tagged(title: String, tags: Option<&str>) -> String {
+pub(crate) fn tagged(title: String, tags: Option<&str>) -> String {
     match tags {
         Some(tags) if !title.to_lowercase().starts_with(&tags.to_lowercase()) => format!("{tags} {title}"),
         _ => title,

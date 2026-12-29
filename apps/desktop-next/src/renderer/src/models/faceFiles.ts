@@ -1,3 +1,4 @@
+import type { Member } from '@shared/rest/members'
 import { call } from '@/services/platform'
 import { queryClient } from '@/services/query'
 import { scopeKey } from './account'
@@ -45,4 +46,24 @@ export async function refreshFace(person: string): Promise<void> {
   const face = faces.getState()[person]
   if (photo && face?.photo !== photo) await fetchFace(person, photo)
   else if (!photo && face) faces.put(person, undefined)
+}
+
+const nameIn = (person: string, photo: string | null) => queryClient.setQueryData<Member[]>(['members'], (all) => all?.map((one) => (one.userId === person ? { ...one, photo } : one)))
+
+/** The person's own photo, at once everywhere. `data` is a square JPEG in base64. */
+export async function setOwnPhoto(person: string, data: string): Promise<void> {
+  // Before the upload: a picture that cannot be read is refused while nothing is saved.
+  const picture = await small(`data:image/jpeg;base64,${data}`)
+  const { photoUrl } = await call('profile.photo', { data })
+  const photo = photoUrl.slice(photoUrl.lastIndexOf('/') + 1)
+  faces.put(person, { photo, picture })
+  nameIn(person, photo)
+  void queryClient.invalidateQueries({ queryKey: ['public-profile'] })
+}
+
+export async function removeOwnPhoto(person: string): Promise<void> {
+  await call('profile.update', { photoUrl: null })
+  faces.put(person, undefined)
+  nameIn(person, null)
+  void queryClient.invalidateQueries({ queryKey: ['public-profile'] })
 }

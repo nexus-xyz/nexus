@@ -15,6 +15,7 @@ use crate::driver::{Protocol, Start};
 use crate::event::{AgentCapabilities, Effort, PermissionMode, SessionAgent, Via};
 use crate::mcp_servers::{McpServer, Values};
 use crate::plans::PlanUsage;
+use crate::titler::Titler;
 
 pub(crate) mod acp_http;
 pub(crate) mod antigravity;
@@ -294,6 +295,8 @@ pub trait Harness: Sync {
     fn args(&self, start: &Start, run: &RunFacts) -> Vec<String>;
     /// The protocol for one run of its process.
     fn protocol(&self, start: &Start) -> Box<dyn Protocol>;
+    /// How a new session gets its title.
+    fn titler(&self) -> Titler;
     /// Refuse a request before preparing the launch.
     fn refuse_request(&self, _request: &LaunchRequest) -> Result<(), String> {
         Ok(())

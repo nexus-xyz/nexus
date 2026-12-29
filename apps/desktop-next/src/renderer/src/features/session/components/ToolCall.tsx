@@ -5,7 +5,7 @@ import { type ToolRow, toolBodies } from '@/models/registry'
 import { cn } from '@/lib/cn'
 import { previewOutput } from '@/lib/toolText'
 import { askedOf, leftToPerson, serviceOf, toolDetail, type ToolKind, toolTarget, toolWords } from '@/lib/toolWords'
-import { Button, Collapse } from '@/ui'
+import { Button, Collapse, Swap } from '@/ui'
 import { stopSetup, sendMessage, useServerOf } from '@/models/sessions'
 import { openTool } from '@/models/pane'
 import { failed, notify } from '@/models/notices'
@@ -58,9 +58,11 @@ export function ToolCall({ row, session }: { row: ToolRow; session: string }) {
   }
   return (
     <div>
-      <StepRow open={open} running={running} onPress={press}>
+      <StepRow row={row.key} open={open} running={running} onPress={press}>
         {service && <CallLogo service={service} />}
-        <span className={cn('shrink-0 self-start leading-6', running ? 'shimmer' : 'text-foreground')}>{running ? words.now : state === 'waiting' || state === 'denied' ? words.verb : leftToPerson(name, row.output) ? 'Asked to run' : words.done}</span>
+        <Swap of={running} className="shrink-0 self-start leading-6">
+          <span className={running ? 'shimmer' : 'text-foreground'}>{running ? words.now : state === 'waiting' || state === 'denied' ? words.verb : leftToPerson(name, row.output) ? 'Asked to run' : words.done}</span>
+        </Swap>
         {/* Opened, the row says it whole: a path or a command is not said a second time below. */}
         <span className={cn('min-w-0 font-mono text-xs leading-5', open ? 'selectable break-all text-foreground' : 'truncate')} title={file?.path}>{open ? toolDetail(asked) : toolTarget(asked)}</span>
         {(lines.added > 0 || lines.removed > 0) && (

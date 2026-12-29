@@ -37,7 +37,18 @@ function cover(modal: boolean) {
       })
       // Beside the box that places the menu: under the menu, over all that was there before it.
       element.parentElement!.before(sheet)
-      return () => sheet.remove()
+      // A closed menu still fades for a moment, and the next press is for the page. The press that closed it is not: its
+      // click must find the sheet too.
+      const closed = new MutationObserver(() => {
+        if (element.dataset.state !== 'closed') return
+        if (pressed) sheet.addEventListener('click', () => sheet.remove(), { once: true })
+        else sheet.remove()
+      })
+      closed.observe(element, { attributeFilter: ['data-state'] })
+      return () => {
+        closed.disconnect()
+        sheet.remove()
+      }
     },
     /** Radix gives the focus back after Escape, not after a press beside a menu that does not block. */
     back(trigger?: HTMLElement | null) {
@@ -46,6 +57,8 @@ function cover(modal: boolean) {
     },
     /** Something else took the focus, such as a field that came: the menu stays, as one that blocks does. */
     stay(event: Event) {
+      // Closed, it only fades: what its item opened has the focus.
+      if (content?.dataset.state === 'closed') return
       // Not from another menu, such as one that opens as this one goes: two would take it from each other without end.
       const to = (event as CustomEvent<{ originalEvent: FocusEvent }>).detail.originalEvent.target
       if (modal || (to instanceof Element && to.closest('[role=menu]'))) return

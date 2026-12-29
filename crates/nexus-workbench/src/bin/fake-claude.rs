@@ -280,6 +280,30 @@ fn initialize_settings_server(args: &[String], name: &str) {
     assert_eq!(reply["result"]["protocolVersion"], "2024-11-05");
 }
 
+/// The call that names a session: a run with its own system prompt and no saved transcript. `FAKE_CLAUDE_TITLE` is its
+/// answer; without it the call fails. With `FAKE_CLAUDE_TITLE_GATE`, it writes `<gate>.asked`, waits for `<gate>`, then
+/// answers and writes `<gate>.answered`, so a test can rename the session during the call.
+fn name_session() {
+    let mut asked = String::new();
+    let _ = std::io::Read::read_to_string(&mut std::io::stdin(), &mut asked);
+    let Ok(title) = std::env::var("FAKE_CLAUDE_TITLE") else {
+        std::process::exit(1);
+    };
+    assert!(asked.contains("<message>"), "the first message: {asked}");
+    let gate = std::env::var("FAKE_CLAUDE_TITLE_GATE").ok();
+    if let Some(gate) = &gate {
+        let _ = std::fs::write(format!("{gate}.asked"), "");
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !std::path::Path::new(gate).exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    out(json!({"type": "result", "subtype": "success", "is_error": false, "result": title}));
+    if let Some(gate) = &gate {
+        let _ = std::fs::write(format!("{gate}.answered"), "");
+    }
+}
+
 fn main() {
     if let Some(capture) = std::env::var_os("FAKE_PROMPT_CAPTURE") {
         let args: Vec<_> = std::env::args().collect();
@@ -298,6 +322,9 @@ fn main() {
             .unwrap_or_else(|| json!({"loggedIn": true, "authMethod": "claude.ai", "subscriptionType": "max"}));
         out(status);
         return;
+    }
+    if args.iter().any(|arg| arg == "--system-prompt") && args.iter().any(|arg| arg == "--no-session-persistence") {
+        return name_session();
     }
     record_launch(&args);
     if let Ok(server) = std::env::var("FAKE_CLAUDE_INIT_MCP") {
@@ -1116,20 +1143,6 @@ fn main() {
                         json!({"type": "user", "parent_tool_use_id": null, "message": {"role": "user", "content": [{"type": "tool_result",
                         "tool_use_id": call, "content": "Scheduled recurring job 86268602 (Every minute). Next run: Dec 25 3:14pm. Session-only (not written to disk, dies when Claude exits). Auto-expires after 30 days. Use CronDelete to cancel sooner."}]}}),
                     );
-                }
-                // Title tests provide the model's metadata response, without making a model call. A gate lets a
-                // manual rename finish before that response, so the race is deterministic.
-                if let Ok(title) = std::env::var("FAKE_CLAUDE_TITLE")
-                    && let Some(prefix) = text.lines().find(|line| line.starts_with("[nexus-title:"))
-                    && let Some((prefix, _)) = prefix.split_once("] ")
-                {
-                    if let Ok(gate) = std::env::var("FAKE_CLAUDE_TITLE_GATE") {
-                        let deadline = Instant::now() + Duration::from_secs(5);
-                        while !std::path::Path::new(&gate).exists() && Instant::now() < deadline {
-                            std::thread::sleep(Duration::from_millis(5));
-                        }
-                    }
-                    reply = format!("{prefix}] {title}\n\n{reply}");
                 }
                 let (first, rest) = reply.split_at(reply.len() / 2);
                 for chunk in [first, rest].into_iter().filter(|_| !text.contains("mute")) {

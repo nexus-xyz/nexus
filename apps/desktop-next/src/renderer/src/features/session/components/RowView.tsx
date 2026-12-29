@@ -311,7 +311,7 @@ function Thinking({ id, text, ms }: { id: string; text: string; ms?: number }) {
   }
   return (
     <div>
-      <StepRow open={open} onPress={() => setOpen(!open)}>
+      <StepRow row={id} open={open} onPress={() => setOpen(!open)}>
         {thoughtLabel(ms)}
       </StepRow>
       <Collapse open={open} room="at-once" className="selectable py-1 text-sm leading-5 whitespace-pre-wrap text-muted-foreground">
