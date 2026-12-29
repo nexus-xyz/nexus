@@ -1,5 +1,5 @@
 export interface Job {
-  kind: 'baseline' | 'micro' | 'transport' | 'open' | 'render' | 'compute' | 'parallel' | 'text' | 'quick' | 'viewer' | 'book' | 'vector'
+  kind: 'baseline' | 'micro' | 'transport' | 'open' | 'render' | 'compute' | 'parallel' | 'text' | 'quick' | 'viewer' | 'book' | 'reader' | 'blank' | 'vector'
   canvasControl?: boolean
   timeout?: number
   path: string
@@ -21,4 +21,9 @@ export interface Job {
   viewW?: number
   buffer?: number
   footprint?: boolean
+  /** `reader`: rest the pointer on the row first, for `hoverMs`. */
+  hover?: boolean
+  hoverMs?: number
+  /** `reader`: how long the made-up engine takes for one answer. */
+  engineMs?: number
 }

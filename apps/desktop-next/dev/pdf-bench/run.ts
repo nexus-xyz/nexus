@@ -13,12 +13,12 @@ const manifest = PDF_CORPUS && join(PDF_CORPUS, 'manifest.json')
 const jobs: Job[] = []
 
 function add(job: Job, file?: string) {
-  if (job.kind !== 'baseline' && (!file || !statSync(file, { throwIfNoEntry: false })?.isFile())) {
+  if (job.kind !== 'baseline' && job.kind !== 'blank' && (!file || !statSync(file, { throwIfNoEntry: false })?.isFile())) {
     console.log('skip', job.kind, job.label ?? job.path, 'missing file')
     return
   }
   const path = file ? resolve(file) : ''
-  if (job.kind === 'book' && job.reopen) {
+  if ((job.kind === 'book' || job.kind === 'reader') && job.reopen) {
     jobs.push({ ...job, path, pass: 'cold' }, { ...job, path, pass: 'warm' })
   } else jobs.push({ ...job, path })
 }

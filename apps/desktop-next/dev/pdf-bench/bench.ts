@@ -213,6 +213,15 @@ const jobs: Record<Job['kind'], () => Promise<object>> = {
     return (await import('./book')).runBook(job, metrics)
   },
 
+  async reader() {
+    return (await import('./reader')).runReader(job)
+  },
+
+  /** Main measures it: its page only draws a ground. */
+  async blank() {
+    return {}
+  },
+
   async vector() {
     const task = open(await bytesOf(job.path))
     try {

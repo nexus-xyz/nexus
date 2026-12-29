@@ -4,6 +4,8 @@ const http = require('node:http')
 const fs = require('node:fs')
 const path = require('node:path')
 const crypto = require('node:crypto')
+const os = require('node:os')
+const { execFileSync } = require('node:child_process')
 
 app.commandLine.appendSwitch('js-flags', '--expose-gc')
 // A hidden, unfocused window's renderer is otherwise put on background priority (efficiency cores): measured 4.5x
@@ -22,6 +24,7 @@ const BETWEEN_JOBS_MS = 1500
 const OVERRIDE_WAIT_MS = 1000
 const W = 728
 const H = 900
+const ENGINE_PAGE = 512 * 1024
 const MAX_CAPTURE_HEIGHT = 8192
 const TYPES = { '.mjs': 'text/javascript', '.js': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm', '.svg': 'image/svg+xml' }
 let win
@@ -38,6 +41,41 @@ function send(res, file) {
   })
 }
 const mb = (kb) => Math.round(kb / 102.4) / 10
+const READERS = ['book', 'reader', 'blank']
+const BLANK_REST_MS = 5000
+const UNITS = { B: 1 / 1024 ** 2, KB: 1 / 1024, MB: 1, GB: 1024 }
+
+function footprintOf(pid) {
+  const text = execFileSync('/usr/bin/footprint', ['-p', String(pid)], { encoding: 'utf8', timeout: 60_000 })
+  const of = (match) => (match ? Number(match[1]) * UNITS[match[2]] : 0)
+  return { total: of(/Footprint:\s*([\d.]+)\s*(B|KB|MB|GB)/.exec(text)), surfaces: of(/^\s*([\d.]+)\s*(B|KB|MB|GB)\s.*\sIOSurface$/m.exec(text)) }
+}
+// Every page process counts: a reader in a process of its own is still the reader.
+function memory() {
+  const out = { renderers: 0, gpu: 0, surfaces: 0, total: 0, pages: 0 }
+  for (const { pid, type } of app.getAppMetrics()) {
+    if (type !== 'Tab' && type !== 'GPU') continue
+    const { total, surfaces } = footprintOf(pid)
+    out[type === 'GPU' ? 'gpu' : 'renderers'] += total
+    if (type === 'GPU') out.surfaces += surfaces
+    else out.pages++
+    out.total += total
+  }
+  return out
+}
+
+// One answer of the engine for `readSessionFile`.
+const files = new Map()
+function range(file, offset, length) {
+  let known = files.get(file)
+  if (!known) {
+    const bytes = fs.readFileSync(file)
+    files.set(file, (known = { bytes, sha256: crypto.createHash('sha256').update(bytes).digest('hex') }))
+  }
+  const { bytes, sha256 } = known
+  const end = Math.min(offset + Math.min(length || ENGINE_PAGE, ENGINE_PAGE), bytes.length)
+  return JSON.stringify({ content: bytes.subarray(offset, end).toString('base64'), encoding: 'base64', size: bytes.length, sha256, nextOffset: end < bytes.length ? end : null, mediaType: 'application/pdf' })
+}
 
 // Keep the snapshot beside the job list in the run's private temporary directory.
 async function snapshot(client, index) {
@@ -112,7 +150,9 @@ const server = http.createServer((req, res) => {
   const p = url.searchParams.get('p')
   if (url.pathname === '/') {
     res.writeHead(200, { 'content-type': 'text/html' })
-    return res.end(`<!doctype html><meta charset=utf-8><link rel=stylesheet href="${jobs[at - 1].kind === 'book' ? 'bench.css' : 'pdfjs/web/pdf_viewer.css'}"><style>html,body{margin:0;background:#888}#pane{position:absolute;left:0;top:0;width:${W}px;height:${H}px;overflow:auto}</style><div id=pane><div class=pdfViewer></div></div><script type=module src="bench.js"></script>`)
+    // An empty pane, drawn for some frames: what a window costs before there is a reader in it.
+    if (jobs[at - 1].kind === 'blank') return res.end(`<!doctype html><style>html{background:#888}#pane{position:absolute;inset:0 auto auto 0;width:${W}px;height:${H}px;background:#fff}</style><div id=pane></div><script>let n=0;(function draw(){document.getElementById('pane').style.background=n%2?'#fff':'#fefefe';if(++n<60)requestAnimationFrame(draw)})()</script>`)
+    return res.end(`<!doctype html><meta charset=utf-8><link rel=stylesheet href="${READERS.includes(jobs[at - 1].kind) ? 'bench.css' : 'pdfjs/web/pdf_viewer.css'}"><style>html,body{margin:0;background:#888}#pane{position:absolute;left:0;top:0;width:${W}px;height:${H}px;overflow:auto}</style><div id=pane><div class=pdfViewer></div></div><script type=module src="bench.js"></script>`)
   }
   if (url.pathname === '/bench.js') return send(res, process.env.PDF_BENCH_JS)
   if (url.pathname === '/bench.css') return send(res, path.join(path.dirname(process.env.PDF_BENCH_JS), 'bench.css'))
@@ -158,6 +198,26 @@ const server = http.createServer((req, res) => {
     }
     res.writeHead(200, { 'content-type': 'application/json' })
     return res.end(JSON.stringify(built))
+  }
+  if (url.pathname === '/range') {
+    if (!p || p !== jobs[at - 1].path) return res.writeHead(404).end()
+    const answer = range(p, Number(url.searchParams.get('offset')), Number(url.searchParams.get('length')))
+    setTimeout(() => res.writeHead(200, { 'content-type': 'application/json' }).end(answer), jobs[at - 1].engineMs ?? 0)
+    return
+  }
+  if (url.pathname === '/memory') {
+    try {
+      return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(memory()))
+    } catch (error) {
+      return res.writeHead(500).end(String(error))
+    }
+  }
+  if (url.pathname === '/work') {
+    d.sendCommand('Performance.enable').then(() => d.sendCommand('Performance.getMetrics')).then(
+      ({ metrics: all }) => res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(Object.fromEntries(all.map((one) => [one.name, one.value])))),
+      (error) => res.writeHead(500).end(String(error)),
+    )
+    return
   }
   if (url.pathname === '/snapshot' && jobs[at - 1].snapshot) {
     snapshot(d, at).then((file) => res.writeHead(200).end(file), (e) => res.writeHead(500).end(String(e)))
@@ -230,7 +290,7 @@ function finish(current, row) {
   prefix = undefined
   clearTimeout(watchdog)
   const job = jobs[at - 1]
-  fs.appendFileSync(outFile, JSON.stringify({ ...row, job }) + '\n')
+  fs.appendFileSync(outFile, JSON.stringify({ ...row, job, load: os.loadavg()[0] }) + '\n')
   const result = row.result ?? {}
   const values = {
     ...result,
@@ -266,7 +326,7 @@ async function next() {
   try {
     await makeWindow(current)
     if (current !== prefix) return
-    if (job.kind === 'book') {
+    if (READERS.includes(job.kind)) {
       // The override answers only once the page's widget takes the new size, and a hidden widget may never take it, or
       // not before a page loads. The browser keeps the override and applies it to the page; the job reports the ratio.
       await win.loadURL('about:blank')
@@ -276,6 +336,7 @@ async function next() {
     }
     if (current !== prefix) return
     await win.loadURL(`http://127.0.0.1:${server.address().port}${current}?job=${encodeURIComponent(JSON.stringify(job))}`)
+    if (job.kind === 'blank') setTimeout(() => finish(current, { result: memory() }), BLANK_REST_MS)
   } catch (error) {
     finish(current, { error: String(error) })
   }
@@ -288,7 +349,7 @@ app.whenReady().then(async () => {
 })
 
 async function makeWindow(current) {
-  win = new BrowserWindow({ width: W + 40, height: H + 40, x: 40, y: 40, show: jobs[at - 1].kind !== 'book' && process.env.VISIBLE === '1', focusable: false, webPreferences: { backgroundThrottling: false, paintWhenInitiallyHidden: true, sandbox: true, contextIsolation: true } })
+  win = new BrowserWindow({ width: W + 40, height: H + 40, x: 40, y: 40, show: !READERS.includes(jobs[at - 1].kind) && process.env.VISIBLE === '1', focusable: false, webPreferences: { backgroundThrottling: false, paintWhenInitiallyHidden: true, sandbox: true, contextIsolation: true } })
   win.webContents.on('console-message', (event) => {
     const message = event.message ?? event
     if (typeof message === 'string' && /error|Error|warn/i.test(message)) console.log('PAGE', message.slice(0, 300))

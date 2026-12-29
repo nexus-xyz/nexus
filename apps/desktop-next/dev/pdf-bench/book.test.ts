@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest'
 import { call, prime, release } from './platform'
 import { bundleBench } from './bundle'
-import { footprintMB, overlap } from './measure'
+import { depth, footprintMB, overlap } from './measure'
 
 it('bundles the reader, its styles and the notes worker for the hidden window', async () => {
   const { outputFiles } = await bundleBench('out', false)
@@ -43,4 +43,11 @@ it('restores only matching cache entries across windows', async () => {
     await release(false)
     vi.unstubAllGlobals()
   }
+})
+
+it('counts the reads that waited for one another, not those that went together', () => {
+  const read = (from: number, to: number) => ({ from, to, bytes: 1 })
+  expect(depth([])).toBe(0)
+  expect(depth([read(0, 5), read(5, 9), read(5, 8), read(6, 7)])).toBe(2)
+  expect(depth([read(9, 12), read(0, 5), read(5, 9)])).toBe(3)
 })

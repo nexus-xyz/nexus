@@ -13,9 +13,9 @@ const FRAMES_PER_STEP = 2
 const STARTUP_MS = 3000
 const EARLY_SCAN_MS = 2000
 const CLOSE_SETTLE_MS = 2000
-const now = () => performance.now()
-const frame = () => new Promise<number>((done) => requestAnimationFrame(done))
-const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms))
+export const now = () => performance.now()
+export const frame = () => new Promise<number>((done) => requestAnimationFrame(done))
+export const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms))
 
 async function fileBytes(path: string) {
   const response = await fetch('frames?p=' + encodeURIComponent(path))
@@ -33,7 +33,7 @@ async function footprint() {
   return { renderer, gpu, total: renderer === null || gpu === null ? null : renderer + gpu }
 }
 
-function firstPixels(book: Book, start: number) {
+export function firstPixels(book: Book, start: number) {
   return new Promise<{ firstPixelsMs: number; framesToFirstPixels: number }>((resolve, reject) => {
     let framesToFirstPixels = 0
     let tick = requestAnimationFrame(count)
@@ -74,7 +74,7 @@ function canvasMB(host: HTMLElement) {
   return bytes / 1e6
 }
 
-async function fling(book: Book) {
+export async function fling(book: Book) {
   const { host } = book
   const atRest = canvasMB(host)
   let max = 0
