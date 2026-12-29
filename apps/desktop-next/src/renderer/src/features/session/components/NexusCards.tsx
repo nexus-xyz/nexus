@@ -209,7 +209,7 @@ function Connects({ card: { connects }, session, at }: { card: Of<'connect'> } &
 export function ConnectLine(needs: Omit<Of<'connect'>['connects'][number], 'url'>) {
   const mine = useMine()
   return (
-    <Panel>
+    <Panel className="mt-1.5">
       <Connect {...needs} connected={active(mine, needs.connector)} />
     </Panel>
   )
