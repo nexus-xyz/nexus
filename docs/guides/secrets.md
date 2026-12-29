@@ -25,20 +25,21 @@ Ask the agent to avoid printing the value. Command output can expose it.
 
 ## Check or remove a secret
 
-While a secret is active, select the key icon in the session header to open **Active secrets**.
+While a secret is active, the session header shows a key icon.
+Select it to open **Active secrets**.
 Check the time left under each name.
 Select **Revoke** to remove one file.
 When several secrets appear, select **Revoke all** to remove all the listed files.
-If removal fails, retry from the same menu.
+If removal fails, the menu says so. Retry from the same menu.
 
-![Active secrets shows 15 minutes left for STAGING_API_KEY and DATABASE_URL, a Revoke button for each and Revoke all.](../assets/active-secrets.png)
+![Active secrets lists GITHUB_TOKEN and DATABASE_URL with the time left, a Revoke button for each and Revoke all.](../assets/active-secrets.png)
 
 The agent can call `release_secret` with the grant ID when it finishes using the file.
 Otherwise, Nexus removes the file 15 minutes after creation or when the run ends, whichever comes first.
 Ordinary turns in the same run do not remove the file or reset the timer.
 Reconnecting Desktop to the same running service preserves the original timer.
 Pressing Esc interrupts the current turn and can leave the file active.
-To end the run, select **Stop agent** from the session title menu.
+To end the run, open the session's **…** menu, then **More**, and select **Restart the agent**.
 After a restart, the agent must ask again.
 
 Deleting the file cannot erase copies that commands already made or invalidate the credential.

@@ -270,7 +270,11 @@ export function NativeConversation({ threadId }: { threadId: string }) {
           <EdgeFade color={theme.screen} edge="bottom" style={[StyleSheet.absoluteFill, { top: -20 }]} />
           <CodeControls key={threadId} core={core} threadId={threadId} agent={view.thread?.agent ?? undefined} computerId={computerId || undefined} linkNote={linkNote} reader={steerReader} events={timeline.events} running={running}
             unlocked={steerable} checkingKey={view.keyHeld === undefined && !view.linked} unconfirmed={unconfirmed} bottom={insets.bottom} settings={composerSettings} startedAt={startedAt}
-            holdSend={startFiles.pending} notice={<CloudStartNotice files={startFiles} />} />
+            holdSend={startFiles.pending} notice={<CloudStartNotice files={startFiles} onAttach={() => {
+              haptic("tap");
+              // This composer takes no files; the cloud screen's does.
+              router.push({ pathname: "/cloud-sessions/[id]", params: { id: threadId, manage: "1", attach: "1" } });
+            }} />} />
         </View>
       ) : null}
       </View>

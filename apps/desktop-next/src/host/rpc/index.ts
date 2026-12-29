@@ -8,6 +8,7 @@ import { codeHandlers } from './code'
 import { planHandlers } from './plans'
 import { projectHandlers } from './project'
 import { remoteHandlers } from './remote'
+import { secretsHandlers } from './secrets'
 import type { Handlers } from './types'
 
 const hostHandlers: Handlers<keyof HostStateApi | keyof LocalApi> = {
@@ -30,4 +31,4 @@ const hostHandlers: Handlers<keyof HostStateApi | keyof LocalApi> = {
 }
 
 /** What the host answers by itself. Gateway's REST calls are in src/shared/rest. */
-export const ownHandlers: Handlers<OwnMethod> = { ...hostHandlers, ...authHandlers, ...codeHandlers, ...planHandlers, ...projectHandlers, ...remoteHandlers }
+export const ownHandlers: Handlers<OwnMethod> = { ...hostHandlers, ...authHandlers, ...codeHandlers, ...planHandlers, ...projectHandlers, ...remoteHandlers, ...secretsHandlers }

@@ -540,8 +540,14 @@ export class LocalService {
 
   /** One call in version 1 of the service's protocol, on a connection of its own, for what version 2 has no word for. */
   async v1<T>(call: string, args: Record<string, unknown>): Promise<T> {
+    const { socket, token } = await this.v1Line()
+    return v1Call(socket, token, call, args) as Promise<T>
+  }
+
+  /** A connection of the host's own that has not said hello yet, and the token for it. */
+  async v1Line(): Promise<{ socket: WebSocket; token: string }> {
     if ((await this.#settled()).state !== 'ready') throw new Error("The background service on this computer isn't running.")
-    return v1Call(await this.#socket(), this.#token(), call, args) as Promise<T>
+    return { socket: await this.#socket(), token: this.#token() }
   }
 
   /** One call of the core protocol, for the host itself. */

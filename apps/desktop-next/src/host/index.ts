@@ -11,7 +11,7 @@ import { Auth } from './auth'
 import { Carry } from './carry'
 import { ownFolders } from './carry/own'
 import { bringConnectors, bringSettings, endOlder, oldSecret, oldSignedInAt, oldSignIn, stoppedByUpdate, working } from './carry/takeOver'
-import { Remote } from './remote'
+import { oldKeyStore, Remote } from './remote'
 import { Cloud } from './cloud'
 import { codeOf } from './rpc/code'
 import type { HostContext } from './context'
@@ -90,7 +90,13 @@ async function start({ appVersion, hostBinary, packaged, replaces }: Extract<Mai
   dropApprovals()
   const plans = new Plans(auth, (view) => broadcast('plans.state', view), { agents: () => local.agents() })
   // This build took the older app's place: the computer stays the device that app was, already trusted.
-  const remote = new Remote(auth, local, place ? (gateway) => askOldSecret(`${gateway}#e2e-device`) : undefined, place ? (gateway) => oldSignedInAt(gateway) : undefined)
+  const remote = new Remote(
+    auth,
+    local,
+    place ? (gateway) => askOldSecret(`${gateway}#e2e-device`) : undefined,
+    place ? (gateway) => oldSignedInAt(gateway) : undefined,
+    place ? () => oldKeyStore(installedDataDir()) : undefined,
+  )
   local.signedIn = remote.signedIn
   auth.beforeSignOut = remote.beforeSignOut
   remote.watchOn((on) => toMain({ kind: 'remote-on', on }))

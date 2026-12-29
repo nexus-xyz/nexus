@@ -1,5 +1,6 @@
 import { hostname } from 'node:os'
-import type { ControlledFrom, RemoteControlState, RemoteDevice, RemoteView } from '@shared/contract'
+import { join } from 'node:path'
+import type { ControlledFrom, RemoteControlState, RemoteDevice, RemoteSetup, RemoteShown, RemoteView } from '@shared/contract'
 import type { Auth } from './auth'
 import { devicePublic, newDeviceSecret } from './deviceKey'
 import { signedInAt } from './lastAccount'
@@ -15,6 +16,11 @@ import { getDeviceSecret, setDeviceSecret } from './tokens'
 // A sign-in is all a person does: this computer registers itself when Gateway trusts a sign-in alone, and when it is the
 // person's first device, as the GPUI app does (crates/nexus-desktop-pages/src/devices/sign_in.rs). Otherwise it waits
 // for "Request approval", and then for a yes on one of the person's trusted devices.
+//
+// Under approvals, the person then confirms the approver by its code, and approves their phone by the code it shows.
+// The engine keeps the key store for that, and does both (`host_device_*`, crates/nexus-workbench/src/session_sync/
+// device_setup.rs). Where this build took the older app's place, the older app's confirmation comes over: the engine
+// takes it only when it is this person's, for this same device and for the approver Gateway lists now.
 
 /** A yes to "Enable Remote control on this computer?" needs a sign-in in the last 18 hours (device_link/consent.rs). */
 export const FRESH_SIGN_IN_MS = 18 * 60 * 60 * 1000
@@ -28,6 +34,16 @@ const DEVICES_BEHIND_MS = 15_000
 const DEVICES_FAILED_MS = 30_000
 /** How often the host reads whether Remote control is on, also with no window open, as the GPUI app does. */
 const ON_READ_MS = 15_000
+/** How long the engine's read of this computer's trust setup stands: each read asks Gateway for the person's devices. */
+const SETUP_HELD_MS = 60_000
+/** The same while it needs the person, or could not be read: they may be answering on their other device now. */
+const SETUP_BEHIND_MS = 10_000
+
+/** The session sync key store in an app's data folder (`slot::KEYS_FILE`), as the engine takes it to read. */
+export const oldKeyStore = (dataDir: string | null) => (dataDir ? join(dataDir, 'session-sync-keys.sqlite3') : null)
+
+/** Whether the setup waits for the person here: a code to confirm, or Gateway's trust to opt in to. */
+export const setupWaits = (setup: RemoteSetup) => (setup.followed === 'approvals' && setup.approver.state === 'unconfirmed') || (setup.offered === 'gateway' && setup.followed === 'approvals')
 
 interface Listed {
   id: string
@@ -78,6 +94,10 @@ export class Remote {
   /** Remote control is on, as last read, and who hears when that changes. */
   #on = false
   #tellOn?: (on: boolean) => void
+  /** The engine's last read of this computer's trust setup, for which sign-in, and when. */
+  #setup: { to: string; at: number; setup: RemoteSetup | null } | undefined
+  /** The sign-in for which the older app's confirmation was looked for, and needs no other look. */
+  #carryLooked: string | undefined
 
   constructor(
     private readonly auth: Auth,
@@ -86,12 +106,15 @@ export class Remote {
     private readonly oldKey?: (gateway: string) => Promise<string | null>,
     /** When that app last finished a sign-in to `gateway`. */
     private readonly oldSignedInAt?: (gateway: string) => number | null,
+    /** That app's session sync key store, where it kept the approver the person confirmed for this computer. */
+    private readonly oldKeyStore?: () => string | null,
   ) {}
 
   /** After each sign-in of the engine: it starts with no key. */
   signedIn = (): Promise<void> => {
     this.#handed = undefined
     this.#engineOld = false
+    this.#setup = undefined
     return this.#settle(false)
   }
 
@@ -190,17 +213,53 @@ export class Remote {
     const blocked = !this.auth.engineSignIn() ? 'signed-out' : this.local.view.state !== 'ready' ? 'engine' : this.#engineOld ? 'update' : undefined
     const control = blocked ? null : await this.local.v1<RemoteControlState>('wb_code_control', {}).catch(() => null)
     const { device, names } = blocked === 'signed-out' ? { device: { state: 'unknown' as const, code: null, trust: 'approvals' as const }, names: {} } : await this.#device(control)
+    const setup = blocked ? null : await this.#readSetup()
     this.#noteOn(control)
     const at = this.#signedInAt()
-    return { ...(blocked && { blocked }), device, control, freshSignIn: !!at && Date.now() - at < FRESH_SIGN_IN_MS, names }
+    return { ...(blocked && { blocked }), device, setup, control, freshSignIn: !!at && Date.now() - at < FRESH_SIGN_IN_MS, names }
+  }
+
+  /** The engine's read of this computer's trust setup, held a while: each read asks Gateway. */
+  async #readSetup(): Promise<RemoteSetup | null> {
+    const signIn = this.auth.engineSignIn()
+    if (!signIn || this.local.view.state !== 'ready' || this.#engineOld) return null
+    const to = `${signIn.gateway}|${signIn.org}`
+    const held = this.#setup
+    if (held?.to === to && Date.now() - held.at < (!held.setup || setupWaits(held.setup) ? SETUP_BEHIND_MS : SETUP_HELD_MS)) return held.setup
+    const read = () => this.local.v1<RemoteSetup>('host_device_standing', {}).catch(() => null)
+    let setup = await read()
+    if (setup?.approver.state === 'unconfirmed' && setup.followed === 'approvals') {
+      if (await this.#carry(to)) setup = await read()
+    } else if (setup) this.#carryLooked = to
+    this.#setup = { to, at: Date.now(), setup }
+    return setup
+  }
+
+  /** The older app's confirmation of this computer's approver, when the engine takes it. True: it came over. */
+  async #carry(to: string): Promise<boolean> {
+    const from = this.oldKeyStore?.()
+    if (!from || this.#carryLooked === to) return false
+    try {
+      const carried = await this.local.v1<RemoteShown | null>('host_device_carry_approver', { from })
+      this.#carryLooked = to
+      if (carried) log('info', "this computer's approver, confirmed in the older app, came over")
+      return !!carried
+    } catch (error) {
+      // The engine has no session sync yet, or Gateway did not answer: the next read tries again.
+      log('warn', `the older app's approver confirmation: ${(error as Error).message}`)
+      return false
+    }
   }
 
   /** `tell` hears whether Remote control is on whenever that changes: while it is on, main may keep the computer awake. */
   watchOn(tell: (on: boolean) => void) {
     this.#tellOn = tell
     const read = async () => {
-      const ready = !!this.auth.engineSignIn() && this.local.view.state === 'ready'
+      const signIn = this.auth.engineSignIn()
+      const ready = !!signIn && this.local.view.state === 'ready'
       this.#noteOn(ready ? await this.local.v1<RemoteControlState>('wb_code_control', {}).catch(() => null) : null)
+      // With no window open too: what the older app confirmed comes over once, and Remote control works.
+      if (ready && this.oldKeyStore && this.#carryLooked !== `${signIn.gateway}|${signIn.org}`) await this.#readSetup()
     }
     setInterval(() => void read(), ON_READ_MS).unref()
     void read()
@@ -226,6 +285,25 @@ export class Remote {
   dismiss = (deviceId: string) => this.#then('wb_remote_control_ask_dismiss', { deviceId })
   requestApproval = async (): Promise<RemoteView> => {
     await this.#settle(true)
+    return this.#fresh()
+  }
+  confirmApprover = async (approverId: string): Promise<RemoteView> => {
+    await this.local.v1('host_device_confirm_approver', { approverId })
+    return this.#fresh()
+  }
+  /** Then this computer registers by itself, as under Gateway trust from the start. */
+  trustGateway = async (): Promise<RemoteView> => {
+    await this.local.v1('host_device_trust_gateway', {})
+    await this.#settle(false)
+    return this.#fresh()
+  }
+  approveDevice = async (code: string): Promise<{ view: RemoteView; approved: string }> => {
+    const { name } = await this.local.v1<{ name: string }>('host_device_approve', { code })
+    return { view: await this.#fresh(), approved: name }
+  }
+  /** How things stand after a change of trust: the setup is read again. */
+  #fresh(): Promise<RemoteView> {
+    this.#setup = undefined
     return this.view()
   }
   controlledFrom = (session: string) => this.local.v1<ControlledFrom | null>('wb_control_recent', { threadId: session }).catch(() => null)

@@ -14,13 +14,16 @@ vi.mock("react-native", () => {
 const core = vi.hoisted(() => ({ cloudSession: vi.fn(), me: () => new Promise(() => undefined) }));
 const controls = vi.hoisted(() => ({ holdSend: undefined as boolean | undefined }));
 const view = vi.hoisted(() => ({ events: [], thread: { status: "running", agent: "codex", model: null, personId: "u_1", totals: {} }, keyHeld: true, linked: false, live: "live", computerId: "cm_1" }));
-vi.mock("expo-router", () => ({ router: {}, useNavigation: () => ({}) }));
+const router = vi.hoisted(() => ({ push: vi.fn() }));
+vi.mock("expo-router", () => ({ router, useNavigation: () => ({}) }));
 vi.mock("expo-router/react-navigation", () => ({ DrawerActions: {} }));
 vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
 vi.mock("@nexus/kit/session-history", () => ({ originLabel: () => "Cloud" }));
 vi.mock("@nexus/kit/synced-timeline", () => ({ syncedTimeline: () => ({ events: [], images: [], turnEnds: [] }) }));
 vi.mock("@/screen-keyboard", () => ({ ScreenKeyboardAvoidingView: ({ children }: { children?: ReactNode }) => createElement("div", null, children) }));
-vi.mock("@/auth", () => ({ useCore: () => core, useStored: () => ({ load: () => undefined, save: () => undefined }) }));
+const kept = vi.hoisted(() => new Map<string, unknown>());
+vi.mock("./store", () => ({ load: (key: string) => kept.get(key), saveNow: (key: string, value: unknown) => kept.set(key, value), removeNow: (key: string) => kept.delete(key) }));
+vi.mock("@/auth", () => ({ useAuth: () => ({ org: "acme" }), useCore: () => core, useStored: () => ({ load: () => undefined, save: () => undefined }) }));
 vi.mock("@/answer-rating-footer", () => ({ AnswerRatingFooter: () => null }));
 vi.mock("@/use-answer-ratings", () => ({ answerRatingsOn: false, useAnswerRatings: () => ({}) }));
 vi.mock("@/code-controls", () => ({ CodeControls: ({ holdSend, notice }: { holdSend?: boolean; notice?: ReactNode }) => {
@@ -69,7 +72,7 @@ it("holds a message while the start's files are on their way, and offers Retry w
   const first = Promise.withResolvers<unknown>();
   core.cloudSession.mockReturnValueOnce(first.promise).mockResolvedValue({ state: "running", threadId: "t_1", machine });
   const send = vi.fn(async () => undefined);
-  keepCloudStartFiles(core as never, "cs_1", [{ name: "notes.txt", mimeType: "text/plain", bytes: new Uint8Array([65]) }], send);
+  keepCloudStartFiles(core as never, "cs_1", [{ name: "notes.txt", mimeType: "text/plain", bytes: new Uint8Array([65]) }], send, { load: () => undefined, save: () => undefined, remove: () => undefined });
   const host = document.createElement("div");
   const root = createRoot(host);
   await act(async () => root.render(createElement(NativeConversation, { threadId: "cs_1" })));
@@ -83,5 +86,18 @@ it("holds a message while the start's files are on their way, and offers Retry w
   expect(send).toHaveBeenCalledOnce();
   expect(host.textContent).not.toContain("files");
   expect(controls.holdSend).toBe(false);
+  await act(async () => root.unmount());
+});
+
+it("opens the cloud screen's attachments for files that a closed app lost, because this composer takes none", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  kept.set("draft:acme:cloud-start-files:cs_2", { names: ["notes.txt"], state: "waiting" });
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  await act(async () => root.render(createElement(NativeConversation, { threadId: "cs_2" })));
+  expect(host.textContent).toContain("notes.txt wasn't sent");
+  expect(controls.holdSend).toBe(false);
+  await act(async () => [...host.querySelectorAll("button")].find((button) => button.textContent === "Attach again")!.click());
+  expect(router.push).toHaveBeenCalledWith({ pathname: "/cloud-sessions/[id]", params: { id: "cs_2", manage: "1", attach: "1" } });
   await act(async () => root.unmount());
 });

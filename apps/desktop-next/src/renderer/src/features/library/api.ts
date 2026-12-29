@@ -40,6 +40,9 @@ export function useWholeLibrary() {
   return { data, isPending: first.isPending, error: first.error, refetch: first.refetch, /** Older ones are on their way. */ reading: !!from?.some(Boolean) && rest.isPending, /** They did not come. */ short: rest.isError, again: rest.refetch, capped: !!more && LISTS.some((list) => more[list].next) }
 }
 
+/** A share that an address names and no list has: a colleague's link for people outside, or one of long ago. */
+export const useShare = (id: string | undefined) => useQuery({ queryKey: ['library', 'share', id], queryFn: () => call('library.share', { id: id! }), enabled: !!id })
+
 /** What a page is now: its title and its latest version. `since`: read again when this changes. */
 export const usePage = (id: string | undefined, since = '') =>
   useQuery({ queryKey: ['library', 'page', id, since], queryFn: () => call('pages.page', { id: id! }), enabled: !!id, placeholderData: (was, query) => (query?.queryKey[2] === id ? keepPreviousData(was) : undefined) })
