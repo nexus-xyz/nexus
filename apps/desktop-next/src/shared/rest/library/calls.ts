@@ -41,6 +41,7 @@ const share = (o: Obj): LibraryRow => {
     // A list says `external`, one that is read by its id says it as `variant`.
     outside: bool(o.external) || o.variant === 'external',
     revoked: o.status === 'revoked',
+    ...(page && !mine && o.pageRole === 'edit' && { edits: true }),
     audience: audience(o.audience),
     reach: reach(o.audience),
     link: str(o.publicUrl) || str(o.viewerUrl) || str(o.url),
@@ -123,8 +124,8 @@ export default defineRest<'library'>({
       throw error
     }
   },
-  'library.frame': async ({ kind, id, version }, rest) => {
-    const answer = obj(await rest.get(kind === 'page' ? `/v1/pages/${seg(id)}/versions/${version ?? 'latest'}/frame` : `/v1/artifacts/${seg(id)}/frame`))
+  'library.frame': async ({ kind, id, version, live }, rest) => {
+    const answer = obj(await rest.get(kind === 'page' ? `/v1/pages/${seg(id)}/versions/${live ? 'live' : (version ?? 'latest')}/frame` : `/v1/artifacts/${seg(id)}/frame`))
     return { url: str(answer.url), title: str(answer.title) }
   },
   'library.markdown': async ({ id }, rest) => str(await rest.get(`/v1/artifacts/${seg(id)}.md`)),

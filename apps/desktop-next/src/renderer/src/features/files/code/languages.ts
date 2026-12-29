@@ -24,14 +24,15 @@ const MODES: Record<string, StreamParser<unknown>> = {
   toml, go, sh: shell, bash: shell, zsh: shell, sql: standardSQL, c, h: c, cc: cpp, cpp, hpp: cpp, java, cs: csharp, kt: kotlin, kts: kotlin, rb: ruby, swift,
 }
 
-export function language(path: string): Extension {
+/** `closes`: an opening tag writes its closing one too. */
+export function language(path: string, { closes = true } = {}): Extension {
   const end = path.slice(path.lastIndexOf('.') + 1).toLowerCase()
   if (['ts', 'tsx', 'mts', 'cts'].includes(end)) return javascript({ typescript: true, jsx: end === 'tsx' })
   if (['js', 'jsx', 'mjs', 'cjs'].includes(end)) return javascript({ jsx: true })
   if (end === 'json') return json()
   if (['md', 'markdown', 'mdx'].includes(end)) return markdown()
   if (end === 'css') return css()
-  if (['html', 'htm', 'svg', 'xml'].includes(end)) return html()
+  if (['html', 'htm', 'svg', 'xml'].includes(end)) return html({ autoCloseTags: closes })
   if (end === 'py') return python()
   if (end === 'rs') return rust()
   if (['yml', 'yaml'].includes(end)) return yaml()

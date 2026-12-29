@@ -16,6 +16,8 @@ export interface LibraryRow {
   mine: boolean
   outside: boolean
   revoked: boolean
+  /** Shared with this person to edit, too. */
+  edits?: boolean
   audience: string
   /** The same in one of four. */
   reach: 'you' | 'some' | 'org' | 'link'
@@ -72,7 +74,8 @@ declare module './api' {
     'library.share': { params: { id: string }; result: LibraryRow | null }
     /** Null: there is none, and asking again changes nothing. */
     'library.preview': { params: { page: string; version: number; format: string; outside: boolean }; result: Preview | null }
-    'library.frame': { params: { kind: 'share' | 'page'; id: string; version?: number }; result: { url: string; title: string } }
+    /** `live`: the latest version, with what its editors typed since. */
+    'library.frame': { params: { kind: 'share' | 'page'; id: string; version?: number; live?: true }; result: { url: string; title: string } }
     'library.markdown': { params: { id: string }; result: string }
     'library.stopSharing': { params: { id: string }; result: void }
     'library.deletePage': { params: { id: string }; result: void }

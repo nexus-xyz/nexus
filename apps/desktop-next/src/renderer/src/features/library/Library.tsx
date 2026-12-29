@@ -14,7 +14,7 @@ import { useOpened } from './opened'
 import { Rows } from './Rows'
 import { Fresh, Viewer } from './Viewer'
 
-export function LibraryPage({ tab: asked, open, v }: { tab?: string; open?: string; v?: string }) {
+export function LibraryPage({ tab: asked, open, v, edit }: { tab?: string; open?: string; v?: string; edit?: string }) {
   const tab = tabOf(asked)
   const library = useWholeLibrary()
   const all = useMemo(() => library.data && everyRow(library.data), [library.data])
@@ -25,7 +25,7 @@ export function LibraryPage({ tab: asked, open, v }: { tab?: string; open?: stri
     const back = () => navigate('library', { tab })
     // Your own page opens as yours, with Share and its versions, and only the lists know that it is.
     const row = listed ?? (linked.data?.mine && linked.data.page && (library.isPending || library.reading) ? undefined : linked.data)
-    if (row) return <Viewer key={row.key} row={row} version={Number(v) || 0} onVersion={(next) => navigate('library', { tab, open, v: next ? String(next) : undefined })} back={back} />
+    if (row) return <Viewer key={row.key} row={row} version={Number(v) || 0} editing={edit === '1'} onVersion={(next) => navigate('library', { tab, open, v: next ? String(next) : undefined })} onEditing={(on) => navigate('library', { tab, open, edit: on ? '1' : undefined })} back={back} />
     // A page made a moment ago is not in the list that was read before: it is read by its own id.
     if (/^(page:)?pag_/.test(open) && !library.isPending) return <Fresh key={open} id={open.replace('page:', '')} version={Number(v) || 0} back={back} />
     if (linked.error) return <EmptyState icon={AlertTriangle} title="Couldn't load the artifact" description={linked.error.message} action={<Button onClick={() => void linked.refetch()}>Try again</Button>} />
