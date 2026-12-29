@@ -1,5 +1,7 @@
 //! A Windows Job Object that holds one agent run's process tree.
 //!
+//! CI rehearsal for ENG-33843, do not merge.
+//!
 //! Every process an agent starts joins its job, whatever it does to leave the agent's console or window. The job is
 //! made with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`: when its last handle closes, Windows ends every process still in it.
 //! This process holds that handle. So a stop ([`Job::end`]), a dropped [`Job`], and this process's own end, a crash
