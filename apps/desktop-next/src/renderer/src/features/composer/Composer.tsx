@@ -1,6 +1,8 @@
 import { type ClipboardEvent, type KeyboardEvent, memo, type ReactNode, Suspense, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { Plus } from 'lucide-react'
 import { dropReplies, keepDraft, onDraft, readDraft, repliesOf, restoreStashed, stash, stashed, takeSent, useReplies } from '@/models/drafts'
+import type { Enqueue } from '@/models/film/notesSend'
+import { type FilmNote, useFilmNotes, useNoteComposer, waitingNotes } from '@/models/film/notes'
 import { cursorWanted } from '@/models/box'
 import { keysLabel } from '@/models/keys'
 import { follows, letGo, sending, useSending } from '@/models/sending'
@@ -59,7 +61,7 @@ export interface ComposerProps {
   /** A next message to offer while the field is empty. Tab takes it. */
   suggestion?: string
   /** `now`: a turn runs, and the agent reads this at its next step. With Mod+Enter it waits for the turn's end. False or a rejection leaves the text and the files in place. */
-  onSend(text: string, now: boolean): void | boolean | Promise<void | boolean>
+  onSend(text: string, now: boolean, enqueue?: Enqueue): void | boolean | Promise<void | boolean>
   onStop?(): void
   /** Enter with nothing to send, `now` with the send-now key. True when it did something. */
   onEmptyEnter?(now: boolean): boolean
@@ -71,6 +73,7 @@ const LONG_PASTE = 8_000
 /** One line of text with its padding. A field that is taller has wrapped. */
 const ONE_LINE = 44
 
+const VideoNotes = part<{ session: string; notes: FilmNote[] }>(() => import('./VideoNotes').then((m) => m.VideoNotes))
 const Suggestions = part<SuggestionsProps>(() => import('./Suggestions').then((m) => m.Suggestions))
 
 /** The box on screen of each draft: what follows a send goes out from it, also when the send began in an earlier view. */
@@ -128,9 +131,11 @@ export function Composer({ draft, session, placeholder, busy, blocked, why: give
   const found = useSuggestions(word, session, nexus)
   // Comments on diff lines (the Changes tool) go with the message, also with nothing typed.
   const comments = useCommentCount(draft)
+  const notes = useFilmNotes(draft)
+  useNoteComposer(session, draft === session && !blocked && !nexus && !cloud)
   // Passages of answers that the person replied to go with it too.
   const replies = useReplies((all) => all[draft])
-  const empty = !text.trim() && files.length === 0 && comments === 0 && !replies?.length
+  const empty = !text.trim() && files.length === 0 && comments === 0 && !replies?.length && !notes.some((note) => note.state === 'waiting')
   const offered = !text && suggestion
   const stops = !!busy && !!onStop
 
@@ -223,12 +228,16 @@ export function Composer({ draft, session, placeholder, busy, blocked, why: give
     if (follows(draft, now)) return
     const raw = readDraft(draft)
     const [comments, quoted] = [commentsOf(draft), repliesOf(draft)]
-    if (!raw.trim() && !filesOf(draft).length && !comments.length && !quoted.length) return
+    const video = waitingNotes(draft)
+    if (!raw.trim() && !filesOf(draft).length && !comments.length && !quoted.length && !video.length) return
     if (nexus && needsWords(raw)) return void notify('Add some words after the command.')
     setWord(undefined)
     recalled.current = { at: -1, own: '' }
     const same = samePerson()
-    const sent = onSend(withQuotes(quoted, promptText(comments, raw.trim())), now)
+    const body = withQuotes(quoted, promptText(comments, raw.trim()))
+    const sent = video.length
+      ? import('@/models/film/notesSend').then(({ sendNotes }) => same() && sendNotes(draft, video, body, (text, enqueue) => onSend(text, now, enqueue)))
+      : onSend(body, now)
     // Only what went goes from the box. What came meanwhile stays.
     const done = () => {
       takeSent(draft, raw)
@@ -241,7 +250,7 @@ export function Composer({ draft, session, placeholder, busy, blocked, why: give
     // A send that throws without having said why is said here: a press is never lost without a word.
     const through = sent.then((it) => void (ok = it !== false), failed("Couldn't send"))
     const next = await sending(draft, through.then(() => void (ok && same() && done())))
-    if (ok && next && (readDraft(draft).trim() || filesOf(draft).length)) await boxes.get(draft)?.(next.now)
+    if (ok && next && (readDraft(draft).trim() || filesOf(draft).length || waitingNotes(draft).length)) await boxes.get(draft)?.(next.now)
   }
   const latest = useRef(send)
   const pressed = useCallback(() => void latest.current(), [])
@@ -333,6 +342,7 @@ export function Composer({ draft, session, placeholder, busy, blocked, why: give
           </Suspense>
         )}
         {dragging && <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center rounded-shell bg-cover text-sm font-medium text-foreground ring-2 ring-grip ring-inset">{nexus ? 'Nexus takes text only' : 'Drop files to attach them'}</div>}
+        <Suspense>{notes.some((note) => note.state !== 'done') && <VideoNotes session={draft} notes={notes} />}</Suspense>
         {!!replies?.length && <Replies draft={draft} replies={replies} />}
         {split.refs.length > 0 && (
           <div className="px-3 pt-2">

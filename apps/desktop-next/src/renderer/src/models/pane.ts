@@ -32,7 +32,9 @@ interface Kept {
 }
 
 /** Tools that are a tab only once opened, and can be closed. The others are always there. */
-export const CLOSABLE: ReadonlySet<string> = new Set(['browser'])
+export const CLOSABLE: ReadonlySet<string> = new Set(['browser', 'video'])
+/** Tools with a view of their own that main lays over the page. It cannot slide with the pane, so the pane does not slide. */
+export const LAID_OVER: ReadonlySet<string> = new Set(['browser', 'video'])
 
 /** Tools that another part of the window may show instead: it answers true when it did. */
 const elsewhere = new Map<string, (session: string) => boolean>()

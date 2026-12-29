@@ -6,11 +6,12 @@ import { NexusModelChip } from '@/features/nexus'
 import { useQuery } from '@tanstack/react-query'
 import { Chip, Composer, filesOf, notUploaded, sendBox, upload, useReturned } from '@/features/composer'
 import { addToDraft, readDraft, useHolds } from '@/models/drafts'
-import { type Begun, compactSession, hasEnded, isStart, liveNow, readBack, type Row, stopTurn, useIsSideChat, useLive, useServerOf, useSessionRow, useStart } from '@/models/sessions'
+import type { Enqueue } from '@/models/film/notesSend'
+import { type Begun, compactSession, hasEnded, isStart, liveNow, lostNow, readBack, type Row, stopTurn, useIsSideChat, useLive, useServerOf, useSessionRow, useStart } from '@/models/sessions'
 import { agentName } from '@/lib/format'
 import { AgentMark, markOfModel } from '@/ui'
 import { call } from '@/services/platform'
-import { sendFirstThenLost } from '../lost'
+import { sendFirstThenLost, sendLost } from '../lost'
 import { runOwn } from '../commands'
 import { forPerson } from '../prompts'
 import { useSendStop, whenConnected } from '../sendStop'
@@ -81,7 +82,7 @@ export function SessionComposer({ session }: { session: string }) {
     })
   }, [pressed, waits, begins, session])
 
-  function send(text: string, now: boolean) {
+  function send(text: string, now: boolean, enqueue?: Enqueue) {
     if (!nexus && runOwn(session, text, beside)) return
     const compact = !own && /^\/compact(?:\s+([\s\S]+))?$/.exec(text)
     if (compact && filesOf(session).length === 0) return void compactSession(session, compact[1]).then((older) => older && addToDraft(session, text))
@@ -91,13 +92,23 @@ export function SessionComposer({ session }: { session: string }) {
       setConnecting(true)
       return whenConnected(link, wait.signal).then((up) => {
         setConnecting(false)
-        return up ? deliver(text, now) : false
+        return up ? deliver(text, now, enqueue) : false
       })
     }
-    return deliver(text, now)
+    return deliver(text, now, enqueue)
   }
 
-  function deliver(text: string, now: boolean) {
+  function deliver(text: string, now: boolean, enqueue?: Enqueue) {
+    if (enqueue) {
+      const waited = lostNow(session)
+      const delivered = () => { if (waited.length) void sendLost(session, waited) }
+      if (!filesOf(session).length) return enqueue(undefined, now, delivered)
+      return upload(session, server!, session).then(async ({ files, sent }) => {
+        const ok = await enqueue(files, now, delivered)
+        if (ok) sent()
+        return ok
+      }, (error) => (notUploaded(error), false))
+    }
     if (filesOf(session).length === 0) return void sendFirstThenLost(session, text, undefined, now)
     return upload(session, server!, session).then(
       ({ files, sent }) => {

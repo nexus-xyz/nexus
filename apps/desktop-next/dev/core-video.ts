@@ -105,6 +105,8 @@ const seen = async (name: string) => {
     assert.ok(Math.abs(film.bounds[side] - value) <= 2 || side === 'width' || side === 'height', `the film is at ${JSON.stringify(film.bounds)}, not at ${JSON.stringify(place)}`)
   return film.colour
 }
+const onScreen = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().filter((win) => win.isVisible())
+  .flatMap((win) => win.contentView.children).filter((view) => (view as Electron.WebContentsView).webContents?.getURL().startsWith('film:') && view.getVisible()).length)
 let tree = ''
 const film = () => join(tree, 'src/Orbit.jsx')
 const edit = async (from: string, to: string) => {
@@ -206,6 +208,44 @@ const steps: Record<string, () => Promise<unknown>> = {
     await pane.getByRole('button', { name: /^Sent note at/ }).waitFor({ timeout: 5000 })
     await edit('#208050', '#804020')
     await pane.getByRole('button', { name: /^Film changed after note at/ }).waitFor()
+  },
+  'another project asks over the open film, and one yes plays it': async () => {
+    await cp(fixture, join(tree, 'second'), { recursive: true, mode: constants.COPYFILE_FICLONE, verbatimSymlinks: true, filter: (from) => !from.startsWith(join(fixture, '.npm')) })
+    assert.ok((await call('video_open', { path: 'second', composition: 'Orbit' })).bad, 'the agent opened a project that nobody allowed')
+    await pane.getByText('Play “Orbit”?').waitFor()
+    assert.equal(await onScreen(), 0, 'the film is over the question')
+    await picture('7-asks')
+    await pane.getByRole('button', { name: /^Back to/ }).click()
+    await play.and(page.locator(':enabled')).waitFor()
+    await seen('7-back')
+    await call('video_open', { path: 'second', composition: 'Orbit' })
+    // A press that was on its way to something else allows nothing.
+    await pane.getByText('Play “Orbit”?').waitFor()
+    await page.waitForTimeout(700)
+    await pane.getByRole('button', { name: /^Play this project's films/ }).click()
+    await play.and(page.locator(':enabled')).waitFor()
+    await page.waitForTimeout(1500)
+    await seen('7-second')
+    await pane.getByRole('button', { name: 'Orbit', exact: true }).click()
+    await page.getByRole('option').nth(1).waitFor()
+    await page.waitForTimeout(300)
+    await picture('7-picker')
+    await page.keyboard.press('Escape')
+    await page.waitForTimeout(500)
+  },
+  'closing the pane takes the film away at once, and opening it puts the film back in its place': async () => {
+    for (let round = 0; round < 3; round++) {
+      await pane.getByRole('button', { name: 'Close the pane' }).click()
+      // The film is a view over the page. It cannot slide out with a pane that is still leaving.
+      await page.waitForTimeout(60)
+      assert.equal(await onScreen(), 0, 'the film is still on screen')
+      await page.waitForTimeout(400)
+      await page.getByRole('button', { name: 'Show the side pane' }).click()
+      await play.and(page.locator(':enabled')).waitFor()
+      await page.waitForTimeout(1500)
+      await seen('8-back')
+    }
+    await picture('8-back')
   },
 }
 
