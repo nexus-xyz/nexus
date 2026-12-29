@@ -1,14 +1,14 @@
 import { app, BrowserWindow, type IpcMainInvokeEvent } from 'electron'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { join } from 'node:path'
-import type { FilmApi } from '@shared/contract'
+import type { FilmApi, FilmState } from '@shared/contract'
 import type { Handlers } from '../ipc'
 import { onNews, person } from '../news'
 import { Deleted } from '../news-rules'
 import { quitting } from '../quit'
 import { surfaceFor } from '../security'
 import { send, sendAll } from '../windows'
-import { discover } from './access'
+import { fromRoot, projectAt, whyNot } from './access'
 import { Allow } from './allow'
 import { finishingExports } from './export'
 import { sweepNotePictures } from './notePictures'
@@ -30,6 +30,10 @@ interface One {
   watching: Set<BrowserWindow>
   /** What an agent asked for before the person allowed its project. */
   asked?: { project: string; composition: string }
+  /** Another project that waits for the person's yes, while the film they had stays open behind the question. */
+  asking?: { video: Session; composition?: string }
+  /** The films of each project, as last seen. */
+  films: Map<string, string[]>
 }
 
 const sessions = new Map<string, One>()
@@ -42,7 +46,7 @@ function get(session: string): One {
   const known = sessions.get(session)
   if (known) return known
   const one: One = {
-    owners: new Set(), orphaned: false, watching: new Set(), visible: false, choice: 0,
+    owners: new Set(), orphaned: false, watching: new Set(), visible: false, choice: 0, films: new Map(),
     stage: new Stage(session, {
       visible(on) { one.visible = on; one.video.visible(on) },
       drawn: (built) => one.video.drawn(built),
@@ -53,6 +57,45 @@ function get(session: string): One {
   }
   sessions.set(session, one)
   return one
+}
+
+function stateOf(one: One): FilmState {
+  const { state } = one.video
+  const waiting = one.asking?.video.state
+  if (state.project !== null && state.compositions.length) one.films.set(state.project, state.compositions.map(({ id }) => id))
+  return {
+    ...state,
+    projects: (waiting ?? state).projects.map((project) => {
+      const films = one.films.get(project.path)
+      return films ? { ...project, films } : project
+    }),
+    asking: waiting && waiting.project !== null ? { project: waiting.project, composition: one.asking?.composition ?? null } : null,
+  }
+}
+function tellAll(one: One) {
+  for (const win of one.watching) send(win, 'app.film.changed', stateOf(one))
+}
+
+function drop(one: One) {
+  if (!one.asking) return
+  one.asking.video.close()
+  one.asking = undefined
+  tellAll(one)
+}
+function hold(one: One, video: Session, composition?: string) {
+  one.asking?.video.close()
+  one.asking = { video, composition }
+  tellAll(one)
+}
+function swap(one: One, video: Session) {
+  const previous = one.video
+  if (one.asking?.video !== video) one.asking?.video.close()
+  one.asking = undefined
+  one.video = video
+  previous.close()
+  one.stage.reset()
+  video.visible(one.visible)
+  tellAll(one)
 }
 
 // A request owns its sheet independently of other requests and thumbnails in the same session.
@@ -92,9 +135,9 @@ function makeSession(session: string, owner: () => One) {
       cancelWarm: () => stage()?.cancelWarm(),
     },
     ...access(), parts, files: filesFor, join: joinForTools,
-    changed(state) {
+    changed() {
       if (owner().video !== video) return
-      for (const win of owner().watching) send(win, 'app.film.changed', state)
+      tellAll(owner())
       if (owner().orphaned) queueMicrotask(() => release(session, owner()))
     },
   })
@@ -103,6 +146,7 @@ function makeSession(session: string, owner: () => One) {
 
 function end(session: string) {
   for (const [id, job] of running) if (job.session === session) endFilmTool(id)
+  sessions.get(session)?.asking?.video.close()
   sessions.get(session)?.video.close()
   sessions.delete(session)
 }
@@ -149,6 +193,7 @@ async function forWrite(session: string, event: IpcMainInvokeEvent) {
   if (video && await video.authorized() && sessions.get(session)?.video === video) return video
 }
 
+const exportFirst = 'Cancel the current export before switching projects.'
 const cannot = () => ({ done: false, text: "Couldn't restore this version. Reload to try again." })
 
 export const filmHandlers: Handlers<keyof FilmApi> = {
@@ -166,10 +211,19 @@ export const filmHandlers: Handlers<keyof FilmApi> = {
     one.orphaned = false
     one.watching.add(win)
     await one.video.open()
-    return sessions.get(session) === one && one.watching.has(win) ? one.video.state : null
+    return sessions.get(session) === one && one.watching.has(win) ? stateOf(one) : null
   },
   'app.film.allow': async ({ session, project }, event) => {
     const one = known(session, event)
+    const waiting = one?.asking
+    if (waiting) {
+      if (waiting.video.state.project !== project) return
+      if (one.video.state.exporting?.state === 'working') throw new Error(exportFirst)
+      one.choice++
+      swap(one, waiting.video)
+      await waiting.video.open(project, waiting.composition, true)
+      return
+    }
     if (one?.video.state.none?.why === 'ask' && one.video.state.project === project && safePath(project))
       await one.video.open(project, one.asked?.project === project ? one.asked.composition : undefined, true)
   },
@@ -177,12 +231,29 @@ export const filmHandlers: Handlers<keyof FilmApi> = {
     const one = known(session, event)
     if (!one) return
     const { video } = one
-    if (project !== undefined && !video.state.projects.some((item) => item.path === project)) return
+    if (project !== undefined && !stateOf(one).projects.some((item) => item.path === project)) return
     if (composition !== undefined && !valid(composition)) return
     if (project !== undefined && project !== video.state.project && video.state.exporting?.state === 'working')
-      throw new Error('Cancel the current export before switching projects.')
-    one.choice++
-    await video.open(project, composition)
+      throw new Error(exportFirst)
+    const turn = ++one.choice
+    drop(one)
+    if (project === undefined || project === video.state.project || !video.film) {
+      await video.open(project, composition)
+      if (project !== undefined && composition && video.state.none?.why === 'ask') one.asked = { project, composition }
+      return
+    }
+    const next = makeSession(session, () => one)
+    await next.open(project, composition)
+    if (sessions.get(session) !== one || one.choice !== turn) return next.close()
+    if (next.state.none?.why === 'ask') return hold(one, next, composition)
+    if (next.state.none?.why !== 'no-project') return swap(one, next)
+    next.close()
+    throw new Error('This project is no longer there.')
+  },
+  'app.film.look': async ({ session }, event) => {
+    const one = known(session, event)
+    await (one?.asking?.video ?? one?.video)?.look()
+    if (one) tellAll(one)
   },
   'app.film.reload': async ({ session }, event) => {
     const video = known(session, event)?.video
@@ -228,18 +299,19 @@ export const filmHandlers: Handlers<keyof FilmApi> = {
   'app.film.cancelExport': (p, e) => valid(p.id) ? known(p.session, e)?.video.exports?.cancel(p) : undefined,
 }
 
-function selection(args: unknown) {
-  if (!args || typeof args !== 'object' || Array.isArray(args)) return null
+function selection(args: unknown): { path?: string; composition?: string } | { error: string } {
+  const error = 'Use video_open with only a project path and a registered composition id.'
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return { error }
   const proto = Object.getPrototypeOf(args)
-  if (proto !== null && proto !== Object.prototype) return null
-  if (Object.keys(args).some((key) => key !== 'path' && key !== 'composition')) return null
+  if (proto !== null && proto !== Object.prototype) return { error }
+  if (Object.keys(args).some((key) => key !== 'path' && key !== 'composition')) return { error }
   const { path, composition } = args as { path?: unknown; composition?: unknown }
-  if ('path' in args && !safePath(path)) return null
-  if ('composition' in args && (!valid(composition) || !/^[a-zA-Z0-9\u4E00-\u9FFF-]+$/.test(composition))) return null
+  if ('path' in args && (typeof path !== 'string' || path.length > 1_000 || /\p{Cc}/u.test(path))) return { error: 'Give path as text: the project folder, from this session\'s folder.' }
+  if ('composition' in args && (!valid(composition) || !/^[a-zA-Z0-9\u4E00-\u9FFF-]+$/.test(composition)))
+    return { error: 'Give composition as the id that the project registers: letters, numbers and hyphens, up to 200 characters.' }
   return { path: typeof path === 'string' ? path : undefined, composition: typeof composition === 'string' ? composition : undefined }
 }
 
-const permission = { error: "The person has to press “Play this project's films” in Video." }
 const cancelled = { error: 'Cancelled.' }
 const busy = { error: 'Wait for the current export to finish or ask the person to cancel it before switching films.' }
 
@@ -247,17 +319,38 @@ export async function runFilmTool(tool: Tool): Promise<unknown> {
   const { session, id } = tool
   if (!local(session) || !valid(id) || running.has(id) || tool.feature !== 'video') return { error: 'Invalid video request.' }
   const open = tool.tool === 'video_open'
-  const requested = selection(open ? tool.args : {})
-  if (!requested) return { error: 'Use only a project path and a registered composition id with video_open.' }
-  const { path, composition } = requested
+  const wanted = selection(open ? tool.args : {})
+  if ('error' in wanted) return wanted
+  const stop = new AbortController()
+  running.set(id, { session, stop })
+  try {
+    if (wanted.path !== undefined) {
+      const place = await placeOf(session, stop.signal)
+      if (stop.signal.aborted) return cancelled
+      if (!place?.trusted) return { error: unavailable({ why: place ? 'untrusted' : 'cloud' }) }
+      const path = fromRoot(place.folder, wanted.path)
+      if (!await projectAt(place.folder, path)) return { error: await whyNot(place.folder, path, wanted.path) }
+      if (stop.signal.aborted) return cancelled
+      wanted.path = path
+    }
+    return await run(open ? { ...tool, args: wanted } : tool, wanted, stop.signal)
+  } finally {
+    if (running.get(id)?.stop === stop) running.delete(id)
+    const one = sessions.get(session)
+    if (one) release(session, one)
+  }
+}
+
+async function run(tool: Tool, { path, composition }: { path?: string; composition?: string }, stop: AbortSignal): Promise<unknown> {
+  const { session } = tool
+  const open = tool.tool === 'video_open'
   const one = get(session)
   const previous = one.video
   const choice = one.choice
   const switching = open && (!previous.film || (path !== undefined && path !== previous.state.project) ||
     (composition !== undefined && composition !== previous.state.open?.id))
+  if (switching && previous.state.exporting?.state === 'working') return busy
   const video = switching ? makeSession(session, () => one) : previous
-  const stop = new AbortController()
-  running.set(id, { session, stop })
   let staged = switching
   const discard = () => {
     if (!staged) return
@@ -266,36 +359,29 @@ export async function runFilmTool(tool: Tool): Promise<unknown> {
   }
   const commit = () => {
     staged = false
-    one.video = video
-    previous.close()
-    one.stage.reset()
-    video.visible(one.visible)
-    for (const win of one.watching) send(win, 'app.film.changed', video.state)
+    swap(one, video)
   }
-  stop.signal.addEventListener('abort', discard, { once: true })
+  stop.addEventListener('abort', discard, { once: true })
   try {
-    const project = path ?? previous.state.project ?? undefined
-    if (switching && previous.state.exporting?.state === 'working') {
-      const target = await discover(access(), session, stop.signal, project)
-      if (stop.signal.aborted) return cancelled
-      return target.none?.why === 'ask' ? permission : busy
-    }
-    if (!video.film) await video.open(project)
+    if (!video.film) await video.open(path ?? previous.state.project ?? undefined)
     else if (!await video.authorized()) return { error: 'Open a trusted local video project first.' }
-    if (stop.signal.aborted) return cancelled
+    if (stop.aborted) return cancelled
     if (!video.film) {
       const { none } = video.state
       if (open && one.video === previous && one.choice === choice) {
-        // Show the person what the agent is waiting for, but keep a film that already plays.
+        // The question comes up at once. A film that already plays waits behind it.
         if (switching && !previous.film) commit()
-        if (none?.why === 'ask' && composition && project !== undefined) one.asked = { project: video.state.project ?? project, composition }
+        else if (staged && none?.why === 'ask') {
+          staged = false
+          hold(one, video, composition)
+        }
+        if (none?.why === 'ask' && !one.asking && composition && video.state.project !== null) one.asked = { project: video.state.project, composition }
         sendAll('app.film.wants', { session })
       }
-      if (none?.why === 'ask' && previous.film) return { error: `The person has to choose “${project || 'this session\'s folder'}” in Video and allow it.` }
       return { error: none ? unavailable(none) : 'Open a trusted local video project first.' }
     }
     if (!parts.runTool) return { error: 'Video tools are unavailable.' }
-    const signal = AbortSignal.any([stop.signal, video.film.signal])
+    const signal = AbortSignal.any([stop, video.film.signal])
     const result = await asking.run(signal, parts.runTool, video.film, tool, signal)
     if (signal.aborted) return cancelled
     if (!open || !result || typeof result !== 'object' || 'error' in result) return result
@@ -304,14 +390,12 @@ export async function runFilmTool(tool: Tool): Promise<unknown> {
       if (signal.aborted || one.video !== previous || one.choice !== choice) return cancelled
       if (previous.state.exporting?.state === 'working') return busy
       commit()
-    }
+    } else drop(one)
     sendAll('app.film.wants', { session })
     return result
   } finally {
-    stop.signal.removeEventListener('abort', discard)
+    stop.removeEventListener('abort', discard)
     discard()
-    if (running.get(id)?.stop === stop) running.delete(id)
-    release(session, one)
   }
 }
 
@@ -326,7 +410,9 @@ export function endFilms() {
 
 export function revokeFilm(session: string) {
   for (const [id, job] of running) if (job.session === session) endFilmTool(id)
-  sessions.get(session)?.video.revoke()
+  const one = sessions.get(session)
+  if (one) drop(one)
+  one?.video.revoke()
 }
 
 export function startFilms() {

@@ -14,8 +14,8 @@ function file(path: string, content: string) {
   writeFileSync(join(folder, path), content)
 }
 
-it('finds only real project folders through level four without loading source or config', async () => {
-  for (const path of ['first', 'one/two/three/four', 'one/two/three/four/five', 'dist/demo', 'vendor/node_modules/a', '.hidden']) {
+it('finds only real project folders through level six without loading source or config', async () => {
+  for (const path of ['first', 'one/two/three/four', 'one/two/three/four/five/six', 'one/two/three/four/five/six/seven', 'dist/demo', 'vendor/node_modules/a', '.hidden']) {
     file(path + '/package.json', '{"devDependencies":{"remotion":"4"}}')
   }
   file('first/remotion.config.js', 'throw Error("Do not evaluate me")')
@@ -23,7 +23,11 @@ it('finds only real project folders through level four without loading source or
   file('else/package.json', '{"description":"remotion"}')
   file('large/package.json', '{"dependencies":{"remotion":"4"}}' + ' '.repeat(600000))
   symlinkSync(join(folder, 'first'), join(folder, 'alias'), 'junction')
-  expect(await findProjects(folder)).toEqual([{ name: 'first', path: 'first' }, { name: 'four', path: 'one/two/three/four' }])
+  const found = await findProjects(folder)
+  expect(found.map(({ name, path }) => ({ name, path }))).toEqual([
+    { name: 'first', path: 'first' }, { name: 'four', path: 'one/two/three/four' }, { name: 'six', path: 'one/two/three/four/five/six' },
+  ])
+  expect(found.every(({ made }) => Math.abs(Date.now() - made!) < 60_000)).toBe(true)
 })
 
 it('honors a literal config over the index and uses registration as a last resort', () => {

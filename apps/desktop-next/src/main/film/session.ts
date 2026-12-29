@@ -1,6 +1,6 @@
 import type { FilmState, Rect } from '@shared/contract'
 import { isFromWorker, type FilmBuilt, type FromPage, type FromWorker } from '@shared/film/messages'
-import { discover, type Access, type Choice } from './access'
+import { discover, lookAgain, type Access, type Choice } from './access'
 import type { Film } from './film'
 import type { Parts } from './parts'
 import { realFolder } from './paths'
@@ -125,6 +125,13 @@ export class Session {
         this.#change({ ...empty(this.session), none: { why: 'unsupported', text: "Couldn't open this project. Reload to try again." } })
       }
     }
+  }
+
+  /** The projects of the folder as they are now. The open film stays. */
+  async look() {
+    const choice = this.#choice
+    const projects = choice && await lookAgain(this.services, this.session, this.state.project).catch(() => null)
+    if (projects && choice === this.#choice) this.#change({ projects })
   }
 
   /** Check again before a tool or a file write, without walking every project for each sheet. */

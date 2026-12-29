@@ -48,6 +48,11 @@ function windowOf(surface = 'app') {
   return { win, event: { sender: { win, surface } } as unknown as IpcMainInvokeEvent }
 }
 
+async function film(folder: string) {
+  await mkdir(folder, { recursive: true })
+  await writeFile(join(folder, 'package.json'), '{"dependencies":{"remotion":"4"}}')
+}
+
 beforeEach(async () => {
   vi.clearAllMocks()
   projects.mockResolvedValue([{ path: '', name: 'Test' }])
@@ -78,7 +83,7 @@ it('allows only the watching app window to give the human grant', async () => {
 })
 
 it('brings up the question when an agent opens a project that nobody allowed', async () => {
-  for (const name of ['A', 'B']) await mkdir(join(home, 'project', name))
+  for (const name of ['A', 'B']) await film(join(home, 'project', name))
   projects.mockResolvedValue([{ path: 'A', name: 'A' }, { path: 'B', name: 'B' }])
   expect(await runFilmTool({ ...tool, args: { path: 'B' } })).toEqual({ error: expect.stringContaining("Play this project's films") })
   expect(wants).toHaveBeenCalledExactlyOnceWith('app.film.wants', { session })
@@ -209,7 +214,7 @@ it('sweeps old private note pictures once, after startup', async () => {
 
 async function twoProjects() {
   const root = join(home, 'project')
-  for (const name of ['A', 'B']) await mkdir(join(root, name))
+  for (const name of ['A', 'B']) await film(join(root, name))
   projects.mockResolvedValue(['A', 'B'].map((path) => ({ path, name: path })))
   const { event } = windowOf()
   await call['app.film.watch'](watch, event)
@@ -222,18 +227,81 @@ async function twoProjects() {
   return { original, event, allowB: () => new Allow(join(home, 'allow')).give(join(root, 'B')) }
 }
 
-it('keeps the approved film and its export when an agent asks for a refused project', async () => {
+it('keeps the film and its export, and asks nothing, while an export runs', async () => {
   const { original, allowB } = await twoProjects()
   original.change({ exporting: { id: 'active', state: 'working', part: 0, file: '', text: null } })
   const open = { ...tool, args: { path: 'B' } }
-  expect(await runFilmTool(open)).toMatchObject({ error: expect.stringContaining("Play this project's films") })
+  for (const allowed of [false, true]) {
+    if (allowed) await allowB()
+    expect(await runFilmTool(open)).toMatchObject({ error: expect.stringMatching(/export/i) })
+  }
   expect(original.signal.aborted).toBe(false)
   expect(original.state.project).toBe('A')
-  await allowB()
-  expect(await runFilmTool(open)).toMatchObject({ error: expect.stringMatching(/export/i) })
-  expect(original.signal.aborted).toBe(false)
   expect(original.state.exporting?.id).toBe('active')
   expect(joinProject).toHaveBeenCalledOnce()
+  expect(wants).not.toHaveBeenCalled()
+})
+
+it('asks about a new project over the film that is open, and one yes opens what the agent asked for', async () => {
+  const { original, event } = await twoProjects()
+  expect(await runFilmTool({ ...tool, args: { path: join(home, 'project', 'B'), composition: 'Intro' } })).toEqual({ error: expect.stringContaining("Play this project's films") })
+  expect(wants).toHaveBeenCalledExactlyOnceWith('app.film.wants', { session })
+  expect(send.mock.calls.at(-1)?.[2]).toMatchObject({ project: 'A', none: null, asking: { project: 'B', composition: 'Intro' } })
+  expect(original.signal.aborted).toBe(false)
+  // Only the window that sees the question can answer it, and only for this project.
+  await call['app.film.allow']({ session, project: 'B' }, windowOf().event)
+  await call['app.film.allow']({ session, project: 'A' }, event)
+  expect(joinProject).toHaveBeenCalledOnce()
+  await call['app.film.allow']({ session, project: 'B' }, event)
+  expect(original.signal.aborted).toBe(true)
+  expect(joinProject.mock.results.at(-1)!.value.worker.choose).toHaveBeenCalledWith('Intro', expect.anything())
+  expect(send.mock.calls.at(-1)?.[2]).toMatchObject({ project: 'B', none: null, asking: null })
+})
+
+it('goes back to the open film without a yes, and an export stops the switch', async () => {
+  const { original, event } = await twoProjects()
+  await runFilmTool({ ...tool, args: { path: 'B' } })
+  original.change({ exporting: { id: 'active', state: 'working', part: 0, file: '', text: null } })
+  await expect(call['app.film.allow']({ session, project: 'B' }, event)).rejects.toThrow(/export/)
+  await call['app.film.choose']({ session }, event)
+  expect(send.mock.calls.at(-1)?.[2]).toMatchObject({ project: 'A', asking: null })
+  await call['app.film.allow']({ session, project: 'B' }, event)
+  expect(original.signal.aborted).toBe(false)
+  expect(joinProject).toHaveBeenCalledOnce()
+})
+
+it('asks in the same way when the person picks a project that nobody allowed', async () => {
+  const { original, event, allowB } = await twoProjects()
+  await call['app.film.choose']({ session, project: 'B', composition: 'Intro' }, event)
+  expect(send.mock.calls.at(-1)?.[2]).toMatchObject({ project: 'A', asking: { project: 'B', composition: 'Intro' } })
+  expect(original.signal.aborted).toBe(false)
+  await allowB()
+  await call['app.film.choose']({ session, project: 'B' }, event)
+  expect(original.signal.aborted).toBe(true)
+  expect(send.mock.calls.at(-1)?.[2]).toMatchObject({ project: 'B', asking: null })
+})
+
+it('lists new projects when the picker opens, and remembers the films of one that was open', async () => {
+  const { event, allowB } = await twoProjects()
+  joinProject.mock.calls[0]![1]({ kind: 'compositions', list: [{ id: 'Intro', width: 640, height: 360, fps: 30, duration: 100 }] })
+  await allowB()
+  await film(join(home, 'project', 'C'))
+  projects.mockResolvedValue(['A', 'B', 'C'].map((path) => ({ path, name: path })))
+  await call['app.film.look']({ session }, event)
+  expect(send.mock.calls.at(-1)?.[2].projects).toEqual([{ path: 'A', name: 'A', films: ['Intro'] }, { path: 'B', name: 'B' }, { path: 'C', name: 'C' }])
+  await call['app.film.choose']({ session, project: 'B' }, event)
+  expect(send.mock.calls.at(-1)?.[2].projects[0]).toMatchObject({ path: 'A', films: ['Intro'] })
+})
+
+it('says what is wrong with a path and leaves the open film alone', async () => {
+  const { original } = await twoProjects()
+  const ask = async (path: string) => (await runFilmTool({ ...tool, args: { path } }) as { error: string }).error
+  expect(await ask('../other')).toContain("outside this session's folder")
+  expect(await ask('/tmp/film')).toContain("outside this session's folder")
+  expect(await ask('nothing')).toContain('There is no folder')
+  expect(await ask('.nexus/film')).toContain('Video skips')
+  expect(original.signal.aborted).toBe(false)
+  expect(send).not.toHaveBeenCalled()
   expect(wants).not.toHaveBeenCalled()
 })
 

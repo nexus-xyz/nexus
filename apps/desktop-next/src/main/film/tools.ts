@@ -28,7 +28,7 @@ const keys: Record<string, string[]> = {
 
 export function unavailable(none: FilmNone): string {
   switch (none.why) {
-    case 'ask': return 'The person has to press “Play this project\'s films” in Video.'
+    case 'ask': return 'Video now asks the person about this project. Ask them to press “Play this project\'s films”: the film then opens by itself. Then call video_open again.'
     case 'untrusted': return 'Ask the person to trust the session folder before using Video.'
     case 'cloud': return 'Open a session on this computer to use Video.'
     case 'no-project': return 'Add a Remotion project in the session folder, then retry video_open.'
