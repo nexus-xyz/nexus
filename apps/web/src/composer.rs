@@ -76,15 +76,30 @@ pub struct Drafts {
     returned: String,
     /// Not kept over a page load: a tab's storage is too small for them.
     images: HashMap<Chat, Vec<Attached>>,
+    /// What the field holds is not for any of these chats: the next `open` drops it.
+    drop_typed: bool,
 }
 
 impl Drafts {
+    /// No text and no images. The field loses its text, and its undo history, when a chat opens.
+    pub fn emptied() -> Drafts {
+        Drafts {
+            drop_typed: true,
+            ..Drafts::default()
+        }
+    }
+
     /// Shows the unsent text of `chat` in `field`, and keeps the one of the chat that was open. A message that did not
     /// go out comes back over what the person typed since.
     pub fn open(&mut self, chat: &Chat, field: &Entity<TextareaState>, window: &mut Window, cx: &mut App) {
-        let typed = field.read(cx).value().to_string();
+        let dropped = std::mem::take(&mut self.drop_typed);
+        let typed = if dropped {
+            String::new()
+        } else {
+            field.read(cx).value().to_string()
+        };
         let next = if *chat == self.open {
-            if self.returned.is_empty() {
+            if self.returned.is_empty() && !dropped {
                 return;
             }
             typed
@@ -172,6 +187,7 @@ impl Drafts {
             open: None,
             kept,
             images: HashMap::new(),
+            drop_typed: false,
         }
     }
 }
