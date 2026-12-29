@@ -156,7 +156,7 @@ export function Row({ label, hint, lock, anchor, lead, icon, nested, open, away,
       <fieldset
         disabled={!!lock}
         className={cn(
-          'ml-auto flex shrink-0 flex-wrap items-center justify-end gap-2 disabled:opacity-60 [&_[role=combobox]]:h-7 [&_[role=combobox]]:rounded-sm [&_input:not([type=range])]:h-7 [&_input]:rounded-sm',
+          'ml-auto flex max-w-full shrink-0 flex-wrap items-center justify-end gap-2 disabled:opacity-60 [&_[role=combobox]]:h-7 [&_[role=combobox]]:rounded-sm [&_input:not([type=range])]:h-7 [&_input]:rounded-sm',
           // A control of a row that opens stands over that button, and the rest of the row is still the button.
           open && 'pointer-events-none relative [&_button]:pointer-events-auto',
         )}
