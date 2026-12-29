@@ -8,6 +8,7 @@ import { addToDraft } from '@/models/drafts'
 import { failed } from '@/models/notices'
 import { openOverlay } from '@/models/overlay'
 import { useProject, useSessionRow } from '@/models/sessions'
+import { byName, projectLabel } from '@/models/film/films'
 import { call } from '@/services/platform'
 import { Button, EmptyState, IconButton, Spinner } from '@/ui'
 import { useAim } from '@/ui/aim'
@@ -45,20 +46,26 @@ function AfterTrust({ session, project }: { session: string; project: string }) 
   return null
 }
 
-function Allow({ session, project, projects }: FilmState) {
+function Allow({ session, projects, open, asking, ...state }: FilmState) {
+  const project = asking ? asking.project : state.project
   const aim = useAim(project ?? undefined)
   // The session's own folder can be a worktree with a made-up name. The person knows the project's.
   const known = useProject(useSessionRow(session)?.project)?.name
-  const name = (project === '' && known) || projects.find((one) => one.path === project)?.name
+  const at = projects.find((one) => one.path === project)
+  const name = at ? projectLabel(at, known) : project === '' ? known : undefined
+  const film = asking?.composition
   return (
-    <EmptyState title={`Play the films in “${showHidden(name || 'this project')}”?`} icon={LockKeyhole}
-      description="Playing a film runs this project's code on this computer."
-      action={<Button className="h-auto flex-col gap-0.5! py-2 whitespace-normal!" disabled={project === null} variant="primary" {...aim(() => {
+    <EmptyState title={film ? `Play “${showHidden(film)}”?` : `Play the films in “${showHidden(name || 'this project')}”?`} icon={LockKeyhole}
+      description={(film ? `It is in “${showHidden(name || 'this project')}”. ` : '') + "Playing a film runs this project's code on this computer."}
+      action={<div className="flex flex-col items-center gap-2"><Button className="h-auto flex-col gap-0.5! py-2 whitespace-normal!" disabled={project === null} variant="primary" {...aim(() => {
         if (project !== null) void call('app.film.allow', { session, project }).catch(failed("Couldn't allow this project"))
       })}>
         <span>Play this project's films</span>
         <span className="text-xs font-normal">Run code with file and network access</span>
-      </Button>} />
+      </Button>
+      {asking && open && <Button size="sm" variant="ghost" className="max-w-full" onClick={() => void call('app.film.choose', { session }).catch(failed("Couldn't open the film"))}>
+        <span className="truncate">Back to {open.id}</span>
+      </Button>}</div>} />
   )
 }
 
@@ -87,6 +94,7 @@ function reason(none: FilmNone, session: string) {
 
 export function Empty({ state }: { state: FilmState }) {
   const { none, session } = state
+  if (state.asking) return <Allow {...state} />
   if (none) return reason(none, session) ?? <Allow {...state} />
   if (state.problem) return null
   if (state.building || state.open || !state.compositions.length) {
@@ -96,7 +104,7 @@ export function Empty({ state }: { state: FilmState }) {
   return (
     <EmptyState icon={Clapperboard} title="Choose a film" description={compositions.length > 12 ? `The menu above has all ${compositions.length}.` : undefined} action={
       <div className="flex max-w-96 flex-wrap justify-center gap-2">
-        {compositions.slice(0, 12).map(({ id }) => (
+        {byName(compositions).slice(0, 12).map(({ id }) => (
           <Button key={id} title={id} size="sm" className="max-w-full" onClick={() => void call('app.film.choose', { session, composition: id }).catch(failed("Couldn't open the film"))}>
             <span className="truncate">{id}</span>
           </Button>

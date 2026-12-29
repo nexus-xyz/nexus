@@ -1,51 +1,20 @@
 import { useState } from 'react'
-import { ChevronDown, Download, Folder, X } from 'lucide-react'
+import { Download, X } from 'lucide-react'
 import type { FilmState } from '@shared/contract'
 import { isOpen } from '@/models/film/store'
-import { failed } from '@/models/notices'
-import { call } from '@/services/platform'
-import { Button, Icon, IconButton, Menu, MenuCheckItem, MenuContent, MenuTrigger, Spinner } from '@/ui'
+import { Button, IconButton, Spinner } from '@/ui'
 import { Ask, Reload } from './Empty'
 import { Export, exportFilm } from './Export'
-import { Preview, show, Versions } from './Versions'
+import { Films } from './Films'
+import { Preview, Versions } from './Versions'
 
 export function Toolbar({ state }: { state: FilmState }) {
-  const { session, projects, project, compositions, open, building, exporting, showing } = state
-  const ready = isOpen(state)
+  const { session, projects, compositions, building, exporting, showing } = state
+  const ready = isOpen(state) && !state.asking
   if (!ready && projects.length < 2 && !compositions.length) return null
-  const choose = (next: { project: string } | { composition: string }) => {
-    if ('composition' in next && next.composition === open?.id) {
-      if (showing) show(session, null)
-      return
-    }
-    void call('app.film.choose', { session, ...next }).catch(failed("Couldn't open the film"))
-  }
   return (
     <div className="flex h-10 shrink-0 items-center gap-1 border-b border-border px-2 text-sm">
-      {projects.length > 1 && (
-        <Menu>
-          <MenuTrigger asChild><IconButton icon={Folder} label="Choose project" /></MenuTrigger>
-          <MenuContent className="max-w-80">
-            {projects.map(({ name, path }) => (
-              <MenuCheckItem key={path} checked={path === project} detail={path || undefined} onSelect={() => choose({ project: path })}>{name}</MenuCheckItem>
-            ))}
-          </MenuContent>
-        </Menu>
-      )}
-      {compositions.length > 1 || (!open && compositions.length) ? (
-        <Menu>
-          <MenuTrigger asChild>
-            <Button size="sm" variant="ghost" className="min-w-0 shrink! px-1.5!">
-              <span className="truncate">{open?.id ?? 'Choose a film'}</span><Icon icon={ChevronDown} size={14} />
-            </Button>
-          </MenuTrigger>
-          <MenuContent className="max-w-80">
-            {compositions.map(({ id }) => (
-              <MenuCheckItem key={id} checked={open?.id === id} onSelect={() => choose({ composition: id })}>{id}</MenuCheckItem>
-            ))}
-          </MenuContent>
-        </Menu>
-      ) : <span className="truncate px-1.5 font-medium">{open?.id ?? projects.find((p) => p.path === project)?.name}</span>}
+      <Films state={state} />
       <div className="flex-1" />
       {ready && building && <span role="status" className="flex items-center gap-1.5 text-xs text-muted-foreground"><Spinner size={13} />Building…</span>}
       {ready && <Versions state={state} />}

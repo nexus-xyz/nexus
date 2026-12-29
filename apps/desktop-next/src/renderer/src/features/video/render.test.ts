@@ -9,7 +9,8 @@ import { setPlatform } from '@/services/platform'
 import { sampleFilm } from '@/services/platform/filmSample'
 import * as ui from '@/ui'
 import { Timeline } from './Timeline'
-import { Status, Toolbar } from './Toolbar'
+import { openFilm } from './Films'
+import { Status } from './Toolbar'
 import { Readout } from './Transport'
 import { Video } from './Video'
 import { NoteAt } from './noteBox'
@@ -146,28 +147,17 @@ test('the popover passes the close callback and closes when its session finishes
   }
 })
 
-test('choosing the open film leaves live playback alone and returns a preview to current', async () => {
-  const { root } = host()
+test('choosing the open film leaves live playback alone, returns a preview to current and takes a question away', () => {
   const call = vi.fn(async () => {})
   setPlatform({ call } as never)
   vi.stubGlobal('requestAnimationFrame', vi.fn())
-  vi.spyOn(ui, 'MenuContent').mockImplementation(({ children }) => createElement('div', null, children))
-  const item = vi.spyOn(ui, 'MenuCheckItem').mockReturnValue(createElement('div'))
-  const choose = async (shot: string, index: number) => {
-    item.mockClear()
-    await act(async () => root.render(createElement(Toolbar, { state: sampleFilm('s', shot) })))
-    item.mock.calls[index]![0].onSelect!()
-  }
-  try {
-    await choose('paused', 0)
-    expect(call).not.toHaveBeenCalled()
-    await choose('version', 0)
-    expect(call).toHaveBeenCalledExactlyOnceWith('app.film.showVersion', { session: 's', version: null })
-    await choose('paused', 1)
-    expect(call).toHaveBeenLastCalledWith('app.film.choose', { session: 's', composition: sampleFilm('s', 'paused').compositions[1]!.id })
-  } finally {
-    act(() => root.unmount())
-    vi.restoreAllMocks()
+  openFilm(sampleFilm('s', 'paused'), { project: 'films', composition: 'Orbit' })
+  expect(call).not.toHaveBeenCalled()
+  openFilm(sampleFilm('s', 'version'), { project: 'films', composition: 'Orbit' })
+  expect(call).toHaveBeenCalledExactlyOnceWith('app.film.showVersion', { session: 's', version: null })
+  for (const [shot, composition] of [['paused', 'Trailer'], ['asking', 'Orbit']] as const) {
+    openFilm(sampleFilm('s', shot), { project: 'films', composition })
+    expect(call).toHaveBeenLastCalledWith('app.film.choose', { session: 's', project: 'films', composition })
   }
 })
 

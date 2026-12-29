@@ -42,8 +42,8 @@ export function Video({ session }: { session: string }) {
         state === null ? <EmptyState className="m-auto" title="Couldn't open Video" action={<Reload session={session} />} /> : (
           <>
             <Toolbar key={state.project} state={state} />
-            <Status state={state} />
-            {isOpen(state) ? <Editor key={JSON.stringify([state.project, state.open.id])} film={state} /> :
+            {!state.asking && <Status state={state} />}
+            {isOpen(state) && !state.asking ? <Editor key={JSON.stringify([state.project, state.open.id])} film={state} /> :
               <div className="scroll-y flex flex-1 flex-col justify-center break-words"><Empty state={state} /></div>}
           </>
         )}

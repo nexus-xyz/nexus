@@ -8,6 +8,10 @@ import { call } from '@/services/platform'
 const portals = 'body > :not(#root,script,style,link)'
 const notices = '[data-radix-aria-hidden-exclude] > ol'
 
+/** Something around the stage still slides, such as the page when the sidebar closes. No observer tells of that. */
+const moving = (element: Element) => document.getAnimations().some(({ playState, effect }) =>
+  playState === 'running' && effect instanceof KeyframeEffect && !!effect.target?.contains(element))
+
 function covered(area: DOMRect) {
   for (const node of document.querySelectorAll(`${portals}, ${portals} [role], ${notices} > li`)) {
     const box = node.getBoundingClientRect()
@@ -48,6 +52,7 @@ export function Stage({ film, area, onReturn }: { film: OpenFilm; area?: Rect | 
     }
     const look = () => {
       frame = 0
+      if (moving(element)) soon()
       const rect = element.getBoundingClientRect()
       const hidden = document.hidden || !rect.width || !rect.height
       const now = !hidden && (pointing() || covered(rect))

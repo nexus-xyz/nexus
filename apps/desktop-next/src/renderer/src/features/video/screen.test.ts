@@ -5,6 +5,7 @@ import { Playback } from '@/models/film/playback'
 import { isOpen } from '@/models/film/store'
 import { sampleFilm } from '@/services/platform/filmSample'
 import { Empty } from './Empty'
+import { FilmList } from './Films'
 import { Stage } from './Stage'
 import { Timeline } from './Timeline'
 import { Status, Toolbar } from './Toolbar'
@@ -117,4 +118,24 @@ test('the sample notice shows the affected file alongside the running stage', ()
   expect(screen('notice')).toContain('src/Orbit.tsx')
   expect(screen('notice')).toContain('video-stage')
   expect(screen('paused')).not.toContain('Dismiss notice')
+})
+
+test('a new project asks in place of the open film, with a way back and one name in the picker', () => {
+  const state = sampleFilm('preview', 'asking')
+  const html = renderToStaticMarkup(createElement('div', null, createElement(Toolbar, { state }), createElement(Empty, { state })))
+  expect(html).toContain('Play “Comet”?')
+  expect(html).toContain('It is in “comet/video”.')
+  expect(html).toContain('Play this project&#x27;s films')
+  expect(html).toContain('Back to Orbit')
+  expect(html).not.toContain('Export MP4')
+  const whole = renderToStaticMarkup(createElement(Empty, { state: { ...state, asking: { project: 'comet/video', composition: null } } }))
+  expect(whole).toContain('Play the films in “comet/video”?')
+})
+
+test('one picker shows the films of each project, sorted', () => {
+  const html = renderToStaticMarkup(createElement(FilmList, { state: sampleFilm('preview', 'many'), close() {} }))
+  const places = ['comet/video', 'Show the films in this project', 'archive/video', 'Aurora', 'scene2', 'Scene10', 'Films', 'Orbit', 'Trailer'].map((text) => html.indexOf('>' + text + '<'))
+  expect(places.every((place) => place > 0)).toBe(true)
+  expect(places).toEqual([...places].sort((a, b) => a - b))
+  expect(html).toContain('Search films')
 })
