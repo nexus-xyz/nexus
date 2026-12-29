@@ -177,9 +177,7 @@ async function attach(page: Page, name: string) {
 const tests: Record<string, (stage: Stage) => Promise<void>> = {
   async 'older cloud machine: a side chat is said plainly, the words stay, and another session has one'({ wire, open }) {
     const page = await open('/session/cs_old')
-    const website = page.getByRole('button', { name: 'Open on the website' })
     await say(page, '/side why this way?')
-    await website.waitFor()
     await page.getByText("This cloud machine can't do that yet.", { exact: true }).waitFor()
     await holds(page, '/side why this way?')
     is('forks offered after the refusal', await page.getByRole('button', { name: 'Fork from here' }).count(), 0)

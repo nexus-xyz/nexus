@@ -162,7 +162,7 @@ export async function settings(tools: Parameters<typeof eachOf>[0]) {
       await page.goto('/app/acme/usage')
       const billing = context.waitForEvent('page')
       await page.getByRole('tab', { name: 'Billing' }).click()
-      is('the tab', path(await billing), '/app/acme/settings/billing?view=website')
+      is('the tab', path(await billing), '/app/acme/settings/billing')
       is('this tab', path(page), '/app/acme/usage')
     }),
     () => each('settings: push in this browser is a switch on the page, also from its old address', async (_site, _context, page) => {

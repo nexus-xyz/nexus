@@ -1,18 +1,18 @@
 import { Globe } from 'lucide-react'
-import { asWebsite } from '@shared/siteAddress'
 import { defineCommand, defineMenuItem } from '@/models/registry'
 import { call } from '@/services/platform'
-import { site } from '@/services/site'
+import { orgPath, site } from '@/services/site'
+import { owned } from '@shared/siteAddress'
 
 // Only in a browser on the website: the ways to its pages that this app does not draw, and notifications of a tab that
 // the person does not look at.
 
 const MORE = { label: 'More on Nexus', icon: Globe }
 site?.links?.forEach(({ id, label, path }, order) => {
-  // The Nexus command and sidebar already open the assistant here.
-  if (id === 'assistant') return
+  // One that this app draws has its own way in here.
+  if (id === 'assistant' || owned(path.slice(orgPath(site!.org).length), site!.owns)) return
   // In a tab of its own: this one keeps the place.
-  const run = () => void call('app.openExternal', { url: `${location.origin}${asWebsite(path)}` })
+  const run = () => void call('app.openExternal', { url: `${location.origin}${path}` })
   defineCommand({ id: `site.${id}`, label, icon: Globe, group: MORE.label, order, run })
   defineMenuItem({ id: `person.site.${id}`, menu: 'person', label, icon: Globe, under: MORE, order: 30 + order, run })
 })
