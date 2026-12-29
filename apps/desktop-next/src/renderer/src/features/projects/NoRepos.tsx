@@ -1,6 +1,6 @@
 import { useEffect } from 'react'
 import type { Candidate } from '@shared/rest/projects'
-import { useGithubTrip } from '@/features/onboarding'
+import { useGithubTrip } from '@/models/github'
 import { AgentMark, Avatar, Button, Spinner } from '@/ui'
 
 const names = (all: readonly string[]) => (all.length < 2 ? all.join('') : `${all.slice(0, -1).join(', ')} and ${all.at(-1)}`)
