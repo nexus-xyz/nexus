@@ -88,15 +88,47 @@ export default {
       await card(page, 'Delete “Old notes”?').getByRole('button', { name: 'Yes' }).waitFor()
     },
   },
+  // A schedule that the agent wrote: a short card, and one press turns it on.
   schedule: {
+    path: '/session/cs_images',
+    size,
+    run: async (page) => {
+      await say(page, 'ask for a schedule')
+      const asked = card(page, 'Turn on the schedule “Weekly packages”?')
+      await asked.getByRole('button', { name: 'Turn on' }).waitFor()
+      for (const line of ['Fridays at 09:00', 'website', 'A new worktree for each run', 'Runs only while Nexus is open on this computer']) await asked.getByText(line).waitFor()
+    },
+  },
+  'schedule-phone': {
+    path: '/session/cs_images',
+    size: [390, 844],
+    run: async (page) => {
+      await say(page, 'ask for a schedule')
+      await card(page, 'Turn on the schedule “Weekly packages”?').getByRole('button', { name: 'Turn on' }).waitFor()
+    },
+  },
+  'schedule-on': {
+    path: '/session/cs_images',
+    size,
+    run: async (page) => {
+      await say(page, 'ask for a schedule')
+      const asked = card(page, 'Turn on the schedule “Weekly packages”?')
+      await asked.getByRole('button', { name: 'Turn on' }).waitFor()
+      await page.waitForTimeout(700)
+      await asked.getByRole('button', { name: 'Turn on' }).click()
+      await asked.waitFor({ state: 'detached' })
+    },
+  },
+  // One that never asks and has a long message: all of it comes into view before Turn on does.
+  'schedule-long': {
     path: '/session/cs_images',
     size,
     run: async (page) => {
       await say(page, 'ask to schedule')
       const asked = card(page, 'Turn on “Nightly checks”?')
       await asked.waitFor()
-      assert.equal(await asked.getByRole('button', { name: 'Yes' }).count(), 0, 'a yes before all of the schedule was in view')
-      for (const line of ['Do everything: never asks', 'Your Claude plan', 'Monday, Wednesday at 02:00', 'Can be started by a webhook']) await asked.getByText(line).waitFor()
+      assert.equal(await asked.getByRole('button', { name: 'Turn on' }).count(), 0, 'a yes before all of the schedule was in view')
+      for (const line of ['Do everything: never asks', 'Billed to your Claude plan', 'Mon, Wed at 02:00', 'A webhook can start it too']) await asked.getByText(line).waitFor()
     },
   },
   'schedule-narrow': {
@@ -105,7 +137,7 @@ export default {
     run: async (page) => {
       await say(page, 'ask to schedule')
       await readAll(page)
-      await card(page, 'Turn on “Nightly checks”?').getByRole('button', { name: 'Yes' }).waitFor()
+      await card(page, 'Turn on “Nightly checks”?').getByRole('button', { name: 'Turn on' }).waitFor()
     },
   },
   undo: {

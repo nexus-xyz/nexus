@@ -1,16 +1,18 @@
-import { Suspense, useEffect, useMemo, useRef, useState } from 'react'
+import { type ReactNode, type RefObject, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { Undo2 } from 'lucide-react'
 import { showHidden } from '@shared/links'
-import type { AskedAction, AskedStart, SessionAction, SessionRequestAnswer } from '@shared/nexus-kit/protocol/types'
+import type { AskedAction, AskedSchedule, AskedStart, SessionAction, SessionRequestAnswer } from '@shared/nexus-kit/protocol/types'
 import { useTick } from '@/lib/useTick'
 import { part } from '@/models/registry'
-import { answerRequest, stopTurn, undoAction, useLive, useSessionRow } from '@/models/sessions'
+import { answerRequest, stopTurn, undoAction, useLive, useProject, useServerOf, useSessionRow } from '@/models/sessions'
 import { now } from '@/services/core'
 import { Button, Icon, Switch } from '@/ui'
 import { useAim } from '@/ui/aim'
 import { askedAction, askedStart, asksFor } from '../asked'
+import { askedSchedule } from '../askedSchedule'
 import { Card, useSending, useWhole } from './Card'
 import { Request } from './Request'
+import { ScheduleLines } from './ScheduleLines'
 
 const OwnAgent = part(() => import('./OwnAgent').then((m) => m.OwnAgent))
 
@@ -36,6 +38,8 @@ export function Asked({ session }: { session: string }) {
           <Suspense key={first.id}>
             <OwnAgent session={session} request={first.id} more={mine.length - 1} />
           </Suspense>
+        ) : first.action!.schedule ? (
+          <TurnOn key={first.id} session={session} request={first.id} action={{ ...first.action!, schedule: first.action!.schedule }} more={mine.length - 1} />
         ) : (
           <Action key={first.id} session={session} request={first.id} action={first.action!} more={mine.length - 1} />
         )
@@ -103,7 +107,7 @@ function useReply(session: string, request: string) {
 }
 
 /** All that the request says, in one part that scrolls, and the button that shows the rest of it. */
-export function useAll(input: Record<string, unknown>) {
+export function useAll(input: object) {
   const region = useRef<HTMLDivElement>(null)
   const whole = useWhole(region, JSON.stringify(input))
   const rest = !whole && (
@@ -171,9 +175,39 @@ function Start({ session, request, start, more }: { session: string; request: st
   )
 }
 
-function Action({ session, request, action, more }: { session: string; request: string; action: AskedAction; more: number }) {
+interface Asks {
+  session: string
+  request: string
+  action: AskedAction
+  more: number
+}
+
+function Action({ session, request, action, more }: Asks) {
   const agent = useSessionRow(session)?.agent
   const input = useMemo(() => askedAction(action), [action])
+  return (
+    <YesOrNo session={session} request={request} action={action} more={more} input={input} no="No" yes="Yes">
+      {(region) => <Request agent={agent} tool="request" input={input} region={region} />}
+    </YesOrNo>
+  )
+}
+
+/** A schedule that the agent wrote. It is off, and only this turns it on. */
+function TurnOn({ session, request, action, more }: Asks & { action: { schedule: AskedSchedule } }) {
+  const row = useSessionRow(session)
+  const here = useServerOf(session) === 'local'
+  const project = useProject(row?.project)?.name
+  const on = row?.where.kind === 'cloud' ? 'cloud' : here ? 'here' : 'elsewhere'
+  const asked = useMemo(() => askedSchedule(action, { project, on, zone: Intl.DateTimeFormat().resolvedOptions().timeZone }), [action, project, on])
+  return (
+    <YesOrNo session={session} request={request} action={action} more={more} input={asked} no="Not now" yes="Turn on">
+      {(region) => <ScheduleLines asked={asked} agent={action.schedule.agent} region={region} />}
+    </YesOrNo>
+  )
+}
+
+/** `input`: all that the card shows. The yes comes once the end of it was in view. */
+function YesOrNo({ session, request, action, more, input, no, yes, children }: Asks & { input: object; no: string; yes: string; children(region: RefObject<HTMLDivElement | null>): ReactNode }) {
   const { region, whole, rest } = useAll(input)
   const { sent, error, reply, sending } = useReply(session, request)
   const approving = useAim(`${request} approve`, whole)
@@ -186,18 +220,18 @@ function Action({ session, request, action, more }: { session: string; request: 
       footer={
         <>
           <Button disabled={sent} onClick={() => reply({ kind: 'decline' })}>
-            No
+            {no}
           </Button>
           {rest}
           {whole && (
             <Button variant="primary" disabled={sent} {...approving(() => reply({ kind: 'approve' }))}>
-              Yes
+              {yes}
             </Button>
           )}
         </>
       }
     >
-      <Request agent={agent} tool="request" input={input} region={region} />
+      {children(region)}
     </Card>
   )
 }

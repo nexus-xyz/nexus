@@ -4,13 +4,13 @@ import { ConnectorActions } from '@/features/connector-actions'
 import { CardTitle, confirm, Loaded, Note, Row, SaveButton, Section } from '@/features/settings'
 import { useAccess } from '@/models/access'
 import { call } from '@/services/platform'
-import { Badge, Button, Select, Sheet, Switch } from '@/ui'
-import { ServiceMark } from '@/ui/ServiceMark'
+import { Button, Select, Sheet, Switch } from '@/ui'
 import type { Availability, ChatPolicy, Connection, Connector } from '@shared/rest/connections'
 import { opensToAll, orderedTeams } from './connectorTeams'
 import { canConnect, groupOf, GROUPS, inOrder, noWay } from './connectorWords'
 import { Account, DRAWER, KeyForm, useConnect } from './ConnectorAccounts'
 import { useConnectorFilters } from './ConnectorFilters'
+import { backToTile, ConnectorShelf, ConnectorTile } from './ConnectorTile'
 import { TeamPick } from './TeamPick'
 import { ConnectorRequestsDecided, ConnectorRequestsOpen, showsOpenRequests, useConnectorRequests } from './ConnectorRequests'
 import { RefreshConnectors, useAccounts, useCatalog } from './Connections'
@@ -72,15 +72,15 @@ export function ConnectorRulesPage() {
                 {filters.bar(all, places, first && (() => setOpen(first.rule.name)), <RefreshConnectors busy={rules.isFetching} />, <CardTitle className="shrink-0">Access</CardTitle>)}
                 {!groups.length && filters.nothing}
                 {groups.map((group) => (
-                  <Section key={group.id} title={group.title} hint={group.note}>
+                  <ConnectorShelf key={group.id} title={group.title} hint={group.note}>
                     {group.list.map((line) => (
                       <Line key={line.rule.name} {...line} policy={data.chat} open={() => setOpen(line.rule.name)} />
                     ))}
-                  </Section>
+                  </ConnectorShelf>
                 ))}
               </section>
               <Changes policy={data.chat} />
-              {shown && <Rule key={`${shown.rule.name}:${shown.rule.teams.join()}`} {...shown} policy={data.chat} close={() => setOpen(undefined)} />}
+              {shown && <Rule key={`${shown.rule.name}:${shown.rule.teams.join()}`} {...shown} policy={data.chat} close={() => (setOpen(undefined), backToTile(shown.rule.name))} />}
             </>
           )
         }}
@@ -152,12 +152,22 @@ function Line({ open, ...facts }: Facts & { open(): void }) {
   const { rule, connector } = facts
   const count = allowed(facts)
   const trouble = troubleOf(facts)
-  const says = rule.availability === 'disabled' ? [] : [!rule.offered && LEVELS.find((l) => l.value === rule.availability)?.label, rule.teams.length && `Only ${rule.teams.join(', ')}`, count && `${count} write ${count === 1 ? 'permission' : 'permissions'}`]
+  const level = LEVELS.find((l) => l.value === rule.availability)?.label ?? rule.availability
+  const on = rule.availability !== 'disabled'
+  // Off is what its group says already. The write permissions are kept there, so the tile still counts them.
+  const says = [on && trouble && level, on && rule.teams.length > 0 && `Only ${rule.teams.join(', ')}`, count > 0 && `${count} write ${count === 1 ? 'permission' : 'permissions'}`]
   return (
-    <Row anchor={`rule-${rule.name}`} lead={<ServiceMark id={rule.name} name={connector.name} drawn={connector.drawn} />} label={connector.name} hint={says.filter(Boolean).join(' · ') || undefined} open={open}>
-      {trouble && <Badge tone="warning">{trouble}</Badge>}
-      {rule.offered && <Level rule={rule} name={connector.name} />}
-    </Row>
+    <div data-anchor={`rule-${rule.name}`} className="min-w-0 rounded-md">
+      <ConnectorTile
+        id={rule.name}
+        name={connector.name}
+        drawn={connector.drawn}
+        purpose={connector.purpose}
+        detail={says.filter(Boolean).join(' · ') || undefined}
+        status={trouble ? { text: trouble, tone: 'warning' } : on ? { text: level, tone: 'neutral' } : null}
+        open={open}
+      />
+    </div>
   )
 }
 

@@ -2,7 +2,7 @@ import { useState } from 'react'
 import type { Bot } from '@shared/rest/bots'
 import { samePerson, scopedStore } from '@/models/scope'
 import { call } from '@/services/platform'
-import { Button, Dialog, Input, Textarea } from '@/ui'
+import { Button, Dialog, Input, Select, Textarea } from '@/ui'
 import { keep } from '../api'
 import { ProjectPicker, useBotProjects } from '../ProjectPicker'
 import { NAME_MAX, refusalLine } from '../rules/bots'
@@ -12,6 +12,10 @@ import { TrustPicker } from '../TrustPicker'
 import { useProjectNames } from './projectNames'
 
 type Refusal = { status?: number; code?: string | null; message: string }
+const VISIBILITY = [
+  { value: 'projects', label: 'Project members' },
+  { value: 'private', label: 'Only me' },
+] as const
 /** What was typed and is not saved, by bot: leaving the page loses nothing. */
 const useDrafts = scopedStore<Record<string, { opened: Edit; typed: Edit } | undefined>>(() => ({}))
 
@@ -74,7 +78,7 @@ export function EditBot({ bot, close }: { bot: Bot; close(): void }) {
     }
   }
 
-  const shown = (field: Field, edit: Edit) => (field === 'projects' ? edit.projects.map(names).join(', ') || 'None' : field === 'trust' ? TRUST.find(({ value }) => value === edit.trust)?.label : edit[field])
+  const shown = (field: Field, edit: Edit) => (field === 'projects' ? edit.projects.map(names).join(', ') || 'None' : field === 'trust' ? TRUST.find(({ value }) => value === edit.trust)?.label : field === 'audience' ? VISIBILITY.find(({ value }) => value === edit.audience)!.label : edit[field])
   return (
     <Dialog
       open
@@ -109,10 +113,16 @@ export function EditBot({ bot, close }: { bot: Bot; close(): void }) {
           <ProjectPicker picked={typed.projects} onChange={(picked) => set({ projects: picked })} />
         </div>
       )}
+      {!bot.nexus && bot.owner === 'person' && bot.audience && bot.audience !== 'unknown' && (
+        <div className="flex flex-col gap-1.5">
+          <span className="text-sm font-medium text-foreground">Visibility</span>
+          <Select<Edit['audience']> className="w-full" label="Visibility" value={typed.audience} onValueChange={(audience) => set({ audience })} options={[...VISIBILITY]} />
+        </div>
+      )}
       {typed.trust !== 'unknown' && (
         <div className="flex flex-col gap-1.5">
           <span className="text-sm font-medium text-foreground">Trust</span>
-          <TrustPicker value={typed.trust} onChange={(trust) => trust && set({ trust })} />
+          <TrustPicker value={typed.trust} onChange={(trust) => set({ trust })} />
         </div>
       )}
       {asked && (

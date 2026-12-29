@@ -59,6 +59,8 @@ pub struct Toolsets {
     pub awake: bool,
     /// The bot memory tools ([`super::bot_memory`]): on a cloud machine, when Gateway serves bot memory.
     pub bot_memory: bool,
+    /// The bot setup tools ([`super::bot_setup`]): on a cloud machine, when Gateway serves a bot's setup.
+    pub bot_setup: bool,
 }
 
 impl Toolsets {

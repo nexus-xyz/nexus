@@ -27,7 +27,7 @@ export function Schedules() {
   // Not known yet whose they are: none, or the one that is open here missing, says nothing.
   if (!loaded || (unsure && (picked || !list.length))) return <Waiting what="schedules" />
   const add = projects && (
-    <Button size="sm" icon={Plus} variant="primary" onClick={() => openOverlay('schedule', {})}>
+    <Button size="sm" icon={Plus} variant="primary" onClick={() => navigate('new-schedule', {})}>
       New schedule
     </Button>
   )

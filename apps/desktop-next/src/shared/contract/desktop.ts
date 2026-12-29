@@ -25,7 +25,7 @@ export interface DesktopPrefs {
   notify: NotifyPrefs
   updates: { automatic: boolean; channel: 'stable' | 'beta' }
   /** The first run: the step it is on, or `done`. Absent: nobody has started it here. */
-  onboarding: 'plan' | 'github' | 'project' | 'done' | null
+  onboarding: 'plan' | 'github' | 'done' | null
   /** The size the person left Ask Nexus at. */
   panel: { width: number; height: number } | null
 }

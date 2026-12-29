@@ -61,8 +61,8 @@ export function readPrefs(value: unknown, usual: DesktopPrefs = USUAL): DesktopP
       automatic: flag(updates.automatic, usual.updates.automatic),
       channel: updates.channel === 'stable' || updates.channel === 'beta' ? updates.channel : usual.updates.channel,
     },
-    // Until 12-24 `look` was the first step and `asks` the last.
-    onboarding: v.onboarding === 'look' ? 'plan' : v.onboarding === 'asks' ? 'done' : v.onboarding === 'plan' || v.onboarding === 'github' || v.onboarding === 'project' || v.onboarding === 'done' || v.onboarding === null ? v.onboarding : usual.onboarding,
+    // Until 12-24 `look` was the first step and `asks` the last, and until 12-28 `project` was.
+    onboarding: v.onboarding === 'look' ? 'plan' : v.onboarding === 'asks' || v.onboarding === 'project' ? 'done' : v.onboarding === 'plan' || v.onboarding === 'github' || v.onboarding === 'done' || v.onboarding === null ? v.onboarding : usual.onboarding,
     panel: v.panel === null || size(v.panel) ? v.panel : usual.panel,
   }
 }

@@ -88,18 +88,54 @@ export function markOf(told: Told, page: number, view: Pick<PageViewport, 'conve
   return words ? { ...common, kind: 'card', icon: told.subtype === 'Text' } : undefined
 }
 
+const PAGE_MARGIN = 2
+const SCAN_BUDGET_MS = 8
+const IDLE_TIMEOUT_MS = 5_000
+const OPEN_DELAY_MS = 2_000
+const PAINT_DELAY_MS = 1_000
+
+export function marksIdle() {
+  return new Promise<void>((done) => {
+    if (typeof requestIdleCallback === 'function') requestIdleCallback(() => done(), { timeout: IDLE_TIMEOUT_MS })
+    else setTimeout(done, 0)
+  })
+}
+
+/** Protect both the start of opening and the first page of a slow file. */
+export function afterFirstPaint(openedAt: number) {
+  const delay = Math.max(PAINT_DELAY_MS, openedAt + OPEN_DELAY_MS - performance.now())
+  return new Promise<void>((done) => setTimeout(done, delay))
+}
+
+/** Offer nearby marks before reading either side of the window. */
+export async function* marksByWindow(pdf: PDFDocumentProxy, stop: () => boolean, pages: readonly number[]) {
+  const from = Math.max(1, Math.min(...pages) - PAGE_MARGIN)
+  const to = Math.min(pdf.numPages, Math.max(...pages) + PAGE_MARGIN)
+  yield await marksIn(pdf, stop, { from, to })
+  for (const range of [{ from: 1, to: from - 1 }, { from: to + 1, to: pdf.numPages }]) {
+    if (range.from > range.to || stop()) continue
+    await marksIdle()
+    yield await marksIn(pdf, stop, range)
+  }
+}
+
 /** Page by page, with room for the window between. */
-export async function marksIn(pdf: PDFDocumentProxy, stop = () => false): Promise<OtherMark[]> {
+export async function marksIn(pdf: PDFDocumentProxy, stop = () => false, { from = 1, to = pdf.numPages, budgetMs = SCAN_BUDGET_MS } = {}): Promise<OtherMark[]> {
   const found = new Map<string, OtherMark>()
-  for (let n = 1; n <= pdf.numPages && !stop(); n++) {
+  let start = performance.now()
+  for (let n = from; n <= to && !stop(); n++) {
     const page = await pdf.getPage(n)
+    if (stop()) break
     const view = page.getViewport({ scale: 1 })
     for (const told of (await page.getAnnotations()) as Told[]) {
       if (!KINDS.includes(told.subtype) || told.inReplyTo || told.hidden) continue
       const mark = markOf(told, n, view)
       if (mark && !found.has(mark.id)) found.set(mark.id, mark)
     }
-    if (n % 16 === 0) await new Promise((done) => setTimeout(done))
+    if (n < to && !stop() && performance.now() - start >= budgetMs) {
+      await marksIdle()
+      start = performance.now()
+    }
   }
   return [...found.values()]
 }

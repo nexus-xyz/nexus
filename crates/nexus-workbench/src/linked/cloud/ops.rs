@@ -269,7 +269,12 @@ impl Workbench {
         let cloud_wait = self.cloud_wait(parent_id, &cloud_ids, wait.mode, deadline);
         if !has_local {
             let (results, running) = cloud_wait.await?;
-            return Ok(cloud_answer(CLOUD_RECEIPT.into(), results, running, deadline));
+            return Ok(cloud_answer(
+                CLOUD_RECEIPT.into(),
+                self.deliver_cloud(results)?,
+                running,
+                deadline,
+            ));
         }
         let local_wait = self.wait_children(
             parent_id,
@@ -281,7 +286,8 @@ impl Workbench {
         match wait.mode {
             WaitMode::All => {
                 let (local, cloud) = tokio::join!(local_wait, cloud_wait);
-                Ok(merge(local?, cloud?))
+                let (local, (results, running)) = (local?, cloud?);
+                Ok(merge(local, (self.deliver_cloud(results)?, running)))
             }
             WaitMode::Any => {
                 tokio::pin!(local_wait, cloud_wait);
@@ -289,7 +295,7 @@ impl Workbench {
                     local = &mut local_wait => local,
                     cloud = &mut cloud_wait => {
                         let (results, running) = cloud?;
-                        Ok(cloud_answer(CLOUD_RECEIPT.into(), results, running, deadline))
+                        Ok(cloud_answer(CLOUD_RECEIPT.into(), self.deliver_cloud(results)?, running, deadline))
                     }
                 }
             }
@@ -297,14 +303,14 @@ impl Workbench {
     }
 
     /// Reads the cloud children `ids` until a result comes (`any`), every one has its result or rests (`all`), or the
-    /// deadline. The results it answers with are marked read.
+    /// deadline. It marks nothing read: the caller passes the results to [`Self::deliver_cloud`] once the wait answers.
     async fn cloud_wait(
         &self,
         parent_id: &str,
         ids: &[String],
         mode: WaitMode,
         deadline: tokio::time::Instant,
-    ) -> Result<(Vec<SessionResult>, Vec<Running>), OrchError> {
+    ) -> Result<(Vec<(SessionResult, bool)>, Vec<Running>), OrchError> {
         let sessions = self.sessions()?;
         loop {
             let mut results = Vec::new();
@@ -327,13 +333,19 @@ impl Workbench {
                 WaitMode::All => running.is_empty(),
             };
             if due || tokio::time::Instant::now() >= deadline {
-                for (result, end) in &results {
-                    self.store().set_cloud_delivered(&result.session_id, result.seq, *end)?;
-                }
-                return Ok((results.into_iter().map(|(result, _)| result).collect(), running));
+                return Ok((results, running));
             }
             tokio::time::sleep_until(deadline.min(tokio::time::Instant::now() + POLL)).await;
         }
+    }
+
+    /// Marks the cloud `results` read and returns them. Call it only once the wait answers: a wait that fails leaves
+    /// every result unread, so the next wait returns it.
+    fn deliver_cloud(&self, results: Vec<(SessionResult, bool)>) -> Result<Vec<SessionResult>, OrchError> {
+        for (result, end) in &results {
+            self.store().set_cloud_delivered(&result.session_id, result.seq, *end)?;
+        }
+        Ok(results.into_iter().map(|(result, _)| result).collect())
     }
 }
 

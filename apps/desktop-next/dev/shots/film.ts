@@ -75,8 +75,7 @@ const films: Record<string, Film> = {
   'settings-from-start': { path: '/', ready: settingsRead, go: (page) => page.keyboard.press('ControlOrMeta+,'), crop: full },
   // From one of the first steps to the next: the mark stays, and the card grows to the new size.
   'step-github': { ...steps, ready: (page) => at(page, 'plan', 'Connect your subscriptions'), go: (page) => page.getByRole('button', { name: 'Continue' }).click() },
-  'step-start': { ...steps, ready: (page) => at(page, 'github', 'Connect GitHub'), go: (page) => page.getByRole('button', { name: 'Skip' }).click() },
-  'step-back': { ...steps, ready: (page) => at(page, 'project', 'Choose a project'), go: (page) => page.getByRole('button', { name: 'Back' }).click() },
+  'step-back': { ...steps, ready: (page) => at(page, 'github', 'Connect GitHub'), go: (page) => page.getByRole('button', { name: 'Back' }).click() },
   // Send on New session: the box goes to the foot of the session, and the words from it to their place.
   start: {
     path: '/',

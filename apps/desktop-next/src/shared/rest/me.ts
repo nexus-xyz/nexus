@@ -10,7 +10,8 @@ export interface Me {
   userId: string
   userName: string
   email: string
-  features: { bots?: boolean; agentSessionAudit?: boolean }
+  /** `botSetup`: a bot proposes its own setup in its chat, and the person accepts it there. */
+  features: { bots?: boolean; botSetup?: boolean; agentSessionAudit?: boolean }
   /** The teams the person is in, and whether they lead it. */
   teams: { id: string; name: string; slug: string; parentId: string; lead: boolean }[]
 }
@@ -36,7 +37,7 @@ export default defineRest<'me'>({
       userId: str(user.id) || str(me.userId),
       userName: str(user.name) || str(user.displayName),
       email: str(user.email),
-      features: { bots: obj(me.features).bots === true, agentSessionAudit: obj(me.features).agentSessionAudit === true },
+      features: { bots: obj(me.features).bots === true, botSetup: obj(me.features).botSetup === true, agentSessionAudit: obj(me.features).agentSessionAudit === true },
       teams: list(me.teams).map((t) => ({ id: str(t.id), name: str(t.name), slug: str(t.slug), parentId: str(t.parentId), lead: t.role === 'lead' })),
     }
   },

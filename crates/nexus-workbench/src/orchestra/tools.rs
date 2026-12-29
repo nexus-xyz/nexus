@@ -558,7 +558,7 @@ pub(crate) async fn call(
         }),
         WAIT => {
             return Some(match wait_args(args) {
-                Ok(wait) => Call::Wait(wait),
+                Ok(wait) => Call::Wait(capped_wait(wait, super::tool_wait_limit(workbench, caller))),
                 Err(error) => Call::Now(result(Err(error))),
             });
         }
@@ -936,6 +936,15 @@ fn wait_args(args: &Map<String, Value>) -> Result<Wait, OrchError> {
         timeout,
         mode,
     })
+}
+
+/// `wait` ended by `limit`, the caller's agent's own limit on one call. A wait that ends early answers with the
+/// sessions that still run, and the agent calls again.
+fn capped_wait(mut wait: Wait, limit: Option<Duration>) -> Wait {
+    if let Some(limit) = limit {
+        wait.timeout = wait.timeout.min(limit);
+    }
+    wait
 }
 
 #[cfg(test)]
@@ -1453,6 +1462,28 @@ mod tests {
         assert_eq!(timeout["default"], 60);
         let past = wait_args(&args(json!({"timeout_s": 600}))).unwrap_or_else(|e| panic!("{e}"));
         assert!(past.timeout > Wait::MAX_TIMEOUT);
+    }
+
+    fn agent_wait(agent: nexus_agents::Agent, timeout_s: u64) -> Duration {
+        let wait = wait_args(&args(json!({"timeout_s": timeout_s}))).unwrap_or_else(|e| panic!("{e}"));
+        capped_wait(wait, nexus_local_agents::agents::local(agent).tool_wait_limit()).timeout
+    }
+
+    /// Vibe drops a call after 60 s, so its wait ends at 50 s and answers with the sessions that still run.
+    #[cfg(feature = "vibe")]
+    #[test]
+    fn a_vibe_wait_ends_before_vibe_drops_the_call() {
+        use nexus_agents::Agent;
+        assert_eq!(agent_wait(Agent::Vibe, 60), Duration::from_secs(50));
+        assert_eq!(agent_wait(Agent::Vibe, 5), Duration::from_secs(5));
+    }
+
+    #[test]
+    fn other_agents_wait_as_long_as_they_ask() {
+        use nexus_agents::Agent;
+        for agent in [Agent::Claude, Agent::Codex] {
+            assert_eq!(agent_wait(agent, 60), Duration::from_secs(60));
+        }
     }
 
     #[test]
