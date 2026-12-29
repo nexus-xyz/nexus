@@ -67,6 +67,8 @@ export interface Entry {
   service?: string
   /** Gateway's. False: one of the person's sessions, marked on this device. */
   remote: boolean
+  /** The approval it waits for, when it is one. */
+  approval?: string
 }
 
 function securityTarget(action: string): Target {
@@ -134,6 +136,7 @@ export function entryOf(item: Notification): Entry {
     target: targetOf(item),
     service: source?.type === 'github_installation' ? 'github' : undefined,
     remote: true,
+    ...(kind === 'approval' && source?.approvalId && { approval: source.approvalId }),
   }
 }
 

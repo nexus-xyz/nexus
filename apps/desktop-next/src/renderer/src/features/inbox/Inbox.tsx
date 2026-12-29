@@ -1,7 +1,10 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, BellDot, Check, CheckCircle2, CircleAlert, CreditCard, KeyRound, Plug, Shield, Users } from 'lucide-react'
 import { useState } from 'react'
+import { ActionRequest } from '@/features/agent-actions'
 import { Page, pageRow, useWeb, WaitingLines } from '@/features/settings'
+import { useAccess } from '@/models/access'
+import { isActionRequest } from '@shared/rest/agentActionsWords'
 import { navigate } from '@/models/navigation'
 import { useSidebarShown } from '@/models/settings'
 import { now } from '@/services/core'
@@ -149,6 +152,8 @@ function Many({ group, mark }: { group: Group; mark: Marking }) {
 
 function One({ entry, mark }: { entry: Entry; mark: Marking }) {
   const web = useWeb()
+  const relay = !!useAccess().features.actionRelay
+  if (relay && isActionRequest(entry.approval)) return <Asks entry={entry} mark={mark} />
   const open = () => {
     if (!entry.read) void mark([entry], 'read')
     const to = entry.target
@@ -171,6 +176,30 @@ function One({ entry, mark }: { entry: Entry; mark: Marking }) {
         </span>
         <span className="block truncate text-xs text-faint">{entry.context}</span>
       </button>
+      <Tail entry={entry} mark={mark} />
+    </li>
+  )
+}
+
+/** A bot's or a cloud session's request to change the app: Approve and Deny on the row. */
+function Asks({ entry, mark }: { entry: Entry; mark: Marking }) {
+  return (
+    <li className={cn(pageRow, 'group/item items-start')}>
+      <span aria-hidden className={`mt-3 size-1.5 shrink-0 rounded-full ${entry.read ? '' : 'bg-info'}`} />
+      <span className="mt-2 flex">
+        <Mark entry={entry} />
+      </span>
+      <ActionRequest id={entry.approval!} fallback={entry.title} context={entry.context} onAnswered={() => !entry.read && void mark([entry], 'read')} />
+      <span className="mt-1.5 flex items-center">
+        <Tail entry={entry} mark={mark} />
+      </span>
+    </li>
+  )
+}
+
+function Tail({ entry, mark }: { entry: Entry; mark: Marking }) {
+  return (
+    <>
       <span className="transition-state flex opacity-0 group-focus-within/item:opacity-100 group-hover/item:opacity-100">
         {actionsOf(entry).read && <IconButton size="sm" icon={Check} label="Mark read" onClick={() => void mark([entry], 'read')} />}
         {actionsOf(entry).done && (
@@ -182,6 +211,6 @@ function One({ entry, mark }: { entry: Entry; mark: Marking }) {
       <time dateTime={entry.at} className="w-10 shrink-0 text-right text-xs tabular-nums text-faint">
         {entry.at && age(Date.parse(entry.at), now())}
       </time>
-    </li>
+    </>
   )
 }
