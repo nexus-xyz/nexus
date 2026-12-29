@@ -318,6 +318,11 @@ export function startBrowsers() {
   const deleted = new Deleted()
   onNews((news) =>
     deleted.read(news, person()).forEach((session) => {
+      // Only a list of its own organization says that a session is gone. Right after a switch to another organization of
+      // the person's, the engine's list is still that of the one left, whole, and then the new one's, which does not
+      // have the session: its Browser stays for the way back.
+      const one = all.get(session)
+      if (one && one.browser.who !== person()) return
       savePages(session, undefined)
       end(session)
     }),
