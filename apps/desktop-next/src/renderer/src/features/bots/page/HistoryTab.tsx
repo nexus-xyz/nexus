@@ -17,7 +17,7 @@ import { workersOf } from '../rules/turns'
 
 const FOLLOW = 5000
 const key = (bot: string) => ['bot-history', bot]
-const GRID = 'grid grid-cols-[20px_132px_minmax(120px,230px)_minmax(0,1fr)_64px_56px] items-center gap-x-3 px-2 @max-[720px]:grid-cols-[20px_120px_minmax(0,1fr)_56px]'
+const GRID = 'grid grid-cols-[20px_132px_minmax(120px,230px)_minmax(0,1fr)_64px_minmax(56px,auto)] items-center gap-x-3 px-2 @max-[720px]:grid-cols-[20px_120px_minmax(0,1fr)_minmax(56px,auto)]'
 /** What a narrow page leaves out: a press on the row says it. */
 const WIDE = '@max-[720px]:hidden'
 

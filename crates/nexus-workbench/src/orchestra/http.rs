@@ -607,6 +607,21 @@ async fn answer(checked: Checked) -> Response<Body> {
                 }
                 return json_response(&rpc_result(&id, result));
             }
+            if grant.toolsets.bot_setup && super::bot_setup::NAMES.contains(&name) {
+                let gateway = workbench.inner.host.bots_gateway();
+                let gateway =
+                    super::bot_turn::client(&workbench, Some(caller.as_str()), name, arguments, gateway).await;
+                let result = match gateway {
+                    Ok(gateway) => super::bot_setup::call_with(gateway, name, arguments)
+                        .await
+                        .unwrap_or_default(),
+                    Err(error) => tools::result(Err(error)),
+                };
+                if !still_granted(&workbench, &caller, &grant) {
+                    return refuse(UNAUTHORIZED.0, UNAUTHORIZED.1);
+                }
+                return json_response(&rpc_result(&id, result));
+            }
             if name == tools::READ_SESSION_RESULT && !result_pages_supported(&workbench, &caller) {
                 return json_response(&rpc_error(&id, -32602, &format!("Unknown tool: {name}")));
             }

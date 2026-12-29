@@ -46,12 +46,12 @@ export function Tiles<V extends string>({ label, value, options, low, onPick }: 
             // With none picked (a choice of the person's own), the first takes the Tab key.
             tabIndex={picked || (at === 0 && !options.some((o) => o.value === value)) ? 0 : -1}
             onClick={() => onPick(one.value)}
-            className="transition-state group/tile min-w-0 rounded-md text-center outline-none"
+            className="transition-state group/tile flex min-w-0 flex-col rounded-md text-center outline-none"
           >
             <span className={cn('transition-state block rounded-md p-[3px] ring-inset group-focus-visible/tile:ring-2 group-focus-visible/tile:ring-focus', picked ? 'ring-2 ring-strong' : 'ring-0')}>
               <span className={cn('relative flex overflow-hidden rounded-control ring-1 ring-ring-control group-hover/tile:ring-ring-control-hover', low ? 'h-16' : 'h-27')}>{one.picture}</span>
             </span>
-            <span className={cn('block truncate pt-1.5 text-sm', picked ? 'font-medium text-foreground' : 'text-muted-foreground group-hover/tile:text-foreground')}>{one.label}</span>
+            <span className={cn('block pt-1.5 text-sm text-balance', picked ? 'font-medium text-foreground' : 'text-muted-foreground group-hover/tile:text-foreground')}>{one.label}</span>
           </button>
         )
       })}

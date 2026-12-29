@@ -11,10 +11,11 @@ import { Button, Icon, Spinner } from '@/ui'
 // What the next cloud session still needs from the person, one thing at a time, with the way to it right there. Nothing
 // once all is there, while it is read, and when it cannot be read: the server says it then.
 
-/** `project`: absent for a repository that has none yet. `plan`: the agent whose plan pays and is not connected. `here`: the way on without the cloud. */
-export function CloudNeeds({ project, plan, here }: { project?: string; plan?: string; here: ReactNode }) {
+/** `project`: absent for a repository that has none yet. `none`: a session with no project, which opens no code. `plan`: the agent whose plan pays and is not connected. `here`: the way on without the cloud. */
+export function CloudNeeds({ project, none, plan, here }: { project?: string; none?: boolean; plan?: string; here: ReactNode }) {
   // Without code the machine opens nothing on GitHub.
-  const code = !!useQuery({ queryKey: ['project', project], queryFn: () => call('projects.get', { project: project! }), enabled: !!project, retry: false, staleTime: 60_000 }).data?.repos.length || !project
+  const repos = !!useQuery({ queryKey: ['project', project], queryFn: () => call('projects.get', { project: project! }), enabled: !!project, retry: false, staleTime: 60_000 }).data?.repos.length
+  const code = !none && (repos || !project)
   const then = plan ? <NeedsPlan agent={plan} here={here} /> : null
   return code ? <NeedsGithub then={then} here={here} /> : then
 }

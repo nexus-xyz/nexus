@@ -317,20 +317,20 @@ export interface Column<T> {
   /** Right aligned, for numbers. */
   end?: boolean
   grow?: boolean
-  /** The column is left out in a small window. */
-  wide?: boolean
+  /** The column is left out in a narrow table. `very`: of a table with many, already in a middling one. */
+  wide?: boolean | 'very'
 }
 
-/** Rows of things with more than one fact each. It scrolls sideways when the window is narrow. */
+/** Rows of things with more than one fact each. It scrolls sideways when its place is narrower than its columns. */
 export function Table<T>({ label, columns, rows, rowKey, empty }: { label: string; columns: Column<T>[]; rows: readonly T[]; rowKey(row: T): string; empty: string }) {
   if (rows.length === 0) return <div className="py-6 text-center text-sm text-muted-foreground">{empty}</div>
   return (
-    <div className="-mx-4 overflow-x-auto px-4">
+    <div className="@container -mx-4 overflow-x-auto px-4">
       <table aria-label={label} className="selectable w-full text-left text-sm">
         <thead>
           <tr className="text-xs text-faint">
             {columns.map((column) => (
-              <th key={column.head} className={cn('py-2 pr-3 font-normal whitespace-nowrap last:pr-0', column.end && 'text-right', column.grow && 'min-w-40', column.wide && 'max-lg:hidden')}>
+              <th key={column.head} className={cn('py-2 pr-3 font-normal whitespace-nowrap last:pr-0', column.end && 'text-right', column.grow && 'min-w-40 @max-xl:min-w-28', column.wide && (column.wide === 'very' ? '@max-3xl:hidden' : '@max-xl:hidden'))}>
                 {column.head}
               </th>
             ))}
@@ -340,7 +340,7 @@ export function Table<T>({ label, columns, rows, rowKey, empty }: { label: strin
           {rows.map((row) => (
             <tr key={rowKey(row)}>
               {columns.map((column) => (
-                <td key={column.head} className={cn('py-2 pr-3 align-middle last:pr-0', column.end && 'text-right tabular-nums', column.grow ? 'w-full max-w-0 min-w-40 text-foreground [overflow-wrap:anywhere]' : 'whitespace-nowrap text-secondary', column.wide && 'max-lg:hidden')}>
+                <td key={column.head} className={cn('py-2 pr-3 align-middle last:pr-0', column.end && 'text-right tabular-nums', column.grow ? 'w-full max-w-0 min-w-40 text-foreground [overflow-wrap:anywhere] @max-xl:min-w-28' : 'whitespace-nowrap text-secondary', column.wide && (column.wide === 'very' ? '@max-3xl:hidden' : '@max-xl:hidden'))}>
                   {column.cell(row)}
                 </td>
               ))}

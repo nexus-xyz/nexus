@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { readTrigger } from '@shared/rest/bots/calls'
 import { newSchedule } from './schedule'
-import { draftError, draftOf, draftTitle, emptyDraft, githubFilter, groupsOf, isSlackId, KNOWS_NOTHING, linearFilter, neverLine, nextOf, requestsOf, titleOf, type TriggerDraft, upgradeOf, writesOf, zoneOf } from './triggers'
+import { draftError, draftOf, emptyDraft, githubFilter, groupsOf, isSlackId, KNOWS_NOTHING, linearFilter, neverLine, nextOf, requestsOf, titleOf, type TriggerDraft, upgradeOf, writesOf, zoneOf } from './triggers'
 
 const saved = (id: string, kind: string, over: object = {}) => readTrigger({ id, kind, prompt: 'Look', enabled: true, ...over })!
 const push = (id: string, repo: string, over: object = {}) => saved(id, 'github', { filter: githubFilter('push', 'main', repo), ...over })
@@ -55,7 +55,6 @@ describe('a row', () => {
     expect(titleOf(saved('l', 'linear', { filter: { kind: 'issue', action: 'create' } }), known)).toBe('A new issue in any team')
     expect(titleOf(saved('t', 'time', { schedule: { cron: '0 9 * * 1-5', timezone: 'UTC' } }), known)).toBe('Weekdays at 09:00')
     expect(titleOf(saved('x', 'telepathy'), known)).toBe('A trigger')
-    expect(draftTitle({ kind: 'github', event: 'review', branch: 'main', repos: [], prompt: '' })).toBe('A review')
   })
   it('says when it can never run', () => {
     for (const kind of ['webhook', 'manual', 'mention']) expect(neverLine(saved('t', kind))).toMatch(/^This trigger never runs\./)

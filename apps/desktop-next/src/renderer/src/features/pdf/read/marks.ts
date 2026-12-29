@@ -2,6 +2,7 @@ import type { PDFDocumentProxy, PageViewport } from 'pdfjs-dist'
 import { type Hue, type Note, type Pair, PEN_WIDTH, snap } from '@shared/pdfNotes'
 import type { Box, Glyph } from './glyphs'
 import { shortHash } from './key'
+import { parted } from './text'
 
 // Highlights and notes that another app left in the file, to be made notes of this one. The file itself never changes
 // (nexus #2971, pdf_import.rs).
@@ -87,30 +88,80 @@ export function markOf(told: Told, page: number, view: Pick<PageViewport, 'conve
   return words ? { ...common, kind: 'card', icon: told.subtype === 'Text' } : undefined
 }
 
+const PAGE_MARGIN = 2
+const SCAN_BUDGET_MS = 8
+const IDLE_TIMEOUT_MS = 5_000
+const OPEN_DELAY_MS = 2_000
+const PAINT_DELAY_MS = 1_000
+
+export function marksIdle() {
+  return new Promise<void>((done) => {
+    if (typeof requestIdleCallback === 'function') requestIdleCallback(() => done(), { timeout: IDLE_TIMEOUT_MS })
+    else setTimeout(done, 0)
+  })
+}
+
+/** Protect both the start of opening and the first page of a slow file. */
+export function afterFirstPaint(openedAt: number) {
+  const delay = Math.max(PAINT_DELAY_MS, openedAt + OPEN_DELAY_MS - performance.now())
+  return new Promise<void>((done) => setTimeout(done, delay))
+}
+
+/** Offer nearby marks before reading either side of the window. */
+export async function* marksByWindow(pdf: PDFDocumentProxy, stop: () => boolean, pages: readonly number[]) {
+  const from = Math.max(1, Math.min(...pages) - PAGE_MARGIN)
+  const to = Math.min(pdf.numPages, Math.max(...pages) + PAGE_MARGIN)
+  yield await marksIn(pdf, stop, { from, to })
+  for (const range of [{ from: 1, to: from - 1 }, { from: to + 1, to: pdf.numPages }]) {
+    if (range.from > range.to || stop()) continue
+    await marksIdle()
+    yield await marksIn(pdf, stop, range)
+  }
+}
+
 /** Page by page, with room for the window between. */
-export async function marksIn(pdf: PDFDocumentProxy, stop = () => false): Promise<OtherMark[]> {
+export async function marksIn(pdf: PDFDocumentProxy, stop = () => false, { from = 1, to = pdf.numPages, budgetMs = SCAN_BUDGET_MS } = {}): Promise<OtherMark[]> {
   const found = new Map<string, OtherMark>()
-  for (let n = 1; n <= pdf.numPages && !stop(); n++) {
+  let start = performance.now()
+  for (let n = from; n <= to && !stop(); n++) {
     const page = await pdf.getPage(n)
+    if (stop()) break
     const view = page.getViewport({ scale: 1 })
     for (const told of (await page.getAnnotations()) as Told[]) {
       if (!KINDS.includes(told.subtype) || told.inReplyTo || told.hidden) continue
       const mark = markOf(told, n, view)
       if (mark && !found.has(mark.id)) found.set(mark.id, mark)
     }
-    if (n % 16 === 0) await new Promise((done) => setTimeout(done))
+    if (n < to && !stop() && performance.now() - start >= budgetMs) {
+      await marksIdle()
+      start = performance.now()
+    }
   }
   return [...found.values()]
 }
 
-/** The letters whose middle a highlight covers. */
-export function glyphsUnder(glyphs: readonly Glyph[], boxes: readonly Box[]): [first: number, last: number] | undefined {
-  const under = ({ text, box: [l, t, r, b] }: Glyph) => {
-    const [x, y] = [(l + r) / 2, (t + b) / 2]
-    return !!text.trim() && boxes.some(([left, top, right, bottom]) => x >= left && x <= right && y >= top && y <= bottom)
+/** The largest fraction of a letter's width covered by one box through its vertical middle. */
+function covered({ text, box: [l, t, r, b] }: Glyph, boxes: readonly Box[]): number {
+  if (!text.trim()) return 0
+  const y = (t + b) / 2
+  let overlap = 0
+  for (const [left, top, right, bottom] of boxes) {
+    if (y >= top && y <= bottom) overlap = Math.max(overlap, Math.min(r, right) - Math.max(l, left))
   }
-  const first = glyphs.findIndex(under)
-  return first < 0 ? undefined : [first, glyphs.findLastIndex(under)]
+  return overlap / Math.max(r - l, 0.01)
+}
+
+/** A substitute font can put a letter's centre outside a highlight drawn over the original ink.
+ * Start with letters at least half covered, then include touched letters up to the next word break. */
+export function glyphsUnder(glyphs: readonly Glyph[], boxes: readonly Box[]): [first: number, last: number] | undefined {
+  const halfCovered = (glyph: Glyph) => covered(glyph, boxes) >= 0.5
+  let first = glyphs.findIndex(halfCovered)
+  if (first < 0) return
+  let last = glyphs.findLastIndex(halfCovered)
+  const touched = (glyph: Glyph) => covered(glyph, boxes) > 0
+  while (first > 0 && touched(glyphs[first - 1]!) && !parted(glyphs[first - 1]!, glyphs[first]!)) first--
+  while (last + 1 < glyphs.length && touched(glyphs[last + 1]!) && !parted(glyphs[last]!, glyphs[last + 1]!)) last++
+  return [first, last]
 }
 
 const near = (a: number, b: number) => Math.abs(a - b) < 2

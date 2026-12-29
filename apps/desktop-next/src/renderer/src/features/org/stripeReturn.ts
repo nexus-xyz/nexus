@@ -1,0 +1,40 @@
+import { useQueryClient } from '@tanstack/react-query'
+import { useCallback } from 'react'
+import { useWeb } from '@/features/settings'
+import { samePerson } from '@/models/scope'
+import type { Billing } from '@shared/rest/billing'
+
+/** What Stripe's page or the bank's can change. Usage moves by itself, so it is left out. */
+const shown = (b: Billing) => JSON.stringify([b.card, b.backup, b.credits?.purchasedUsd, b.live, b.trial?.hasCard, b.pastDue, b.after?.failed, b.after?.phase])
+
+const EVERY_MS = 5_000
+/** Stripe tells Nexus a moment after its page, and a person can take a while there. */
+const FOR_MS = 10 * 60_000
+
+let left: { before: string; until: number; same: () => boolean } | null = null
+
+export function leftForStripe(before: Billing, now = Date.now()) {
+  left = { before: shown(before), until: now + FOR_MS, same: samePerson() }
+}
+
+/** How soon to read billing again, after a visit to Stripe or the bank. `false`: nothing is waited for. */
+export function rereadMs(data: Billing | undefined, now = Date.now()): number | false {
+  if (!left) return false
+  if (!data || (left.same() && now < left.until && shown(data) === left.before)) return EVERY_MS
+  left = null
+  return false
+}
+
+/** Opens a page where money or the card is handled, and watches for what it changes. */
+export function useStripe() {
+  const web = useWeb()
+  const client = useQueryClient()
+  return useCallback(
+    (url: string) => {
+      const data = client.getQueryData<Billing>(['billing'])
+      if (data) leftForStripe(data)
+      web.openUrl(url)
+    },
+    [web, client],
+  )
+}
