@@ -235,8 +235,8 @@ Lint refuses a duration, a curve, an animation, a shadow, a corner or a colour o
 | Rows that come, go or change place, up to 80 | `AnimatedList`. `of` says what its children hold, `still` is for typing |
 | A row of the sidebar | `ListRow`: icons in one column, words in the next. Without an icon: `indent={ROW_TEXT}`. A session under its project: `quiet` |
 | A list that is cut at its edges | `scroll-edges` beside `scroll-y`, in the sidebar: while there is more, a line at the top and a fade at the foot |
-| A number or a word that changes | `Swap` |
 | The logo of a service | `ServiceMark` in a tile, `ServiceGlyph` in a line. Where the first load must stay small: `ServiceIcon`, or `serviceIcon(id)` as an icon, from `@/features/service-icon` |
+| A number or a word that changes | `Swap`; `line` for a whole line of text. When it changes faster than people read: `useCalm` before it |
 | Content that is not here yet | `Loaded` with a `Skeleton` |
 | How a session is | `StatusMark` |
 | Any other thing that is pressed | `transition-state`, and `press` for a button |

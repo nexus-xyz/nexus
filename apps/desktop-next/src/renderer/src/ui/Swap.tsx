@@ -10,6 +10,8 @@ interface Props {
   of: string | number | boolean | undefined
   children: ReactNode
   className?: string
+  /** It takes the room that is left in a row, and cuts what is too long, as a line of text does. */
+  line?: boolean
 }
 
 export class Swap extends Component<Props> {
@@ -53,6 +55,7 @@ export class Swap extends Component<Props> {
     was.dataset.ghost = ''
     was.setAttribute('aria-hidden', 'true')
     was.style.position = 'absolute'
+    if (this.props.line) was.style.maxWidth = '100%'
     // A press on it is for what took its place, such as Stop where Send was.
     was.style.pointerEvents = 'none'
     box.append(was)
@@ -60,9 +63,10 @@ export class Swap extends Component<Props> {
     was.animate([{ opacity: 1 }, { opacity: 0, translate: '0 -4px' }], { ...out, fill: 'forwards' }).finished.then(gone, gone)
   }
   override render() {
+    const { line, className, children } = this.props
     return (
-      <span ref={this.box} className={cn('relative inline-flex items-center', this.props.className)}>
-        <span className="inline-flex items-center gap-[inherit]">{this.props.children}</span>
+      <span ref={this.box} className={cn('relative items-center', line ? 'flex w-full min-w-0' : 'inline-flex', className)}>
+        <span className={cn('items-center gap-[inherit]', line ? 'flex min-w-0' : 'inline-flex')}>{children}</span>
       </span>
     )
   }

@@ -582,7 +582,8 @@ export function Depth({ depth, children }: { depth: number; children: ReactNode 
 
 /** A new row comes in once. A row that scrolls back into the page does not. */
 function Arrive({ id, seen, children }: { id: string; seen: Set<string>; children: ReactNode }) {
-  const [isNew] = useState(() => !seen.has(id))
+  // A fold that takes the place of its first step changes into it there (StepRow).
+  const [isNew] = useState(() => !seen.has(id) && !seen.has(id.replace(/^card:/, '')))
   useEffect(() => void seen.add(id), [seen, id])
   return <div className={isNew ? 'animate-arrive' : undefined}>{children}</div>
 }
