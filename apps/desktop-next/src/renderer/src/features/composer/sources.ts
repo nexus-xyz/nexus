@@ -6,6 +6,8 @@ import { foldersOf, type Word } from './words'
 import { useSignedIn } from '@/models/account'
 import { inSession } from '@/models/change'
 import { isOwn, OWN } from './commands'
+import { core } from '@/services/core'
+import { mentionable, type ProjectFiles } from './projectFiles'
 
 export interface Suggestion {
   id: string
@@ -32,8 +34,15 @@ const NONE: ReturnType<typeof useLists.getState>['sessions'] = new Map()
 /** The agents read a name with spaces only between quotes. */
 const mention = (path: string) => (/\s/.test(path) ? `@"${path}"` : `@${path}`)
 
-/** What "/" or "@" offers now. */
-export function useSuggestions(word: Word | undefined, session: string | undefined, nexus = false): { items: Suggestion[]; loading: boolean; error?: string; note?: Note } {
+/** Files found in a project before its session: more than are shown, as a cloud session drops some. */
+const PROJECT_MATCHES = 60
+const SHOWN = 20
+
+/** An engine from before `searchProjectFiles` finds no project's files. */
+const findsProjectFiles = () => core('local').hello()?.features?.includes('projectFiles') ?? false
+
+/** What "/" or "@" offers now. `before`: the project of a session that is not there yet. */
+export function useSuggestions(word: Word | undefined, session: string | undefined, nexus = false, before?: ProjectFiles): { items: Suggestion[]; loading: boolean; error?: string; note?: Note } {
   const slash = word?.kind === '/'
   const query = useDeferredValue(word?.query.toLowerCase() ?? '')
   const commands = useLive(session ?? '', (s) => s.commands)
@@ -53,7 +62,15 @@ export function useSuggestions(word: Word | undefined, session: string | undefin
     queryKey: ['mention', session, query],
     enabled: word?.kind === '@' && !!session && !!server && !nexus && !chat,
     staleTime: 5_000,
-    queryFn: () => inSession(session!, 'searchSessionFiles', { query, by: 'name', limit: 20 }),
+    queryFn: () => inSession(session!, 'searchSessionFiles', { query, by: 'name', limit: SHOWN }),
+  })
+  const project = session || nexus ? undefined : before?.project
+  const repositories = before?.repositories ?? []
+  const inProject = useQuery({
+    queryKey: ['mention', 'project', project, repositories, query],
+    enabled: word?.kind === '@' && !!project && findsProjectFiles(),
+    staleTime: 5_000,
+    queryFn: () => core('local').call('searchProjectFiles', { project: project!, query, by: 'name', limit: PROJECT_MATCHES, ...(repositories.length > 0 && { repositories: [...repositories] }) }),
   })
   const own = useQuery({ queryKey: ['nexus', 'context'], enabled: nexus && !!word, staleTime: 60_000, retry: false, queryFn: () => call('nexus.context') })
   // Only while a name is being picked: with every push of the list, the box would draw again.
@@ -89,10 +106,14 @@ export function useSuggestions(word: Word | undefined, session: string | undefin
           : undefined
     return { items: all.filter(({ label }) => label.toLowerCase().includes(query)), loading: false, note }
   }
-  const matches: Suggestion[] = (files.data?.matches ?? []).map(({ path }) => ({ id: `file:${path}`, insert: mention(path), label: path, group: 'Files' }))
+  const paths = project ? mentionable(inProject.data?.matches ?? [], before?.cloud ?? false).slice(0, SHOWN) : (files.data?.matches ?? []).map(({ path }) => path)
+  const matches: Suggestion[] = paths.map((path) => ({ id: `file:${path}`, insert: mention(path), label: path, group: 'Files' }))
+  const found = project ? inProject : files
   const named: Suggestion[] = [...sessions.values()]
     .flatMap(({ row }) => (row.id !== session && row.name && row.name.toLowerCase().includes(query) ? [{ id: `session:${row.id}`, insert: `@${row.name}`, label: row.name, hint: row.title, group: 'Sessions' }] : []))
     .slice(0, 5)
   const folders: Suggestion[] = foldersOf(matches.map(({ label }) => label), query).map((path) => ({ id: `folder:${path}`, insert: mention(path), label: path, group: 'Folders' }))
-  return { items: [...folders, ...matches, ...named], loading: files.isLoading, error: files.isError ? "Couldn't load files." : undefined }
+  // A project that has no copy here has no files to name. Its sessions can still be named.
+  const note = !session && !nexus && before && !before.project ? { text: 'Clone this project to this computer to mention its files.' } : undefined
+  return { items: [...folders, ...matches, ...named], loading: found.isLoading, error: found.isError ? "Couldn't load files." : undefined, note }
 }
