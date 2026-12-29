@@ -1,4 +1,4 @@
-import { withDefaultInterface } from '@shared/defaultInterface'
+import { call } from '@/services/platform'
 import { setArrangement } from './registry'
 
 // "Restore default interface": the way back from a theme, a layout or a background that went wrong. The command
@@ -19,5 +19,5 @@ export function restoreDefaultInterface() {
   for (const restore of restorers) restore()
 }
 
-/** Loads this window again with the person's interface. */
-export const leaveDefaultInterface = () => location.replace(withDefaultInterface(location.href, false))
+/** "Reopen normally": the default interface ends for the whole app, and its windows load again with the person's. */
+export const leaveDefaultInterface = () => void call('app.leaveDefaultInterface').catch(() => {})

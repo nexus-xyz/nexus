@@ -1,5 +1,6 @@
 import { app, dialog, type BrowserWindow } from 'electron'
 import { withDefaultInterface } from '@shared/defaultInterface'
+import { enterDefaultInterface } from './defaultInterface'
 import { rememberCrash } from './leftovers'
 import { log } from './log'
 
@@ -28,8 +29,11 @@ export function recoverPage(win: BrowserWindow, address: () => string) {
       if (choice === 0) webContents.reload()
       // The view that was open may be what breaks it.
       else if (choice === 1) void webContents.loadURL(`${address().split('#')[0]}#/`)
-      // Or a theme, a layout or a background: this window goes without them, and nothing is deleted.
-      else if (choice === 2) void webContents.loadURL(withDefaultInterface(address()))
+      // Or a theme, a layout or a background: the app goes without them for this run, and nothing is deleted.
+      else if (choice === 2) {
+        enterDefaultInterface()
+        void webContents.loadURL(withDefaultInterface(address()))
+      }
       else app.quit()
     })
   })

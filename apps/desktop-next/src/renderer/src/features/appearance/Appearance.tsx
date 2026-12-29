@@ -78,7 +78,7 @@ export function Appearance() {
         <Row
           label="Default interface"
           anchor="default-interface"
-          hint={defaultInterface ? "This window doesn't use your colors, layout or background." : 'Use the Nexus colors, layout and background on this device. Your themes stay in your account.'}
+          hint={defaultInterface ? "Nexus doesn't use your colors, layout or background until you reopen it normally." : 'Use the Nexus colors, layout and background on this device. Your themes stay in your account.'}
         >
           {defaultInterface && (
             <Button size="sm" variant="ghost" onClick={leaveDefaultInterface}>

@@ -70,7 +70,7 @@ Not in a registry, so no layout reaches them: the cards that ask (questions, app
 
 It deletes nothing. Imported themes and the one the account chose stay in the account: this device wears the Nexus colors until the person chooses colors again in Settings. Another device keeps its colors.
 
-**A window with the default interface** wears no color theme, layout or background of the person's until it loads again, and deletes nothing. `setArrangement` does nothing in it. A notice and the row in Settings offer **Reopen normally**. Two ways open one:
+**The default interface for a run** (`src/main/defaultInterface.ts`): the window, and every window that opens while it holds, has `?interface=default` and wears no color theme, layout or background of the person's. Nothing is deleted, and `setArrangement` does nothing there. A notice and the row in Settings offer **Reopen normally**: it ends for the whole app, and each window that had it loads again without it. Two ways start it:
 
-- Start the app with `--default-interface` (on a Mac: `open -a Nexus --args --default-interface`). With the app open, the same opens one more window. No system tells an app reliably which keys were held as it started, so there is no key for it.
+- Start the app with `--default-interface` (on a Mac: `open -a Nexus --args --default-interface`). With the app open, the same opens one more window, and the rest of the run has it too. No system tells an app reliably which keys were held as it started, so there is no key for it.
 - **Open with the default interface** in the dialog after a window crashed twice in a minute.

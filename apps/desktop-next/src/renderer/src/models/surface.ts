@@ -6,5 +6,5 @@ export type SurfaceName = 'app' | 'panel' | 'browser'
 const asked = typeof location === 'undefined' ? null : new URLSearchParams(location.search).get('surface')
 export const surface: SurfaceName = asked === 'panel' || asked === 'browser' ? asked : 'app'
 
-/** This window wears no color theme, layout or background of the person's until it loads again (src/shared/defaultInterface.ts). */
+/** This window wears no color theme, layout or background of the person's while main holds the default interface for the run (src/main/defaultInterface.ts). */
 export const defaultInterface = typeof location !== 'undefined' && isDefaultInterface(location.search)

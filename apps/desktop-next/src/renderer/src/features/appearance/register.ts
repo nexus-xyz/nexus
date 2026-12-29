@@ -26,7 +26,7 @@ chosenPalette.subscribe(({ current }, previous) => {
 
 if (defaultInterface)
   notify('Default interface', {
-    description: "This window doesn't use your colors, layout or background. Nothing was deleted.",
+    description: "Nexus doesn't use your colors, layout or background until you reopen it normally. Nothing was deleted.",
     stays: true,
     action: { label: 'Reopen normally', run: leaveDefaultInterface },
   })

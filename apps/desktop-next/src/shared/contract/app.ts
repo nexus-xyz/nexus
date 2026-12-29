@@ -70,6 +70,8 @@ export interface AppApi extends DesktopApi, ContactsApi, MicrophoneApi, WebApi {
   'app.setTheme': { params: { theme: Theme }; result: void }
   /** Whether the desktop, blurred, shows through this window. */
   'app.setGlass': { params: { through: boolean }; result: void }
+  /** "Reopen normally": the default interface ends for the whole run, and every window that has it loads again. */
+  'app.leaveDefaultInterface': { params: void; result: void }
   /** "Download": a text file, where the person says. False: they closed the dialog. */
   'app.saveText': { params: { name: string; text: string }; result: boolean }
   /** `data` is base64. As `app.saveText`, for a picture. */
