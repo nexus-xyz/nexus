@@ -19,7 +19,7 @@ const STORE = 'workbench.sqlite3'
 /**
  * The layout of the store that this knows (crates/nexus-workbench/src/store/layout.rs). Layout 3 names the person of a
  * schedule (./rest.ts, `nameSchedules`). Layout 4 keeps the way back to the plan of a session that the organization's
- * key pays for meanwhile: a copy is a session of its own and does not need it.
+ * key pays for meanwhile (`#payer`).
  */
 const LAYOUT = 4
 
@@ -537,6 +537,7 @@ class Copy {
       native_id: randomUUID(),
       native_started: 0,
       ...this.#goesOnFrom(row),
+      ...this.#payer(row),
       nexus_sessions: '[]',
       account: null,
       account_pinned: 0,
@@ -547,6 +548,14 @@ class Copy {
       idle_reaped: 2,
       owner_identity: null,
     }
+  }
+
+  /** A session that the organization's key pays for until the plan resets is the plan's here. The engine sees to the rest. */
+  #payer(row: Row): Row {
+    if (row.via !== 'nexus' || !this.#has('plan_back', 'thread_id', 'body')) return {}
+    const back = this.db.prepare("select body ->> '$.agent' as agent, body ->> '$.model' as model, body ->> '$.named' as named from old.plan_back where thread_id = ? and json_valid(body)").get(row.id!) as Row | undefined
+    if (!back || back.agent !== row.agent) return {}
+    return { via: 'subscription', ...(back.named === row.model && { model: back.model! }) }
   }
 
   /**

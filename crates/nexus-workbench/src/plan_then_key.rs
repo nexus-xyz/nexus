@@ -119,7 +119,7 @@ impl Workbench {
                 scheduled: true,
             });
             let said = WbEvent::notice(format!(
-                "Your {} plan is used up. Your organization's key pays until the plan resets {}.",
+                "Your organization's key pays until your {} plan resets {}.",
                 crate::accounts::plan(back.agent),
                 resets_on(resets_at, now_ms(), &chrono::Local)
             ));
