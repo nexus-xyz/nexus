@@ -1,6 +1,15 @@
-import type { BoatCloud, DaytonaCloud, DaytonaConnect } from '@shared/rest/ownClouds'
+import type { BoatCloud, CloudScope, DaytonaCloud, DaytonaConnect } from '@shared/rest/ownClouds'
 
-// What the rows of "Your own cloud" say. Each cloud bills the organization itself, so each row says who pays.
+// What the rows of "Your own cloud" say. Each cloud bills its holder itself, so each row says who pays.
+
+/** The query key of one cloud in one scope. The settings search reads the same keys. */
+export const ownCloudKey = (scope: CloudScope, cloud: 'boat' | 'daytona') => ['ownClouds', scope, cloud]
+
+/** Under each section: who the account is for, and which one comes first. */
+export const SCOPE_FOOT: Record<CloudScope, string> = {
+  org: 'For everyone in the organization. A person’s own account comes first for them.',
+  me: 'Only for you, and it comes before your organization’s. Your organization decides whether machines can run on your own cloud.',
+}
 
 export const BOAT_PAYS = 'Cloud sessions run on your boat.dev account. boat bills you.'
 export const DAYTONA_PAYS = 'Cloud sessions run on your Daytona account. Daytona bills you.'
