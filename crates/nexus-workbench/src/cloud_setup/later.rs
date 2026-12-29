@@ -189,6 +189,21 @@ impl Later {
         self.get_with(name, default_installer()).await
     }
 
+    /// Fetches, beside the agent, each repository of the project that `text` names with "@" and that is not here
+    /// ([`mentioned`]). Answers their folders. One that fails is left to the agent's own `get_repository`.
+    pub(crate) fn fetch_named(&self, text: &str) -> Vec<String> {
+        let named = mentioned(text, &self.list());
+        for folder in &named {
+            let (later, folder) = (self.clone(), folder.clone());
+            nexus_task::spawn(async move {
+                if let Err(why) = later.get(&folder).await {
+                    eprintln!("nexus-workbench: a repository that the message names did not arrive: {why}");
+                }
+            });
+        }
+        named
+    }
+
     pub(crate) async fn get_with(&self, name: &str, installer: Installer) -> Result<Got, String> {
         let repo = self.named(name)?;
         let root = self
@@ -269,6 +284,50 @@ impl Later {
         .unwrap_or_else(|error| Install::Failed(error.to_string()));
         self.setup.set_install(folder, ran);
     }
+}
+
+/// The folders of the repositories in `list`, not here yet, that `text` names: `@web`, `@acme/web`, or a file in one
+/// (`@web/src/a.rs`, `@"web/a b.md"`). An "@" inside a word, as in an address, names nothing.
+pub(super) fn mentioned(text: &str, list: &[Listed]) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    for (at, _) in text.match_indices('@') {
+        if text[..at]
+            .chars()
+            .next_back()
+            .is_some_and(|c| !c.is_whitespace() && !"([{".contains(c))
+        {
+            continue;
+        }
+        let rest = &text[at + 1..];
+        let rest = rest.strip_prefix('"').unwrap_or(rest);
+        let end = rest
+            .find(|c: char| !c.is_alphanumeric() && !"-_./".contains(c))
+            .unwrap_or(rest.len());
+        let word = rest[..end].trim_end_matches(['.', '/']);
+        let named = list.iter().find(|each| {
+            [each.repo.as_str(), each.folder.as_str()].iter().any(|name| {
+                word.get(..name.len())
+                    .is_some_and(|start| start.eq_ignore_ascii_case(name))
+                    && matches!(word[name.len()..].chars().next(), None | Some('/'))
+            })
+        });
+        if let Some(each) = named.filter(|each| !each.here && !found.contains(&each.folder)) {
+            found.push(each.folder.clone());
+        }
+    }
+    found
+}
+
+/// What the agent is told of the repositories that the message names and that are fetched now.
+pub(crate) fn fetching_note(folders: &[String]) -> Option<String> {
+    let folders: Vec<String> = folders.iter().map(|folder| format!("`{folder}/`")).collect();
+    (!folders.is_empty()).then(|| {
+        format!(
+            "Nexus fetches {} now, because the message names it. Call `get_repository` with the folder name to wait \
+             for it before you read it.",
+            folders.join(", ")
+        )
+    })
 }
 
 /// Why `repo` did not arrive, for the agent. The hint for a person's own computer, to sign in with `gh`, says

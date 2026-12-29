@@ -363,6 +363,8 @@ def cut_off(now, words, sign_in):
     # For a moment the new host has not looked at its setup yet, and says that there is none.
     wait_for("its setup", 5, lambda: setup()["state"] != "idle")
     check(setup()["setupRuns"] is True, "the script runs behind the session again")
+    wait_for("its row", 10, lambda: rows(thread)[-1:] == ["running"])
+    check(rows(thread)[-1:] == ["running"], f"the session shows that the setup runs again ({rows(thread)})")
     looked(2, ["first"])
     return thread
 
@@ -514,6 +516,8 @@ def sleep_again():
     check(wait_for("the setup to go on", 60, lambda: setup()["setupRuns"] is True), "the script runs behind the session after the sleep")
     wait_for("a second run", 10, lambda: runs() == 2)
     say("the script", "went on where it was" if runs() == 1 else f"runs once more (run {runs()})")
+    wait_for("its row", 10, lambda: rows(thread)[-1:] == ["running"])
+    check(rows(thread)[-1:] == ["running"], f"the session shows that the setup runs ({rows(thread)})")
     let_go()
     wait_for("the turn from before the sleep to end", 45, lambda: arrived("agent-asleep"))
     say("the turn at work when it fell asleep:", "went on and pushed" if arrived("agent-asleep") else "was cut, no push", "- its turns ended:", ", ".join(map(str, ends(thread))))
