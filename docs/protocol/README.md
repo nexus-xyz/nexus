@@ -627,6 +627,8 @@ A row holds facts. Words such as "Needs you" come from the apps, not from the se
     waits for the reset goes on now. `details.planPaysFrom` is when the plan pays again.
   - `planCredits`: the credits that the person bought from the plan's maker pay past the plan's limit, until it resets.
     A session whose `limited` has `credits` waits for this press or for the reset. Its messages wait with it. `details.planCreditsUntil` is until when they pay.
+  - `nexusAgent`: Nexus's own agent goes on with a session that waits for its plan, on Nexus credits. This needs the `nexusGoesOn` feature.
+    `details.planAgent` is the agent that goes on again at `details.planPaysFrom`, on the plan.
   - `subscription`: the plan alone pays again now.
   - Refused with `invalid_request` and `via` in `param`: the organization has no key of its own for the agent, or the
     agent keeps its payer.
