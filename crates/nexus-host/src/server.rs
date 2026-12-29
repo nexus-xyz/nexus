@@ -2370,6 +2370,56 @@ pub(crate) mod tests {
         assert!(!server.hub.app_here());
     }
 
+    /// A phone and Gateway's own stream answer no note write. While only they are connected, the note waits on the cloud
+    /// machine, as with no client at all. Desktop still gets it.
+    #[tokio::test]
+    async fn a_note_waits_while_only_a_phone_and_gateway_are_connected() {
+        use nexus_workbench::secret_files::ACTIVE_FEATURE;
+        let server = local_service(false);
+        let dir = tempfile::tempdir().expect("a folder");
+        let signed_in: crate::app_relay::Current = Arc::new(|| ("gw|acme".into(), "me".into()));
+        let relay = crate::app_relay::AppRelay::bind(server.hub.clone(), signed_in).expect("relay");
+        relay.keep_memory(Arc::new(crate::memory_queue::MemoryQueue::new(
+            dir.path().join("memory-queue.json"),
+            dir.path().join("memory-copy"),
+            Arc::new(|_: &str| None),
+        )));
+        let token = relay.grant("t1", "gw|acme", "ns_1", "me");
+        let write = |text: &'static str| {
+            let (address, token) = (relay.address(), token.clone());
+            nexus_task::spawn_blocking(move || {
+                nexus_workbench::memory::relay_write(&address, &token, "remember", &json!({ "text": text }))
+            })
+        };
+        let greet = async |peer: Peer, features: Value| {
+            let packet = json!({"hello": {"token": "", "protocol": PROTOCOL, "clientFeatures": features}});
+            let mut input = futures::stream::iter([Ok(Message::text(packet.to_string()))]);
+            hello(&mut input, &server, peer).await.expect("hello")
+        };
+
+        let mut phone = greet(Peer::Relayed, json!([])).await;
+        let _gateway = greet(Peer::Gateway, json!([RAW_FEATURE])).await;
+        let kept = write("Waits").await.expect("answered");
+        assert_ne!(kept["isError"], true, "{kept}");
+        assert!(kept.to_string().contains("Kept on this machine"), "{kept}");
+        assert!(phone.pushes.try_recv().is_err(), "the phone is not asked");
+
+        let mut desktop = greet(Peer::Relayed, json!([ACTIVE_FEATURE])).await;
+        let saved = write("Goes");
+        let push = desktop.pushes.recv().await.expect("the call");
+        let push: Value = serde_json::from_str(&push).expect("json");
+        assert_eq!(push["event"], nexus_workbench::app_socket::CALL_EVENT);
+        let result = json!({"content": [{"type": "text", "text": "saved"}], "isError": false});
+        relay
+            .answered(&json!({"id": push["payload"]["id"], "reply": {"jsonrpc": "2.0", "id": 1, "result": result}}))
+            .expect("answered");
+        assert_eq!(saved.await.expect("answered"), result);
+        // Desktop leaves, and the phone stays.
+        drop(desktop);
+        let kept = write("Waits too").await.expect("answered");
+        assert!(kept.to_string().contains("Kept on this machine"), "{kept}");
+    }
+
     #[tokio::test]
     async fn secret_controls_follow_the_authenticated_window_across_sign_in() {
         tokio::time::timeout(std::time::Duration::from_secs(10), check_secret_windows())
