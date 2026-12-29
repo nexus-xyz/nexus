@@ -9,7 +9,7 @@ on:
     types: [checks_requested]
   push:
     branches: [main]
-    paths: ["crates/**", "docs/protocol/README.md", "packages/kit/src/fixtures/served-requests.json", "apps/desktop-next/src/host/carry/copy.ts", "Cargo.toml", "apps/*/Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rustfmt.toml", "deny.toml", ".cargo/**", "build/**", ".github/workflows/crates.yml", ".github/scripts/ci_changed.py", ".github/scripts/queue_proof.py"]
+    paths: ["crates/**", "docs/protocol/README.md", "packages/kit/src/fixtures/served-requests.json", "apps/desktop-next/src/host/carry/copy.ts", "Cargo.toml", "apps/*/Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rustfmt.toml", "deny.toml", ".cargo/**", "build/**", ".github/workflows/crates.yml", ".github/scripts/ci_changed.py", ".github/scripts/queue_proof.py", ".github/scripts/pr_proof.py"]
 
 permissions:
   contents: read
@@ -17,20 +17,25 @@ permissions:
 # A pull request run cancels the one it replaces. A run on main never does: a release needs a finished green run
 # on the exact commit, so each push to main gets its own group.
 concurrency:
-  group: crates-${{ github.event_name == 'push' && github.sha || github.ref }}
+  # On a ready pull request, the run of the `full-ci` label (full-ci.yml) has a group of its own: it must not cancel the
+  # run that reports the required check.
+  group: crates-${{ github.event_name == 'push' && github.sha || github.ref }}${{ github.event.action == 'labeled' && !github.event.pull_request.draft && '-full-ci' || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   # The paths whose change runs this workflow, the same as push's `paths:` above. Read by the job's first step.
   CI_PATHS: >-
     crates/** docs/protocol/README.md packages/kit/src/fixtures/served-requests.json apps/desktop-next/src/host/carry/copy.ts Cargo.toml apps/*/Cargo.toml Cargo.lock rust-toolchain.toml rustfmt.toml deny.toml .cargo/** build/** .github/workflows/crates.yml .github/scripts/ci_changed.py
-    .github/scripts/queue_proof.py
+    .github/scripts/queue_proof.py .github/scripts/pr_proof.py
   # A push skips when a green merge queue run of this workflow on the same commit passed these (`job` or
   # `job :: step`), and the push changes neither the Rust cache key's inputs nor this file (.github/scripts/queue_proof.py).
   # When the push's last commits touch no path, the run on an earlier commit of the push counts (push_ran).
   # A step proves the checks ran: the job concludes success when its decision skipped them. In the queue every
   # check step has the same condition, so a failed one skips the rest, and the job's success covers the steps after it.
   CI_QUEUE_PROOF: "crates :: cargo nextest"
+  # A later push leaves the tests to the merge queue when the newest run on the pull request that finished these
+  # (`job :: step`) passed them (.github/scripts/pr_proof.py).
+  CI_PR_PROOF: "crates :: cargo nextest"
   CARGO_TERM_COLOR: always
   # No debuginfo: with it, the test binaries filled the runner's disk and the linker died with SIGBUS (signal 7).
   CARGO_PROFILE_DEV_DEBUG: 0
@@ -57,7 +62,7 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: read
-      actions: read # the merge queue's run on this commit, read by the decision on a push
+      actions: read # the earlier runs that the decision reads, on a push and on a pull request
       pull-requests: read # whether a draft is still one, read by the decision
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -75,11 +80,19 @@ jobs:
           CI_QUEUE_TOKEN: ${{ github.event_name == 'push' && github.token || '' }}
           # A draft asks the API whether the pull request is still one (ci_changed.py).
           CI_DRAFT_TOKEN: ${{ github.event.pull_request.draft && github.token || '' }}
+          # A later push asks the API whether the tests already passed on this pull request (pr_proof.py).
+          CI_TESTED_TOKEN: ${{ github.event.action == 'synchronize' && github.token || '' }}
         run: python3 .github/scripts/ci_changed.py "$BASE"
       - name: "Tests deferred: draft PR"
         if: ${{ steps.paths.outputs.run != 'false' && steps.paths.outputs.draft == 'true' }}
         run: |
           message='tests deferred: draft PR; mark ready or add the `full-ci` label'
+          echo "::notice title=crates::$message"
+          echo "crates: $message" >> "$GITHUB_STEP_SUMMARY"
+      - name: "Tests deferred: merge queue"
+        if: ${{ steps.paths.outputs.run != 'false' && steps.paths.outputs.draft != 'true' && steps.paths.outputs.tests == 'false' }}
+        run: |
+          message='tests deferred: they passed on this pull request before, and the merge queue runs them on this code; add the `full-ci` label to run them now'
           echo "::notice title=crates::$message"
           echo "crates: $message" >> "$GITHUB_STEP_SUMMARY"
       - name: Install Rust
@@ -95,7 +108,7 @@ jobs:
             libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev \
             libvulkan1 libasound2-dev libgtk-3-dev libayatana-appindicator3-dev
       - uses: taiki-e/install-action@f7e5d7c961414b23f5b25b2da9294395d08513ad # v2.87.26
-        if: ${{ steps.paths.outputs.run != 'false' && steps.paths.outputs.draft != 'true' }}
+        if: ${{ steps.paths.outputs.run != 'false' && steps.paths.outputs.tests != 'false' }}
         with:
           tool: cargo-nextest@0.9.146,cargo-deny@0.20.2
       # CEF's distribution goes outside target/, as in desktop.yml: since nexus-desktop-web is a crate here, this job
@@ -115,7 +128,7 @@ jobs:
       # CI builds every crate with rust-toolchain.toml's toolchain, so that is the rust-version a crate can claim.
       # WIRE_CRATES can claim WIRE_RUST instead, and the next step builds those with it.
       - name: rust-version equals rust-toolchain.toml
-        if: ${{ steps.paths.outputs.run != 'false' && steps.paths.outputs.draft != 'true' }}
+        if: ${{ steps.paths.outputs.run != 'false' && steps.paths.outputs.tests != 'false' }}
         run: |
           channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)"
           wrong="$(cargo metadata --locked --no-deps --format-version 1 \
@@ -130,7 +143,7 @@ jobs:
             exit 1
           fi
       - name: Wire crates build with their own rust-version
-        if: ${{ steps.paths.outputs.run != 'false' && steps.paths.outputs.draft != 'true' }}
+        if: ${{ steps.paths.outputs.run != 'false' && steps.paths.outputs.tests != 'false' }}
         run: |
           mapfile -t wire < <(cargo metadata --locked --no-deps --format-version 1 \
             | jq -r --arg wire "$WIRE_RUST" '.packages[] | select(.rust_version == $wire) | .name')
@@ -146,7 +159,7 @@ jobs:
       # A run without a base, or a base without the file, gets `{}`, which the test passes. A base that cannot be
       # fetched fails the job: a check that did not run must not look green.
       - name: protocol.json on the base
-        if: ${{ steps.paths.outputs.run != 'false' && steps.paths.outputs.draft != 'true' }}
+        if: ${{ steps.paths.outputs.run != 'false' && steps.paths.outputs.tests != 'false' }}
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
         run: |
@@ -165,15 +178,15 @@ jobs:
           echo "NEXUS_PROTOCOL_BASE=$out" >> "$GITHUB_ENV"
       # A step of its own: the workspace builds without it, so the cloud image does not have it.
       - name: A home folder on FUSE, for the tests of a machine's first setup
-        if: ${{ steps.paths.outputs.run != 'false' && steps.paths.outputs.draft != 'true' }}
+        if: ${{ steps.paths.outputs.run != 'false' && steps.paths.outputs.tests != 'false' }}
         run: sudo apt-get install -y --no-install-recommends bindfs
       # 8 threads on 4 cores too: many of these tests only wait. With nextest's default, one thread per core, this
       # step's tests take almost twice as long on RUNNER_OPEN_M.
       - name: cargo nextest
-        if: ${{ steps.paths.outputs.run != 'false' && steps.paths.outputs.draft != 'true' }}
+        if: ${{ steps.paths.outputs.run != 'false' && steps.paths.outputs.tests != 'false' }}
         env:
           NEXTEST_TEST_THREADS: "8"
         run: cargo nextest run --locked $CRATES --all-features
       - name: cargo deny (licenses and sources)
-        if: ${{ steps.paths.outputs.run != 'false' && steps.paths.outputs.draft != 'true' }}
+        if: ${{ steps.paths.outputs.run != 'false' && steps.paths.outputs.tests != 'false' }}
         run: cargo deny --locked check licenses sources

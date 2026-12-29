@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Whether a change touches a workflow's paths. The checks run only when it says true.
 
-  ci_changed.py BASE   writes run=true or run=false, and draft=true or draft=false, to $GITHUB_OUTPUT
+  ci_changed.py BASE   writes run, draft and tests, each true or false, to $GITHUB_OUTPUT
 
 cli.yml and crates.yml run it as the first step of their one job, and desktop.yml in its `changes` job. It is the one
 place that decides, so a new rule goes here and every workflow gets it.
@@ -24,7 +24,10 @@ count as passed. When git cannot say what changed, or the closure cannot be read
 
 draft=true defers the tests: only lint checks run. It needs a draft pull request without the `full-ci` label, both
 in the event and in the API now (CI_DRAFT_TOKEN). The event alone can be out of date: a re-run replays it, and a late
-one can replace the run that marking the pull request ready started. An API error runs the tests. Standard library only.
+one can replace the run that marking the pull request ready started. An API error runs the tests.
+
+tests=false defers the tests, on a draft or on a later push to a pull request whose tests already passed once
+(pr_proof.py). The merge queue then runs them. Standard library only.
 """
 
 from __future__ import annotations
@@ -37,9 +40,10 @@ import sys
 from collections.abc import Callable
 from typing import Any
 
+import pr_proof
 import queue_proof
 
-FULL_CI_LABEL = "full-ci"
+FULL_CI_LABEL = pr_proof.FULL_CI_LABEL
 # The most commits one push from the merge queue carries: the ruleset's max_entries_to_merge.
 QUEUE_MAX_COMMITS = 16
 
@@ -174,6 +178,24 @@ def draft_now(event: str) -> tuple[bool, str]:
     return draft_decision(event, payload, lambda number: api(f"repos/{os.environ.get('GITHUB_REPOSITORY', '')}/pulls/{number}"))
 
 
+def tested_now(event: str) -> tuple[bool, str]:
+    """Whether a later push leaves the tests to the merge queue (pr_proof.py), and why."""
+    token = os.environ.get("CI_TESTED_TOKEN", "")
+    if not token:
+        return False, "no CI_TESTED_TOKEN, which only a later push gets, so the tests run"
+    try:
+        with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as f:
+            payload = json.load(f)
+    except (OSError, KeyError, ValueError) as error:
+        return False, f"the event cannot be read ({error!r}), so the tests run"
+    repo = os.environ.get("GITHUB_REPOSITORY", "")
+    return pr_proof.decision(
+        event, payload, os.environ.get("CI_PR_PROOF", ""), repo,
+        queue_proof.workflow_path_of(os.environ.get("GITHUB_WORKFLOW_REF", ""), repo),
+        os.environ.get("GITHUB_RUN_ID", ""),
+        queue_proof.github_api(token, os.environ.get("GITHUB_API_URL", "https://api.github.com")))
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         print(__doc__, file=sys.stderr)
@@ -189,10 +211,12 @@ def main() -> int:
     print(f"run={str(run).lower()}: {why}")
     draft, draft_why = draft_now(event)
     print(f"draft={str(draft).lower()}: {draft_why}")
+    deferred, tests_why = (True, draft_why) if draft else tested_now(event) if run else (False, "no checks run")
+    print(f"tests={str(not deferred).lower()}: {tests_why}")
     out = os.environ.get("GITHUB_OUTPUT")
     if out:
         with open(out, "a", encoding="utf-8") as f:
-            f.write(f"run={str(run).lower()}\ndraft={str(draft).lower()}\n")
+            f.write(f"run={str(run).lower()}\ndraft={str(draft).lower()}\ntests={str(not deferred).lower()}\n")
     return 0
 
 

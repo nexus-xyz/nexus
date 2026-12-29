@@ -13,7 +13,7 @@ on:
     branches: [main]
     # Wider than the decision: crates/** and vendor/** for the CLI's crates. The first step narrows it as on every
     # event. .github/scripts/test_cargo_closure.py fails when these miss a path the decision runs on.
-    paths: ["apps/cli/**", "crates/**", "vendor/**", "Cargo.toml", "apps/*/Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "VERSION", "rustfmt.toml", "deny.toml", ".cargo/**", "build/**", "docs/protocol/README.md", "packages/kit/recipes/**", "packages/kit/fixtures/**", "packages/kit/src/fixtures/**", "packages/kit/src/link/*.fixture.json", "apps/desktop/packaging/testdata/notice-cases.json", "apps/desktop-next/src/host/carry/copy.ts", ".github/workflows/cli.yml", ".github/scripts/ci_changed.py", ".github/scripts/cargo_closure.py", ".github/scripts/test_ci_changed.py", ".github/scripts/test_cargo_closure.py", ".github/scripts/queue_proof.py", ".github/scripts/test_queue_proof.py"]
+    paths: ["apps/cli/**", "crates/**", "vendor/**", "Cargo.toml", "apps/*/Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "VERSION", "rustfmt.toml", "deny.toml", ".cargo/**", "build/**", "docs/protocol/README.md", "packages/kit/recipes/**", "packages/kit/fixtures/**", "packages/kit/src/fixtures/**", "packages/kit/src/link/*.fixture.json", "apps/desktop/packaging/testdata/notice-cases.json", "apps/desktop-next/src/host/carry/copy.ts", ".github/workflows/cli.yml", ".github/scripts/ci_changed.py", ".github/scripts/cargo_closure.py", ".github/scripts/test_ci_changed.py", ".github/scripts/test_cargo_closure.py", ".github/scripts/queue_proof.py", ".github/scripts/pr_proof.py", ".github/scripts/test_queue_proof.py", ".github/scripts/test_pr_proof.py"]
 
 permissions:
   contents: read
@@ -21,7 +21,9 @@ permissions:
 # A pull request run cancels the one it replaces. A run on main never does: a release needs a finished green run
 # on the exact commit, so each push to main gets its own group.
 concurrency:
-  group: cli-${{ github.event_name == 'push' && github.sha || github.ref }}
+  # On a ready pull request, the run of the `full-ci` label (full-ci.yml) has a group of its own: it must not cancel the
+  # run that reports the required check.
+  group: cli-${{ github.event_name == 'push' && github.sha || github.ref }}${{ github.event.action == 'labeled' && !github.event.pull_request.draft && '-full-ci' || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -38,6 +40,7 @@ env:
     .github/workflows/cli.yml
     .github/scripts/ci_changed.py .github/scripts/cargo_closure.py .github/scripts/test_ci_changed.py
     .github/scripts/test_cargo_closure.py .github/scripts/queue_proof.py .github/scripts/test_queue_proof.py
+    .github/scripts/pr_proof.py .github/scripts/test_pr_proof.py
   CI_CARGO_CLOSURE: apps/cli
   # A push to main diffs its `before` against its head, so a push outside the closure skips too.
   CI_PUSH_DIFFS: "true"
@@ -46,6 +49,11 @@ env:
   # A step proves the checks ran, as in crates.yml. The diff rule above decides first: a push it would run still skips
   # on this proof.
   CI_QUEUE_PROOF: "cli :: cargo nextest"
+  # A later push leaves the tests to the merge queue when the newest run on the pull request that finished these
+  # (`job :: step`) passed them (.github/scripts/pr_proof.py).
+  CI_PR_PROOF: |-
+    cli :: cargo nextest with default features
+    windows :: cargo nextest, phone control
   CARGO_TERM_COLOR: always
   # No debuginfo: with it, the test binaries filled the runner's disk and the linker died with SIGBUS (signal 7).
   CARGO_PROFILE_DEV_DEBUG: 0
@@ -64,7 +72,7 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: read
-      actions: read # the merge queue's run on this commit, read by the decision on a push
+      actions: read # the earlier runs that the decision reads, on a push and on a pull request
       pull-requests: read # whether a draft is still one, read by the decision
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -82,6 +90,8 @@ jobs:
           CI_QUEUE_TOKEN: ${{ github.event_name == 'push' && github.token || '' }}
           # A draft asks the API whether the pull request is still one (ci_changed.py).
           CI_DRAFT_TOKEN: ${{ github.event.pull_request.draft && github.token || '' }}
+          # A later push asks the API whether the tests already passed on this pull request (pr_proof.py).
+          CI_TESTED_TOKEN: ${{ github.event.action == 'synchronize' && github.token || '' }}
         run: python3 .github/scripts/ci_changed.py "$BASE"
       - name: "Tests deferred: draft PR"
         if: ${{ steps.paths.outputs.run != 'false' && steps.paths.outputs.draft == 'true' }}
@@ -89,8 +99,14 @@ jobs:
           message='tests deferred: draft PR; mark ready or add the `full-ci` label'
           echo "::notice title=cli::$message"
           echo "cli: $message" >> "$GITHUB_STEP_SUMMARY"
+      - name: "Tests deferred: merge queue"
+        if: ${{ steps.paths.outputs.run != 'false' && steps.paths.outputs.draft != 'true' && steps.paths.outputs.tests == 'false' }}
+        run: |
+          message='tests deferred: they passed on this pull request before, and the merge queue runs them on this code; add the `full-ci` label to run them now'
+          echo "::notice title=cli::$message"
+          echo "cli: $message" >> "$GITHUB_STEP_SUMMARY"
       - name: Test the path decision
-        if: ${{ steps.paths.outputs.run != 'false' && steps.paths.outputs.draft != 'true' }}
+        if: ${{ steps.paths.outputs.run != 'false' && steps.paths.outputs.tests != 'false' }}
         run: python3 -m unittest discover -s .github/scripts -p 'test_*.py'
       - name: Install Rust
         if: ${{ steps.paths.outputs.run != 'false' }}
@@ -98,7 +114,7 @@ jobs:
           rustup toolchain install 1.100 --profile minimal --component rustfmt,clippy --no-self-update
           rustup default 1.100
       - uses: taiki-e/install-action@f7e5d7c961414b23f5b25b2da9294395d08513ad # v2.87.26
-        if: ${{ steps.paths.outputs.run != 'false' && steps.paths.outputs.draft != 'true' }}
+        if: ${{ steps.paths.outputs.run != 'false' && steps.paths.outputs.tests != 'false' }}
         with:
           tool: cargo-nextest@0.9.146
       # A pull request tests the default features, which ship. The merge queue, and a push to main that runs the
@@ -113,7 +129,7 @@ jobs:
         if: ${{ steps.paths.outputs.run != 'false' }}
         run: cargo clippy --locked -p nexus-cli --all-targets -- -D warnings
       - name: cargo nextest with default features
-        if: ${{ steps.paths.outputs.run != 'false' && steps.paths.outputs.draft != 'true' }}
+        if: ${{ steps.paths.outputs.run != 'false' && steps.paths.outputs.tests != 'false' }}
         run: cargo nextest run --locked -p nexus-cli
 
   # The code that phone control runs only on Windows: the ConPTY relay, the console's keys and the loopback links of
@@ -125,6 +141,7 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
+      actions: read # the earlier runs on the pull request, read by the decision
       pull-requests: read # whether a draft is still one, read by the decision
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -138,6 +155,8 @@ jobs:
         env:
           BASE: ${{ github.event_name == 'push' && (github.event.before || 'none') || github.event.merge_group.base_sha || 'HEAD^1' }}
           CI_DRAFT_TOKEN: ${{ github.event.pull_request.draft && github.token || '' }}
+          # A later push asks the API whether the tests already passed on this pull request (pr_proof.py).
+          CI_TESTED_TOKEN: ${{ github.event.action == 'synchronize' && github.token || '' }}
         run: python .github/scripts/ci_changed.py "$BASE"
       - name: "Tests deferred: draft PR"
         if: ${{ steps.paths.outputs.run != 'false' && steps.paths.outputs.draft == 'true' }}
@@ -146,23 +165,30 @@ jobs:
           message='tests deferred: draft PR; mark ready or add the `full-ci` label'
           echo "::notice title=windows::$message"
           echo "windows: $message" >> "$GITHUB_STEP_SUMMARY"
+      - name: "Tests deferred: merge queue"
+        if: ${{ steps.paths.outputs.run != 'false' && steps.paths.outputs.draft != 'true' && steps.paths.outputs.tests == 'false' }}
+        shell: bash
+        run: |
+          message='tests deferred: they passed on this pull request before, and the merge queue runs them on this code; add the `full-ci` label to run them now'
+          echo "::notice title=windows::$message"
+          echo "windows: $message" >> "$GITHUB_STEP_SUMMARY"
       - name: Install Rust
-        if: ${{ steps.paths.outputs.run != 'false' && steps.paths.outputs.draft != 'true' }}
+        if: ${{ steps.paths.outputs.run != 'false' && steps.paths.outputs.tests != 'false' }}
         shell: bash
         run: |
           rustup toolchain install 1.100 --profile minimal --no-self-update
           rustup default 1.100
       # Caches ~/.cargo and target/. Saves on main only, so pull requests from forks only read it.
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        if: ${{ steps.paths.outputs.run != 'false' && steps.paths.outputs.draft != 'true' }}
+        if: ${{ steps.paths.outputs.run != 'false' && steps.paths.outputs.tests != 'false' }}
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@f7e5d7c961414b23f5b25b2da9294395d08513ad # v2.87.26
-        if: ${{ steps.paths.outputs.run != 'false' && steps.paths.outputs.draft != 'true' }}
+        if: ${{ steps.paths.outputs.run != 'false' && steps.paths.outputs.tests != 'false' }}
         with:
           tool: cargo-nextest@0.9.146
       - name: cargo nextest, phone control
-        if: ${{ steps.paths.outputs.run != 'false' && steps.paths.outputs.draft != 'true' }}
+        if: ${{ steps.paths.outputs.run != 'false' && steps.paths.outputs.tests != 'false' }}
         shell: bash
         run: >-
           cargo nextest run --locked -p nexus-cli --no-default-features --features grok --lib

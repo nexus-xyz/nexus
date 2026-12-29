@@ -246,7 +246,7 @@ class ScriptTest(unittest.TestCase):
                               capture_output=True, text=True, timeout=60)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         run, _, rest = out.read_text().partition("\n")
-        self.assertEqual(rest, "draft=false\n")
+        self.assertEqual(rest, "draft=false\ntests=true\n")
         return f"{run}\n"
 
     def test_a_push_the_queue_ran_skips(self) -> None:

@@ -63,7 +63,7 @@ class Repo(unittest.TestCase):
                               capture_output=True, text=True, timeout=60)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         run, _, rest = out.read_text().partition("\n")
-        self.assertEqual(rest, "draft=false\n")  # none of these events is a draft
+        self.assertEqual(rest, "draft=false\ntests=true\n")  # none of these events is a draft or a later push
         return f"{run}\n", proc.stdout
 
 
