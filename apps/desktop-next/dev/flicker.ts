@@ -211,9 +211,11 @@ const still = async (page: Page) => {
   for (let tries = 0; tries < 40 && (await page.evaluate<boolean>(MOVES)); tries++) await page.waitForTimeout(100)
 }
 /** From one act to when all is still: every picture. */
-async function watch(page: Page, target: ElementHandle, act: () => Promise<unknown>) {
+async function watch(page: Page, target: ElementHandle, act: () => Promise<unknown>, opens = false) {
   await target.evaluate((node) => (window as unknown as { watchFrames(node: Node): void }).watchFrames(node))
   await act()
+  // A slow computer takes longer until it is there. One that never comes is told of by who asked.
+  if (opens) await page.waitForFunction(OPEN, undefined, { timeout: 5_000 }).catch(() => {})
   await page.waitForTimeout(700)
   return page.evaluate<Frame[]>('window.framesSeen()')
 }
@@ -268,7 +270,7 @@ async function play(page: Page, name: string, scene: Scene, theme: string, glass
       // As a finger does: down, a moment, up.
       await target.click({ delay: 70 })
       if (scene.slow) setTimeout(answers.resolve, 250)
-    })
+    }, !scene.only)
     const menu = (await target.getAttribute('aria-haspopup').catch(() => null)) !== null
     const closes = scene.only ? [] : await watch(page, target, () => (scene.hover ? page.mouse.move(640, 5) : page.keyboard.press('Escape')))
     frames[`${time} open`] = opens
