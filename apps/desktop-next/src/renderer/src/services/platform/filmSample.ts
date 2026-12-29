@@ -38,8 +38,15 @@ export function sampleFilm(session: string, shot: string): FilmState {
     const from = Math.floor(i / 15) * 2250
     return { id: String(i), name: 'Layer ' + (i + 1), track: (['music', 'voice', 'effects'] as const)[i % 3]!, from, to: from + 1800, volume: 1 }
   })
+  const many = ['asking', 'many'].includes(shot)
   return {
-    session, none, project, projects: project ? [{ name: 'Films', path: project }] : [],
+    session, none, project,
+    projects: !project ? [] : many ? [
+      { name: 'video', path: 'archive/video', made: 1, films: ['Scene10', 'scene2', 'Aurora'] },
+      { name: 'video', path: 'comet/video', made: 3 },
+      { name: 'Films', path: project, made: 2, films: [open.id, trailer.id] },
+    ] : [{ name: 'Films', path: project }],
+    asking: shot === 'asking' ? { project: 'comet/video', composition: 'Comet' } : null,
     compositions: ready ? [open, trailer] : [], open: ready ? open : null,
     revision: ready ? (old ? 'cafeface' : 'abcd1234') : null,
     building: shot === 'building' || shot === 'loading',
@@ -317,8 +324,15 @@ export function filmCall(method: string, params: unknown, tell: (state: FilmStat
   const { state } = sample
   switch (request.method) {
     case 'app.film.allow':
+      if (state.asking) return sample.change({ project: state.asking.project, asking: null })
+      return sample.change(sampleFilm(session, 'paused'))
     case 'app.film.reload': return sample.change(sampleFilm(session, 'paused'))
-    case 'app.film.choose': return sample.choose(request.params.composition)
+    case 'app.film.choose': {
+      const { project, composition } = request.params
+      if (project !== undefined && project !== state.project) return sample.change({ asking: { project, composition: composition ?? null } })
+      if (state.asking) sample.change({ asking: null })
+      return composition === undefined ? undefined : sample.choose(composition)
+    }
     case 'app.film.place': return sample.place(!!request.params.rect)
     case 'app.film.still': return sample.still()
     case 'app.film.pictures': return request.params.frames.map((frame) => ({ frame, url: state.revision === request.params.revision ? image(frame, request.params.width, state) : null }))
@@ -332,6 +346,7 @@ export function filmCall(method: string, params: unknown, tell: (state: FilmStat
     case 'app.film.export': return sample.export()
     case 'app.film.cancelExport': return sample.cancel()
     case 'app.film.connect': return !!state.open
+    case 'app.film.look':
     case 'app.film.keepVersion':
     case 'app.film.dropPictures': return
   }

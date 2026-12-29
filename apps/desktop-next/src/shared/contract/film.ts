@@ -21,6 +21,10 @@ export interface FilmProject {
   /** Its path from the session's folder. Empty: the session's folder itself. */
   path: string
   name: string
+  /** When its manifest was made, in milliseconds since 1970. The newest project comes first in the picker. */
+  made?: number
+  /** Its films, when they were last seen. Nobody runs a project only to list them. */
+  films?: string[]
 }
 
 export interface FilmScene {
@@ -115,6 +119,8 @@ export interface FilmState {
   noExport: string | null
   /** Something the person has to know once, such as files that a stopped restore left alone. */
   notice?: string | null
+  /** Another project waits for the person's yes, and the rest here is still the film that was open. */
+  asking?: { project: string; composition: string | null } | null
 }
 
 export interface FilmPicture {
@@ -135,7 +141,10 @@ export interface FilmApi {
   'app.film.watch': { params: { session: string; on: boolean }; result: FilmState | null }
   /** The person lets this project's code run on this computer. Only they can: no agent and no film asks this. */
   'app.film.allow': { params: { session: string; project: string }; result: void }
+  /** With no project and no film it stays with the open one, and drops what `asking` waits for. */
   'app.film.choose': { params: { session: string; project?: string; composition?: string }; result: void }
+  /** Looks for projects again. The list comes with `app.film.changed`. */
+  'app.film.look': { params: { session: string }; result: void }
   /** Builds again from nothing, also after a crash. */
   'app.film.reload': { params: { session: string }; result: void }
   /** As `app.web.place`. */
