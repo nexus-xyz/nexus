@@ -119,7 +119,7 @@ it('opens an index worker document with no initial copy', async () => {
   const task = getDocument({ ...ranges({ head: new Uint8Array(), size: bytes.length, read }, (error) => { throw error }), verbosity: 0 })
   try {
     expect((await task.promise).numPages).toBe(3)
-    expect(read).toHaveBeenCalledWith(0, bytes.length)
+    expect(read.mock.calls[0]!.slice(0, 2)).toEqual([0, bytes.length])
   } finally {
     await task.destroy()
   }
